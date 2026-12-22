@@ -49,6 +49,8 @@ async fn writes_in_one_workspace() -> Outcome {
 			at(&took, 0.95),
 			at(&took, 0.99)
 		);
+		let (memory, time) = guild.replicas[0].usage().await?;
+		println!("              one replica: {memory} MiB, {time} of processor time");
 		guild.clean().await?;
 	}
 	Ok(())

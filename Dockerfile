@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1
+# The service for production. It is built without the mock and its development sign-in.
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS build
+ENV RUSTUP_TOOLCHAIN=1.100.1 \
+	CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross \
+	&& rustup target add x86_64-unknown-linux-gnu
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
+	cargo build --release --locked -p guild-service --no-default-features --target x86_64-unknown-linux-gnu \
+	&& cp target/x86_64-unknown-linux-gnu/release/guild /guild
+
+FROM --platform=linux/amd64 gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+LABEL org.opencontainers.image.title="Chrono Guild" \
+	org.opencontainers.image.source="https://github.com/ChronoAIProject/chrono-guild" \
+	org.opencontainers.image.licenses="Apache-2.0"
+COPY --from=build /guild /guild
+COPY LICENSE /LICENSE
+USER 65532:65532
+EXPOSE 8080 9090
+ENTRYPOINT ["/guild"]
+CMD ["serve"]

@@ -67,6 +67,15 @@ impl Replica {
 	pub async fn kill(&mut self) {
 		self.process.kill().await.unwrap();
 	}
+
+	/// Its memory in MiB, and the processor time it has used.
+	pub async fn usage(&self) -> Outcome<(u64, String)> {
+		let id = self.process.id().ok_or("it has ended")?.to_string();
+		let output = Command::new("ps").args(["-o", "rss=,time=", "-p", &id]).output().await?;
+		let output = String::from_utf8(output.stdout)?;
+		let (memory, time) = output.trim().split_once(' ').ok_or("ps said something else")?;
+		Ok((memory.parse::<u64>()? / 1024, time.trim().to_owned()))
+	}
 }
 
 /// What a line holds back. The connections stay open, and what was sent arrives when it flows again.

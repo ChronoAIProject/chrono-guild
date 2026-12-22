@@ -26,6 +26,7 @@ You need nothing else from this repository to start. [openapi.json](spec/openapi
 ## If you work on Guild
 
 - [Plan for the service](docs/build-plan.md)
+- [Deploying Guild](docs/deployment.md), with the image and every setting
 - [Running Guild](docs/operations.md), on MongoDB and Valkey
 - [Decision records](docs/decisions/README.md)
 
