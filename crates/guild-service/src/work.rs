@@ -1023,14 +1023,19 @@ impl Cx<'_> {
 		let AskBody::Decision { reason, .. } = &ask.ask.body else {
 			return Err(Fault::Internal("the ask is not a decision".into()));
 		};
-		match self.other_root(doc).await?.filter(|_| *reason == StopReason::SpendPerRoot) {
-			Some(mut root) => {
-				*root.passes.entry(word(reason)).or_default() += 1;
-				self.tx.put(&root).await?;
+		let goes_on = matches!(answer, Answer::Decision { choice: Choice::Continue | Choice::Reassign, .. });
+		let per_root = *reason == StopReason::SpendPerRoot;
+		// Several work items can stop at one crossing. Only the first answer gives the root more.
+		if goes_on && (!per_root || self.spent(doc).await?) {
+			match self.other_root(doc).await?.filter(|_| per_root) {
+				Some(mut root) => {
+					*root.passes.entry(word(reason)).or_default() += 1;
+					self.tx.put(&root).await?;
+				}
+				None => *doc.passes.entry(word(reason)).or_default() += 1,
 			}
-			None => *doc.passes.entry(word(reason)).or_default() += 1,
 		}
-		if *reason == StopReason::SpendPerRoot {
+		if per_root {
 			self.recheck_tree(&doc.item.root_id).await?;
 		}
 		if *reason == StopReason::BlockerFailed {
@@ -1286,13 +1291,13 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let percent = beat.percent.or_else(|| old.as_ref().and_then(|p| p.percent));
 	let news = old.as_ref().is_none_or(|p| Some(&p.message) != message.as_ref() || p.percent != percent);
 	if let Some(message) = message.filter(|_| news) {
-		let progress = Progress { message, percent, at: cx.time() };
-		run.run.progress = Some(progress.clone());
-		if cx.now_ms() - run.progress_sent_ms >= 2000 {
-			run.progress_sent_ms = cx.now_ms();
-			let body = RunProgressed { work_item_id: doc.item.id.clone(), run: summary(&run.run), progress };
-			cx.emit_about(&doc, EventBody::RunProgressedEvent(body)).await?;
-		}
+		run.run.progress = Some(Progress { message, percent, at: cx.time() });
+	}
+	let unsent = run.run.progress.clone().filter(|p| p.at.0.as_millisecond() > run.progress_sent_ms);
+	if let Some(progress) = unsent.filter(|_| cx.now_ms() - run.progress_sent_ms >= 2000) {
+		run.progress_sent_ms = cx.now_ms();
+		let body = RunProgressed { work_item_id: doc.item.id.clone(), run: summary(&run.run), progress };
+		cx.emit_about(&doc, EventBody::RunProgressedEvent(body)).await?;
 	}
 	cx.tx.put(&run).await?;
 	if store_item {

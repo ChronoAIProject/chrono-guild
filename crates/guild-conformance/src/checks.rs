@@ -180,6 +180,12 @@ async fn requests_are_checked(kit: Arc<Kit>) -> Outcome {
 	let cases = [
 		("an unknown field", json!({ "title": "t", "goal": "g", "colour": "red" }), true, (400, "invalid_request")),
 		(
+			"a field of another kind of review",
+			json!({ "title": "t", "goal": "g", "review": { "type": "none", "reviewer": {} } }),
+			true,
+			(400, "invalid_request"),
+		),
+		(
 			"an unknown empty field inside another",
 			json!({ "title": "t", "goal": "g", "limits": { "extra": [] } }),
 			true,
@@ -518,6 +524,18 @@ async fn a_spent_root_holds_what_is_below_it(kit: Arc<Kit>) -> Outcome {
 	office.person().answer_ask(id, &ask_id, &AnswerAsk { answer, usage: None }, &key()).await?;
 	let queued = office.person().get_work_item(id, child.id.as_str()).await?;
 	ensure!(queued.holds.is_empty(), "a person raised the limit and the child's holds are {:?}", queued.holds);
+
+	let helper = office.desk.client.as_agent(&helper.id);
+	let held = Held::from(&helper.claim_work_item(id, &child.id, &claim(), &key()).await?);
+	let sibling = office.person().create_work_item(id, &wanted, &key()).await?;
+	let usage = Some(Usage { spend_micros: 100, ..Default::default() });
+	helper.heartbeat_run(&held, &Heartbeat { usage, ..Default::default() }).await?;
+	let stopped = office.person().get_work_item(id, child.id.as_str()).await?;
+	let Some(WaitFor::Decision { ask_id }) = stopped.waiting_for else { bail!("the child does not wait for a person") };
+	let answer = Answer::Decision { choice: Choice::Cancel, assignee: None, note: String::new() };
+	office.person().answer_ask(id, &ask_id, &AnswerAsk { answer, usage: None }, &key()).await?;
+	let sibling = office.person().get_work_item(id, sibling.id.as_str()).await?;
+	ensure!(sibling.holds.contains(&Hold::Limit), "canceling raised the limit, and the holds are {:?}", sibling.holds);
 	Ok(())
 }
 

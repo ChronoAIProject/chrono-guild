@@ -56,6 +56,11 @@ pub fn refuse(code: ErrorCode, detail: impl Into<String>) -> Fault {
 	Fault::Refused(Box::new(Refusal { code, detail: detail.into(), errors: vec![], current: None, limit: None }))
 }
 
+/// The caller may send the same request again.
+pub fn unavailable(detail: &str) -> Fault {
+	refuse(ErrorCode::Unavailable, detail)
+}
+
 pub fn not_found() -> Fault {
 	refuse(ErrorCode::NotFound, "Nothing you can see has this id.")
 }

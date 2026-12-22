@@ -108,11 +108,16 @@ impl<'a> Cx<'a> {
 
 	pub async fn commit(mut self) -> Result<(), Fault> {
 		self.settle_all().await?;
-		if let Some(workspace) = self.workspace.as_ref().filter(|_| self.workspace_changed) {
-			self.tx.put(workspace).await?;
+		if self.workspace_changed || self.tx.wrote_together {
+			let workspace = self.change_workspace();
+			workspace.writes += 1;
+			self.tx.put(self.workspace.as_ref().expect("it was just changed")).await?;
 		}
+		let wrote = self.tx.wrote();
 		self.tx.commit().await?;
-		self.app.committed.notify_one();
+		if wrote {
+			self.app.committed.notify_one();
+		}
 		Ok(())
 	}
 
@@ -183,7 +188,7 @@ impl<'a> Cx<'a> {
 	}
 
 	pub fn new_workspace(&mut self, workspace: Workspace) {
-		self.workspace = Some(WorkspaceDoc { workspace, sequence: 0, items: 0 });
+		self.workspace = Some(WorkspaceDoc { workspace, sequence: 0, items: 0, writes: 0 });
 		self.workspace_changed = true;
 	}
 

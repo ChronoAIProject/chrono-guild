@@ -1,12 +1,12 @@
 # Running Guild
 
-This page is for people who build, deploy and operate Guild. It describes the design for deliverable B. None of it is built or measured yet.
+This page is for people who build, deploy and operate Guild. It describes the design for deliverable B. The use of MongoDB is built and tested. The rest is not built yet.
 
 ## What it needs
 
 | Part | Requirement |
 | --- | --- |
-| MongoDB | A replica set, because Guild uses transactions and change streams |
+| MongoDB | Version 8.0 or later, as a replica set, because Guild uses transactions, bulk writes and change streams. The user needs `readWrite` on Guild's own database and nothing else. Set `transactionLifetimeLimitSeconds` to 10. If a replica dies in the middle of a commit, its workspace waits that long. The default is 60 |
 | Valkey | Version 8.0 or later, with TLS and authentication, one shard with cluster mode off. Google Memorystore is supported. A restart may empty it |
 | Guild | Two or more replicas of one image, for amd64 |
 | Master keys | One or more versioned AES-256 keys that encrypt signing secrets |

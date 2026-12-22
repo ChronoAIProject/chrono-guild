@@ -1,0 +1,93 @@
+//! Numbers, not rules. Run it in release mode with nothing else on the machine:
+//! `cargo test --release -p guild-service --test measure -- --ignored --nocapture`
+
+mod support;
+
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use guild_client::contract::request::Received;
+use support::*;
+use tokio::{task::JoinSet, time::Instant};
+
+fn at(sorted: &[f64], part: f64) -> f64 {
+	sorted[((sorted.len() - 1) as f64 * part) as usize]
+}
+
+/// Many callers create work items in one workspace, through two replicas, as fast as they can.
+#[ignore = "a measurement"]
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_in_one_workspace() -> Outcome {
+	for callers in [1, 4, 16, 64] {
+		let guild = Guild::start(2).await?;
+		let office = Arc::new(Office::open(&guild, &Receiver::start().await?, 1, 1).await?);
+		let ends = Instant::now() + Duration::from_secs(8);
+		let mut people = JoinSet::new();
+		for _ in 0..callers {
+			let office = office.clone();
+			people.spawn(async move {
+				let (mut took, mut refused) = (vec![], 0);
+				while Instant::now() < ends {
+					let started = Instant::now();
+					let mut task = office.task(0);
+					task.start = false;
+					match office.person.create_work_item(&office.workspace.id, &task, &random()).await {
+						Ok(_) => took.push(started.elapsed().as_secs_f64() * 1000.0),
+						Err(_) => refused += 1,
+					}
+				}
+				(took, refused)
+			});
+		}
+		let done = people.join_all().await;
+		let refused: usize = done.iter().map(|(_, refused)| refused).sum();
+		let mut took: Vec<f64> = done.into_iter().flat_map(|(took, _)| took).collect();
+		took.sort_by(f64::total_cmp);
+		println!(
+			"{callers:>3} callers: {:>5.0} writes a second, p50 {:.0} ms, p95 {:.0} ms, p99 {:.0} ms, {refused} refused",
+			took.len() as f64 / 8.0,
+			at(&took, 0.5),
+			at(&took, 0.95),
+			at(&took, 0.99)
+		);
+		guild.clean().await?;
+	}
+	Ok(())
+}
+
+/// From just before the commit answer reaches the caller to the arrival of the event.
+#[ignore = "a measurement"]
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_of_an_event() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let receiver = Receiver::start().await?;
+	let office = Office::open(&guild, &receiver, 1, 1).await?;
+	let mut answered = HashMap::new();
+	for _ in 0..300 {
+		let item = office.assign(0).await?;
+		answered.insert(item.id.to_string(), jiff::Timestamp::now());
+		tokio::time::sleep(Duration::from_millis(20 + pick(60) as u64)).await;
+	}
+	settled(&guild, &office).await?;
+	let mut waits = HashMap::new();
+	let attempts = receiver.attempts(&office.secret)?;
+	for (push, arrived) in attempts.iter().map(|(push, ..)| push).zip(receiver.arrivals()) {
+		for event in &push.events {
+			let Received::Known(event) = event else { continue };
+			if let Some(answered) = answered.get(&event.subject) {
+				waits.entry(event.subject.clone()).or_insert(arrived.duration_since(*answered).as_secs_f64() * 1000.0);
+			}
+		}
+	}
+	let mut waits: Vec<f64> = waits.into_values().collect();
+	waits.sort_by(f64::total_cmp);
+	println!(
+		"{} events: p50 {:.0} ms, p95 {:.0} ms, p99 {:.0} ms, longest {:.0} ms, {} pushes",
+		waits.len(),
+		at(&waits, 0.5),
+		at(&waits, 0.95),
+		at(&waits, 0.99),
+		at(&waits, 1.0),
+		attempts.len()
+	);
+	guild.clean().await
+}

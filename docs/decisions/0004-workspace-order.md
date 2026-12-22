@@ -4,7 +4,18 @@
 
 **Why.** One order makes the rest simple. A subscriber needs one number to continue. A user interface can list and then stream with nothing missed. A receiver never sees an answer before its question. MongoDB makes two transactions that touch the counter run one after the other, so the numbers follow commit order without gaps from failed transactions.
 
-**Cost.** Writes in one workspace happen one at a time. A busy workspace is limited by the time of one small transaction. Heartbeats that only renew a lease and run log entries do not use the counter. We have not measured the limit. The service's tests will, and the result belongs in this record.
+**Cost.** Writes in one workspace happen one at a time. A busy workspace is limited by the time of one small transaction. Heartbeats that only renew a lease and run log entries do not use the counter.
+
+We measured it on 22 December 2026 with `tests/measure.rs`. Two replicas and MongoDB 8.0 ran on one Apple laptop that was also busy with other builds. Callers created work items in one workspace as fast as they could.
+
+| Callers at once | Writes a second | Half are faster than | 99 of 100 are faster than |
+| --- | --- | --- | --- |
+| 1 | 243 | 4 ms | 7 ms |
+| 4 | 204 | 18 ms | 51 ms |
+| 16 | 214 | 69 ms | 177 ms |
+| 64 | 258 | 241 ms | 592 ms |
+
+A database with members in several zones needs longer for each commit, so its limit will be lower. It has to be measured again on such a database. Each replica lets the writers of one workspace wait in line. Before that, 64 callers got 96 refusals in 8 seconds, and the slowest calls took 2 seconds.
 
 A receiver that is slow for one workspace delays its own later events there. It does not delay other workspaces.
 

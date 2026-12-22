@@ -1,0 +1,412 @@
+//! Real `guild` processes on one database, with a proxy that gives every request to the next replica.
+
+#![allow(dead_code, reason = "each test file uses its own part")]
+
+use std::{
+	collections::BTreeMap,
+	process::Stdio,
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, AtomicUsize, Ordering},
+	},
+	time::Duration,
+};
+
+use axum::{
+	Router,
+	body::{Body, Bytes, to_bytes},
+	extract::{Request, State},
+	http::{HeaderMap, StatusCode},
+	response::Response,
+};
+use guild_client::{
+	Client, Credential, Push,
+	contract::{common::*, ids::*, org::*, request::Received, runtime::*, signing::Secret, work::*},
+	receive,
+};
+use mongodb::bson::{Document, doc};
+use serde_json::Value;
+use tokio::process::{Child, Command};
+
+pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+pub fn mongodb_url() -> String {
+	let local = "mongodb://127.0.0.1:28200/?replicaSet=guild";
+	std::env::var("GUILD_TEST_MONGODB_URL").unwrap_or_else(|_| local.into())
+}
+
+pub fn random() -> String {
+	let mut bytes = [0; 8];
+	getrandom::fill(&mut bytes).unwrap();
+	bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A number below `end`.
+pub fn pick(end: usize) -> usize {
+	let mut bytes = [0; 8];
+	getrandom::fill(&mut bytes).unwrap();
+	(u64::from_le_bytes(bytes) % end as u64) as usize
+}
+
+pub struct Replica {
+	pub url: String,
+	process: Child,
+}
+
+impl Replica {
+	/// Ends the process at once, like a lost machine.
+	pub async fn kill(&mut self) {
+		self.process.kill().await.unwrap();
+	}
+}
+
+/// One database of its own and the replicas that share it.
+pub struct Guild {
+	pub database: String,
+	pub replicas: Vec<Replica>,
+	/// Every request to this address goes to the next replica that is alive.
+	pub url: String,
+	addresses: Arc<Mutex<Vec<String>>>,
+}
+
+impl Guild {
+	pub async fn start(replicas: usize) -> Outcome<Self> {
+		let addresses = Arc::new(Mutex::new(vec![]));
+		let url = proxy(addresses.clone()).await?;
+		let mut guild = Self { database: format!("test_{}", random()), replicas: vec![], url, addresses };
+		for _ in 0..replicas {
+			guild.add().await?;
+		}
+		Ok(guild)
+	}
+
+	pub async fn add(&mut self) -> Outcome {
+		let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+		let listen = format!("127.0.0.1:{port}");
+		let mut process = Command::new(env!("CARGO_BIN_EXE_guild"));
+		process.args(["mock", "--listen", &listen, "--mongodb-database", &self.database]);
+		process.env("GUILD_MONGODB_URL", mongodb_url()).env("GUILD_LOG", "warn").kill_on_drop(true);
+		let mut process = process.stdout(Stdio::null()).spawn()?;
+		let url = format!("http://{listen}");
+		let client = Client::new(reqwest::Client::new(), &url, None);
+		let ready = async {
+			while client.get_readiness().await.is_err() {
+				if let Some(status) = process.try_wait()? {
+					return Err(
+						format!("guild ended with {status}. Is MongoDB up? `docker compose up -d --wait`").into()
+					);
+				}
+				tokio::time::sleep(Duration::from_millis(50)).await;
+			}
+			Outcome::Ok(())
+		};
+		tokio::time::timeout(Duration::from_secs(20), ready).await.map_err(|_| "guild is not ready after 20 s")??;
+		self.addresses.lock().unwrap().push(url.clone());
+		self.replicas.push(Replica { url, process });
+		Ok(())
+	}
+
+	pub async fn data(&self) -> Outcome<mongodb::Database> {
+		Ok(mongodb::Client::with_uri_str(mongodb_url()).await?.database(&self.database))
+	}
+
+	/// Every stored document of one kind, as the service wrote it.
+	pub async fn all(&self, name: &str) -> Outcome<Vec<Value>> {
+		let mut found = self.data().await?.collection::<Document>(name).find(doc! {}).sort(doc! { "_id": 1 }).await?;
+		let mut all = vec![];
+		while found.advance().await? {
+			all.push(serde_json::from_str(found.deserialize_current()?.get_str("b")?)?);
+		}
+		Ok(all)
+	}
+
+	/// Call this at the end of a test. A failed test leaves its database for a look.
+	pub async fn clean(self) -> Outcome {
+		Ok(self.data().await?.drop().await?)
+	}
+}
+
+type Addresses = Arc<Mutex<Vec<String>>>;
+
+async fn proxy(addresses: Addresses) -> Outcome<String> {
+	static TURN: AtomicUsize = AtomicUsize::new(0);
+	async fn pass(State((addresses, http)): State<(Addresses, reqwest::Client)>, request: Request) -> Response {
+		let (parts, body) = request.into_parts();
+		let body = to_bytes(body, usize::MAX).await.unwrap();
+		let addresses = addresses.lock().unwrap().clone();
+		let turn = TURN.fetch_add(1, Ordering::Relaxed);
+		for n in 0..addresses.len() {
+			let address = &addresses[(turn + n) % addresses.len()];
+			let sent = http.request(parts.method.clone(), format!("{address}{}", parts.uri));
+			match sent.headers(parts.headers.clone()).body(body.clone()).send().await {
+				Ok(answer) => {
+					let mut response = Response::new(Body::empty());
+					*response.status_mut() = answer.status();
+					*response.headers_mut() = answer.headers().clone();
+					*response.body_mut() = Body::from(answer.bytes().await.unwrap_or_default());
+					return response;
+				}
+				// A load balancer may try another replica only when the first one got nothing.
+				Err(error) if error.is_connect() => {}
+				Err(_) => break,
+			}
+		}
+		let mut response = Response::new(Body::empty());
+		*response.status_mut() = StatusCode::BAD_GATEWAY;
+		response
+	}
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+	let url = format!("http://{}", listener.local_addr()?);
+	// A kept connection to a dead replica would fail in the middle of a request instead of at its start.
+	let http = reqwest::Client::builder().pool_max_idle_per_host(0).build()?;
+	let router = Router::new().fallback(pass).with_state((addresses, http));
+	tokio::spawn(async move { axum::serve(listener, router).await });
+	Ok(url)
+}
+
+/// A receiver of pushes that keeps every attempt.
+#[derive(Clone)]
+pub struct Receiver {
+	pub url: String,
+	pub accepts: Arc<AtomicBool>,
+	attempts: Arc<Mutex<Vec<(HeaderMap, Bytes, bool)>>>,
+	arrivals: Arc<Mutex<Vec<jiff::Timestamp>>>,
+}
+
+impl Receiver {
+	pub async fn start() -> Outcome<Self> {
+		async fn arrive(State(receiver): State<Receiver>, headers: HeaderMap, body: Bytes) -> StatusCode {
+			let accepts = receiver.accepts.load(Ordering::Relaxed);
+			let mut attempts = receiver.attempts.lock().unwrap();
+			attempts.push((headers, body, accepts));
+			receiver.arrivals.lock().unwrap().push(jiff::Timestamp::now());
+			if accepts { StatusCode::NO_CONTENT } else { StatusCode::INTERNAL_SERVER_ERROR }
+		}
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+		let url = format!("http://{}", listener.local_addr()?);
+		let receiver =
+			Self { url, accepts: Arc::new(AtomicBool::new(true)), attempts: Arc::default(), arrivals: Arc::default() };
+		let router = Router::new().fallback(arrive).with_state(receiver.clone());
+		tokio::spawn(async move { axum::serve(listener, router).await });
+		Ok(receiver)
+	}
+
+	/// When each attempt arrived.
+	pub fn arrivals(&self) -> Vec<jiff::Timestamp> {
+		self.arrivals.lock().unwrap().clone()
+	}
+
+	/// Each attempt with its checked signature, and whether it was accepted.
+	pub fn attempts(&self, secret: &str) -> Outcome<Vec<(Push, Bytes, bool)>> {
+		let secrets = [Secret::parse(secret)?];
+		let now = jiff::Timestamp::now().as_second();
+		let attempts = self.attempts.lock().unwrap();
+		let read = |(headers, body, accepted): &(HeaderMap, Bytes, bool)| {
+			Ok((receive(&secrets, headers, body, now)?, body.clone(), *accepted))
+		};
+		attempts.iter().map(read).collect()
+	}
+}
+
+/// A workspace with one connected runtime and its agents.
+pub struct Office {
+	pub person: Client,
+	pub runtime: Client,
+	pub workspace: Workspace,
+	pub runtime_id: RuntimeId,
+	pub secret: String,
+	pub agents: Vec<Agent>,
+}
+
+pub fn client(url: &str, token: &str) -> Client {
+	Client::new(reqwest::Client::new(), url, Some(Credential::Bearer(token.into())))
+}
+
+impl Office {
+	pub async fn open(guild: &Guild, receiver: &Receiver, agents: usize, at_once: u32) -> Outcome<Self> {
+		let person = client(&guild.url, "dev-person-alice");
+		let runtime = client(&guild.url, "dev-service-svc");
+		let wanted = CreateWorkspace {
+			owner: Owner::Person("alice".into()),
+			name: "Test".into(),
+			key_prefix: format!("T{}", &random().to_uppercase()[..8]),
+			spend_unit: None,
+			limits: WorkspaceLimits::default(),
+			extensions: Default::default(),
+		};
+		let workspace = person.create_workspace(&wanted, &random()).await?;
+		let wanted = CreateRuntime {
+			name: "Test".into(),
+			principal: Some("svc".into()),
+			visibility: None,
+			delivery: Delivery::Push { url: receiver.url.clone(), max_batch: None },
+		};
+		let made = person.create_runtime(&wanted, &random()).await?;
+		let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+		person.put_connection(&workspace.id, &made.runtime.id, &scopes).await?;
+		let mut office = Self {
+			person,
+			runtime,
+			workspace,
+			runtime_id: made.runtime.id,
+			secret: made.signing_secret.ok_or("no secret")?.secret,
+			agents: vec![],
+		};
+		for n in 0..agents {
+			let wanted = PutAgent {
+				name: format!("worker {n}"),
+				description: String::new(),
+				owner: NewAgentOwner::Person("alice".into()),
+				access: None,
+				state: None,
+				max_concurrent_runs: Some(at_once),
+				capabilities: vec![],
+				skills: vec![],
+				resources: vec![],
+				extensions: Default::default(),
+			};
+			let id = &office.runtime_id;
+			let agent = office.runtime.put_agent(&office.workspace.id, id, &format!("w{n}"), &wanted).await?;
+			office.agents.push(agent);
+		}
+		Ok(office)
+	}
+
+	pub fn task(&self, agent: usize) -> CreateWorkItem {
+		CreateWorkItem {
+			title: "Test".into(),
+			goal: "Hold the rules".into(),
+			acceptance_criteria: vec![],
+			priority: Default::default(),
+			labels: vec![],
+			department_id: None,
+			project_id: None,
+			parent_id: None,
+			blocked_by: vec![],
+			assignee: Some(Assignee::Agent(self.agents[agent].id.clone())),
+			originator_subject: None,
+			review: Default::default(),
+			due_at: None,
+			not_before: None,
+			resources: vec![],
+			input: None,
+			limits: Default::default(),
+			start: true,
+			extensions: Default::default(),
+		}
+	}
+
+	pub async fn assign(&self, agent: usize) -> Outcome<WorkItem> {
+		Ok(self.person.create_work_item(&self.workspace.id, &self.task(agent), &random()).await?)
+	}
+
+	pub fn worker(&self, agent: usize) -> Client {
+		self.runtime.as_agent(&self.agents[agent].id)
+	}
+}
+
+pub fn claim(lease_seconds: Option<u32>) -> Claim {
+	Claim { lease_seconds, accepts_guidance: false }
+}
+
+pub async fn until<T>(what: &str, seconds: u64, mut look: impl AsyncFnMut() -> Outcome<Option<T>>) -> Outcome<T> {
+	let wait = async {
+		loop {
+			if let Some(found) = look().await? {
+				return Ok(found);
+			}
+			tokio::time::sleep(Duration::from_millis(100)).await;
+		}
+	};
+	tokio::time::timeout(Duration::from_secs(seconds), wait).await.map_err(|_| format!("{what}: not in {seconds} s"))?
+}
+
+/// Sequence and subject of every event that was accepted, without repeats.
+pub fn delivered(attempts: &[(guild_client::Push, axum::body::Bytes, bool)]) -> Vec<(u64, String)> {
+	let mut seen = std::collections::HashSet::new();
+	let accepted = attempts.iter().filter(|(_, _, accepted)| *accepted).flat_map(|(push, ..)| &push.events);
+	let known = accepted.filter_map(|event| match event {
+		Received::Known(event) => Some((number(event.sequence), event.subject.clone())),
+		_ => None,
+	});
+	known.filter(|(sequence, _)| seen.insert(*sequence)).collect()
+}
+
+/// Waits until the runtime has every event.
+pub async fn settled(guild: &Guild, office: &Office) -> Outcome {
+	until("every event is acknowledged", 40, async || {
+		let last = guild.all("workspaces").await?[0]["sequence"].as_u64();
+		let connection =
+			&office.runtime.list_runtime_connections(&office.runtime_id, &Default::default()).await?.items[0];
+		Ok((Some(number(connection.acknowledged)) == last).then_some(()))
+	})
+	.await
+}
+
+/// The rules that join several records. Each write keeps them, so they hold at every moment.
+pub async fn check_records(guild: &Guild) -> Outcome {
+	// The last deferred start and its wake-up are over by then.
+	tokio::time::sleep(Duration::from_secs(2)).await;
+	let (agents, items) = (guild.all("agents").await?, guild.all("work_items").await?);
+	let (runs, events) = (guild.all("runs").await?, guild.all("events").await?);
+	let now = jiff::Timestamp::now().as_millisecond();
+	let by_id = |docs: &[Value], part: &str| -> BTreeMap<String, Value> {
+		docs.iter().map(|d| (d[part]["id"].as_str().unwrap().to_owned(), d.clone())).collect()
+	};
+	let (by_agent, by_item) = (by_id(&agents, "agent"), by_id(&items, "item"));
+	let active: Vec<&Value> = runs.iter().filter(|r| r["run"]["state"] == "active").collect();
+	for (id, agent) in &by_agent {
+		let holds = active.iter().filter(|r| r["run"]["holder"]["id"] == id.as_str()).count();
+		assert_eq!(agent["agent"]["active_runs"], holds, "{id} counts its runs wrongly");
+		assert!(agent["agent"]["max_concurrent_runs"].as_u64() >= Some(holds as u64), "{id} holds too much");
+	}
+	for run in &active {
+		let item = &by_item[run["run"]["work_item_id"].as_str().unwrap()]["item"];
+		assert_eq!(item["run_id"], run["run"]["id"], "a run is active and its work item does not know it");
+		assert_eq!(item["status"], "working");
+	}
+	for (id, doc) in &by_item {
+		let item = &doc["item"];
+		assert_eq!(item["status"] == "working", !item["run_id"].is_null(), "{id}");
+		let mut fences: Vec<u64> = runs.iter().filter(|r| r["run"]["work_item_id"] == id.as_str()).map(fence).collect();
+		fences.sort_unstable();
+		assert!(fences.iter().copied().eq(1..=fences.len() as u64), "{id} has fences {fences:?}");
+		let open_child =
+			by_item.values().any(|d| d["item"]["parent_id"] == id.as_str() && d["item"]["closed_at"].is_null());
+		assert!(item["closed_at"].is_null() || !open_child, "{id} closed and left a child open");
+		if item["status"] != "queued" {
+			continue;
+		}
+		let blocked = item["blocked_by"].as_array().into_iter().flatten();
+		let blocked =
+			blocked.map(|b| &by_item[b.as_str().unwrap()]["item"]["status"]).any(|status| status != "completed");
+		let early =
+			doc["ready_ms"].as_i64() > Some(now) || item["not_before"].as_str().is_some_and(|at| later(at, now));
+		let agent = &by_agent[item["assignee"]["id"].as_str().unwrap()]["agent"];
+		let full = agent["active_runs"].as_u64() >= agent["max_concurrent_runs"].as_u64();
+		let expected: Vec<&str> = [(blocked, "blocked"), (early, "not_before"), (full, "capacity")]
+			.into_iter()
+			.filter_map(|(on, name)| on.then_some(name))
+			.collect();
+		let mut holds: Vec<&str> = item["holds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+		holds.sort_by_key(|h| ["blocked", "not_before", "capacity"].iter().position(|name| name == h));
+		assert_eq!(holds, expected, "{id} is held for the wrong reasons");
+		assert_eq!(doc["candidates"].as_array().unwrap().is_empty(), !expected.is_empty(), "{id} has the wrong offer");
+	}
+	let workspaces = guild.all("workspaces").await?;
+	let sequence = |event: &Value| event["event"]["sequence"].as_str().unwrap().parse::<u64>().unwrap();
+	assert!(events.iter().map(sequence).eq(1..=workspaces[0]["sequence"].as_u64().unwrap()), "the order has a gap");
+	Ok(())
+}
+
+fn number(sequence: Sequence) -> u64 {
+	String::from(sequence).parse().unwrap()
+}
+
+fn fence(run: &Value) -> u64 {
+	run["run"]["fence"].as_u64().unwrap()
+}
+
+fn later(at: &str, now: i64) -> bool {
+	at.parse::<jiff::Timestamp>().unwrap().as_millisecond() > now
+}

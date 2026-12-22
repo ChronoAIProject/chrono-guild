@@ -18,6 +18,9 @@ use serde_json::Value;
 
 use crate::store::{Doc, Scalar};
 
+/// How long a repeated request gets the first answer.
+pub const REPLAY_MS: i64 = 7 * 86_400_000;
+
 pub fn within(workspace: &WorkspaceId, rest: impl std::fmt::Display) -> String {
 	format!("{workspace}/{rest}")
 }
@@ -30,9 +33,12 @@ pub fn word(value: impl Serialize) -> String {
 }
 
 macro_rules! docs {
-	($($doc:ident $name:literal, |$d:ident| $key:expr, [$($field:literal => $value:expr),*];)*) => {$(
+	(@together) => { true };
+	(@) => { false };
+	($($doc:ident $name:literal $($together:ident)?, |$d:ident| $key:expr, [$($field:literal => $value:expr),*];)*) => {$(
 		impl Doc for $doc {
 			const NAME: &'static str = $name;
+			const TOGETHER: bool = docs!(@$($together)?);
 
 			fn key(&self) -> String {
 				let $d = self;
@@ -58,6 +64,9 @@ pub struct WorkspaceDoc {
 	pub workspace: Workspace,
 	pub sequence: u64,
 	pub items: u64,
+	/// Rises with every write. The database drops a write that changes nothing, and then two
+	/// transactions would not notice each other.
+	pub writes: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -123,6 +132,7 @@ pub struct ItemDoc {
 	/// Extra full allowances that people granted, by the reason that stopped it.
 	pub passes: BTreeMap<String, u32>,
 	/// On a root, how many of its spend allowances people were told are used up.
+	#[serde(default)]
 	pub spend_notices: u32,
 	/// Agents and members who are or were assignee, candidate or holder. It follows the agent, so an
 	/// agent that moves to another runtime takes its past along.
@@ -137,6 +147,7 @@ pub struct RunDoc {
 	pub run: Run,
 	pub lease_seconds: Option<u32>,
 	/// When its progress was last sent as an event.
+	#[serde(default)]
 	pub progress_sent_ms: i64,
 }
 
@@ -217,7 +228,7 @@ docs! {
 	WorkspaceDoc "workspaces", |d| d.workspace.id.to_string(), [
 		"prefix" => [format!("{}/{}", owner_key(&d.workspace.owner), d.workspace.key_prefix)]
 	];
-	MemberDoc "members", |d| within(&d.workspace_id, &d.member.subject), [
+	MemberDoc "members" together, |d| within(&d.workspace_id, &d.member.subject), [
 		"workspace" => [d.workspace_id.as_str()],
 		"id" => [d.member.id.as_str()]
 	];
@@ -227,13 +238,13 @@ docs! {
 		"deliver" => (d.connected || d.closing.is_some()).then_some(1),
 		"workspace" => d.connected.then(|| d.connection.workspace_id.as_str())
 	];
-	AgentDoc "agents", |d| within(&d.workspace_id, &d.agent.id), [
+	AgentDoc "agents" together, |d| within(&d.workspace_id, &d.agent.id), [
 		"workspace" => [d.workspace_id.as_str()],
 		"runtime" => [within(&d.workspace_id, &d.agent.runtime_id)],
 		"external" => [within(&d.workspace_id, format_args!("{}/{}", d.agent.runtime_id, d.agent.external_id))],
 		"owner" => match &d.agent.owner { AgentOwner::Member(id) => Some(id.as_str()), AgentOwner::Workspace => None }
 	];
-	ItemDoc "work_items", |d| within(&d.item.workspace_id, &d.item.id), [
+	ItemDoc "work_items" together, |d| within(&d.item.workspace_id, &d.item.id), [
 		"workspace" => [d.item.workspace_id.as_str()],
 		"key" => [within(&d.item.workspace_id, &d.item.key)],
 		"status" => [word(d.item.status)],
@@ -255,7 +266,7 @@ docs! {
 		"active_runtime" => (d.run.state == RunState::Active).then(|| d.run.runtime_id.as_ref().map(|id| within(&d.workspace_id, id))).flatten(),
 		"lease" => (d.run.state == RunState::Active).then(|| d.run.lease_expires_at.map(|t| t.0.as_millisecond())).flatten()
 	];
-	AskDoc "asks", |d| within(&d.workspace_id, &d.ask.id), [
+	AskDoc "asks" together, |d| within(&d.workspace_id, &d.ask.id), [
 		"item" => [d.ask.work_item_id.as_str()],
 		"open_to" => (d.ask.state == AskState::Open).then(|| party_id(&d.ask.to))
 	];
@@ -265,6 +276,8 @@ docs! {
 	];
 	EventDoc "events", |d| within(&d.event.workspaceid, String::from(d.event.sequence)), ["workspace" => [d.event.workspaceid.as_str()]];
 	AuditDoc "audit", |d| d.record.id.to_string(), ["workspace" => d.workspace_id.as_ref().map(|id| id.as_str())];
-	ReplayDoc "replays", |d| d.key.clone(), ["created" => [d.created_ms]];
+	ReplayDoc "replays", |d| d.key.clone(), [
+		"expires" => [Scalar::Time(d.created_ms + REPLAY_MS)]
+	];
 	IdentityEventDoc "identity_events", |d| d.event.event_id.clone(), [];
 }

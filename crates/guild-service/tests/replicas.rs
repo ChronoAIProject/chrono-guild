@@ -1,0 +1,343 @@
+//! What must hold when several replicas share one database and one of them can die at any moment.
+
+mod support;
+
+use std::{sync::atomic::Ordering, time::Duration};
+
+use guild_client::{
+	Error, Held,
+	contract::{ask::*, common::*, error::ErrorCode, ids::WorkItemId, lifecycle::Status, work::*},
+};
+use support::*;
+use tokio::task::JoinSet;
+
+fn submission() -> Submit {
+	let result = Submission { summary: "Done".into(), output: None };
+	Submit { result, artifacts: vec![], usage: None, continuation: None }
+}
+
+fn spent(spend_micros: u64) -> Option<Usage> {
+	Some(Usage { input_tokens: 0, output_tokens: 0, spend_micros })
+}
+
+fn beat() -> Heartbeat {
+	Heartbeat { lease_seconds: None, progress: None, percent: None, usage: None, continuation: None }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_conformance_check_passes_across_two_replicas() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let mut run = tokio::process::Command::new(env!("CARGO"));
+	run.args(["run", "-q", "--locked", "-p", "guild-conformance", "--", "--url", &guild.url]);
+	let run = run.output().await?;
+	assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_claims_through_both_replicas_give_one_run() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 50).await?;
+	for _ in 0..5 {
+		let item = office.assign(0).await?;
+		let mut claims = JoinSet::new();
+		for _ in 0..20 {
+			let (worker, workspace, id) = (office.worker(0), office.workspace.id.clone(), item.id.clone());
+			claims.spawn(async move { worker.claim_work_item(&workspace, &id, &claim(None), &random()).await });
+		}
+		let (won, lost): (Vec<_>, Vec<_>) = claims.join_all().await.into_iter().partition(Result::is_ok);
+		assert_eq!(won.len(), 1);
+		for refusal in lost {
+			assert_eq!(refusal.unwrap_err().code(), Some(ErrorCode::NotClaimable));
+		}
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_never_holds_more_than_its_limit() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 2).await?;
+	let mut claims = JoinSet::new();
+	for _ in 0..8 {
+		let item = office.assign(0).await?;
+		let (worker, workspace) = (office.worker(0), office.workspace.id.clone());
+		claims.spawn(async move { worker.claim_work_item(&workspace, &item.id, &claim(None), &random()).await });
+	}
+	assert_eq!(claims.join_all().await.iter().filter(|c| c.is_ok()).count(), 2);
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_key_sent_to_both_replicas_at_once_does_the_work_once() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
+	for _ in 0..5 {
+		let (key, task) = (random(), office.task(0));
+		let mut sent = JoinSet::new();
+		for replica in guild.replicas.iter().cycle().take(6) {
+			let person = client(&replica.url, "dev-person-alice");
+			let (workspace, task, key) = (office.workspace.id.clone(), task.clone(), key.clone());
+			sent.spawn(async move { person.create_work_item(&workspace, &task, &key).await });
+		}
+		let made: Vec<WorkItem> = sent.join_all().await.into_iter().collect::<Result<_, _>>()?;
+		assert!(made.iter().all(|item| *item == made[0]));
+	}
+	assert_eq!(guild.all("work_items").await?.len(), 5);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_replica_and_a_lost_worker_leave_work_that_others_finish() -> Outcome {
+	let mut guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
+	let item = office.assign(0).await?;
+	let worker = office.worker(0);
+	let first = worker.claim_work_item(&office.workspace.id, &item.id, &claim(Some(30)), &random()).await?;
+	guild.replicas[0].kill().await;
+	let mut key = random();
+	let second = until("the work is on offer again", 60, async || {
+		match worker.claim_work_item(&office.workspace.id, &item.id, &claim(None), &key).await {
+			Ok(briefing) => Ok(Some(briefing)),
+			Err(error) if error.code() == Some(ErrorCode::NotClaimable) => {
+				key = random();
+				Ok(None)
+			}
+			// The replica died with the request. Nobody knows whether it did the work, so the key stays.
+			Err(error) if error.repeat().is_some() => Ok(None),
+			Err(error) => Err(error.into()),
+		}
+	})
+	.await?;
+	assert_eq!(second.run.fence.0, first.run.fence.0 + 1);
+	assert_eq!(second.earlier_runs[0].state, RunState::Expired);
+	let (old, new) = (Held::from(&first), Held::from(&second));
+	let refusals = [
+		worker.heartbeat_run(&old, &beat()).await.err(),
+		worker.submit_run(&old, &submission(), &random()).await.err(),
+		worker
+			.release_run(
+				&old,
+				&Release { reason: String::new(), counts: true, continuation: None, usage: None },
+				&random(),
+			)
+			.await
+			.err(),
+	];
+	for refusal in refusals {
+		assert_eq!(refusal.as_ref().and_then(Error::code), Some(ErrorCode::StaleFence));
+	}
+	assert_eq!(worker.submit_run(&new, &submission(), &random()).await?.status, Status::Completed);
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+/// The only replica dies after it stored a batch and before anyone accepted it. The next one sends the
+/// same bytes under the same id, and then everything after them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_between_commit_and_send_loses_no_event() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let receiver = Receiver::start().await?;
+	let office = Office::open(&guild, &receiver, 1, 1).await?;
+	office.assign(0).await?;
+	settled(&guild, &office).await?;
+	receiver.accepts.store(false, Ordering::Relaxed);
+	let item = office.assign(0).await?;
+	let refused = until("a refused attempt", 10, async || {
+		Ok(receiver.attempts(&office.secret)?.into_iter().find(|(_, _, accepted)| !accepted))
+	})
+	.await?;
+	let last = office.assign(0).await?;
+	guild.replicas[0].kill().await;
+	receiver.accepts.store(true, Ordering::Relaxed);
+	guild.add().await?;
+	settled(&guild, &office).await?;
+	let attempts = receiver.attempts(&office.secret)?;
+	let repeated: Vec<_> = attempts.iter().filter(|(push, ..)| push.delivery_id == refused.0.delivery_id).collect();
+	assert!(repeated.len() > 1 && repeated.iter().all(|(_, body, _)| *body == refused.1));
+	for item in [item, last] {
+		assert!(delivered(&attempts).iter().any(|(_, subject)| *subject == item.id.to_string()));
+	}
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+/// Two reports that arrive together each see a tree below its limit. One of them must still notice.
+#[tokio::test(flavor = "multi_thread")]
+async fn reports_that_arrive_together_cannot_pass_a_limit_unseen() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 50).await?;
+	for _ in 0..5 {
+		let mut root = office.task(0);
+		root.limits.max_spend_micros_per_root = Some(100);
+		let root = office.person.create_work_item(&office.workspace.id, &root, &random()).await?;
+		let mut runs = vec![];
+		for _ in 0..4 {
+			let child = CreateWorkItem { parent_id: Some(root.id.clone()), ..office.task(0) };
+			let child = office.person.create_work_item(&office.workspace.id, &child, &random()).await?;
+			let run =
+				office.worker(0).claim_work_item(&office.workspace.id, &child.id, &claim(None), &random()).await?;
+			runs.push(Held::from(&run));
+		}
+		let mut reports = JoinSet::new();
+		for run in runs {
+			let worker = office.worker(0);
+			reports.spawn(async move { worker.heartbeat_run(&run, &Heartbeat { usage: spent(30), ..beat() }).await });
+		}
+		let ended: Vec<Run> = reports.join_all().await.into_iter().collect::<Result<_, _>>()?;
+		assert_eq!(ended.iter().filter(|r| r.state == RunState::Revoked).count(), 1);
+	}
+	guild.clean().await
+}
+
+/// Progress is sent every 2 seconds at most. The last word of a burst still arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_progress_of_a_burst_is_sent() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let receiver = Receiver::start().await?;
+	let office = Office::open(&guild, &receiver, 1, 1).await?;
+	let item = office.assign(0).await?;
+	let worker = office.worker(0);
+	let run = Held::from(&worker.claim_work_item(&office.workspace.id, &item.id, &claim(None), &random()).await?);
+	for (word, wait) in [("one", 0), ("two", 0), ("two", 2100), ("two", 2100)] {
+		tokio::time::sleep(Duration::from_millis(wait)).await;
+		worker.heartbeat_run(&run, &Heartbeat { progress: Some(word.into()), ..beat() }).await?;
+	}
+	settled(&guild, &office).await?;
+	let sent = guild.all("events").await?;
+	let words: Vec<_> = sent.iter().filter_map(|e| e["event"]["data"]["progress"]["message"].as_str()).collect();
+	assert_eq!(words, ["one", "two"]);
+	guild.clean().await
+}
+
+/// Two work items stop at one crossing. A person lets both go on, and the root gets one more allowance.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_answers_to_one_crossing_raise_the_limit_once() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 50).await?;
+	let (workspace, worker) = (&office.workspace.id, office.worker(0));
+	let mut root = office.task(0);
+	root.limits.max_spend_micros_per_root = Some(100);
+	let root = office.person.create_work_item(workspace, &root, &random()).await?;
+	let mut runs = vec![];
+	for _ in 0..3 {
+		let child = CreateWorkItem { parent_id: Some(root.id.clone()), ..office.task(0) };
+		let child = office.person.create_work_item(workspace, &child, &random()).await?;
+		runs.push((child.id.clone(), worker.claim_work_item(workspace, &child.id, &claim(None), &random()).await?));
+	}
+	let report = async |n: usize, micros| {
+		worker.heartbeat_run(&Held::from(&runs[n].1), &Heartbeat { usage: spent(micros), ..beat() }).await
+	};
+	assert_eq!(report(0, 100).await?.state, RunState::Revoked);
+	assert_eq!(report(1, 1).await?.state, RunState::Revoked);
+	for (item, _) in &runs[..2] {
+		let item = office.person.get_work_item(workspace, item.as_str()).await?;
+		let Some(WaitFor::Decision { ask_id }) = item.waiting_for else { return Err("nobody was asked".into()) };
+		let answer = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
+		office.person.answer_ask(workspace, &ask_id, &AnswerAsk { answer, usage: None }, &random()).await?;
+	}
+	assert_eq!(report(2, 98).await?.state, RunState::Active);
+	assert_eq!(report(2, 99).await?.state, RunState::Revoked);
+	guild.clean().await
+}
+
+/// Everyone does random things at once. Then every rule about the stored records must still hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn random_work_at_once_keeps_every_record_consistent() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let receiver = Receiver::start().await?;
+	let office = std::sync::Arc::new(Office::open(&guild, &receiver, 3, 2).await?);
+	let mut people = JoinSet::new();
+	let ends = tokio::time::Instant::now() + Duration::from_secs(12);
+	for _ in 0..10 {
+		let office = office.clone();
+		people.spawn(async move {
+			let mut held: Vec<(usize, WorkItemId, Held)> = vec![];
+			while tokio::time::Instant::now() < ends {
+				let outcome = act(&office, &mut held).await;
+				if let Err(error) = outcome
+					&& !matches!(error.code(), Some(code) if code != ErrorCode::Internal)
+				{
+					return Err(error);
+				}
+			}
+			Ok(())
+		});
+	}
+	people.join_all().await.into_iter().collect::<Result<Vec<()>, _>>()?;
+	settled(&guild, &office).await?;
+	check_records(&guild).await?;
+	let sent = delivered(&receiver.attempts(&office.secret)?);
+	let stored = guild.all("events").await?.len();
+	assert!(sent.windows(2).all(|pair| pair[0].0 < pair[1].0), "events arrived out of order");
+	assert!(stored > 200 && sent.len() > stored / 2, "{stored} events, {} sent", sent.len());
+	guild.clean().await
+}
+
+async fn act(office: &Office, held: &mut Vec<(usize, WorkItemId, Held)>) -> Result<(), Error> {
+	let workspace = &office.workspace.id;
+	let agent = pick(3);
+	let key = random();
+	match pick(12) {
+		0..3 => {
+			let mut task = office.task(agent);
+			task.priority = [Priority::Low, Priority::Normal, Priority::Urgent][pick(3)];
+			if pick(3) == 0 {
+				let at = jiff::Timestamp::now() + Duration::from_millis(pick(1500) as u64);
+				task.not_before = Some(Timestamp(at.round(jiff::Unit::Millisecond).unwrap()));
+			}
+			if pick(4) == 0 {
+				let open = office.person.list_work_items(workspace, &Default::default()).await?.items;
+				task.blocked_by = open.get(pick(open.len().max(1))).map(|item| item.id.clone()).into_iter().collect();
+			}
+			office.person.create_work_item(workspace, &task, &key).await?;
+		}
+		3..7 => {
+			let query = WorkItemQuery { claimable: Some(true), ..Default::default() };
+			let open = office.worker(agent).list_work_items(workspace, &query).await?.items;
+			if !open.is_empty() {
+				let item = &open[pick(open.len())].id;
+				let run = office.worker(agent).claim_work_item(workspace, item, &claim(None), &key).await?;
+				held.push((agent, item.clone(), Held::from(&run)));
+			}
+		}
+		7 => {
+			let items = office.person.list_work_items(workspace, &Default::default()).await?.items;
+			if !items.is_empty() {
+				let item = &items[pick(items.len())].id;
+				if pick(2) == 0 {
+					let close = Close { outcome: CloseAs::Canceled, reason: String::new() };
+					office.person.close_work_item(workspace, item, &close, &key).await?;
+				} else {
+					let to = Some(Assignee::Agent(office.agents[agent].id.clone()));
+					let assign = Assign { assignee: to, note: String::new() };
+					office.person.assign_work_item(workspace, item, &assign, &key).await?;
+				}
+			}
+		}
+		_ if held.is_empty() => {}
+		choice => {
+			let (agent, item, run) = held.swap_remove(pick(held.len()));
+			let worker = office.worker(agent);
+			match choice {
+				8 => {
+					let child = CreateWorkItem { parent_id: Some(item), ..office.task(agent) };
+					worker.during(&run).create_work_item(workspace, &child, &key).await?;
+				}
+				9 => {
+					worker.heartbeat_run(&run, &Heartbeat { usage: spent(pick(9) as u64), ..beat() }).await?;
+					held.push((agent, item, run));
+				}
+				10 => {
+					let release = Release { reason: String::new(), counts: false, continuation: None, usage: None };
+					worker.release_run(&run, &release, &key).await?;
+				}
+				_ => {
+					worker.submit_run(&run, &submission(), &key).await?;
+				}
+			}
+		}
+	}
+	Ok(())
+}

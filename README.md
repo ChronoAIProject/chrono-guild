@@ -33,7 +33,7 @@ The contract is Rust code in `crates/guild-contract`. The files in `spec/` that 
 
 ```sh
 scripts/check.sh --write   # format, regenerate spec/, then run every check
-scripts/check.sh           # what CI runs
+scripts/check.sh           # what CI runs. It starts MongoDB in Docker
 ```
 
 ## Licence

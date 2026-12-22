@@ -13,6 +13,8 @@ Deliverable B lands as small pull requests. Each one leaves `main` working. The 
 
 ## What the tests must prove
 
+`tests/replicas.rs` and `tests/failover.rs` in the service prove the rows about claims, crashes, repeated delivery and the write rate, on real processes. The conformance checks also run there, with every request going to the other replica than the one before.
+
 They use a real MongoDB and a real Valkey. Those marked with a star run at least two replicas.
 
 | Test | Passes when |

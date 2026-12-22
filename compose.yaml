@@ -1,0 +1,20 @@
+# What the service needs, for development and tests on this machine. Nothing here is kept.
+name: chrono-guild
+services:
+  mongodb:
+    image: mongo:8.0
+    command: >-
+      mongod --replSet guild --bind_ip_all --port 28200 --wiredTigerCacheSizeGB 0.5
+      --setParameter transactionLifetimeLimitSeconds=10
+    ports: ["127.0.0.1:28200:28200"]
+    mem_limit: 2g
+    tmpfs: ["/data/db", "/data/configdb"]
+    healthcheck:
+      # Starts the replica set on the first run and is healthy once it accepts writes.
+      test: >-
+        mongosh --quiet --port 28200 --eval
+        'try { rs.status() } catch { rs.initiate({ _id: "guild", members: [{ _id: 0, host: "127.0.0.1:28200" }] }) };
+        quit(db.hello().isWritablePrimary ? 0 : 1)'
+      interval: 2s
+      timeout: 10s
+      retries: 30

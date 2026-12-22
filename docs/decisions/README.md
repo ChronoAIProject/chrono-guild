@@ -10,3 +10,4 @@ Each record says what was decided, why, and what would change it. Number 8 is a 
 6. [Require Valkey beside MongoDB](0006-valkey.md)
 7. [One lasting identity for each agent](0007-lasting-agents.md)
 8. [Erase a person's data](0008-erase-a-person.md)
+9. [Store documents as JSON beside the fields we search](0009-stored-documents.md)

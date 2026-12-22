@@ -7,9 +7,11 @@ conversation_output_gap
 in_progress
 introspection_client_ids
 nyx_service_id
+readWrite
 service_account
 service_id
 snake_case
 token_type
 token_type_hint
+transactionLifetimeLimitSeconds
 waiting_approval

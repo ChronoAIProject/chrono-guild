@@ -19,6 +19,8 @@ allow = [
 	"Zlib",
 ]
 private = { ignore = true }
+# Public domain. The MongoDB driver's macros use it while they compile.
+exceptions = [{ crate = "tiny-keccak", allow = ["CC0-1.0"] }]
 
 [bans]
 multiple-versions = "warn"

@@ -70,6 +70,7 @@ async fn leases(app: &Shared) -> Result<(), Fault> {
 	let due: Vec<RunDoc> = look.tx.find(due).await?;
 	drop(look);
 	for seen in due {
+		let _turn = app.turns.take(seen.workspace_id.as_str()).await;
 		let mut cx = Cx::begin(app, None).await?;
 		cx.load_workspace(seen.workspace_id.as_str()).await?;
 		let Some(run) = cx.tx.get::<RunDoc>(&seen.key()).await? else { continue };
@@ -88,6 +89,7 @@ async fn wakes(app: &Shared) -> Result<(), Fault> {
 	let due: Vec<ItemDoc> = look.tx.find(due).await?;
 	drop(look);
 	for doc in due {
+		let _turn = app.turns.take(doc.item.workspace_id.as_str()).await;
 		let mut cx = Cx::begin(app, None).await?;
 		cx.load_workspace(doc.item.workspace_id.as_str()).await?;
 		cx.recheck.insert(doc.key());

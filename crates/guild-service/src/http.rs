@@ -27,15 +27,17 @@ use crate::{
 	auth::Caller,
 	cx::{Call, Cx, Reply},
 	docs::*,
-	fault::{Fault, refuse},
+	fault::{Fault, refuse, unavailable},
 	identity, org,
 	vault::{random, sha256},
 	work,
 };
 
 const MAX_BODY: usize = 1 << 20;
-const REPLAY_MS: i64 = 7 * 86_400_000;
-const TRIES: u32 = 12;
+/// How long one request may wait for its turn and start again.
+const LONGEST_TRY: Duration = Duration::from_secs(10);
+const FIRST_WAIT: Duration = Duration::from_millis(2);
+const LONGEST_WAIT: Duration = Duration::from_millis(50);
 
 macro_rules! operations {
 	($($id:literal => $handler:path,)*) => {
@@ -91,8 +93,9 @@ async fn health(_: &mut Cx<'_>) -> Result<Reply, Fault> {
 
 async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if *cx.app.draining.borrow() {
-		return Err(refuse(ErrorCode::Unavailable, "This replica is draining."));
+		return Err(unavailable("This replica is draining."));
 	}
+	cx.app.store.ping().await?;
 	Reply::json(200, &Readiness { status: ReadinessStatus::Ready })
 }
 
@@ -169,14 +172,23 @@ async fn run(
 		return Err(refusal);
 	}
 	let replay = replay_key(&call)?;
-	let mut wait = Duration::from_millis(5);
-	for _ in 0..TRIES {
+	let gives_up = Instant::now() + LONGEST_TRY;
+	let mut wait = FIRST_WAIT;
+	let mut turn = None;
+	loop {
+		// A heartbeat seldom touches what others write, so it goes ahead of the queue once.
+		let queues = operation.method != Method::Get && (operation.id != "heartbeatRun" || wait > FIRST_WAIT);
+		if let Some(workspace) = call.path.get("workspace_id").filter(|_| queues && turn.is_none()) {
+			let in_time = tokio::time::timeout_at(gives_up.into(), app.turns.take(workspace)).await;
+			turn = Some(in_time.map_err(|_| unavailable("Too many changes are waiting. Try again."))?);
+		}
 		match attempt(app, &call, replay.as_ref()).await {
-			Err(Fault::Conflict) => {
-				let jitter = u64::from(random::<1>()[0]) * wait.as_millis() as u64 / 255;
-				tokio::time::sleep(wait + Duration::from_millis(jitter)).await;
-				wait = (wait * 2).min(Duration::from_millis(200));
+			Err(Fault::Conflict) if Instant::now() < gives_up => {
+				let jitter = u64::from(random::<1>()[0]) * wait.as_micros() as u64 / 255;
+				tokio::time::sleep(Duration::from_micros(jitter)).await;
+				wait = (wait * 2).min(LONGEST_WAIT);
 			}
+			Err(Fault::Conflict) => return Err(unavailable("Too many changes happened at once. Try again.")),
 			Err(fault) => {
 				if operation.person {
 					record_denial(app, &call).await?;
@@ -186,7 +198,6 @@ async fn run(
 			Ok(reply) => return Ok(reply),
 		}
 	}
-	Err(refuse(ErrorCode::Unavailable, "Too many changes happened at once. Try again."))
 }
 
 struct ReplayKey {

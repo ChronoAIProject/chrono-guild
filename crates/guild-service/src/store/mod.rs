@@ -2,6 +2,9 @@
 //! use, so the database never has to understand a product's own data.
 
 mod memory;
+mod mongo;
+
+use std::collections::BTreeMap;
 
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -9,6 +12,9 @@ use crate::fault::Fault;
 
 pub trait Doc: Serialize + DeserializeOwned {
 	const NAME: &'static str;
+	/// Rules about one document of this kind depend on others in the same workspace. A transaction that
+	/// writes one must also write the workspace document, or two could each miss what the other did.
+	const TOGETHER: bool;
 
 	fn key(&self) -> String;
 
@@ -20,6 +26,8 @@ pub trait Doc: Serialize + DeserializeOwned {
 pub enum Scalar {
 	Int(i64),
 	Text(String),
+	/// Milliseconds since 1970. The database deletes what is past its `expires`.
+	Time(i64),
 }
 
 impl From<i64> for Scalar {
@@ -79,10 +87,45 @@ impl Query {
 #[derive(Clone)]
 pub enum Store {
 	Memory(memory::Memory),
+	Mongo(mongo::Mongo),
 }
 
-pub enum Tx {
+/// Writes stay here until the commit, which sends them all at once. So the database locks a document
+/// for one round trip only, and a replica that dies halfway almost never leaves one locked.
+pub struct Tx {
+	backend: Backend,
+	written: Tables,
+	/// It wrote a document whose kind is [`Doc::TOGETHER`].
+	pub wrote_together: bool,
+}
+
+enum Backend {
 	Memory(memory::MemoryTx),
+	Mongo(Box<mongo::MongoTx>),
+}
+
+struct Row {
+	index: Vec<(&'static str, Scalar)>,
+	body: String,
+}
+
+type Table = BTreeMap<String, Row>;
+type Tables = BTreeMap<&'static str, Table>;
+
+impl Row {
+	fn matches(&self, term: &Term) -> bool {
+		let values = |field: &'static str| self.index.iter().filter(move |(name, _)| *name == field).map(|(_, v)| v);
+		match term {
+			Term::Is(field, wanted) => values(field).any(|v| v == wanted),
+			Term::AtMost(field, most) => values(field).any(|v| matches!(v, Scalar::Int(i) if i <= most)),
+		}
+	}
+}
+
+impl Query {
+	fn fits(&self, key: &str, row: &Row) -> bool {
+		self.after_key.as_deref().is_none_or(|after| key > after) && self.terms.iter().all(|term| row.matches(term))
+	}
 }
 
 impl Store {
@@ -90,40 +133,75 @@ impl Store {
 		Self::Memory(memory::Memory::default())
 	}
 
-	pub async fn begin(&self) -> Result<Tx, Fault> {
+	pub async fn mongodb(url: &str, database: &str) -> Result<Self, String> {
+		Ok(Self::Mongo(mongo::Mongo::connect(url, database).await?))
+	}
+
+	pub async fn ping(&self) -> Result<(), Fault> {
 		match self {
-			Self::Memory(store) => Ok(Tx::Memory(store.begin().await)),
+			Self::Memory(_) => Ok(()),
+			Self::Mongo(store) => store.ping().await,
 		}
+	}
+
+	pub async fn begin(&self) -> Result<Tx, Fault> {
+		let backend = match self {
+			Self::Memory(store) => Backend::Memory(store.begin().await),
+			Self::Mongo(store) => Backend::Mongo(Box::new(store.begin().await?)),
+		};
+		Ok(Tx { backend, written: Tables::new(), wrote_together: false })
 	}
 }
 
 impl Tx {
 	pub async fn get<D: Doc>(&mut self, key: &str) -> Result<Option<D>, Fault> {
-		let body = match self {
-			Self::Memory(tx) => tx.get(D::NAME, key),
+		if let Some(row) = self.written.get(D::NAME).and_then(|table| table.get(key)) {
+			return decode(&row.body).map(Some);
+		}
+		let body = match &mut self.backend {
+			Backend::Memory(tx) => tx.get(D::NAME, key),
+			Backend::Mongo(tx) => tx.get(D::NAME, key).await?,
 		};
 		body.map(|text| decode(&text)).transpose()
 	}
 
-	pub async fn find<D: Doc>(&mut self, query: Query) -> Result<Vec<D>, Fault> {
-		let bodies = match self {
-			Self::Memory(tx) => tx.find(D::NAME, &query),
+	pub async fn find<D: Doc>(&mut self, mut query: Query) -> Result<Vec<D>, Fault> {
+		let empty = Table::new();
+		let written = self.written.get(D::NAME).unwrap_or(&empty);
+		let limit = query.limit.unwrap_or(usize::MAX);
+		// A stored document may no longer fit after a write here, so ask for as many more.
+		query.limit = query.limit.map(|limit| limit + written.len());
+		let stored = match &mut self.backend {
+			Backend::Memory(tx) => tx.find(D::NAME, &query),
+			Backend::Mongo(tx) => tx.find(D::NAME, &query).await?,
 		};
-		bodies.iter().map(|text| decode(text)).collect()
+		let mut found: BTreeMap<&str, &str> = stored.iter().map(|(key, body)| (&**key, &**body)).collect();
+		for (key, row) in written {
+			if query.fits(key, row) {
+				found.insert(key, &row.body);
+			} else {
+				found.remove(&**key);
+			}
+		}
+		found.into_values().take(limit).map(decode).collect()
 	}
 
 	pub async fn put<D: Doc>(&mut self, doc: &D) -> Result<(), Fault> {
 		let body = serde_json::to_string(doc).map_err(Fault::internal)?;
-		match self {
-			Self::Memory(tx) => tx.put(D::NAME, doc.key(), doc.index(), body),
-		}
+		self.wrote_together |= D::TOGETHER;
+		self.written.entry(D::NAME).or_default().insert(doc.key(), Row { index: doc.index(), body });
 		Ok(())
+	}
+
+	pub fn wrote(&self) -> bool {
+		!self.written.is_empty()
 	}
 
 	/// Nothing is visible to anyone else before this returns. Dropping a transaction discards it.
 	pub async fn commit(self) -> Result<(), Fault> {
-		match self {
-			Self::Memory(tx) => tx.commit(),
+		match self.backend {
+			Backend::Memory(tx) => tx.commit(self.written),
+			Backend::Mongo(tx) => tx.commit(self.written).await?,
 		}
 		Ok(())
 	}
@@ -131,4 +209,48 @@ impl Tx {
 
 fn decode<D: Doc>(text: &str) -> Result<D, Fault> {
 	serde_json::from_str(text).map_err(Fault::internal)
+}
+
+#[cfg(test)]
+mod tests {
+	use serde::Deserialize;
+
+	use super::*;
+
+	#[derive(Serialize, Deserialize, PartialEq, Debug)]
+	struct Note(String, i64);
+
+	impl Doc for Note {
+		const NAME: &'static str = "notes";
+		const TOGETHER: bool = false;
+
+		fn key(&self) -> String {
+			self.0.clone()
+		}
+
+		fn index(&self) -> Vec<(&'static str, Scalar)> {
+			vec![("rank", self.1.into())]
+		}
+	}
+
+	fn note(key: &str, rank: i64) -> Note {
+		Note(key.into(), rank)
+	}
+
+	#[tokio::test]
+	async fn a_transaction_sees_its_own_writes_in_order_and_within_the_limit() {
+		let store = Store::memory();
+		let mut tx = store.begin().await.unwrap();
+		for (key, rank) in [("a", 1), ("c", 1), ("d", 1), ("e", 2)] {
+			tx.put(&note(key, rank)).await.unwrap();
+		}
+		tx.commit().await.unwrap();
+		let mut tx = store.begin().await.unwrap();
+		tx.put(&note("a", 2)).await.unwrap();
+		tx.put(&note("b", 1)).await.unwrap();
+		let first = Query::default().is("rank", 1).limit(2);
+		assert_eq!(tx.find::<Note>(first.clone()).await.unwrap(), [note("b", 1), note("c", 1)]);
+		assert_eq!(tx.find::<Note>(first.after(Some("c".into()))).await.unwrap(), [note("d", 1)]);
+		assert_eq!(tx.get::<Note>("a").await.unwrap(), Some(note("a", 2)));
+	}
 }

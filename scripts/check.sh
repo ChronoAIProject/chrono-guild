@@ -6,6 +6,7 @@ if [ "${1:-}" = "--write" ]; then
 	cargo fmt --all
 	cargo run -q -p guild-contract --features spec --bin spec
 fi
+docker compose up -d --wait
 cargo fmt --all --check
 cargo clippy -q --workspace --all-targets --all-features --locked -- -D warnings
 cargo test -q --workspace --all-features --locked

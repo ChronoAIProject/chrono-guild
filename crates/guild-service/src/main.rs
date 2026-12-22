@@ -18,7 +18,8 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-	/// Serve the core operations from memory with development sign-in. Everything is lost on exit.
+	/// Serve the core operations with development sign-in, for one machine. Without a database,
+	/// everything is lost on exit.
 	Mock {
 		#[arg(long, env = "GUILD_LISTEN", default_value = "127.0.0.1:28280")]
 		listen: SocketAddr,
@@ -37,6 +38,11 @@ enum Command {
 			hide_env_values = true
 		)]
 		identity_secret: String,
+		/// Keep the data in this MongoDB replica set. Several mocks may share it.
+		#[arg(long, env = "GUILD_MONGODB_URL", hide_env_values = true)]
+		mongodb_url: Option<String>,
+		#[arg(long, env = "GUILD_MONGODB_DATABASE", default_value = "guild")]
+		mongodb_database: String,
 	},
 }
 
@@ -44,14 +50,20 @@ enum Command {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let filter = tracing_subscriber::EnvFilter::try_from_env("GUILD_LOG").unwrap_or_else(|_| "info".into());
 	tracing_subscriber::fmt().json().with_env_filter(filter).with_writer(std::io::stderr).init();
-	let Args { command: Command::Mock { listen, signing_secret, push_to, identity_secret } } = Args::parse();
+	let Args {
+		command: Command::Mock { listen, signing_secret, push_to, identity_secret, mongodb_url, mongodb_database },
+	} = Args::parse();
 	if let Some(secret) = &signing_secret {
 		Secret::parse(secret)?;
 	}
 	if !listen.ip().is_loopback() {
 		tracing::warn!("the mock believes any caller, and it listens beyond this machine");
 	}
-	let mut app = App::new(Store::memory(), Identity::Development, &[0; 32], PushPolicy::Local);
+	let store = match mongodb_url {
+		Some(url) => Store::mongodb(&url, &mongodb_database).await?,
+		None => Store::memory(),
+	};
+	let mut app = App::new(store, Identity::Development, &[0; 32], PushPolicy::Local);
 	app.identity_secret = Some(identity_secret);
 	app.fixed_signing_secret = signing_secret;
 	let app = Arc::new(app);

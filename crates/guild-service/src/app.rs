@@ -10,6 +10,7 @@ use crate::{
 	auth::Identity,
 	fault::Fault,
 	store::Store,
+	turns::Turns,
 	vault::{Vault, signing_secret},
 };
 
@@ -26,6 +27,7 @@ pub struct App {
 	/// A commit in this process may have made something ready to send.
 	pub committed: Notify,
 	pub draining: watch::Sender<bool>,
+	pub turns: Turns,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +77,7 @@ impl App {
 			checks: Checks::from_contract(),
 			committed: Notify::new(),
 			draining: watch::Sender::new(false),
+			turns: Turns::default(),
 		}
 	}
 
@@ -137,15 +140,27 @@ impl Checks {
 		check(self.bodies.get(operation), body)
 	}
 
+	fn target(&self, schema: &Value) -> Option<&Value> {
+		schema["$ref"].as_str().and_then(|path| self.document.pointer(path.trim_start_matches('#')))
+	}
+
+	/// Whether the value's tag, if the variant has one, names this variant.
+	fn may_be(&self, variant: &Value, value: &Value) -> bool {
+		let variant = self.target(variant).unwrap_or(variant);
+		let mut fields = variant["properties"].as_object().into_iter().flatten();
+		fields.all(|(name, field)| field.get("const").is_none_or(|tag| value[name] == *tag))
+	}
+
 	/// Finds a field that the schema does not name. The schemas themselves allow more fields, because
 	/// clients must accept them in responses.
 	fn unknown(&self, schemas: &[&Value], value: &Value, at: &str) -> Option<String> {
 		let mut parts = Vec::new();
 		let mut open: Vec<&Value> = schemas.to_vec();
 		while let Some(schema) = open.pop() {
-			let target = schema["$ref"].as_str().and_then(|path| self.document.pointer(path.trim_start_matches('#')));
-			open.extend(target);
-			open.extend(["allOf", "anyOf", "oneOf"].iter().filter_map(|key| schema[*key].as_array()).flatten());
+			open.extend(self.target(schema));
+			open.extend(["allOf", "anyOf"].iter().filter_map(|key| schema[*key].as_array()).flatten());
+			let variants = schema["oneOf"].as_array().into_iter().flatten();
+			open.extend(variants.filter(|variant| self.may_be(variant, value)));
 			parts.push(schema);
 		}
 		match value {
