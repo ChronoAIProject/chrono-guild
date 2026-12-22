@@ -317,11 +317,13 @@ dependencies = [
 name = "guild-client"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "guild-contract",
  "reqwest",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

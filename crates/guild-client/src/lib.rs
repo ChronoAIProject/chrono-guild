@@ -1,8 +1,10 @@
 //! Calls Guild's core operations and checks the events that it pushes.
 //!
 //! The types are the contract's own, in [`contract`]. This crate never retries, sleeps or starts a task.
-//! [`Error::repeat`] says when the same call may be sent again.
+//! [`Error::repeat`] says when the same call may be sent again. [`outbox`] keeps the calls that must not be
+//! lost.
 
+pub mod outbox;
 mod push;
 
 use std::time::Duration;
@@ -24,7 +26,7 @@ use guild_contract::{
 };
 pub use push::{Push, PushError, receive};
 use reqwest::{RequestBuilder, StatusCode, header::HeaderValue};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Guild said no.
 #[derive(Debug)]
@@ -116,7 +118,7 @@ impl std::fmt::Debug for Credential {
 }
 
 /// The run that a claim started. Every call about the run needs it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
 	pub workspace_id: WorkspaceId,
 	pub run_id: RunId,

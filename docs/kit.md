@@ -74,6 +74,20 @@ agent.during(&held).create_work_item(&workspace_id, &child, &other_key).await?;
 agent.submit_run(&held, &submission, &last_key).await?;
 ```
 
+Guild may be away when the work is done. So keep the last calls of a run in an outbox, and they survive a crash of your worker too.
+
+```rust
+let outbox = Outbox::open(Folder::open("/var/lib/worker/outbox")?).await?;
+outbox.keep(&agent_id, &held, Call::Submit(submission), &last_key).await?;
+let sent = outbox.send(&guild).await?;
+```
+
+- Call `send` again while `sent.again` has a value, and once after each start of your worker. Wait at least that long, and longer after each try.
+- `sent.failed` holds calls that Guild refused, and calls that waited for almost 7 days. They stay in every answer until you call `forget`. Nothing is dropped without your knowledge.
+- The calls of one run go in the order in which you kept them.
+- `Folder` writes files that only its user can read. They hold results in plain text. To use your own database, implement `outbox::Store`.
+- Do not put a claim in it. A claim that arrives late would start a run that nobody works on.
+
 Two answers need care. If `Error::ends_run` is true, stop the agent at once. After a successful heartbeat, also look at the run's `state` and stop unless it is `active`. [Workers](../spec/workers.md) has all the rules.
 
 ## Run the checks
