@@ -350,3 +350,62 @@ async fn the_metrics_page_shows_what_happened() -> Outcome {
 	assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
 	setup.guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_identity_assertions_count() -> Outcome {
+	let setup = Setup::new().await?;
+	let kid = setup.nyxid.key_id();
+	for (kind, counts) in [(None, true), (Some("JWT"), true), (Some("at+jwt"), false), (Some("other+jwt"), false)] {
+		let mut header = json!({ "alg": "RS256", "kid": kid });
+		if let Some(kind) = kind {
+			header["typ"] = kind.into();
+		}
+		let assertion = setup.nyxid.sign_under(&header, &NyxId::assertion_claims("alice"));
+		let (status, code) = setup.send(false, &[asserted(assertion)]).await?;
+		let expected = if counts { StatusCode::OK } else { StatusCode::UNAUTHORIZED };
+		assert_eq!(status, expected, "typ {kind:?}: {code}");
+	}
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_does_not_start_when_the_assertion_audience_is_the_service_id() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let start = tokio::process::Command::new(env!("CARGO_BIN_EXE_guild"))
+		.arg("serve")
+		.envs(nyxid.settings())
+		.env("GUILD_NYXID_SERVICE_ID", "guild-service")
+		.env("GUILD_NYXID_ASSERTION_AUDIENCE", " guild-service ")
+		.kill_on_drop(true)
+		.output();
+	let ended = tokio::time::timeout(Duration::from_secs(10), start).await??;
+	let said = String::from_utf8_lossy(&ended.stderr);
+	assert!(!ended.status.success() && said.contains("GUILD_NYXID_ASSERTION_AUDIENCE must differ"), "{said}");
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fields_that_nyxid_adds_change_nothing() -> Outcome {
+	let setup = Setup::new().await?;
+	let (nyxid, url) = (&setup.nyxid, &setup.guild.replicas[0].url);
+	let token = [bearer(nyxid.person("alice"))];
+	let answer = json!({
+		"active": true, "sub": "alice", "token_type": "access", "roles": [], "added": { "later": [1] },
+	});
+	nyxid.answer_instead(Some((200, &answer.to_string())));
+	assert_eq!(setup.send(false, &token).await?.0, StatusCode::OK);
+	nyxid.answer_instead(None);
+	nyxid.revoke("alice");
+	let event = json!({
+		"event_id": "added-1", "occurred_at": "2026-12-22T00:00:00Z", "event_type": "user.disabled",
+		"data": { "user_id": "alice", "added": true }, "added": { "later": [1] },
+	});
+	let (body, at) = (event.to_string(), jiff::Timestamp::now().as_second().to_string());
+	let signature = NyxId::event_signature(support::nyxid::EVENT_SECRET, &at, &body);
+	assert_eq!(nyxid.send_event(url, "added-1", &at, &signature, body).await?, StatusCode::NO_CONTENT);
+	until("the token is refused", 5, async || {
+		Ok((setup.send(false, &token).await?.0 == StatusCode::UNAUTHORIZED).then_some(()))
+	})
+	.await?;
+	setup.guild.clean().await
+}

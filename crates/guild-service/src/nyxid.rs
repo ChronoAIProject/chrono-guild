@@ -172,6 +172,10 @@ impl NyxId {
 	}
 
 	async fn assertion(&self, token: &str, everything: Option<&Everything>) -> Result<String, Fault> {
+		let broken = |_| refused("The assertion is not valid.");
+		if jsonwebtoken::decode_header(token).map_err(broken)?.typ.is_some_and(|kind| kind != "JWT") {
+			return Err(refused("Only an identity assertion counts here."));
+		}
 		let claims: AssertionClaims = self.claims(token, &self.settings.assertion_audience, everything).await?;
 		if claims.nyx_service_id != self.settings.service_id || claims.sub.is_empty() {
 			return Err(refused("The assertion was made for another service."));

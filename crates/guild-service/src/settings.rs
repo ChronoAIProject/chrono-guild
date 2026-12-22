@@ -137,12 +137,17 @@ impl Serve {
 		if clients.is_empty() {
 			tracing::warn!("GUILD_NYXID_CLIENTS is empty, so no person can sign in");
 		}
+		let service_id = filled("GUILD_NYXID_SERVICE_ID", self.nyxid_service_id)?;
+		let assertion_audience = filled("GUILD_NYXID_ASSERTION_AUDIENCE", self.nyxid_assertion_audience)?;
+		if assertion_audience == service_id {
+			return Err("GUILD_NYXID_ASSERTION_AUDIENCE must differ from GUILD_NYXID_SERVICE_ID".into());
+		}
 		let nyxid = nyxid::Settings {
 			audience: some(self.nyxid_audience).unwrap_or_else(|| issuer.clone()),
 			url,
 			issuer,
-			assertion_audience: filled("GUILD_NYXID_ASSERTION_AUDIENCE", self.nyxid_assertion_audience)?,
-			service_id: filled("GUILD_NYXID_SERVICE_ID", self.nyxid_service_id)?,
+			assertion_audience,
+			service_id,
 			client_id: filled("GUILD_NYXID_CLIENT_ID", self.nyxid_client_id)?,
 			client_secret: filled("GUILD_NYXID_CLIENT_SECRET", self.nyxid_client_secret)?,
 			clients,

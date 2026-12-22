@@ -24,7 +24,7 @@ Guild checks each token's signature against NyxID's published keys, and its issu
 | --- | --- |
 | Access token of a client | `token_type` is `access`. `client_id` is in the deployment's list of clients, which holds the web board, the runner and any product client that an administrator adds. NyxID says that the token still counts |
 | Access token with no `client_id` | Refused, with one exception. A service account's token has `sa` set and counts if the deployment lists that service account. |
-| Assertion from the proxy | `nyx_service_id` is the id of Guild's own service in NyxID. An assertion made for another service is refused |
+| Assertion from the proxy | `nyx_service_id` is the id of Guild's own service in NyxID. An assertion made for another service is refused. Guild accepts only identity assertions |
 | Agent key | NyxID's introspection says that it is active for Guild's service, and its id is tied to an agent in this workspace. Any other key is refused, and never counts as its owner |
 | Refresh, id, relay and forwarded tokens | Always refused |
 
