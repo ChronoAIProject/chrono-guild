@@ -2,15 +2,18 @@
 
 use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use guild_service::{
 	app::{App, PushPolicy},
 	auth::Identity,
+	keys::Keys,
+	kms::{GcpKms, KeyProvider, Local},
 	nyxid::{self, NyxId},
 	store::Store,
-	vault::Vault,
+	vault::{self, Vault},
 };
 use guild_valkey::{Rate, Valkey};
+use zeroize::Zeroizing;
 
 #[derive(Args)]
 pub struct Shared {
@@ -44,6 +47,89 @@ pub struct Shared {
 	max_replicas: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Provider {
+	Local,
+	GcpKms,
+}
+
+/// Which key wraps the data keys that seal secrets and stored answers.
+#[derive(Args)]
+struct KeySettings {
+	/// `local` takes the first of the master keys. `gcp-kms` never sees its key.
+	#[arg(long, env = "GUILD_KEY_PROVIDER", value_enum, default_value = "local")]
+	key_provider: Provider,
+	/// `<version>:<32 bytes in Base64>`, separated by commas. The first one wraps, and all of them open.
+	#[arg(long, env = "GUILD_MASTER_KEYS", hide_env_values = true)]
+	master_keys: Option<String>,
+	/// `projects/…/locations/…/keyRings/…/cryptoKeys/…`
+	#[arg(long, env = "GUILD_KMS_KEY", hide_env_values = true)]
+	kms_key: Option<String>,
+	/// Another key of the same kind that only opens, while one takes over from the other.
+	#[arg(long, env = "GUILD_KMS_KEY_PREVIOUS", hide_env_values = true)]
+	kms_key_previous: Option<String>,
+	/// Another address of the same service.
+	#[arg(long, env = "GUILD_KMS_ENDPOINT")]
+	kms_endpoint: Option<String>,
+	/// Set this when every replica runs with the new key settings. The new key then takes over.
+	#[arg(long, env = "GUILD_KEY_TAKE_OVER")]
+	key_take_over: bool,
+}
+
+/// Tells whether older keys are still needed.
+#[derive(Args)]
+pub struct Check {
+	#[command(flatten)]
+	keys: KeySettings,
+	#[arg(long, env = "GUILD_MONGODB_URL", hide_env_values = true)]
+	mongodb_url: String,
+	#[arg(long, env = "GUILD_MONGODB_DATABASE")]
+	mongodb_database: Option<String>,
+}
+
+impl Check {
+	/// Returns whether only the current key is needed.
+	pub async fn run(self) -> Result<bool, String> {
+		let keys = self.keys.open()?;
+		let store = Store::mongodb(&self.mongodb_url, self.mongodb_database.as_deref()).await?;
+		let left = keys.leftovers(&store).await?;
+		println!("values that a master key sealed itself: {}", left.old_format);
+		println!("values under data keys that another key made: {}", left.values);
+		println!("data keys that another key wrapped: {}", left.data_keys);
+		let clean = left == Default::default();
+		println!("{}", if clean { "Older keys can be removed." } else { "Keep the older keys." });
+		Ok(clean)
+	}
+}
+
+impl KeySettings {
+	fn open(self) -> Result<Keys, String> {
+		let some = |value: Option<String>| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+		let endpoint = some(self.kms_endpoint);
+		if endpoint.as_deref().is_some_and(|url| !is_safe(url)) {
+			return Err("GUILD_KMS_ENDPOINT must be an HTTPS address".into());
+		}
+		let kms = |setting: &str, name: Option<String>| -> Result<Option<Box<dyn KeyProvider>>, String> {
+			let Some(name) = some(name) else { return Ok(None) };
+			let key = GcpKms::new(&name, endpoint.as_deref()).map_err(|why| format!("{setting} {why}"))?;
+			Ok(Some(Box::new(key)))
+		};
+		let wrong = |why| format!("GUILD_MASTER_KEYS: {why}");
+		let master = some(self.master_keys).map(Zeroizing::new);
+		let raw = master.as_ref().map(|keys| vault::master_keys(keys)).transpose().map_err(wrong)?.unwrap_or_default();
+		let vault = master.map(|keys| Vault::parse(&keys)).transpose().map_err(wrong)?;
+		let mut others: Vec<Box<dyn KeyProvider>> =
+			raw.iter().map(|(_, key)| Box::new(Local::new(key)) as Box<dyn KeyProvider>).collect();
+		let current = match self.key_provider {
+			Provider::Local if others.is_empty() => return Err("GUILD_MASTER_KEYS is not set".into()),
+			Provider::Local => others.remove(0),
+			Provider::GcpKms => kms("GUILD_KMS_KEY", self.kms_key)?.ok_or("GUILD_KMS_KEY is not set")?,
+		};
+		others.extend(kms("GUILD_KMS_KEY_PREVIOUS", self.kms_key_previous)?);
+		Ok(Keys::new(current, others, vault, self.key_take_over))
+	}
+}
+
 #[derive(Args)]
 pub struct Serve {
 	#[arg(long, env = "GUILD_LISTEN", default_value = "0.0.0.0:8080")]
@@ -51,9 +137,8 @@ pub struct Serve {
 	/// Serves `/metrics`. Keep it inside the cluster.
 	#[arg(long, env = "GUILD_METRICS_LISTEN", default_value = "0.0.0.0:9090")]
 	pub metrics_listen: SocketAddr,
-	/// `<version>:<32 bytes in Base64>`, separated by commas. The first one seals new secrets.
-	#[arg(long, env = "GUILD_MASTER_KEYS", hide_env_values = true)]
-	master_keys: String,
+	#[command(flatten)]
+	keys: KeySettings,
 	/// Where NyxID answers.
 	#[arg(long, env = "GUILD_NYXID_URL")]
 	nyxid_url: String,
@@ -155,13 +240,13 @@ impl Serve {
 			service_accounts: list(self.nyxid_service_accounts),
 			operator_role: some(self.nyxid_operator_role),
 		};
-		let vault = Vault::parse(&self.master_keys).map_err(|why| format!("GUILD_MASTER_KEYS: {why}"))?;
+		let keys = self.keys.open()?;
 		let url = self.shared.mongodb_url.as_deref().ok_or("GUILD_MONGODB_URL is not set")?;
 		let valkey = self.shared.valkey()?.ok_or("GUILD_VALKEY_URL is not set")?;
 		let store = Store::mongodb(url, self.shared.mongodb_database.as_deref()).await?;
 		connect(&valkey).await;
 		let identity = Identity::NyxId(NyxId::new(nyxid, Some(valkey.clone()))?.into());
-		let mut app = App::new(store, identity, vault, PushPolicy::Public);
+		let mut app = App::new(store, identity, keys, PushPolicy::Public);
 		app.identity_secret = some(self.nyxid_event_secret);
 		app.share(Some(valkey), self.shared.rate(), self.shared.max_replicas);
 		Ok(app)
@@ -204,7 +289,9 @@ impl Shared {
 		if let Some(valkey) = &valkey {
 			connect(valkey).await;
 		}
-		let mut app = App::new(store, identity, Vault::new("mock", &key), PushPolicy::Local);
+		let keys = Keys::local(&key);
+		keys.load(&store).await?;
+		let mut app = App::new(store, identity, keys, PushPolicy::Local);
 		app.share(valkey, self.rate(), self.max_replicas);
 		Ok(app)
 	}

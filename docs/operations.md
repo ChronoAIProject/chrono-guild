@@ -9,7 +9,7 @@ This page is for people who build, deploy and operate Guild. It describes the de
 | MongoDB | Version 8.0 or later, as a replica set, because Guild uses transactions, bulk writes and change streams. The user needs `readWrite` on Guild's own database and nothing else. The connection string names that database. Guild runs no command that needs rights on the cluster. If a replica dies in the middle of a commit, its workspace can wait for `transactionLifetimeLimitSeconds`. The default is 60, and 10 is better where the provider lets you set it |
 | Valkey | Version 8.0, one shard with cluster mode off. Google Memorystore is supported. TLS, where Guild trusts the certificate authority that a setting gives. A user name and password. The user needs no administrative command. The memory policy `volatile-lru` fits, because every key has a TTL. Nothing needs to be on its disk |
 | Guild | Two or more replicas of one image, for amd64 |
-| Master keys | One or more versioned AES-256 keys that encrypt signing secrets |
+| A key for encryption | A symmetric key in Google Cloud KMS, or master keys from the environment. [Encryption at rest](#encryption-at-rest) says what it does |
 | NyxID | Issuer, audience and key address. The id of Guild's own service in NyxID. The list of clients whose tokens count, which of them are for people, and the list of service accounts. A confidential OAuth client for token checks. A shared secret for its events. The role that marks a platform administrator |
 | Network | Outgoing HTTPS for push. Long-lived streams through the load balancer |
 
@@ -18,12 +18,12 @@ This page is for people who build, deploy and operate Guild. It describes the de
 | Data | MongoDB | Valkey |
 | --- | --- | --- |
 | Work items, runs, fences, leases, asks | Authority | Never |
-| Idempotency results | Authority | Never |
 | Events, delivery positions, frozen batches | Authority | Never |
 | Members, connections, scopes | Authority | Never |
 | NyxID's answers | Never. NyxID is the authority | Copy for at most 60 seconds |
 | Clears that have not finished | Authority | Never |
-| Signing secrets | Encrypted | Never |
+| Signing secrets, idempotency results | Encrypted | Never |
+| Data keys | Wrapped | Never |
 | Rate limit counters | Never | Authority. Losing them allows one extra burst |
 
 ## Keys
@@ -31,6 +31,27 @@ This page is for people who build, deploy and operate Guild. It describes the de
 Every key is `guild:<environment>:v1:<use>:{<slot>}:<rest>`. The part in braces picks the hash slot. `v1` rises when a value's shape changes, so old and new replicas never read each other's format. Every key has a TTL.
 
 Keys and values never hold tokens, secrets, titles, goals, comments or results. Where a token must be a key, its SHA-256 is used.
+
+## Encryption at rest
+
+Guild encrypts signing secrets, and the answers that it keeps for repeated requests. It does this with a data key. The key provider wraps the data key, and MongoDB holds it only in that form.
+
+| Provider | Where the outside key is |
+| --- | --- |
+| `local` | In `GUILD_MASTER_KEYS`. This is the default, for development, tests and small installations |
+| `gcp-kms` | In Google Cloud KMS. Guild never sees it |
+
+**Calls to the key service.** A replica unwraps each data key once, when it starts or finds a new one. Requests cause no calls. A new data key is made every 30 days, and one more call wraps it. So there are about 12 data keys a year, and each start of a replica makes one call for each.
+
+**A new data key.** Each replica looks for data keys every 15 seconds. The first one that finds the newest key too old stores a new one under the next number. If two do this at once, MongoDB takes one, and the other replica uses that. The new key starts 10 minutes later, so every replica has it by then. A replica that meets an unknown key loads it at once. Older data keys stay and open what they sealed.
+
+**When the key service is away.** Replicas that run go on with the keys they hold, for as long as they run. Two things stop. A new replica does not become ready, so do not restart or scale during such an outage. And no new data key is made, so the current one serves longer. Everything catches up by itself.
+
+**Losing the outside key.** Nothing that it protects can be opened again. Every runtime then needs a new signing secret, and a repeated request no longer gets its first answer. Work items, runs and events are not affected. Protect the key against deletion.
+
+**The format.** A value is `v2.<data key>.<nonce>.<body>`. The version, the data key, the collection, the record, the field and the purpose are authenticated with it. Builds from before the data keys sealed with a master key directly, as `<version>.<nonce>.<body>`. Guild still reads that form, and [the deployment page](deployment.md#change-the-key-provider-or-the-key) says how to leave it.
+
+**Sealing again.** After a change of provider, key or format, a background job seals the older values again. It takes 25 at a time in one transaction, so it can stop at any moment. It also wraps the older data keys again. `guild_older_keys_needed` is 0 when nothing needs an older key, and the log says `no stored value needs an older key`. If a value cannot be opened, the log names its record and the metric stays at 1.
 
 ## Rate limits
 
@@ -128,6 +149,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 `/healthz` says that the process runs. `/readyz` answers `200` with `ready` or `degraded`, or `503`.
 
 - MongoDB does not answer, or the replica is draining: `503`. Decision 10 changes this to `200` with `degraded` while no replica reaches MongoDB, because `503` everywhere would also stop the heartbeats.
+- The data keys are not loaded: `503`. This happens only at the start. The log has one plain reason, such as `the sign-in to the key service failed`. It never has the name of a key or the words of the provider. The replica tries again every second.
 - NyxID does not answer: `200` with `degraded`.
 - Valkey does not answer: `200` with `degraded`. Every replica loses Valkey at the same moment, so `503` would turn a slow service into none.
 - At start, a replica waits up to 30 seconds for Valkey and then becomes ready as `degraded`. Wrong settings, such as a missing address, stop it at once.
@@ -146,6 +168,8 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer |
 | `guild_identity_events_ignored_total` | Events from NyxID of a kind that this version does not know |
 | `guild_identity_clear_seconds` | How long a clear took from the order to this replica |
+| `guild_key_service_calls_total`, by call and result | Calls to the cloud key service |
+| `guild_older_keys_needed` | 1 while a stored value or data key needs a key other than the current one |
 | `guild_shards_held` | How background work is split |
 | `guild_commit_to_send_seconds` | The delivery target |
 

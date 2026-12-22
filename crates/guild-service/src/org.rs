@@ -371,7 +371,8 @@ pub async fn create_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		updated_at: cx.time(),
 	};
 	let secret = cx.app.new_signing_secret();
-	let secrets = vec![SealedSecret { sealed: cx.app.vault.seal(&secret)?, expires_ms: None }];
+	let secrets =
+		vec![SealedSecret { sealed: cx.app.keys.seal::<RuntimeDoc>(runtime.id.as_str(), &secret)?, expires_ms: None }];
 	cx.tx.put(&RuntimeDoc { runtime: runtime.clone(), secrets }).await?;
 	let signing_secret = Some(IssuedSecret { secret, previous_expires_at: None });
 	Reply::json(201, &RuntimeAndSecret { runtime, signing_secret })

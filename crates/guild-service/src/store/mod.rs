@@ -55,6 +55,8 @@ pub enum Term {
 	OneOf(&'static str, Vec<Scalar>),
 	/// Has no such field, or a number below this one.
 	Before(&'static str, i64),
+	/// Has no such field.
+	Without(&'static str),
 }
 
 /// Results come in key order.
@@ -83,6 +85,11 @@ impl Query {
 
 	pub fn before(mut self, field: &'static str, value: i64) -> Self {
 		self.terms.push(Term::Before(field, value));
+		self
+	}
+
+	pub fn without(mut self, field: &'static str) -> Self {
+		self.terms.push(Term::Without(field));
 		self
 	}
 
@@ -132,6 +139,7 @@ impl Row {
 			Term::Is(field, wanted) => values(field).any(|v| v == wanted),
 			Term::AtMost(field, most) => values(field).any(|v| matches!(v, Scalar::Int(i) if i <= most)),
 			Term::OneOf(field, wanted) => values(field).any(|v| wanted.contains(v)),
+			Term::Without(field) => values(field).next().is_none(),
 			Term::Before(field, first) => !values(field).any(|v| matches!(v, Scalar::Int(i) if i >= first)),
 		}
 	}
@@ -201,6 +209,14 @@ impl Tx {
 			}
 		}
 		found.into_values().take(limit).map(decode).collect()
+	}
+
+	/// How many are stored, without what this transaction wrote.
+	pub async fn count<D: Doc>(&mut self, query: Query) -> Result<u64, Fault> {
+		match &mut self.backend {
+			Backend::Memory(tx) => Ok(tx.find(D::NAME, &query).len() as u64),
+			Backend::Mongo(tx) => tx.count(D::NAME, &query).await,
+		}
 	}
 
 	/// Takes a stored document before anything else. Everyone who writes it then has to wait, so a

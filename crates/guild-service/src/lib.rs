@@ -8,6 +8,8 @@ mod docs;
 mod fault;
 pub mod http;
 mod identity;
+pub mod keys;
+pub mod kms;
 pub mod nyxid;
 mod org;
 mod outage;

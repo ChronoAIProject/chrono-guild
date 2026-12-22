@@ -2,6 +2,7 @@
 
 #![allow(dead_code, reason = "each test file uses its own part")]
 
+pub mod kms;
 pub mod nyxid;
 
 use std::{
@@ -59,13 +60,24 @@ pub struct Replica {
 	pub metrics: String,
 	process: Child,
 	/// What it wrote to its log.
-	log: Arc<Mutex<Vec<String>>>,
+	pub log: Arc<Mutex<Vec<String>>>,
 }
 
 impl Replica {
 	/// Ends the process at once, like a lost machine.
 	pub async fn kill(&mut self) {
 		self.process.kill().await.unwrap();
+	}
+
+	/// Whether the process has ended by itself.
+	pub fn ended(&mut self) -> bool {
+		self.process.try_wait().is_ok_and(|status| status.is_some())
+	}
+
+	/// The status and the text of `/readyz`.
+	pub async fn readiness(&self) -> Outcome<(u16, String)> {
+		let answer = reqwest::get(format!("{}/readyz", self.url)).await?;
+		Ok((answer.status().as_u16(), answer.text().await?))
 	}
 
 	/// Its memory in MiB, and the processor time it has used.
@@ -335,6 +347,8 @@ pub struct Guild {
 	addresses: Arc<Mutex<Vec<String>>>,
 	pub settings: Vec<(&'static str, String)>,
 	command: &'static str,
+	/// Another build to run instead of this one.
+	pub program: Option<String>,
 }
 
 impl Guild {
@@ -353,6 +367,7 @@ impl Guild {
 			addresses,
 			settings,
 			command: "mock",
+			program: std::env::var("GUILD_TEST_PROGRAM").ok(),
 		};
 		for _ in 0..replicas {
 			guild.add().await?;
@@ -379,9 +394,44 @@ impl Guild {
 
 	/// Returns false if the process ended by itself.
 	async fn try_add(&mut self) -> Outcome<bool> {
+		let mut replica = self.launch()?;
+		let client = Client::new(reqwest::Client::new(), &replica.url, None);
+		let ready = async {
+			while client.get_readiness().await.is_err() {
+				if replica.ended() {
+					return false;
+				}
+				tokio::time::sleep(Duration::from_millis(50)).await;
+			}
+			true
+		};
+		let ready = tokio::time::timeout(Duration::from_secs(20), ready).await;
+		if !ready.map_err(|_| "guild is not ready after 20 s")? {
+			return Ok(false);
+		}
+		self.join(replica);
+		Ok(true)
+	}
+
+	/// Requests go to it from now on.
+	pub fn join(&mut self, replica: Replica) {
+		self.addresses.lock().unwrap().push(replica.url.clone());
+		self.replicas.push(replica);
+	}
+
+	/// Runs `guild keys` with the settings of the replicas. Returns whether older keys can go, and its text.
+	pub async fn check_keys(&self) -> Outcome<(bool, String)> {
+		let mut check = Command::new(env!("CARGO_BIN_EXE_guild"));
+		check.args(["keys", "--mongodb-database", &self.database]).env("GUILD_MONGODB_URL", mongodb_url());
+		let output = check.envs(self.settings.iter().map(|(name, value)| (name, value))).output().await?;
+		Ok((output.status.success(), String::from_utf8(output.stdout)?))
+	}
+
+	/// Starts a process and does not wait for it.
+	pub fn launch(&self) -> Outcome<Replica> {
 		let free = || Outcome::Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.to_string());
 		let (listen, metrics) = (free()?, free()?);
-		let mut process = Command::new(env!("CARGO_BIN_EXE_guild"));
+		let mut process = Command::new(self.program.as_deref().unwrap_or(env!("CARGO_BIN_EXE_guild")));
 		process.args([self.command, "--listen", &listen, "--mongodb-database", &self.database]);
 		process.env("GUILD_METRICS_LISTEN", &metrics);
 		process
@@ -393,7 +443,7 @@ impl Guild {
 		process.env("GUILD_VALKEY_CA", format!("{TLS}/ca.crt")).env("GUILD_ENVIRONMENT", &self.database);
 		// One caller does the work of many here.
 		process.env("GUILD_RATE_PER_SECOND", "100000").env("GUILD_RATE_BURST", "100000");
-		process.env("GUILD_MOCK_KEY", "test");
+		process.env("GUILD_MOCK_KEY", "test").env_remove("GOOGLE_APPLICATION_CREDENTIALS");
 		process.envs(self.settings.iter().map(|(name, value)| (name, value)));
 		// The deployed command logs to its output. The mock has other things to say there.
 		let mut process = if self.command == "serve" {
@@ -414,30 +464,24 @@ impl Guild {
 				kept.lock().unwrap().push(line);
 			}
 		});
-		let url = format!("http://{listen}");
-		let client = Client::new(reqwest::Client::new(), &url, None);
-		let ready = async {
-			while client.get_readiness().await.is_err() {
-				if process.try_wait()?.is_some() {
-					return Ok(false);
-				}
-				tokio::time::sleep(Duration::from_millis(50)).await;
-			}
-			Outcome::Ok(true)
-		};
-		let ready = tokio::time::timeout(Duration::from_secs(20), ready).await;
-		if !ready.map_err(|_| "guild is not ready after 20 s")?? {
-			return Ok(false);
-		}
-		self.addresses.lock().unwrap().push(url.clone());
-		self.replicas.push(Replica { url, metrics: format!("http://{metrics}/metrics"), process, log });
-		Ok(true)
+		let (url, metrics) = (format!("http://{listen}"), format!("http://{metrics}/metrics"));
+		Ok(Replica { url, metrics, process, log })
 	}
 
 	pub async fn data(&self) -> Outcome<mongodb::Database> {
 		let own = self.settings.iter().find(|(name, _)| *name == "GUILD_MONGODB_URL");
 		let url = own.map_or_else(mongodb_url, |(_, url)| url.clone());
 		Ok(mongodb::Client::with_uri_str(url).await?.database(&self.database))
+	}
+
+	/// Changes one stored document, as time would.
+	pub async fn edit(&self, name: &str, key: &str, change: impl FnOnce(&mut Value)) -> Outcome {
+		let table = self.data().await?.collection::<Document>(name);
+		let found = table.find_one(doc! { "_id": key }).await?.ok_or("there is no such document")?;
+		let mut body = serde_json::from_str(found.get_str("b")?)?;
+		change(&mut body);
+		table.update_one(doc! { "_id": key }, doc! { "$set": { "b": body.to_string() } }).await?;
+		Ok(())
 	}
 
 	pub fn log(&self) -> Vec<String> {

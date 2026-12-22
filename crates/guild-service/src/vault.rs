@@ -1,4 +1,4 @@
-//! Encryption at rest, random values and hashes.
+//! Encryption with master keys, random values and hashes.
 
 use std::collections::BTreeMap;
 
@@ -9,11 +9,14 @@ use aes_gcm::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use guild_contract::ids::Id;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
-use crate::fault::Fault;
+use crate::{fault::Fault, kms::RawKey};
 
 const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
+/// Seals with a master key itself, as versions without data keys did.
+///
 /// The first key seals. Every key opens what it sealed, so a new key can come before the old one goes.
 pub struct Vault {
 	current: String,
@@ -25,20 +28,13 @@ impl Vault {
 		Self { current: version.into(), keys: BTreeMap::from([(version.into(), Aes256Gcm::new(key.into()))]) }
 	}
 
-	/// Reads `<version>:<32 bytes in Base64>`, separated by commas. The first one seals.
 	pub fn parse(keys: &str) -> Result<Self, String> {
 		let mut vault: Option<Self> = None;
-		for part in keys.split(',') {
-			let wrong = || "each master key is `<version>:<32 bytes in Base64>`".to_owned();
-			let (version, key) = part.trim().split_once(':').ok_or_else(wrong)?;
-			if version.is_empty() || !version.bytes().all(|b| b.is_ascii_alphanumeric()) {
-				return Err(wrong());
-			}
-			let key: [u8; 32] = STANDARD.decode(key).ok().and_then(|k| k.try_into().ok()).ok_or_else(wrong)?;
-			let next = Self::new(version, &key);
+		for (version, key) in master_keys(keys)? {
+			let next = Self::new(&version, &key);
 			match &mut vault {
 				None => vault = Some(next),
-				Some(vault) if vault.keys.contains_key(version) => return Err("a master key version repeats".into()),
+				Some(vault) if vault.keys.contains_key(&version) => return Err("a master key version repeats".into()),
 				Some(vault) => vault.keys.extend(next.keys),
 			}
 		}
@@ -63,6 +59,25 @@ impl Vault {
 		let text = key.decrypt(&nonce.into(), body.as_slice()).map_err(|_| broken())?;
 		String::from_utf8(text).map_err(|_| broken())
 	}
+}
+
+/// Reads `<version>:<32 bytes in Base64>`, separated by commas.
+pub fn master_keys(keys: &str) -> Result<Vec<(String, RawKey)>, String> {
+	let wrong = || "each master key is `<version>:<32 bytes in Base64>`".to_owned();
+	let read = |part: &str| {
+		let (version, key) = part.trim().split_once(':').ok_or_else(wrong)?;
+		if version.is_empty() || !version.bytes().all(|b| b.is_ascii_alphanumeric()) {
+			return Err(wrong());
+		}
+		let bytes = Zeroizing::new(STANDARD.decode(key).map_err(|_| wrong())?);
+		let mut key = RawKey::default();
+		if bytes.len() != key.len() {
+			return Err(wrong());
+		}
+		key.copy_from_slice(&bytes);
+		Ok((version.to_owned(), key))
+	};
+	keys.split(',').map(read).collect()
 }
 
 /// A key from any text. The text is the secret, so this suits the mock only.

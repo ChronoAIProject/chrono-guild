@@ -48,7 +48,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | --- | --- | --- |
 | `GUILD_MONGODB_URL` | Yes | The connection string, with the user, the password and the database name in its path |
 | `GUILD_VALKEY_PASSWORD` | If Valkey asks for one | |
-| `GUILD_MASTER_KEYS` | Yes | `<version>:<32 random bytes in Base64>`. Make the bytes with `openssl rand -base64 32`. They encrypt the signing secrets in MongoDB, so losing them means a new secret for every runtime |
+| `GUILD_MASTER_KEYS` | With the `local` key provider, and until another one has taken over | `<version>:<32 random bytes in Base64>`. Make the bytes with `openssl rand -base64 32`. Losing them means a new signing secret for every runtime |
 | `GUILD_NYXID_CLIENT_SECRET` | Yes | The secret of the confidential client |
 | `GUILD_NYXID_EVENT_SECRET` | No | Signs the events that NyxID sends. Without it, Guild accepts none and relies on its time limits |
 
@@ -60,6 +60,11 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_VALKEY_USER` | No | The user name |
 | `GUILD_VALKEY_CA` | With a private certificate authority | Its certificate, as PEM text or as the path of a file |
 | `GUILD_ENVIRONMENT` | Yes, in practice | A short name that is part of every key in Valkey. The default is `development` |
+| `GUILD_KEY_PROVIDER` | No | `local`, which is the default, or `gcp-kms`. [Encryption at rest](operations.md#encryption-at-rest) explains both |
+| `GUILD_KMS_KEY` | With `gcp-kms` | `projects/<project>/locations/<location>/keyRings/<ring>/cryptoKeys/<key>`, a symmetric key |
+| `GUILD_KMS_KEY_PREVIOUS` | While one key replaces another | The other key, which then only opens |
+| `GUILD_KEY_TAKE_OVER` | For one step of a change | `true` lets the current key take over |
+| `GUILD_KMS_ENDPOINT` | No | Another address of the key service |
 | `GUILD_NYXID_URL` | Yes | Where NyxID answers, over HTTPS |
 | `GUILD_NYXID_ISSUER` | No | `iss` of NyxID's tokens. The default is `GUILD_NYXID_URL` |
 | `GUILD_NYXID_AUDIENCE` | No | `aud` of NyxID's access tokens. The default is the issuer |
@@ -82,7 +87,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | --- | --- | --- |
 | 8080 | `/v1/…` | The API. Put TLS in front of it |
 | 8080 | `/healthz` | Liveness. It answers `204` while the program runs |
-| 8080 | `/readyz` | Readiness. It answers `503` when MongoDB does not answer |
+| 8080 | `/readyz` | Readiness. It answers `503` when MongoDB does not answer, and at the start until the data keys are loaded |
 | 9090 | `/metrics` | Prometheus. Keep it off the public network |
 
 A start can take 30 seconds when Valkey does not answer, so give the start that long before a liveness check counts. Use `/healthz` if the platform has only one path.
@@ -100,8 +105,27 @@ One replica used about 115 MiB, both idle and with 64 callers at once. At 100 wr
 
 - **Stop.** On `SIGTERM`, a replica takes no new connections, finishes what it has begun and gives its background work to the others. Keep sending traffic away from it for a few seconds before the signal, and allow 20 seconds after it.
 - **Update.** Replace one replica at a time.
-- **New master key.** Put the new key first and keep the old one, as in `2:<new>,1:<old>`. New secrets use the first key. Keep the old key as long as a secret was made with it.
+- **New master key.** Put the new key first and keep the old one, as in `2:<new>,1:<old>`. Then follow the steps below.
 - **New password for MongoDB or Valkey.** Change the setting and restart one replica at a time, while the old one still works.
+
+## Google Cloud KMS
+
+Guild needs the right to encrypt and decrypt with one key, and nothing else. The role `roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key has it.
+
+Guild signs in with Application Default Credentials. The identity of the workload and a file named by `GOOGLE_APPLICATION_CREDENTIALS` both work. The identity of the workload is the better choice when no other service shares it. If it is not there yet when a container starts, Guild tries again until it is.
+
+## Change the key provider or the key
+
+These steps move Guild from master keys to KMS, from one KMS key to another, or from one master key to another. They need no downtime. Do not combine the first two, because replicas with the earlier settings cannot open what the new key seals.
+
+1. **Make the new key known.** Set it as the current one and keep the older one. For KMS, that is `GUILD_KEY_PROVIDER` and `GUILD_KMS_KEY`, and `GUILD_MASTER_KEYS` or `GUILD_KMS_KEY_PREVIOUS` stays or is added. Restart all replicas. They go on sealing as before. A replica also tries the new key once, and does not become ready if it does not work.
+2. **Let it take over.** Set `GUILD_KEY_TAKE_OVER` to `true` and restart all replicas. After 10 minutes Guild seals with the new key, and then it seals the older values again.
+3. **Check.** Run `guild keys` with the same settings, or look at `guild_older_keys_needed`. The command ends with 0 when the older key is not needed. The metric is then 0.
+4. **Remove** the older key and `GUILD_KEY_TAKE_OVER`, and only after the check said so. As a safeguard, a replica does not become ready when it cannot unwrap a data key, or when older values exist and there is no master key at all.
+
+After step 2 you can go back to the settings of step 1, but not to earlier ones. A new installation needs none of this.
+
+An installation with master keys from before data keys existed goes on with the older format until step 2. For it, step 1 is the update of the image alone if you want to stay with master keys.
 
 ## After the first start
 

@@ -110,6 +110,9 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		tracing::warn!("the database does not answer");
 		return Err(no_database());
 	}
+	if cx.app.keys.waits_for().is_some() {
+		return Err(unavailable("The encryption keys are not loaded."));
+	}
 	let valkey = match &cx.app.valkey {
 		Some(valkey) => valkey.ping().await,
 		None => Ok(()),
@@ -353,7 +356,7 @@ async fn remember(
 		key: replay.key.clone(),
 		fingerprint: replay.fingerprint.clone(),
 		status,
-		sealed_body: cx.app.vault.seal(body.unwrap_or_default())?,
+		sealed_body: cx.app.keys.seal::<ReplayDoc>(&replay.key, body.unwrap_or_default())?,
 		run_id,
 		created_ms: cx.now_ms(),
 	};
@@ -370,7 +373,7 @@ async fn repeat(cx: &mut Cx<'_>, replay: &ReplayKey, stored: ReplayDoc) -> Resul
 			return Err(refuse(ErrorCode::StaleFence, "The run that this claim started has ended."));
 		}
 	}
-	let body = cx.app.vault.open(&stored.sealed_body)?;
+	let body = cx.app.keys.open::<ReplayDoc>(&cx.app.store, &stored.key, &stored.sealed_body).await?;
 	Ok(Reply { status: stored.status, body: Some(body).filter(|b| !b.is_empty()), run_id: None })
 }
 

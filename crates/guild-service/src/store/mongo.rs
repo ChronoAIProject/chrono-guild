@@ -13,7 +13,10 @@ use mongodb::{
 };
 
 use super::{Query, Row, Scalar, Tables, Term};
-use crate::{docs::INDEX_VERSION, fault::Fault};
+use crate::{
+	docs::{INDEX_VERSION, SEALED},
+	fault::Fault,
+};
 
 const DUPLICATE_KEY: i32 = 11_000;
 /// What version 8.0 answers as its protocol version.
@@ -36,7 +39,8 @@ pub struct MongoTx {
 /// The fields that each collection is searched by. Terms that only narrow a search need no index.
 const INDEXES: &[(&str, &[&str])] = &[
 	("members", &["workspace", "id", "subject", INDEX_VERSION]),
-	("runtimes", &["for", INDEX_VERSION]),
+	("runtimes", &["for", INDEX_VERSION, SEALED]),
+	("replays", &[SEALED]),
 	("connections", &["runtime", "deliver", "open", "retry"]),
 	("agents", &["workspace", "runtime", "external", "owner"]),
 	(
@@ -76,7 +80,7 @@ impl Mongo {
 		for (name, fields) in INDEXES {
 			let indexes = fields.iter().map(|field| {
 				// The search for old documents looks for those without the field.
-				let options = IndexOptions::builder().sparse(*field != INDEX_VERSION).build();
+				let options = IndexOptions::builder().sparse(![INDEX_VERSION, SEALED].contains(field)).build();
 				IndexModel::builder().keys(doc! { format!("i.{field}"): 1, "_id": 1 }).options(options).build()
 			});
 			self.data.collection::<Document>(name).create_indexes(indexes).await?;
@@ -124,29 +128,12 @@ impl MongoTx {
 		Ok(Some((read(row)?.1, now)))
 	}
 
+	pub async fn count(&mut self, name: &str, query: &Query) -> Result<u64, Fault> {
+		self.table(name).count_documents(filter(query)).session(&mut self.session).await.map_err(fault)
+	}
+
 	pub async fn find(&mut self, name: &str, query: &Query) -> Result<Vec<(String, String)>, Fault> {
-		let mut every = Vec::new();
-		for term in &query.terms {
-			every.push(match term {
-				Term::Is(field, value) => doc! { format!("i.{field}"): bson(value) },
-				Term::AtMost(field, most) => doc! { format!("i.{field}"): { "$lte": *most } },
-				Term::OneOf(field, values) => {
-					doc! { format!("i.{field}"): { "$in": values.iter().map(bson).collect::<Vec<_>>() } }
-				}
-				Term::Before(field, first) => {
-					let older = (1..*first).map(Bson::Int64);
-					doc! { format!("i.{field}"): { "$in": std::iter::once(Bson::Null).chain(older).collect::<Vec<_>>() } }
-				}
-			});
-		}
-		if let Some(after) = &query.after_key {
-			every.push(doc! { "_id": { "$gt": after } });
-		}
-		let filter = if every.is_empty() {
-			doc! {}
-		} else {
-			doc! { "$and": every }
-		};
+		let filter = filter(query);
 		let limit = query.limit.map_or(0, |n| n as i64);
 		let table = self.table(name);
 		let find = table.find(filter).projection(doc! { "b": 1 }).sort(doc! { "_id": 1 }).limit(limit);
@@ -189,6 +176,32 @@ impl MongoTx {
 		self.session.commit_transaction().await.map_err(|error| {
 			if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) { Fault::Conflict } else { fault(error) }
 		})
+	}
+}
+
+fn filter(query: &Query) -> Document {
+	let mut every = Vec::new();
+	for term in &query.terms {
+		every.push(match term {
+			Term::Is(field, value) => doc! { format!("i.{field}"): bson(value) },
+			Term::AtMost(field, most) => doc! { format!("i.{field}"): { "$lte": *most } },
+			Term::OneOf(field, values) => {
+				doc! { format!("i.{field}"): { "$in": values.iter().map(bson).collect::<Vec<_>>() } }
+			}
+			Term::Without(field) => doc! { format!("i.{field}"): Bson::Null },
+			Term::Before(field, first) => {
+				let older = (1..*first).map(Bson::Int64);
+				doc! { format!("i.{field}"): { "$in": std::iter::once(Bson::Null).chain(older).collect::<Vec<_>>() } }
+			}
+		});
+	}
+	if let Some(after) = &query.after_key {
+		every.push(doc! { "_id": { "$gt": after } });
+	}
+	if every.is_empty() {
+		doc! {}
+	} else {
+		doc! { "$and": every }
 	}
 }
 

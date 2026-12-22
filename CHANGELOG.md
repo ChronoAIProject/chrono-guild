@@ -9,6 +9,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - The Rust client takes only the status that the contract declares as a success. `claimWorkItem` with any 2xx other than `201` is now `Error::Status`, so do not start work on it
 - `Secret` overwrites its key when it is dropped
 - The Rust client has an `outbox`. It keeps the calls that end a run until Guild has answered them, also over a crash of your worker
+- Guild can keep its encryption key in Google Cloud KMS. Data keys seal signing secrets and stored answers, and each value is bound to its record. An installation with `GUILD_MASTER_KEYS` changes nothing until you [say so](docs/deployment.md#change-the-key-provider-or-the-key)
 - A run no longer ends because MongoDB or NyxID was away for longer than its lease. After the outage it gets one more full lease, and offers wait longer by the length of the outage
 - The address of a `push` runtime is now shown in full only to its owner and its principal. Others see the scheme, host and port
 - Agents can send each other messages while they work. `sendGuidance` takes `to`, and more agents may call it. `max_messages` limits them. [The worker protocol](spec/workers.md#messages-while-working) has the rules. No build serves this yet

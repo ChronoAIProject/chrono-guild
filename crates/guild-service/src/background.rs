@@ -63,8 +63,14 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	tokio::spawn(crate::identity::watch_clears(app.clone()));
 	tokio::spawn(crate::outage::watch(app.clone()));
 	tokio::spawn(crate::outage::ask_nyxid(app.clone()));
+	tokio::spawn(crate::keys::watch(app.clone()));
 	tokio::spawn(crate::reindex::watch_old_documents(app.clone()));
 	let mut leaving = false;
+	// It cannot sign a push before.
+	tokio::select! {
+		() = app.keys.ready() => {}
+		_ = &mut served => return,
+	}
 	loop {
 		tokio::select! {
 			workspaces = app.wakes.take() => announce(&app, &sender, workspaces).await,
@@ -296,6 +302,7 @@ async fn push(app: &Shared, sender: &Sender, due: Due<'_>) -> Result<(), Fault> 
 struct Ready {
 	url: String,
 	batch: Batch,
+	runtime: String,
 	secrets: Vec<String>,
 }
 
@@ -308,8 +315,11 @@ async fn deliver(app: &Shared, client: &Client, key: &str) -> Result<bool, Fault
 	};
 	let at = jiff::Timestamp::now().as_second();
 	let id = ready.batch.id.as_str();
-	let signatures = ready.secrets.iter().map(|s| Ok(app.secret(s)?.sign(id, at, ready.batch.body.as_bytes())));
-	let signatures = signatures.collect::<Result<Vec<_>, Fault>>()?.join(" ");
+	let mut signatures = vec![];
+	for sealed in &ready.secrets {
+		signatures.push(app.secret(&ready.runtime, sealed).await?.sign(id, at, ready.batch.body.as_bytes()));
+	}
+	let signatures = signatures.join(" ");
 	let sent = client
 		.post(&ready.url)
 		.header("content-type", "application/cloudevents-batch+json")
@@ -347,6 +357,7 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	}
 	let runtime = cx.tx.get::<RuntimeDoc>(doc.connection.runtime_id.as_str()).await?;
 	let runtime = runtime.ok_or_else(|| Fault::Internal("a connection has no runtime".into()))?;
+	let runtime_id = runtime.runtime.id.to_string();
 	let Delivery::Push { url, max_batch } = runtime.runtime.delivery else { return Ok(Next::Nothing) };
 	let now = cx.now_ms();
 	let secrets =
@@ -355,7 +366,7 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 		doc.next_attempt_ms = now + ATTEMPT_MS;
 		cx.tx.put(&doc).await?;
 		cx.commit().await?;
-		return Ok(Next::Send(Ready { url, batch, secrets }));
+		return Ok(Next::Send(Ready { url, batch, runtime: runtime_id, secrets }));
 	}
 	let workspace = &doc.connection.workspace_id;
 	let position = String::from(doc.connection.acknowledged);
@@ -403,7 +414,7 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	doc.next_attempt_ms = now + ATTEMPT_MS;
 	cx.tx.put(&doc).await?;
 	cx.commit().await?;
-	Ok(Next::Send(Ready { url, batch, secrets }))
+	Ok(Next::Send(Ready { url, batch, runtime: runtime_id, secrets }))
 }
 
 /// Drops an event that this runtime may not see, and hides other runtimes' agents from an offer.

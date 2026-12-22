@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+	keys::{Sealed, data_key},
 	outage::Outages,
 	store::{Doc, Scalar},
 };
@@ -27,6 +28,9 @@ use crate::{
 pub const INDEX_VERSION: &str = "v";
 pub const MEMBERS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 1;
+
+/// The data keys of the sealed values in a document.
+pub const SEALED: &str = "sealed";
 
 /// Stands for every caller in the field `for` of a runtime.
 pub const EVERYONE: &str = "everyone";
@@ -233,6 +237,19 @@ impl OutageDoc {
 	pub const KEY: &str = "all";
 }
 
+/// A key that seals values, wrapped by a key provider. The ids sort by age.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DataKeyDoc {
+	pub id: String,
+	pub created_ms: i64,
+	/// Nobody seals with it before.
+	pub starts_ms: i64,
+	/// The provider that wrapped it now, and the one that did at first.
+	pub by: String,
+	pub origin: String,
+	pub wrapped: String,
+}
+
 /// An order to forget something that NyxID said. The answer to whoever gave it comes after this is stored.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ClearDoc {
@@ -257,6 +274,12 @@ impl RuntimeDoc {
 		self.runtime.owner_subject == subject || self.runtime.principal == subject
 	}
 
+	/// A runtime without a secret still says so, because a missing field stands for the older format.
+	fn data_keys(&self) -> BTreeSet<&str> {
+		let used: BTreeSet<_> = self.secrets.iter().map(|secret| data_key(&secret.sealed)).collect();
+		if used.is_empty() { BTreeSet::from(["none"]) } else { used }
+	}
+
 	fn listed_for(&self) -> BTreeSet<String> {
 		let runtime = &self.runtime;
 		let mut callers = BTreeSet::from([subject_key(&runtime.owner_subject), subject_key(&runtime.principal)]);
@@ -264,6 +287,24 @@ impl RuntimeDoc {
 			callers.insert(EVERYONE.to_owned());
 		}
 		callers
+	}
+}
+
+impl Sealed for RuntimeDoc {
+	const FIELD: &'static str = "secrets";
+	const PURPOSE: &'static str = "signing secret";
+
+	fn sealed(&mut self) -> Vec<&mut String> {
+		self.secrets.iter_mut().map(|secret| &mut secret.sealed).collect()
+	}
+}
+
+impl Sealed for ReplayDoc {
+	const FIELD: &'static str = "sealed_body";
+	const PURPOSE: &'static str = "first answer";
+
+	fn sealed(&mut self) -> Vec<&mut String> {
+		vec![&mut self.sealed_body]
 	}
 }
 
@@ -301,6 +342,7 @@ docs! {
 	];
 	RuntimeDoc "runtimes", |d| d.runtime.id.to_string(), [
 		"for" => d.listed_for(),
+		"sealed" => d.data_keys(),
 		"v" => [RUNTIMES_VERSION]
 	];
 	ConnectionDoc "connections", |d| within(&d.connection.workspace_id, &d.connection.runtime_id), [
@@ -352,9 +394,11 @@ docs! {
 	EventDoc "events", |d| within(&d.event.workspaceid, String::from(d.event.sequence)), ["workspace" => [d.event.workspaceid.as_str()]];
 	AuditDoc "audit", |d| d.record.id.to_string(), ["workspace" => d.workspace_id.as_ref().map(|id| id.as_str())];
 	ReplayDoc "replays", |d| d.key.clone(), [
+		"sealed" => [data_key(&d.sealed_body)],
 		"expires" => [Scalar::Time(d.created_ms + REPLAY_MS)]
 	];
 	OutageDoc "outages", |_d| Self::KEY.to_owned(), [];
+	DataKeyDoc "data_keys", |d| d.id.clone(), [];
 	ClearDoc "identity_clears", |d| d.key.clone(), [
 		"unfinished" => (!d.done).then_some(1),
 		// Negative, so that `at_most` finds the newest.

@@ -6,20 +6,23 @@ use jsonschema::Validator;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use url::{Host, Url};
+use zeroize::Zeroizing;
 
 use crate::{
 	auth::Identity,
+	docs::RuntimeDoc,
 	fault::Fault,
+	keys::Keys,
 	store::Store,
 	turns::Turns,
-	vault::{Vault, random, signing_secret},
+	vault::{random, signing_secret},
 	wakes::Wakes,
 };
 
 pub struct App {
 	pub store: Store,
 	pub identity: Identity,
-	pub vault: Vault,
+	pub keys: Keys,
 	/// Shared with NyxID. Without it, no NyxID event is accepted.
 	pub identity_secret: Option<String>,
 	pub push: PushPolicy,
@@ -70,11 +73,11 @@ impl PushPolicy {
 }
 
 impl App {
-	pub fn new(store: Store, identity: Identity, vault: Vault, push: PushPolicy) -> Self {
+	pub fn new(store: Store, identity: Identity, keys: Keys, push: PushPolicy) -> Self {
 		Self {
 			store,
 			identity,
-			vault,
+			keys,
 			identity_secret: None,
 			push,
 			fixed_signing_secret: None,
@@ -100,8 +103,9 @@ impl App {
 		self.fixed_signing_secret.clone().unwrap_or_else(signing_secret)
 	}
 
-	pub fn secret(&self, sealed: &str) -> Result<Secret, Fault> {
-		Secret::parse(&self.vault.open(sealed)?).map_err(Fault::internal)
+	pub async fn secret(&self, runtime: &str, sealed: &str) -> Result<Secret, Fault> {
+		let text = Zeroizing::new(self.keys.open::<RuntimeDoc>(&self.store, runtime, sealed).await?);
+		Secret::parse(&text).map_err(Fault::internal)
 	}
 }
 
