@@ -241,6 +241,50 @@ impl OwnValkey {
 		Ok(own)
 	}
 
+	/// One on this port, for tests that crash or freeze it.
+	pub async fn on(port: u16) -> Outcome<Self> {
+		let own = Self { name: format!("chrono-guild-test-{port}"), url: format!("rediss://localhost:{port}") };
+		let _ = docker(&["rm", "-f", &own.name]).await;
+		let (published, tls) = (format!("127.0.0.1:{port}:28201"), format!("{TLS}:/tls:ro"));
+		let server = "valkey-server --port 0 --tls-port 28201 --tls-cert-file /tls/server.crt \
+			--tls-key-file /tls/server.key --tls-ca-cert-file /tls/ca.crt --tls-auth-clients no \
+			--appendonly no --requirepass development --maxmemory 64mb --maxmemory-policy volatile-lru \
+			--user guild on >development ~guild:* &guild:* +@all -@admin -@dangerous --save";
+		let mut run = vec![
+			"run",
+			"-d",
+			"--memory",
+			"128m",
+			"--name",
+			&own.name,
+			"-p",
+			&published,
+			"-v",
+			&tls,
+			"valkey/valkey:8.0",
+		];
+		run.extend(server.split(['\n', '\t', ' ']).filter(|word| !word.is_empty()));
+		run.push("");
+		docker(&run).await?;
+		own.cli(&["ping"]).await?;
+		Ok(own)
+	}
+
+	/// Ends the server without a word and starts it again. It comes back with what its last `SAVE` wrote.
+	pub async fn crash_and_start(&self) -> Outcome {
+		docker(&["kill", &self.name]).await?;
+		self.start_again().await
+	}
+
+	/// Freezes the server. Its connections stay open and nothing is lost.
+	pub async fn pause(&self) -> Outcome {
+		docker(&["pause", &self.name]).await.map(drop)
+	}
+
+	pub async fn resume(&self) -> Outcome {
+		docker(&["unpause", &self.name]).await.map(drop)
+	}
+
 	pub async fn cli(&self, command: &[&str]) -> Outcome<String> {
 		let cli = ["exec", &self.name, "valkey-cli", "--tls", "--cacert", "/tls/ca.crt", "-p", "28201"];
 		let login = ["-a", "development", "--no-auth-warning"];

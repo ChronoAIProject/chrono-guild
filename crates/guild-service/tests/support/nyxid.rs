@@ -34,8 +34,13 @@ struct Known {
 	revoked: BTreeSet<String>,
 	operators: BTreeSet<String>,
 	questions: usize,
+	key_questions: usize,
 	silent: bool,
 	slow: Duration,
+	/// Single tokens that were withdrawn.
+	revoked_tokens: BTreeSet<String>,
+	/// Every question about a token gets this status and body instead of an answer.
+	instead: Option<(u16, String)>,
 }
 
 #[derive(Clone)]
@@ -43,6 +48,8 @@ struct Key {
 	id: String,
 	private: EncodingKey,
 	public: Value,
+	/// The public half as PEM text.
+	public_pem: Vec<u8>,
 }
 
 impl Key {
@@ -61,7 +68,8 @@ impl Key {
 			(0..modulus.len()).step_by(2).map(|i| u8::from_str_radix(&modulus[i..i + 2], 16)).collect();
 		let id = random();
 		let public = json!({ "kty": "RSA", "use": "sig", "alg": "RS256", "kid": id, "n": URL_SAFE_NO_PAD.encode(modulus?), "e": "AQAB" });
-		Ok(Self { id, private: EncodingKey::from_rsa_pem(&pem)?, public })
+		let public_pem = openssl("rsa -pubout", pem.clone()).await?;
+		Ok(Self { id, private: EncodingKey::from_rsa_pem(&pem)?, public, public_pem })
 	}
 }
 
@@ -72,8 +80,11 @@ impl NyxId {
 			revoked: BTreeSet::new(),
 			operators: BTreeSet::new(),
 			questions: 0,
+			key_questions: 0,
 			silent: false,
 			slow: Duration::ZERO,
+			revoked_tokens: BTreeSet::new(),
+			instead: None,
 		};
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 		let url = format!("http://{}", listener.local_addr()?);
@@ -132,6 +143,91 @@ impl NyxId {
 		jsonwebtoken::encode(&header, claims, &key.private).unwrap()
 	}
 
+	/// The id of the key that signs now.
+	pub fn key_id(&self) -> String {
+		self.state.lock().unwrap().keys[0].id.clone()
+	}
+
+	/// The public half of the key that signs now, as PEM text and as it is published.
+	pub fn public_key(&self) -> (Vec<u8>, Value) {
+		let key = self.state.lock().unwrap().keys[0].clone();
+		(key.public_pem, key.public)
+	}
+
+	/// Signs with NyxID's own key and RS256, under any header at all.
+	pub fn sign_under(&self, header: &Value, claims: &Value) -> String {
+		let key = self.state.lock().unwrap().keys[0].clone();
+		let message =
+			format!("{}.{}", URL_SAFE_NO_PAD.encode(header.to_string()), URL_SAFE_NO_PAD.encode(claims.to_string()));
+		let signature = jsonwebtoken::crypto::sign(message.as_bytes(), &key.private, Algorithm::RS256).unwrap();
+		format!("{message}.{signature}")
+	}
+
+	/// Signs with NyxID's own key and another algorithm.
+	pub fn sign_with(&self, algorithm: Algorithm, claims: &Value) -> String {
+		let key = self.state.lock().unwrap().keys[0].clone();
+		let header = Header { kid: Some(key.id), ..Header::new(algorithm) };
+		jsonwebtoken::encode(&header, claims, &key.private).unwrap()
+	}
+
+	/// Withdraws one token and leaves the user's others.
+	pub fn revoke_token(&self, token: &str) {
+		self.state.lock().unwrap().revoked_tokens.insert(token.into());
+	}
+
+	/// Answers every question about a token with this status and body, until it is given none.
+	pub fn answer_instead(&self, instead: Option<(u16, &str)>) {
+		self.state.lock().unwrap().instead = instead.map(|(status, body)| (status, body.to_owned()));
+	}
+
+	/// How often it was asked for its keys.
+	pub fn key_questions(&self) -> usize {
+		self.state.lock().unwrap().key_questions
+	}
+
+	/// Signs with a new key from now on and still publishes the old one.
+	pub async fn add_key(&self) -> Outcome {
+		let key = Key::new().await?;
+		self.state.lock().unwrap().keys.insert(0, key);
+		Ok(())
+	}
+
+	/// The signature that NyxID puts on an event.
+	pub fn event_signature(secret: &str, at: &str, body: &str) -> String {
+		let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+		mac.update(format!("{at}.{body}").as_bytes());
+		mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+	}
+
+	/// Sends an event with every part chosen by the caller.
+	pub async fn send_event(
+		&self,
+		guild: &str,
+		delivery: &str,
+		at: &str,
+		signature: &str,
+		body: String,
+	) -> Outcome<StatusCode> {
+		let request =
+			self.client.post(format!("{guild}/v1/identity/events")).header("content-type", "application/json");
+		let request = request.header("x-nyxid-delivery-id", delivery).header("x-nyxid-timestamp", at);
+		let request = request.header("x-nyxid-signature", format!("sha256={signature}")).body(body);
+		Ok(StatusCode::from_u16(request.send().await?.status().as_u16())?)
+	}
+
+	/// Sends one well-formed event under an id of the caller's choice.
+	pub async fn tell_as(&self, guild: &str, id: &str, kind: &str, data: Value) -> Outcome<StatusCode> {
+		let body = json!({ "event_id": id, "occurred_at": "2026-12-22T00:00:00Z", "event_type": kind, "data": data });
+		let (body, at) = (body.to_string(), jiff::Timestamp::now().as_second().to_string());
+		let signature = Self::event_signature(EVENT_SECRET, &at, &body);
+		self.send_event(guild, id, &at, &signature, body).await
+	}
+
+	/// A new token of this client for this subject.
+	pub fn access_for(&self, client: &str, subject: &str) -> String {
+		self.sign(&Self::claims(Some(client), subject))
+	}
+
 	/// A token of the web board.
 	pub fn person(&self, subject: &str) -> String {
 		self.sign(&Self::claims(Some("board"), subject))
@@ -187,7 +283,8 @@ impl NyxId {
 }
 
 async fn keys(State(nyxid): State<NyxId>) -> impl IntoResponse {
-	let known = nyxid.state.lock().unwrap();
+	let mut known = nyxid.state.lock().unwrap();
+	known.key_questions += 1;
 	if known.silent {
 		return Err(StatusCode::SERVICE_UNAVAILABLE);
 	}
@@ -201,25 +298,35 @@ struct Question {
 	client_secret: String,
 }
 
-async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> impl IntoResponse {
+async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> axum::response::Response {
 	let (answer, slow) = {
 		let mut known = nyxid.state.lock().unwrap();
 		known.questions += 1;
 		if known.silent {
-			return Err(StatusCode::SERVICE_UNAVAILABLE);
+			return StatusCode::SERVICE_UNAVAILABLE.into_response();
 		}
 		let payload = asked.token.split('.').nth(1).and_then(|part| URL_SAFE_NO_PAD.decode(part).ok());
 		let claims: Value = payload.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
 		let subject = claims["sub"].as_str().unwrap_or_default();
 		let trusted = asked.client_id == "guild" && asked.client_secret == "guild-secret";
-		let answer = if !trusted || known.revoked.contains(subject) {
+		let withdrawn = known.revoked.contains(subject) || known.revoked_tokens.contains(&asked.token);
+		let answer = if !trusted || withdrawn {
 			json!({ "active": false })
 		} else {
 			let roles: &[&str] = if known.operators.contains(subject) { &["guild-operator"] } else { &[] };
 			json!({ "active": true, "sub": subject, "token_type": claims["token_type"], "roles": roles })
 		};
+		let answer = match &known.instead {
+			Some((status, body)) => {
+				let mut response = body.clone().into_response();
+				*response.status_mut() = StatusCode::from_u16(*status).unwrap();
+				response.headers_mut().insert("content-type", "application/json".parse().unwrap());
+				response
+			}
+			None => Json(answer).into_response(),
+		};
 		(answer, known.slow)
 	};
 	tokio::time::sleep(slow).await;
-	Ok(Json(answer))
+	answer
 }
