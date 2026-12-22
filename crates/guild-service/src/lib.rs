@@ -1,6 +1,7 @@
 //! The coordination service.
 
 pub mod app;
+mod asks;
 pub mod auth;
 pub mod background;
 mod cx;

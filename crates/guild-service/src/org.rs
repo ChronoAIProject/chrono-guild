@@ -105,7 +105,7 @@ impl Cx<'_> {
 				self.edited(&mut item, "assignee").await?;
 			}
 		}
-		Ok(())
+		self.pass_on_asks(assignee).await
 	}
 
 	/// Whether the agent's runtime may still act for it here.
@@ -285,14 +285,6 @@ pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.archive_agent(agent).await?;
 	}
 	cx.orphan(doc.member.id.as_str(), "The person left the workspace.").await?;
-	let contact = Party::Member(cx.workspace().workspace.escalation_contact.clone());
-	let asks: Vec<AskDoc> = cx.tx.find(Query::default().is("open_to", doc.member.id.as_str())).await?;
-	for mut ask in asks {
-		ask.ask.escalated_from = Some(std::mem::replace(&mut ask.ask.to, contact.clone()));
-		ask.ask.revision = next(ask.ask.revision);
-		cx.tx.put(&ask).await?;
-		cx.escalated(&ask.ask).await?;
-	}
 	Ok(Reply::empty())
 }
 

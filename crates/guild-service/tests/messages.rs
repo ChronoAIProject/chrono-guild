@@ -410,3 +410,35 @@ async fn a_person_can_restart_the_work_with_a_message() -> Outcome {
 	assert_eq!((restarted, run), (true, Some(None)), "no run may take it in the turn that ended");
 	guild.clean().await
 }
+
+/// Messages from people have no limit, so a briefing takes the oldest and says nothing of the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_briefing_holds_the_oldest_messages() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let id = &office.workspace.id;
+	let given = begin(&office, &office.worker(0), 1, None, &claim(None)).await?;
+	let worker = office.worker(1).during(&Held::from(&given));
+	let up = message("Up", Recipient::Requester);
+	let mut sent = vec![];
+	for _ in 0..5 {
+		sent.push(send(&worker, &office, &given.work_item.id, &up).await?);
+	}
+	let item = office.person.create_work_item(id, &office.task(0), &random()).await?;
+	for n in 0..50 {
+		let text = message(&format!("Note {n}"), Recipient::Worker);
+		sent.push(send(&office.person, &office, &item.id, &text).await?);
+	}
+	let run = office.worker(0).claim_work_item(id, &item.id, &claim(None), &random()).await?;
+	assert_eq!(run.guidance, sent[..50]);
+
+	// Once it took these, it reads the rest of this work item, and the next briefing has what came for it.
+	let holding = office.worker(0).during(&Held::from(&run));
+	for message in &run.guidance {
+		holding.take_guidance(id, &message.work_item_id, &message.id).await?;
+	}
+	assert_eq!(pending(&holding, &office, &item.id).await?, sent[50..]);
+	let late = send(&worker, &office, &given.work_item.id, &up).await?;
+	assert_eq!(begin(&office, &office.person, 0, None, &claim(None)).await?.guidance, [late]);
+	guild.clean().await
+}

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::{Query, Tables};
+use super::{Query, Row, Tables};
 
 #[derive(Clone, Default)]
 pub struct Memory(Arc<Mutex<Tables>>);
@@ -25,7 +25,9 @@ impl MemoryTx {
 
 	pub fn find(&self, name: &str, query: &Query) -> Vec<(String, String)> {
 		let rows = self.0.get(name).into_iter().flatten().filter(|(key, row)| query.fits(key, row));
-		rows.take(query.limit.unwrap_or(usize::MAX)).map(|(key, row)| (key.clone(), row.body.clone())).collect()
+		let copy = |(key, row): (&String, &Row)| (key.clone(), row.body.clone());
+		let limit = query.limit.unwrap_or(usize::MAX);
+		if query.newest { rows.rev().take(limit).map(copy).collect() } else { rows.take(limit).map(copy).collect() }
 	}
 
 	pub(super) fn commit(mut self, written: Tables) {

@@ -140,7 +140,7 @@ impl Cx<'_> {
 		}
 	}
 
-	async fn emit_about(&mut self, doc: &ItemDoc, body: EventBody) -> Result<Sequence, Fault> {
+	pub async fn emit_about(&mut self, doc: &ItemDoc, body: EventBody) -> Result<Sequence, Fault> {
 		self.emit_also(doc, [], body).await
 	}
 
@@ -253,10 +253,7 @@ impl Cx<'_> {
 	async fn close_rest(&mut self, doc: &ItemDoc, note: Option<String>) -> Result<(), Fault> {
 		let asks: Vec<AskDoc> = self.tx.find(Query::default().is("item", doc.item.id.as_str())).await?;
 		for mut ask in asks.into_iter().filter(|a| a.ask.state == AskState::Open) {
-			ask.ask.state = AskState::Canceled;
-			ask.ask.revision = next(ask.ask.revision);
-			self.tx.put(&ask).await?;
-			self.emit_about(doc, EventBody::AskCanceled(ask_changed(&ask.ask))).await?;
+			self.cancel(doc, &mut ask).await?;
 		}
 		let children = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
 		for child in self.tx.find::<ItemDoc>(children).await? {
@@ -438,7 +435,7 @@ impl Cx<'_> {
 			created_at: self.time(),
 			answered_at: None,
 		};
-		self.tx.put(&AskDoc { workspace_id: self.workspace_id(), ask: ask.clone() }).await?;
+		self.tx.put(&AskDoc { workspace_id: self.workspace_id(), ask: ask.clone(), outages_before_ms: 0 }).await?;
 		self.emit_about(doc, EventBody::AskCreated(ask_changed(&ask))).await?;
 		doc.item.waiting_for = Some(WaitFor::Decision { ask_id: ask.id });
 		if reason == StopReason::SpendPerRoot {
@@ -448,7 +445,7 @@ impl Cx<'_> {
 	}
 
 	/// The root's spend is used up, so nothing under it may start. People are told once.
-	async fn hold_tree(&mut self, doc: &mut ItemDoc) -> Result<(), Fault> {
+	pub async fn hold_tree(&mut self, doc: &mut ItemDoc) -> Result<(), Fault> {
 		self.recheck_tree(&doc.item.root_id).await?;
 		let root = self.other_root(doc).await?;
 		let about = root.as_ref().unwrap_or(doc);
@@ -585,7 +582,18 @@ impl Cx<'_> {
 	}
 
 	async fn check_assignee(&mut self, who: &Who, originator: &MemberId, assignee: &Assignee) -> Result<(), Fault> {
-		let missing = || Fault::field("/assignee/id", "is not an active agent or member of this workspace");
+		self.check_party(who, originator, assignee, "/assignee/id").await
+	}
+
+	/// Whether the caller may start this agent, or ask this person, for the originator.
+	pub async fn check_party(
+		&mut self,
+		who: &Who,
+		originator: &MemberId,
+		assignee: &Assignee,
+		field: &str,
+	) -> Result<(), Fault> {
+		let missing = || Fault::field(field, "is not an active agent or member of this workspace");
 		let id = match assignee {
 			Assignee::Department(_) => return Err(not_built("departments")),
 			Assignee::Member(id) => {
@@ -630,7 +638,7 @@ impl Cx<'_> {
 		self.tx.put(&run).await
 	}
 
-	async fn spent(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
+	pub async fn spent(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
 		let Some(most) = self.limits(&doc.item).await?.max_spend_micros_per_root else { return Ok(false) };
 		let root = self.other_root(doc).await?;
 		let allowed = passes(root.as_ref().unwrap_or(doc), StopReason::SpendPerRoot);
@@ -705,7 +713,7 @@ fn summary(run: &Run) -> RunSummary {
 	}
 }
 
-fn ask_changed(ask: &Ask) -> AskChanged {
+pub fn ask_changed(ask: &Ask) -> AskChanged {
 	let (kind, stop_reason) = match &ask.body {
 		AskBody::Question { .. } => (AskKind::Question, None),
 		AskBody::Review { .. } => (AskKind::Review, None),
@@ -1114,12 +1122,6 @@ impl Cx<'_> {
 		}
 	}
 
-	pub async fn escalated(&mut self, ask: &Ask) -> Result<(), Fault> {
-		let doc = self.item(&ask.work_item_id).await?;
-		self.emit_about(&doc, EventBody::AskEscalated(ask_changed(ask))).await?;
-		Ok(())
-	}
-
 	/// Gives the work item to someone and queues it at once.
 	async fn give(&mut self, doc: &mut ItemDoc, assignee: Option<Assignee>, note: String) -> Result<(), Fault> {
 		if doc.item.run_id.is_some() {
@@ -1165,17 +1167,22 @@ impl Cx<'_> {
 			}
 			doc.item.blocked_by = left;
 		}
-		ask.ask.state = AskState::Answered;
-		ask.ask.revision = next(ask.ask.revision);
-		ask.ask.answer = Some(answer);
 		ask.ask.answered_by = Some(Party::Member(by.id.clone()));
-		ask.ask.answered_at = Some(self.time());
-		self.tx.put(&ask).await?;
-		self.emit_about(doc, EventBody::AskAnswered(ask_changed(&ask.ask))).await?;
+		self.answered(doc, &mut ask, answer).await?;
 		Ok(ask.ask)
 	}
 
-	async fn ask(&mut self, id: &AskId) -> Result<AskDoc, Fault> {
+	pub async fn answered(&mut self, doc: &ItemDoc, ask: &mut AskDoc, answer: Answer) -> Result<(), Fault> {
+		ask.ask.state = AskState::Answered;
+		ask.ask.revision = next(ask.ask.revision);
+		ask.ask.answer = Some(answer);
+		ask.ask.answered_at = Some(self.time());
+		self.tx.put(ask).await?;
+		self.emit_about(doc, EventBody::AskAnswered(ask_changed(&ask.ask))).await?;
+		Ok(())
+	}
+
+	pub async fn ask(&mut self, id: &AskId) -> Result<AskDoc, Fault> {
 		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
 	}
 }
@@ -1214,13 +1221,6 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.item_reply(200, &who, &doc.item.id).await
 }
 
-pub async fn get_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let who = cx.enter().await?;
-	let ask = cx.ask(&cx.path_id("ask_id")?).await?.ask;
-	let item = cx.item(&ask.work_item_id).await?;
-	if cx.may_see(&who, &item).await? { Reply::json(200, &ask) } else { Err(not_found()) }
-}
-
 pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: AnswerAsk = cx.body()?;
@@ -1229,17 +1229,29 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !cx.may_see(&who, &doc).await? {
 		return Err(not_found());
 	}
-	let Who::Member(member) = &who else { return Err(forbidden("This ask is put to a person.")) };
-	if ask.ask.to != Party::Member(member.id.clone()) {
+	if who.party().as_ref() != Some(&ask.ask.to) {
 		return Err(forbidden("This ask is put to someone else."));
 	}
-	cx.need_person()?;
+	if matches!(who, Who::Member(_)) {
+		cx.need_person()?;
+		if wanted.usage.is_some() {
+			return Err(Fault::field("/usage", "is for agents only"));
+		}
+	}
 	if ask.ask.state != AskState::Open {
 		return Err(
 			refuse(ErrorCode::AlreadyAnswered, "Someone was faster, or the work item closed.").current(&ask.ask.answer)
 		);
 	}
-	let AskBody::Decision { options, .. } = &ask.ask.body else { return Err(not_built("questions or reviews")) };
+	let options = match &ask.ask.body {
+		AskBody::Question { .. } => {
+			let ask = cx.answer_question(&mut doc, ask, wanted.answer, wanted.usage).await?;
+			return Reply::json(200, &ask);
+		}
+		AskBody::Decision { options, .. } => options,
+		_ => return Err(not_built("reviews")),
+	};
+	let Who::Member(member) = &who else { return Err(Fault::Internal("a decision is put to a person".into())) };
 	let Answer::Decision { choice, assignee, note } = wanted.answer.clone() else {
 		return Err(Fault::field("/answer/kind", "must be `decision`, like the ask"));
 	};
@@ -1338,7 +1350,7 @@ async fn briefing(cx: &mut Cx<'_>, doc: &ItemDoc, run: Run, agent: Option<Agent>
 	for blocker in &doc.item.blocked_by {
 		related.push(cx.item(blocker).await?);
 	}
-	let asks: Vec<AskDoc> = cx.tx.find(by_item()).await?;
+	let asks: Vec<AskDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let runs: Vec<RunDoc> = cx.tx.find(by_item()).await?;
 	let mut earlier_runs: Vec<Run> = runs.into_iter().map(|d| d.run).filter(|r| r.state != RunState::Active).collect();
 	earlier_runs.sort_by_key(|r| r.fence);

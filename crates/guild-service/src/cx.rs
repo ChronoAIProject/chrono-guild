@@ -316,8 +316,7 @@ impl<'a> Cx<'a> {
 		Ok(sequence)
 	}
 
-	/// Reads one page of documents whose keys start with the workspace. `keep` drops what the caller
-	/// may not see.
+	/// Reads one page of documents. `keep` drops what the caller may not see.
 	pub async fn page<D: crate::store::Doc, T: Serialize>(
 		&mut self,
 		query: Query,
@@ -325,30 +324,69 @@ impl<'a> Cx<'a> {
 		cursor: Option<String>,
 		mut keep: impl FnMut(D) -> Option<T>,
 	) -> Result<Reply, Fault> {
-		let limit = limit.map_or(PAGE, |n| n as usize);
-		let mut after = cursor.map(|c| open_cursor(&c)).transpose()?;
-		let mut items = Vec::new();
-		let mut next_cursor = None;
-		'pages: loop {
-			let docs: Vec<D> = self.tx.find(query.clone().after(after.clone()).limit(limit + 1)).await?;
-			let full = docs.len() > limit;
-			for doc in docs {
-				let key = doc.key();
-				if let Some(item) = keep(doc) {
-					if items.len() == limit {
-						next_cursor = after.as_deref().map(seal_cursor);
-						break 'pages;
-					}
-					items.push(item);
-				}
-				after = Some(key);
-			}
-			if !full {
-				break;
-			}
+		let mut pages = Pages::new(query, limit, cursor)?;
+		while let Some(doc) = pages.next(self).await? {
+			keep(doc).into_iter().for_each(|item| pages.add(item));
 		}
-		let as_of = self.workspace.as_ref().and_then(|w| Sequence::new(w.sequence));
-		Reply::json(200, &Page { items, next_cursor, as_of })
+		pages.reply(self)
+	}
+}
+
+/// One page of a list. Take each document with `next` and `add` what the caller may see.
+pub struct Pages<D, T> {
+	query: Query,
+	limit: usize,
+	read: std::vec::IntoIter<D>,
+	/// Another read may find more.
+	more: bool,
+	/// The keys of the document that `next` gave last, and of the one before.
+	last: Option<String>,
+	before: Option<String>,
+	items: Vec<T>,
+	next_cursor: Option<String>,
+}
+
+impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
+	pub fn new(query: Query, limit: Option<u32>, cursor: Option<String>) -> Result<Self, Fault> {
+		Ok(Self {
+			query,
+			limit: limit.map_or(PAGE, |n| n as usize),
+			read: vec![].into_iter(),
+			more: true,
+			last: cursor.map(|c| open_cursor(&c)).transpose()?,
+			before: None,
+			items: vec![],
+			next_cursor: None,
+		})
+	}
+
+	pub async fn next(&mut self, cx: &mut Cx<'_>) -> Result<Option<D>, Fault> {
+		if self.next_cursor.is_some() {
+			return Ok(None);
+		}
+		if self.read.len() == 0 && self.more {
+			let docs = cx.tx.find(self.query.clone().after(self.last.clone()).limit(self.limit + 1)).await?;
+			self.more = docs.len() > self.limit;
+			self.read = docs.into_iter();
+		}
+		let doc = self.read.next();
+		if let Some(doc) = &doc {
+			self.before = self.last.replace(doc.key());
+		}
+		Ok(doc)
+	}
+
+	pub fn add(&mut self, item: T) {
+		if self.items.len() == self.limit {
+			self.next_cursor = self.before.as_deref().map(seal_cursor);
+		} else {
+			self.items.push(item);
+		}
+	}
+
+	pub fn reply(self, cx: &Cx<'_>) -> Result<Reply, Fault> {
+		let as_of = cx.workspace.as_ref().and_then(|w| Sequence::new(w.sequence));
+		Reply::json(200, &Page { items: self.items, next_cursor: self.next_cursor, as_of })
 	}
 }
 

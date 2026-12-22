@@ -12,7 +12,7 @@ use std::time::Duration;
 
 pub use guild_contract as contract;
 use guild_contract::{
-	ask::{AnswerAsk, Ask, StopReason},
+	ask::{AnswerAsk, Ask, AskQuery, CreateAsk, StopReason},
 	common::{Fence, Page, PageQuery},
 	error::{ErrorCode, Problem},
 	event::EventSlice,
@@ -469,6 +469,20 @@ impl Client {
 
 	pub async fn get_ask(&self, id: &WorkspaceId, ask: &AskId) -> Reply<Ask> {
 		self.call("getAsk", &[id.as_str(), ask.as_str()]).json().await
+	}
+
+	/// An agent needs [`Client::during`] with the run that it asks about.
+	pub async fn create_ask(&self, id: &WorkspaceId, item: &WorkItemId, body: &CreateAsk, key: &str) -> Reply<Ask> {
+		self.call("createAsk", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn list_asks(&self, id: &WorkspaceId, query: &AskQuery) -> Reply<Page<Ask>> {
+		self.call("listAsks", &[id.as_str()]).query(query).json().await
+	}
+
+	/// The agent that asked needs [`Client::during`].
+	pub async fn cancel_ask(&self, id: &WorkspaceId, ask: &AskId, key: &str) -> Reply<Ask> {
+		self.call("cancelAsk", &[id.as_str(), ask.as_str()]).key(key).json().await
 	}
 
 	pub async fn answer_ask(&self, id: &WorkspaceId, ask: &AskId, body: &AnswerAsk, key: &str) -> Reply<Ask> {

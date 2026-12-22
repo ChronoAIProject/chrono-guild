@@ -24,6 +24,7 @@ use guild_contract::{
 
 use crate::{
 	app::Shared,
+	asks,
 	auth::Caller,
 	cx::{Call, Cx, Reply},
 	docs::*,
@@ -90,7 +91,10 @@ operations! {
 	"submitRun" => work::submit_run,
 	"releaseRun" => work::release_run,
 	"failRun" => work::fail_run,
-	"getAsk" => work::get_ask,
+	"getAsk" => asks::get_ask,
+	"createAsk" => asks::create_ask,
+	"listAsks" => asks::list_asks,
+	"cancelAsk" => asks::cancel_ask,
 	"answerAsk" => work::answer_ask,
 	"listArtifacts" => work::list_artifacts,
 	"sendGuidance" => messages::send_guidance,
@@ -515,6 +519,9 @@ mod tests {
 		"sendGuidance",
 		"takeGuidance",
 		"listGuidance",
+		"createAsk",
+		"listAsks",
+		"cancelAsk",
 	];
 
 	#[test]

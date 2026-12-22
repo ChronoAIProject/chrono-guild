@@ -419,11 +419,12 @@ pub struct Briefing {
 	pub agent_resources: Vec<ResourceRef>,
 	/// Results of blockers and children.
 	pub related: Vec<RelatedResult>,
-	/// Every ask on this work item with its answer, oldest first. Includes review feedback.
+	/// The latest 50 asks on this work item with their answers, oldest first. Includes review feedback.
 	pub asks: Vec<Ask>,
 	/// The latest 50 comments, oldest first.
 	pub comments: Vec<Comment>,
-	/// Guidance that no run has confirmed yet, for this work item or put to this agent about another one.
+	/// The oldest 50 messages that nobody has confirmed yet, for this work item or put to this agent about
+	/// another one. When there are 50, more can wait.
 	pub guidance: Vec<Guidance>,
 	/// Other open work items with the same parent. Their workers can be sent messages.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -10,7 +10,7 @@ use guild_client::{
 		common::*,
 		error::ErrorCode as E,
 		event::*,
-		ids::{AgentId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
+		ids::{AgentId, AskId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
 		lifecycle::{Cause, Status},
 		operation::EventQuery,
 		org::*,
@@ -70,6 +70,7 @@ checks! {
 	a_creator_hears_of_its_work
 	follow_ups_end
 	messages_while_working
+	questions
 	nyxid_events
 }
 
@@ -1006,6 +1007,58 @@ async fn messages_while_working(kit: Arc<Kit>) -> Outcome {
 	office.person().send_guidance(id, &item.id, &down, &key()).await?;
 	let run = worker.heartbeat_run(&held, &Heartbeat::default()).await?;
 	ensure!(run.state == RunState::Active, "the run is {:?} after the messages", run.state);
+	Ok(())
+}
+
+async fn questions(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let id = &office.workspace.id;
+	let expert = office.desk.hire("expert", &kit.person.0).await?;
+	let (item, held) = office.start(&office.task()).await?;
+	let (worker, helper) = (office.worker(), office.desk.client.as_agent(&expert.id));
+	let holding = worker.during(&held);
+	let mut wanted = CreateAsk {
+		to: Party::Agent(expert.id.clone()),
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: Some(600),
+	};
+	let bare = worker.create_ask(id, &item.id, &wanted, &key()).await;
+	refused("a question without `Acting-Run`", bare, E::PreconditionRequired)?;
+	let ask = holding.create_ask(id, &item.id, &wanted, &key()).await?;
+	ensure!(ask.escalates_at.is_some(), "a question to an agent has no `escalates_at`");
+	let about = |wanted: AskId, state: AskState| {
+		move |body: &EventBody| match body {
+			EventBody::AskCreated(ask) | EventBody::AskAnswered(ask) if ask.id == wanted && ask.state == state => {
+				Some(ask.clone())
+			}
+			_ => None,
+		}
+	};
+	office.desk.event("the question", item.id.as_str(), 15, about(ask.id.clone(), AskState::Open)).await?;
+	let seen = helper.get_ask(id, &ask.id).await?;
+	ensure!(seen == ask, "the agent that is asked reads {seen:?}");
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	refused("its own answer", worker.answer_ask(id, &ask.id, &answer, &key()).await, E::Forbidden)?;
+	let answered = helper.answer_ask(id, &ask.id, &answer, &key()).await?;
+	office.desk.event("the answer", item.id.as_str(), 15, about(ask.id.clone(), AskState::Answered)).await?;
+	refused("a second answer", helper.answer_ask(id, &ask.id, &answer, &key()).await, E::AlreadyAnswered)?;
+	let query = AskQuery { work_item_id: Some(item.id.clone()), ..Default::default() };
+	let listed = worker.list_asks(id, &query).await?.items;
+	ensure!(listed == [answered], "the list of asks is {listed:?}");
+
+	let me = office.person().get_me().await?;
+	let member = me.memberships.iter().find(|m| m.workspace_id == *id).context("the person is no member")?;
+	wanted.to = Party::Member(member.member_id.clone());
+	let timed = holding.create_ask(id, &item.id, &wanted, &key()).await;
+	refused("a time limit for a person", timed, E::InvalidRequest)?;
+	wanted.escalate_after_seconds = None;
+	let ask = holding.create_ask(id, &item.id, &wanted, &key()).await?;
+	refused("an agent's answer for its person", worker.answer_ask(id, &ask.id, &answer, &key()).await, E::Forbidden)?;
+	office.person().answer_ask(id, &ask.id, &answer, &key()).await?;
+	let ask = holding.create_ask(id, &item.id, &wanted, &key()).await?;
+	let withdrawn = holding.cancel_ask(id, &ask.id, &key()).await?;
+	ensure!(withdrawn.state == AskState::Canceled, "a withdrawn question is {:?}", withdrawn.state);
 	Ok(())
 }
 

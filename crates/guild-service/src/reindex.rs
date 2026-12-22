@@ -24,6 +24,7 @@ pub async fn watch_old_documents(app: Shared) {
 		}
 		report("search fields of members", all::<MemberDoc>(&app, MEMBERS_VERSION).await);
 		report("search fields of work items", all::<ItemDoc>(&app, ITEMS_VERSION).await);
+		report("search fields of asks", all::<AskDoc>(&app, ASKS_VERSION).await);
 		report("search fields of runtimes", all::<RuntimeDoc>(&app, RUNTIMES_VERSION).await);
 	}
 }

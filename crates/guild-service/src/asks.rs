@@ -1,0 +1,200 @@
+//! Questions that need one answer, and what happens when nobody gives it.
+
+use guild_contract::{ask::*, common::*, error::ErrorCode, event::EventBody, org::*};
+
+use crate::{
+	cx::{Cx, Pages, Reply, Who},
+	docs::*,
+	fault::{Fault, not_found, refuse},
+	org::{forbidden, next},
+	store::Query,
+	work::ask_changed,
+};
+
+const DEFAULT_ESCALATION_SECONDS: u32 = 3600;
+
+impl Cx<'_> {
+	pub async fn cancel(&mut self, doc: &ItemDoc, ask: &mut AskDoc) -> Result<(), Fault> {
+		ask.ask.state = AskState::Canceled;
+		ask.ask.revision = next(ask.ask.revision);
+		self.tx.put(ask).await?;
+		self.emit_about(doc, EventBody::AskCanceled(ask_changed(&ask.ask))).await?;
+		Ok(())
+	}
+
+	/// Puts the ask to the person whom the workspace names for that.
+	async fn escalate(&mut self, mut ask: AskDoc) -> Result<(), Fault> {
+		let contact = Party::Member(self.workspace().workspace.escalation_contact.clone());
+		ask.ask.escalated_from = Some(std::mem::replace(&mut ask.ask.to, contact));
+		ask.ask.escalates_at = None;
+		ask.ask.revision = next(ask.ask.revision);
+		self.tx.put(&ask).await?;
+		let doc = self.item(&ask.ask.work_item_id).await?;
+		self.emit_about(&doc, EventBody::AskEscalated(ask_changed(&ask.ask))).await?;
+		Ok(())
+	}
+
+	/// The agent or person is gone and cannot answer any more.
+	pub async fn pass_on_asks(&mut self, gone: &str) -> Result<(), Fault> {
+		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", gone)).await? {
+			self.escalate(ask).await?;
+		}
+		Ok(())
+	}
+
+	/// Called by the background worker when the time to answer has run out. That time moves by the length
+	/// of every outage in it.
+	pub async fn ask_is_late(&mut self, key: &str) -> Result<(), Fault> {
+		let Some(mut ask) = self.tx.get::<AskDoc>(key).await? else { return Ok(()) };
+		let Some(at) = ask.ask.escalates_at.filter(|_| ask.ask.state == AskState::Open) else { return Ok(()) };
+		let outages = crate::outage::read(self).await?;
+		if at.0 > self.now || !outages.steady() {
+			return Ok(());
+		}
+		let away = outages.total_ms() - ask.outages_before_ms;
+		if away > 0 {
+			ask.outages_before_ms += away;
+			ask.ask.escalates_at = Some(Timestamp(at.0 + jiff::SignedDuration::from_millis(away)));
+			if ask.ask.escalates_at > Some(self.time()) {
+				return self.tx.put(&ask).await;
+			}
+		}
+		self.escalate(ask).await
+	}
+
+	pub async fn answer_question(
+		&mut self,
+		doc: &mut ItemDoc,
+		mut ask: AskDoc,
+		answer: Answer,
+		usage: Option<Usage>,
+	) -> Result<Ask, Fault> {
+		if !matches!(answer, Answer::Question { .. }) {
+			return Err(Fault::field("/answer/kind", "must be `question`, like the ask"));
+		}
+		if let Some(usage) = usage {
+			let total = &mut doc.item.usage;
+			total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
+			total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
+			total.spend_micros = total.spend_micros.saturating_add(usage.spend_micros);
+			// The run on this work item goes on. Queued work under the root waits.
+			if self.spent(doc).await? {
+				self.hold_tree(doc).await?;
+			}
+			self.tx.put(doc).await?;
+		}
+		ask.ask.answered_by = Some(ask.ask.to.clone());
+		self.answered(doc, &mut ask, answer).await?;
+		Ok(ask.ask)
+	}
+}
+
+pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let wanted: CreateAsk = cx.body()?;
+	let mut doc = cx.visible_item(&who).await?;
+	match &who {
+		Who::Member(member) if member.role >= Role::Member => {}
+		Who::Member(_) => return Err(forbidden("This needs the role `member` or higher.")),
+		Who::Agent(agent, _) => {
+			let held = cx.acting(agent).await?;
+			let held = held.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`Acting-Run` is required."))?;
+			if held.item.id != doc.item.id {
+				return Err(forbidden("An agent can ask only about the work item it holds."));
+			}
+		}
+		Who::Runtime(_) => return Err(forbidden("A runtime asks for one of its agents.")),
+	}
+	if doc.item.status.is_terminal() {
+		return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").current(doc.item.status));
+	}
+	let originator = doc.item.originator.clone();
+	let to = match wanted.to.clone() {
+		Party::Agent(id) => Assignee::Agent(id),
+		Party::Member(id) => Assignee::Member(id),
+	};
+	cx.check_party(&who, &originator, &to, "/to/id").await?;
+	let escalates_at = match (&wanted.to, wanted.escalate_after_seconds) {
+		(Party::Agent(_), seconds) => Some(cx.after(seconds.unwrap_or(DEFAULT_ESCALATION_SECONDS).into())),
+		(Party::Member(_), None) => None,
+		(Party::Member(_), Some(_)) => {
+			return Err(Fault::field("/escalate_after_seconds", "is for asks that are put to an agent"));
+		}
+	};
+	// Whoever must answer has to see the work.
+	if doc.involved.insert(party_id(&wanted.to).to_owned()) {
+		cx.tx.put(&doc).await?;
+	}
+	let ask = Ask {
+		id: cx.id(),
+		revision: Revision(1),
+		work_item_id: doc.item.id.clone(),
+		from: who.actor(),
+		to: wanted.to,
+		body: AskBody::Question { text: wanted.text, choices: wanted.choices },
+		state: AskState::Open,
+		answer: None,
+		answered_by: None,
+		escalates_at,
+		escalated_from: None,
+		created_at: cx.time(),
+		answered_at: None,
+	};
+	let outages_before_ms = crate::outage::read(cx).await?.total_ms();
+	cx.tx.put(&AskDoc { workspace_id: cx.workspace_id(), ask: ask.clone(), outages_before_ms }).await?;
+	cx.emit_about(&doc, EventBody::AskCreated(ask_changed(&ask))).await?;
+	Reply::json(201, &ask)
+}
+
+pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let mut ask = cx.ask(&cx.path_id("ask_id")?).await?;
+	let doc = cx.item(&ask.ask.work_item_id).await?;
+	if !cx.may_see(&who, &doc).await? {
+		return Err(not_found());
+	}
+	let allowed = match &who {
+		Who::Member(member) => member.role >= Role::Admin || member.id == doc.item.originator,
+		Who::Agent(agent, _) => {
+			let held = cx.acting(agent).await?;
+			held.is_some_and(|held| held.item.id == doc.item.id) && ask.ask.from == who.actor()
+		}
+		Who::Runtime(_) => false,
+	};
+	if !allowed {
+		return Err(forbidden("Only the originator, an admin or the agent that asked and holds the work may do this."));
+	}
+	if !matches!(ask.ask.body, AskBody::Question { .. }) || ask.ask.state != AskState::Open {
+		return Err(refuse(ErrorCode::InvalidState, "Only an open question can be withdrawn.").current(ask.ask.state));
+	}
+	cx.cancel(&doc, &mut ask).await?;
+	Reply::json(200, &ask.ask)
+}
+
+pub async fn get_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let ask = cx.ask(&cx.path_id("ask_id")?).await?.ask;
+	let item = cx.item(&ask.work_item_id).await?;
+	if cx.may_see(&who, &item).await? { Reply::json(200, &ask) } else { Err(not_found()) }
+}
+
+pub async fn list_asks(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let query: AskQuery = cx.query()?;
+	let mut find = Query::default().is("workspace", cx.workspace_id().as_str());
+	let filters =
+		[("state", query.state.map(word)), ("item", query.work_item_id.map(String::from)), ("to", query.to_id)];
+	for (field, value) in filters {
+		if let Some(value) = value {
+			find = find.is(field, value);
+		}
+	}
+	let mut pages = Pages::new(find, query.limit, query.cursor)?;
+	while let Some(AskDoc { ask, .. }) = pages.next(cx).await? {
+		let item = cx.item(&ask.work_item_id).await?;
+		if cx.may_see(&who, &item).await? {
+			pages.add(ask);
+		}
+	}
+	pages.reply(cx)
+}

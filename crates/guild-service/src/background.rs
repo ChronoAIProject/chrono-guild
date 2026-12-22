@@ -142,7 +142,7 @@ pub(crate) fn interval(every: Duration) -> tokio::time::Interval {
 	interval
 }
 
-/// Leases that run out, and work items that wait for a time.
+/// Leases that run out, asks that nobody answered, and work items that wait for a time.
 async fn watch_clock(app: Shared) {
 	let mut draining = app.draining.subscribe();
 	let mut tick = interval(TICK);
@@ -151,9 +151,10 @@ async fn watch_clock(app: Shared) {
 			_ = tick.tick() => {}
 			() = drained(&mut draining) => return,
 		}
-		let (leases, wakes) = tokio::join!(leases(&app), wakes(&app));
+		let (leases, wakes, asks) = tokio::join!(leases(&app), wakes(&app), late_asks(&app));
 		report("leases", leases);
 		report("wakes", wakes);
+		report("asks", asks);
 	}
 }
 
@@ -250,6 +251,25 @@ async fn wake(app: &Shared, doc: &ItemDoc) -> Result<(), Fault> {
 	let mut cx = Cx::begin(app, None).await?;
 	cx.load_workspace(doc.item.workspace_id.as_str()).await?;
 	cx.recheck.insert(doc.key());
+	cx.commit().await
+}
+
+async fn late_asks(app: &Shared) -> Result<(), Fault> {
+	let mut look = Cx::begin(app, None).await?;
+	let due = own(app, Query::default().at_most("late", look.now_ms())).limit(AT_ONCE);
+	let due: Vec<AskDoc> = in_time(look.tx.find(due)).await?;
+	drop(look);
+	for ask in due {
+		report("ask", in_time(late_ask(app, &ask)).await);
+	}
+	Ok(())
+}
+
+async fn late_ask(app: &Shared, ask: &AskDoc) -> Result<(), Fault> {
+	let _turn = app.turns.take(ask.workspace_id.as_str()).await;
+	let mut cx = Cx::begin(app, None).await?;
+	cx.load_workspace(ask.workspace_id.as_str()).await?;
+	cx.ask_is_late(&ask.key()).await?;
 	cx.commit().await
 }
 

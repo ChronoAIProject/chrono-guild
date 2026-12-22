@@ -29,6 +29,7 @@ pub const INDEX_VERSION: &str = "v";
 pub const MEMBERS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 1;
 pub const ITEMS_VERSION: i64 = 1;
+pub const ASKS_VERSION: i64 = 1;
 
 /// The data keys of the sealed values in a document.
 pub const SEALED: &str = "sealed";
@@ -167,7 +168,7 @@ pub struct ItemDoc {
 	/// On a root, how many of its spend allowances people were told are used up.
 	#[serde(default)]
 	pub spend_notices: u32,
-	/// Agents and members who are or were assignee, candidate or holder. It follows the agent, so an
+	/// Agents and members who are or were assignee, candidate or holder, or were asked about it. It follows the agent, so an
 	/// agent that moves to another runtime takes its past along.
 	pub involved: BTreeSet<String>,
 	#[serde(default)]
@@ -232,6 +233,9 @@ pub struct RunDoc {
 pub struct AskDoc {
 	pub workspace_id: WorkspaceId,
 	pub ask: Ask,
+	/// How long all outages were before it, or before its time last moved.
+	#[serde(default)]
+	pub outages_before_ms: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -459,8 +463,14 @@ docs! {
 		"shard" => [shard(&d.workspace_id)]
 	];
 	AskDoc "asks" together, |d| within(&d.workspace_id, &d.ask.id), [
+		"workspace" => [d.workspace_id.as_str()],
 		"item" => [d.ask.work_item_id.as_str()],
-		"open_to" => (d.ask.state == AskState::Open).then(|| party_id(&d.ask.to))
+		"state" => [word(d.ask.state)],
+		"to" => [party_id(&d.ask.to)],
+		"open_to" => (d.ask.state == AskState::Open).then(|| party_id(&d.ask.to)),
+		"late" => (d.ask.state == AskState::Open).then(|| d.ask.escalates_at.map(|t| t.0.as_millisecond())).flatten(),
+		"shard" => [shard(&d.workspace_id)],
+		"v" => [ASKS_VERSION]
 	];
 	GuidanceDoc "guidance" together, |d| within(&d.workspace_id, &d.guidance.id), [
 		"item" => [d.guidance.work_item_id.as_str()],

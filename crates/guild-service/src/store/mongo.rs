@@ -61,7 +61,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 		],
 	),
 	("runs", &["item", "active_holder", "active_runtime", "lease"]),
-	("asks", &["item", "open_to"]),
+	("asks", &["workspace", "item", "to", "open_to", "late", INDEX_VERSION]),
 	("guidance", &["item", "line", "for_item", "for_agent"]),
 	("artifacts", &["item"]),
 	("history", &["item"]),
@@ -150,7 +150,11 @@ impl MongoTx {
 		let filter = filter(query);
 		let limit = query.limit.map_or(0, |n| n as i64);
 		let table = self.table(name);
-		let find = table.find(filter).projection(doc! { "b": 1 }).sort(doc! { "_id": 1 }).limit(limit);
+		let find = table
+			.find(filter)
+			.projection(doc! { "b": 1 })
+			.sort(doc! { "_id": if query.newest { -1 } else { 1 } })
+			.limit(limit);
 		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
 		let mut rows = Vec::new();
 		while let Some(found) = cursor.next(&mut self.session).await {

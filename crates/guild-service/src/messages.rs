@@ -13,6 +13,9 @@ use crate::{
 	work::at_limit,
 };
 
+/// How many waiting messages one briefing holds.
+const IN_BRIEFING: usize = 50;
+
 impl Cx<'_> {
 	/// The work item that the caller holds. An agent proves it with `Acting-Run`.
 	async fn held_by(&mut self, who: &Who, doc: &ItemDoc) -> Result<Option<ItemDoc>, Fault> {
@@ -107,14 +110,16 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	/// Messages that nobody has confirmed, for whoever claims this work item or for this holder.
+	/// The oldest messages that nobody has confirmed, for whoever claims this work item or for this holder.
 	pub async fn waiting_messages(&mut self, doc: &ItemDoc, holder: &Party) -> Result<Vec<Guidance>, Fault> {
-		let mut found: Vec<GuidanceDoc> = self.tx.find(Query::default().is("for_item", doc.item.id.as_str())).await?;
+		let mut found: Vec<GuidanceDoc> =
+			self.tx.find(Query::default().is("for_item", doc.item.id.as_str()).limit(IN_BRIEFING)).await?;
 		if let Party::Agent(id) = holder {
-			found.extend(self.tx.find(Query::default().is("for_agent", id.as_str())).await?);
+			found.extend(self.tx.find(Query::default().is("for_agent", id.as_str()).limit(IN_BRIEFING)).await?);
 		}
 		let mut messages: Vec<Guidance> = found.into_iter().map(|d| d.guidance).collect();
 		messages.sort_by(|a, b| a.id.cmp(&b.id));
+		messages.truncate(IN_BRIEFING);
 		Ok(messages)
 	}
 }

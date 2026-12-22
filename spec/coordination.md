@@ -55,7 +55,7 @@ The agent that gave work away, the worker, and the workers of neighbouring child
 
 ## Hand off
 
-The holder gives the work item to another agent, person or department with a note. The next briefing holds the earlier runs with their results and notes, and every ask. Hand-offs are counted over the whole tree, so passing work down to a child does not reset the count.
+The holder gives the work item to another agent, person or department with a note. The next briefing holds the earlier runs with their results and notes, and the latest asks. Hand-offs are counted over the whole tree, so passing work down to a child does not reset the count.
 
 ## Review
 

@@ -100,7 +100,7 @@ Operations that need a signed-in person never use these caches.
 
 ### When MongoDB is down
 
-Every request gets `unavailable`. The rest of this section is [decision 10](decisions/0010-database-outage.md). The first point is built, except for asks, which do not escalate yet at all. The answer `202` to a heartbeat is accepted and not built.
+Every request gets `unavailable`. The rest of this section is [decision 10](decisions/0010-database-outage.md). The first point is built. The answer `202` to a heartbeat is accepted and not built.
 
 - **Leases, offers and asks.** The outage goes into the same record as one of NyxID, with the same rules. MongoDB holds the time at which any replica last reached it. If that is more than 10 seconds old, the next replica records the outage. Outages that overlap, or lie less than 10 seconds apart, become one. No replica ends a lease or an offer before it has read the record in the same transaction. The log says `an outage was recorded`. If no replica runs for more than 10 seconds, that counts as an outage too.
 - **Heartbeats.** While every replica says that MongoDB is away, a heartbeat gets `202` from a copy of the run in Valkey. This ends one hour after the outage began. Valkey only keeps a run going that already has a lease. It never confirms a claim, a result or the end of a lease.

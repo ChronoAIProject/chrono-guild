@@ -6,7 +6,13 @@ use std::time::{Duration, Instant};
 
 use guild_client::{
 	Held,
-	contract::{common::Limits, lifecycle::Status, runtime::Delivery, work::*},
+	contract::{
+		ask::CreateAsk,
+		common::{Limits, Party},
+		lifecycle::Status,
+		runtime::Delivery,
+		work::*,
+	},
 };
 use serde_json::Value;
 use support::{nyxid::NyxId, *};
@@ -118,12 +124,20 @@ async fn an_outage_is_recorded_when_every_replica_was_replaced() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_offer_waits_longer_by_the_length_of_the_outage() -> Outcome {
+async fn offers_and_asks_wait_longer_by_the_length_of_the_outage() -> Outcome {
 	let (guild, line) = behind_a_line().await?;
 	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
 	let limits = Limits { max_unclaimed_seconds: Some(60), ..Default::default() };
 	let task = CreateWorkItem { limits, ..office.task(0) };
 	let item = office.person.create_work_item(&office.workspace.id, &task, &random()).await?;
+	let wanted = CreateAsk {
+		to: Party::Agent(office.agents[0].id.clone()),
+		text: "Why?".into(),
+		choices: vec![],
+		escalate_after_seconds: Some(60),
+	};
+	let other = office.assign(0).await?;
+	let ask = office.person.create_ask(&office.workspace.id, &other.id, &wanted, &random()).await?;
 	let offered = Instant::now();
 	line.hold(Stall::Everything);
 	seconds(20).await;
@@ -134,7 +148,12 @@ async fn an_offer_waits_longer_by_the_length_of_the_outage() -> Outcome {
 	until("the replicas answer", 20, async || Ok(status().await.ok())).await?;
 	tokio::time::sleep(Duration::from_secs(74).saturating_sub(offered.elapsed())).await;
 	assert_eq!(status().await?, Status::Queued);
+	let read = async || office.person.get_ask(&office.workspace.id, &ask.id).await;
+	let moved = read().await?;
+	assert_eq!((&moved.to, moved.revision), (&ask.to, ask.revision));
+	assert!(moved.escalates_at > ask.escalates_at, "its time did not move");
 	until("a person is asked", 20, async || Ok((status().await? == Status::Waiting).then_some(()))).await?;
+	until("the ask moves on", 20, async || Ok((read().await?.to != ask.to).then_some(()))).await?;
 	guild.clean().await
 }
 

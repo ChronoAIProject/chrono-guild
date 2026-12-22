@@ -12561,7 +12561,7 @@
             "items": {
               "$ref": "#/components/schemas/Ask"
             },
-            "description": "Every ask on this work item with its answer, oldest first. Includes review feedback."
+            "description": "The latest 50 asks on this work item with their answers, oldest first. Includes review feedback."
           },
           "comments": {
             "type": "array",
@@ -12575,7 +12575,7 @@
             "items": {
               "$ref": "#/components/schemas/Guidance"
             },
-            "description": "Guidance that no run has confirmed yet, for this work item or put to this agent about another one."
+            "description": "The oldest 50 messages that nobody has confirmed yet, for this work item or put to this agent about\nanother one. When there are 50, more can wait."
           },
           "peers": {
             "type": "array",

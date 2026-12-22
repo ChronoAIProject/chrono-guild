@@ -2,7 +2,7 @@
 
 mod support;
 
-use guild_client::contract::{common::*, error::ErrorCode, runtime::*};
+use guild_client::contract::{ask::*, common::*, error::ErrorCode, runtime::*};
 use mongodb::bson::{Document, doc};
 use serde_json::Value;
 use support::{nyxid::NyxId, *};
@@ -47,10 +47,19 @@ async fn documents_of_an_older_version_are_found_after_an_upgrade() -> Outcome {
 	assert_eq!((before.memberships.len(), before.runtimes.len()), (1, 1));
 	let item = office.assign(0).await?;
 	let creator = before.memberships[0].member_id.to_string();
+	let wanted = CreateAsk {
+		to: Party::Agent(office.agents[0].id.clone()),
+		text: "Why?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+	};
+	let ask = person.create_ask(&office.workspace.id, &item.id, &wanted, &random()).await?;
 	let query = guild_client::contract::work::WorkItemQuery { involves_id: Some(creator), ..Default::default() };
 	// This is how the version before these fields stored them.
 	let data = guild.data().await?;
-	for (kind, field) in [("members", "i.subject"), ("runtimes", "i.for"), ("work_items", "i.involved")] {
+	for (kind, field) in
+		[("members", "i.subject"), ("runtimes", "i.for"), ("work_items", "i.involved"), ("asks", "i.workspace")]
+	{
 		let old = doc! { "$unset": { field: "", "i.v": "" } };
 		data.collection::<Document>(kind).update_many(doc! {}, old).await?;
 	}
@@ -61,6 +70,11 @@ async fn documents_of_an_older_version_are_found_after_an_upgrade() -> Outcome {
 	until("the creator finds the work", 10, async || {
 		let found = person.list_work_items(&office.workspace.id, &query).await?.items;
 		Ok((found.len() == 1 && found[0].id == item.id).then_some(()))
+	})
+	.await?;
+	until("the ask is listed", 10, async || {
+		let asks = person.list_asks(&office.workspace.id, &AskQuery::default()).await?.items;
+		Ok((asks == std::slice::from_ref(&ask)).then_some(()))
 	})
 	.await?;
 	guild.clean().await
