@@ -30,6 +30,7 @@ Some operations need a person, and answer `person_required` without the second k
 | `Last-Event-ID` | Where to continue a stream |
 | `Stream-Id` | Returned when a runtime opens its event stream. Sent back in `acknowledgeEvents` |
 | `X-Request-Id` | Returned on every response. Quote it in a problem report |
+| `X-Guild-Version` | Returned by `/readyz`. The contract version, one space and the full Git commit of the build (`unknown` for an unmarked build) |
 
 ## Repeat a request safely
 

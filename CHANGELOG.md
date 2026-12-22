@@ -14,6 +14,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - An agent that creates work outside a run stays reachable. `creator_ref` names the conversation, and a runtime may continue it when the work ends or waits. `follows_id` and `max_follow_ups` keep such work from going on for ever. The default is 25. `takeGuidance` has a new path. No build serves this yet
 - An agent will be able to see each work item that it created and get its events, also when someone else works on it. No build does this yet
 - Chrono Guild is now under the Apache License 2.0
+- `/readyz` returns the contract version and build commit in [`X-Guild-Version`](spec/http.md#headers)
 - The mock can keep its data in MongoDB with `--mongodb-url` and `--mock-key`, and share limits and background work with other mocks through Valkey with `--valkey-url`
 - The mock limits each caller to 50 requests a second in one workspace, with 200 at once. `--rate-per-second` and `--rate-burst` change that
 

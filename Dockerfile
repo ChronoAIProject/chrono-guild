@@ -7,9 +7,19 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross \
 	&& rustup target add x86_64-unknown-linux-gnu
 WORKDIR /src
-COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
-	cargo build --release --locked -p guild-service --no-default-features --target x86_64-unknown-linux-gnu \
+# Keep compiled dependencies in a layer that BuildKit can export to the CI cache.
+COPY --parents Cargo.toml Cargo.lock crates/*/Cargo.toml ./
+ENV CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu
+RUN set -eu; \
+	for crate in crates/*; do mkdir "$crate/src"; touch "$crate/src/lib.rs"; done; \
+	mkdir -p crates/guild-contract/src/bin crates/guild-contract/tests; \
+	touch crates/guild-contract/src/bin/spec.rs crates/guild-contract/tests/contract.rs crates/guild-service/src/main.rs; \
+	cargo build --release --locked -p guild-service --no-default-features --lib; \
+	cargo clean --release -p guild-service -p guild-contract -p guild-valkey; \
+	rm -rf crates
+COPY crates crates
+ARG GUILD_COMMIT=unknown
+RUN cargo build --release --locked -p guild-service --no-default-features \
 	&& cp target/x86_64-unknown-linux-gnu/release/guild /guild
 
 FROM --platform=linux/amd64 gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f

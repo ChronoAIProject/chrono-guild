@@ -166,7 +166,14 @@ async fn serve(
 	if let Err(Fault::Internal(why)) = &outcome {
 		tracing::error!(operation = operation.id, request_id, why, "a request failed");
 	}
-	let response = respond(outcome, &request_id);
+	let mut response = respond(outcome, &request_id);
+	if operation.id == "getReadiness" {
+		let commit = option_env!("GUILD_COMMIT").unwrap_or("unknown");
+		let version = format!("{} {commit}", guild_contract::CONTRACT_VERSION);
+		if let Ok(value) = HeaderValue::from_str(&version) {
+			response.headers_mut().insert("x-guild-version", value);
+		}
+	}
 	let milliseconds = started.elapsed().as_millis() as u64;
 	let status = response.status().as_str().to_owned();
 	metrics::counter!("guild_requests_total", "operation" => operation.id, "status" => status).increment(1);
