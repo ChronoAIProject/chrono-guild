@@ -86,6 +86,7 @@ operations! {
 	"getAsk" => work::get_ask,
 	"answerAsk" => work::answer_ask,
 	"listArtifacts" => work::list_artifacts,
+	"clearIdentity" => identity::clear_identity,
 	"receiveIdentityEvent" => identity::receive_identity_event,
 	"getHealth" => health,
 	"getReadiness" => readiness,
@@ -109,7 +110,8 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Some(valkey) => valkey.ping().await,
 		None => Ok(()),
 	};
-	let status = if valkey.is_ok() { ReadinessStatus::Ready } else { ReadinessStatus::Degraded };
+	let status =
+		if valkey.is_ok() && cx.app.identity.answers() { ReadinessStatus::Ready } else { ReadinessStatus::Degraded };
 	Reply::json(200, &Readiness { status })
 }
 
@@ -162,6 +164,9 @@ async fn serve(
 	}
 	let response = respond(outcome, &request_id);
 	let milliseconds = started.elapsed().as_millis() as u64;
+	let status = response.status().as_str().to_owned();
+	metrics::counter!("guild_requests_total", "operation" => operation.id, "status" => status).increment(1);
+	metrics::histogram!("guild_request_seconds", "operation" => operation.id).record(started.elapsed());
 	tracing::info!(operation = operation.id, request_id, status = response.status().as_u16(), milliseconds, "request");
 	response
 }
@@ -177,7 +182,7 @@ async fn run(
 ) -> Result<Reply, Fault> {
 	let caller = match operation.access {
 		Access::Public | Access::Signed => Caller { subject: String::new(), person_present: false, operator: false },
-		_ => app.identity.verify(&headers).await?,
+		_ => app.identity.verify(&headers, operation.method != Method::Get || operation.person).await?,
 	};
 	if !matches!(operation.access, Access::Public | Access::Signed) {
 		let workspace = path.get("workspace_id").map_or("", String::as_str);
@@ -426,9 +431,12 @@ mod tests {
 
 	use super::*;
 
+	/// Served although the core profile does not ask for them.
+	const BEYOND_CORE: &[&str] = &["clearIdentity"];
+
 	#[test]
-	fn every_core_operation_is_served_and_nothing_else() {
+	fn every_core_operation_is_served_and_only_named_ones_beyond() {
 		let sorted = |ids: &[&'static str]| ids.iter().copied().collect::<std::collections::BTreeSet<_>>();
-		assert_eq!(sorted(SERVED), sorted(CORE_OPERATIONS));
+		assert_eq!(sorted(SERVED), sorted(&[CORE_OPERATIONS, BEYOND_CORE].concat()));
 	}
 }

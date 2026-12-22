@@ -6,7 +6,7 @@ Last changed on 22 December 2026. Nothing is called done here unless it has run.
 | --- | --- |
 | A. Specification | Draft `1.0.0-draft.2` |
 | [Kit](kit.md) for NyxID and CMA: Rust client, mock server, conformance checks | Core set done. All checks pass against the mock |
-| B. Service, core set | In progress. The rules run on MongoDB with two replicas, and tests kill replicas, change the primary, and stop and empty Valkey during work. The NyxID sign-in is not built, so there is no `guild serve` yet |
+| B. Service, core set | In progress. The rules run on MongoDB with two replicas, and tests kill replicas, change the primary, and stop and empty Valkey during work. `guild serve` signs callers in with NyxID, tested against a stand-in for NyxID. The image and the deployment page are not made yet |
 | B. Service, the rest | Not started |
 | C. Web board | Not started |
 | D. Runner | Not started |

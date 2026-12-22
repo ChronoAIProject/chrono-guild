@@ -1,0 +1,218 @@
+//! Every setting of the program. A name here is part of what an operator relies on.
+
+use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
+
+use clap::Args;
+use guild_service::{
+	app::{App, PushPolicy},
+	auth::Identity,
+	nyxid::{self, NyxId},
+	store::Store,
+	vault::Vault,
+};
+use guild_valkey::{Rate, Valkey};
+
+#[derive(Args)]
+pub struct Shared {
+	/// The connection string of a MongoDB replica set.
+	#[arg(long, env = "GUILD_MONGODB_URL", hide_env_values = true)]
+	mongodb_url: Option<String>,
+	/// The one in the connection string counts if this is not set.
+	#[arg(long, env = "GUILD_MONGODB_DATABASE")]
+	mongodb_database: Option<String>,
+	/// `rediss://host:port`
+	#[arg(long, env = "GUILD_VALKEY_URL", hide_env_values = true)]
+	valkey_url: Option<String>,
+	#[arg(long, env = "GUILD_VALKEY_USER")]
+	valkey_user: Option<String>,
+	#[arg(long, env = "GUILD_VALKEY_PASSWORD", hide_env_values = true)]
+	valkey_password: Option<String>,
+	/// The certificate authority of Valkey, as PEM text or as the path of a file.
+	#[arg(long, env = "GUILD_VALKEY_CA", hide_env_values = true)]
+	valkey_ca: Option<String>,
+	/// Part of every key in Valkey, so that two deployments never read each other's data.
+	#[arg(long, env = "GUILD_ENVIRONMENT", default_value = "development")]
+	environment: String,
+	/// Requests a second for each caller in each workspace.
+	#[arg(long, env = "GUILD_RATE_PER_SECOND", default_value_t = 50)]
+	rate_per_second: u32,
+	/// Requests that one caller may send at once.
+	#[arg(long, env = "GUILD_RATE_BURST", default_value_t = 200)]
+	rate_burst: u32,
+	/// The most replicas that ever run. One that loses Valkey allows its share of the limit.
+	#[arg(long, env = "GUILD_MAX_REPLICAS", default_value_t = 3)]
+	max_replicas: u32,
+}
+
+#[derive(Args)]
+pub struct Serve {
+	#[arg(long, env = "GUILD_LISTEN", default_value = "0.0.0.0:8080")]
+	pub listen: SocketAddr,
+	/// Serves `/metrics`. Keep it inside the cluster.
+	#[arg(long, env = "GUILD_METRICS_LISTEN", default_value = "0.0.0.0:9090")]
+	pub metrics_listen: SocketAddr,
+	/// `<version>:<32 bytes in Base64>`, separated by commas. The first one seals new secrets.
+	#[arg(long, env = "GUILD_MASTER_KEYS", hide_env_values = true)]
+	master_keys: String,
+	/// Where NyxID answers.
+	#[arg(long, env = "GUILD_NYXID_URL")]
+	nyxid_url: String,
+	/// `iss` of NyxID's tokens. The address of NyxID if not set.
+	#[arg(long, env = "GUILD_NYXID_ISSUER")]
+	nyxid_issuer: Option<String>,
+	/// `aud` of NyxID's access tokens. The issuer if not set.
+	#[arg(long, env = "GUILD_NYXID_AUDIENCE")]
+	nyxid_audience: Option<String>,
+	/// The id of Guild's own service in NyxID.
+	#[arg(long, env = "GUILD_NYXID_SERVICE_ID")]
+	nyxid_service_id: String,
+	/// `aud` of the assertion that NyxID's proxy adds, as set in NyxID for Guild's service.
+	#[arg(long, env = "GUILD_NYXID_ASSERTION_AUDIENCE")]
+	nyxid_assertion_audience: String,
+	/// The confidential client with which Guild asks NyxID about tokens.
+	#[arg(long, env = "GUILD_NYXID_CLIENT_ID")]
+	nyxid_client_id: String,
+	#[arg(long, env = "GUILD_NYXID_CLIENT_SECRET", hide_env_values = true)]
+	nyxid_client_secret: String,
+	/// Clients whose access tokens count, separated by commas. Nobody signs in with a token without it.
+	#[arg(long, env = "GUILD_NYXID_CLIENTS", value_delimiter = ',')]
+	nyxid_clients: Vec<String>,
+	/// Those of the clients that only a person in a browser can use.
+	#[arg(long, env = "GUILD_NYXID_PEOPLE_CLIENTS", value_delimiter = ',')]
+	nyxid_people_clients: Vec<String>,
+	/// Service accounts whose tokens count, separated by commas.
+	#[arg(long, env = "GUILD_NYXID_SERVICE_ACCOUNTS", value_delimiter = ',')]
+	nyxid_service_accounts: Vec<String>,
+	/// The NyxID role of a platform administrator. Without it there is none.
+	#[arg(long, env = "GUILD_NYXID_OPERATOR_ROLE")]
+	nyxid_operator_role: Option<String>,
+	/// Signs the events that NyxID sends. Without it none is accepted.
+	#[arg(long, env = "GUILD_NYXID_EVENT_SECRET", hide_env_values = true)]
+	nyxid_event_secret: Option<String>,
+	#[command(flatten)]
+	shared: Shared,
+}
+
+#[cfg(feature = "mock")]
+#[derive(Args)]
+pub struct Mock {
+	#[arg(long, env = "GUILD_LISTEN", default_value = "127.0.0.1:28280")]
+	pub listen: SocketAddr,
+	/// Give every new runtime this signing secret. `spec/signing/vectors.json` has one for tests.
+	#[arg(long, env = "GUILD_MOCK_SIGNING_SECRET", hide_env_values = true)]
+	pub signing_secret: Option<String>,
+	/// Create a sample workspace with an agent and one work item, and push its events to this address
+	/// on this machine.
+	#[arg(long, env = "GUILD_MOCK_PUSH_TO")]
+	pub push_to: Option<String>,
+	/// The key that signs NyxID's events.
+	#[arg(long, env = "GUILD_IDENTITY_EVENT_SECRET", default_value = "mock-identity-secret", hide_env_values = true)]
+	pub identity_secret: String,
+	/// Any text. It encrypts the signing secrets in the database, so mocks that share one need the same.
+	#[arg(long, env = "GUILD_MOCK_KEY", hide_env_values = true)]
+	pub mock_key: Option<String>,
+	#[command(flatten)]
+	pub shared: Shared,
+}
+
+impl Serve {
+	pub async fn open(self) -> Result<App, String> {
+		let filled = |name: &str, value: String| {
+			let value = value.trim().to_owned();
+			if value.is_empty() { Err(format!("{name} is empty")) } else { Ok(value) }
+		};
+		let list = |values: Vec<String>| -> BTreeSet<String> {
+			values.into_iter().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()).collect()
+		};
+		let some = |value: Option<String>| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+		let url = filled("GUILD_NYXID_URL", self.nyxid_url)?.trim_end_matches('/').to_owned();
+		if !url.starts_with("https://") && !is_local(&url) {
+			return Err("GUILD_NYXID_URL must be HTTPS".into());
+		}
+		let issuer = some(self.nyxid_issuer).unwrap_or_else(|| url.clone());
+		let (clients, people_clients) = (list(self.nyxid_clients), list(self.nyxid_people_clients));
+		if !people_clients.is_subset(&clients) {
+			return Err("GUILD_NYXID_PEOPLE_CLIENTS names a client that GUILD_NYXID_CLIENTS does not".into());
+		}
+		if clients.is_empty() {
+			tracing::warn!("GUILD_NYXID_CLIENTS is empty, so no person can sign in");
+		}
+		let nyxid = nyxid::Settings {
+			audience: some(self.nyxid_audience).unwrap_or_else(|| issuer.clone()),
+			url,
+			issuer,
+			assertion_audience: filled("GUILD_NYXID_ASSERTION_AUDIENCE", self.nyxid_assertion_audience)?,
+			service_id: filled("GUILD_NYXID_SERVICE_ID", self.nyxid_service_id)?,
+			client_id: filled("GUILD_NYXID_CLIENT_ID", self.nyxid_client_id)?,
+			client_secret: filled("GUILD_NYXID_CLIENT_SECRET", self.nyxid_client_secret)?,
+			clients,
+			people_clients,
+			service_accounts: list(self.nyxid_service_accounts),
+			operator_role: some(self.nyxid_operator_role),
+		};
+		let vault = Vault::parse(&self.master_keys).map_err(|why| format!("GUILD_MASTER_KEYS: {why}"))?;
+		let url = self.shared.mongodb_url.as_deref().ok_or("GUILD_MONGODB_URL is not set")?;
+		let valkey = self.shared.valkey()?.ok_or("GUILD_VALKEY_URL is not set")?;
+		let store = Store::mongodb(url, self.shared.mongodb_database.as_deref()).await?;
+		connect(&valkey).await;
+		let identity = Identity::NyxId(NyxId::new(nyxid, Some(valkey.clone()))?.into());
+		let mut app = App::new(store, identity, vault, PushPolicy::Public);
+		app.identity_secret = some(self.nyxid_event_secret);
+		app.share(Some(valkey), self.shared.rate(), self.shared.max_replicas);
+		Ok(app)
+	}
+}
+
+/// Plain HTTP is only for a stand-in on this machine.
+fn is_local(url: &str) -> bool {
+	["http://127.0.0.1:", "http://localhost:"].iter().any(|start| url.starts_with(start))
+}
+
+async fn connect(valkey: &Valkey) {
+	if valkey.connect(Duration::from_secs(30)).await.is_err() {
+		tracing::warn!("Valkey does not answer, so this replica starts without it");
+	}
+}
+
+impl Shared {
+	#[cfg(feature = "mock")]
+	pub async fn mock(self, identity: Identity, key: Option<&str>) -> Result<App, String> {
+		let key = match (key, &self.mongodb_url) {
+			(Some(text), _) => guild_service::vault::mock_key(text),
+			(None, None) => guild_service::vault::random(),
+			(None, Some(_)) => return Err("--mongodb-url needs --mock-key".into()),
+		};
+		let store = match &self.mongodb_url {
+			Some(url) => Store::mongodb(url, self.mongodb_database.as_deref()).await?,
+			None => Store::memory(),
+		};
+		let valkey = self.valkey()?;
+		if let Some(valkey) = &valkey {
+			connect(valkey).await;
+		}
+		let mut app = App::new(store, identity, Vault::new("mock", &key), PushPolicy::Local);
+		app.share(valkey, self.rate(), self.max_replicas);
+		Ok(app)
+	}
+
+	fn rate(&self) -> Rate {
+		Rate { per_second: self.rate_per_second, burst: self.rate_burst }
+	}
+
+	fn valkey(&self) -> Result<Option<Valkey>, String> {
+		let Some(address) = self.valkey_url.clone() else { return Ok(None) };
+		let authority = self.valkey_ca.clone().filter(|ca| !ca.trim().is_empty()).map(pem).transpose()?;
+		let (user, password) = (self.valkey_user.clone(), self.valkey_password.clone());
+		let settings =
+			guild_valkey::Settings { address, user, password, authority, environment: self.environment.clone() };
+		Valkey::new(settings).map(Some)
+	}
+}
+
+/// A platform can give a certificate as text or as a file.
+fn pem(value: String) -> Result<String, String> {
+	if value.trim_start().starts_with("-----BEGIN") {
+		return Ok(value);
+	}
+	std::fs::read_to_string(&value).map_err(|error| format!("the certificate authority of Valkey: {error}"))
+}

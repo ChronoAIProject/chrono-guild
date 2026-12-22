@@ -8,7 +8,9 @@ mod docs;
 mod fault;
 pub mod http;
 mod identity;
+pub mod nyxid;
 mod org;
+#[cfg(feature = "mock")]
 pub mod sample;
 pub mod store;
 mod turns;

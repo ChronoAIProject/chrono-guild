@@ -111,6 +111,7 @@ impl Shards {
 		let mut held = self.held.lock().expect("no holder panics");
 		let more = held.as_ref().is_none_or(|(before, _)| !now.is_subset(before));
 		tracing::debug!(count = now.len(), more, ?now, "renewed the shards");
+		metrics::gauge!("guild_shards_held").set(now.len() as f64);
 		*held = Some((now, asked + HELD_FOR));
 		more
 	}

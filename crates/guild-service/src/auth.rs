@@ -1,39 +1,60 @@
 //! Who is calling.
 
 use axum::http::HeaderMap;
+#[cfg(feature = "mock")]
 use guild_contract::error::ErrorCode;
 
-use crate::fault::{Fault, refuse};
+#[cfg(feature = "mock")]
+use crate::fault::refuse;
+use crate::{fault::Fault, nyxid::NyxId};
 
 pub const ASSERTION_HEADER: &str = "x-nyxid-identity-token";
 
 #[derive(Clone, Debug)]
 pub struct Caller {
 	pub subject: String,
-	/// The token came from a client that only people use, so a person is there.
+	/// The token came from a client that only people use, and NyxID confirmed it for this request.
 	pub person_present: bool,
 	/// A platform administrator.
 	pub operator: bool,
 }
 
 pub enum Identity {
-	/// Believes any subject. For the local mock and for tests, never for a deployment.
+	NyxId(Box<NyxId>),
+	/// Believes any subject. For the local mock and for tests. The image does not contain it.
 	///
 	/// Every signed-in person is a platform administrator here.
 	/// `Authorization: Bearer dev-person-<subject>` is a signed-in person,
 	/// `Authorization: Bearer dev-service-<subject>` is a service account, and
 	/// `X-NyxID-Identity-Token: dev-<subject>` is what the NyxID proxy would add.
+	#[cfg(feature = "mock")]
 	Development,
 }
 
 impl Identity {
-	pub async fn verify(&self, headers: &HeaderMap) -> Result<Caller, Fault> {
+	pub async fn verify(&self, headers: &HeaderMap, changes: bool) -> Result<Caller, Fault> {
 		match self {
+			Self::NyxId(nyxid) => nyxid.verify(headers, changes).await,
+			#[cfg(feature = "mock")]
 			Self::Development => development(headers),
 		}
 	}
+
+	pub fn nyxid(&self) -> Option<&NyxId> {
+		match self {
+			Self::NyxId(nyxid) => Some(nyxid),
+			#[cfg(feature = "mock")]
+			Self::Development => None,
+		}
+	}
+
+	/// Whether NyxID answered the last question.
+	pub fn answers(&self) -> bool {
+		self.nyxid().is_none_or(NyxId::answers)
+	}
 }
 
+#[cfg(feature = "mock")]
 fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	let unauthenticated = |why: &str| refuse(ErrorCode::Unauthenticated, why);
 	let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());

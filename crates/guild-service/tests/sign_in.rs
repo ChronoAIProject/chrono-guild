@@ -1,0 +1,333 @@
+//! Who may call the deployed service. NyxID is a stand-in here, and everything else is real.
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use guild_client::{
+	Client,
+	contract::{common::*, error::ErrorCode, ids::WorkspaceId, inbox::ReadinessStatus, org::*},
+};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{nyxid::NyxId, *};
+
+const VALKEY: u16 = 28201;
+
+fn wanted() -> CreateWorkspace {
+	CreateWorkspace {
+		owner: Owner::Person("alice".into()),
+		name: "Test".into(),
+		key_prefix: format!("T{}", &random().to_uppercase()[..8]),
+		spend_unit: None,
+		limits: WorkspaceLimits::default(),
+		extensions: Default::default(),
+	}
+}
+
+struct Setup {
+	nyxid: NyxId,
+	guild: Guild,
+	workspace: WorkspaceId,
+	/// Alice through the first replica and through the second.
+	alice: [Client; 2],
+	/// The second replica's way to Valkey.
+	line: Line,
+}
+
+impl Setup {
+	async fn new() -> Outcome<Self> {
+		let nyxid = NyxId::start().await?;
+		let line = Line::to(VALKEY).await?;
+		let mut guild = Guild::serve(&nyxid).await?;
+		guild.add().await?;
+		guild.settings.push(("GUILD_VALKEY_URL", format!("rediss://localhost:{}", line.port)));
+		guild.add().await?;
+		let token = nyxid.person("alice");
+		let alice = [0, 1].map(|n| client(&guild.replicas[n].url, &token));
+		let workspace = alice[0].create_workspace(&wanted(), &random()).await?.id;
+		Ok(Self { nyxid, guild, workspace, alice, line })
+	}
+
+	async fn read(&self, replica: usize) -> Result<(), Option<ErrorCode>> {
+		self.alice[replica].get_workspace(&self.workspace).await.map(drop).map_err(|error| error.code())
+	}
+
+	/// Both replicas read once, so that both use what is remembered.
+	async fn warm(&self) {
+		assert_eq!((self.read(0).await, self.read(1).await), (Ok(()), Ok(())));
+	}
+
+	/// The seconds until every one of these replicas refuses Alice.
+	async fn refused_after(&self, replicas: &[usize], limit: u64) -> Outcome<f64> {
+		let started = Instant::now();
+		until("Alice is refused", limit, async || {
+			for replica in replicas {
+				match self.read(*replica).await {
+					Err(Some(ErrorCode::Unauthenticated)) => {}
+					Ok(()) => return Ok(None),
+					other => return Err(format!("{other:?}").into()),
+				}
+			}
+			Ok(Some(()))
+		})
+		.await?;
+		Ok(started.elapsed().as_secs_f64())
+	}
+
+	async fn send(&self, create: bool, headers: &[(&str, String)]) -> Outcome<(StatusCode, String)> {
+		let (http, url) = (reqwest::Client::new(), &self.guild.url);
+		let mut request = match create {
+			true => {
+				let body = serde_json::to_string(&wanted())?;
+				let request = http.post(format!("{url}/v1/workspaces")).header("content-type", "application/json");
+				request.header("idempotency-key", random()).body(body)
+			}
+			false => http.get(format!("{url}/v1/workspaces/{}", self.workspace)),
+		};
+		for (name, value) in headers {
+			request = request.header(*name, value);
+		}
+		let response = request.send().await?;
+		let status = response.status();
+		let body: Value = serde_json::from_slice(&response.bytes().await?)?;
+		Ok((status, body["code"].as_str().unwrap_or_default().to_owned()))
+	}
+}
+
+fn bearer(token: String) -> (&'static str, String) {
+	("authorization", format!("Bearer {token}"))
+}
+
+fn asserted(token: String) -> (&'static str, String) {
+	("x-nyxid-identity-token", token)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_tokens_meant_for_guild_count() -> Outcome {
+	let setup = Setup::new().await?;
+	let nyxid = &setup.nyxid;
+	let with = |client: Option<&str>, changes: Value| {
+		let mut claims = NyxId::claims(client, "alice");
+		claims.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+		bearer(nyxid.sign(&claims))
+	};
+	let assertion = |changes: Value| {
+		let mut claims = NyxId::assertion_claims("alice");
+		claims.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+		asserted(nyxid.sign(&claims))
+	};
+	let stranger = NyxId::start().await?;
+	let parts: Vec<String> = nyxid.person("alice").split('.').map(str::to_owned).collect();
+	// {"alg":"none","typ":"JWT"}
+	let unsigned = format!("eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.{}.", parts[1]);
+	let altered = format!("{}.{}.{}", parts[0], nyxid.person("mallory").split('.').nth(1).unwrap(), parts[2]);
+	let past = jiff::Timestamp::now().as_second() - 60;
+	let refused = [
+		("a development person", vec![bearer("dev-person-alice".into())]),
+		("a development service", vec![bearer("dev-service-alice".into())]),
+		("a development assertion", vec![asserted("dev-alice".into())]),
+		("no token", vec![]),
+		("a browser session of NyxID itself", vec![with(None, json!({ "sid": "s" }))]),
+		("another app", vec![with(Some("shop"), json!({}))]),
+		("a refresh token", vec![with(Some("board"), json!({ "token_type": "refresh" }))]),
+		("an id token", vec![with(Some("board"), json!({ "token_type": "id" }))]),
+		("a relay token", vec![with(Some("board"), json!({ "relay": true }))]),
+		("a forwarded token", vec![with(Some("board"), json!({ "assistant_forward": true }))]),
+		("a token bound to a key", vec![with(Some("board"), json!({ "cnf": { "jkt": "x" } }))]),
+		("another audience", vec![with(Some("board"), json!({ "aud": "https://other.test" }))]),
+		("another issuer", vec![with(Some("board"), json!({ "iss": "https://other.test" }))]),
+		("an expired token", vec![with(Some("board"), json!({ "exp": past }))]),
+		("a token without an expiry", vec![with(Some("board"), json!({ "exp": null }))]),
+		("a service account that is not listed", vec![with(None, json!({ "sa": true, "sub": "alice" }))]),
+		("a service account of a listed client", vec![with(Some("board"), json!({ "sa": true }))]),
+		("another signer", vec![bearer(stranger.person("alice"))]),
+		("no signature", vec![bearer(unsigned)]),
+		("altered claims", vec![bearer(altered)]),
+		("an assertion for another service", vec![assertion(json!({ "nyx_service_id": "svc-other" }))]),
+		("an assertion for another audience", vec![assertion(json!({ "aud": "https://other.test" }))]),
+		("an expired assertion", vec![assertion(json!({ "exp": past }))]),
+		("an access token as an assertion", vec![asserted(nyxid.person("alice"))]),
+		("an assertion as an access token", vec![bearer(nyxid.sign(&NyxId::assertion_claims("alice")))]),
+		("two subjects", vec![bearer(nyxid.person("bob")), assertion(json!({}))]),
+		("a good assertion with a bad token", vec![bearer("dev-person-alice".into()), assertion(json!({}))]),
+	];
+	for (what, headers) in refused {
+		for create in [false, true] {
+			let answer = setup.send(create, &headers).await?;
+			assert_eq!(answer, (StatusCode::UNAUTHORIZED, "unauthenticated".into()), "{what}, create: {create}");
+		}
+	}
+	let robot = bearer(nyxid.sign(&{
+		let mut claims = NyxId::claims(None, "robot");
+		claims["sa"] = true.into();
+		claims
+	}));
+	// These name someone and prove no person.
+	let others = [
+		("the runner", vec![with(Some("runner"), json!({}))], StatusCode::OK),
+		("a delegated token", vec![with(Some("board"), json!({ "delegated": true }))], StatusCode::OK),
+		("a token with an actor", vec![with(Some("board"), json!({ "act": { "sub": "x" } }))], StatusCode::OK),
+		("an assertion", vec![assertion(json!({}))], StatusCode::OK),
+		("a listed service account", vec![robot], StatusCode::NOT_FOUND),
+	];
+	for (what, headers, reads) in others {
+		assert_eq!(setup.send(false, &headers).await?.0, reads, "{what}");
+		let answer = setup.send(true, &headers).await?;
+		assert_eq!(answer, (StatusCode::FORBIDDEN, "person_required".into()), "{what}");
+	}
+	assert_eq!(setup.send(true, &[bearer(nyxid.person("alice"))]).await?.0, StatusCode::CREATED);
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_is_shared_and_an_event_ends_it_on_both_replicas() -> Outcome {
+	let setup = Setup::new().await?;
+	setup.warm().await;
+	let before = setup.nyxid.questions();
+	for _ in 0..10 {
+		setup.warm().await;
+	}
+	assert_eq!(setup.nyxid.questions(), before, "a remembered answer was asked for again");
+
+	setup.nyxid.revoke("alice");
+	setup.warm().await;
+	let status = setup.nyxid.tell(&setup.guild.url, "user.disabled", json!({ "user_id": "alice" })).await?;
+	assert_eq!(status, StatusCode::NO_CONTENT);
+	setup.refused_after(&[0, 1], 5).await?;
+
+	// A no is never remembered.
+	setup.nyxid.allow("alice");
+	setup.warm().await;
+	setup.guild.clean().await
+}
+
+/// A person who writes is confirmed at that moment, whatever is remembered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_by_a_person_never_uses_what_is_remembered() -> Outcome {
+	let setup = Setup::new().await?;
+	setup.warm().await;
+	setup.nyxid.revoke("alice");
+	setup.warm().await;
+	let refused = setup.alice[0].create_workspace(&wanted(), &random()).await.unwrap_err();
+	assert_eq!(refused.code(), Some(ErrorCode::Unauthenticated));
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_an_event_a_yes_ends_after_thirty_seconds() -> Outcome {
+	let setup = Setup::new().await?;
+	setup.warm().await;
+	setup.nyxid.revoke("alice");
+	let after = setup.refused_after(&[0, 1], 30).await?;
+	assert!(after > 5.0, "nothing was remembered: {after}");
+	setup.guild.clean().await
+}
+
+/// NyxID says yes, Alice is disabled, and the yes arrives after the clear.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_answer_cannot_undo_a_clear() -> Outcome {
+	let setup = Setup::new().await?;
+	setup.nyxid.slow(Duration::from_secs(3));
+	let slow = {
+		let (alice, workspace) = (setup.alice[0].clone(), setup.workspace.clone());
+		tokio::spawn(async move { alice.get_workspace(&workspace).await.map_err(|error| error.code()) })
+	};
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	setup.nyxid.revoke("alice");
+	setup.nyxid.slow(Duration::ZERO);
+	setup.nyxid.tell(&setup.guild.url, "user.tokens_revoked", json!({ "user_id": "alice" })).await?;
+	assert_eq!(slow.await?.unwrap_err(), Some(ErrorCode::Unauthenticated), "the old yes was used");
+	setup.refused_after(&[0, 1], 1).await?;
+	setup.guild.clean().await
+}
+
+/// The replica that gets the event has lost its way to Valkey. The other one still forgets in time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_without_valkey_holds_up_no_clear() -> Outcome {
+	let setup = Setup::new().await?;
+	setup.warm().await;
+	setup.line.set(Flow::Cut);
+	setup.nyxid.revoke("alice");
+	setup.nyxid.tell(&setup.guild.replicas[1].url, "user.disabled", json!({ "user_id": "alice" })).await?;
+	setup.refused_after(&[0, 1], 5).await?;
+	// It comes back and trusts nothing from before.
+	setup.line.set(Flow::Open);
+	setup.nyxid.allow("alice");
+	setup.warm().await;
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_generation_makes_its_entries_useless() -> Outcome {
+	let valkey = OwnValkey::start().await?;
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.settings.push(("GUILD_VALKEY_URL", valkey.url.clone()));
+	guild.add().await?;
+	let alice = client(&guild.url, &nyxid.person("alice"));
+	let workspace = alice.create_workspace(&wanted(), &random()).await?.id;
+	alice.get_workspace(&workspace).await?;
+	nyxid.revoke("alice");
+	alice.get_workspace(&workspace).await?;
+	let lose = "for _, key in ipairs(redis.call('KEYS', '*answers*generation')) do redis.call('DEL', key) end return 1";
+	valkey.cli(&["eval", lose, "0"]).await?;
+	let refused = alice.get_workspace(&workspace).await.unwrap_err();
+	assert_eq!(refused.code(), Some(ErrorCode::Unauthenticated));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_signing_key_stops_counting_on_both_replicas() -> Outcome {
+	let setup = Setup::new().await?;
+	setup.warm().await;
+	setup.nyxid.replace_key().await?;
+	// One replica cannot reach Valkey, and its keys are in its own memory.
+	setup.line.set(Flow::Cut);
+	setup.nyxid.tell(&setup.guild.replicas[0].url, "signing_keys.changed", json!({})).await?;
+	setup.refused_after(&[0, 1], 5).await?;
+	let fresh = client(&setup.guild.url, &setup.nyxid.person("alice"));
+	for _ in 0..2 {
+		fresh.get_workspace(&setup.workspace).await?;
+	}
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn while_nyxid_is_silent_nothing_new_is_believed() -> Outcome {
+	let setup = Setup::new().await?;
+	setup.warm().await;
+	setup.nyxid.silence(true);
+	setup.warm().await;
+	let write = setup.alice[0].create_workspace(&wanted(), &random()).await.unwrap_err();
+	assert_eq!(write.code(), Some(ErrorCode::IdentityUnavailable));
+	assert!(write.repeat().is_some());
+	assert_eq!(setup.alice[0].get_readiness().await?.status, ReadinessStatus::Degraded);
+	let bob = client(&setup.guild.url, &setup.nyxid.person("bob"));
+	let read = bob.get_workspace(&setup.workspace).await.unwrap_err();
+	assert_eq!(read.code(), Some(ErrorCode::IdentityUnavailable));
+	setup.nyxid.silence(false);
+	setup.alice[0].create_workspace(&wanted(), &random()).await?;
+	assert_eq!(setup.alice[0].get_readiness().await?.status, ReadinessStatus::Ready);
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_can_make_guild_forget() -> Outcome {
+	let setup = Setup::new().await?;
+	setup.nyxid.make_operator("root");
+	let clear = async |subject: &str| -> Outcome<StatusCode> {
+		let request = reqwest::Client::new().post(format!("{}/v1/admin/identity-clears", setup.guild.url));
+		let request = request.bearer_auth(setup.nyxid.person(subject)).header("content-type", "application/json");
+		let request = request.header("idempotency-key", random()).body(r#"{ "type": "user", "id": "alice" }"#);
+		Ok(request.send().await?.status())
+	};
+	setup.warm().await;
+	setup.nyxid.revoke("alice");
+	assert_eq!(clear("bob").await?, StatusCode::FORBIDDEN);
+	setup.warm().await;
+	assert_eq!(clear("root").await?, StatusCode::NO_CONTENT);
+	setup.refused_after(&[0, 1], 5).await?;
+	assert!(setup.guild.all("audit").await?.iter().any(|d| d["record"]["operation"] == "clearIdentity"));
+	setup.guild.clean().await
+}

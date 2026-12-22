@@ -56,6 +56,7 @@ pub async fn work(app: Shared) {
 	let mut renew = interval(RENEW);
 	app.shards.renew().await;
 	let clock = tokio::spawn(watch_clock(app.clone()));
+	tokio::spawn(crate::identity::watch_clears(app.clone()));
 	loop {
 		tokio::select! {
 			workspaces = app.wakes.take() => {
@@ -141,7 +142,7 @@ fn own(app: &Shared, query: Query) -> Query {
 	}
 }
 
-fn report(step: &str, outcome: Result<(), Fault>) {
+pub(crate) fn report(step: &str, outcome: Result<(), Fault>) {
 	match outcome {
 		// Someone else took the step. The next round looks again.
 		Ok(()) | Err(Fault::Conflict) => {}
@@ -150,7 +151,7 @@ fn report(step: &str, outcome: Result<(), Fault>) {
 	}
 }
 
-async fn in_time<T>(step: impl Future<Output = Result<T, Fault>>) -> Result<T, Fault> {
+pub(crate) async fn in_time<T>(step: impl Future<Output = Result<T, Fault>>) -> Result<T, Fault> {
 	tokio::time::timeout(LONGEST_STEP, step).await.unwrap_or(Err(Fault::Unreachable))
 }
 
@@ -335,6 +336,7 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	own.insert(doc.connection.runtime_id.to_string());
 	let most = max_batch.map_or(AT_ONCE, |n| n as usize);
 	let (mut bodies, mut size, mut through) = (Vec::new(), 2, None);
+	let mut oldest = None;
 	for event in events {
 		if doc.closing.is_some_and(|last| event.event.sequence > last) {
 			break;
@@ -347,6 +349,7 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 			}
 			size += body.len() + 1;
 			bodies.push(body);
+			oldest.get_or_insert(event.time.0);
 		}
 		through = Some(sequence);
 	}
@@ -361,6 +364,10 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	}
 	let id: DeliveryId = cx.id();
 	let batch = Batch { id, through, scopes: doc.connection.scopes.clone(), body: format!("[{}]", bodies.join(",")) };
+	if let Some(oldest) = oldest.filter(|_| doc.failures == 0) {
+		let waited = Duration::from_millis(now.abs_diff(oldest.as_millisecond()));
+		metrics::histogram!("guild_commit_to_send_seconds").record(waited);
+	}
 	doc.batch = Some(batch.clone());
 	doc.next_attempt_ms = now + ATTEMPT_MS;
 	cx.tx.put(&doc).await?;

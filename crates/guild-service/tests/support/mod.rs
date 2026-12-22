@@ -2,6 +2,8 @@
 
 #![allow(dead_code, reason = "each test file uses its own part")]
 
+pub mod nyxid;
+
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	process::Stdio,
@@ -277,6 +279,7 @@ pub struct Guild {
 	pub url: String,
 	addresses: Arc<Mutex<Vec<String>>>,
 	pub settings: Vec<(&'static str, String)>,
+	command: &'static str,
 }
 
 impl Guild {
@@ -288,10 +291,24 @@ impl Guild {
 	pub async fn with(replicas: usize, settings: Vec<(&'static str, String)>) -> Outcome<Self> {
 		let addresses = Arc::new(Mutex::new(vec![]));
 		let url = proxy(addresses.clone()).await?;
-		let mut guild = Self { database: format!("test_{}", random()), replicas: vec![], url, addresses, settings };
+		let mut guild = Self {
+			database: format!("test_{}", random()),
+			replicas: vec![],
+			url,
+			addresses,
+			settings,
+			command: "mock",
+		};
 		for _ in 0..replicas {
 			guild.add().await?;
 		}
+		Ok(guild)
+	}
+
+	/// The deployed command, which believes only NyxID. It starts no replica yet.
+	pub async fn serve(nyxid: &nyxid::NyxId) -> Outcome<Self> {
+		let mut guild = Self::with(0, nyxid.settings()).await?;
+		guild.command = "serve";
 		Ok(guild)
 	}
 
@@ -310,7 +327,8 @@ impl Guild {
 		let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
 		let listen = format!("127.0.0.1:{port}");
 		let mut process = Command::new(env!("CARGO_BIN_EXE_guild"));
-		process.args(["mock", "--listen", &listen, "--mongodb-database", &self.database]);
+		process.args([self.command, "--listen", &listen, "--mongodb-database", &self.database]);
+		process.env("GUILD_METRICS_LISTEN", "127.0.0.1:0");
 		process
 			.env("GUILD_MONGODB_URL", mongodb_url())
 			.env("GUILD_LOG", std::env::var("GUILD_TEST_LOG").unwrap_or_else(|_| "warn".into()))

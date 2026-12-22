@@ -3,6 +3,7 @@
 //! Losing all of it loses no work and no event. Each use says what the service does without it. Every
 //! key has a time limit, because the server may drop only such keys when its memory is full.
 
+mod answers;
 mod breaker;
 mod rate;
 mod shards;
@@ -11,7 +12,7 @@ use std::{
 	fmt::Write,
 	sync::{
 		Arc, Mutex,
-		atomic::{AtomicBool, Ordering},
+		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 	time::Duration,
 };
@@ -25,6 +26,7 @@ use redis::{
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
+pub use answers::{Answers, Everything, Place};
 pub use rate::{Limiter, Rate};
 pub use shards::{SHARDS, Shards, shard_of};
 
@@ -55,6 +57,8 @@ struct Inner {
 	renewing: AtomicBool,
 	prefix: String,
 	breaker: Breaker,
+	/// Rises when the server may have lost something: after an outage and after a lost connection.
+	epoch: AtomicU64,
 }
 
 /// It does not answer, or this replica has stopped asking for a moment.
@@ -102,12 +106,16 @@ impl Valkey {
 		let connection = Mutex::new(connection.map_err(|_| "the Valkey settings are not valid")?);
 		let prefix = format!("guild:{}:v1", settings.environment);
 		let (breaker, renewing) = (Breaker::default(), AtomicBool::new(false));
-		Ok(Self(Arc::new(Inner { client, config, connection, renewing, prefix, breaker })))
+		Ok(Self(Arc::new(Inner { client, config, connection, renewing, prefix, breaker, epoch: AtomicU64::new(0) })))
 	}
 
 	/// Whether the last calls worked. A replica that never asked says yes.
 	pub fn is_up(&self) -> bool {
 		self.0.breaker.is_closed()
+	}
+
+	fn epoch(&self) -> u64 {
+		self.0.epoch.load(Ordering::Relaxed)
 	}
 
 	/// Waits for the first answer, so that a new replica does not start with a slow connection.
@@ -174,6 +182,7 @@ impl Valkey {
 		let why = match answer {
 			Ok(Ok(value)) => {
 				if self.0.breaker.worked() {
+					metrics::gauge!("guild_valkey_up").set(1);
 					tracing::info!("Valkey answers again");
 				}
 				return Ok(value);
@@ -181,7 +190,10 @@ impl Valkey {
 			Ok(Err(error)) => format!("{:?}", error.kind()),
 			Err(_) => "timeout".into(),
 		};
+		metrics::counter!("guild_valkey_errors_total").increment(1);
 		if self.0.breaker.failed() {
+			metrics::gauge!("guild_valkey_up").set(0);
+			self.0.epoch.fetch_add(1, Ordering::Relaxed);
 			tracing::warn!(why, "Valkey does not answer, so each use falls back");
 			self.renew_connection();
 		}
@@ -195,6 +207,7 @@ impl Valkey {
 		tokio::spawn(async move {
 			while !send.is_closed() {
 				let _ = valkey.follow(&send).await;
+				valkey.0.epoch.fetch_add(1, Ordering::Relaxed);
 				tokio::select! {
 					() = send.closed() => {}
 					() = tokio::time::sleep(Duration::from_secs(1)) => {}

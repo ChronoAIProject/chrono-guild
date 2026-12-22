@@ -70,11 +70,11 @@ impl PushPolicy {
 }
 
 impl App {
-	pub fn new(store: Store, identity: Identity, master_key: &[u8; 32], push: PushPolicy) -> Self {
+	pub fn new(store: Store, identity: Identity, vault: Vault, push: PushPolicy) -> Self {
 		Self {
 			store,
 			identity,
-			vault: Vault::new(master_key),
+			vault,
 			identity_secret: None,
 			push,
 			fixed_signing_secret: None,

@@ -64,6 +64,7 @@ impl Limiter {
 			Ok(0) => Ok(()),
 			Ok(wait) => Err(Duration::from_micros(wait)),
 			Err(_) => {
+				metrics::counter!("guild_valkey_fallback_total", "use" => "rate").increment(1);
 				let share = self.take_share(caller, self.replicas);
 				if share.is_ok() {
 					tracing::debug!("allowed from this replica's share of the limit");

@@ -1,6 +1,6 @@
 # Running Guild
 
-This page is for people who build, deploy and operate Guild. It describes the design for deliverable B. The use of MongoDB is built and tested. So are rate limits, wake-ups for push and shared background work in Valkey. The sign-in with NyxID, its caches, streams and metrics are not built yet.
+This page is for people who build, deploy and operate Guild. It describes the design for deliverable B. The use of MongoDB is built and tested. So are rate limits, wake-ups for push, shared background work and remembered sign-ins in Valkey, and the sign-in with NyxID. Organization membership, the record of a NyxID outage and streams are not built yet.
 
 ## What it needs
 

@@ -6,6 +6,7 @@ use guild_contract::{
 	ask::{Ask, AskState},
 	common::*,
 	event::Event,
+	identity::ClearIdentity,
 	ids::*,
 	inbox::AuditRecord,
 	lifecycle::Status,
@@ -200,12 +201,18 @@ pub struct ReplayDoc {
 	pub created_ms: i64,
 }
 
-/// A NyxID event that this service has accepted.
+/// An order to forget something that NyxID said. The answer to whoever gave it comes after this is stored.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct IdentityEventDoc {
-	pub event: guild_contract::identity::IdentityEvent,
+pub struct ClearDoc {
+	/// Names the event, so that a repeated one changes nothing.
+	pub key: String,
+	pub clear: ClearIdentity,
 	pub received_ms: i64,
+	/// The shared cache no longer has it.
+	pub done: bool,
 }
+
+const CLEAR_KEPT_MS: i64 = 7 * 24 * 3_600_000;
 
 impl ConnectionDoc {
 	fn may_deliver(&self) -> bool {
@@ -295,5 +302,10 @@ docs! {
 	ReplayDoc "replays", |d| d.key.clone(), [
 		"expires" => [Scalar::Time(d.created_ms + REPLAY_MS)]
 	];
-	IdentityEventDoc "identity_events", |d| d.event.event_id.clone(), [];
+	ClearDoc "identity_clears", |d| d.key.clone(), [
+		"unfinished" => (!d.done).then_some(1),
+		// Negative, so that `at_most` finds the newest.
+		"recent" => [-d.received_ms],
+		"expires" => d.done.then_some(Scalar::Time(d.received_ms + CLEAR_KEPT_MS))
+	];
 }

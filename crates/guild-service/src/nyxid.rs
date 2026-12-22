@@ -1,0 +1,402 @@
+//! What NyxID says about a caller. It is the only authority on who someone is. Guild remembers a yes for
+//! at most 30 seconds, and a clear ends that at once.
+
+use std::{
+	collections::{BTreeSet, HashMap},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, AtomicU64, Ordering},
+	},
+	time::{Duration, Instant},
+};
+
+use axum::http::HeaderMap;
+use guild_contract::error::ErrorCode;
+use guild_valkey::{Answers, Everything, Place, Valkey};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
+use serde::{Deserialize, de::DeserializeOwned};
+use tokio::sync::{OnceCell, Semaphore};
+
+use crate::{
+	auth::{ASSERTION_HEADER, Caller},
+	fault::{Fault, refuse},
+	vault::sha256,
+};
+
+const QUESTION: Duration = Duration::from_secs(5);
+const ANSWER_LIVES: Duration = Duration::from_secs(30);
+const KEYS_LIVE: Duration = Duration::from_secs(60);
+/// A token can name any key, so an unknown one leads to a question only this often.
+const UNKNOWN_KEY: Duration = Duration::from_secs(30);
+const QUESTIONS_AT_ONCE: usize = 64;
+const CLOCK_SKEW: u64 = 5;
+
+pub struct Settings {
+	/// Where NyxID answers, without a slash at the end.
+	pub url: String,
+	pub issuer: String,
+	/// `aud` of NyxID's access tokens.
+	pub audience: String,
+	/// The audience that NyxID's entry for Guild's service sets for the assertion.
+	pub assertion_audience: String,
+	/// The id of Guild's own service in NyxID.
+	pub service_id: String,
+	/// The confidential client with which Guild asks about tokens.
+	pub client_id: String,
+	pub client_secret: String,
+	/// Only tokens that were issued to these clients count.
+	pub clients: BTreeSet<String>,
+	/// Those of them that only a person in a browser can use.
+	pub people_clients: BTreeSet<String>,
+	pub service_accounts: BTreeSet<String>,
+	/// The NyxID role of a platform administrator.
+	pub operator_role: Option<String>,
+}
+
+pub struct NyxId {
+	settings: Settings,
+	http: reqwest::Client,
+	answers: Option<Answers>,
+	keys: Keys,
+	/// One question at a time about one token.
+	asking: Mutex<HashMap<String, Question>>,
+	room: Semaphore,
+	silent: AtomicBool,
+}
+
+type Question = Arc<OnceCell<Result<Answer, Silent>>>;
+
+#[derive(Deserialize)]
+struct AccessClaims {
+	sub: String,
+	exp: i64,
+	token_type: String,
+	client_id: Option<String>,
+	sa: Option<bool>,
+	delegated: Option<bool>,
+	relay: Option<bool>,
+	assistant_forward: Option<bool>,
+	act: Option<serde::de::IgnoredAny>,
+	/// Binds the token to a key or certificate. Guild does not check that proof, so it refuses such a token.
+	cnf: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct AssertionClaims {
+	sub: String,
+	nyx_service_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+	Refused,
+	Active { operator: bool },
+}
+
+/// NyxID did not answer.
+#[derive(Clone, Copy, Debug)]
+struct Silent;
+
+fn refused(why: &str) -> Fault {
+	refuse(ErrorCode::Unauthenticated, why)
+}
+
+impl From<Silent> for Fault {
+	fn from(_: Silent) -> Self {
+		refuse(ErrorCode::IdentityUnavailable, "NyxID does not answer. Try again.")
+	}
+}
+
+impl NyxId {
+	pub fn new(settings: Settings, valkey: Option<Valkey>) -> Result<Self, String> {
+		let http = reqwest::Client::builder().timeout(QUESTION).redirect(reqwest::redirect::Policy::none()).no_proxy();
+		Ok(Self {
+			settings,
+			http: http.build().map_err(|_| "the HTTP client cannot start")?,
+			answers: valkey.map(Answers::new),
+			keys: Keys::default(),
+			asking: Mutex::default(),
+			room: Semaphore::new(QUESTIONS_AT_ONCE),
+			silent: AtomicBool::new(false),
+		})
+	}
+
+	/// Whether the last question got an answer.
+	pub fn answers(&self) -> bool {
+		!self.silent.load(Ordering::Relaxed)
+	}
+
+	/// `changes` says that the request writes something. A person who writes is confirmed by NyxID at
+	/// that moment.
+	pub async fn verify(&self, headers: &HeaderMap, changes: bool) -> Result<Caller, Fault> {
+		let text = |name: &str| match headers.get(name) {
+			Some(value) => value.to_str().map(Some).map_err(|_| refused("A sign-in header is not text.")),
+			None => Ok(None),
+		};
+		let (assertion, authorization) = (text(ASSERTION_HEADER)?, text("authorization")?);
+		if assertion.is_none() && authorization.is_none() {
+			return Err(refused("No NyxID token was sent."));
+		}
+		// Known before any question, so that no answer can be newer than the clear it is stored under.
+		let everything = match &self.answers {
+			Some(answers) => answers.everything().await.ok(),
+			None => None,
+		};
+		let asserted = match assertion {
+			Some(token) => Some(self.assertion(token, everything.as_ref()).await?),
+			None => None,
+		};
+		let Some(authorization) = authorization else {
+			let subject = asserted.ok_or_else(|| refused("No NyxID token was sent."))?;
+			return Ok(Caller { subject, person_present: false, operator: false });
+		};
+		let token = authorization.strip_prefix("Bearer ").ok_or_else(|| refused("Only bearer tokens count."))?;
+		let caller = self.access(token, everything.as_ref(), changes).await?;
+		if asserted.is_some_and(|subject| subject != caller.subject) {
+			return Err(refused("The two tokens name different subjects."));
+		}
+		Ok(caller)
+	}
+
+	async fn assertion(&self, token: &str, everything: Option<&Everything>) -> Result<String, Fault> {
+		let claims: AssertionClaims = self.claims(token, &self.settings.assertion_audience, everything).await?;
+		if claims.nyx_service_id != self.settings.service_id || claims.sub.is_empty() {
+			return Err(refused("The assertion was made for another service."));
+		}
+		Ok(claims.sub)
+	}
+
+	async fn access(&self, token: &str, everything: Option<&Everything>, changes: bool) -> Result<Caller, Fault> {
+		let claims: AccessClaims = self.claims(token, &self.settings.audience, everything).await?;
+		let yes = |flag: Option<bool>| flag == Some(true);
+		if claims.token_type != "access" || yes(claims.relay) || yes(claims.assistant_forward) || claims.cnf.is_some() {
+			return Err(refused("This kind of token does not count here."));
+		}
+		let listed = match &claims.client_id {
+			_ if yes(claims.sa) => self.settings.service_accounts.contains(&claims.sub),
+			Some(client) => self.settings.clients.contains(client),
+			None => false,
+		};
+		if !listed || claims.sub.is_empty() {
+			return Err(refused("The token was not issued to a client of this service."));
+		}
+		let for_people = claims.client_id.as_ref().is_some_and(|id| self.settings.people_clients.contains(id));
+		let person = for_people && !yes(claims.sa) && !yes(claims.delegated) && claims.act.is_none();
+		let answer = if person && changes {
+			self.ask(token, &claims.sub).await?
+		} else {
+			self.remembered(token, &claims, everything).await?
+		};
+		let Answer::Active { operator } = answer else {
+			return Err(refused("NyxID says that the token no longer counts."));
+		};
+		let person_present = person && changes;
+		Ok(Caller { subject: claims.sub, person_present, operator: person && operator })
+	}
+
+	async fn claims<C: DeserializeOwned>(
+		&self,
+		token: &str,
+		audience: &str,
+		everything: Option<&Everything>,
+	) -> Result<C, Fault> {
+		let broken = |_| refused("The token is not valid.");
+		let header = jsonwebtoken::decode_header(token).map_err(broken)?;
+		let id =
+			header.kid.filter(|_| header.alg == Algorithm::RS256).ok_or_else(|| refused("The token is not valid."))?;
+		let key = self.key(&id, everything).await?.ok_or_else(|| refused("The token is not valid."))?;
+		let mut rules = Validation::new(Algorithm::RS256);
+		rules.set_audience(&[audience]);
+		rules.set_issuer(&[&self.settings.issuer]);
+		rules.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+		rules.leeway = CLOCK_SKEW;
+		Ok(jsonwebtoken::decode::<C>(token, &key, &rules).map_err(broken)?.claims)
+	}
+
+	/// The answer that some replica got in the last 30 seconds, or a new one.
+	async fn remembered(
+		&self,
+		token: &str,
+		claims: &AccessClaims,
+		everything: Option<&Everything>,
+	) -> Result<Answer, Fault> {
+		let read = match (&self.answers, everything) {
+			(Some(answers), Some(all)) => answers.get(all, &claims.sub, token).await.ok().map(|found| (answers, found)),
+			_ => None,
+		};
+		let Some((answers, (place, stored))) = read else {
+			return Ok(self.ask_together(token, &claims.sub, "").await?);
+		};
+		match stored.as_deref() {
+			Some(value @ ("operator" | "active")) => {
+				metrics::counter!("guild_cache_requests_total", "cache" => "token", "result" => "hit").increment(1);
+				return Ok(Answer::Active { operator: value == "operator" });
+			}
+			_ => metrics::counter!("guild_cache_requests_total", "cache" => "token", "result" => "miss").increment(1),
+		}
+		let asked = Instant::now();
+		let answer = self.ask_together(token, &claims.sub, place.generations()).await?;
+		if self.remember(answers, &place, answer, claims.exp, asked).await {
+			return Ok(answer);
+		}
+		// The user was cleared during the question, so the answer may be from before that.
+		Ok(self.ask(token, &claims.sub).await?)
+	}
+
+	/// Returns false if the answer must not be used.
+	async fn remember(&self, answers: &Answers, place: &Place, answer: Answer, exp: i64, asked: Instant) -> bool {
+		let Answer::Active { operator } = answer else { return true };
+		let until_expiry = u64::try_from(exp - jiff::Timestamp::now().as_second()).unwrap_or_default();
+		// The time counts from the question, so a slow answer does not live longer. Someone who joined a
+		// running question may have come up to one question's time after it began.
+		let lives = (ANSWER_LIVES - QUESTION).saturating_sub(asked.elapsed()).min(Duration::from_secs(until_expiry));
+		if lives.is_zero() {
+			return true;
+		}
+		let value = if operator { "operator" } else { "active" };
+		answers.put(place, value, lives).await.unwrap_or(true)
+	}
+
+	/// Requests with the same token share one question. After a clear they start another one.
+	async fn ask_together(&self, token: &str, subject: &str, generations: &str) -> Result<Answer, Silent> {
+		let key = sha256(&[token.as_bytes(), generations.as_bytes()]);
+		let cell = self.asking.lock().expect("no holder panics").entry(key.clone()).or_default().clone();
+		let answer = *cell.get_or_init(|| self.ask(token, subject)).await;
+		self.asking.lock().expect("no holder panics").remove(&key);
+		answer
+	}
+
+	/// Asks NyxID now.
+	async fn ask(&self, token: &str, subject: &str) -> Result<Answer, Silent> {
+		#[derive(Deserialize)]
+		struct Introspection {
+			active: bool,
+			sub: Option<String>,
+			token_type: Option<String>,
+			#[serde(default)]
+			roles: Option<Vec<String>>,
+		}
+		let question = async {
+			let _room = self.room.acquire().await.map_err(|_| Silent)?;
+			let form = [
+				("token", token),
+				("token_type_hint", "access_token"),
+				("client_id", &self.settings.client_id),
+				("client_secret", &self.settings.client_secret),
+			];
+			let body = serde_urlencoded::to_string(form).map_err(|_| Silent)?;
+			let request = self.http.post(format!("{}/oauth/introspect", self.settings.url));
+			let request = request.header("content-type", "application/x-www-form-urlencoded").body(body);
+			let response = request.send().await.map_err(|_| Silent)?;
+			if response.status() != reqwest::StatusCode::OK {
+				return Err(Silent);
+			}
+			let bytes = response.bytes().await.map_err(|_| Silent)?;
+			serde_json::from_slice::<Introspection>(&bytes).map_err(|_| Silent)
+		};
+		let said = tokio::time::timeout(QUESTION, question).await.unwrap_or(Err(Silent));
+		self.heard(said.is_ok());
+		let result = said.as_ref().map_or("silent", |said| if said.active { "active" } else { "refused" });
+		metrics::counter!("guild_identity_checks_total", "result" => result).increment(1);
+		let said = said?;
+		if !said.active || said.sub.as_deref() != Some(subject) || said.token_type.as_deref() != Some("access") {
+			return Ok(Answer::Refused);
+		}
+		let role = self.settings.operator_role.as_ref();
+		let operator = role.is_some_and(|role| said.roles.unwrap_or_default().contains(role));
+		Ok(Answer::Active { operator })
+	}
+
+	fn heard(&self, answered: bool) {
+		if self.silent.swap(!answered, Ordering::Relaxed) == answered {
+			match answered {
+				true => tracing::info!("NyxID answers again"),
+				false => tracing::warn!("NyxID does not answer"),
+			}
+		}
+	}
+
+	async fn key(&self, id: &str, everything: Option<&Everything>) -> Result<Option<DecodingKey>, Silent> {
+		if let Some(found) = self.keys.find(id, everything) {
+			return Ok(found);
+		}
+		let mut failed = self.keys.asking.lock().await;
+		if let Some(found) = self.keys.find(id, everything) {
+			return Ok(found);
+		}
+		// Those who waited for a question that failed do not each wait for one more.
+		if failed.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+			return Err(Silent);
+		}
+		let (asked, forgotten) = (Instant::now(), self.keys.forgotten.load(Ordering::SeqCst));
+		let question = async {
+			let response = self.http.get(format!("{}/.well-known/jwks.json", self.settings.url)).send().await;
+			let response = response.map_err(|_| Silent)?;
+			if response.status() != reqwest::StatusCode::OK {
+				return Err(Silent);
+			}
+			serde_json::from_slice::<JwkSet>(&response.bytes().await.map_err(|_| Silent)?).map_err(|_| Silent)
+		};
+		let set = question.await;
+		self.heard(set.is_ok());
+		*failed = set.is_err().then(Instant::now);
+		let set = set?;
+		let keys =
+			set.keys.iter().filter_map(|jwk| Some((jwk.common.key_id.clone()?, DecodingKey::from_jwk(jwk).ok()?)));
+		let keys: HashMap<String, DecodingKey> = keys.collect();
+		let found = keys.get(id).cloned();
+		let set = KeySet { keys, asked, everything: everything.cloned(), forgotten };
+		*self.keys.set.lock().expect("no holder panics") = Some(set);
+		Ok(found)
+	}
+
+	pub fn forget_keys(&self) {
+		self.keys.forgotten.fetch_add(1, Ordering::SeqCst);
+	}
+
+	/// Clears one user, or everything. Returns false if it must be tried again.
+	pub async fn clear(&self, user: Option<&str>) -> bool {
+		let Some(answers) = &self.answers else { return true };
+		match user {
+			Some(user) => answers.clear_user(user).await,
+			None => answers.clear_everything().await,
+		}
+		.is_ok()
+	}
+}
+
+/// NyxID's public keys, in memory.
+#[derive(Default)]
+struct Keys {
+	set: Mutex<Option<KeySet>>,
+	/// Held during a question. When the last one failed, if it did.
+	asking: tokio::sync::Mutex<Option<Instant>>,
+	/// How often this process was told to forget them.
+	forgotten: AtomicU64,
+}
+
+struct KeySet {
+	keys: HashMap<String, DecodingKey>,
+	asked: Instant,
+	everything: Option<Everything>,
+	forgotten: u64,
+}
+
+impl Keys {
+	/// None means that NyxID must be asked. `Some(None)` means that there is no such key.
+	#[allow(clippy::option_option, reason = "the two cases differ")]
+	fn find(&self, id: &str, everything: Option<&Everything>) -> Option<Option<DecodingKey>> {
+		let set = self.set.lock().expect("no holder panics");
+		let set = set.as_ref()?;
+		let current = set.forgotten == self.forgotten.load(Ordering::SeqCst)
+			&& set.asked.elapsed() < KEYS_LIVE
+			&& (everything.is_none() || set.everything.as_ref() == everything);
+		if !current {
+			return None;
+		}
+		match set.keys.get(id) {
+			Some(key) => Some(Some(key.clone())),
+			None => (set.asked.elapsed() < UNKNOWN_KEY).then_some(None),
+		}
+	}
+}
