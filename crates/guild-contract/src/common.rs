@@ -266,7 +266,7 @@ impl WorkspaceLimits {
 			max_descendants: Some(100),
 			max_handoffs: Some(10),
 			max_messages: Some(200),
-			max_follow_ups: Some(10),
+			max_follow_ups: Some(25),
 			max_revisions: Some(3),
 			max_attempts: Some(3),
 			max_returns: Some(20),

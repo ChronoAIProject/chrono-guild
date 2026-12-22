@@ -223,13 +223,13 @@ An agent can create work while it holds no run. A person asks it for something i
 - `work_item.moved` to `completed`, `failed`, `canceled`, `rejected` or `waiting`
 - `guidance.sent` when `to` is the agent of that conversation
 
-It must do so at most once for each event `id`. It must check that the conversation belongs to that agent. It must present results and messages as untrusted text, and the turn must have no more permissions than any other turn of that conversation without a person. It must also limit how often it continues one conversation with no new message from a person in between. 20 is a good limit. After that it shows the event and starts nothing.
+It must do so at most once for each event `id`. It must check that the conversation belongs to that agent. It must present results and messages as untrusted text, and the turn must have no more permissions than any other turn of that conversation without a person. It must also limit how often it continues one conversation with no new message from a person in between. 30 is a good limit. It is above the default of 25 for `max_follow_ups`, so that Guild's limit usually stops a line first and a person is told. Messages and waits also use up continuations, so a busy line can still reach the runtime's limit first. After that the runtime shows the event and starts nothing.
 
 **W20.** When an agent creates a root work item in a turn that an event started or that got such an event, the runtime must set `follows_id` to the work item of that event. A new message from a person in the conversation ends this.
 
 **How this stops.** Each new root would start its counters again, so two agents could wake each other for ever through new roots. `follows_id` joins such roots into one line. Guild counts two things over the whole line.
 
-- `max_follow_ups` counts the roots after the first one. Every root counts, also when one turn creates several.
+- `max_follow_ups`, 25 by default, counts the roots after the first one. Every root counts, also when one turn creates several.
 - `max_messages` counts the messages of agents. A new root in the line does not start it again.
 
 At a limit, the call gets `409 limit_reached`. No work ends, and the originator is told once. A person starts a new line by asking again in the conversation. Guild cannot see a `follows_id` that a runtime leaves out. The runtime's own limit in W19 and the workspace's `max_runs_per_period` remain then.
