@@ -9,7 +9,7 @@ use std::{
 	collections::{BTreeMap, BTreeSet},
 	process::Stdio,
 	sync::{
-		Arc, Mutex,
+		Arc, Mutex, OnceLock,
 		atomic::{AtomicBool, AtomicUsize, Ordering},
 	},
 	time::Duration,
@@ -54,11 +54,26 @@ pub fn pick(end: usize) -> usize {
 	(u64::from_le_bytes(bytes) % end as u64) as usize
 }
 
+/// A port for a container, which must know it before it starts and may start again on it. The system
+/// gives none below 32768 to anyone who lets it choose, and each test in this process gets another one.
+fn port() -> u16 {
+	static NEXT: OnceLock<AtomicUsize> = OnceLock::new();
+	let next = NEXT.get_or_init(|| AtomicUsize::new(pick(3000)));
+	loop {
+		let port = 29_000 + (next.fetch_add(1, Ordering::Relaxed) % 3000) as u16;
+		if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+			return port;
+		}
+	}
+}
+
 pub struct Replica {
 	pub url: String,
 	/// Only `serve` answers here.
 	pub metrics: String,
 	process: Child,
+	/// Its port is free again, and anyone may take it. So nobody sends a request there any more.
+	gone: Arc<AtomicBool>,
 	/// What it wrote to its log.
 	pub log: Arc<Mutex<Vec<String>>>,
 }
@@ -67,6 +82,7 @@ impl Replica {
 	/// Ends the process at once, like a lost machine.
 	pub async fn kill(&mut self) {
 		self.process.kill().await.unwrap();
+		self.gone.store(true, Ordering::Relaxed);
 	}
 
 	/// Asks the process to finish, as a platform does.
@@ -78,7 +94,9 @@ impl Replica {
 
 	/// Whether the process has ended by itself.
 	pub fn ended(&mut self) -> bool {
-		self.process.try_wait().is_ok_and(|status| status.is_some())
+		let ended = self.process.try_wait().is_ok_and(|status| status.is_some());
+		self.gone.fetch_or(ended, Ordering::Relaxed);
+		ended
 	}
 
 	/// The status and the text of `/readyz`.
@@ -199,8 +217,7 @@ pub struct OwnMongo {
 
 impl OwnMongo {
 	pub async fn start() -> Outcome<Self> {
-		let free = [(); 3].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
-		let ports = free.map(|listener| listener.local_addr().unwrap().port());
+		let ports = [(); 3].map(|()| port());
 		let hosts = ports.map(|port| format!("127.0.0.1:{port}"));
 		let own = Self {
 			name: format!("chrono-guild-test-{}", random()),
@@ -253,7 +270,7 @@ pub struct OwnValkey {
 
 impl OwnValkey {
 	pub async fn start() -> Outcome<Self> {
-		let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+		let port = port();
 		let own = Self { name: format!("chrono-guild-test-{}", random()), url: format!("rediss://localhost:{port}") };
 		let (published, tls) = (format!("127.0.0.1:{port}:28201"), format!("{TLS}:/tls:ro"));
 		let server = "valkey-server --port 0 --tls-port 28201 --tls-cert-file /tls/server.crt \
@@ -351,7 +368,7 @@ pub struct Guild {
 	pub replicas: Vec<Replica>,
 	/// Every request to this address goes to the next replica that is alive.
 	pub url: String,
-	addresses: Arc<Mutex<Vec<String>>>,
+	addresses: Addresses,
 	pub settings: Vec<(&'static str, String)>,
 	command: &'static str,
 	/// Another build to run instead of this one.
@@ -390,41 +407,21 @@ impl Guild {
 	}
 
 	pub async fn add(&mut self) -> Outcome {
-		// Someone else can take the free port before the replica does.
-		for _ in 0..3 {
-			if self.try_add().await? {
-				return Ok(());
-			}
-		}
-		Err("guild ended at its start. Is MongoDB up? `docker compose up -d --wait`".into())
-	}
-
-	/// Returns false if the process ended by itself.
-	async fn try_add(&mut self) -> Outcome<bool> {
-		let mut replica = self.launch()?;
+		let mut replica = self.launch().await?;
 		let client = Client::new(reqwest::Client::new(), &replica.url, None);
-		let ready = async {
-			// Whoever took the port meanwhile may accept a connection and never answer.
-			let once = async || tokio::time::timeout(Duration::from_secs(1), client.get_readiness()).await;
-			while !matches!(once().await, Ok(Ok(_))) {
-				if replica.ended() {
-					return false;
-				}
-				tokio::time::sleep(Duration::from_millis(50)).await;
-			}
-			true
-		};
-		let ready = tokio::time::timeout(Duration::from_secs(20), ready).await;
-		if !ready.map_err(|_| "guild is not ready after 20 s")? {
-			return Ok(false);
-		}
+		until("guild is ready", 20, async || match client.get_readiness().await {
+			Ok(_) => Ok(Some(())),
+			Err(_) if replica.ended() => Err("guild ended at its start".into()),
+			Err(_) => Ok(None),
+		})
+		.await?;
 		self.join(replica);
-		Ok(true)
+		Ok(())
 	}
 
 	/// Requests go to it from now on.
 	pub fn join(&mut self, replica: Replica) {
-		self.addresses.lock().unwrap().push(replica.url.clone());
+		self.addresses.lock().unwrap().push((replica.url.clone(), replica.gone.clone()));
 		self.replicas.push(replica);
 	}
 
@@ -436,17 +433,15 @@ impl Guild {
 		Ok((output.status.success(), String::from_utf8(output.stdout)?))
 	}
 
-	/// Starts a process and does not wait for it.
-	pub fn launch(&self) -> Outcome<Replica> {
-		let free = || Outcome::Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.to_string());
-		let (listen, metrics) = (free()?, free()?);
+	/// Starts a process and waits until it says where it listens. It need not be ready then. A port that
+	/// the test chose could go to another test first, whose replica would answer from its own database.
+	pub async fn launch(&self) -> Outcome<Replica> {
+		// An older build does not say it.
+		let listen = self.program.as_ref().map(|_| format!("127.0.0.1:{}", port()));
 		let mut process = Command::new(self.program.as_deref().unwrap_or(env!("CARGO_BIN_EXE_guild")));
-		process.args([self.command, "--listen", &listen, "--mongodb-database", &self.database]);
-		process.env("GUILD_METRICS_LISTEN", &metrics);
-		process
-			.env("GUILD_MONGODB_URL", mongodb_url())
-			.env("GUILD_LOG", std::env::var("GUILD_TEST_LOG").unwrap_or_else(|_| "warn".into()))
-			.kill_on_drop(true);
+		process.args([self.command, "--listen", listen.as_deref().unwrap_or("127.0.0.1:0")]);
+		process.args(["--mongodb-database", &self.database]).env("GUILD_METRICS_LISTEN", "127.0.0.1:0");
+		process.env("GUILD_MONGODB_URL", mongodb_url()).kill_on_drop(true);
 		process.env("GUILD_VALKEY_URL", "rediss://localhost:28201").env("GUILD_VALKEY_USER", "guild");
 		process.env("GUILD_VALKEY_PASSWORD", "development");
 		process.env("GUILD_VALKEY_CA", format!("{TLS}/ca.crt")).env("GUILD_ENVIRONMENT", &self.database);
@@ -460,6 +455,9 @@ impl Guild {
 				process.env(name, value)
 			};
 		}
+		let shown = self.settings.iter().rfind(|(name, _)| *name == "GUILD_LOG").map(|(_, shown)| shown.clone());
+		let shown = shown.or_else(|| std::env::var("GUILD_TEST_LOG").ok()).unwrap_or_else(|| "warn".into());
+		process.env("GUILD_LOG", format!("{shown},guild::listens=info"));
 		// The deployed command logs to its output. The mock has other things to say there.
 		let mut process = if self.command == "serve" {
 			process.stdout(Stdio::piped()).spawn()?
@@ -471,7 +469,7 @@ impl Guild {
 			(None, errors) => Box::new(errors.unwrap()),
 		};
 		let mut lines = tokio::io::BufReader::new(output).lines();
-		let log = Arc::new(Mutex::new(vec![]));
+		let log: Arc<Mutex<Vec<String>>> = Arc::default();
 		let kept = log.clone();
 		tokio::spawn(async move {
 			while let Ok(Some(line)) = lines.next_line().await {
@@ -479,8 +477,24 @@ impl Guild {
 				kept.lock().unwrap().push(line);
 			}
 		});
-		let (url, metrics) = (format!("http://{listen}"), format!("http://{metrics}/metrics"));
-		Ok(Replica { url, metrics, process, log })
+		let gone = Arc::default();
+		let mut replica = Replica { url: String::new(), metrics: String::new(), process, gone, log };
+		if let Some(listen) = listen {
+			replica.url = format!("http://{listen}");
+			return Ok(replica);
+		}
+		let said = until("guild says where it listens", 20, async || {
+			let ended = replica.ended();
+			let said = replica.log.lock().unwrap().iter().find(|line| line.contains("guild::listens")).cloned();
+			if ended && said.is_none() {
+				return Err("guild ended at its start. Is MongoDB up? `docker compose up -d --wait`".into());
+			}
+			Ok(said)
+		});
+		let said: Value = serde_json::from_str(&said.await?)?;
+		replica.url = format!("http://{}", said["listen"].as_str().ok_or("it says no address")?);
+		replica.metrics = format!("http://{}/metrics", said["metrics_listen"].as_str().unwrap_or_default());
+		Ok(replica)
 	}
 
 	pub async fn data(&self) -> Outcome<mongodb::Database> {
@@ -540,17 +554,18 @@ impl Guild {
 	}
 }
 
-type Addresses = Arc<Mutex<Vec<String>>>;
+type Addresses = Arc<Mutex<Vec<(String, Arc<AtomicBool>)>>>;
 
 async fn proxy(addresses: Addresses) -> Outcome<String> {
 	static TURN: AtomicUsize = AtomicUsize::new(0);
 	async fn pass(State((addresses, http)): State<(Addresses, reqwest::Client)>, request: Request) -> Response {
 		let (parts, body) = request.into_parts();
 		let body = to_bytes(body, usize::MAX).await.unwrap();
-		let addresses = addresses.lock().unwrap().clone();
+		let mut addresses = addresses.lock().unwrap().clone();
+		addresses.retain(|(_, gone)| !gone.load(Ordering::Relaxed));
 		let turn = TURN.fetch_add(1, Ordering::Relaxed);
 		for n in 0..addresses.len() {
-			let address = &addresses[(turn + n) % addresses.len()];
+			let (address, _) = &addresses[(turn + n) % addresses.len()];
 			let sent = http.request(parts.method.clone(), format!("{address}{}", parts.uri));
 			match sent.headers(parts.headers.clone()).body(body.clone()).send().await {
 				Ok(answer) => {
@@ -575,9 +590,7 @@ async fn proxy(addresses: Addresses) -> Outcome<String> {
 	}
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 	let url = format!("http://{}", listener.local_addr()?);
-	// A kept connection to a dead replica would fail in the middle of a request instead of at its start.
-	let http = reqwest::Client::builder().pool_max_idle_per_host(0).build()?;
-	let router = Router::new().fallback(pass).with_state((addresses, http));
+	let router = Router::new().fallback(pass).with_state((addresses, reqwest::Client::new()));
 	tokio::spawn(async move { axum::serve(listener, router).await });
 	Ok(url)
 }

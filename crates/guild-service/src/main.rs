@@ -12,6 +12,9 @@ use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 use tokio::{net::TcpListener, sync::oneshot};
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
+/// The log target of the line with the real addresses. A port of 0 lets the system choose.
+const LISTENS: &str = "guild::listens";
+
 type Failure = Box<dyn std::error::Error>;
 
 #[derive(Parser)]
@@ -74,9 +77,10 @@ async fn serve(settings: settings::Serve) -> Result<(), Failure> {
 	let metrics_listener = TcpListener::bind(metrics_listen).await?;
 	tokio::spawn(tidy(metrics.clone()));
 	let page = axum::routing::get(move || std::future::ready(metrics.render()));
+	let metrics_listen = metrics_listener.local_addr()?;
 	tokio::spawn(async move { axum::serve(metrics_listener, axum::Router::new().route("/metrics", page)).await });
 	let listener = TcpListener::bind(listen).await?;
-	tracing::info!(%listen, %metrics_listen, "ready for requests");
+	tracing::info!(target: LISTENS, listen = %listener.local_addr()?, %metrics_listen, "ready for requests");
 	run(app, listener).await
 }
 
@@ -102,6 +106,7 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 	let listener = TcpListener::bind(settings.listen).await?;
 	let url = format!("http://{}", listener.local_addr()?);
 	println!("Guild mock on {url}");
+	tracing::info!(target: LISTENS, listen = %listener.local_addr()?, "ready for requests");
 	if let Some(push_to) = settings.push_to {
 		tokio::spawn(async move {
 			match sample::create(&url, push_to).await {

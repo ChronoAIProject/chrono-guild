@@ -535,18 +535,6 @@ async fn the_holder_dies(port: u16, replicas: usize) -> Outcome {
 	shared.guild.clean().await
 }
 
-/// Asks a replica to stop, as a platform does before it removes it.
-fn ask_to_stop(replica: &Replica) -> Outcome {
-	let address = replica.url.trim_start_matches("http://");
-	let found = std::process::Command::new("pgrep").args(["-f", &format!("listen {address} ")]).output()?;
-	let id = String::from_utf8(found.stdout)?.trim().to_owned();
-	if id.is_empty() || id.contains('\n') {
-		return Err(format!("which process listens on {address}? {id:?}").into());
-	}
-	std::process::Command::new("kill").args(["-TERM", &id]).status()?;
-	Ok(())
-}
-
 /// A request is under way when its replica is asked to stop. The replica finishes it, as it must. The
 /// event that it stores then has to reach the runtime like any other. The target in `spec/delivery.md`
 /// is 1 second, and the check every 15 seconds is "a safety net and not the normal path".
@@ -570,7 +558,7 @@ async fn an_event_that_a_stopping_replica_stores_is_sent_soon() -> Outcome {
 	let (first, rest) = body.split_at(body.len() / 2);
 	connection.write_all(format!("{head}{first}").as_bytes()).await?;
 	tokio::time::sleep(Duration::from_millis(300)).await;
-	ask_to_stop(&shared.guild.replicas[writer])?;
+	shared.guild.replicas[writer].stop().await?;
 	tokio::time::sleep(Duration::from_secs(2)).await;
 	connection.write_all(rest.as_bytes()).await?;
 	let mut answer = String::new();

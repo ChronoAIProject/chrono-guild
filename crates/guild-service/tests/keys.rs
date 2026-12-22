@@ -73,7 +73,7 @@ async fn create_runtime(person: &Client) -> Outcome<(String, String)> {
 
 /// Starts replicas at the same moment.
 async fn start_together(guild: &mut Guild, count: usize) -> Outcome {
-	let started = (0..count).map(|_| guild.launch()).collect::<Outcome<Vec<_>>>()?;
+	let started = futures_util::future::try_join_all((0..count).map(|_| guild.launch())).await?;
 	for replica in started {
 		until("the replica is ready", 25, async || Ok(replica.readiness().await.ok().filter(|(s, _)| *s == 200)))
 			.await?;
@@ -224,7 +224,7 @@ async fn a_replica_with_its_keys_goes_on_and_a_new_one_says_why_it_waits() -> Ou
 		Outcome::Ok(())
 	};
 	kms.mood(Mood::Away);
-	let waiting = guild.launch()?;
+	let waiting = guild.launch().await?;
 	until("it answers", 10, async || Ok(waiting.readiness().await.ok())).await?;
 	said(&waiting, "the key service does not answer").await?;
 	kms.mood(Mood::Refusing);
@@ -244,13 +244,13 @@ async fn a_replica_with_its_keys_goes_on_and_a_new_one_says_why_it_waits() -> Ou
 	kms.slow(Duration::ZERO);
 	// The settings name another key.
 	guild.settings.extend(kms.settings("two"));
-	let stranger = guild.launch()?;
+	let stranger = guild.launch().await?;
 	until("it answers", 10, async || Ok(stranger.readiness().await.ok())).await?;
 	said(&stranger, "a data key was wrapped by a key that no setting names").await?;
 	// The file with the sign-in cannot be read.
 	guild.settings.extend(kms.settings("one"));
 	guild.settings.push(("GOOGLE_APPLICATION_CREDENTIALS", "/nonexistent/key.json".into()));
-	let signed_out = guild.launch()?;
+	let signed_out = guild.launch().await?;
 	until("it answers", 10, async || Ok(signed_out.readiness().await.ok())).await?;
 	said(&signed_out, "the sign-in to the key service failed").await?;
 	for replica in [waiting, stranger, signed_out] {
@@ -279,7 +279,7 @@ async fn values_move_to_the_key_service_without_a_pause_and_through_a_crash() ->
 	// Without the old keys, a replica must not take part yet.
 	let settings = guild.settings.clone();
 	guild.settings.retain(|(name, _)| *name != "GUILD_MASTER_KEYS");
-	let early = guild.launch()?;
+	let early = guild.launch().await?;
 	let reason = "some values open only with GUILD_MASTER_KEYS";
 	until("it says why", 20, async || {
 		let said = early.log.lock().unwrap().iter().any(|line| line.contains(reason));
