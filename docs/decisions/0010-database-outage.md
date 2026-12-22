@@ -10,17 +10,33 @@ A request gets `503 unavailable` within 14 seconds. No replica can end a lease e
 
 ## Part 1. The outage record and one more lease
 
-MongoDB counts as away for a replica after 10 seconds without a successful call. Each replica makes one every second, so an idle one notices too. A normal change of the primary is usually shorter and is no outage.
+### How Guild knows that there was an outage
 
-The first replica that reaches MongoDB again writes one record with the start and the end of the outage. The outage of NyxID uses the same record and the same rules.
+One document in MongoDB holds the time at which any replica last reached it, and the latest outage. Each replica renews the time every 2 seconds, by MongoDB's own clock. If the last time is more than 10 seconds old, there was an outage from then until now, and the same transaction records it. A normal change of the primary is usually shorter and is no outage.
+
+So the proof of an outage is in MongoDB and not in the memory of a replica. It is still there if every replica was restarted meanwhile. A time in which no replica ran at all counts too, because no worker could send a heartbeat then.
+
+NyxID's outage goes into the same document. A replica whose checks have failed for 10 seconds opens it, unless another replica had a success in that time. The first success on any replica closes it. While it is open, every replica asks NyxID once a second, so it also closes if the one that opened it is gone.
+
+### When replicas write at the same time or crash
+
+- **A crash before the commit.** Nothing is recorded, and the old time is still there. The next replica finds the same gap and records it, with a later end.
+- **A crash after the commit.** The record is complete, and the others read it.
+- **Two replicas at once.** Both write the same document, so MongoDB refuses one of them. That one reads again and finds what the other wrote.
+- **Different times.** Outages that overlap, or lie less than 10 seconds apart, become one. It starts at the earliest start and ends at the latest end. This also joins an outage of MongoDB with one of NyxID, because a worker needs both for a heartbeat. A joined outage keeps the id of the first, and its end never moves back. A start is never earlier than the last known success.
+
+**No replica ends a lease, ends an offer or escalates an ask before it has read this document in the same transaction.** It goes on only if the last time is fresh and no outage is open. A replica that finds a gap records it first and starts again.
+
+### What the outage changes
 
 - A lease ends at the later of its own time and the end of the outage plus one full lease of that run. The background step computes this when it looks at a run, so nothing has to be updated for all runs at once.
-- A run gets this once, and again only after a heartbeat. So a dead worker still expires when outages repeat. A heartbeat that part 2 confirmed counts here. If Guild cannot know whether there was one, because Valkey was emptied, the run gets the extra lease.
-- Offers and asks do not end or escalate during the outage. Their times move by its length.
-
-A replica that sees its own gap of 10 seconds writes the record before it ends anything.
+- A run gets this once, and again only after a heartbeat. The run stores the id of the outage for which it got it. If that outage is later joined with another, the extra lease counts from the new end. So a dead worker still expires when outages repeat.
+- A heartbeat that part 2 confirmed counts here. If Guild cannot know whether there was one, because Valkey was emptied, the run gets the extra lease.
+- Offers and asks do not end or escalate during the outage. Their times move by its length, and a joined outage counts once.
 
 ## Part 2. Heartbeats without MongoDB
+
+Here a replica counts MongoDB as away after 10 seconds without a successful call of its own. It makes one every 2 seconds, so an idle one notices too.
 
 ### The copy
 
@@ -78,7 +94,7 @@ If every replica answered `503`, a load balancer would send heartbeats to nobody
 
 | | The worker keeps it and repeats (proposed) | Guild takes it into a persistent stream |
 | --- | --- | --- |
-| Answer during the outage | `503` | "Received, not yet done" |
+| Answer during the outage | `503`, which means "send it again" | "Received, not yet done" |
 | What Guild can lose after its answer | Nothing. It confirmed nothing | What Valkey had not yet copied. A restart loses up to a second with an append-only file, and everything without one. A failover can lose the last writes, because replication does not wait |
 | What else can be lost | A result whose worker loses its disk before MongoDB is back. The run then expires and someone does the work again | The same for what was never sent |
 | A result that Guild must refuse | The worker hears it and still has the result | The worker has moved on. Guild must find someone to tell |
@@ -87,7 +103,9 @@ If every replica answered `503`, a load balancer would send heartbeats to nobody
 
 We propose the first. "Received" sounds like a promise, and Valkey cannot keep it. The second is better only for a caller with no storage of its own, such as a sandbox that ends with its answer. Such a caller should hand its result to the product that started it.
 
-**In the kit.** A small outbox stores each call before it is first sent, with its `Idempotency-Key` and its fence, and removes it after an answer other than `429`, `500` or `503`. It sends one run's calls in order. The default writes a file that only its user can read. A product can use its own database instead. The outbox gives up before the key's 7 days are over and tells its caller. A refused result goes back to the caller and is never dropped silently.
+**What an answer means.** `429` means that Guild did nothing. After `500`, `503` or no answer, the outcome is unknown, because MongoDB can store a change just before Guild loses it. In all these cases the caller sends the same call again with the same key. If it was stored, Guild returns the first answer and does nothing twice.
+
+**In the kit.** A small outbox stores each call before it is first sent, with its `Idempotency-Key` and its fence. It keeps the call after `429`, `500`, `503` or no answer, and removes it after any other answer. It sends one run's calls in order. The default writes a file that only its user can read. A product can use its own database instead. The outbox gives up before the key's 7 days are over and tells its caller. A refused result goes back to the caller and is never dropped silently.
 
 A result that arrives after the outage finds its run still active, because of the extra lease. If the run ended for another reason, the worker gets `stale_fence` as usual.
 
@@ -117,6 +135,8 @@ All tests run real replicas. Each replica reaches MongoDB and Valkey through a l
 | Claim | Test | Passes when |
 | --- | --- | --- |
 | No lease ends because of an outage | MongoDB stopped, and in a second run silent, for longer than the lease | Every live worker keeps its run. A dead one expires after one more lease, also when outages repeat |
+| The outage is recorded once and whole | The replica that records it is killed just before and just after its commit. Two replicas record at once, with different start times. All replicas are killed during the outage and new ones start. NyxID goes away before MongoDB is back | There is one record with the earliest start and the latest end. No lease ends before one full lease after that end, and no run gets two for it |
+| No lease ends on old knowledge | A replica that is about to end leases is held up until the outage is over | It reads the record first and ends none that has the extra lease |
 | Never two holders | A storm of claims, heartbeats, reassigning and crashes, while the lines of single replicas and of all are cut at random | No two workers believed at the same time that they may act on one item, unless a person took it away. The first one's next heartbeat was then refused |
 | No confirmation after the end | One replica is cut off from MongoDB. The other ends the run, once with Valkey and once without | The first never answers `202` after the commit's time |
 | An unknown commit | MongoDB goes away between the commit and its answer | The run gets no `202` |
@@ -124,7 +144,7 @@ All tests run real replicas. Each replica reaches MongoDB and Valkey through a l
 | Agreement | A replica dies, joins or leaves during an outage | No `202` without a statement of every member |
 | Valkey is lost too | Valkey stopped, emptied, and started with old data during the outage of MongoDB | No wrong `202`. Workers get `503`, stop on time and go on afterwards |
 | Withdrawn access | A user is disabled in NyxID during the outage, with and without the event | `202` stops within 5 seconds with the event, and within 30 without it |
-| No acknowledged result is lost | Workers finish during the outage, and one kit process is killed and started again | Each result is stored exactly once. No call got a success before its commit |
+| No acknowledged result is lost | Workers finish during the outage, one result is stored but its answer is lost, and one kit process is killed and started again | Each result is stored exactly once. No call got a success before its commit |
 | The feed is complete | Valkey emptied, streams trimmed, appends delayed and out of order, a replica killed between commit and append | Each reader gets every number once and in order |
 | Only committed events | Commits that fail or whose outcome is unknown | The feed never has an event that MongoDB lacks |
 | Readiness | One replica cut off, then all | `503` for the one, `200` with `degraded` for all |

@@ -81,9 +81,9 @@ Operations that need a signed-in person never use these caches.
 
 Today every request gets `unavailable`, and leases that ran out during the outage end when MongoDB returns. The rest of this section is [decision 10](decisions/0010-database-outage.md). It is proposed and not built.
 
-- **Leases, offers and asks.** The outage becomes a record like the one for NyxID, with the same rules. It starts after 10 seconds without a successful call. The first replica that reaches MongoDB again writes it before it ends anything.
+- **Leases, offers and asks.** The outage becomes a record like the one for NyxID, with the same rules. MongoDB holds the time at which any replica last reached it. If that is more than 10 seconds old, the next replica records the outage. Outages that overlap become one. No replica ends a lease before it has read the record.
 - **Heartbeats.** While every replica says that MongoDB is away, a heartbeat gets `202` from a copy of the run in Valkey. This ends one hour after the outage began.
-- **Claims, results, comments and every other change.** They get `unavailable`. The caller keeps them and sends them again with the same key.
+- **Claims, results, comments and every other change.** They get `unavailable`. The outcome of a call that was running when the outage began is unknown. The caller keeps each call and sends it again with the same key, which is safe either way.
 - **Rights.** Sign-ins are checked with NyxID as always. An event from NyxID clears Valkey at once and gets `503`, so that NyxID repeats it. Rights in Guild cannot change during the outage. To stop a runtime at that time, disable its subject in NyxID.
 - **One replica alone has lost MongoDB.** It confirms nothing and answers `503` at `/readyz`, so the others take its traffic.
 - **Valkey is lost too.** Heartbeats get `unavailable`. Work pauses when its lease ends by the worker's clock, and goes on when MongoDB is back.

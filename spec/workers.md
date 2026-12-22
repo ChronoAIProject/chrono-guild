@@ -123,7 +123,7 @@ Exactly one of these ends a run from the worker's side.
 
 **W10.** When a call fails without a response, a runtime must repeat it with the same `Idempotency-Key`. It must not send a new key, and must not assume failure. A refusal is a response, so a later new try needs a new key. A repeated `claimWorkItem` answers `201` only while that run is still active. Otherwise it answers `stale_fence`, and the runtime waits for the next offer.
 
-A result that got `429`, `500`, `503` or no response is not stored. Keep it where it survives a restart of your worker, with its key and its fence, and send it again. Guild never says that it has something which is not yet in its database.
+After `429`, a result is not stored. After `500`, `503` or no response, the outcome is unknown, and it may be stored. In each case, keep the result where it survives a restart of your worker, with its key and its fence, and send it again with the same key. That is safe either way, because Guild stores it once and returns the first response. Only a success means that Guild has it.
 
 **W11.** On a planned shutdown a runtime must either finish its runs or release them with `counts` set to `false`.
 
