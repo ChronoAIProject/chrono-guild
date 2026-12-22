@@ -3406,7 +3406,7 @@
           "Work items"
         ],
         "summary": "Create a work item",
-        "description": "An agent may create children of a work item it holds. With `Acting-Run`, `parent_id` must be the work item of that run. A runtime needs `work_create` to create a root. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "An agent may create children of a work item it holds. With `Acting-Run`, `parent_id` must be the work item of that run. A runtime needs `work_create` to create a root. A root with `follows_id` counts toward `max_follow_ups`. Workspace members and above, and connected runtimes for an agent or for themselves.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6292,6 +6292,16 @@
               "type": "string",
               "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
             }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
           }
         ],
         "responses": {
@@ -6464,14 +6474,14 @@
         }
       }
     },
-    "/v1/workspaces/{workspace_id}/runs/{run_id}/guidance/{guidance_id}/take": {
+    "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/guidance/{guidance_id}/take": {
       "post": {
         "operationId": "takeGuidance",
         "tags": [
           "Runs"
         ],
         "summary": "Confirm that the agent has the guidance",
-        "description": "Call it after the agent received the text. Until then, later briefings repeat it. For a message put to an agent, use any active run of that agent. The run's holder, with the run's fence.",
+        "description": "Call it after the agent received the text. Until then, later briefings repeat it. The worker names its run in `Acting-Run`. The agent in `to` needs no run and no fence. The agent that the message is put to. Without `to`, the worker.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6484,7 +6494,7 @@
             }
           },
           {
-            "name": "run_id",
+            "name": "work_item_id",
             "in": "path",
             "required": true,
             "schema": {
@@ -6504,14 +6514,13 @@
             }
           },
           {
-            "name": "Fencing-Token",
+            "name": "Acting-Run",
             "in": "header",
-            "required": true,
-            "description": "The run's `fence`.",
+            "required": false,
+            "description": "The run that lets the agent do this. Required when an agent calls because it holds the work item or its parent. Refused with `stale_fence` once that run has ended.",
             "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 9007199254740991
+              "type": "string",
+              "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
             }
           },
           {
@@ -8963,6 +8972,11 @@
           },
           {
             "type": "string",
+            "const": "follow_ups",
+            "description": "As many root work items follow from one first root as may. It refuses the next one and stops no work."
+          },
+          {
+            "type": "string",
             "const": "declined",
             "description": "The worker declined and nobody else can route the work item."
           },
@@ -9194,7 +9208,7 @@
           {
             "type": "string",
             "const": "limit_reached",
-            "description": "A period limit, or a root's spend or message limit, was used up. Sent once for each limit and period."
+            "description": "A period limit or a limit on a root was used up. Sent once for each limit and period."
           },
           {
             "type": "string",
@@ -9405,8 +9419,18 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Messages that agents send across a root and all its descendants. Those from people do not count.",
+            "description": "Messages that agents send across a root, all its descendants and every root that follows from it.\nThose from people do not count.",
             "maximum": 2000
+          },
+          "max_follow_ups": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Root work items that follow from one first root, directly or through others.",
+            "maximum": 100
           },
           "max_revisions": {
             "type": [
@@ -10049,8 +10073,18 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Messages that agents send across a root and all its descendants. Those from people do not count.",
+            "description": "Messages that agents send across a root, all its descendants and every root that follows from it.\nThose from people do not count.",
             "maximum": 2000
+          },
+          "max_follow_ups": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Root work items that follow from one first root, directly or through others.",
+            "maximum": 100
           },
           "max_revisions": {
             "type": [
@@ -11468,6 +11502,24 @@
           "created_by": {
             "$ref": "#/components/schemas/Actor"
           },
+          "creator_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the creating agent's runtime set. Only that runtime sees it."
+          },
+          "follows_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The work item whose event led to this one."
+          },
           "review": {
             "$ref": "#/components/schemas/ReviewPolicy"
           },
@@ -12027,6 +12079,26 @@
             "description": "The NyxID subject id of the member this work is for. Required when a runtime creates a root work\nitem for itself or for an agent that the workspace owns. Refused elsewhere. A person is their\nown originator, an agent's owner is the originator of its roots, and a child inherits.",
             "minLength": 1,
             "maxLength": 128
+          },
+          "creator_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For agents only. Your own name for the place where the agent creates this, such as a conversation\nid. It comes back in the work item and its events, to your runtime alone. No secret and no text.",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "follows_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a root that an agent creates in a conversation which an event continued. Names the work item of\nthat event, which the same agent must have created."
           },
           "review": {
             "$ref": "#/components/schemas/ReviewPolicy",
@@ -13186,7 +13258,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The run that took it. Absent when the agent took it outside a run."
           },
           "created_at": {
             "$ref": "#/components/schemas/Timestamp"
@@ -15770,7 +15843,7 @@
           },
           {
             "title": "guidance.sent",
-            "description": "Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent.",
+            "description": "Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent, except to continue the conversation in `creator_ref`.",
             "type": "object",
             "properties": {
               "specversion": {
@@ -15838,7 +15911,7 @@
           },
           {
             "title": "guidance.taken",
-            "description": "A worker confirmed that its agent has the guidance.",
+            "description": "The receiver has the message.",
             "type": "object",
             "properties": {
               "specversion": {
@@ -16042,7 +16115,7 @@
           },
           {
             "title": "limit.reached",
-            "description": "A period limit, or a root's spend or message limit, was used up. New claims are on hold, except for the message limit, which stops only messages.",
+            "description": "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages and follow-ups stop only the next one.",
             "type": "object",
             "properties": {
               "specversion": {
@@ -16515,6 +16588,13 @@
           },
           "priority": {
             "$ref": "#/components/schemas/Priority"
+          },
+          "creator_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the creating agent's runtime set. Only that runtime sees it."
           }
         },
         "required": [
@@ -16813,7 +16893,7 @@
                 "type": "null"
               }
             ],
-            "description": "The active run that should read it now. Absent when it waits for the next briefing."
+            "description": "The active run that should read it now. Absent when there is none that accepts guidance."
           },
           "to": {
             "anyOf": [
@@ -16825,6 +16905,13 @@
               }
             ],
             "description": "The agent it is put to. Its run can be about another work item. Absent when it is for whoever works\non this one."
+          },
+          "creator_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The place where the agent in `to` created the work item. Only for the runtime that set it."
           },
           "state": {
             "$ref": "#/components/schemas/GuidanceState"
@@ -16913,7 +17000,7 @@
                 "type": "null"
               }
             ],
-            "description": "Present for a root's spend or message limit."
+            "description": "Present for a limit on a root. For messages and follow-ups, the first root of the line."
           },
           "resets_at": {
             "anyOf": [

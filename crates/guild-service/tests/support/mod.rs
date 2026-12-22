@@ -643,6 +643,8 @@ impl Office {
 			blocked_by: vec![],
 			assignee: Some(Assignee::Agent(self.agents[agent].id.clone())),
 			originator_subject: None,
+			creator_ref: None,
+			follows_id: None,
 			review: Default::default(),
 			due_at: None,
 			not_before: None,

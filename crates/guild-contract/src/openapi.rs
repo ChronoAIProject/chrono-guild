@@ -116,6 +116,7 @@ fn who(operation: &Operation) -> String {
 		Access::Addressee => "The agent the ask is put to, or the person, signed in.",
 		Access::AgentOwner => "The agent's owner, or a workspace admin.",
 		Access::Planner => "The work item's originator, its department leader, or an admin.",
+		Access::Receiver => "The agent that the message is put to. Without `to`, the worker.",
 		Access::Messenger => {
 			"The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent."
 		}
@@ -192,7 +193,14 @@ fn header_parameters(operation: &Operation) -> Vec<Value> {
 	let acts = !operation.person
 		&& matches!(
 			operation.access,
-			Access::Directory | Access::Viewer | Access::Member | Access::Holder | Access::Addressee | Access::Planner
+			Access::Directory
+				| Access::Viewer
+				| Access::Member
+				| Access::Holder
+				| Access::Addressee
+				| Access::Planner
+				| Access::Messenger
+				| Access::Receiver
 		);
 	if acts {
 		headers.push(header(

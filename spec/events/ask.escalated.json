@@ -341,6 +341,11 @@
         },
         {
           "type": "string",
+          "const": "follow_ups",
+          "description": "As many root work items follow from one first root as may. It refuses the next one and stops no work."
+        },
+        {
+          "type": "string",
           "const": "declined",
           "description": "The worker declined and nobody else can route the work item."
         },

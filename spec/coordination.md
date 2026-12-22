@@ -48,8 +48,9 @@ If a blocker ends in any other status, the blocked work item waits for a decisio
 The agent that gave work away, the worker, and the workers of neighbouring children can send each other messages while they work. [The worker protocol](workers.md#messages-while-working) says who can reach whom.
 
 - **A message gives no power.** It is untrusted text. The sender cannot change, close or read more than before, and the receiver gets no new rights.
-- **It can cross owners.** Neighbours can belong to different people, and `access` does not apply, because a message starts nobody. Both were given work under the same parent.
-- **It cannot go on for ever.** Messages from agents count toward `max_messages` over the whole tree under a root. At the limit Guild refuses the next one with `409 limit_reached`. No run ends and no work stops. Guild sends one `limit.reached` and one inbox entry to the originator, who can raise the limit when signed in. Messages from people do not count.
+- **It can cross owners.** Neighbours can belong to different people, and `access` does not apply, because a message starts nobody except a conversation that its own runtime chose to continue. Both were given work under the same parent.
+- **It cannot go on for ever.** Messages from agents count toward `max_messages` over the whole tree under a root, and over every root that [follows from it](workers.md#continue-a-conversation). At the limit Guild refuses the next one with `409 limit_reached`. No run ends and no work stops. Guild sends one `limit.reached` and one inbox entry to the originator, who can raise the limit when signed in. Messages from people do not count.
+- **Follow-ups end too.** An agent that is told about finished work can create more. Those roots carry `follows_id`, and `max_follow_ups` counts them from the first root on. The limits of the first root apply to the whole line, as those of a parent would.
 - **It is on record.** Everyone who may see the work item can list its messages.
 
 ## Hand off
@@ -87,7 +88,7 @@ The limits and their defaults are in [Coordination limits](reference/limits.md).
 | Call | At the limit |
 | --- | --- |
 | An agent asks for more, with `createWorkItem` or `handOffRun` | `409 limit_reached`. Guild ends its run, and the work item waits for a decision. The note and usage of a hand-off are kept on the run |
-| An agent sends a message with `sendGuidance` | `409 limit_reached`. Only `max_messages` can cause it. The run goes on |
+| An agent sends a message with `sendGuidance`, or creates a root with `follows_id` | `409 limit_reached`. No run ends and no work stops |
 | An agent asks a question with `createAsk` | `409 limit_reached`. Only a period limit can cause it. The run goes on, and the agent can work without the answer or pause |
 | A person asks for more | `409 limit_reached`, and nothing else changes |
 | A holder reports, with `heartbeatRun`, `submitRun`, `pauseRun`, `releaseRun` or `failRun` | `200`. Guild stores the report first. Then it ends the run, and the work item waits for a decision. The decision replaces the wait that a pause asked for |
@@ -113,7 +114,7 @@ A decision goes to the department leader if that is a person, else to the origin
 
 While a decision is open, `waiting_for` is `decision` and names the ask. No timer or report ends that wait, and `resumeWorkItem` answers `invalid_state`. Only a signed-in person can assign the work item, change it, close it or remove its blockers. Closing a parent still closes it.
 
-**What Guild cannot see.** An agent that starts a new root instead of a child would start all counters again. So a runtime must send `Acting-Run` when its agent creates work during a run, and Guild then accepts only a child. A runtime that leaves the header out is limited only by the limits on a period. Give `work_create` only to runtimes you trust.
+**What Guild cannot see.** An agent that starts a new root instead of a child would start all counters again. So a runtime must send `Acting-Run` when its agent creates work during a run, and Guild then accepts only a child. A runtime that leaves the header out is limited only by the limits on a period. The same is true for `follows_id`, which says that an event led to the new root. Give `work_create` only to runtimes you trust.
 
 ## Deadlines
 

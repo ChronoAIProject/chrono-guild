@@ -77,6 +77,9 @@ pub struct WorkState {
 	pub assignee: Option<Assignee>,
 	pub originator: MemberId,
 	pub priority: Priority,
+	/// What the creating agent's runtime set. Only that runtime sees it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub creator_ref: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -193,13 +196,16 @@ pub enum AskKind {
 pub struct GuidanceChanged {
 	pub id: GuidanceId,
 	pub work_item_id: WorkItemId,
-	/// The active run that should read it now. Absent when it waits for the next briefing.
+	/// The active run that should read it now. Absent when there is none that accepts guidance.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub run_id: Option<RunId>,
 	/// The agent it is put to. Its run can be about another work item. Absent when it is for whoever works
 	/// on this one.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub to: Option<AgentId>,
+	/// The place where the agent in `to` created the work item. Only for the runtime that set it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub creator_ref: Option<String>,
 	pub state: GuidanceState,
 }
 
@@ -242,7 +248,7 @@ pub struct LimitUsedUp {
 	/// Present when the department's own limit was used up.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub department_id: Option<DepartmentId>,
-	/// Present for a root's spend or message limit.
+	/// Present for a limit on a root. For messages and follow-ups, the first root of the line.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub root_id: Option<WorkItemId>,
 	/// When the period has room again. Absent for a root's limit.
@@ -344,11 +350,11 @@ events! {
 	AskAnswered(AskChanged) "ask.answered" "An ask was answered.";
 	AskCanceled(AskChanged) "ask.canceled" "An ask no longer needs an answer.";
 	AskEscalated(AskChanged) "ask.escalated" "An agent did not answer in time, so the ask moved to a person.";
-	GuidanceSent(GuidanceChanged) "guidance.sent" "Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent.";
-	GuidanceTaken(GuidanceChanged) "guidance.taken" "A worker confirmed that its agent has the guidance.";
+	GuidanceSent(GuidanceChanged) "guidance.sent" "Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent, except to continue the conversation in `creator_ref`.";
+	GuidanceTaken(GuidanceChanged) "guidance.taken" "The receiver has the message.";
 	CommentCreated(CommentAdded) "comment.created" "A comment was added. It must not start an agent.";
 	ArtifactCreated(ArtifactAdded) "artifact.created" "An artifact reference was added.";
-	LimitReached(LimitUsedUp) "limit.reached" "A period limit, or a root's spend or message limit, was used up. New claims are on hold, except for the message limit, which stops only messages.";
+	LimitReached(LimitUsedUp) "limit.reached" "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages and follow-ups stop only the next one.";
 	TriggerUpdated(TriggerChanged) "trigger.updated" "A trigger was created, changed, enabled or disabled.";
 	TriggerFiredEvent(TriggerFired) "trigger.fired" "A trigger fired or skipped a firing.";
 }

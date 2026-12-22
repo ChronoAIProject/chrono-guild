@@ -208,10 +208,15 @@ pub struct Limits {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 100))]
 	pub max_handoffs: Option<u32>,
-	/// Messages that agents send across a root and all its descendants. Those from people do not count.
+	/// Messages that agents send across a root, all its descendants and every root that follows from it.
+	/// Those from people do not count.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 2000))]
 	pub max_messages: Option<u32>,
+	/// Root work items that follow from one first root, directly or through others.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 0, max = 100))]
+	pub max_follow_ups: Option<u32>,
 	/// Times a reviewer may ask for changes on one work item.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 10))]
@@ -261,6 +266,7 @@ impl WorkspaceLimits {
 			max_descendants: Some(100),
 			max_handoffs: Some(10),
 			max_messages: Some(200),
+			max_follow_ups: Some(10),
 			max_revisions: Some(3),
 			max_attempts: Some(3),
 			max_returns: Some(20),

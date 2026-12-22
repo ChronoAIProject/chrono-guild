@@ -64,6 +64,8 @@ NyxID runs automations from the server with the owner's authority and a budget o
 - It has its own budget. The limits of conversations and event turns do not apply.
 - It starts only after the claim answered `201`.
 
+**A NyxBot that gives work away from a chat.** It holds no run. Send the conversation's id as `creator_ref` with `createWorkItem`. When the work ends or waits, or when the worker sends a message, continue that conversation under rule W19 in [Workers](../workers.md#continue-a-conversation). Treat this turn like an event turn. No person is present, so an action that changes something waits for a card. Set `follows_id` on work that such a turn creates. This belongs to the later steps, with the messages.
+
 ### Claims that keep an agent itself
 
 An agent keeps its identity only if each service can tell that it is the same agent as yesterday.

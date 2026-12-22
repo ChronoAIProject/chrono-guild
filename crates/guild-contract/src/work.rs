@@ -117,6 +117,12 @@ pub struct WorkItem {
 	/// The person this work is ultimately for. Children inherit it. Agent access is checked against it.
 	pub originator: MemberId,
 	pub created_by: Actor,
+	/// What the creating agent's runtime set. Only that runtime sees it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub creator_ref: Option<String>,
+	/// The work item whose event led to this one.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub follows_id: Option<WorkItemId>,
 	pub review: ReviewPolicy,
 	pub due_at: Option<Timestamp>,
 	pub not_before: Option<Timestamp>,
@@ -181,6 +187,15 @@ pub struct CreateWorkItem {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(min = 1, max = 128))]
 	pub originator_subject: Option<String>,
+	/// For agents only. Your own name for the place where the agent creates this, such as a conversation
+	/// id. It comes back in the work item and its events, to your runtime alone. No secret and no text.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 200))]
+	pub creator_ref: Option<String>,
+	/// For a root that an agent creates in a conversation which an event continued. Names the work item of
+	/// that event, which the same agent must have created.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub follows_id: Option<WorkItemId>,
 	#[serde(default)]
 	pub review: ReviewPolicy,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -624,6 +639,7 @@ pub struct Guidance {
 	pub to: Option<AgentId>,
 	pub text: String,
 	pub state: GuidanceState,
+	/// The run that took it. Absent when the agent took it outside a run.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub taken_by: Option<RunId>,
 	pub created_at: Timestamp,

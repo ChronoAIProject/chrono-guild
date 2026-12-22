@@ -102,7 +102,7 @@ The ceiling applies where Guild can read the membership, which is **Q2** in the 
 
 ## Untrusted text
 
-Titles, goals, comments, messages, answers, results, `input` and `extensions` can come from an agent or an outside sender. The API marks none of it as trusted. A message can try to make an agent do something. The agent's permissions decide what it can do, and they are the same with and without the message. Runtimes must pass it to agents as data. User interfaces must render Markdown without raw HTML and must not load remote images by themselves.
+Titles, goals, comments, messages, answers, results, `input` and `extensions` can come from an agent or an outside sender. The API marks none of it as trusted. A message can try to make an agent do something. The agent's permissions decide what it can do, and they are the same with and without the message. A conversation that a runtime [continues](workers.md#continue-a-conversation) because of a message or a result has no person present, whatever happened in it before. Runtimes must pass it to agents as data. User interfaces must render Markdown without raw HTML and must not load remote images by themselves.
 
 ## Secrets
 

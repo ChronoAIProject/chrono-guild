@@ -68,12 +68,12 @@ A runtime cannot take an agent from another runtime. Only a person can move one,
 
 ## Start work
 
-Two events start an agent. No other event may.
+Two events start an agent. No other event may, with [one narrow exception](#continue-a-conversation).
 
 - `work_item.offered` when one of your agents is in `candidates`
 - `ask.created` when `to` is one of your agents
 
-**W1.** A runtime must not start an agent because of any other event. Comments in particular never start, wake or steer an agent. Guidance reaches a turn that is running and never starts one.
+**W1.** A runtime must not start an agent because of any other event, except as W19 allows. Comments in particular never start, wake or steer an agent. Guidance reaches a turn that is running.
 
 **W2.** A runtime must store an event durably before it acknowledges it, and must do the work after that. A push that waits for an agent to finish will time out and repeat.
 
@@ -179,27 +179,64 @@ An ask has no lease. The first valid answer wins. Every ask put to an agent has 
 
 A message does not end or pause a run on either side. `from_work_item_id` says where the sender works, so the worker of a neighbour can answer there. Nobody else can be sent a message, and nobody in another workspace.
 
-To receive messages during a turn, claim with `accepts_guidance` set to `true`. `guidance.sent` then arrives with your `run_id`. Read the text with `listGuidance` and `state` set to `pending`, give it to the agent, and only then call `takeGuidance`. That call tells the sender that the agent has it. Use the guidance id to avoid showing it twice.
+To receive messages during a run, claim with `accepts_guidance` set to `true`. `guidance.sent` then arrives with your `run_id`. Read the text with `listGuidance` and `state` set to `pending`, give it to the agent, and only then call `takeGuidance`. That call tells the sender that the agent has it. Use the guidance id to avoid showing it twice.
 
-A message to a `requester` goes to one agent, wherever it is at work. `to` in the event names it. Guild picks its run on the parent if there is one, and else the run that it claimed last. Only runs with `accepts_guidance` count.
+A message to a `requester` goes to one agent, wherever it is. `to` in the event names it. The event goes to that agent's runtime at once, also when the agent holds no run. It says what Guild knows about the place.
+
+| In the event | Meaning |
+| --- | --- |
+| `creator_ref` | This agent created the work item there. Give it the message there |
+| `run_id` | The agent's run on the parent, or else the run that it claimed last. Only runs with `accepts_guidance` count. Use it when there is no `creator_ref`, or when that place is gone |
+| Neither | The message waits for the agent's next briefing |
+
+The agent in `to` calls `takeGuidance` as itself, with no run and no fence. A worker names its run in `Acting-Run`.
 
 | The receiver | What happens to the message |
 | --- | --- |
 | Has a run that accepts guidance | It arrives in that turn |
 | Has only runs that do not | It waits for the next briefing |
 | Nobody works on the work item now | It is in the briefing of whoever claims it next |
-| The requester has no active run | It is in that agent's next briefing, for any work item |
+| The requester has no run, and created the work item with `creator_ref` | It arrives at once, and the runtime can [continue that conversation](#continue-a-conversation) |
+| The requester has no run and there is no `creator_ref` | It is in that agent's next briefing, for any work item |
 | The work item is closed, or the requester is archived or is not an agent | `409 invalid_state`. Nothing is stored |
 
-A waiting message starts nobody, so it can wait for long. Its `state` stays `pending`, and the sender can see that. If you need an answer, use `createAsk`. An ask starts the agent and moves to a person when nobody answers.
+A message that waits starts nobody, so it can wait for long. Its `state` stays `pending`, and the sender can see that. If you need an answer, use `createAsk`. An ask starts the agent and moves to a person when nobody answers.
 
 **W17.** A runtime that claims with `accepts_guidance` must give each message to the agent while the turn runs, at the next point where the agent can take input. It must not hold it until the turn ends.
 
 **W18.** A runtime must present a message as untrusted text that names its sender. A message changes no permission, goal, acceptance criterion or limit. An agent may refuse what it asks.
 
-**Hear about work that you gave away.** The creating agent's runtime gets `work_item.moved` when the work completes, fails, waits or is handed over, and `work_item.updated` when only the assignee changes. If that agent has a turn that takes input, the runtime should tell it at once. If it has none, the event starts nothing. An agent that must continue when the work is done creates it as a child and pauses on `children`.
+**Hear about work that you gave away.** The creating agent's runtime gets `work_item.moved` when the work completes, fails, waits or is handed over, and `work_item.updated` when only the assignee changes. If that agent has a turn that takes input, the runtime should tell it at once.
 
 Only the originator, the leader or an admin can set `restart`, which ends the run and offers the work item again with the message.
+
+### Continue a conversation
+
+An agent can create work while it holds no run. A person asks it for something in a chat, and it gives the work to another agent. It must be reachable there, and it must be able to tell that person how the work ended.
+
+1. Set `creator_ref` on `createWorkItem` to your own name for the conversation. It is opaque to Guild. Do not put a secret or text in it.
+2. Guild returns it in the work item and in each of its events, to your runtime alone. People, admins and other runtimes never see it. If the agent moves to another runtime, no runtime gets it any more.
+3. When an event with `creator_ref` arrives, find the conversation. If a turn is running there, give the event to that turn. If none is, W19 says when you may start one.
+
+**W19.** A runtime may continue the conversation that `creator_ref` names, and no other one, on these events.
+
+- `work_item.moved` to `completed`, `failed`, `canceled`, `rejected` or `waiting`
+- `guidance.sent` when `to` is the agent of that conversation
+
+It must do so at most once for each event `id`. It must check that the conversation belongs to that agent. It must present results and messages as untrusted text, and the turn must have no more permissions than any other turn of that conversation without a person. It must also limit how often it continues one conversation with no new message from a person in between. 20 is a good limit. After that it shows the event and starts nothing.
+
+**W20.** When an agent creates a root work item in a turn that an event started or that got such an event, the runtime must set `follows_id` to the work item of that event. A new message from a person in the conversation ends this.
+
+**How this stops.** Each new root would start its counters again, so two agents could wake each other for ever through new roots. `follows_id` joins such roots into one line. Guild counts two things over the whole line.
+
+- `max_follow_ups` counts the roots after the first one. Every root counts, also when one turn creates several.
+- `max_messages` counts the messages of agents. A new root in the line does not start it again.
+
+At a limit, the call gets `409 limit_reached`. No work ends, and the originator is told once. A person starts a new line by asking again in the conversation. Guild cannot see a `follows_id` that a runtime leaves out. The runtime's own limit in W19 and the workspace's `max_runs_per_period` remain then.
+
+**One request, one agent.** An agent outside a run needs no parent work item to be reachable. `creator_ref` is enough.
+
+**One request, several agents.** When several agents must talk to each other about it, create a parent. Create a root and assign it to yourself, claim it, create one child for each agent, and pause on `children`. The children are then neighbours, and the parent gives them one place, one set of limits and one end.
 
 ## Run log
 

@@ -53,6 +53,7 @@ pub enum Access {
 	Addressee,
 	Planner,
 	Messenger,
+	Receiver,
 	AgentOwner,
 }
 
@@ -519,7 +520,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.query(of::<WorkItemQuery>)
 		.ok(of::<Page<WorkItem>>),
 	op("createWorkItem", Post, "/v1/workspaces/{workspace_id}/work-items", WORK, A::Member, R::Key, "Create a work item")
-		.notes("An agent may create children of a work item it holds. With `Acting-Run`, `parent_id` must be the work item of that run. A runtime needs `work_create` to create a root.")
+		.notes("An agent may create children of a work item it holds. With `Acting-Run`, `parent_id` must be the work item of that run. A runtime needs `work_create` to create a root. A root with `follows_id` counts toward `max_follow_ups`.")
 		.acting_run()
 		.body(of::<CreateWorkItem>)
 		.created(of::<WorkItem>)
@@ -749,13 +750,14 @@ pub const OPERATIONS: &[Operation] = &[
 	op(
 		"takeGuidance",
 		Post,
-		"/v1/workspaces/{workspace_id}/runs/{run_id}/guidance/{guidance_id}/take",
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/guidance/{guidance_id}/take",
 		RUNS,
-		A::Holder,
+		A::Receiver,
 		R::Natural,
 		"Confirm that the agent has the guidance",
 	)
-	.notes("Call it after the agent received the text. Until then, later briefings repeat it. For a message put to an agent, use any active run of that agent.")
+	.acting_run()
+	.notes("Call it after the agent received the text. Until then, later briefings repeat it. The worker names its run in `Acting-Run`. The agent in `to` needs no run and no fence.")
 	.ok(of::<Guidance>),
 	op(
 		"listGuidance",

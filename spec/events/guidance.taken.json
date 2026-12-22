@@ -1,7 +1,7 @@
 {
   "type": "object",
   "title": "guidance.taken",
-  "description": "A worker confirmed that its agent has the guidance.",
+  "description": "The receiver has the message.",
   "properties": {
     "specversion": {
       "const": "1.0"
@@ -86,7 +86,7 @@
               "type": "null"
             }
           ],
-          "description": "The active run that should read it now. Absent when it waits for the next briefing."
+          "description": "The active run that should read it now. Absent when there is none that accepts guidance."
         },
         "to": {
           "anyOf": [
@@ -98,6 +98,13 @@
             }
           ],
           "description": "The agent it is put to. Its run can be about another work item. Absent when it is for whoever works\non this one."
+        },
+        "creator_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The place where the agent in `to` created the work item. Only for the runtime that set it."
         },
         "state": {
           "$ref": "#/$defs/GuidanceState"

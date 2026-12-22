@@ -122,6 +122,7 @@ impl Cx<'_> {
 			assignee: item.assignee.clone(),
 			originator: item.originator.clone(),
 			priority: item.priority,
+			creator_ref: None,
 		}
 	}
 
@@ -657,6 +658,7 @@ macro_rules! each_limit {
 			max_descendants,
 			max_handoffs,
 			max_messages,
+			max_follow_ups,
 			max_revisions,
 			max_attempts,
 			max_returns,
@@ -671,6 +673,8 @@ macro_rules! each_limit {
 			$join($into.max_descendants.map(u64::from), max_descendants.map(u64::from)).map(|n| n as u32);
 		$into.max_handoffs = $join($into.max_handoffs.map(u64::from), max_handoffs.map(u64::from)).map(|n| n as u32);
 		$into.max_messages = $join($into.max_messages.map(u64::from), max_messages.map(u64::from)).map(|n| n as u32);
+		$into.max_follow_ups =
+			$join($into.max_follow_ups.map(u64::from), max_follow_ups.map(u64::from)).map(|n| n as u32);
 		$into.max_revisions = $join($into.max_revisions.map(u64::from), max_revisions.map(u64::from)).map(|n| n as u32);
 		$into.max_attempts = $join($into.max_attempts.map(u64::from), max_attempts.map(u64::from)).map(|n| n as u32);
 		$into.max_returns = $join($into.max_returns.map(u64::from), max_returns.map(u64::from)).map(|n| n as u32);
@@ -723,6 +727,9 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	if wanted.project_id.is_some() {
 		return Err(not_built("projects"));
+	}
+	if wanted.creator_ref.is_some() || wanted.follows_id.is_some() {
+		return Err(not_built("messages to the creator"));
 	}
 	small("input", wanted.input.as_ref())?;
 	for (i, resource) in wanted.resources.iter().enumerate() {
@@ -849,6 +856,8 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		assignee: wanted.assignee,
 		originator,
 		created_by: who.actor(),
+		creator_ref: None,
+		follows_id: None,
 		review: wanted.review,
 		due_at: wanted.due_at,
 		not_before: wanted.not_before,

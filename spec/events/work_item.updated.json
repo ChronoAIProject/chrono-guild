@@ -149,6 +149,13 @@
         },
         "priority": {
           "$ref": "#/$defs/Priority"
+        },
+        "creator_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the creating agent's runtime set. Only that runtime sees it."
         }
       },
       "required": [

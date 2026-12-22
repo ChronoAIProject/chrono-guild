@@ -14,7 +14,7 @@ pub enum InboxReason {
 	Finished,
 	/// `due_at` passed. For the originator and an assigned person.
 	Overdue,
-	/// A period limit, or a root's spend or message limit, was used up. Sent once for each limit and period.
+	/// A period limit or a limit on a root was used up. Sent once for each limit and period.
 	LimitReached,
 	/// A runtime's delivery was suspended. For admins.
 	DeliverySuspended,
