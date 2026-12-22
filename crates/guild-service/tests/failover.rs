@@ -1,5 +1,4 @@
-//! The database changes its primary while work goes on. This is a file of its own, because it disturbs
-//! every other test that runs at the same time.
+//! The database changes its primary while work goes on.
 
 mod support;
 
@@ -11,7 +10,8 @@ use tokio::task::JoinSet;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_primary_during_work_loses_and_doubles_nothing() -> Outcome {
-	let guild = Guild::start(2).await?;
+	let mongo = OwnMongo::start().await?;
+	let guild = Guild::with(2, vec![("GUILD_MONGODB_URL", mongo.url.clone())]).await?;
 	let receiver = Receiver::start().await?;
 	let office = Arc::new(Office::open(&guild, &receiver, 1, 5).await?);
 	let mut people = JoinSet::new();
@@ -36,11 +36,16 @@ async fn a_new_primary_during_work_loses_and_doubles_nothing() -> Outcome {
 		});
 	}
 	tokio::time::sleep(Duration::from_millis(300)).await;
-	let admin = mongodb::Client::with_uri_str(mongodb_url()).await?.database("admin");
-	admin.run_command(doc! { "replSetStepDown": 3, "force": true }).await?;
+	let primary = async || {
+		let hello = mongo.admin().await?.run_command(doc! { "hello": 1 }).await?;
+		Outcome::Ok(hello.get_str("primary")?.to_owned())
+	};
+	let first = primary().await?;
+	mongo.admin().await?.run_command(doc! { "replSetStepDown": 60 }).await?;
 	assert!(!people.is_empty(), "the work was over before the change");
 	people.join_all().await.into_iter().collect::<Result<Vec<()>, _>>()?;
 	assert_eq!(guild.all("work_items").await?.len(), 100);
+	assert_ne!(primary().await?, first);
 	settled(&guild, &office).await?;
 	check_records(&guild).await?;
 	guild.clean().await

@@ -12,6 +12,8 @@ pub enum Fault {
 	Refused(Box<Refusal>),
 	/// Another transaction changed the same data first. Run the whole transaction again.
 	Conflict,
+	/// The database did not answer. Another try can reach a new primary.
+	Unreachable,
 	Internal(String),
 }
 
@@ -59,6 +61,10 @@ pub fn refuse(code: ErrorCode, detail: impl Into<String>) -> Fault {
 /// The caller may send the same request again.
 pub fn unavailable(detail: &str) -> Fault {
 	refuse(ErrorCode::Unavailable, detail)
+}
+
+pub fn no_database() -> Fault {
+	unavailable("The database does not answer.")
 }
 
 pub fn not_found() -> Fault {

@@ -21,7 +21,9 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | --- | --- |
 | Claim race * | Many workers claim one work item through both replicas and exactly one gets it |
 | Crash, lease and fence * | A worker dies, another finishes, and every later write by the first is refused |
-| Crash between commit and send * | The event still arrives |
+| Crash between commit and send | The event still arrives |
+| Large step against small writes * | An agent with 300 queued work items claims one, while the other replica writes 20 times a second |
+| Silent database | Requests end within 14 seconds, and readiness fails within 4 |
 | Repeated delivery | A receiver that answers late gets the same `webhook-id` and body again |
 | Same agent, new executor * | The executor of an agent is killed and replaced. The same agent id gets the work and the last continuation, and can read its own past. Another agent cannot |
 | Agent moved to another runtime | It keeps its id, history and open work. The old runtime is refused |

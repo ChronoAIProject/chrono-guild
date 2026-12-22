@@ -7,6 +7,7 @@ use guild_service::{
 	auth::Identity,
 	background, http, sample,
 	store::Store,
+	vault,
 };
 
 #[derive(Parser)]
@@ -43,6 +44,9 @@ enum Command {
 		mongodb_url: Option<String>,
 		#[arg(long, env = "GUILD_MONGODB_DATABASE", default_value = "guild")]
 		mongodb_database: String,
+		/// Any text. It encrypts the signing secrets in the database, so mocks that share one need the same.
+		#[arg(long, env = "GUILD_MOCK_KEY", hide_env_values = true)]
+		mock_key: Option<String>,
 	},
 }
 
@@ -51,7 +55,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let filter = tracing_subscriber::EnvFilter::try_from_env("GUILD_LOG").unwrap_or_else(|_| "info".into());
 	tracing_subscriber::fmt().json().with_env_filter(filter).with_writer(std::io::stderr).init();
 	let Args {
-		command: Command::Mock { listen, signing_secret, push_to, identity_secret, mongodb_url, mongodb_database },
+		command:
+			Command::Mock { listen, signing_secret, push_to, identity_secret, mongodb_url, mongodb_database, mock_key },
 	} = Args::parse();
 	if let Some(secret) = &signing_secret {
 		Secret::parse(secret)?;
@@ -59,11 +64,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	if !listen.ip().is_loopback() {
 		tracing::warn!("the mock believes any caller, and it listens beyond this machine");
 	}
+	let key = match (&mock_key, &mongodb_url) {
+		(Some(text), _) => vault::mock_key(text),
+		(None, None) => vault::random(),
+		(None, Some(_)) => return Err("--mongodb-url needs --mock-key".into()),
+	};
 	let store = match mongodb_url {
 		Some(url) => Store::mongodb(&url, &mongodb_database).await?,
 		None => Store::memory(),
 	};
-	let mut app = App::new(store, Identity::Development, &[0; 32], PushPolicy::Local);
+	let mut app = App::new(store, Identity::Development, &key, PushPolicy::Local);
 	app.identity_secret = Some(identity_secret);
 	app.fixed_signing_secret = signing_secret;
 	let app = Arc::new(app);

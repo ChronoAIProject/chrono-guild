@@ -26,7 +26,10 @@ use guild_client::{
 };
 use mongodb::bson::{Document, doc};
 use serde_json::Value;
-use tokio::process::{Child, Command};
+use tokio::{
+	io::{AsyncReadExt, AsyncWriteExt},
+	process::{Child, Command},
+};
 
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -60,6 +63,129 @@ impl Replica {
 	}
 }
 
+/// A way to a server on this machine that can fail.
+#[derive(Clone)]
+pub struct Line {
+	pub port: u16,
+	state: tokio::sync::watch::Sender<Flow>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+	Open,
+	/// Every connection ends, and new ones too.
+	Cut,
+	/// Connections stay, and nothing gets through.
+	Silent,
+}
+
+impl Line {
+	pub async fn to(server: u16) -> Outcome<Self> {
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+		let line = Self { port: listener.local_addr()?.port(), state: tokio::sync::watch::Sender::new(Flow::Open) };
+		let state = line.state.clone();
+		tokio::spawn(async move {
+			while let Ok((here, _)) = listener.accept().await {
+				let mut cut = state.subscribe();
+				let (up, down) = (state.subscribe(), state.subscribe());
+				tokio::spawn(async move {
+					if *cut.borrow() == Flow::Cut {
+						return;
+					}
+					let Ok(there) = tokio::net::TcpStream::connect(("127.0.0.1", server)).await else { return };
+					let ((from_here, to_here), (from_there, to_there)) = (here.into_split(), there.into_split());
+					tokio::select! {
+						_ = pass_on(from_here, to_there, up) => {}
+						_ = pass_on(from_there, to_here, down) => {}
+						_ = cut.wait_for(|state| *state == Flow::Cut) => {}
+					}
+				});
+			}
+		});
+		Ok(line)
+	}
+
+	pub fn set(&self, state: Flow) {
+		self.state.send_replace(state);
+	}
+}
+
+async fn pass_on(
+	mut from: tokio::net::tcp::OwnedReadHalf,
+	mut to: tokio::net::tcp::OwnedWriteHalf,
+	mut state: tokio::sync::watch::Receiver<Flow>,
+) -> Outcome {
+	let mut buffer = vec![0; 1 << 16];
+	loop {
+		let read = from.read(&mut buffer).await?;
+		state.wait_for(|state| *state != Flow::Silent).await?;
+		if read == 0 {
+			return Ok(());
+		}
+		to.write_all(&buffer[..read]).await?;
+	}
+}
+
+/// A MongoDB of its own with three members, for tests that disturb it. It ends with the value.
+pub struct OwnMongo {
+	name: String,
+	pub url: String,
+}
+
+impl OwnMongo {
+	pub async fn start() -> Outcome<Self> {
+		let free = [(); 3].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+		let ports = free.map(|listener| listener.local_addr().unwrap().port());
+		let hosts = ports.map(|port| format!("127.0.0.1:{port}"));
+		let own = Self {
+			name: format!("chrono-guild-test-{}", random()),
+			url: format!("mongodb://{}/?replicaSet=own", hosts.join(",")),
+		};
+		let server = "--replSet own --bind_ip_all --wiredTigerCacheSizeGB 0.25";
+		let members = ports
+			.map(|port| format!("mkdir /data/db/{port} && mongod --port {port} --dbpath /data/db/{port} {server} &"));
+		let script = format!("{} wait", members.join(" "));
+		let published = hosts.clone().map(|host| format!("{host}:{}", &host[10..]));
+		let mut run = vec!["run", "-d", "--name", &own.name, "--memory", "2g", "--tmpfs", "/data/db"];
+		run.extend(published.iter().flat_map(|port| ["-p", port]));
+		run.extend(["mongo:8.0", "bash", "-c", &script]);
+		docker(&run).await?;
+		let members: Vec<_> = (0_i32..).zip(&hosts).map(|(id, host)| doc! { "_id": id, "host": host }).collect();
+		let first = mongodb::Client::with_uri_str(format!("mongodb://{}/?directConnection=true", hosts[0])).await?;
+		let set = doc! { "replSetInitiate": { "_id": "own", "members": members } };
+		until("the members answer", 30, async || Ok(first.database("admin").run_command(set.clone()).await.ok()))
+			.await?;
+		let admin = own.admin().await?;
+		until("a primary with two others", 40, async || {
+			let status = admin.run_command(doc! { "replSetGetStatus": 1 }).await?;
+			let states = status.get_array("members")?.iter().filter_map(|m| m.as_document()?.get_i32("state").ok());
+			let mut states: Vec<_> = states.collect();
+			states.sort();
+			Ok((states == [1, 2, 2]).then_some(()))
+		})
+		.await?;
+		Ok(own)
+	}
+
+	pub async fn admin(&self) -> Outcome<mongodb::Database> {
+		Ok(mongodb::Client::with_uri_str(&self.url).await?.database("admin"))
+	}
+}
+
+impl Drop for OwnMongo {
+	fn drop(&mut self) {
+		let _ = std::process::Command::new("docker").args(["rm", "-f", &self.name]).output();
+	}
+}
+
+async fn docker(arguments: &[&str]) -> Outcome<String> {
+	let output = Command::new("docker").args(arguments).output().await?;
+	if !output.status.success() {
+		return Err(String::from_utf8_lossy(&output.stderr).into());
+	}
+	Ok(String::from_utf8(output.stdout)?)
+}
+
 /// One database of its own and the replicas that share it.
 pub struct Guild {
 	pub database: String,
@@ -67,13 +193,19 @@ pub struct Guild {
 	/// Every request to this address goes to the next replica that is alive.
 	pub url: String,
 	addresses: Arc<Mutex<Vec<String>>>,
+	pub settings: Vec<(&'static str, String)>,
 }
 
 impl Guild {
 	pub async fn start(replicas: usize) -> Outcome<Self> {
+		Self::with(replicas, vec![]).await
+	}
+
+	/// These settings replace the usual ones.
+	pub async fn with(replicas: usize, settings: Vec<(&'static str, String)>) -> Outcome<Self> {
 		let addresses = Arc::new(Mutex::new(vec![]));
 		let url = proxy(addresses.clone()).await?;
-		let mut guild = Self { database: format!("test_{}", random()), replicas: vec![], url, addresses };
+		let mut guild = Self { database: format!("test_{}", random()), replicas: vec![], url, addresses, settings };
 		for _ in 0..replicas {
 			guild.add().await?;
 		}
@@ -81,33 +213,49 @@ impl Guild {
 	}
 
 	pub async fn add(&mut self) -> Outcome {
+		// Someone else can take the free port before the replica does.
+		for _ in 0..3 {
+			if self.try_add().await? {
+				return Ok(());
+			}
+		}
+		Err("guild ended at its start. Is MongoDB up? `docker compose up -d --wait`".into())
+	}
+
+	/// Returns false if the process ended by itself.
+	async fn try_add(&mut self) -> Outcome<bool> {
 		let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
 		let listen = format!("127.0.0.1:{port}");
 		let mut process = Command::new(env!("CARGO_BIN_EXE_guild"));
 		process.args(["mock", "--listen", &listen, "--mongodb-database", &self.database]);
 		process.env("GUILD_MONGODB_URL", mongodb_url()).env("GUILD_LOG", "warn").kill_on_drop(true);
+		process.env("GUILD_MOCK_KEY", "test");
+		process.envs(self.settings.iter().map(|(name, value)| (name, value)));
 		let mut process = process.stdout(Stdio::null()).spawn()?;
 		let url = format!("http://{listen}");
 		let client = Client::new(reqwest::Client::new(), &url, None);
 		let ready = async {
 			while client.get_readiness().await.is_err() {
-				if let Some(status) = process.try_wait()? {
-					return Err(
-						format!("guild ended with {status}. Is MongoDB up? `docker compose up -d --wait`").into()
-					);
+				if process.try_wait()?.is_some() {
+					return Ok(false);
 				}
 				tokio::time::sleep(Duration::from_millis(50)).await;
 			}
-			Outcome::Ok(())
+			Outcome::Ok(true)
 		};
-		tokio::time::timeout(Duration::from_secs(20), ready).await.map_err(|_| "guild is not ready after 20 s")??;
+		let ready = tokio::time::timeout(Duration::from_secs(20), ready).await;
+		if !ready.map_err(|_| "guild is not ready after 20 s")?? {
+			return Ok(false);
+		}
 		self.addresses.lock().unwrap().push(url.clone());
 		self.replicas.push(Replica { url, process });
-		Ok(())
+		Ok(true)
 	}
 
 	pub async fn data(&self) -> Outcome<mongodb::Database> {
-		Ok(mongodb::Client::with_uri_str(mongodb_url()).await?.database(&self.database))
+		let own = self.settings.iter().find(|(name, _)| *name == "GUILD_MONGODB_URL");
+		let url = own.map_or_else(mongodb_url, |(_, url)| url.clone());
+		Ok(mongodb::Client::with_uri_str(url).await?.database(&self.database))
 	}
 
 	/// Every stored document of one kind, as the service wrote it.
@@ -169,6 +317,8 @@ async fn proxy(addresses: Addresses) -> Outcome<String> {
 pub struct Receiver {
 	pub url: String,
 	pub accepts: Arc<AtomicBool>,
+	/// It answers this much later.
+	pub late_ms: Arc<AtomicUsize>,
 	attempts: Arc<Mutex<Vec<(HeaderMap, Bytes, bool)>>>,
 	arrivals: Arc<Mutex<Vec<jiff::Timestamp>>>,
 }
@@ -177,15 +327,16 @@ impl Receiver {
 	pub async fn start() -> Outcome<Self> {
 		async fn arrive(State(receiver): State<Receiver>, headers: HeaderMap, body: Bytes) -> StatusCode {
 			let accepts = receiver.accepts.load(Ordering::Relaxed);
-			let mut attempts = receiver.attempts.lock().unwrap();
-			attempts.push((headers, body, accepts));
+			receiver.attempts.lock().unwrap().push((headers, body, accepts));
 			receiver.arrivals.lock().unwrap().push(jiff::Timestamp::now());
+			tokio::time::sleep(Duration::from_millis(receiver.late_ms.load(Ordering::Relaxed) as u64)).await;
 			if accepts { StatusCode::NO_CONTENT } else { StatusCode::INTERNAL_SERVER_ERROR }
 		}
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 		let url = format!("http://{}", listener.local_addr()?);
+		let accepts = Arc::new(AtomicBool::new(true));
 		let receiver =
-			Self { url, accepts: Arc::new(AtomicBool::new(true)), attempts: Arc::default(), arrivals: Arc::default() };
+			Self { url, accepts, late_ms: Arc::default(), attempts: Arc::default(), arrivals: Arc::default() };
 		let router = Router::new().fallback(arrive).with_state(receiver.clone());
 		tokio::spawn(async move { axum::serve(listener, router).await });
 		Ok(receiver)
@@ -347,9 +498,16 @@ pub async fn settled(guild: &Guild, office: &Office) -> Outcome {
 pub async fn check_records(guild: &Guild) -> Outcome {
 	// The last deferred start and its wake-up are over by then.
 	tokio::time::sleep(Duration::from_secs(2)).await;
-	let (agents, items) = (guild.all("agents").await?, guild.all("work_items").await?);
-	let (runs, events) = (guild.all("runs").await?, guild.all("events").await?);
-	let now = jiff::Timestamp::now().as_millisecond();
+	// These are separate reads, so they count only if nothing was written between the first and the last.
+	let (workspaces, agents, items, runs, events, now) = until("a quiet moment", 30, async || {
+		let before = guild.all("workspaces").await?;
+		let (agents, items) = (guild.all("agents").await?, guild.all("work_items").await?);
+		let (runs, events) = (guild.all("runs").await?, guild.all("events").await?);
+		let now = jiff::Timestamp::now().as_millisecond();
+		let quiet = guild.all("workspaces").await? == before;
+		Ok(quiet.then_some((before, agents, items, runs, events, now)))
+	})
+	.await?;
 	let by_id = |docs: &[Value], part: &str| -> BTreeMap<String, Value> {
 		docs.iter().map(|d| (d[part]["id"].as_str().unwrap().to_owned(), d.clone())).collect()
 	};
@@ -393,7 +551,6 @@ pub async fn check_records(guild: &Guild) -> Outcome {
 		assert_eq!(holds, expected, "{id} is held for the wrong reasons");
 		assert_eq!(doc["candidates"].as_array().unwrap().is_empty(), !expected.is_empty(), "{id} has the wrong offer");
 	}
-	let workspaces = guild.all("workspaces").await?;
 	let sequence = |event: &Value| event["event"]["sequence"].as_str().unwrap().parse::<u64>().unwrap();
 	assert!(events.iter().map(sequence).eq(1..=workspaces[0]["sequence"].as_u64().unwrap()), "the order has a gap");
 	Ok(())

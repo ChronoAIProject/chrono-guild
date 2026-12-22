@@ -33,6 +33,8 @@ use crate::{
 
 const TICK: Duration = Duration::from_millis(250);
 const AT_ONCE: usize = 100;
+/// How long a step may keep its turn when the database is silent.
+const LONGEST_STEP: Duration = Duration::from_secs(12);
 const BATCH_BYTES: usize = 1 << 20;
 const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
 const SUSPEND_AFTER_MS: i64 = 24 * 3_600_000;
@@ -60,47 +62,62 @@ fn report(step: &str, outcome: Result<(), Fault>) {
 	match outcome {
 		// Someone else took the step. The next round looks again.
 		Ok(()) | Err(Fault::Conflict) => {}
+		Err(Fault::Unreachable) => tracing::warn!(step, "the database does not answer"),
 		Err(fault) => tracing::error!(step, ?fault, "background work failed"),
 	}
+}
+
+async fn in_time<T>(step: impl Future<Output = Result<T, Fault>>) -> Result<T, Fault> {
+	tokio::time::timeout(LONGEST_STEP, step).await.unwrap_or(Err(Fault::Unreachable))
 }
 
 async fn leases(app: &Shared) -> Result<(), Fault> {
 	let mut look = Cx::begin(app, None).await?;
 	let due = Query::default().at_most("lease", look.now_ms()).limit(AT_ONCE);
-	let due: Vec<RunDoc> = look.tx.find(due).await?;
+	let due: Vec<RunDoc> = in_time(look.tx.find(due)).await?;
 	drop(look);
+	// One run that cannot be ended must not keep the others.
 	for seen in due {
-		let _turn = app.turns.take(seen.workspace_id.as_str()).await;
-		let mut cx = Cx::begin(app, None).await?;
-		cx.load_workspace(seen.workspace_id.as_str()).await?;
-		let Some(run) = cx.tx.get::<RunDoc>(&seen.key()).await? else { continue };
-		let over = run.run.lease_expires_at.is_some_and(|at| at.0 <= cx.now);
-		if run.run.state == RunState::Active && over {
-			cx.expire(&run).await?;
-			report("lease", cx.commit().await);
-		}
+		report("lease", in_time(end_lease(app, &seen)).await);
 	}
 	Ok(())
+}
+
+async fn end_lease(app: &Shared, seen: &RunDoc) -> Result<(), Fault> {
+	let _turn = app.turns.take(seen.workspace_id.as_str()).await;
+	let mut cx = Cx::begin(app, None).await?;
+	cx.load_workspace(seen.workspace_id.as_str()).await?;
+	let Some(run) = cx.tx.get::<RunDoc>(&seen.key()).await? else { return Ok(()) };
+	let over = run.run.lease_expires_at.is_some_and(|at| at.0 <= cx.now);
+	if run.run.state != RunState::Active || !over {
+		return Ok(());
+	}
+	cx.expire(&run).await?;
+	cx.commit().await
 }
 
 async fn wakes(app: &Shared) -> Result<(), Fault> {
 	let mut look = Cx::begin(app, None).await?;
 	let due = Query::default().at_most("wake", look.now_ms()).limit(AT_ONCE);
-	let due: Vec<ItemDoc> = look.tx.find(due).await?;
+	let due: Vec<ItemDoc> = in_time(look.tx.find(due)).await?;
 	drop(look);
 	for doc in due {
-		let _turn = app.turns.take(doc.item.workspace_id.as_str()).await;
-		let mut cx = Cx::begin(app, None).await?;
-		cx.load_workspace(doc.item.workspace_id.as_str()).await?;
-		cx.recheck.insert(doc.key());
-		report("wake", cx.commit().await);
+		report("wake", in_time(wake(app, &doc)).await);
 	}
 	Ok(())
 }
 
+async fn wake(app: &Shared, doc: &ItemDoc) -> Result<(), Fault> {
+	let _turn = app.turns.take(doc.item.workspace_id.as_str()).await;
+	let mut cx = Cx::begin(app, None).await?;
+	cx.load_workspace(doc.item.workspace_id.as_str()).await?;
+	cx.recheck.insert(doc.key());
+	cx.commit().await
+}
+
 async fn push(app: &Shared, client: &Client, busy: &Arc<Mutex<HashSet<String>>>) -> Result<(), Fault> {
 	let mut look = Cx::begin(app, None).await?;
-	let connections: Vec<ConnectionDoc> = look.tx.find(Query::default().is("deliver", 1)).await?;
+	let connections: Vec<ConnectionDoc> = in_time(look.tx.find(Query::default().is("deliver", 1))).await?;
 	let now = look.now_ms();
 	drop(look);
 	for doc in connections {
@@ -111,11 +128,13 @@ async fn push(app: &Shared, client: &Client, busy: &Arc<Mutex<HashSet<String>>>)
 		}
 		let (app, client, busy) = (app.clone(), client.clone(), busy.clone());
 		tokio::spawn(async move {
-			while let Ok(true) = deliver(&app, &client, &key).await.inspect_err(|fault| {
-				if !matches!(fault, Fault::Conflict) {
-					tracing::error!(?fault, "a delivery step failed");
+			let last = loop {
+				match deliver(&app, &client, &key).await {
+					Ok(true) => {}
+					last => break last.map(|_| ()),
 				}
-			}) {}
+			};
+			report("deliver", last);
 			busy.lock().expect("no holder panics").remove(&key);
 		});
 	}
@@ -130,7 +149,7 @@ struct Ready {
 
 /// Sends one batch. Returns whether there may be more to send now.
 async fn deliver(app: &Shared, client: &Client, key: &str) -> Result<bool, Fault> {
-	let ready = match prepare(app, key).await? {
+	let ready = match in_time(prepare(app, key)).await? {
 		Next::Nothing => return Ok(false),
 		Next::Skipped => return Ok(true),
 		Next::Send(ready) => ready,
@@ -156,7 +175,7 @@ async fn deliver(app: &Shared, client: &Client, key: &str) -> Result<bool, Fault
 		}
 		Err(_) => (false, None),
 	};
-	settle(app, key, &ready.batch.id, accepted, retry_after).await
+	in_time(settle(app, key, &ready.batch.id, accepted, retry_after)).await
 }
 
 enum Next {
@@ -181,6 +200,8 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	let secrets =
 		runtime.secrets.into_iter().filter(|s| s.expires_ms.is_none_or(|at| at > now)).map(|s| s.sealed).collect();
 	if let Some(batch) = doc.batch.take_if(|b| b.scopes == doc.connection.scopes) {
+		// The commit waits until most of the database has the batch, so a new primary cannot lose it.
+		cx.commit().await?;
 		return Ok(Next::Send(Ready { url, batch, secrets }));
 	}
 	let workspace = &doc.connection.workspace_id;

@@ -341,3 +341,82 @@ async fn act(office: &Office, held: &mut Vec<(usize, WorkItemId, Held)>) -> Resu
 	}
 	Ok(())
 }
+
+/// A claim for a busy agent changes hundreds of work items. Small writes on the other replica commit
+/// first every time, unless the claim can go ahead of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_step_gets_through_while_the_other_replica_writes() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
+	let mut item = office.assign(0).await?;
+	for _ in 0..299 {
+		item = office.assign(0).await?;
+	}
+	let (busy, other) = (client(&guild.replicas[0].url, "dev-person-alice"), &guild.replicas[1].url);
+	let worker = client(other, "dev-service-svc").as_agent(&office.agents[0].id);
+	let mut small = office.task(0);
+	(small.start, small.assignee) = (false, None);
+	let workspace = office.workspace.id.clone();
+	let writes = tokio::spawn(async move {
+		let mut tick = tokio::time::interval(Duration::from_millis(50));
+		loop {
+			tick.tick().await;
+			busy.create_work_item(&workspace, &small, &random()).await.unwrap();
+		}
+	});
+	tokio::time::sleep(Duration::from_millis(300)).await;
+	let run = worker.claim_work_item(&office.workspace.id, &item.id, &claim(None), &random()).await?;
+	worker.submit_run(&Held::from(&run), &submission(), &random()).await?;
+	assert!(!writes.is_finished(), "a small write failed");
+	writes.abort();
+	guild.clean().await
+}
+
+/// The database accepts connections and says nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_database_holds_nobody_for_long() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let line = Line::to(28200).await?;
+	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
+	guild.add().await?;
+	guild.settings.clear();
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
+	let person = client(&guild.replicas[1].url, "dev-person-alice");
+	person.get_workspace(&office.workspace.id).await?;
+	line.set(Flow::Silent);
+	let started = tokio::time::Instant::now();
+	let (task, key) = (office.task(0), random());
+	let (read, write, ready) = tokio::join!(
+		person.get_workspace(&office.workspace.id),
+		person.create_work_item(&office.workspace.id, &task, &key),
+		async { (person.get_readiness().await.map(|_| ()), started.elapsed()) },
+	);
+	assert!(started.elapsed() < Duration::from_secs(14), "{:?}", started.elapsed());
+	assert!(ready.0.is_err() && ready.1 < Duration::from_secs(4), "{:?}", ready.1);
+	assert_eq!(read.unwrap_err().code(), Some(ErrorCode::Unavailable));
+	assert_eq!(write.unwrap_err().code(), Some(ErrorCode::Unavailable));
+	line.set(Flow::Open);
+	until("the replica answers again", 30, async || Ok(person.get_readiness().await.ok())).await?;
+	person.create_work_item(&office.workspace.id, &task, &key).await?;
+	assert_eq!(guild.all("work_items").await?.len(), 1);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_that_answers_late_gets_the_same_batch_again() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let receiver = Receiver::start().await?;
+	let office = Office::open(&guild, &receiver, 1, 1).await?;
+	settled(&guild, &office).await?;
+	let before = receiver.attempts(&office.secret)?.len();
+	receiver.late_ms.store(11_000, Ordering::Relaxed);
+	office.assign(0).await?;
+	until("two attempts", 20, async || Ok((receiver.attempts(&office.secret)?.len() >= before + 2).then_some(())))
+		.await?;
+	receiver.late_ms.store(0, Ordering::Relaxed);
+	settled(&guild, &office).await?;
+	let attempts = receiver.attempts(&office.secret)?;
+	let [first, second, ..] = &attempts[before..] else { return Err("too few attempts".into()) };
+	assert_eq!((&first.0.delivery_id, &first.1), (&second.0.delivery_id, &second.1));
+	guild.clean().await
+}

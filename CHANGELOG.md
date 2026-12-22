@@ -7,7 +7,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 Nothing in the contract has changed.
 
 - Chrono Guild is now under the Apache License 2.0
-- The mock can keep its data in MongoDB with `--mongodb-url`
+- The mock can keep its data in MongoDB with `--mongodb-url` and `--mock-key`
 
 ## 1.0.0-draft.2
 

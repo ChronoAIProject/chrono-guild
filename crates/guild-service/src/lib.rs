@@ -12,5 +12,5 @@ mod org;
 pub mod sample;
 pub mod store;
 mod turns;
-mod vault;
+pub mod vault;
 mod work;

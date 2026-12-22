@@ -61,6 +61,7 @@ pub struct Call {
 	pub body: Bytes,
 	pub caller: Caller,
 	pub request_id: String,
+	pub audit_id: AuditId,
 }
 
 pub struct Cx<'a> {

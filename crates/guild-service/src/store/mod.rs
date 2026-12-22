@@ -137,11 +137,9 @@ impl Store {
 		Ok(Self::Mongo(mongo::Mongo::connect(url, database).await?))
 	}
 
-	pub async fn ping(&self) -> Result<(), Fault> {
-		match self {
-			Self::Memory(_) => Ok(()),
-			Self::Mongo(store) => store.ping().await,
-		}
+	/// Reads like a request does. A server that only greets is not enough.
+	pub async fn check(&self) -> Result<(), Fault> {
+		self.begin().await?.get::<crate::docs::WorkspaceDoc>("").await.map(|_| ())
 	}
 
 	pub async fn begin(&self) -> Result<Tx, Fault> {
@@ -184,6 +182,15 @@ impl Tx {
 			}
 		}
 		found.into_values().take(limit).map(decode).collect()
+	}
+
+	/// Takes a stored document before anything else. Everyone who writes it then has to wait, so a
+	/// transaction that lost once can go first.
+	pub async fn hold<D: Doc>(&mut self, key: &str) -> Result<(), Fault> {
+		match &mut self.backend {
+			Backend::Memory(_) => Ok(()),
+			Backend::Mongo(tx) => tx.hold(D::NAME, key).await,
+		}
 	}
 
 	pub async fn put<D: Doc>(&mut self, doc: &D) -> Result<(), Fault> {

@@ -4,7 +4,7 @@
 
 **Why.** Records carry data that belongs to products, such as `extensions` and `output`. As text, a name with a dot or a dollar sign and a long number come back exactly as they were sent. The same rules run in the mock and in the service, so what a product tests against is what it gets.
 
-**Writes wait until the commit.** A transaction keeps its writes in memory, and its own reads see them. The commit sends them all in one request. We first sent each write on its own. A replica that died in between left the workspace locked until MongoDB ended the transaction, which takes 60 seconds by default. A test that kills a replica showed this. Now a lock lasts for one round trip.
+**Writes wait until the commit.** A transaction keeps its writes in memory, and its own reads see them. The commit sends them all in one request. We first sent each write on its own. A replica that died in between left the workspace locked until MongoDB ended the transaction, which takes 60 seconds by default. A test that kills a replica showed this. Now a lock lasts for one round trip, except for a request that [has lost once](0004-workspace-order.md).
 
 **Two transactions must notice each other.** MongoDB refuses the second of two transactions that write the same document. It does not notice when each one reads what the other one writes. Two workers could each report a cost that keeps the total under a limit, while both together pass it. So every transaction that writes a member, an agent, a work item or an ask also writes its workspace document. The store does this by the kind of document, and no handler can forget it. A test fails without it.
 

@@ -13,7 +13,7 @@ use mongodb::{
 };
 
 use super::{Query, Row, Scalar, Tables, Term};
-use crate::fault::{Fault, unavailable};
+use crate::fault::Fault;
 
 const DUPLICATE_KEY: i32 = 11_000;
 /// What version 8.0 answers as its protocol version.
@@ -86,10 +86,6 @@ impl Mongo {
 		Ok(())
 	}
 
-	pub async fn ping(&self) -> Result<(), Fault> {
-		self.data.run_command(doc! { "ping": 1 }).await.map(|_| ()).map_err(fault)
-	}
-
 	pub async fn begin(&self) -> Result<MongoTx, Fault> {
 		let mut session = self.client.start_session().await.map_err(fault)?;
 		session
@@ -139,6 +135,13 @@ impl MongoTx {
 			rows.push(read(found.map_err(fault)?)?);
 		}
 		Ok(rows)
+	}
+
+	/// The next commit that writes the document removes the field again.
+	pub async fn hold(&mut self, name: &str, key: &str) -> Result<(), Fault> {
+		let table = self.table(name);
+		let held = table.update_one(doc! { "_id": key }, doc! { "$inc": { "held": 1_i64 } });
+		held.session(&mut self.session).await.map(|_| ()).map_err(fault)
 	}
 
 	/// When the answer to a commit is lost, the commit is asked for again, which cannot do it twice. If
@@ -202,14 +205,12 @@ fn fault(error: Error) -> Fault {
 		ErrorKind::BulkWrite(error) => error.write_errors.values().any(|e| e.code == DUPLICATE_KEY),
 		_ => false,
 	};
-	if duplicate || error.contains_label(TRANSIENT_TRANSACTION_ERROR) {
-		return Fault::Conflict;
-	}
 	match &*error.kind {
 		ErrorKind::ServerSelection { .. } | ErrorKind::Io(_) | ErrorKind::ConnectionPoolCleared { .. } => {
-			tracing::warn!(error = kind(&error), "MongoDB does not answer");
-			unavailable("The database does not answer.")
+			tracing::debug!(error = kind(&error), "MongoDB does not answer");
+			Fault::Unreachable
 		}
+		_ if duplicate || error.contains_label(TRANSIENT_TRANSACTION_ERROR) => Fault::Conflict,
 		_ => Fault::Internal(format!("MongoDB: {}", kind(&error))),
 	}
 }

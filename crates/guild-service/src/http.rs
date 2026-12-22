@@ -27,7 +27,7 @@ use crate::{
 	auth::Caller,
 	cx::{Call, Cx, Reply},
 	docs::*,
-	fault::{Fault, refuse, unavailable},
+	fault::{Fault, no_database, refuse, unavailable},
 	identity, org,
 	vault::{random, sha256},
 	work,
@@ -36,6 +36,10 @@ use crate::{
 const MAX_BODY: usize = 1 << 20;
 /// How long one request may wait for its turn and start again.
 const LONGEST_TRY: Duration = Duration::from_secs(10);
+/// How long it may take in all, also when the database is silent.
+const LONGEST_REQUEST: Duration = Duration::from_secs(12);
+/// Shorter than a platform waits for the answer.
+const LONGEST_CHECK: Duration = Duration::from_secs(2);
 const FIRST_WAIT: Duration = Duration::from_millis(2);
 const LONGEST_WAIT: Duration = Duration::from_millis(50);
 
@@ -95,7 +99,11 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if *cx.app.draining.borrow() {
 		return Err(unavailable("This replica is draining."));
 	}
-	cx.app.store.ping().await?;
+	let check = tokio::time::timeout(LONGEST_CHECK, cx.app.store.check()).await;
+	if !matches!(check, Ok(Ok(()))) {
+		tracing::warn!("the database does not answer");
+		return Err(no_database());
+	}
 	Reply::json(200, &Readiness { status: ReadinessStatus::Ready })
 }
 
@@ -165,13 +173,25 @@ async fn run(
 		Access::Public | Access::Signed => Caller { subject: String::new(), person_present: false, operator: false },
 		_ => app.identity.verify(&headers).await?,
 	};
-	let call = Call { operation, path, query, headers, body, caller, request_id: request_id.to_owned() };
+	let audit_id = crate::vault::new_id(jiff::Timestamp::now());
+	let call = Call { operation, path, query, headers, body, caller, request_id: request_id.to_owned(), audit_id };
+	let reply = tokio::time::timeout(LONGEST_REQUEST, perform(app, &call)).await;
+	let reply = reply.unwrap_or(Err(Fault::Unreachable));
+	if matches!(reply, Err(Fault::Unreachable)) {
+		tracing::warn!(operation = operation.id, request_id, "the database does not answer");
+		return Err(no_database());
+	}
+	reply
+}
+
+async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
+	let operation = call.operation;
 	if operation.person && !call.caller.person_present {
 		let refusal = refuse(ErrorCode::PersonRequired, "Sign in as a person to do this.");
-		record_denial(app, &call).await?;
+		record_denial(app, call).await?;
 		return Err(refusal);
 	}
-	let replay = replay_key(&call)?;
+	let replay = replay_key(call)?;
 	let gives_up = Instant::now() + LONGEST_TRY;
 	let mut wait = FIRST_WAIT;
 	let mut turn = None;
@@ -182,16 +202,18 @@ async fn run(
 			let in_time = tokio::time::timeout_at(gives_up.into(), app.turns.take(workspace)).await;
 			turn = Some(in_time.map_err(|_| unavailable("Too many changes are waiting. Try again."))?);
 		}
-		match attempt(app, &call, replay.as_ref()).await {
-			Err(Fault::Conflict) if Instant::now() < gives_up => {
+		let lost_before = queues && wait > FIRST_WAIT;
+		match attempt(app, call, replay.as_ref(), lost_before).await {
+			Err(Fault::Conflict | Fault::Unreachable) if Instant::now() < gives_up => {
 				let jitter = u64::from(random::<1>()[0]) * wait.as_micros() as u64 / 255;
 				tokio::time::sleep(Duration::from_micros(jitter)).await;
 				wait = (wait * 2).min(LONGEST_WAIT);
 			}
 			Err(Fault::Conflict) => return Err(unavailable("Too many changes happened at once. Try again.")),
+			Err(Fault::Unreachable) => return Err(Fault::Unreachable),
 			Err(fault) => {
 				if operation.person {
-					record_denial(app, &call).await?;
+					record_denial(app, call).await?;
 				}
 				return Err(fault);
 			}
@@ -235,13 +257,20 @@ fn replay_key(call: &Call) -> Result<Option<ReplayKey>, Fault> {
 	}))
 }
 
-async fn attempt(app: &Shared, call: &Call, replay: Option<&ReplayKey>) -> Result<Reply, Fault> {
+async fn attempt(app: &Shared, call: &Call, replay: Option<&ReplayKey>, lost_before: bool) -> Result<Reply, Fault> {
 	let mut cx = Cx::begin(app, Some(call)).await?;
+	// The first to commit wins. Small writes on other replicas would win over a large one every time.
+	if let Some(workspace) = call.path.get("workspace_id").filter(|_| lost_before) {
+		cx.tx.hold::<WorkspaceDoc>(workspace).await?;
+	}
 	if let Some(replay) = replay
 		&& let Some(stored) = cx.tx.get::<ReplayDoc>(&replay.key).await?
 		&& cx.now_ms() - stored.created_ms < REPLAY_MS
 	{
-		return repeat(&mut cx, replay, stored).await;
+		let reply = repeat(&mut cx, replay, stored).await?;
+		// The commit waits until most of the database has what was read, so a new primary cannot lose it.
+		cx.commit().await?;
+		return Ok(reply);
 	}
 	let outcome = handle(&mut cx).await;
 	let Some(replay) = replay else {
@@ -320,7 +349,8 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 	let names = ["subject", "external_id", "agent_id", "runtime_id", "ask_id", "workspace_id"];
 	let target = names.iter().find_map(|name| call.path.get(*name)).cloned().unwrap_or_default();
 	let record = AuditRecord {
-		id: cx.id(),
+		// A second run of the same request replaces the record of the first.
+		id: call.audit_id.clone(),
 		at: cx.time(),
 		actor: Some(cx.actor.clone()).filter(|actor| *actor != Actor::System),
 		subject: call.caller.subject.clone(),
@@ -343,6 +373,7 @@ fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
 	let reply = outcome.unwrap_or_else(|fault| {
 		let refusal = match fault {
 			Fault::Refused(refusal) => refusal,
+			Fault::Unreachable => refused(ErrorCode::Unavailable, "The database does not answer."),
 			Fault::Conflict => refused(ErrorCode::Unavailable, "Too many changes happened at once."),
 			Fault::Internal(_) => refused(ErrorCode::Internal, "Something went wrong here. Quote the request id."),
 		};

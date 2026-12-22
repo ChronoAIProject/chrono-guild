@@ -39,6 +39,11 @@ impl Vault {
 	}
 }
 
+/// A key from any text. The text is the secret, so this suits the mock only.
+pub fn mock_key(text: &str) -> [u8; 32] {
+	Sha256::digest(text).into()
+}
+
 pub fn random<const N: usize>() -> [u8; N] {
 	let mut bytes = [0; N];
 	getrandom::fill(&mut bytes).expect("the system has a random source");
