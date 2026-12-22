@@ -401,6 +401,27 @@ async fn streams_go_on_without_valkey() -> Outcome {
 	guild.clean().await
 }
 
+/// Only the replica that stores the event has lost Valkey. The one with the stream cannot know that a
+/// signal is missing. The same happens for a moment when Valkey comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signal_that_was_never_sent_delays_an_event_by_seconds() -> Outcome {
+	let line = Line::to(28201).await?;
+	let mut guild = Guild::start(1).await?;
+	guild.settings.push(("GUILD_VALKEY_URL", format!("rediss://localhost:{}", line.port)));
+	guild.add().await?;
+	let office = open(&guild).await?;
+	let mut stream = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await?;
+	read_to(&mut stream, newest(&guild).await?).await?;
+	line.set(false);
+	for _ in 0..3 {
+		person(&guild, 1).create_work_item(&office.workspace.id, &office.task(0), &random()).await?;
+		let started = Instant::now();
+		read_to(&mut stream, newest(&guild).await?).await?;
+		assert!(started.elapsed() < Duration::from_secs(7), "{:?}", started.elapsed());
+	}
+	guild.clean().await
+}
+
 /// Only a token that NyxID still confirms keeps a stream open, and only until it expires.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_ends_with_the_token() -> Outcome {

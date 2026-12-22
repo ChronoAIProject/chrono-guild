@@ -93,12 +93,15 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 				}
 			},
 			_ = retry.tick(), if !leaving => report("retry", push(&app, &sender, Due::Again).await),
-			_ = sweep.tick(), if !leaving => {
-				app.feeds.tell_all();
-				report("sweep", push(&app, &sender, Due::Any).await);
-			}
+			_ = sweep.tick(), if !leaving => report("sweep", push(&app, &sender, Due::Any).await),
 			_ = deaf.tick(), if !leaving && app.valkey.as_ref().is_some_and(|v| !v.hears()) => app.feeds.tell_all(),
-			_ = renew.tick(), if !leaving => if app.shards.renew().await { sweep.reset_immediately() },
+			_ = renew.tick(), if !leaving => {
+				// Another replica may have lost Valkey alone, and then its signals are missing here.
+				app.feeds.tell_all();
+				if app.shards.renew().await {
+					sweep.reset_immediately();
+				}
+			}
 			() = drained(&mut draining), if !leaving => {
 				leaving = true;
 				app.shards.leave().await;
