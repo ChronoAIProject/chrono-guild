@@ -121,12 +121,16 @@ impl Valkey {
 	/// Waits for the first answer, so that a new replica does not start with a slow connection.
 	pub async fn connect(&self, limit: Duration) -> Result<(), Down> {
 		let started = tokio::time::Instant::now();
+		// Without a first value, a replica that never lost Valkey would not report it at all.
+		let up = metrics::gauge!("guild_valkey_up");
 		while self.ping().await.is_err() {
 			if started.elapsed() > limit {
+				up.set(0);
 				return Err(Down);
 			}
 			tokio::time::sleep(Duration::from_millis(100)).await;
 		}
+		up.set(1);
 		Ok(())
 	}
 

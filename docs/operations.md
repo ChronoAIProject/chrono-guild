@@ -48,7 +48,7 @@ Guild's own roles, scopes and settings are not cached. Each request reads them f
 
 An assertion from the NyxID proxy is checked on every request and never cached. It proves who the subject is and carries its own short expiry.
 
-Refusals are not cached. An unknown key id causes one refresh for all replicas, at most every 30 seconds.
+Refusals are not cached. An unknown key id makes a replica ask for the keys again, at most every 30 seconds.
 
 ### How a clear works
 
@@ -71,7 +71,7 @@ Token entries use the SHA-256 of the token as the key. A user's entries and gene
 ### When NyxID or Valkey is down
 
 - **NyxID is down.** Entries are used until their limit. After that, Guild answers `identity_unavailable`.
-- **An outage of NyxID** is one record in MongoDB that all replicas share. It starts when checks have failed on some replica for 10 seconds with no success on any. It ends at the first success. While it is open, Guild does not end leases, does not end unclaimed offers and does not escalate asks. When it ends, those times are extended by its length, and each active run gets one full lease from that moment. A run that already got one and has sent no heartbeat since gets no other.
+- **An outage of NyxID** will be one record in MongoDB that all replicas share. This is not built yet, so leases and offers end as usual while NyxID is down. The record starts when checks have failed on some replica for 10 seconds with no success on any. It ends at the first success. While it is open, Guild does not end leases, does not end unclaimed offers and does not escalate asks. When it ends, those times are extended by its length, and each active run gets one full lease from that moment. A run that already got one and has sent no heartbeat since gets no other.
 - **Valkey is down.** Each request that needs a NyxID fact asks NyxID. Requests with the same question share one call, and each replica caps its calls at once. Guild's own facts come from MongoDB.
 - **Valkey comes back.** It may hold data from before the outage. So Guild first writes a new generation for everything, applies the clears that are waiting, and only then uses the cache again.
 
@@ -122,17 +122,18 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 
 ## Metrics
 
+`guild serve` offers them at `/metrics` on a port of their own. None has a workspace, an agent or a person as a label.
+
 | Metric | Shows |
 | --- | --- |
+| `guild_requests_total`, by operation and status, and `guild_request_seconds`, by operation | Traffic, failures and speed. Status 429 counts the refusals of the rate limit |
 | `guild_valkey_up` | Whether this replica is using Valkey |
-| `guild_valkey_command_seconds` and `guild_valkey_errors_total`, by use | Slowness and failures |
-| `guild_valkey_fallback_total`, by use | How often a fallback ran |
-| `guild_rate_limited_total`, by scope and mode | Refusals, exact or fallback |
-| `guild_cache_requests_total`, by cache and result | Hits and misses |
-| `guild_identity_clears_total`, by source and result, and `guild_identity_clear_seconds` | Whether clears arrive and how fast they finish |
-| `guild_identity_checks_total`, by result | Live checks with NyxID and their failures |
-| `guild_shards_held`, by work | How background work is split |
+| `guild_valkey_errors_total` | Calls to Valkey that failed |
+| `guild_valkey_fallback_total`, by use | How often a rate limit was checked without Valkey |
+| `guild_cache_requests_total`, by cache and result | Hits and misses of remembered sign-ins |
+| `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer |
+| `guild_identity_clear_seconds` | How long a clear took from the order to this replica |
+| `guild_shards_held` | How background work is split |
 | `guild_commit_to_send_seconds` | The delivery target |
-| `guild_delivery_lag_events` | How far each connection is behind, as a total and a maximum |
 
-Alert when `guild_valkey_up` is 0 for 1 minute, when a clear is unfinished for 30 seconds, and when the delivery target is missed for 10 minutes.
+Alert when `guild_valkey_up` is 0 for 1 minute, when `guild_identity_checks_total` with the result `silent` rises for 5 minutes, and when the delivery target is missed for 10 minutes.
