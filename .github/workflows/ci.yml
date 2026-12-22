@@ -155,12 +155,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          docker load -i "$RUNNER_TEMP/guild.tar"
+          # docker push borrows layers from images on the runner, and the registry then misses them.
           tag="ghcr.io/chronoaiproject/chrono-guild:main-${GITHUB_SHA:0:12}"
-          docker tag chrono-guild:ci "$tag"
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$tag" | tee "$RUNNER_TEMP/push.log"
-          digest=$(awk '$2 == "digest:" {print $3}' "$RUNNER_TEMP/push.log")
+          printf '%s' "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          skopeo copy --digestfile "$RUNNER_TEMP/digest" "docker-archive:$RUNNER_TEMP/guild.tar" "docker://$tag"
+          digest=$(cat "$RUNNER_TEMP/digest")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
