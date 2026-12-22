@@ -1,0 +1,173 @@
+//! MongoDB or NyxID is away for longer than a lease. Nobody loses work because of that.
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use guild_client::{
+	Held,
+	contract::{common::Limits, lifecycle::Status, runtime::Delivery, work::*},
+};
+use serde_json::Value;
+use support::{nyxid::NyxId, *};
+
+const LEASE: u32 = 30;
+
+/// Two replicas that reach MongoDB over one line.
+async fn behind_a_line() -> Outcome<(Guild, Line)> {
+	let line = Line::to(28200).await?;
+	let mut guild = Guild::start(0).await?;
+	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
+	guild.add().await?;
+	guild.add().await?;
+	guild.settings.clear();
+	Ok((guild, line))
+}
+
+async fn start(office: &Office, agent: usize) -> Outcome<Held> {
+	let item = office.assign(agent).await?;
+	let (worker, wanted, key) = (office.worker(agent), claim(Some(LEASE)), random());
+	let run = worker.claim_work_item(&office.workspace.id, &item.id, &wanted, &key).await?;
+	Ok(Held::from(&run))
+}
+
+/// Tries like a worker does, until Guild answers.
+async fn beat(office: &Office, agent: usize, run: &Held) -> Outcome<Run> {
+	let worker = office.worker(agent);
+	until("a heartbeat succeeds", 25, async || match worker.heartbeat_run(run, &Heartbeat::default()).await {
+		Ok(run) => Ok(Some(run)),
+		Err(error) if error.repeat().is_some() => Ok(None),
+		Err(error) => Err(error.into()),
+	})
+	.await
+}
+
+async fn stored(guild: &Guild, run: &Held) -> Outcome<Value> {
+	let found = guild.all("runs").await?.into_iter().find(|doc| doc["run"]["id"] == run.run_id.as_str());
+	Ok(found.ok_or("the run is stored")?)
+}
+
+async fn outages(guild: &Guild) -> Outcome<Value> {
+	Ok(guild.all("outages").await?.swap_remove(0)["outages"].take())
+}
+
+async fn seconds(seconds: u64) {
+	tokio::time::sleep(Duration::from_secs(seconds)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_mongodb_costs_no_live_worker_its_run() -> Outcome {
+	let (guild, line) = behind_a_line().await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 2, 1).await?;
+	let (live, dead) = (start(&office, 0).await?, start(&office, 1).await?);
+	assert!(outages(&guild).await?["latest"].is_null(), "a new database began with an outage");
+	line.hold(Stall::Everything);
+	seconds(u64::from(LEASE) + 5).await;
+	line.hold(Stall::Nothing);
+	let back = Instant::now();
+	assert_eq!(beat(&office, 0, &live).await?.state, RunState::Active);
+	let marked = async || Ok(stored(&guild, &dead).await?["extra_lease_for"].as_str().map(str::to_owned));
+	let first = until("the dead worker's run got one more lease", 15, marked).await?;
+	assert_eq!(outages(&guild).await?["latest"]["id"], first.as_str());
+	assert_eq!(guild.logged("an outage was recorded"), 1, "both replicas recorded it");
+
+	// Another outage gives the dead worker nothing more.
+	tokio::time::sleep(Duration::from_secs(14).saturating_sub(back.elapsed())).await;
+	line.hold(Stall::Everything);
+	seconds(12).await;
+	line.hold(Stall::Nothing);
+	let again = Instant::now();
+	assert_eq!(beat(&office, 0, &live).await?.state, RunState::Active);
+	assert_ne!(outages(&guild).await?["latest"]["id"], first.as_str());
+	until("the dead worker's run ends", 20, async || {
+		Ok((stored(&guild, &dead).await?["run"]["state"] == "expired").then_some(()))
+	})
+	.await?;
+	assert!(back.elapsed() >= Duration::from_secs(u64::from(LEASE) - 1), "it ended {:?} after", back.elapsed());
+	assert!(again.elapsed() < Duration::from_secs(u64::from(LEASE) - 5), "the second outage gave it a lease");
+	assert_eq!(stored(&guild, &live).await?["run"]["state"], "active");
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outage_is_recorded_when_every_replica_was_replaced() -> Outcome {
+	let mut guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 2, 1).await?;
+	let (live, dead) = (start(&office, 0).await?, start(&office, 1).await?);
+	for replica in &mut guild.replicas {
+		replica.kill().await;
+	}
+	seconds(u64::from(LEASE) + 5).await;
+	// Some die at about the time at which they record it.
+	for _ in 0..4 {
+		guild.add().await?;
+		tokio::time::sleep(Duration::from_millis(pick(60) as u64)).await;
+		guild.replicas.last_mut().unwrap().kill().await;
+	}
+	guild.add().await?;
+	guild.add().await?;
+	let back = Instant::now();
+	assert_eq!(beat(&office, 0, &live).await?.state, RunState::Active);
+	let record = outages(&guild).await?;
+	let length = record["latest"]["to_ms"].as_i64().unwrap() - record["latest"]["from_ms"].as_i64().unwrap();
+	assert!((33_000..50_000).contains(&length), "{record}");
+	assert_eq!(record["earlier_ms"], 0, "one outage was recorded as two: {record}");
+	tokio::time::sleep(Duration::from_secs(20).saturating_sub(back.elapsed())).await;
+	assert_eq!(stored(&guild, &dead).await?["run"]["state"], "active");
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_waits_longer_by_the_length_of_the_outage() -> Outcome {
+	let (guild, line) = behind_a_line().await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
+	let limits = Limits { max_unclaimed_seconds: Some(60), ..Default::default() };
+	let task = CreateWorkItem { limits, ..office.task(0) };
+	let item = office.person.create_work_item(&office.workspace.id, &task, &random()).await?;
+	let offered = Instant::now();
+	line.hold(Stall::Everything);
+	seconds(20).await;
+	line.hold(Stall::Nothing);
+	let status =
+		async || Outcome::Ok(office.person.get_work_item(&office.workspace.id, item.id.as_str()).await?.status);
+	seconds(1).await;
+	until("the replicas answer", 20, async || Ok(status().await.ok())).await?;
+	tokio::time::sleep(Duration::from_secs(74).saturating_sub(offered.elapsed())).await;
+	assert_eq!(status().await?, Status::Queued);
+	until("a person is asked", 20, async || Ok((status().await? == Status::Waiting).then_some(()))).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_nyxid_costs_no_live_worker_its_run() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.add().await?;
+	guild.add().await?;
+	// Nothing answers there, and this test needs no events.
+	let delivery = Delivery::Push { url: "https://receiver.invalid/events".into(), max_batch: None };
+	let callers = [nyxid.person("alice"), nyxid.access_for("runner", "svc")].map(|token| client(&guild.url, &token));
+	let office = Office::open_as(callers, delivery, 2, 1).await?;
+	let (live, dead) = (start(&office, 0).await?, start(&office, 1).await?);
+	nyxid.silence(true);
+	let silent = Instant::now();
+	let mut last = Instant::now();
+	// Guild remembers the sign-in for a while, so the first heartbeats still succeed.
+	while last.elapsed() < Duration::from_secs(u64::from(LEASE) + 5) {
+		assert!(silent.elapsed() < Duration::from_secs(90), "heartbeats still succeed");
+		match office.worker(0).heartbeat_run(&live, &Heartbeat::default()).await {
+			Ok(_) => last = Instant::now(),
+			Err(error) => assert!(error.repeat().is_some(), "{error}"),
+		}
+		seconds(2).await;
+	}
+	assert!(outages(&guild).await?["latest"]["to_ms"].is_null());
+	assert_eq!(stored(&guild, &live).await?["run"]["state"], "active");
+	nyxid.silence(false);
+	// Nobody calls, and the outage still ends.
+	until("the outage ends", 5, async || Ok(outages(&guild).await?["latest"]["to_ms"].as_i64())).await?;
+	assert_eq!(beat(&office, 0, &live).await?.state, RunState::Active);
+	// Its lease ran out before anybody could know that NyxID was away.
+	println!("the run without heartbeats: {}", stored(&guild, &dead).await?["run"]["state"]);
+	guild.clean().await
+}

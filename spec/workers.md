@@ -101,9 +101,9 @@ The claim returns a briefing with the goal, acceptance criteria, department inst
 
 **W9.** If a runtime cannot reach Guild, it must stop the agent's outside effects when the lease ends by its own clock, measured from when it sent the last successful heartbeat. Before the first heartbeat, it measures from when it first sent the claim, not from when the answer arrived.
 
-If Guild answers `identity_unavailable`, NyxID is down. The same rule applies to outside effects. Guild does not end leases during an [outage of NyxID](../docs/operations.md#when-nyxid-or-valkey-is-down). When it ends, each run gets one more full lease from that moment. A run gets this once, and again only after its next heartbeat succeeds, so a dead worker still expires. So keep the run, keep trying, and continue when a heartbeat succeeds.
+If Guild answers `identity_unavailable`, NyxID is down. If it answers `unavailable`, its database is down. The same rule applies to outside effects. Guild does not end leases during an [outage](../docs/operations.md#when-nyxid-or-valkey-is-down) of either that lasts more than 10 seconds. When it ends, each run gets one more full lease from that moment. A run gets this once, and again only after its next heartbeat succeeds, so a dead worker still expires. So keep the run, keep trying, and continue when a heartbeat succeeds.
 
-**Accepted, not built yet.** The same will hold when Guild answers `unavailable` because its database is away ([decision 10](../docs/decisions/0010-database-outage.md)). A heartbeat can then get `202` instead of `200`. The run goes on, and your lease starts again from when you sent the call. But nothing was stored, so send the progress, usage and `continuation` again with the next heartbeat. Until this is built, a lease that runs out while the database is away ends when it returns.
+**Accepted, not built yet.** While the database is away ([decision 10](../docs/decisions/0010-database-outage.md)), a heartbeat can get `202` instead of `200`. The run goes on, and your lease starts again from when you sent the call. But nothing was stored, so send the progress, usage and `continuation` again with the next heartbeat.
 
 A heartbeat that arrives after `lease_expires_at` still counts if Guild has not ended the run yet. The answer tells you.
 

@@ -1,6 +1,6 @@
 # Running Guild
 
-This page is for people who build, deploy and operate Guild. It describes the design for deliverable B. The use of MongoDB is built and tested. So are rate limits, wake-ups for push, shared background work and remembered sign-ins in Valkey, and the sign-in with NyxID. Organization membership, the record of a NyxID outage and streams are not built yet.
+This page is for people who build, deploy and operate Guild. It describes the design for deliverable B. The use of MongoDB is built and tested. So are rate limits, wake-ups for push, shared background work and remembered sign-ins in Valkey, and the sign-in with NyxID. So is the record of outages. Organization membership and streams are not built yet.
 
 ## What it needs
 
@@ -71,7 +71,7 @@ Token entries use the SHA-256 of the token as the key. A user's entries and gene
 ### When NyxID or Valkey is down
 
 - **NyxID is down.** Entries are used until their limit. After that, Guild answers `identity_unavailable`.
-- **An outage of NyxID** will be one record in MongoDB that all replicas share. This is not built yet, so leases and offers end as usual while NyxID is down. The record starts when checks have failed on some replica for 10 seconds with no success on any. It ends at the first success. While it is open, Guild does not end leases, does not end unclaimed offers and does not escalate asks. When it ends, those times are extended by its length, and each active run gets one full lease from that moment. A run that already got one and has sent no heartbeat since gets no other.
+- **An outage of NyxID** is one record in MongoDB that all replicas share. It starts when questions have failed on some replica for 10 seconds with no answer to any. It ends at the first answer after that. A replica that hears nothing from NyxID, or reads that it is away, asks once a second, so the outage also ends when nobody calls. If the client secret for NyxID is wrong, NyxID counts as away too, and no lease ends until it is right. While it is open, Guild does not end leases, does not end unclaimed offers and does not escalate asks. When it ends, offers and asks wait longer by its length, and each active run gets one full lease from that moment. A run that already got one and has sent no heartbeat since gets no other.
 - **Valkey is down.** Each request that needs a NyxID fact asks NyxID. Requests with the same question share one call, and each replica caps its calls at once. Guild's own facts come from MongoDB.
 - **Valkey comes back.** It may hold data from before the outage. So Guild first writes a new generation for everything, applies the clears that are waiting, and only then uses the cache again.
 
@@ -79,9 +79,9 @@ Operations that need a signed-in person never use these caches.
 
 ### When MongoDB is down
 
-Today every request gets `unavailable`, and leases that ran out during the outage end when MongoDB returns. The rest of this section is [decision 10](decisions/0010-database-outage.md). It is accepted and not built yet.
+Every request gets `unavailable`. The rest of this section is [decision 10](decisions/0010-database-outage.md). The first point is built, except for asks, which do not escalate yet at all. The answer `202` to a heartbeat is accepted and not built.
 
-- **Leases, offers and asks.** The outage becomes a record like the one for NyxID, with the same rules. MongoDB holds the time at which any replica last reached it. If that is more than 10 seconds old, the next replica records the outage. Outages that overlap become one. No replica ends a lease before it has read the record.
+- **Leases, offers and asks.** The outage goes into the same record as one of NyxID, with the same rules. MongoDB holds the time at which any replica last reached it. If that is more than 10 seconds old, the next replica records the outage. Outages that overlap, or lie less than 10 seconds apart, become one. No replica ends a lease or an offer before it has read the record in the same transaction. The log says `an outage was recorded`. If no replica runs for more than 10 seconds, that counts as an outage too.
 - **Heartbeats.** While every replica says that MongoDB is away, a heartbeat gets `202` from a copy of the run in Valkey. This ends one hour after the outage began. Valkey only keeps a run going that already has a lease. It never confirms a claim, a result or the end of a lease.
 - **Claims, results, comments and every other change.** They get `unavailable`. The outcome of a call that was running when the outage began is unknown. The caller keeps each call and sends it again with the same key, which is safe either way.
 - **Rights.** Sign-ins are checked with NyxID as always. An event from NyxID clears Valkey at once and gets `503`, so that NyxID repeats it. Rights in Guild cannot change during the outage. To stop a runtime at that time, disable its subject in NyxID.
@@ -104,10 +104,10 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 | Work | What makes it correct in MongoDB |
 | --- | --- |
 | Send push batches | The batch is stored before the first attempt. Each attempt is claimed in the connection for 12 seconds, which is longer than an attempt may take. So two replicas never send one batch at the same time, with or without Valkey. After a crash, another replica repeats the batch with the same `webhook-id` |
-| End expired leases | An update that matches the fence and an expiry in the past. It stops during an outage of NyxID |
+| End expired leases | An update that matches the fence and an expiry in the past. It stops during an [outage](#when-mongodb-is-down) of MongoDB or NyxID |
 | Fire schedules | A unique index on the trigger and its scheduled time |
-| Repeat offers and end unclaimed ones | An update that matches the offer number. Ending them stops during an outage of NyxID |
-| Pauses, start times, deadlines, escalations | An update that matches the state it expects. Escalations stop during an outage of NyxID |
+| Repeat offers and end unclaimed ones | An update that matches the offer number. Ending them stops during such an outage |
+| Pauses, start times, deadlines, escalations | An update that matches the state it expects. Escalations stop during such an outage |
 
 ## When Valkey is slow, down or empty
 

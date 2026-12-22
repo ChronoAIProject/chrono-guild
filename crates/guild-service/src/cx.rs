@@ -135,7 +135,11 @@ impl<'a> Cx<'a> {
 	}
 
 	pub fn after(&self, seconds: i64) -> Timestamp {
-		Timestamp(self.now + jiff::SignedDuration::from_secs(seconds))
+		self.after_ms(seconds * 1000)
+	}
+
+	pub fn after_ms(&self, milliseconds: i64) -> Timestamp {
+		Timestamp(self.now + jiff::SignedDuration::from_millis(milliseconds))
 	}
 
 	pub fn id<I: Id>(&self) -> I {

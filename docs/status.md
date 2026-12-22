@@ -24,6 +24,6 @@ Last changed on 23 December 2026. Nothing is called done here unless it has run.
 - After a crash of one replica, its share of leases and pushes can wait up to 20 seconds for another replica.
 - With three or more replicas, an event for the share of a crashed replica also waits until another one takes that share. A test measured 17 seconds.
 - When five commands to Valkey fail within 10 seconds, the replica stops using it for a moment. All replicas then ask NyxID again for every caller. Nobody keeps a right for longer because of it.
-- After an outage of MongoDB, every lease that ran out during it ends at once, so healthy workers lose their runs. [Decision 10](decisions/0010-database-outage.md) has the fix, which is not built yet.
+- After an outage of MongoDB or NyxID, each run gets one more lease. During an outage of MongoDB a heartbeat still gets no answer, so a worker pauses when its lease ends by its own clock. Part 2 of [decision 10](decisions/0010-database-outage.md) will change that.
 - Old events are never deleted yet.
 - A request is checked with NyxID before its rate limit counts. So one signed-in caller can cause as many questions to NyxID as they can send requests, with at most 64 at once for each replica.

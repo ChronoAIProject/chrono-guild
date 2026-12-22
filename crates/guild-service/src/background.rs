@@ -61,6 +61,8 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	app.shards.renew().await;
 	let clock = tokio::spawn(watch_clock(app.clone()));
 	tokio::spawn(crate::identity::watch_clears(app.clone()));
+	tokio::spawn(crate::outage::watch(app.clone()));
+	tokio::spawn(crate::outage::ask_nyxid(app.clone()));
 	tokio::spawn(crate::reindex::watch_old_documents(app.clone()));
 	let mut leaving = false;
 	loop {
@@ -104,11 +106,11 @@ async fn announce(app: &Shared, sender: &Sender, workspaces: BTreeSet<String>) {
 	}
 }
 
-async fn drained(draining: &mut tokio::sync::watch::Receiver<bool>) {
+pub(crate) async fn drained(draining: &mut tokio::sync::watch::Receiver<bool>) {
 	let _ = draining.wait_for(|on| *on).await;
 }
 
-fn interval(every: Duration) -> tokio::time::Interval {
+pub(crate) fn interval(every: Duration) -> tokio::time::Interval {
 	let mut interval = tokio::time::interval(every);
 	interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
 	interval
@@ -173,6 +175,9 @@ pub(crate) async fn in_time<T>(step: impl Future<Output = Result<T, Fault>>) -> 
 
 async fn leases(app: &Shared) -> Result<(), Fault> {
 	let mut look = Cx::begin(app, None).await?;
+	if !in_time(crate::outage::read(&mut look)).await?.steady() {
+		return Ok(());
+	}
 	let due = own(app, Query::default().at_most("lease", look.now_ms())).limit(AT_ONCE);
 	let due: Vec<RunDoc> = in_time(look.tx.find(due)).await?;
 	drop(look);
@@ -187,10 +192,20 @@ async fn end_lease(app: &Shared, seen: &RunDoc) -> Result<(), Fault> {
 	let _turn = app.turns.take(seen.workspace_id.as_str()).await;
 	let mut cx = Cx::begin(app, None).await?;
 	cx.load_workspace(seen.workspace_id.as_str()).await?;
-	let Some(run) = cx.tx.get::<RunDoc>(&seen.key()).await? else { return Ok(()) };
+	let Some(mut run) = cx.tx.get::<RunDoc>(&seen.key()).await? else { return Ok(()) };
 	let over = run.run.lease_expires_at.is_some_and(|at| at.0 <= cx.now);
 	if run.run.state != RunState::Active || !over {
 		return Ok(());
+	}
+	let outages = crate::outage::read(&mut cx).await?;
+	if !outages.steady() {
+		return Ok(());
+	}
+	if let Some((left, outage)) = outages.extra_lease(&run) {
+		run.run.lease_expires_at = Some(cx.after_ms(left));
+		run.extra_lease_for = Some(outage);
+		cx.tx.put(&run).await?;
+		return cx.commit().await;
 	}
 	cx.expire(&run).await?;
 	cx.commit().await

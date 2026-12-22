@@ -173,6 +173,15 @@ impl Tx {
 		body.map(|text| decode(&text)).transpose()
 	}
 
+	/// What is stored, not what this transaction wrote, and the time by the database's clock.
+	pub async fn get_dated<D: Doc>(&mut self, key: &str) -> Result<Option<(D, i64)>, Fault> {
+		let found = match &mut self.backend {
+			Backend::Memory(tx) => tx.get(D::NAME, key).map(|body| (body, jiff::Timestamp::now().as_millisecond())),
+			Backend::Mongo(tx) => tx.get_dated(D::NAME, key).await?,
+		};
+		found.map(|(body, now)| Ok((decode(&body)?, now))).transpose()
+	}
+
 	pub async fn find<D: Doc>(&mut self, mut query: Query) -> Result<Vec<D>, Fault> {
 		let empty = Table::new();
 		let written = self.written.get(D::NAME).unwrap_or(&empty);

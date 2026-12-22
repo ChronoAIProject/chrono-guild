@@ -62,7 +62,32 @@ pub struct NyxId {
 	/// One question at a time about one token.
 	asking: Mutex<HashMap<String, Question>>,
 	room: Semaphore,
-	silent: AtomicBool,
+	heard: Mutex<Heard>,
+	/// Some replica finds NyxID away.
+	away: AtomicBool,
+}
+
+/// The two kinds of question. NyxID is needed for both.
+#[derive(Clone, Copy)]
+enum About {
+	Token,
+	Keys,
+}
+
+#[derive(Default)]
+struct Heard {
+	/// Since when each kind gets no answer.
+	silent: [Option<Instant>; 2],
+	answered: Option<Instant>,
+}
+
+/// What this replica last heard from NyxID.
+#[derive(Clone, Copy, Debug)]
+pub enum Contact {
+	/// How long ago the last answer came.
+	Answered(Duration),
+	/// For how long some question has got no answer.
+	Silent(Duration),
 }
 
 type Question = Arc<OnceCell<Result<Answer, Silent>>>;
@@ -126,13 +151,31 @@ impl NyxId {
 			keys: Keys::default(),
 			asking: Mutex::default(),
 			room: Semaphore::new(QUESTIONS_AT_ONCE),
-			silent: AtomicBool::new(false),
+			heard: Mutex::default(),
+			away: AtomicBool::new(false),
 		})
 	}
 
-	/// Whether the last question got an answer.
 	pub fn answers(&self) -> bool {
-		!self.silent.load(Ordering::Relaxed)
+		!matches!(self.contact(), Some(Contact::Silent(_)))
+	}
+
+	/// None before the first question.
+	pub fn contact(&self) -> Option<Contact> {
+		let heard = self.heard.lock().expect("no holder panics");
+		let silent = heard.silent.iter().flatten().min();
+		silent.map(|at| Contact::Silent(at.elapsed())).or(heard.answered.map(|at| Contact::Answered(at.elapsed())))
+	}
+
+	pub fn keep_asking(&self, away: bool) {
+		self.away.store(away, Ordering::Relaxed);
+	}
+
+	/// Asks both kinds of question if NyxID is thought to be away.
+	pub async fn ask_if_silent(&self) {
+		if self.away.load(Ordering::Relaxed) || !self.answers() {
+			let _ = tokio::join!(self.ask("guild-asks-if-nyxid-answers", ""), self.ask_keys());
+		}
 	}
 
 	/// `changes` says that the request writes something. A person who writes is confirmed by NyxID at
@@ -317,7 +360,7 @@ impl NyxId {
 			serde_json::from_slice::<Introspection>(&bytes).map_err(|_| Silent)
 		};
 		let said = tokio::time::timeout(QUESTION, question).await.unwrap_or(Err(Silent));
-		self.heard(said.is_ok());
+		self.heard(About::Token, said.is_ok());
 		let result = said.as_ref().map_or("silent", |said| if said.active { "active" } else { "refused" });
 		metrics::counter!("guild_identity_checks_total", "result" => result).increment(1);
 		let said = said?;
@@ -329,13 +372,35 @@ impl NyxId {
 		Ok(Answer::Active { operator })
 	}
 
-	fn heard(&self, answered: bool) {
-		if self.silent.swap(!answered, Ordering::Relaxed) == answered {
-			match answered {
-				true => tracing::info!("NyxID answers again"),
-				false => tracing::warn!("NyxID does not answer"),
-			}
+	fn heard(&self, about: About, answered: bool) {
+		let mut heard = self.heard.lock().expect("no holder panics");
+		let before = heard.silent.iter().all(Option::is_none);
+		let silent = &mut heard.silent[about as usize];
+		if answered {
+			*silent = None;
+			heard.answered = Some(Instant::now());
+		} else {
+			silent.get_or_insert_with(Instant::now);
 		}
+		match (before, heard.silent.iter().all(Option::is_none)) {
+			(false, true) => tracing::info!("NyxID answers again"),
+			(true, false) => tracing::warn!("NyxID does not answer"),
+			_ => {}
+		}
+	}
+
+	async fn ask_keys(&self) -> Result<JwkSet, Silent> {
+		let question = async {
+			let response = self.http.get(format!("{}/.well-known/jwks.json", self.settings.url)).send().await;
+			let response = response.map_err(|_| Silent)?;
+			if response.status() != reqwest::StatusCode::OK {
+				return Err(Silent);
+			}
+			serde_json::from_slice::<JwkSet>(&response.bytes().await.map_err(|_| Silent)?).map_err(|_| Silent)
+		};
+		let set = question.await;
+		self.heard(About::Keys, set.is_ok());
+		set
 	}
 
 	async fn key(&self, id: &str, everything: Option<&Everything>) -> Result<Option<DecodingKey>, Silent> {
@@ -351,16 +416,7 @@ impl NyxId {
 			return Err(Silent);
 		}
 		let (asked, forgotten) = (Instant::now(), self.keys.forgotten.load(Ordering::SeqCst));
-		let question = async {
-			let response = self.http.get(format!("{}/.well-known/jwks.json", self.settings.url)).send().await;
-			let response = response.map_err(|_| Silent)?;
-			if response.status() != reqwest::StatusCode::OK {
-				return Err(Silent);
-			}
-			serde_json::from_slice::<JwkSet>(&response.bytes().await.map_err(|_| Silent)?).map_err(|_| Silent)
-		};
-		let set = question.await;
-		self.heard(set.is_ok());
+		let set = self.ask_keys().await;
 		*failed = set.is_err().then(Instant::now);
 		let set = set?;
 		let keys =

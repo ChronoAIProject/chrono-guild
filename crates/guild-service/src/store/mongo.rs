@@ -116,6 +116,14 @@ impl MongoTx {
 		Ok(found.map_err(fault)?.map(read).transpose()?.map(|(_, body)| body))
 	}
 
+	pub async fn get_dated(&mut self, name: &str, key: &str) -> Result<Option<(String, i64)>, Fault> {
+		let table = self.table(name);
+		let found = table.find_one(doc! { "_id": key }).projection(doc! { "b": 1, "now": "$$NOW" });
+		let Some(row) = found.session(&mut self.session).await.map_err(fault)? else { return Ok(None) };
+		let now = row.get_datetime("now").map_err(Fault::internal)?.timestamp_millis();
+		Ok(Some((read(row)?.1, now)))
+	}
+
 	pub async fn find(&mut self, name: &str, query: &Query) -> Result<Vec<(String, String)>, Fault> {
 		let mut every = Vec::new();
 		for term in &query.terms {

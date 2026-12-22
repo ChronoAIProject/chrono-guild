@@ -1,6 +1,6 @@
 # 10. Keep held work going while MongoDB is away
 
-**State.** Parts 1 and 2 and the outbox of part 3 are accepted. Part 4 waits for streams. Nothing here is built yet. The order of the work is at the end, and one question must be answered before part 2 is built.
+**State.** Parts 1 and 2 and the outbox of part 3 are accepted. Part 4 waits for streams. Part 1 is built for leases and offers. Asks follow when they can escalate. The order of the work is at the end, and one question must be answered before part 2 is built.
 
 **Decision.** MongoDB stays the only authority. When it does not answer, Guild ends no run, starts no run and confirms no result. It can still tell a worker that its run goes on, from a copy in Valkey, and only while every replica agrees that MongoDB is away. Workers keep their results on their own side and send them again. Events reach readers through a short stream in Valkey that MongoDB can always fill again.
 

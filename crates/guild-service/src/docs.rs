@@ -17,7 +17,10 @@ use guild_contract::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::store::{Doc, Scalar};
+use crate::{
+	outage::Outages,
+	store::{Doc, Scalar},
+};
 
 /// Counts the changes to the search fields of one kind of document. When a field is added, raise the
 /// number of that kind, and the service writes the older documents again.
@@ -146,6 +149,9 @@ pub struct ItemDoc {
 	pub wake_ms: Option<i64>,
 	/// Since when it waits for an agent that could take it and does not.
 	pub offered_since_ms: Option<i64>,
+	/// How long all outages were before that.
+	#[serde(default)]
+	pub outages_before_ms: i64,
 	/// Its assignee went away. Someone must be told instead of letting it wait.
 	pub assignee_gone: bool,
 	/// Extra full allowances that people granted, by the reason that stopped it.
@@ -165,6 +171,9 @@ pub struct RunDoc {
 	pub workspace_id: WorkspaceId,
 	pub run: Run,
 	pub lease_seconds: Option<u32>,
+	/// The outage for which it got one more lease since its last heartbeat.
+	#[serde(default)]
+	pub extra_lease_for: Option<String>,
 	/// When its progress was last sent as an event.
 	#[serde(default)]
 	pub progress_sent_ms: i64,
@@ -212,6 +221,16 @@ pub struct ReplayDoc {
 	pub sealed_body: String,
 	pub run_id: Option<(WorkspaceId, RunId)>,
 	pub created_ms: i64,
+}
+
+/// The one record of outages that all replicas share.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct OutageDoc {
+	pub outages: Outages,
+}
+
+impl OutageDoc {
+	pub const KEY: &str = "all";
 }
 
 /// An order to forget something that NyxID said. The answer to whoever gave it comes after this is stored.
@@ -335,6 +354,7 @@ docs! {
 	ReplayDoc "replays", |d| d.key.clone(), [
 		"expires" => [Scalar::Time(d.created_ms + REPLAY_MS)]
 	];
+	OutageDoc "outages", |_d| Self::KEY.to_owned(), [];
 	ClearDoc "identity_clears", |d| d.key.clone(), [
 		"unfinished" => (!d.done).then_some(1),
 		// Negative, so that `at_most` finds the newest.

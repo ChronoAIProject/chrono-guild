@@ -340,9 +340,15 @@ impl Cx<'_> {
 		let due = doc.wake_ms.is_some_and(|wake| wake <= now);
 		let unclaimed_after = i64::from(self.limits(&doc.item).await?.max_unclaimed_seconds.unwrap_or(u32::MAX)) * 1000;
 		let runs_out = agents_only && !candidates.is_empty() || switched_off && holds == [Hold::Capacity];
-		if runs_out && doc.offered_since_ms.is_some_and(|since| now - since >= unclaimed_after) {
-			return self.stop(doc, Cause::Unclaimed, StopReason::Unclaimed, None).await;
+		let mut unclaimed_until = doc.offered_since_ms.unwrap_or(now) + unclaimed_after;
+		if runs_out && unclaimed_until <= now {
+			let outages = crate::outage::read(self).await?;
+			unclaimed_until += outages.total_ms() - doc.outages_before_ms;
+			if unclaimed_until <= now && outages.steady() {
+				return self.stop(doc, Cause::Unclaimed, StopReason::Unclaimed, None).await;
+			}
 		}
+		let look_again = now + REPEAT_OFFER_MS.min(unclaimed_after);
 		let offer = !candidates.is_empty() && (doc.candidates != candidates || due);
 		let changed = offer || doc.item.holds != holds || doc.candidates != candidates;
 		let wake = if holds.contains(&Hold::NotBefore) {
@@ -350,9 +356,9 @@ impl Cx<'_> {
 		} else if !runs_out {
 			None
 		} else if candidates.is_empty() {
-			Some(doc.offered_since_ms.unwrap_or(now) + unclaimed_after)
+			Some(if unclaimed_until > now { unclaimed_until } else { look_again })
 		} else if offer {
-			Some(now + REPEAT_OFFER_MS.min(unclaimed_after))
+			Some(if unclaimed_until > now { unclaimed_until.min(look_again) } else { look_again })
 		} else {
 			doc.wake_ms
 		};
@@ -361,6 +367,9 @@ impl Cx<'_> {
 		}
 		doc.wake_ms = wake;
 		doc.item.holds = holds;
+		if runs_out && doc.offered_since_ms.is_none() {
+			doc.outages_before_ms = crate::outage::read(self).await?.total_ms();
+		}
 		doc.offered_since_ms = if runs_out { doc.offered_since_ms.or(Some(now)) } else { None };
 		doc.involved.extend(candidates.iter().map(|c| party_id(c).to_owned()));
 		doc.candidates = candidates.clone();
@@ -886,6 +895,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		ready_ms: 0,
 		wake_ms: None,
 		offered_since_ms: None,
+		outages_before_ms: 0,
 		assignee_gone: false,
 		passes: Default::default(),
 		spend_notices: 0,
@@ -1192,7 +1202,13 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		ended_at: None,
 	};
 	cx.tx
-		.put(&RunDoc { workspace_id: cx.workspace_id(), run: run.clone(), lease_seconds: lease, progress_sent_ms: 0 })
+		.put(&RunDoc {
+			workspace_id: cx.workspace_id(),
+			run: run.clone(),
+			lease_seconds: lease,
+			extra_lease_for: None,
+			progress_sent_ms: 0,
+		})
 		.await?;
 	let mut own: Option<Agent> = None;
 	if let Party::Agent(id) = &party {
@@ -1288,6 +1304,7 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let seconds = beat.lease_seconds.unwrap_or(seconds);
 		run.lease_seconds = Some(seconds);
 		run.run.lease_expires_at = Some(cx.after(seconds.into()));
+		run.extra_lease_for = None;
 	}
 	let mut store_item = false;
 	if let Some(continuation) = beat.continuation {

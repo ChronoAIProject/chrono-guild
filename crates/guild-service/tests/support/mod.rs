@@ -582,8 +582,18 @@ pub fn client(url: &str, token: &str) -> Client {
 
 impl Office {
 	pub async fn open(guild: &Guild, receiver: &Receiver, agents: usize, at_once: u32) -> Outcome<Self> {
-		let person = client(&guild.url, "dev-person-alice");
-		let runtime = client(&guild.url, "dev-service-svc");
+		let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+		let delivery = Delivery::Push { url: receiver.url.clone(), max_batch: None };
+		Self::open_as(callers, delivery, agents, at_once).await
+	}
+
+	/// The callers are Alice and the subject `svc`.
+	pub async fn open_as(
+		[person, runtime]: [Client; 2],
+		delivery: Delivery,
+		agents: usize,
+		at_once: u32,
+	) -> Outcome<Self> {
 		let wanted = CreateWorkspace {
 			owner: Owner::Person("alice".into()),
 			name: "Test".into(),
@@ -593,12 +603,7 @@ impl Office {
 			extensions: Default::default(),
 		};
 		let workspace = person.create_workspace(&wanted, &random()).await?;
-		let wanted = CreateRuntime {
-			name: "Test".into(),
-			principal: Some("svc".into()),
-			visibility: None,
-			delivery: Delivery::Push { url: receiver.url.clone(), max_batch: None },
-		};
+		let wanted = CreateRuntime { name: "Test".into(), principal: Some("svc".into()), visibility: None, delivery };
 		let made = person.create_runtime(&wanted, &random()).await?;
 		let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
 		person.put_connection(&workspace.id, &made.runtime.id, &scopes).await?;
@@ -607,7 +612,7 @@ impl Office {
 			runtime,
 			workspace,
 			runtime_id: made.runtime.id,
-			secret: made.signing_secret.ok_or("no secret")?.secret,
+			secret: made.signing_secret.map(|s| s.secret).unwrap_or_default(),
 			agents: vec![],
 		};
 		for n in 0..agents {

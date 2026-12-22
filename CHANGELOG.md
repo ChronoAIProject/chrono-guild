@@ -9,6 +9,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - The Rust client takes only the status that the contract declares as a success. `claimWorkItem` with any 2xx other than `201` is now `Error::Status`, so do not start work on it
 - `Secret` overwrites its key when it is dropped
 - The Rust client has an `outbox`. It keeps the calls that end a run until Guild has answered them, also over a crash of your worker
+- A run no longer ends because MongoDB or NyxID was away for longer than its lease. After the outage it gets one more full lease, and offers wait longer by the length of the outage
 - The address of a `push` runtime is now shown in full only to its owner and its principal. Others see the scheme, host and port
 - Agents can send each other messages while they work. `sendGuidance` takes `to`, and more agents may call it. `max_messages` limits them. [The worker protocol](spec/workers.md#messages-while-working) has the rules. No build serves this yet
 - An agent that creates work outside a run stays reachable. `creator_ref` names the conversation, and a runtime may continue it when the work ends or waits. `follows_id` and `max_follow_ups` keep such work from going on for ever. The default is 25. `takeGuidance` has a new path. No build serves this yet
