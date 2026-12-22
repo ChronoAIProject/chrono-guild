@@ -12,6 +12,7 @@ pub mod http;
 mod identity;
 pub mod keys;
 pub mod kms;
+mod messages;
 pub mod nyxid;
 mod org;
 mod outage;

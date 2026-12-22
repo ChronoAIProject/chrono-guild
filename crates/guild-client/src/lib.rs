@@ -12,11 +12,11 @@ use std::time::Duration;
 
 pub use guild_contract as contract;
 use guild_contract::{
-	ask::{AnswerAsk, Ask},
+	ask::{AnswerAsk, Ask, StopReason},
 	common::{Fence, Page, PageQuery},
 	error::{ErrorCode, Problem},
 	event::EventSlice,
-	ids::{AgentId, AskId, RunId, RuntimeId, WorkItemId, WorkspaceId},
+	ids::{AgentId, AskId, GuidanceId, RunId, RuntimeId, WorkItemId, WorkspaceId},
 	inbox::{Me, Readiness},
 	operation::{EventQuery, Method, OPERATIONS},
 	org::{CreateWorkspace, Member, PutMember, Workspace},
@@ -25,8 +25,8 @@ use guild_contract::{
 		SeekConnection,
 	},
 	work::{
-		Artifact, Assign, Briefing, Claim, Close, CreateWorkItem, Fail, Heartbeat, Release, Run, Submit, WorkItem,
-		WorkItemQuery,
+		Artifact, Assign, Briefing, Claim, Close, CreateWorkItem, Fail, Guidance, GuidanceQuery, Heartbeat, Release,
+		Run, SendGuidance, Submit, WorkItem, WorkItemQuery,
 	},
 };
 pub use push::{Push, PushError, receive};
@@ -101,7 +101,11 @@ impl Error {
 	pub fn ends_run(&self) -> bool {
 		let Self::Refused(refusal) = self else { return false };
 		match refusal.problem.code {
-			ErrorCode::StaleFence | ErrorCode::LimitReached => true,
+			ErrorCode::StaleFence => true,
+			// These two refuse a message or a new root. The run goes on.
+			ErrorCode::LimitReached => {
+				!matches!(refusal.problem.limit, Some(StopReason::Messages | StopReason::FollowUps))
+			}
 			ErrorCode::Forbidden | ErrorCode::NotFound => refusal.about_run,
 			_ => false,
 		}
@@ -434,6 +438,33 @@ impl Client {
 
 	pub async fn fail_run(&self, run: &Held, body: &Fail, key: &str) -> Reply<WorkItem> {
 		self.run("failRun", run).body(body).key(key).json().await
+	}
+
+	/// Reaches a turn that is running and starts none. An agent that sends because it holds another work
+	/// item needs [`Client::during`] with that run.
+	pub async fn send_guidance(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		body: &SendGuidance,
+		key: &str,
+	) -> Reply<Guidance> {
+		self.call("sendGuidance", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
+	}
+
+	/// Call it after the agent has the text. The worker needs [`Client::during`], and an agent that the
+	/// message is put to does not. Rule W17.
+	pub async fn take_guidance(&self, id: &WorkspaceId, item: &WorkItemId, message: &GuidanceId) -> Reply<Guidance> {
+		self.call("takeGuidance", &[id.as_str(), item.as_str(), message.as_str()]).json().await
+	}
+
+	pub async fn list_guidance(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		query: &GuidanceQuery,
+	) -> Reply<Page<Guidance>> {
+		self.call("listGuidance", &[id.as_str(), item.as_str()]).query(query).json().await
 	}
 
 	pub async fn get_ask(&self, id: &WorkspaceId, ask: &AskId) -> Reply<Ask> {

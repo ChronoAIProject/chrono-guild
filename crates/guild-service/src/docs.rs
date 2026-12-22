@@ -235,6 +235,20 @@ pub struct AskDoc {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct GuidanceDoc {
+	pub workspace_id: WorkspaceId,
+	pub guidance: Guidance,
+	/// The first root of the line, if an agent sent it. The limit counts these.
+	pub line: Option<WorkItemId>,
+}
+
+impl GuidanceDoc {
+	fn waits(&self) -> bool {
+		self.guidance.state == GuidanceState::Pending
+	}
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ArtifactDoc {
 	pub workspace_id: WorkspaceId,
 	pub artifact: Artifact,
@@ -447,6 +461,12 @@ docs! {
 	AskDoc "asks" together, |d| within(&d.workspace_id, &d.ask.id), [
 		"item" => [d.ask.work_item_id.as_str()],
 		"open_to" => (d.ask.state == AskState::Open).then(|| party_id(&d.ask.to))
+	];
+	GuidanceDoc "guidance" together, |d| within(&d.workspace_id, &d.guidance.id), [
+		"item" => [d.guidance.work_item_id.as_str()],
+		"line" => d.line.as_ref().map(|id| id.as_str()),
+		"for_item" => (d.waits() && d.guidance.to.is_none()).then(|| d.guidance.work_item_id.as_str()),
+		"for_agent" => d.guidance.to.as_ref().filter(|_| d.waits()).map(|id| id.as_str())
 	];
 	ArtifactDoc "artifacts", |d| within(&d.workspace_id, &d.artifact.id), ["item" => [d.artifact.work_item_id.as_str()]];
 	HistoryDoc "history", |d| within(&d.workspace_id, format_args!("{}/{}/{:04}", d.work_item_id, String::from(d.entry.sequence), d.part)), [

@@ -29,7 +29,7 @@ use crate::{
 	docs::*,
 	events,
 	fault::{Fault, no_database, refuse, unavailable},
-	identity, org,
+	identity, messages, org,
 	streams::{self, Opening, Place},
 	vault::{random, sha256},
 	work,
@@ -93,6 +93,9 @@ operations! {
 	"getAsk" => work::get_ask,
 	"answerAsk" => work::answer_ask,
 	"listArtifacts" => work::list_artifacts,
+	"sendGuidance" => messages::send_guidance,
+	"takeGuidance" => messages::take_guidance,
+	"listGuidance" => messages::list_guidance,
 	"listEvents" => events::list_events,
 	"streamEvents" => events::stream_events,
 	"streamRuntimeEvents" => events::stream_runtime_events,
@@ -502,8 +505,17 @@ mod tests {
 	use super::*;
 
 	/// Served although the core profile does not ask for them.
-	const BEYOND_CORE: &[&str] =
-		&["clearIdentity", "seekConnection", "listEvents", "streamEvents", "streamRuntimeEvents", "acknowledgeEvents"];
+	const BEYOND_CORE: &[&str] = &[
+		"clearIdentity",
+		"seekConnection",
+		"listEvents",
+		"streamEvents",
+		"streamRuntimeEvents",
+		"acknowledgeEvents",
+		"sendGuidance",
+		"takeGuidance",
+		"listGuidance",
+	];
 
 	#[test]
 	fn every_core_operation_is_served_and_only_named_ones_beyond() {

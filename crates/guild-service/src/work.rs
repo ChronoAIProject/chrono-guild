@@ -52,25 +52,29 @@ impl Cx<'_> {
 		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
 	}
 
-	async fn run(&mut self, id: &RunId) -> Result<RunDoc, Fault> {
+	pub async fn run(&mut self, id: &RunId) -> Result<RunDoc, Fault> {
 		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
 	}
 
-	/// Finds the work item in the path, by id or key, if the caller may see it.
-	async fn visible_item(&mut self, who: &Who) -> Result<ItemDoc, Fault> {
+	/// Finds the work item in the path, by id or key. The caller must check who may know of it.
+	pub async fn named_item(&mut self) -> Result<ItemDoc, Fault> {
 		let name = self.segment("work_item_id");
-		let doc = match WorkItemId::try_from(name.to_owned()) {
-			Ok(id) => self.item(&id).await?,
+		match WorkItemId::try_from(name.to_owned()) {
+			Ok(id) => self.item(&id).await,
 			Err(_) => {
 				let key = within(&self.workspace_id(), name);
 				let found: Vec<ItemDoc> = self.tx.find(Query::default().is("key", key)).await?;
-				found.into_iter().next().ok_or_else(not_found)?
+				found.into_iter().next().ok_or_else(not_found)
 			}
-		};
+		}
+	}
+
+	pub async fn visible_item(&mut self, who: &Who) -> Result<ItemDoc, Fault> {
+		let doc = self.named_item().await?;
 		if self.may_see(who, &doc).await? { Ok(doc) } else { Err(not_found()) }
 	}
 
-	async fn may_see(&mut self, who: &Who, doc: &ItemDoc) -> Result<bool, Fault> {
+	pub async fn may_see(&mut self, who: &Who, doc: &ItemDoc) -> Result<bool, Fault> {
 		let Some(connection) = who.connection() else { return Ok(true) };
 		if connection.scopes.contains(&Scope::WorkspaceRead) {
 			return Ok(true);
@@ -113,7 +117,7 @@ impl Cx<'_> {
 		Ok(item)
 	}
 
-	async fn parent_holder(&mut self, item: &WorkItem) -> Result<Option<String>, Fault> {
+	pub async fn parent_holder(&mut self, item: &WorkItem) -> Result<Option<String>, Fault> {
 		let Some(parent) = &item.parent_id else { return Ok(None) };
 		let Some(run) = self.item(parent).await?.item.run_id else { return Ok(None) };
 		Ok(Some(party_id(&self.run(&run).await?.run.holder).to_owned()))
@@ -137,8 +141,19 @@ impl Cx<'_> {
 	}
 
 	async fn emit_about(&mut self, doc: &ItemDoc, body: EventBody) -> Result<Sequence, Fault> {
+		self.emit_also(doc, [], body).await
+	}
+
+	/// Tells these agents too, although they may not see the work item.
+	pub async fn emit_also(
+		&mut self,
+		doc: &ItemDoc,
+		also: impl IntoIterator<Item = String>,
+		body: EventBody,
+	) -> Result<Sequence, Fault> {
 		let mut visible: BTreeSet<String> = doc.parties().into_iter().map(str::to_owned).collect();
 		visible.extend(self.parent_holder(&doc.item).await?);
+		visible.extend(also);
 		self.emit_with(doc.item.id.as_str(), visible, doc.place.clone(), body).await
 	}
 
@@ -477,7 +492,12 @@ impl Cx<'_> {
 		let found: Option<ItemDoc> = self.tx.get(&within(&self.workspace_id(), followed)).await?;
 		let own = |doc: &ItemDoc| matches!(who, Who::Agent(..)) && doc.item.created_by == who.actor();
 		let followed = found.filter(own).ok_or_else(missing)?;
-		let root = self.other_root(&followed).await?.unwrap_or(followed);
+		self.line_of(&followed).await
+	}
+
+	/// The first root of the line that the work item is in.
+	pub async fn line_of(&mut self, doc: &ItemDoc) -> Result<ItemDoc, Fault> {
+		let root = self.other_root(doc).await?.unwrap_or_else(|| doc.clone());
 		match &root.first_id {
 			Some(first) => self.item(first).await,
 			None => Ok(root),
@@ -493,7 +513,7 @@ impl Cx<'_> {
 	}
 
 	/// Tells people that a line is at a limit, once for each height of the limit. False if they know.
-	async fn tell_limit(&mut self, first: &mut ItemDoc, reason: StopReason, most: u32) -> Result<bool, Fault> {
+	pub async fn tell_limit(&mut self, first: &mut ItemDoc, reason: StopReason, most: u32) -> Result<bool, Fault> {
 		if first.told.insert(word(reason), most) == Some(most) {
 			return Ok(false);
 		}
@@ -504,7 +524,7 @@ impl Cx<'_> {
 	}
 
 	/// The lowest ceiling among the workspace, every ancestor and the first root of the line.
-	async fn limits(&mut self, item: &WorkItem) -> Result<Limits, Fault> {
+	pub async fn limits(&mut self, item: &WorkItem) -> Result<Limits, Fault> {
 		let mut limits = self.workspace().workspace.limits.ceilings.clone();
 		fill(&mut limits, &WorkspaceLimits::DEFAULTS.ceilings);
 		let mut at = Some(item.clone());
@@ -541,7 +561,7 @@ impl Cx<'_> {
 	}
 
 	/// The work item that the calling agent holds, proved by `Acting-Run`.
-	async fn acting(&mut self, agent: &Agent) -> Result<Option<ItemDoc>, Fault> {
+	pub async fn acting(&mut self, agent: &Agent) -> Result<Option<ItemDoc>, Fault> {
 		let Some(id) = self.header("acting-run") else { return Ok(None) };
 		let id = RunId::try_from(id.to_owned()).map_err(|_| Fault::field("Acting-Run", "is not a run id"))?;
 		let run = self.run(&id).await?;
@@ -972,7 +992,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.item_reply(201, &who, &id).await
 }
 
-fn at_limit(detail: &str, limit: StopReason) -> Box<Refusal> {
+pub fn at_limit(detail: &str, limit: StopReason) -> Box<Refusal> {
 	Box::new(Refusal {
 		code: ErrorCode::LimitReached,
 		detail: detail.to_owned(),
@@ -1323,6 +1343,13 @@ async fn briefing(cx: &mut Cx<'_>, doc: &ItemDoc, run: Run, agent: Option<Agent>
 	let mut earlier_runs: Vec<Run> = runs.into_iter().map(|d| d.run).filter(|r| r.state != RunState::Active).collect();
 	earlier_runs.sort_by_key(|r| r.fence);
 	earlier_runs.drain(..earlier_runs.len().saturating_sub(20));
+	let guidance = cx.waiting_messages(doc, &run.holder).await?;
+	let mut peers: Vec<ItemDoc> = match &doc.item.parent_id {
+		Some(parent) => cx.tx.find(Query::default().is("parent", parent.as_str()).is("open", 1)).await?,
+		None => vec![],
+	};
+	peers.retain(|peer| peer.item.id != doc.item.id);
+	let peers = peers.into_iter().map(|d| d.item);
 	let (skills, agent_resources) = agent.map(|a| (a.skills, a.resources)).unwrap_or_default();
 	Ok(Briefing {
 		continuation: doc.continuations.get(party_id(&run.holder)).cloned(),
@@ -1345,8 +1372,8 @@ async fn briefing(cx: &mut Cx<'_>, doc: &ItemDoc, run: Run, agent: Option<Agent>
 			.collect(),
 		asks: asks.into_iter().map(|d| d.ask).collect(),
 		comments: vec![],
-		guidance: vec![],
-		peers: vec![],
+		guidance,
+		peers: peers.map(|i| Peer { work_item_id: i.id, key: i.key, title: i.title, assignee: i.assignee }).collect(),
 		earlier_runs,
 	})
 }

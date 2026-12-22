@@ -10,7 +10,7 @@ use guild_client::{
 		common::*,
 		error::ErrorCode as E,
 		event::*,
-		ids::{AgentId, RuntimeId, WorkItemId, WorkspaceId},
+		ids::{AgentId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
 		lifecycle::{Cause, Status},
 		operation::EventQuery,
 		org::*,
@@ -69,6 +69,7 @@ checks! {
 	a_person_follows_a_workspace
 	a_creator_hears_of_its_work
 	follow_ups_end
+	messages_while_working
 	nyxid_events
 }
 
@@ -955,6 +956,56 @@ async fn follow_ups_end(kit: Arc<Kit>) -> Outcome {
 	ensure!(told.count() == 1, "people must be told once that the line is at its limit");
 	task.follows_id = None;
 	creator.create_work_item(id, &task, &key()).await?;
+	Ok(())
+}
+
+async fn messages_while_working(kit: Arc<Kit>) -> Outcome {
+	let (office, mut task) = creating_office(&kit).await?;
+	let id = &office.workspace.id;
+	let Some(Assignee::Agent(second)) = task.assignee.clone() else { bail!("the work has no agent") };
+	task.creator_ref = Some("chat-1".into());
+	task.limits.max_messages = Some(2);
+	let creator = office.worker();
+	let item = creator.create_work_item(id, &task, &key()).await?;
+	office.desk.offer(&item, 1, 15).await?;
+	let worker = office.desk.client.as_agent(&second);
+	let listening = Claim { accepts_guidance: true, ..claim() };
+	let briefing = worker.claim_work_item(id, &item.id, &listening, &key()).await?;
+	let held = Held::from(&briefing);
+	let worker = worker.during(&held);
+	let sent_as = |wanted: GuidanceId| {
+		move |body: &EventBody| match body {
+			EventBody::GuidanceSent(message) if message.id == wanted => Some(message.clone()),
+			_ => None,
+		}
+	};
+
+	let down = SendGuidance { text: "Mind the gap".into(), to: Recipient::Worker, restart: false };
+	let up = SendGuidance { text: "Which gap?".into(), to: Recipient::Requester, restart: false };
+	let sent = creator.send_guidance(id, &item.id, &down, &key()).await?;
+	let event = office.desk.event("the message", item.id.as_str(), 15, sent_as(sent.id.clone())).await?;
+	ensure!(event.run_id.as_ref() == Some(&held.run_id), "the event names the run {:?}", event.run_id);
+	ensure!(event.creator_ref.is_none(), "a message to the worker names the creator's place");
+	refused("someone else's message", creator.take_guidance(id, &item.id, &sent.id).await, E::Forbidden)?;
+	let taken = worker.take_guidance(id, &item.id, &sent.id).await?;
+	ensure!(taken.taken_by.as_ref() == Some(&held.run_id), "the message was taken by {:?}", taken.taken_by);
+
+	let answer = worker.send_guidance(id, &item.id, &up, &key()).await?;
+	let event = office.desk.event("the answer", item.id.as_str(), 15, sent_as(answer.id.clone())).await?;
+	ensure!(event.to == Some(office.agent.id.clone()), "the answer is put to {:?}", event.to);
+	ensure!(event.creator_ref == task.creator_ref, "the answer names the place {:?}", event.creator_ref);
+	let waiting = GuidanceQuery { state: Some(GuidanceState::Pending), ..Default::default() };
+	let listed = creator.list_guidance(id, &item.id, &waiting).await?.items;
+	ensure!(listed == std::slice::from_ref(&answer), "the creator reads {listed:?}");
+	creator.take_guidance(id, &item.id, &answer.id).await?;
+
+	refused("one message too many", worker.send_guidance(id, &item.id, &up, &key()).await, E::LimitReached)?;
+	let colleague = office.desk.hire("colleague", &kit.person.0).await?;
+	let stranger = office.desk.client.as_agent(&colleague.id);
+	refused("a stranger's message", stranger.send_guidance(id, &item.id, &down, &key()).await, E::NotFound)?;
+	office.person().send_guidance(id, &item.id, &down, &key()).await?;
+	let run = worker.heartbeat_run(&held, &Heartbeat::default()).await?;
+	ensure!(run.state == RunState::Active, "the run is {:?} after the messages", run.state);
 	Ok(())
 }
 

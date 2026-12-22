@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use guild_contract::{
 	common::Sequence,
 	error::ErrorCode,
-	event::{Event, EventBody, EventSlice, WorkState},
+	event::{Event, EventBody, EventSlice},
 	ids::*,
 	operation::EventQuery,
 	runtime::*,
@@ -46,21 +46,25 @@ impl Sight {
 		if let EventBody::WorkItemOffered(offer) = &mut event.body {
 			offer.candidates.retain(|c| own.contains(party_id(c)));
 		}
-		if let (Some(place), Some(state)) = (&doc.place, work_state(&mut event.body)) {
-			state.creator_ref = place.for_runtime(id, own);
+		if let Some(place) = &doc.place
+			&& let Some(creator_ref) = creator_ref(&mut event.body, &place.agent_id)
+		{
+			*creator_ref = place.for_runtime(id, own);
 		}
 		Some(event)
 	}
 }
 
-fn work_state(body: &mut EventBody) -> Option<&mut WorkState> {
+/// Where the event names the creator's place. A message names it only when it is put to the creator.
+fn creator_ref<'a>(body: &'a mut EventBody, creator: &AgentId) -> Option<&'a mut Option<String>> {
 	use EventBody as B;
 	match body {
-		B::WorkItemCreated(e) | B::WorkItemOverdue(e) => Some(&mut e.work_item),
-		B::WorkItemUpdated(e) => Some(&mut e.work_item),
-		B::WorkItemOffered(e) => Some(&mut e.work_item),
-		B::WorkItemMoved(e) => Some(&mut e.work_item),
-		B::WorkItemBlockersChanged(e) => Some(&mut e.work_item),
+		B::WorkItemCreated(e) | B::WorkItemOverdue(e) => Some(&mut e.work_item.creator_ref),
+		B::WorkItemUpdated(e) => Some(&mut e.work_item.creator_ref),
+		B::WorkItemOffered(e) => Some(&mut e.work_item.creator_ref),
+		B::WorkItemMoved(e) => Some(&mut e.work_item.creator_ref),
+		B::WorkItemBlockersChanged(e) => Some(&mut e.work_item.creator_ref),
+		B::GuidanceSent(e) | B::GuidanceTaken(e) if e.to.as_ref() == Some(creator) => Some(&mut e.creator_ref),
 		_ => None,
 	}
 }

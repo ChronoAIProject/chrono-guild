@@ -1,0 +1,221 @@
+//! Messages about work that is under way. They reach a running turn, and nothing here starts one.
+
+use guild_contract::{
+	ask::StopReason, common::*, error::ErrorCode, event::*, ids::*, lifecycle::Cause, org::*, runtime::*, work::*,
+};
+
+use crate::{
+	cx::{Cx, Reply, Who},
+	docs::*,
+	fault::{Fault, not_found, refuse},
+	org::forbidden,
+	store::Query,
+	work::at_limit,
+};
+
+impl Cx<'_> {
+	/// The work item that the caller holds. An agent proves it with `Acting-Run`.
+	async fn held_by(&mut self, who: &Who, doc: &ItemDoc) -> Result<Option<ItemDoc>, Fault> {
+		match who {
+			Who::Agent(agent, _) => self.acting(agent).await,
+			Who::Member(member) => {
+				let holder = self.holder(&doc.item).await?;
+				Ok((holder == Some(Party::Member(member.id.clone()))).then(|| doc.clone()))
+			}
+			Who::Runtime(_) => Ok(None),
+		}
+	}
+
+	async fn holder(&mut self, item: &WorkItem) -> Result<Option<Party>, Fault> {
+		let Some(run) = &item.run_id else { return Ok(None) };
+		Ok(Some(self.run(run).await?.run.holder))
+	}
+
+	/// Why the caller may not do this. A work item that they may not see looks like one that is not there.
+	async fn no_part_in(&mut self, who: &Who, doc: &ItemDoc, held: Option<&ItemDoc>, why: &str) -> Fault {
+		let refusal = async {
+			if !self.may_see(who, doc).await? {
+				return Ok(not_found());
+			}
+			let party = who.party();
+			let above = self.parent_holder(&doc.item).await?;
+			let holds = self.holder(&doc.item).await? == party
+				|| above.is_some() && above.as_deref() == party.as_ref().map(party_id);
+			if held.is_none() && party.is_some() && holds {
+				return Ok(refuse(ErrorCode::PreconditionRequired, "`Acting-Run` is required."));
+			}
+			Ok(forbidden(why))
+		};
+		refusal.await.unwrap_or_else(|fault| fault)
+	}
+
+	/// The agent that gave the work away: it holds the parent now, or else it created the work item.
+	async fn requester(&mut self, doc: &ItemDoc) -> Result<AgentId, Fault> {
+		let nobody = || refuse(ErrorCode::InvalidState, "No agent gave this work away that could get the message.");
+		let above = match &doc.item.parent_id {
+			Some(parent) => {
+				let parent = self.item(parent).await?.item;
+				self.holder(&parent).await?
+			}
+			None => None,
+		};
+		let id = match (above, &doc.item.created_by) {
+			(Some(Party::Agent(id)), _) => id,
+			(_, Actor::Agent(id)) => id.clone(),
+			_ => return Err(nobody()),
+		};
+		if self.agent(&id).await?.agent.state == AgentState::Archived {
+			return Err(nobody());
+		}
+		Ok(id)
+	}
+
+	/// The run whose turn should read the message now.
+	async fn turn_for(&mut self, doc: &ItemDoc, to: Option<&AgentId>) -> Result<Option<RunId>, Fault> {
+		let Some(agent) = to else {
+			let Some(id) = &doc.item.run_id else { return Ok(None) };
+			let run = self.run(id).await?.run;
+			return Ok(run.accepts_guidance.then_some(run.id));
+		};
+		let runs: Vec<RunDoc> = self.tx.find(Query::default().is("active_holder", agent.as_str())).await?;
+		let runs = runs.into_iter().map(|d| d.run).filter(|run| run.accepts_guidance);
+		let best = runs.max_by_key(|run| (Some(&run.work_item_id) == doc.item.parent_id.as_ref(), run.id.clone()));
+		Ok(best.map(|run| run.id))
+	}
+
+	/// The sender hears about its message too, also when it works beside this work item.
+	async fn emit_message(
+		&mut self,
+		doc: &ItemDoc,
+		guidance: &Guidance,
+		run_id: Option<RunId>,
+		body: fn(GuidanceChanged) -> EventBody,
+	) -> Result<(), Fault> {
+		let mut also: Vec<String> = guidance.to.iter().map(|id| id.to_string()).collect();
+		if let Actor::Agent(id) = &guidance.from {
+			also.push(id.to_string());
+		}
+		let changed = GuidanceChanged {
+			id: guidance.id.clone(),
+			work_item_id: doc.item.id.clone(),
+			run_id,
+			to: guidance.to.clone(),
+			creator_ref: None,
+			state: guidance.state,
+		};
+		self.emit_also(doc, also, body(changed)).await?;
+		Ok(())
+	}
+
+	/// Messages that nobody has confirmed, for whoever claims this work item or for this holder.
+	pub async fn waiting_messages(&mut self, doc: &ItemDoc, holder: &Party) -> Result<Vec<Guidance>, Fault> {
+		let mut found: Vec<GuidanceDoc> = self.tx.find(Query::default().is("for_item", doc.item.id.as_str())).await?;
+		if let Party::Agent(id) = holder {
+			found.extend(self.tx.find(Query::default().is("for_agent", id.as_str())).await?);
+		}
+		let mut messages: Vec<Guidance> = found.into_iter().map(|d| d.guidance).collect();
+		messages.sort_by(|a, b| a.id.cmp(&b.id));
+		Ok(messages)
+	}
+}
+
+pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let wanted: SendGuidance = cx.body()?;
+	let mut doc = cx.named_item().await?;
+	let held = cx.held_by(&who, &doc).await?;
+	let holds = held.as_ref().map(|held| &held.item);
+	let allowed = match (wanted.to, &who) {
+		(Recipient::Requester, _) => holds.is_some_and(|held| held.id == doc.item.id),
+		(Recipient::Worker, Who::Member(member)) => member.role >= Role::Admin || member.id == doc.item.originator,
+		(Recipient::Worker, Who::Agent(..)) => {
+			let above = holds.is_some_and(|held| Some(&held.id) == doc.item.parent_id.as_ref());
+			let beside = holds.is_some_and(|held| {
+				held.id != doc.item.id && held.parent_id.is_some() && held.parent_id == doc.item.parent_id
+			});
+			above || beside || doc.item.created_by == who.actor()
+		}
+		(Recipient::Worker, Who::Runtime(_)) | (Recipient::Unknown, _) => false,
+	};
+	if !allowed {
+		return Err(cx.no_part_in(&who, &doc, held.as_ref(), "You cannot send this message here.").await);
+	}
+	let by_person = matches!(who, Who::Member(_));
+	if wanted.restart && !(by_person && wanted.to == Recipient::Worker) {
+		return Err(forbidden("Only the originator or an admin may restart the work."));
+	}
+	if doc.item.status.is_terminal() {
+		return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").current(doc.item.status));
+	}
+	let to = match wanted.to {
+		Recipient::Requester => Some(cx.requester(&doc).await?),
+		_ => None,
+	};
+	let mut line = None;
+	if !by_person {
+		let mut first = cx.line_of(&doc).await?;
+		let sent = cx.tx.count::<GuidanceDoc>(Query::default().is("line", first.item.id.as_str())).await?;
+		let most = cx.limits(&first.item).await?.max_messages;
+		if let Some(most) = most.filter(|most| sent >= u64::from(*most)) {
+			let refusal = at_limit("Agents sent as many messages about this work as they may.", StopReason::Messages);
+			if !cx.tell_limit(&mut first, StopReason::Messages, most).await? {
+				return Err(Fault::Refused(refusal));
+			}
+			return Reply::json(409, &refusal.problem(&cx.call().request_id));
+		}
+		line = Some(first.item.id);
+	}
+	if wanted.restart && doc.item.run_id.is_some() {
+		cx.end_run(&mut doc, RunState::Revoked, |_| {}).await?;
+		cx.again(&mut doc, Cause::Restart, false, None).await?;
+	}
+	let from_work_item_id = held.map(|held| held.item.id).filter(|_| !by_person || to.is_some());
+	let guidance = Guidance {
+		id: cx.id(),
+		work_item_id: doc.item.id.clone(),
+		from: who.actor(),
+		from_work_item_id,
+		to,
+		text: wanted.text,
+		state: GuidanceState::Pending,
+		taken_by: None,
+		created_at: cx.time(),
+	};
+	let turn = cx.turn_for(&doc, guidance.to.as_ref()).await?;
+	cx.tx.put(&GuidanceDoc { workspace_id: cx.workspace_id(), guidance: guidance.clone(), line }).await?;
+	cx.emit_message(&doc, &guidance, turn, EventBody::GuidanceSent).await?;
+	Reply::json(201, &guidance)
+}
+
+pub async fn take_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let doc = cx.named_item().await?;
+	let held = cx.held_by(&who, &doc).await?;
+	let id: GuidanceId = cx.path_id("guidance_id")?;
+	let found: Option<GuidanceDoc> = cx.tx.get(&within(&cx.workspace_id(), &id)).await?;
+	let mut found = found.filter(|d| d.guidance.work_item_id == doc.item.id).ok_or_else(not_found)?;
+	let receiver = match &found.guidance.to {
+		Some(agent) => who.party() == Some(Party::Agent(agent.clone())),
+		None => held.as_ref().is_some_and(|held| held.item.id == doc.item.id),
+	};
+	if !receiver {
+		return Err(cx.no_part_in(&who, &doc, held.as_ref(), "The message is for someone else.").await);
+	}
+	if found.guidance.state == GuidanceState::Pending {
+		let run = held.and_then(|held| held.item.run_id);
+		found.guidance.state = GuidanceState::Taken;
+		found.guidance.taken_by = run.clone();
+		cx.tx.put(&found).await?;
+		cx.emit_message(&doc, &found.guidance, run, EventBody::GuidanceTaken).await?;
+	}
+	Reply::json(200, &found.guidance)
+}
+
+pub async fn list_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let query: GuidanceQuery = cx.query()?;
+	let doc = cx.visible_item(&who).await?;
+	let messages = Query::default().is("item", doc.item.id.as_str());
+	let wanted = |message: &Guidance| query.state.is_none_or(|state| state == message.state);
+	cx.page(messages, query.limit, query.cursor, |doc: GuidanceDoc| Some(doc.guidance).filter(wanted)).await
+}

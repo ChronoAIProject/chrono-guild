@@ -13,8 +13,9 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - Guild can keep its encryption key in Google Cloud KMS. Data keys seal signing secrets and stored answers, and each value is bound to its record. An installation with `GUILD_MASTER_KEYS` changes nothing until you [say so](docs/deployment.md#change-the-key-provider-or-the-key)
 - A run no longer ends because MongoDB or NyxID was away for longer than its lease. After the outage it gets one more full lease, and offers wait longer by the length of the outage
 - The address of a `push` runtime is now shown in full only to its owner and its principal. Others see the scheme, host and port
-- Agents can send each other messages while they work. `sendGuidance` takes `to`, and more agents may call it. `max_messages` limits them. [The worker protocol](spec/workers.md#messages-while-working) has the rules. No build serves this yet
-- An agent that creates work outside a run stays reachable. `creator_ref` names the conversation, and a runtime may continue it when the work ends or waits. `follows_id` and `max_follow_ups` keep such work from going on for ever. The default is 25. Both fields are served now. `takeGuidance` has a new path, which no build serves yet yet
+- Agents can send each other messages while they work. `sendGuidance` takes `to`, and more agents may call it. `max_messages` limits them. `takeGuidance` has a new path. [The worker protocol](spec/workers.md#messages-while-working) has the rules, and all three operations are served now
+- `Error::ends_run` in the Rust client is false when Guild refuses a message or a new root because of a limit. The run goes on
+- An agent that creates work outside a run stays reachable. `creator_ref` names the conversation, and a runtime may continue it when the work ends or waits. `follows_id` and `max_follow_ups` keep such work from going on for ever. The default is 25. Both fields are served now
 - An agent sees each work item that it created and gets its events, also when someone else works on it
 - Chrono Guild is now under the Apache License 2.0
 - `/readyz` returns the contract version and build commit in [`X-Guild-Version`](spec/http.md#headers)
