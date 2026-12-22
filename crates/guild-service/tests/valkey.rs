@@ -4,7 +4,10 @@ mod support;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use guild_client::contract::{error::ErrorCode, ids::WorkspaceId, inbox::ReadinessStatus, lifecycle::Status};
+use guild_client::{
+	Client, Credential,
+	contract::{error::ErrorCode, ids::WorkspaceId, inbox::ReadinessStatus, lifecycle::Status},
+};
 use support::*;
 use tokio::{task::JoinSet, time::Instant};
 
@@ -12,12 +15,13 @@ const SHARE: &str = "allowed from this replica's share";
 
 /// Sends 3 requests of one caller to each replica in turn, and then 90 to each at once. Returns how many
 /// each one allowed, and the seconds that it took.
-async fn rush(guild: &Guild, caller: &str) -> Outcome<(Vec<usize>, f64)> {
+async fn rush(guild: &Guild, http: &reqwest::Client, caller: &str) -> Outcome<(Vec<usize>, f64)> {
 	let nowhere: WorkspaceId = "wsp_01j00000000000000000000000".to_owned().try_into()?;
 	let started = Instant::now();
 	let mut calls = JoinSet::new();
 	let token = format!("dev-service-{caller}");
-	let clients: Vec<_> = guild.replicas.iter().map(|replica| client(&replica.url, &token)).collect();
+	let signed_in = |url: &str| Client::new(http.clone(), url, Some(Credential::Bearer(token.clone())));
+	let clients: Vec<_> = guild.replicas.iter().map(|replica| signed_in(&replica.url)).collect();
 	let mut allowed = vec![0; clients.len()];
 	// Each replica gives some, however the rush after this falls.
 	for _ in 0..3 {
@@ -56,12 +60,14 @@ async fn two_replicas_give_one_exact_limit_and_never_none() -> Outcome {
 		("GUILD_LOG", "warn,guild_valkey=debug".into()),
 	];
 	let guild = Guild::with(2, settings).await?;
+	// Each rush would open 180 connections otherwise, and the system has few thousand ports.
+	let http = reqwest::Client::new();
 	// When Valkey needs over 50 ms, a replica answers from its own share. On a busy machine that happens
 	// here too, and only such a request may come on top of the limit.
 	let mut exact = 0;
 	for _ in 0..20 {
 		let before = guild.logged(SHARE);
-		let (allowed, seconds) = rush(&guild, &random()).await?;
+		let (allowed, seconds) = rush(&guild, &http, &random()).await?;
 		// The log comes through a pipe, a little after the answer.
 		tokio::time::sleep(Duration::from_millis(200)).await;
 		let (sum, shares) = (allowed.iter().sum::<usize>(), guild.logged(SHARE) - before);
@@ -78,12 +84,12 @@ async fn two_replicas_give_one_exact_limit_and_never_none() -> Outcome {
 	let replica = client(&guild.replicas[0].url, "dev-service-one");
 	assert_eq!(replica.get_readiness().await?.status, ReadinessStatus::Degraded);
 	// Now each replica gives its half alone, whichever way the requests fall.
-	let (allowed, seconds) = rush(&guild, "three").await?;
+	let (allowed, seconds) = rush(&guild, &http, "three").await?;
 	assert!(allowed.iter().all(|n| *n >= 20 && *n as f64 <= 20.0 + seconds), "{allowed:?} in {seconds} s");
 	valkey.start_again().await?;
 	until("the replicas share again", 20, async || {
 		let caller = random();
-		let (allowed, _) = rush(&guild, &caller).await?;
+		let (allowed, _) = rush(&guild, &http, &caller).await?;
 		Ok((allowed.iter().any(|n| *n > 22)).then_some(()))
 	})
 	.await?;

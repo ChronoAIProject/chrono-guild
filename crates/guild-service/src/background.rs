@@ -45,6 +45,9 @@ const AT_ONCE: usize = 100;
 const LONGEST_STEP: Duration = Duration::from_secs(12);
 const BATCH_BYTES: usize = 1 << 20;
 const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
+/// How much of a receiver's answer is read, and for how long. Nobody looks at it.
+const REST_BYTES: usize = 65_536;
+const REST_TIME: Duration = Duration::from_secs(1);
 /// While an attempt runs, nobody else may start one. Longer than the attempt can take.
 pub const ATTEMPT_MS: i64 = 12_000;
 const SUSPEND_AFTER_MS: i64 = 24 * 3_600_000;
@@ -371,7 +374,23 @@ async fn deliver(app: &Shared, client: &Client, key: &str) -> Result<bool, Fault
 		}
 		Err(_) => (false, None),
 	};
-	in_time(settle(app, key, &ready.batch.id, accepted, retry_after)).await
+	let (settled, ()) = tokio::join!(in_time(settle(app, key, &ready.batch.id, accepted, retry_after)), finish(sent));
+	settled
+}
+
+/// Reads the rest of the answer. A connection with something left on it cannot take the next push.
+async fn finish(sent: reqwest::Result<reqwest::Response>) {
+	let Ok(mut answer) = sent else { return };
+	let read = async {
+		let mut bytes = 0;
+		while let Ok(Some(part)) = answer.chunk().await {
+			bytes += part.len();
+			if bytes > REST_BYTES {
+				break;
+			}
+		}
+	};
+	let _ = tokio::time::timeout(REST_TIME, read).await;
 }
 
 enum Next {
