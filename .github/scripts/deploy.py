@@ -12,7 +12,6 @@ from release import COMMIT, DIGEST, IMAGE, Refused, ancestor, command, promoted,
 
 TOKEN_URL = "https://api.nyxid.ai/oauth/token"
 FIELDS = {"apps_url", "org_id", "app", "service", "public_url"}
-REPOSITORY = r"ghcr\.io/[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+"
 LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
 URL = rf"https://{LABEL}(?:\.{LABEL})*(?::[0-9]{{1,5}})?(?:/[a-zA-Z0-9._~-]+)*/?"
 
@@ -36,7 +35,7 @@ def settings(raw):
     try:
         target = json.loads(raw, object_pairs_hook=unique)
         if (raw.splitlines() != [raw] or not isinstance(target, dict)
-                or set(target) not in (FIELDS, FIELDS | {"previous_repository"})
+                or set(target) != FIELDS
                 or not all(isinstance(v, str) for v in target.values())):
             raise ValueError
         mask(*target.values())
@@ -54,11 +53,6 @@ def settings(raw):
                 raise ValueError
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,127}", target["org_id"]):
             raise ValueError
-        if "previous_repository" in target:
-            previous = target["previous_repository"]
-            if previous == IMAGE or not re.fullmatch(REPOSITORY, previous):
-                raise ValueError
-            mask(*previous.split("/"))
         return target
     except (ValueError, RecursionError):
         raise Refused("Invalid GUILD_DEPLOY_TARGET.") from None
@@ -87,7 +81,6 @@ class Rollout:
         self.query = "?" + urlencode({"org_id": target["org_id"]})
         self.service = target["service"]
         self.public = target["public_url"].rstrip("/")
-        self.previous = target.get("previous_repository")
         self.verified = set()
 
     def request(self, url, method="GET", headers=None, body=None, expected=200):
@@ -127,13 +120,13 @@ class Rollout:
             raise Refused("Missing service image.") from None
         if not isinstance(image, str):
             raise Refused("Invalid service image.")
-        match = re.fullmatch(rf"({REPOSITORY})(?::[a-zA-Z0-9_.-]+)?(?:@({DIGEST}))?", image)
-        if not match or match[1] not in (IMAGE, self.previous):
+        match = re.fullmatch(rf"{re.escape(IMAGE)}(?::[a-zA-Z0-9_.-]+)?(?:@({DIGEST}))?", image)
+        if not match:
             raise Refused("Unexpected current image repository.")
-        digest = service.get("image_digest", match[2])
-        if not isinstance(digest, str) or not re.fullmatch(DIGEST, digest) or match[2] not in (None, digest):
+        digest = service.get("image_digest", match[1])
+        if not isinstance(digest, str) or not re.fullmatch(DIGEST, digest) or match[1] not in (None, digest):
             raise Refused("Missing or inconsistent current image digest.")
-        return match[1] + "@" + digest
+        return IMAGE + "@" + digest
 
     def readiness(self):
         data, version = self.request(self.public + "/readyz", headers={"Cache-Control": "no-cache"})
@@ -188,24 +181,18 @@ class Rollout:
             return
         if self.platform("/status").get("phase") != "ready":
             raise Refused("Current rollout is not stable.")
-        migrating = previous.split("@")[0] != IMAGE
-        if not migrating:
-            if self.previous:
-                raise Refused("Remove the one-time repository setting before the next deployment.")
-            ready, old_version = self.readiness()
-            if not ready or not re.fullmatch(r"\S+ " + COMMIT, old_version):
-                raise Refused("Cannot identify a healthy prior build.")
-            old_sha = old_version.split()[1]
-            ancestor(old_sha, sha)
-            self.verified_image(previous.split("@")[1], old_sha)
+        ready, old_version = self.readiness()
+        if not ready or not re.fullmatch(r"\S+ " + COMMIT, old_version):
+            raise Refused("Cannot identify a healthy prior build.")
+        old_sha = old_version.split()[1]
+        ancestor(old_sha, sha)
+        self.verified_image(previous.split("@")[1], old_sha)
         if self.image() != previous:
             raise Refused("Current image changed during preflight.")
         self.patch(candidate)
         try:
             self.check(candidate, version)
         except Refused as failure:
-            if migrating:
-                raise Refused("First deployment failed. Restore the prior image manually.") from None
             try:
                 self.login(client, secret)
                 if self.image() != candidate:

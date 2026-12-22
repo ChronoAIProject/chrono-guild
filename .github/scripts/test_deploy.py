@@ -20,7 +20,7 @@ CLIENT, SECRET, TOKEN = "test-client", "example +&password", "example.bearer"
 OLD, NEW = "1" * 40, "2" * 40
 FIRST, SECOND = "sha256:" + "a" * 64, "sha256:" + "b" * 64
 BEFORE, AFTER = IMAGE + "@" + FIRST, IMAGE + "@" + SECOND
-LEGACY = "ghcr.io/example/previous"
+OTHER = "ghcr.io/example/other"
 VERSIONS = {BEFORE: "1.0 " + OLD, AFTER: "1.1 " + NEW}
 
 
@@ -200,44 +200,20 @@ class DeploymentTests(unittest.TestCase):
 
     def test_malformed_unpinned_or_foreign_current_image(self):
         for self.pin in (None, {}, IMAGE, IMAGE + ":latest", IMAGE + "-other@" + FIRST, "x" + BEFORE,
-                         LEGACY + "@" + FIRST, {"image": BEFORE, "image_digest": SECOND}):
+                         OTHER + "@" + FIRST, {"image": BEFORE, "image_digest": SECOND}):
             with self.subTest(pin=self.pin), self.assertRaises(Refused):
                 self.run_step()
         self.assertEqual(self.writes, [])
 
-    def test_migration_is_exact_and_only_writes_guild(self):
-        self.target["previous_repository"] = LEGACY
-        self.env["GUILD_DEPLOY_TARGET"] = json.dumps(self.target)
-        self.pin = LEGACY + "-other@" + FIRST
-        with self.assertRaisesRegex(Refused, "repository"):
-            self.run_step()
-        self.pin = LEGACY + ":old@" + FIRST
-        self.run_step()
-        self.assertEqual(self.writes, [AFTER])
-
-    def test_migration_cannot_restore_an_unattested_image(self):
-        self.env["GUILD_DEPLOY_TARGET"] = json.dumps(dict(TARGET, previous_repository=LEGACY))
-        self.pin = LEGACY + "@" + FIRST
-        self.smoke = [200]
-        with self.assertRaisesRegex(Refused, "manually"):
-            self.run_step()
-        self.assertEqual(self.writes, [AFTER])
-
-    def test_migration_setting_must_be_removed_after_switch(self):
-        self.env["GUILD_DEPLOY_TARGET"] = json.dumps(dict(TARGET, previous_repository=LEGACY))
-        with self.assertRaisesRegex(Refused, "one-time"):
-            self.run_step()
-        self.assertEqual(self.writes, [])
-
     def test_patch_refuses_any_pin_not_verified_by_this_run(self):
         rollout = deploy.Rollout(TARGET, self.send)
-        for pin in (IMAGE + ":latest", AFTER, LEGACY + "@" + FIRST):
+        for pin in (IMAGE + ":latest", AFTER, OTHER + "@" + FIRST):
             with self.assertRaisesRegex(Refused, "unverified"):
                 rollout.patch(pin)
         self.assertEqual(self.requests, [])
 
     def test_bad_candidate_before_authentication(self):
-        for digest in ("", FIRST + "\n", AFTER, LEGACY + "@" + SECOND, "latest", "sha256:42"):
+        for digest in ("", FIRST + "\n", AFTER, OTHER + "@" + SECOND, "latest", "sha256:42"):
             self.env["GUILD_DIGEST"] = digest
             with self.assertRaises(Refused):
                 self.run_step()

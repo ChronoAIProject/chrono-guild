@@ -25,7 +25,7 @@ Restrict the `staging` environment to the `main` branch. Restrict `production` t
 {"apps_url":"<apps collection URL>","org_id":"<organization>","app":"<app>","service":"<service>","public_url":"<public base URL>"}
 ```
 
-The deployment platform must already serve a pinned image. For a first switch from another repository, add `"previous_repository":"ghcr.io/<owner>/<package>"` to the target and remove it after the switch. Keep the old digest for manual recovery. Automation writes only attested Guild images.
+Set the first Guild image by hand in the deployment platform. Automation replaces only a pinned image from this repository, and writes only attested ones.
 
 A push to `main` that changes more than documentation publishes `main-<12 hex digits>` after CI passes. Staging applies its digest and checks the running commit, readiness, contract version and unauthenticated `/v1/me`. A failed update restores and checks the previous verified Guild digest. To release, push a `v*` tag on the same commit and approve the production job. It takes the digest from the successful `staging sha256:…` job in Actions. Keep that run available. An empty production environment does nothing.
 

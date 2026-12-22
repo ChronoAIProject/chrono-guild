@@ -6,7 +6,7 @@ from unittest.mock import patch
 import deploy
 import release
 from release import Refused
-from test_deploy import FIRST, IMAGE, NEW, OLD, TARGET
+from test_deploy import FIRST, NEW, OLD, TARGET
 
 
 class SettingsTests(unittest.TestCase):
@@ -35,11 +35,6 @@ class SettingsTests(unittest.TestCase):
             for value in ([], None, "", "..", "x?y", "/service", "x\ny", "x" * 129):
                 with self.assertRaises(Refused):
                     deploy.settings(json.dumps(dict(TARGET, **{field: value})))
-
-    def test_previous_repository_is_a_distinct_exact_repository(self):
-        for value in (IMAGE, IMAGE + ":tag", IMAGE + "@" + FIRST, "ghcr.io/*", "ghcr.io/owner", ""):
-            with self.assertRaises(Refused):
-                deploy.settings(json.dumps(dict(TARGET, previous_repository=value)))
 
     def test_https_transport_returns_redirect_without_following_it(self):
         with patch("deploy.http.client.HTTPSConnection") as connection:
