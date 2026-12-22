@@ -137,11 +137,6 @@ impl Store {
 		Ok(Self::Mongo(mongo::Mongo::connect(url, database).await?))
 	}
 
-	/// Reads like a request does. A server that only greets is not enough.
-	pub async fn check(&self) -> Result<(), Fault> {
-		self.begin().await?.get::<crate::docs::WorkspaceDoc>("").await.map(|_| ())
-	}
-
 	pub async fn begin(&self) -> Result<Tx, Fault> {
 		let backend = match self {
 			Self::Memory(store) => Backend::Memory(store.begin().await),

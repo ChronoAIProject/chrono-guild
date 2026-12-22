@@ -99,8 +99,9 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if *cx.app.draining.borrow() {
 		return Err(unavailable("This replica is draining."));
 	}
-	let check = tokio::time::timeout(LONGEST_CHECK, cx.app.store.check()).await;
-	if !matches!(check, Ok(Ok(()))) {
+	// It reads like any request. A server that only greets is not enough.
+	let check = tokio::time::timeout(LONGEST_CHECK, cx.tx.get::<WorkspaceDoc>("")).await;
+	if !matches!(check, Ok(Ok(_))) {
 		tracing::warn!("the database does not answer");
 		return Err(no_database());
 	}

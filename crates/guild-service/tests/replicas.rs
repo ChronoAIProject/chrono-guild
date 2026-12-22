@@ -249,12 +249,13 @@ async fn random_work_at_once_keeps_every_record_consistent() -> Outcome {
 	let receiver = Receiver::start().await?;
 	let office = std::sync::Arc::new(Office::open(&guild, &receiver, 3, 2).await?);
 	let mut people = JoinSet::new();
-	let ends = tokio::time::Instant::now() + Duration::from_secs(12);
+	let started = tokio::time::Instant::now();
+	let (stop, stopped) = tokio::sync::watch::channel(false);
 	for _ in 0..10 {
-		let office = office.clone();
+		let (office, stopped) = (office.clone(), stopped.clone());
 		people.spawn(async move {
 			let mut held: Vec<(usize, WorkItemId, Held)> = vec![];
-			while tokio::time::Instant::now() < ends {
+			while !*stopped.borrow() {
 				let outcome = act(&office, &mut held).await;
 				if let Err(error) = outcome
 					&& !matches!(error.code(), Some(code) if code != ErrorCode::Internal)
@@ -265,6 +266,14 @@ async fn random_work_at_once_keeps_every_record_consistent() -> Outcome {
 			Ok(())
 		});
 	}
+	// A slow machine gets more time for the same work.
+	let mut stored = 0;
+	while started.elapsed().as_secs() < 12 || (stored <= 200 && started.elapsed().as_secs() < 60) {
+		let [workspaces, events] = guild.snapshot(["workspaces", "events"]).await?;
+		check_order(&guild, &workspaces[0], &events).await?;
+		stored = events.len();
+	}
+	stop.send(true)?;
 	people.join_all().await.into_iter().collect::<Result<Vec<()>, _>>()?;
 	settled(&guild, &office).await?;
 	check_records(&guild).await?;

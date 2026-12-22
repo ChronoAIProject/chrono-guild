@@ -3,7 +3,7 @@
 #![allow(dead_code, reason = "each test file uses its own part")]
 
 use std::{
-	collections::BTreeMap,
+	collections::{BTreeMap, BTreeSet},
 	process::Stdio,
 	sync::{
 		Arc, Mutex,
@@ -268,6 +268,22 @@ impl Guild {
 		Ok(all)
 	}
 
+	/// Several kinds at one moment. Separate reads can see a write in one kind and miss it in another.
+	pub async fn snapshot<const N: usize>(&self, names: [&str; N]) -> Outcome<[Vec<Value>; N]> {
+		let data = self.data().await?;
+		let mut session = data.client().start_session().snapshot(true).await?;
+		let mut kinds = [(); N].map(|()| vec![]);
+		for (name, all) in names.iter().zip(&mut kinds) {
+			let table = data.collection::<Document>(name);
+			let found = table.find(doc! {}).sort(doc! { "_id": 1 });
+			let mut found = found.session(&mut session).await?;
+			while found.advance(&mut session).await? {
+				all.push(serde_json::from_str(found.deserialize_current()?.get_str("b")?)?);
+			}
+		}
+		Ok(kinds)
+	}
+
 	/// Call this at the end of a test. A failed test leaves its database for a look.
 	pub async fn clean(self) -> Outcome {
 		Ok(self.data().await?.drop().await?)
@@ -498,16 +514,10 @@ pub async fn settled(guild: &Guild, office: &Office) -> Outcome {
 pub async fn check_records(guild: &Guild) -> Outcome {
 	// The last deferred start and its wake-up are over by then.
 	tokio::time::sleep(Duration::from_secs(2)).await;
-	// These are separate reads, so they count only if nothing was written between the first and the last.
-	let (workspaces, agents, items, runs, events, now) = until("a quiet moment", 30, async || {
-		let before = guild.all("workspaces").await?;
-		let (agents, items) = (guild.all("agents").await?, guild.all("work_items").await?);
-		let (runs, events) = (guild.all("runs").await?, guild.all("events").await?);
-		let now = jiff::Timestamp::now().as_millisecond();
-		let quiet = guild.all("workspaces").await? == before;
-		Ok(quiet.then_some((before, agents, items, runs, events, now)))
-	})
-	.await?;
+	let [workspaces, agents, items, runs, events] =
+		guild.snapshot(["workspaces", "agents", "work_items", "runs", "events"]).await?;
+	let now = jiff::Timestamp::now().as_millisecond();
+	check_order(guild, &workspaces[0], &events).await?;
 	let by_id = |docs: &[Value], part: &str| -> BTreeMap<String, Value> {
 		docs.iter().map(|d| (d[part]["id"].as_str().unwrap().to_owned(), d.clone())).collect()
 	};
@@ -538,22 +548,38 @@ pub async fn check_records(guild: &Guild) -> Outcome {
 		let blocked = item["blocked_by"].as_array().into_iter().flatten();
 		let blocked =
 			blocked.map(|b| &by_item[b.as_str().unwrap()]["item"]["status"]).any(|status| status != "completed");
-		let early =
-			doc["ready_ms"].as_i64() > Some(now) || item["not_before"].as_str().is_some_and(|at| later(at, now));
+		let mut holds: Vec<&str> = item["holds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+		holds.sort_by_key(|h| ["blocked", "not_before", "capacity"].iter().position(|name| name == h));
+		let starts = item["not_before"].as_str().map_or(0, millisecond).max(doc["ready_ms"].as_i64().unwrap());
+		// The service looks for due starts every 250 ms, so one that is due now may still be held.
+		let due = (now - 1000..=now).contains(&starts);
+		let early = starts > now || (due && holds.contains(&"not_before"));
 		let agent = &by_agent[item["assignee"]["id"].as_str().unwrap()]["agent"];
 		let full = agent["active_runs"].as_u64() >= agent["max_concurrent_runs"].as_u64();
 		let expected: Vec<&str> = [(blocked, "blocked"), (early, "not_before"), (full, "capacity")]
 			.into_iter()
 			.filter_map(|(on, name)| on.then_some(name))
 			.collect();
-		let mut holds: Vec<&str> = item["holds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-		holds.sort_by_key(|h| ["blocked", "not_before", "capacity"].iter().position(|name| name == h));
-		assert_eq!(holds, expected, "{id} is held for the wrong reasons");
+		assert_eq!(holds, expected, "{id} is held for the wrong reasons at {now}: {item}");
 		assert_eq!(doc["candidates"].as_array().unwrap().is_empty(), !expected.is_empty(), "{id} has the wrong offer");
 	}
-	let sequence = |event: &Value| event["event"]["sequence"].as_str().unwrap().parse::<u64>().unwrap();
-	assert!(events.iter().map(sequence).eq(1..=workspaces[0]["sequence"].as_u64().unwrap()), "the order has a gap");
 	Ok(())
+}
+
+/// The events of a workspace are numbered from 1 to its counter. Both must come from one snapshot.
+pub async fn check_order(guild: &Guild, workspace: &Value, events: &[Value]) -> Outcome {
+	let sequence = |event: &Value| event["event"]["sequence"].as_str().unwrap().parse::<u64>().unwrap();
+	let counter = workspace["sequence"].as_u64().unwrap();
+	if events.iter().map(sequence).eq(1..=counter) {
+		return Ok(());
+	}
+	let had: BTreeSet<u64> = events.iter().map(sequence).collect();
+	tokio::time::sleep(Duration::from_secs(5)).await;
+	let later: BTreeSet<u64> = guild.all("events").await?.iter().map(sequence).collect();
+	let missing: Vec<_> = (1..=counter).filter(|n| !had.contains(n)).map(|n| (n, later.contains(&n))).collect();
+	let beyond: Vec<_> = had.range(counter + 1..).collect();
+	Err(format!("the order has a gap. Counter {counter}, missing (and there 5 s later) {missing:?}, beyond {beyond:?}")
+		.into())
 }
 
 fn number(sequence: Sequence) -> u64 {
@@ -564,6 +590,6 @@ fn fence(run: &Value) -> u64 {
 	run["run"]["fence"].as_u64().unwrap()
 }
 
-fn later(at: &str, now: i64) -> bool {
-	at.parse::<jiff::Timestamp>().unwrap().as_millisecond() > now
+fn millisecond(at: &str) -> i64 {
+	at.parse::<jiff::Timestamp>().unwrap().as_millisecond()
 }
