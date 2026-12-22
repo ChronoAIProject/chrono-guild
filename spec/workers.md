@@ -101,6 +101,8 @@ The claim returns a briefing with the goal, acceptance criteria, department inst
 
 If Guild answers `identity_unavailable`, NyxID is down. The same rule applies to outside effects. Guild does not end leases during an [outage of NyxID](../docs/operations.md#when-nyxid-or-valkey-is-down). When it ends, each run gets one more full lease from that moment. A run gets this once, and again only after its next heartbeat succeeds, so a dead worker still expires. So keep the run, keep trying, and continue when a heartbeat succeeds.
 
+**Proposed, not built.** The same will hold when Guild answers `unavailable` because its database is away ([decision 10](../docs/decisions/0010-database-outage.md)). A heartbeat can then get `202` instead of `200`. The run goes on, and your lease starts again from when you sent the call. But nothing was stored, so send the progress, usage and `continuation` again with the next heartbeat. Until this is built, a lease that runs out while the database is away ends when it returns.
+
 A heartbeat that arrives after `lease_expires_at` still counts if Guild has not ended the run yet. The answer tells you.
 
 Guild cannot undo what an agent did outside Guild. A stale worker cannot change Guild, but it can still push a commit. Where the outside system has its own condition, such as an expected Git ref, use it.
@@ -120,6 +122,8 @@ Exactly one of these ends a run from the worker's side.
 | `failRun` | It went wrong | `queued` again, or `failed` |
 
 **W10.** When a call fails without a response, a runtime must repeat it with the same `Idempotency-Key`. It must not send a new key, and must not assume failure. A refusal is a response, so a later new try needs a new key. A repeated `claimWorkItem` answers `201` only while that run is still active. Otherwise it answers `stale_fence`, and the runtime waits for the next offer.
+
+A result that got `429`, `500`, `503` or no response is not stored. Keep it where it survives a restart of your worker, with its key and its fence, and send it again. Guild never says that it has something which is not yet in its database.
 
 **W11.** On a planned shutdown a runtime must either finish its runs or release them with `counts` set to `false`.
 

@@ -77,13 +77,25 @@ Token entries use the SHA-256 of the token as the key. A user's entries and gene
 
 Operations that need a signed-in person never use these caches.
 
+### When MongoDB is down
+
+Today every request gets `unavailable`, and leases that ran out during the outage end when MongoDB returns. The rest of this section is [decision 10](decisions/0010-database-outage.md). It is proposed and not built.
+
+- **Leases, offers and asks.** The outage becomes a record like the one for NyxID, with the same rules. It starts after 10 seconds without a successful call. The first replica that reaches MongoDB again writes it before it ends anything.
+- **Heartbeats.** While every replica says that MongoDB is away, a heartbeat gets `202` from a copy of the run in Valkey. This ends one hour after the outage began.
+- **Claims, results, comments and every other change.** They get `unavailable`. The caller keeps them and sends them again with the same key.
+- **Rights.** Sign-ins are checked with NyxID as always. An event from NyxID clears Valkey at once and gets `503`, so that NyxID repeats it. Rights in Guild cannot change during the outage. To stop a runtime at that time, disable its subject in NyxID.
+- **One replica alone has lost MongoDB.** It confirms nothing and answers `503` at `/readyz`, so the others take its traffic.
+- **Valkey is lost too.** Heartbeats get `unavailable`. Work pauses when its lease ends by the worker's clock, and goes on when MongoDB is back.
+- **After a restore from a backup.** Empty Valkey or change `GUILD_ENVIRONMENT`, because event numbers can repeat.
+
 Work items, runs and asks are not cached. They change often, and a wrong status misleads people. We will add a cache only for a read that measurements show to be hot.
 
 ## Several replicas
 
 **Wake-ups.** After a commit, the replica publishes the workspace id and nothing else. The replica that holds the workspace's shard reads the new events from MongoDB and sends them. If no other replica holds the shard at that moment, or nobody else heard it, the replica that wrote does this itself. Every 15 seconds, and after each reconnect, a replica also looks at everything in its share. A lost message delays an event and cannot lose it.
 
-**Stream fan-out.** A replica reads each new event once and gives it to all its own streams for that workspace.
+**Stream fan-out.** A replica reads each new event once and gives it to all its own streams for that workspace. Decision 10 proposes to read it from a short stream in Valkey, and from MongoDB when a number is missing.
 
 **Presence.** A runtime's open stream writes a key that names its replica and expires after 45 seconds. A new stream replaces it and tells the old replica to close. If two are open for a moment, the runtime gets repeats, which it must accept anyway.
 
@@ -115,7 +127,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 
 `/healthz` says that the process runs. `/readyz` answers `200` with `ready` or `degraded`, or `503`.
 
-- MongoDB does not answer, or the replica is draining: `503`.
+- MongoDB does not answer, or the replica is draining: `503`. Decision 10 proposes `200` with `degraded` while no replica reaches MongoDB, because `503` everywhere would also stop the heartbeats.
 - NyxID does not answer: `200` with `degraded`.
 - Valkey does not answer: `200` with `degraded`. Every replica loses Valkey at the same moment, so `503` would turn a slow service into none.
 - At start, a replica waits up to 30 seconds for Valkey and then becomes ready as `degraded`. Wrong settings, such as a missing address, stop it at once.

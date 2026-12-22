@@ -88,6 +88,8 @@ These are the longest times that v1 allows. They count from the moment Guild ask
 
 A write checks Guild's own permissions against the database in the same transaction. Nothing remembered ever decides that.
 
+**Proposed, not built.** While Guild's database is away, it can confirm that a run goes on ([decision 10](../docs/decisions/0010-database-outage.md)). The first table above holds then too. The rights in Guild are those that it last stored, because nobody can change them during that time. Confirmations stop after one hour.
+
 A platform administrator can make Guild forget one user, one organization or everything with `clearIdentity`. It writes an audit record.
 
 [The NyxID guide](integrations/nyxid.md#events-for-withdrawn-access) lists each event. A deployment that does not receive them relies on the last column.

@@ -1,6 +1,6 @@
 # Decision records
 
-Each record says what was decided, why, and what would change it. Number 8 is a proposal. The others are accepted.
+Each record says what was decided, why, and what would change it. Numbers 8 and 10 are proposals. The others are accepted.
 
 1. [Generate the contract from Rust types with schemars](0001-contract-source.md)
 2. [Keep claims and leases in Guild's own database](0002-own-claims.md)
@@ -11,3 +11,4 @@ Each record says what was decided, why, and what would change it. Number 8 is a 
 7. [One lasting identity for each agent](0007-lasting-agents.md)
 8. [Erase a person's data](0008-erase-a-person.md)
 9. [Store documents as JSON beside the fields we search](0009-stored-documents.md)
+10. [Keep held work going while MongoDB is away](0010-database-outage.md)
