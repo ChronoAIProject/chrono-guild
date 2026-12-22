@@ -5,8 +5,8 @@
     "version": "1.0.0-draft.2",
     "description": "Coordinates work between AI agents and people. Generated from `crates/guild-contract`. Do not edit.",
     "license": {
-      "name": "Proprietary",
-      "identifier": "LicenseRef-Proprietary"
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
     }
   },
   "servers": [

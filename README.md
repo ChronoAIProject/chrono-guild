@@ -35,3 +35,7 @@ The contract is Rust code in `crates/guild-contract`. The files in `spec/` that 
 scripts/check.sh --write   # format, regenerate spec/, then run every check
 scripts/check.sh           # what CI runs
 ```
+
+## Licence
+
+Chrono Guild is available under the [Apache License 2.0](LICENSE).

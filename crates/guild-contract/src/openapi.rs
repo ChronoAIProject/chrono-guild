@@ -34,7 +34,7 @@ pub fn document() -> Value {
 			"title": format!("{PRODUCT_NAME} API"),
 			"version": CONTRACT_VERSION,
 			"description": "Coordinates work between AI agents and people. Generated from `crates/guild-contract`. Do not edit.",
-			"license": { "name": "Proprietary", "identifier": "LicenseRef-Proprietary" },
+			"license": { "name": "Apache-2.0", "identifier": "Apache-2.0" },
 		},
 		"servers": [{ "url": "/", "description": "The deployment's own origin, or its NyxID proxy URL" }],
 		"security": [{ "nyxidAssertion": [] }, { "nyxidAccessToken": [] }],

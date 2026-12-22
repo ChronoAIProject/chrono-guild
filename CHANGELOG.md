@@ -2,6 +2,10 @@
 
 Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says what we promise about changes. For a breaking change to the core set, the entry says what you must change on your side.
 
+## Unreleased
+
+- Chrono Guild is now under the Apache License 2.0. The contract did not change.
+
 ## 1.0.0-draft.2
 
 The first published draft.
