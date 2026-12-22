@@ -41,9 +41,11 @@ def problems(page: Path):
             yield f"unknown name {name}"
     if "\u2014" in text:
         yield "contains a long dash"
+    if re.search(r"^(<{7}|>{7}) ", text, re.M):
+        yield "contains an unresolved merge"
 
 
-pages = [p for folder in ("spec", "docs") for p in sorted((ROOT / folder).rglob("*.md"))] + [ROOT / "README.md"]
+pages = [p for folder in ("spec", "docs") for p in sorted((ROOT / folder).rglob("*.md"))] + [ROOT / "README.md", ROOT / "CHANGELOG.md"]
 failures = [f"{page.relative_to(ROOT)}: {problem}" for page in pages for problem in problems(page)]
 print("\n".join(failures) or f"{len(pages)} pages checked")
 sys.exit(bool(failures))

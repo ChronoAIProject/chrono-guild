@@ -6,7 +6,7 @@ Last changed on 22 December 2026. Nothing is called done here unless it has run.
 | --- | --- |
 | A. Specification | Draft `1.0.0-draft.2` |
 | [Kit](kit.md) for NyxID and CMA: Rust client, mock server, conformance checks | Core set done. All checks pass against the mock |
-| B. Service, core set | In progress. The rules run on MongoDB with two replicas, and tests kill replicas and change the primary during work. Valkey and the NyxID sign-in are not built, so there is no `guild serve` yet |
+| B. Service, core set | In progress. The rules run on MongoDB with two replicas, and tests kill replicas, change the primary, and stop and empty Valkey during work. The NyxID sign-in is not built, so there is no `guild serve` yet |
 | B. Service, the rest | Not started |
 | C. Web board | Not started |
 | D. Runner | Not started |
@@ -20,5 +20,5 @@ Last changed on 22 December 2026. Nothing is called done here unless it has run.
 - Erasing a person's data is not decided and not built. Decision 8 has the proposal.
 - Nothing has run against a real NyxID yet.
 - On one laptop, an event reached a receiver within 7 ms in 95 of 100 cases, and one workspace took about 200 writes a second. Neither is measured on real infrastructure.
-- Until Valkey splits the background work, every replica looks at every connection four times a second, and two replicas can send the same batch.
+- After a crash of one replica, its share of leases and pushes can wait up to 20 seconds for another replica.
 - Old events are never deleted yet.

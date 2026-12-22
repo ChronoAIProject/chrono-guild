@@ -36,7 +36,7 @@ pub struct MongoTx {
 /// The fields that each collection is searched by. Terms that only narrow a search need no index.
 const INDEXES: &[(&str, &[&str])] = &[
 	("members", &["workspace", "id"]),
-	("connections", &["runtime", "deliver"]),
+	("connections", &["runtime", "deliver", "open", "retry"]),
 	("agents", &["workspace", "runtime", "external", "owner"]),
 	(
 		"work_items",
@@ -51,13 +51,14 @@ const INDEXES: &[(&str, &[&str])] = &[
 ];
 
 impl Mongo {
-	pub async fn connect(url: &str, database: &str) -> Result<Self, String> {
+	pub async fn connect(url: &str, database: Option<&str>) -> Result<Self, String> {
 		// The driver's own message can repeat parts of the address, and the address holds a password.
 		let mut options = ClientOptions::parse(url).await.map_err(|_| "the MongoDB address is not valid")?;
 		options.app_name.get_or_insert_with(|| "guild".into());
 		options.server_selection_timeout.get_or_insert(FIND_SERVER);
 		let client = Client::with_options(options).map_err(|_| "the MongoDB options are not valid")?;
-		let data = client.database(database);
+		let named = database.map(|name| client.database(name)).or_else(|| client.default_database());
+		let data = named.ok_or("the MongoDB address names no database, and no setting does")?;
 		let store = Self { client, data };
 		let hello = store.data.run_command(doc! { "hello": 1 }).await;
 		let hello = hello.map_err(|error| format!("MongoDB: {}", kind(&error)))?;
@@ -116,6 +117,7 @@ impl MongoTx {
 			every.push(match term {
 				Term::Is(field, value) => doc! { format!("i.{field}"): bson(value) },
 				Term::AtMost(field, most) => doc! { format!("i.{field}"): { "$lte": *most } },
+				Term::OneOf(field, values) => doc! { format!("i.{field}"): { "$in": values.clone() } },
 			});
 		}
 		if let Some(after) = &query.after_key {

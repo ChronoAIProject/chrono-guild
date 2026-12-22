@@ -22,6 +22,7 @@ clap = { version = "4", features = ["derive", "env"] }
 getrandom = "0.4"
 guild-client = { path = "../guild-client" }
 guild-contract = { path = "../guild-contract", features = ["spec"] }
+guild-valkey = { path = "../guild-valkey" }
 hmac = "0.13"
 jiff = { version = "1", features = ["serde"] }
 jsonschema = { version = "0.67", default-features = false }

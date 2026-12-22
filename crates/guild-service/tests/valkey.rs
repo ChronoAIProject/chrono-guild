@@ -1,0 +1,210 @@
+//! What the replicas share through Valkey, and what happens without it.
+
+mod support;
+
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use guild_client::contract::{error::ErrorCode, ids::WorkspaceId, inbox::ReadinessStatus, lifecycle::Status};
+use support::*;
+use tokio::{task::JoinSet, time::Instant};
+
+const SHARE: &str = "allowed from this replica's share";
+
+/// Sends 3 requests of one caller to each replica in turn, and then 90 to each at once. Returns how many
+/// each one allowed, and the seconds that it took.
+async fn rush(guild: &Guild, caller: &str) -> Outcome<(Vec<usize>, f64)> {
+	let nowhere: WorkspaceId = "wsp_01j00000000000000000000000".to_owned().try_into()?;
+	let started = Instant::now();
+	let mut calls = JoinSet::new();
+	let token = format!("dev-service-{caller}");
+	let clients: Vec<_> = guild.replicas.iter().map(|replica| client(&replica.url, &token)).collect();
+	let mut allowed = vec![0; clients.len()];
+	// Each replica gives some, however the rush after this falls.
+	for _ in 0..3 {
+		for (n, client) in clients.iter().enumerate() {
+			let error = client.get_workspace(&nowhere).await.unwrap_err();
+			assert_eq!(error.code(), Some(ErrorCode::NotFound), "{error}");
+			allowed[n] += 1;
+		}
+	}
+	for _ in 0..90 {
+		for (n, client) in clients.iter().enumerate() {
+			let (client, nowhere) = (client.clone(), nowhere.clone());
+			calls.spawn(async move { (n, client.get_workspace(&nowhere).await.unwrap_err()) });
+		}
+	}
+	for (n, error) in calls.join_all().await {
+		match error.code() {
+			Some(ErrorCode::NotFound) => allowed[n] += 1,
+			Some(ErrorCode::RateLimited) => {
+				assert!(error.repeat().is_some_and(|wait| wait >= Duration::from_secs(1)), "{error:?}");
+			}
+			_ => return Err(error.into()),
+		}
+	}
+	Ok((allowed, started.elapsed().as_secs_f64()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_replicas_give_one_exact_limit_and_never_none() -> Outcome {
+	let valkey = OwnValkey::start().await?;
+	let settings = vec![
+		("GUILD_VALKEY_URL", valkey.url.clone()),
+		("GUILD_RATE_PER_SECOND", "1".into()),
+		("GUILD_RATE_BURST", "40".into()),
+		("GUILD_MAX_REPLICAS", "2".into()),
+		("GUILD_LOG", "warn,guild_valkey=debug".into()),
+	];
+	let guild = Guild::with(2, settings).await?;
+	// When Valkey needs over 50 ms, a replica answers from its own share. On a busy machine that happens
+	// here too, and only such a request may come on top of the limit.
+	let mut exact = 0;
+	for _ in 0..20 {
+		let before = guild.logged(SHARE);
+		let (allowed, seconds) = rush(&guild, &random()).await?;
+		// The log comes through a pipe, a little after the answer.
+		tokio::time::sleep(Duration::from_millis(200)).await;
+		let (sum, shares) = (allowed.iter().sum::<usize>(), guild.logged(SHARE) - before);
+		let seen = format!("{allowed:?} in {seconds} s, {shares} from shares");
+		assert!(sum >= 40 && (sum - shares) as f64 <= 40.0 + seconds && shares <= 40, "{seen}");
+		assert!(allowed.iter().all(|n| *n > 0), "{seen}");
+		exact += usize::from(shares == 0);
+		if exact == 2 {
+			break;
+		}
+	}
+	assert_eq!(exact, 2, "Valkey was too slow for every rush");
+	valkey.stop().await?;
+	let replica = client(&guild.replicas[0].url, "dev-service-one");
+	assert_eq!(replica.get_readiness().await?.status, ReadinessStatus::Degraded);
+	// Now each replica gives its half alone, whichever way the requests fall.
+	let (allowed, seconds) = rush(&guild, "three").await?;
+	assert!(allowed.iter().all(|n| *n >= 20 && *n as f64 <= 20.0 + seconds), "{allowed:?} in {seconds} s");
+	valkey.start_again().await?;
+	until("the replicas share again", 20, async || {
+		let caller = random();
+		let (allowed, _) = rush(&guild, &caller).await?;
+		Ok((allowed.iter().any(|n| *n > 22)).then_some(()))
+	})
+	.await?;
+	guild.clean().await
+}
+
+/// Either replica may take the write. The one that sends hears of it at once and not from its sweep.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_through_one_replica_is_sent_by_the_other() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let mut offices = vec![];
+	for _ in 0..6 {
+		let receiver = Receiver::start().await?;
+		offices.push((Office::open(&guild, &receiver, 1, 1).await?, receiver));
+	}
+	// The second replica has its shards by now.
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	for (office, receiver) in &offices {
+		for replica in &guild.replicas {
+			let person = client(&replica.url, "dev-person-alice");
+			let item = person.create_work_item(&office.workspace.id, &office.task(0), &random()).await?;
+			until("the event arrives without the sweep", 2, async || {
+				let sent = delivered(&receiver.attempts(&office.secret)?);
+				Ok(sent.iter().any(|(_, subject)| *subject == item.id.to_string()).then_some(()))
+			})
+			.await?;
+		}
+		assert_sent_once(office, receiver)?;
+	}
+	guild.clean().await
+}
+
+/// Each replica has about half of the leases to watch. One dies, and the other takes them all.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_background_work_of_a_lost_replica_goes_on() -> Outcome {
+	let mut guild = Guild::start(2).await?;
+	let receiver = Receiver::start().await?;
+	let mut offices = vec![];
+	for _ in 0..8 {
+		let office = Office::open(&guild, &receiver, 1, 1).await?;
+		let item = office.assign(0).await?;
+		office.worker(0).claim_work_item(&office.workspace.id, &item.id, &claim(Some(30)), &random()).await?;
+		offices.push((office, item));
+	}
+	guild.replicas[0].kill().await;
+	until("every lease ended", 60, async || {
+		for (office, item) in &offices {
+			let seen = office.person.get_work_item(&office.workspace.id, item.id.as_str()).await;
+			if !seen.is_ok_and(|item| item.status == Status::Queued) {
+				return Ok(None);
+			}
+		}
+		Ok(Some(()))
+	})
+	.await?;
+	guild.clean().await
+}
+
+/// People work while Valkey stops, comes back empty, and is emptied once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_goes_on_while_valkey_stops_and_comes_back_empty() -> Outcome {
+	let valkey = OwnValkey::start().await?;
+	let guild = Guild::with(2, vec![("GUILD_VALKEY_URL", valkey.url.clone())]).await?;
+	let receiver = Receiver::start().await?;
+	let office = Arc::new(Office::open(&guild, &receiver, 1, 5).await?);
+	let (stop, stopped) = tokio::sync::watch::channel(false);
+	let mut people = JoinSet::new();
+	for _ in 0..4 {
+		let (office, stopped) = (office.clone(), stopped.clone());
+		people.spawn(async move {
+			let mut slowest = Duration::ZERO;
+			let mut made = 0;
+			while !*stopped.borrow() {
+				let started = Instant::now();
+				// No repeat and no patience: each write must work at the first try.
+				office.assign(0).await?;
+				slowest = slowest.max(started.elapsed());
+				made += 1;
+				tokio::time::sleep(Duration::from_millis(50)).await;
+			}
+			Outcome::Ok((made, slowest))
+		});
+	}
+	let work = Duration::from_secs(3);
+	tokio::time::sleep(work).await;
+	valkey.stop().await?;
+	tokio::time::sleep(work).await;
+	let seen = delivered(&receiver.attempts(&office.secret)?).len();
+	tokio::time::sleep(work).await;
+	let without = delivered(&receiver.attempts(&office.secret)?).len() - seen;
+	assert!(without > 20, "only {without} events were sent without Valkey");
+	valkey.start_again().await?;
+	tokio::time::sleep(work).await;
+	// The server may drop only keys with a time limit when its memory is full, so every key has one.
+	let lasting = "local n = 0 for _, key in ipairs(redis.call('KEYS', '*')) do \
+		if redis.call('PTTL', key) < 0 then return key end n = n + 1 end return n";
+	until("the shards are shared again", 20, async || {
+		let keys = valkey.cli(&["eval", lasting, "0"]).await?;
+		Ok((keys.trim().parse::<usize>().map_err(|_| keys.clone())? > 64).then_some(()))
+	})
+	.await?;
+	valkey.cli(&["flushall"]).await?;
+	tokio::time::sleep(work).await;
+	stop.send_replace(true);
+	let done = people.join_all().await.into_iter().collect::<Result<Vec<_>, _>>()?;
+	let made: usize = done.iter().map(|(made, _)| made).sum();
+	let slowest = done.iter().map(|(_, slowest)| *slowest).max().unwrap();
+	assert_eq!(guild.all("work_items").await?.len(), made);
+	assert!(slowest < Duration::from_secs(2), "one write took {slowest:?}");
+	settled(&guild, &office).await?;
+	assert_sent_once(&office, &receiver)?;
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+/// Every answer was a yes and nobody died, so no batch may arrive twice.
+fn assert_sent_once(office: &Office, receiver: &Receiver) -> Outcome {
+	let mut times: HashMap<String, usize> = HashMap::new();
+	for (push, ..) in receiver.attempts(&office.secret)? {
+		*times.entry(push.delivery_id).or_default() += 1;
+	}
+	assert!(times.values().all(|n| *n == 1), "{times:?}");
+	Ok(())
+}

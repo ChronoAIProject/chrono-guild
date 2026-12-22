@@ -30,7 +30,7 @@ async fn every_conformance_check_passes_across_two_replicas() -> Outcome {
 	let mut run = tokio::process::Command::new(env!("CARGO"));
 	run.args(["run", "-q", "--locked", "-p", "guild-conformance", "--", "--url", &guild.url]);
 	let run = run.output().await?;
-	assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+	assert!(run.status.success(), "{run:?}");
 	guild.clean().await
 }
 

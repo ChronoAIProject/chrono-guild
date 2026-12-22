@@ -2,7 +2,7 @@
 //! one transaction that checks the state it expects, so two replicas that try the same step do it once.
 
 use std::{
-	collections::{BTreeSet, HashSet},
+	collections::{BTreeSet, HashMap, hash_map::Entry},
 	net::{IpAddr, SocketAddr},
 	sync::{Arc, Mutex},
 	time::Duration,
@@ -15,11 +15,13 @@ use guild_contract::{
 	signing::{ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER},
 	work::RunState,
 };
+use guild_valkey::Signal;
 use reqwest::{
 	Client,
 	dns::{Addrs, Name, Resolve, Resolving},
 	redirect,
 };
+use tokio::{sync::mpsc::UnboundedReceiver, time::MissedTickBehavior};
 
 use crate::{
 	app::{PushPolicy, Shared},
@@ -32,29 +34,107 @@ use crate::{
 };
 
 const TICK: Duration = Duration::from_millis(250);
+const SWEEP: Duration = Duration::from_secs(15);
+const RENEW: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 100;
 /// How long a step may keep its turn when the database is silent.
 const LONGEST_STEP: Duration = Duration::from_secs(12);
 const BATCH_BYTES: usize = 1 << 20;
 const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
+/// While an attempt runs, nobody else may start one. Longer than the attempt can take.
+const ATTEMPT_MS: i64 = 12_000;
 const SUSPEND_AFTER_MS: i64 = 24 * 3_600_000;
 const LONGEST_RETRY_AFTER: u64 = 3600;
 
+/// Does its share of the background work until the service drains.
 pub async fn work(app: Shared) {
-	let client = client(app.push);
-	let busy = Arc::new(Mutex::new(HashSet::new()));
+	let sender = Sender { client: client(app.push), busy: Arc::default() };
+	let mut signals = app.valkey.as_ref().map(guild_valkey::Valkey::listen);
 	let mut draining = app.draining.subscribe();
+	let mut retry = interval(TICK);
+	let mut sweep = interval(SWEEP);
+	let mut renew = interval(RENEW);
+	app.shards.renew().await;
+	let clock = tokio::spawn(watch_clock(app.clone()));
 	loop {
 		tokio::select! {
-			() = app.committed.notified() => {}
-			() = tokio::time::sleep(TICK) => {}
-			_ = draining.wait_for(|on| *on) => return,
+			workspaces = app.wakes.take() => {
+				for workspace in workspaces {
+					if !handed_over(&app, &workspace).await {
+						report("push", push(&app, &sender, Due::In(&workspace)).await);
+					}
+				}
+			}
+			signal = next_signal(&mut signals) => match signal {
+				Signal::Workspace(workspace) if !elsewhere(&app, &workspace) => {
+					report("push", push(&app, &sender, Due::In(&workspace)).await);
+				}
+				Signal::Workspace(_) => {}
+				Signal::Shards => if app.shards.renew().await { sweep.reset_immediately() },
+				Signal::Connected => sweep.reset_immediately(),
+			},
+			_ = retry.tick() => report("retry", push(&app, &sender, Due::Again).await),
+			_ = sweep.tick() => report("sweep", push(&app, &sender, Due::Any).await),
+			_ = renew.tick() => if app.shards.renew().await { sweep.reset_immediately() },
+			() = drained(&mut draining) => break,
 		}
-		for (step, outcome) in
-			[("leases", leases(&app).await), ("wakes", wakes(&app).await), ("push", push(&app, &client, &busy).await)]
-		{
-			report(step, outcome);
+	}
+	let _ = clock.await;
+	app.shards.leave().await;
+}
+
+async fn drained(draining: &mut tokio::sync::watch::Receiver<bool>) {
+	let _ = draining.wait_for(|on| *on).await;
+}
+
+fn interval(every: Duration) -> tokio::time::Interval {
+	let mut interval = tokio::time::interval(every);
+	interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+	interval
+}
+
+/// Leases that run out, and work items that wait for a time.
+async fn watch_clock(app: Shared) {
+	let mut draining = app.draining.subscribe();
+	let mut tick = interval(TICK);
+	loop {
+		tokio::select! {
+			_ = tick.tick() => {}
+			() = drained(&mut draining) => return,
 		}
+		let (leases, wakes) = tokio::join!(leases(&app), wakes(&app));
+		report("leases", leases);
+		report("wakes", wakes);
+	}
+}
+
+async fn next_signal(signals: &mut Option<UnboundedReceiver<Signal>>) -> Signal {
+	match signals {
+		Some(signals) => match signals.recv().await {
+			Some(signal) => signal,
+			None => std::future::pending().await,
+		},
+		None => std::future::pending().await,
+	}
+}
+
+/// Whether the workspace's shard is known to belong to another replica, or to none yet.
+fn elsewhere(app: &Shared, workspace: &str) -> bool {
+	app.shards.held().is_some_and(|held| !held.contains(&guild_valkey::shard_of(workspace)))
+}
+
+/// Tells the replica that holds the workspace's shard. If nobody may have heard it, this one does the
+/// work itself.
+async fn handed_over(app: &Shared, workspace: &str) -> bool {
+	let Some(valkey) = &app.valkey else { return false };
+	elsewhere(app, workspace) && valkey.signal(workspace).await.is_ok_and(|heard| heard > 1)
+}
+
+/// Narrows a search to this replica's share.
+fn own(app: &Shared, query: Query) -> Query {
+	match app.shards.held() {
+		Some(held) => query.one_of("shard", held.into_iter().map(i64::from).collect()),
+		None => query,
 	}
 }
 
@@ -73,7 +153,7 @@ async fn in_time<T>(step: impl Future<Output = Result<T, Fault>>) -> Result<T, F
 
 async fn leases(app: &Shared) -> Result<(), Fault> {
 	let mut look = Cx::begin(app, None).await?;
-	let due = Query::default().at_most("lease", look.now_ms()).limit(AT_ONCE);
+	let due = own(app, Query::default().at_most("lease", look.now_ms())).limit(AT_ONCE);
 	let due: Vec<RunDoc> = in_time(look.tx.find(due)).await?;
 	drop(look);
 	// One run that cannot be ended must not keep the others.
@@ -98,9 +178,12 @@ async fn end_lease(app: &Shared, seen: &RunDoc) -> Result<(), Fault> {
 
 async fn wakes(app: &Shared) -> Result<(), Fault> {
 	let mut look = Cx::begin(app, None).await?;
-	let due = Query::default().at_most("wake", look.now_ms()).limit(AT_ONCE);
+	let due = own(app, Query::default().at_most("wake", look.now_ms())).limit(AT_ONCE);
 	let due: Vec<ItemDoc> = in_time(look.tx.find(due)).await?;
 	drop(look);
+	if !due.is_empty() {
+		tracing::debug!(count = due.len(), "work items wait for this moment");
+	}
 	for doc in due {
 		report("wake", in_time(wake(app, &doc)).await);
 	}
@@ -115,27 +198,61 @@ async fn wake(app: &Shared, doc: &ItemDoc) -> Result<(), Fault> {
 	cx.commit().await
 }
 
-async fn push(app: &Shared, client: &Client, busy: &Arc<Mutex<HashSet<String>>>) -> Result<(), Fault> {
+struct Sender {
+	client: Client,
+	/// Connections that a task of this process is sending to, and whether it must look once more.
+	busy: Arc<Mutex<HashMap<String, bool>>>,
+}
+
+#[derive(Clone, Copy)]
+enum Due<'a> {
+	/// Something was stored in this workspace.
+	In(&'a str),
+	/// A stored batch whose next attempt is due.
+	Again,
+	/// Everything, in case a signal was lost.
+	Any,
+}
+
+async fn push(app: &Shared, sender: &Sender, due: Due<'_>) -> Result<(), Fault> {
 	let mut look = Cx::begin(app, None).await?;
-	let connections: Vec<ConnectionDoc> = in_time(look.tx.find(Query::default().is("deliver", 1))).await?;
+	let query = match due {
+		Due::In(workspace) => Query::default().is("deliver", workspace),
+		Due::Again => own(app, Query::default().at_most("retry", look.now_ms())).limit(AT_ONCE),
+		Due::Any => own(app, Query::default().is("open", 1)),
+	};
+	let connections: Vec<ConnectionDoc> = in_time(look.tx.find(query)).await?;
 	let now = look.now_ms();
 	drop(look);
 	for doc in connections {
-		let waits = doc.next_attempt_ms > now || doc.connection.delivery_state == DeliveryState::Suspended;
 		let key = doc.key();
-		if waits || !busy.lock().expect("no holder panics").insert(key.clone()) {
+		if doc.next_attempt_ms > now {
 			continue;
 		}
-		let (app, client, busy) = (app.clone(), client.clone(), busy.clone());
+		match sender.busy.lock().expect("no holder panics").entry(key.clone()) {
+			Entry::Occupied(mut busy) => {
+				busy.insert(true);
+				continue;
+			}
+			Entry::Vacant(free) => free.insert(false),
+		};
+		let (app, client, busy) = (app.clone(), sender.client.clone(), sender.busy.clone());
 		tokio::spawn(async move {
-			let last = loop {
+			loop {
 				match deliver(&app, &client, &key).await {
 					Ok(true) => {}
-					last => break last.map(|_| ()),
+					Err(Fault::Conflict) => tokio::time::sleep(Duration::from_millis(20)).await,
+					other => {
+						report("delivery", other.map(|_| ()));
+						let mut busy = busy.lock().expect("no holder panics");
+						if busy.get(&key) != Some(&true) {
+							busy.remove(&key);
+							break;
+						}
+						busy.insert(key.clone(), false);
+					}
 				}
-			};
-			report("deliver", last);
-			busy.lock().expect("no holder panics").remove(&key);
+			}
 		});
 	}
 	Ok(())
@@ -199,8 +316,9 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	let now = cx.now_ms();
 	let secrets =
 		runtime.secrets.into_iter().filter(|s| s.expires_ms.is_none_or(|at| at > now)).map(|s| s.sealed).collect();
-	if let Some(batch) = doc.batch.take_if(|b| b.scopes == doc.connection.scopes) {
-		// The commit waits until most of the database has the batch, so a new primary cannot lose it.
+	if let Some(batch) = doc.batch.clone().filter(|b| b.scopes == doc.connection.scopes) {
+		doc.next_attempt_ms = now + ATTEMPT_MS;
+		cx.tx.put(&doc).await?;
 		cx.commit().await?;
 		return Ok(Next::Send(Ready { url, batch, secrets }));
 	}
@@ -241,6 +359,7 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	let id: DeliveryId = cx.id();
 	let batch = Batch { id, through, scopes: doc.connection.scopes.clone(), body: format!("[{}]", bodies.join(",")) };
 	doc.batch = Some(batch.clone());
+	doc.next_attempt_ms = now + ATTEMPT_MS;
 	cx.tx.put(&doc).await?;
 	cx.commit().await?;
 	Ok(Next::Send(Ready { url, batch, secrets }))

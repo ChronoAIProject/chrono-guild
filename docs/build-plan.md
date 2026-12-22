@@ -13,7 +13,7 @@ Deliverable B lands as small pull requests. Each one leaves `main` working. The 
 
 ## What the tests must prove
 
-`tests/replicas.rs` and `tests/failover.rs` in the service prove the rows about claims, crashes, repeated delivery and the write rate, on real processes. The conformance checks also run there, with every request going to the other replica than the one before.
+`tests/replicas.rs` and `tests/failover.rs` in the service prove the rows about claims, crashes, repeated delivery and the write rate, on real processes. `tests/valkey.rs` proves those about the shared limit, the lost replica and Valkey stopping. The conformance checks also run there, with every request going to the other replica than the one before.
 
 They use a real MongoDB and a real Valkey. Those marked with a star run at least two replicas.
 
@@ -29,7 +29,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Agent moved to another runtime | It keeps its id, history and open work. The old runtime is refused |
 | Replay | A subscriber goes back and gets the same events in the same order |
 | Tenants | Every operation on another tenant's id looks the same as on an id that does not exist |
-| Shared rate limit * | Calls through both replicas together get exactly the limit |
+| Shared rate limit * | Calls through both replicas together get exactly the limit. When Valkey is slow, each call above it is one that a replica allowed from its own share |
 | Events between replicas * | A write through one replica reaches a stream on the other |
 | Same agent, old run * | An old run of an agent that has claimed again cannot create a child, ask, withdraw an ask, comment, add an artifact or change a blocker |
 | An agent with its owner's identity * | It cannot answer an ask put to the owner, or switch itself on |
@@ -50,11 +50,10 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Clear while one replica has lost Valkey * | The other replica stops using the entry within 5 seconds, also when the first one received the event |
 | Generation lost while an entry still lives * | The entry is not used again |
 | Slow answer from NyxID * | The entry ends at its limit, counted from the question |
-| One replica without Valkey * | A caller who uses both replicas gets less than twice the limit |
+| One replica without Valkey * | A caller who uses both replicas gets at most twice the limit |
 | Repeated and out-of-order NyxID events * | The result is what NyxID says now |
-| Change in Guild, crash before the clear * | The clear still happens |
 | NyxID down | Entries end at their limit, person-only operations are refused, no run is lost, and no offer or ask times out. A dead worker still expires when NyxID fails again and again |
-| Withdrawn permission * | Writes are refused at once and reads within 5 seconds, on both replicas |
+| Withdrawn permission * | The next request is refused, on both replicas |
 | Lost replica * | A replica dies while it holds background work, and the other continues it |
 | Valkey stopped, emptied and restarted during work * | No work and no event is lost or doubled, and limits still apply |
 | Time from commit to send * | The target in [Event delivery](../spec/delivery.md#how-fast) is measured |

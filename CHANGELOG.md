@@ -7,7 +7,8 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 Nothing in the contract has changed.
 
 - Chrono Guild is now under the Apache License 2.0
-- The mock can keep its data in MongoDB with `--mongodb-url` and `--mock-key`
+- The mock can keep its data in MongoDB with `--mongodb-url` and `--mock-key`, and share limits and background work with other mocks through Valkey with `--valkey-url`
+- The mock limits each caller to 50 requests a second in one workspace, with 200 at once. `--rate-per-second` and `--rate-burst` change that
 
 ## 1.0.0-draft.2
 

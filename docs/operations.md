@@ -1,13 +1,13 @@
 # Running Guild
 
-This page is for people who build, deploy and operate Guild. It describes the design for deliverable B. The use of MongoDB is built and tested. The rest is not built yet.
+This page is for people who build, deploy and operate Guild. It describes the design for deliverable B. The use of MongoDB is built and tested. So are rate limits, wake-ups for push and shared background work in Valkey. The sign-in with NyxID, its caches, streams and metrics are not built yet.
 
 ## What it needs
 
 | Part | Requirement |
 | --- | --- |
-| MongoDB | Version 8.0 or later, as a replica set, because Guild uses transactions, bulk writes and change streams. The user needs `readWrite` on Guild's own database and nothing else. Set `transactionLifetimeLimitSeconds` to 10. If a replica dies in the middle of a commit, its workspace waits that long. The default is 60 |
-| Valkey | Version 8.0 or later, with TLS and authentication, one shard with cluster mode off. Google Memorystore is supported. A restart may empty it |
+| MongoDB | Version 8.0 or later, as a replica set, because Guild uses transactions, bulk writes and change streams. The user needs `readWrite` on Guild's own database and nothing else. The connection string names that database. Guild runs no command that needs rights on the cluster. If a replica dies in the middle of a commit, its workspace can wait for `transactionLifetimeLimitSeconds`. The default is 60, and 10 is better where the provider lets you set it |
+| Valkey | Version 8.0, one shard with cluster mode off. Google Memorystore is supported. TLS, where Guild trusts the certificate authority that a setting gives. A user name and password. The user needs no administrative command. The memory policy `volatile-lru` fits, because every key has a TTL. Nothing needs to be on its disk |
 | Guild | Two or more replicas of one image, for amd64 |
 | Master keys | One or more versioned AES-256 keys that encrypt signing secrets |
 | NyxID | Issuer, audience and key address. The id of Guild's own service in NyxID. The list of clients whose tokens count, which of them are for people, and the list of service accounts. A confidential OAuth client for token checks. A shared secret for its events. The role that marks a platform administrator |
@@ -20,7 +20,7 @@ This page is for people who build, deploy and operate Guild. It describes the de
 | Work items, runs, fences, leases, asks | Authority | Never |
 | Idempotency results | Authority | Never |
 | Events, delivery positions, frozen batches | Authority | Never |
-| Members, connections, scopes | Authority | Copy for at most 5 seconds |
+| Members, connections, scopes | Authority | Never |
 | NyxID's answers | Never. NyxID is the authority | Copy for at most 60 seconds |
 | Clears that have not finished | Authority | Never |
 | Signing secrets | Encrypted | Never |
@@ -43,8 +43,8 @@ One Lua script applies the limit to one key and reads the time from Valkey, so a
 | NyxID: token, session, consent and user status | 30 seconds, never past the token's expiry | A NyxID event for the user, `clearIdentity` |
 | NyxID: organization membership and role | 60 seconds | A NyxID event for the member or the organization, `clearIdentity` |
 | NyxID: signing keys | 60 seconds | A NyxID event, `clearIdentity`, or a token that names an unknown key |
-| Guild: member role, connection scopes, agent `enabled`, department membership | 5 seconds | The change, after its commit |
-| Guild: names and capabilities of agents and departments | 60 seconds | The change, after its commit |
+
+Guild's own roles, scopes and settings are not cached. Each request reads them from MongoDB in the same snapshot as its data, so a change counts for the next request on every replica.
 
 An assertion from the NyxID proxy is checked on every request and never cached. It proves who the subject is and carries its own short expiry.
 
@@ -66,7 +66,6 @@ Token entries use the SHA-256 of the token as the key. A user's entries and gene
 ### Where clears come from
 
 - **NyxID.** `receiveIdentityEvent` checks the signature, stores the clear in MongoDB and answers. The replica then clears Valkey. Every replica also looks for unfinished clears in MongoDB once a second and does them. This is not split by shards and needs no lock in Valkey. So a replica that lost only its own way to Valkey cannot hold up a clear. A repeated or late event only clears again. Guild never reads a role or status from it.
-- **Guild.** The change and a clear commit in one MongoDB transaction. The replica clears right after the commit, and the same check in every replica covers a crash in between.
 - **An operator.** `clearIdentity` takes the same path and writes an audit record.
 
 ### When NyxID or Valkey is down
@@ -82,17 +81,17 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 ## Several replicas
 
-**Wake-ups.** After a commit, the replica publishes the workspace id and the new `sequence`. It publishes no content. Each replica that has a stream or a delivery for that workspace reads the events from MongoDB. A lost message delays an event and cannot lose it.
+**Wake-ups.** After a commit, the replica publishes the workspace id and nothing else. The replica that holds the workspace's shard reads the new events from MongoDB and sends them. If nobody else heard it, the replica that wrote does this itself. Every 15 seconds, and after each reconnect, a replica also looks at everything in its share. A lost message delays an event and cannot lose it.
 
 **Stream fan-out.** A replica reads each new event once and gives it to all its own streams for that workspace.
 
 **Presence.** A runtime's open stream writes a key that names its replica and expires after 45 seconds. A new stream replaces it and tells the old replica to close. If two are open for a moment, the runtime gets repeats, which it must accept anyway.
 
-**Background work.** Work is split into 64 shards. A replica holds a shard through a key with a TTL of 15 seconds, renews it every 5 and releases it on shutdown.
+**Background work.** Work is split into 64 shards. A replica holds a shard through a key with a TTL of 15 seconds, renews it every 5 and releases it on shutdown. After a crash, the others take over within 20 seconds. A replica that does not know what it holds does everything.
 
 | Work | What makes it correct in MongoDB |
 | --- | --- |
-| Send push batches | The batch is stored before the first attempt. The position moves only if it still has the value from before the batch. A second sender repeats a batch with the same `webhook-id` |
+| Send push batches | The batch is stored before the first attempt. Each attempt is claimed in the connection for 12 seconds, which is longer than an attempt may take. So two replicas never send one batch at the same time, with or without Valkey. After a crash, another replica repeats the batch with the same `webhook-id` |
 | End expired leases | An update that matches the fence and an expiry in the past. It stops during an outage of NyxID |
 | Fire schedules | A unique index on the trigger and its scheduled time |
 | Repeat offers and end unclaimed ones | An update that matches the offer number. Ending them stops during an outage of NyxID |
@@ -104,11 +103,11 @@ A command may take 100 ms, and a rate limit check 50 ms. After 5 failures in 10 
 
 | Use | Fallback | What people notice |
 | --- | --- | --- |
-| Rate limits | Each replica that lost Valkey enforces the limit divided by the configured highest number of replicas. Limiting never stops. The others go on with the shared count, so a caller who reaches both kinds can get up to the limit times one plus the share of replicas that lost it, which is less than twice | Some callers get `rate_limited` early |
-| Caches | Read MongoDB or NyxID, with one read at a time for each key in a replica | Slower answers |
-| Wake-ups | Follow a MongoDB change stream, starting 30 seconds before the failure. The 15-second check continues | Events arrive a little later |
+| Rate limits | Each replica that lost Valkey enforces the limit divided by the configured highest number of replicas. Limiting never stops. The others go on with the shared count, so a caller who reaches both kinds can get up to the limit times one plus the share of replicas that lost it. This also happens for a single request when Valkey needs more than 50 ms for it. A caller can never get more than twice the limit | Some callers get `rate_limited` early |
+| Caches | Ask NyxID, with one question at a time for each key in a replica | Slower answers |
+| Wake-ups | The replica that wrote also sends. The 15-second check continues | Nothing for push |
 | Presence | None. An older stream stays open until it ends by itself | Repeated events |
-| Background work | Every replica tries every shard in random order. The MongoDB conditions above decide | More database load and some repeated pushes |
+| Background work | Every replica does everything. The MongoDB conditions above decide | More database load |
 
 If Valkey is empty after a restart, caches fill again, shards are taken again and each rate limit allows one extra burst. After any reconnect, a replica checks MongoDB at once for events it may have missed.
 

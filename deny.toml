@@ -19,8 +19,12 @@ allow = [
 	"Zlib",
 ]
 private = { ignore = true }
-# Public domain. The MongoDB driver's macros use it while they compile.
-exceptions = [{ crate = "tiny-keccak", allow = ["CC0-1.0"] }]
+exceptions = [
+	# Public domain. The MongoDB driver's macros use it while they compile.
+	{ crate = "tiny-keccak", allow = ["CC0-1.0"] },
+	# The Boost licence is permissive. The Valkey client uses it.
+	{ crate = "xxhash-rust", allow = ["BSL-1.0"] },
+]
 
 [bans]
 multiple-versions = "warn"

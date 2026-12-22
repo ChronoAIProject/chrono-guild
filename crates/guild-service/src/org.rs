@@ -328,7 +328,9 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut doc = match old {
 		Some(old) if old.connected => old,
 		// It still has to hear about the disconnection, so it goes on from where it was.
-		Some(old) if old.closing.is_some() => ConnectionDoc { connected: true, closing: None, batch: None, ..old },
+		Some(old) if old.closing.is_some() => {
+			ConnectionDoc { connected: true, closing: None, batch: None, next_attempt_ms: 0, ..old }
+		}
 		old => ConnectionDoc {
 			connection: Connection {
 				workspace_id: cx.workspace_id(),

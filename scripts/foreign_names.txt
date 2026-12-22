@@ -8,6 +8,7 @@ in_progress
 introspection_client_ids
 nyx_service_id
 readWrite
+serde_json
 service_account
 service_id
 snake_case

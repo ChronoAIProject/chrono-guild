@@ -21,6 +21,11 @@ use crate::store::{Doc, Scalar};
 /// How long a repeated request gets the first answer.
 pub const REPLAY_MS: i64 = 7 * 86_400_000;
 
+/// The part of the background work that a workspace belongs to.
+fn shard(workspace: &WorkspaceId) -> i64 {
+	guild_valkey::shard_of(workspace.as_str()).into()
+}
+
 pub fn within(workspace: &WorkspaceId, rest: impl std::fmt::Display) -> String {
 	format!("{workspace}/{rest}")
 }
@@ -202,6 +207,12 @@ pub struct IdentityEventDoc {
 	pub received_ms: i64,
 }
 
+impl ConnectionDoc {
+	fn may_deliver(&self) -> bool {
+		(self.connected || self.closing.is_some()) && self.connection.delivery_state != DeliveryState::Suspended
+	}
+}
+
 fn owner_key(owner: &Owner) -> String {
 	match owner {
 		Owner::Organization(id) => format!("organization/{id}"),
@@ -235,7 +246,10 @@ docs! {
 	RuntimeDoc "runtimes", |d| d.runtime.id.to_string(), ["owner" => [d.runtime.owner_subject.as_str()]];
 	ConnectionDoc "connections", |d| within(&d.connection.workspace_id, &d.connection.runtime_id), [
 		"runtime" => d.connected.then(|| d.connection.runtime_id.as_str()),
-		"deliver" => (d.connected || d.closing.is_some()).then_some(1),
+		"deliver" => d.may_deliver().then(|| d.connection.workspace_id.as_str()),
+		"open" => d.may_deliver().then_some(1),
+		"retry" => (d.may_deliver() && d.batch.is_some()).then_some(d.next_attempt_ms),
+		"shard" => [shard(&d.connection.workspace_id)],
 		"workspace" => d.connected.then(|| d.connection.workspace_id.as_str())
 	];
 	AgentDoc "agents" together, |d| within(&d.workspace_id, &d.agent.id), [
@@ -258,13 +272,15 @@ docs! {
 		"project" => d.item.project_id.as_ref().map(|id| id.as_str()),
 		"blocker" => d.item.blocked_by.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
 		"involved" => d.involved.iter().map(String::as_str).collect::<Vec<_>>(),
-		"wake" => d.wake_ms
+		"wake" => d.wake_ms,
+		"shard" => [shard(&d.item.workspace_id)]
 	];
 	RunDoc "runs", |d| within(&d.workspace_id, &d.run.id), [
 		"item" => [d.run.work_item_id.as_str()],
 		"active_holder" => (d.run.state == RunState::Active).then(|| party_id(&d.run.holder)),
 		"active_runtime" => (d.run.state == RunState::Active).then(|| d.run.runtime_id.as_ref().map(|id| within(&d.workspace_id, id))).flatten(),
-		"lease" => (d.run.state == RunState::Active).then(|| d.run.lease_expires_at.map(|t| t.0.as_millisecond())).flatten()
+		"lease" => (d.run.state == RunState::Active).then(|| d.run.lease_expires_at.map(|t| t.0.as_millisecond())).flatten(),
+		"shard" => [shard(&d.workspace_id)]
 	];
 	AskDoc "asks" together, |d| within(&d.workspace_id, &d.ask.id), [
 		"item" => [d.ask.work_item_id.as_str()],

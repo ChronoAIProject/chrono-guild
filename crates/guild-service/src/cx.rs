@@ -116,8 +116,8 @@ impl<'a> Cx<'a> {
 		}
 		let wrote = self.tx.wrote();
 		self.tx.commit().await?;
-		if wrote {
-			self.app.committed.notify_one();
+		if let Some(workspace) = self.workspace.filter(|_| wrote) {
+			self.app.wakes.add(workspace.workspace.id.as_str());
 		}
 		Ok(())
 	}

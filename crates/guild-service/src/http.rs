@@ -105,7 +105,12 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		tracing::warn!("the database does not answer");
 		return Err(no_database());
 	}
-	Reply::json(200, &Readiness { status: ReadinessStatus::Ready })
+	let valkey = match &cx.app.valkey {
+		Some(valkey) => valkey.ping().await,
+		None => Ok(()),
+	};
+	let status = if valkey.is_ok() { ReadinessStatus::Ready } else { ReadinessStatus::Degraded };
+	Reply::json(200, &Readiness { status })
 }
 
 pub fn router(app: Shared) -> Router {
@@ -174,6 +179,10 @@ async fn run(
 		Access::Public | Access::Signed => Caller { subject: String::new(), person_present: false, operator: false },
 		_ => app.identity.verify(&headers).await?,
 	};
+	if !matches!(operation.access, Access::Public | Access::Signed) {
+		let workspace = path.get("workspace_id").map_or("", String::as_str);
+		app.limiter.take(&[&caller.subject, workspace]).await.map_err(Fault::Limited)?;
+	}
 	let audit_id = crate::vault::new_id(jiff::Timestamp::now());
 	let call = Call { operation, path, query, headers, body, caller, request_id: request_id.to_owned(), audit_id };
 	let reply = tokio::time::timeout(LONGEST_REQUEST, perform(app, &call)).await;
@@ -371,10 +380,15 @@ async fn record_denial(app: &Shared, call: &Call) -> Result<(), Fault> {
 }
 
 fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
+	let wait = match &outcome {
+		Err(Fault::Limited(wait)) => wait.as_millis().div_ceil(1000).max(1),
+		_ => 1,
+	};
 	let reply = outcome.unwrap_or_else(|fault| {
 		let refusal = match fault {
 			Fault::Refused(refusal) => refusal,
 			Fault::Unreachable => refused(ErrorCode::Unavailable, "The database does not answer."),
+			Fault::Limited(_) => refused(ErrorCode::RateLimited, "Too many requests from this caller."),
 			Fault::Conflict => refused(ErrorCode::Unavailable, "Too many changes happened at once."),
 			Fault::Internal(_) => refused(ErrorCode::Internal, "Something went wrong here. Quote the request id."),
 		};
@@ -394,7 +408,7 @@ fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
 		headers.insert(HeaderName::from_static("x-request-id"), id);
 	}
 	if matches!(reply.status, 429 | 503) {
-		headers.insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+		headers.insert(header::RETRY_AFTER, HeaderValue::from(wait as u64));
 	}
 	response
 }

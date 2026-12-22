@@ -27,7 +27,7 @@ use guild_client::{
 use mongodb::bson::{Document, doc};
 use serde_json::Value;
 use tokio::{
-	io::{AsyncReadExt, AsyncWriteExt},
+	io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt},
 	process::{Child, Command},
 };
 
@@ -54,6 +54,8 @@ pub fn pick(end: usize) -> usize {
 pub struct Replica {
 	pub url: String,
 	process: Child,
+	/// What it wrote to its log.
+	log: Arc<Mutex<Vec<String>>>,
 }
 
 impl Replica {
@@ -178,6 +180,56 @@ impl Drop for OwnMongo {
 	}
 }
 
+pub const TLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/dev-tls");
+
+/// A Valkey for one test, which may stop it. Compose runs the one that the other tests share.
+pub struct OwnValkey {
+	name: String,
+	pub url: String,
+}
+
+impl OwnValkey {
+	pub async fn start() -> Outcome<Self> {
+		let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+		let own = Self { name: format!("chrono-guild-test-{}", random()), url: format!("rediss://localhost:{port}") };
+		let (published, tls) = (format!("127.0.0.1:{port}:28201"), format!("{TLS}:/tls:ro"));
+		let server = "valkey-server --port 0 --tls-port 28201 --tls-cert-file /tls/server.crt \
+			--tls-key-file /tls/server.key --tls-ca-cert-file /tls/ca.crt --tls-auth-clients no \
+			--save  --appendonly no --requirepass development \
+			--user guild on >development ~guild:* &guild:* +@all -@admin -@dangerous";
+		let mut run = vec!["run", "-d", "--name", &own.name, "-p", &published, "-v", &tls, "valkey/valkey:8.0"];
+		run.extend(server.split(['\n', '\t', ' ']).filter(|word| !word.is_empty()));
+		let at = run.iter().position(|word| *word == "--save").unwrap();
+		run.insert(at + 1, "");
+		docker(&run).await?;
+		own.cli(&["ping"]).await?;
+		Ok(own)
+	}
+
+	pub async fn cli(&self, command: &[&str]) -> Outcome<String> {
+		let cli = ["exec", &self.name, "valkey-cli", "--tls", "--cacert", "/tls/ca.crt", "-p", "28201"];
+		let login = ["-a", "development", "--no-auth-warning"];
+		let all = [&cli[..], &login, command].concat();
+		until("Valkey answers", 20, async || Ok(docker(&all).await.ok())).await
+	}
+
+	/// Nothing is on its disk, so it comes back empty.
+	pub async fn stop(&self) -> Outcome {
+		docker(&["stop", "-t", "1", &self.name]).await.map(drop)
+	}
+
+	pub async fn start_again(&self) -> Outcome {
+		docker(&["start", &self.name]).await?;
+		self.cli(&["ping"]).await.map(drop)
+	}
+}
+
+impl Drop for OwnValkey {
+	fn drop(&mut self) {
+		let _ = std::process::Command::new("docker").args(["rm", "-f", &self.name]).output();
+	}
+}
+
 async fn docker(arguments: &[&str]) -> Outcome<String> {
 	let output = Command::new("docker").args(arguments).output().await?;
 	if !output.status.success() {
@@ -228,10 +280,27 @@ impl Guild {
 		let listen = format!("127.0.0.1:{port}");
 		let mut process = Command::new(env!("CARGO_BIN_EXE_guild"));
 		process.args(["mock", "--listen", &listen, "--mongodb-database", &self.database]);
-		process.env("GUILD_MONGODB_URL", mongodb_url()).env("GUILD_LOG", "warn").kill_on_drop(true);
+		process
+			.env("GUILD_MONGODB_URL", mongodb_url())
+			.env("GUILD_LOG", std::env::var("GUILD_TEST_LOG").unwrap_or_else(|_| "warn".into()))
+			.kill_on_drop(true);
+		process.env("GUILD_VALKEY_URL", "rediss://localhost:28201").env("GUILD_VALKEY_USER", "guild");
+		process.env("GUILD_VALKEY_PASSWORD", "development");
+		process.env("GUILD_VALKEY_CA", format!("{TLS}/ca.crt")).env("GUILD_ENVIRONMENT", &self.database);
+		// One caller does the work of many here.
+		process.env("GUILD_RATE_PER_SECOND", "100000").env("GUILD_RATE_BURST", "100000");
 		process.env("GUILD_MOCK_KEY", "test");
 		process.envs(self.settings.iter().map(|(name, value)| (name, value)));
-		let mut process = process.stdout(Stdio::null()).spawn()?;
+		let mut process = process.stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+		let mut lines = tokio::io::BufReader::new(process.stderr.take().unwrap()).lines();
+		let log = Arc::new(Mutex::new(vec![]));
+		let kept = log.clone();
+		tokio::spawn(async move {
+			while let Ok(Some(line)) = lines.next_line().await {
+				eprintln!("{line}");
+				kept.lock().unwrap().push(line);
+			}
+		});
 		let url = format!("http://{listen}");
 		let client = Client::new(reqwest::Client::new(), &url, None);
 		let ready = async {
@@ -248,7 +317,7 @@ impl Guild {
 			return Ok(false);
 		}
 		self.addresses.lock().unwrap().push(url.clone());
-		self.replicas.push(Replica { url, process });
+		self.replicas.push(Replica { url, process, log });
 		Ok(true)
 	}
 
@@ -256,6 +325,12 @@ impl Guild {
 		let own = self.settings.iter().find(|(name, _)| *name == "GUILD_MONGODB_URL");
 		let url = own.map_or_else(mongodb_url, |(_, url)| url.clone());
 		Ok(mongodb::Client::with_uri_str(url).await?.database(&self.database))
+	}
+
+	/// How many lines with this text the replicas have written to their logs.
+	pub fn logged(&self, text: &str) -> usize {
+		let count = |replica: &Replica| replica.log.lock().unwrap().iter().filter(|line| line.contains(text)).count();
+		self.replicas.iter().map(count).sum()
 	}
 
 	/// Every stored document of one kind, as the service wrote it.

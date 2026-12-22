@@ -13,4 +13,5 @@ pub mod sample;
 pub mod store;
 mod turns;
 pub mod vault;
+mod wakes;
 mod work;

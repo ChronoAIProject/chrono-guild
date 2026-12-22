@@ -1,9 +1,10 @@
 use std::{collections::HashMap, sync::Arc};
 
 use guild_contract::{openapi, operation::OPERATIONS, runtime::Delivery, signing::Secret};
+use guild_valkey::{Limiter, Rate, Shards, Valkey};
 use jsonschema::Validator;
 use serde_json::{Value, json};
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 use url::{Host, Url};
 
 use crate::{
@@ -11,7 +12,8 @@ use crate::{
 	fault::Fault,
 	store::Store,
 	turns::Turns,
-	vault::{Vault, signing_secret},
+	vault::{Vault, random, signing_secret},
+	wakes::Wakes,
 };
 
 pub struct App {
@@ -24,8 +26,10 @@ pub struct App {
 	/// Every new runtime gets this secret, so that a receiver can be set up before the mock starts.
 	pub fixed_signing_secret: Option<String>,
 	pub checks: Checks,
-	/// A commit in this process may have made something ready to send.
-	pub committed: Notify,
+	pub valkey: Option<Valkey>,
+	pub limiter: Limiter,
+	pub shards: Shards,
+	pub wakes: Wakes,
 	pub draining: watch::Sender<bool>,
 	pub turns: Turns,
 }
@@ -75,10 +79,21 @@ impl App {
 			push,
 			fixed_signing_secret: None,
 			checks: Checks::from_contract(),
-			committed: Notify::new(),
+			valkey: None,
+			limiter: Limiter::new(None, Rate { per_second: 50, burst: 200 }, 1),
+			shards: Shards::new(None, String::new()),
+			wakes: Wakes::default(),
 			draining: watch::Sender::new(false),
 			turns: Turns::default(),
 		}
+	}
+
+	/// `replicas` is the most that this deployment ever runs.
+	pub fn share(&mut self, valkey: Option<Valkey>, rate: Rate, replicas: u32) {
+		let replica = random::<8>().iter().map(|byte| format!("{byte:02x}")).collect();
+		self.limiter = Limiter::new(valkey.clone(), rate, replicas);
+		self.shards = Shards::new(valkey.clone(), replica);
+		self.valkey = valkey;
 	}
 
 	pub fn new_signing_secret(&self) -> String {

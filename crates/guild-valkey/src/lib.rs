@@ -1,0 +1,212 @@
+//! Everything that the service keeps in Valkey. No other code knows a key, a time limit or a script.
+//!
+//! Losing all of it loses no work and no event. Each use says what the service does without it. Every
+//! key has a time limit, because the server may drop only such keys when its memory is full.
+
+mod breaker;
+mod rate;
+mod shards;
+
+use std::{fmt::Write, sync::Arc, time::Duration};
+
+use breaker::Breaker;
+use futures_util::StreamExt;
+use redis::{
+	Client, ConnectionInfo, FromRedisValue, IntoConnectionInfo, RedisResult, TlsCertificates,
+	aio::{ConnectionManager, ConnectionManagerConfig},
+};
+use sha2::{Digest, Sha256};
+use tokio::sync::mpsc;
+
+pub use rate::{Limiter, Rate};
+pub use shards::{SHARDS, Shards, shard_of};
+
+/// How long one command may take.
+const LIMIT: Duration = Duration::from_millis(100);
+
+pub struct Settings {
+	/// `rediss://host:port` with TLS, or `redis://host:port` for a test on this machine.
+	pub address: String,
+	/// None for the default user.
+	pub user: Option<String>,
+	pub password: Option<String>,
+	/// The authority that signed the server's certificate, as PEM text. The system's own list counts
+	/// if there is none.
+	pub authority: Option<String>,
+	/// Part of every key, so that two deployments never read each other's data.
+	pub environment: String,
+}
+
+#[derive(Clone)]
+pub struct Valkey(Arc<Inner>);
+
+struct Inner {
+	client: Client,
+	connection: ConnectionManager,
+	prefix: String,
+	breaker: Breaker,
+}
+
+/// It does not answer, or this replica has stopped asking for a moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Down;
+
+pub enum Signal {
+	/// Something was stored in this workspace.
+	Workspace(String),
+	/// A replica came, left or gave something back, so there may be shards to take.
+	Shards,
+	/// The connection is new. Earlier signals may be lost, so look at everything.
+	Connected,
+}
+
+impl Valkey {
+	/// Checks the settings and connects later, so that a service can start while Valkey is down.
+	pub fn new(settings: Settings) -> Result<Self, String> {
+		// Other crates bring a second TLS library, and then rustls wants to be told which one to use.
+		let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+		// The library's own messages can repeat the address or the password.
+		let info: ConnectionInfo =
+			settings.address.as_str().into_connection_info().map_err(|_| "the Valkey address is not valid")?;
+		let mut login = info.redis_settings().clone();
+		if let Some(user) = settings.user {
+			login = login.set_username(user);
+		}
+		if let Some(password) = settings.password {
+			login = login.set_password(password);
+		}
+		let info = info.set_redis_settings(login);
+		let secure = settings.address.starts_with("rediss://");
+		let client = if secure {
+			let root_cert = settings.authority.map(String::into_bytes);
+			Client::build_with_tls(info, TlsCertificates { client_tls: None, root_cert })
+		} else {
+			Client::open(info)
+		};
+		let client = client.map_err(|_| "the Valkey address or certificate authority is not valid")?;
+		let config = ConnectionManagerConfig::new()
+			.set_connection_timeout(Some(Duration::from_secs(2)))
+			.set_response_timeout(Some(Duration::from_secs(2)))
+			.set_number_of_retries(0);
+		let connection = ConnectionManager::new_lazy_with_config(client.clone(), config);
+		let connection = connection.map_err(|_| "the Valkey settings are not valid")?;
+		let prefix = format!("guild:{}:v1", settings.environment);
+		Ok(Self(Arc::new(Inner { client, connection, prefix, breaker: Breaker::default() })))
+	}
+
+	/// Whether the last calls worked. A replica that never asked says yes.
+	pub fn is_up(&self) -> bool {
+		self.0.breaker.is_closed()
+	}
+
+	/// Waits for the first answer, so that a new replica does not start with a slow connection.
+	pub async fn connect(&self, limit: Duration) -> Result<(), Down> {
+		let started = tokio::time::Instant::now();
+		while self.ping().await.is_err() {
+			if started.elapsed() > limit {
+				return Err(Down);
+			}
+			tokio::time::sleep(Duration::from_millis(100)).await;
+		}
+		Ok(())
+	}
+
+	pub async fn ping(&self) -> Result<(), Down> {
+		self.ask(LIMIT, async |c| redis::cmd("PING").query_async::<()>(c).await).await
+	}
+
+	/// The part in braces picks the hash slot, so keys that one script touches share it.
+	fn key(&self, usage: &str, slot: &str, rest: &str) -> String {
+		format!("{}:{usage}:{{{slot}}}:{rest}", self.0.prefix)
+	}
+
+	fn channel(&self) -> String {
+		format!("{}:wake", self.0.prefix)
+	}
+
+	async fn ask<T: FromRedisValue>(
+		&self,
+		limit: Duration,
+		call: impl AsyncFnOnce(&mut ConnectionManager) -> RedisResult<T>,
+	) -> Result<T, Down> {
+		if !self.0.breaker.may_call() {
+			return Err(Down);
+		}
+		let mut connection = self.0.connection.clone();
+		let answer = tokio::time::timeout(limit, call(&mut connection)).await;
+		let why = match answer {
+			Ok(Ok(value)) => {
+				if self.0.breaker.worked() {
+					tracing::info!("Valkey answers again");
+				}
+				return Ok(value);
+			}
+			Ok(Err(error)) => format!("{:?}", error.kind()),
+			Err(_) => "timeout".into(),
+		};
+		if self.0.breaker.failed() {
+			tracing::warn!(why, "Valkey does not answer, so each use falls back");
+		}
+		Err(Down)
+	}
+
+	/// Tells every replica that the workspace has something new. It says nothing about what. Returns how
+	/// many replicas heard it.
+	pub async fn signal(&self, workspace: &str) -> Result<usize, Down> {
+		let channel = self.channel();
+		self.ask(LIMIT, async |c| redis::cmd("PUBLISH").arg(channel).arg(workspace).query_async(c).await).await
+	}
+
+	/// Sends every signal to the receiver until it is dropped, and connects again after each loss.
+	pub fn listen(&self) -> mpsc::UnboundedReceiver<Signal> {
+		let (send, receive) = mpsc::unbounded_channel();
+		let valkey = self.clone();
+		tokio::spawn(async move {
+			while !send.is_closed() {
+				let _ = valkey.follow(&send).await;
+				tokio::select! {
+					() = send.closed() => {}
+					() = tokio::time::sleep(Duration::from_secs(1)) => {}
+				}
+			}
+		});
+		receive
+	}
+
+	async fn follow(&self, send: &mpsc::UnboundedSender<Signal>) -> RedisResult<()> {
+		let timeout = |_| redis::RedisError::from(std::io::Error::from(std::io::ErrorKind::TimedOut));
+		let connect = tokio::time::timeout(Duration::from_secs(2), self.0.client.get_async_pubsub());
+		let mut connection = connect.await.map_err(timeout)??;
+		connection.subscribe(self.channel()).await?;
+		let _ = send.send(Signal::Connected);
+		let (mut commands, mut messages) = connection.split();
+		let mut check = tokio::time::interval(Duration::from_secs(5));
+		loop {
+			tokio::select! {
+				message = messages.next() => {
+					let Some(message) = message else { return Ok(()) };
+					let workspace: String = message.get_payload()?;
+					let _ = send.send(if workspace.is_empty() { Signal::Shards } else { Signal::Workspace(workspace) });
+				}
+				// A connection that the network dropped without a word would otherwise look idle for ever.
+				_ = check.tick() => {
+					tokio::time::timeout(Duration::from_secs(2), commands.ping::<redis::Value>()).await.map_err(timeout)??;
+				}
+				() = send.closed() => return Ok(()),
+			}
+		}
+	}
+}
+
+/// Names a caller or a token in a key without holding it.
+fn digest(parts: &[&str]) -> String {
+	let mut hash = Sha256::new();
+	for part in parts {
+		hash.update((part.len() as u64).to_be_bytes());
+		hash.update(part);
+	}
+	hash.finalize().iter().fold(String::new(), |mut text, byte| {
+		let _ = write!(text, "{byte:02x}");
+		text
+	})
+}

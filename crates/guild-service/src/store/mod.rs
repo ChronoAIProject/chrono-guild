@@ -52,6 +52,7 @@ impl From<String> for Scalar {
 pub enum Term {
 	Is(&'static str, Scalar),
 	AtMost(&'static str, i64),
+	OneOf(&'static str, Vec<i64>),
 }
 
 /// Results come in key order.
@@ -70,6 +71,11 @@ impl Query {
 
 	pub fn at_most(mut self, field: &'static str, value: i64) -> Self {
 		self.terms.push(Term::AtMost(field, value));
+		self
+	}
+
+	pub fn one_of(mut self, field: &'static str, values: Vec<i64>) -> Self {
+		self.terms.push(Term::OneOf(field, values));
 		self
 	}
 
@@ -118,6 +124,7 @@ impl Row {
 		match term {
 			Term::Is(field, wanted) => values(field).any(|v| v == wanted),
 			Term::AtMost(field, most) => values(field).any(|v| matches!(v, Scalar::Int(i) if i <= most)),
+			Term::OneOf(field, wanted) => values(field).any(|v| matches!(v, Scalar::Int(i) if wanted.contains(i))),
 		}
 	}
 }
@@ -133,7 +140,7 @@ impl Store {
 		Self::Memory(memory::Memory::default())
 	}
 
-	pub async fn mongodb(url: &str, database: &str) -> Result<Self, String> {
+	pub async fn mongodb(url: &str, database: Option<&str>) -> Result<Self, String> {
 		Ok(Self::Mongo(mongo::Mongo::connect(url, database).await?))
 	}
 
