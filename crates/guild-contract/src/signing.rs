@@ -3,6 +3,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
 pub const ID_HEADER: &str = "webhook-id";
 pub const TIMESTAMP_HEADER: &str = "webhook-timestamp";
@@ -24,7 +25,9 @@ pub enum SigningError {
 	NoMatch,
 }
 
-pub struct Secret(Vec<u8>);
+/// The key is overwritten when this is dropped. The text that it was parsed from belongs to the caller, and
+/// the HMAC crate can leave a copy on the stack while it signs.
+pub struct Secret(Zeroizing<Vec<u8>>);
 
 impl std::fmt::Debug for Secret {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -34,11 +37,14 @@ impl std::fmt::Debug for Secret {
 
 impl Secret {
 	pub fn parse(text: &str) -> Result<Self, SigningError> {
-		let bytes = text
-			.strip_prefix(SECRET_PREFIX)
-			.and_then(|encoded| STANDARD.decode(encoded).ok())
-			.filter(|bytes| (24..=64).contains(&bytes.len()))
-			.ok_or(SigningError::MalformedSecret)?;
+		let encoded = text.strip_prefix(SECRET_PREFIX).ok_or(SigningError::MalformedSecret)?;
+		// The buffer never grows, so no copy of the key is left behind.
+		let mut bytes = Zeroizing::new(vec![0; base64::decoded_len_estimate(encoded.len())]);
+		let length = STANDARD.decode_slice(encoded, &mut bytes).map_err(|_| SigningError::MalformedSecret)?;
+		if !(24..=64).contains(&length) {
+			return Err(SigningError::MalformedSecret);
+		}
+		bytes.truncate(length);
 		Ok(Self(bytes))
 	}
 
@@ -87,6 +93,14 @@ mod tests {
 	fn debug_output_hides_the_key() {
 		let secret = Secret::parse("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").unwrap();
 		assert_eq!(format!("{secret:?}"), "Secret(..)");
+	}
+
+	#[test]
+	fn the_key_and_the_hash_state_are_cleared_on_drop() {
+		fn cleared(_: &impl zeroize::ZeroizeOnDrop) {}
+		let secret = Secret::parse("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").unwrap();
+		cleared(&secret.0);
+		cleared(&Sha256::default());
 	}
 
 	/// The vector from the Standard Webhooks reference libraries, so agreement here is agreement with other implementations.

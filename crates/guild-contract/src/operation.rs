@@ -156,6 +156,15 @@ impl Operation {
 		self
 	}
 
+	/// The one status that means the call worked.
+	pub const fn success(&self) -> u16 {
+		match self.output {
+			Output::Json(status, _) => status,
+			Output::NoContent => 204,
+			Output::Stream(_) => 200,
+		}
+	}
+
 	/// Errors that follow from how the operation is called, plus its own.
 	pub fn all_errors(&self) -> Vec<ErrorCode> {
 		use ErrorCode::*;

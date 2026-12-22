@@ -39,7 +39,8 @@ pub enum Error {
 	/// Branch on `problem.code`.
 	#[error("{} ({}): {}", .0.problem.code.as_str(), .0.problem.status, .0.problem.detail)]
 	Refused(Box<Refusal>),
-	/// Not from Guild, or a code that is newer than this crate. Go by the status.
+	/// Not from Guild, a code that is newer than this crate, or a success other than the one that the
+	/// contract declares for the call. Even with a 2xx status, do not treat the call as done.
 	#[error("answered {status}, request {}", .request_id.as_deref().unwrap_or("unknown"))]
 	Status { status: StatusCode, retry_after: Option<Duration>, request_id: Option<String> },
 	/// No answer. The call may have worked.
@@ -216,7 +217,7 @@ impl Client {
 		if let Some(id) = &self.acting_run {
 			request = request.header("acting-run", id.as_str());
 		}
-		Call { request, bad, about_run: false }
+		Call { request, bad, about_run: false, success: operation.success() }
 	}
 
 	fn run(&self, operation: &'static str, run: &Held) -> Call {
@@ -405,6 +406,7 @@ struct Call {
 	request: RequestBuilder,
 	bad: Option<Error>,
 	about_run: bool,
+	success: u16,
 }
 
 impl Call {
@@ -438,7 +440,7 @@ impl Call {
 		let retry_after = after.map(Duration::from_secs);
 		let request_id = response.headers().get("x-request-id").and_then(|v| v.to_str().ok()).map(str::to_owned);
 		let body = response.bytes().await.map_err(Error::NoAnswer)?;
-		if status.is_success() {
+		if status.as_u16() == self.success {
 			return Ok((body.into(), request_id));
 		}
 		Err(match serde_json::from_slice(&body) {
@@ -472,6 +474,8 @@ fn escape(segment: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+	use std::io::{Read, Write};
+
 	use guild_contract::operation::CORE_OPERATIONS;
 
 	use super::*;
@@ -482,6 +486,35 @@ mod tests {
 		let source = include_str!("lib.rs");
 		for id in CORE_OPERATIONS.iter().filter(|id| **id != "receiveIdentityEvent") {
 			assert!(source.contains(&format!("(\"{id}\", ")), "{id} has no method");
+		}
+	}
+
+	#[tokio::test]
+	async fn only_the_declared_success_counts() {
+		for (operation, path, declared) in
+			[("claimWorkItem", vec!["w", "i"], 201), ("getWorkItem", vec!["w", "i"], 200), ("getHealth", vec![], 204)]
+		{
+			for status in [200, 201, 202, 204] {
+				let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+				let url = format!("http://{}", listener.local_addr().unwrap());
+				let server = std::thread::spawn(move || {
+					let (mut stream, _) = listener.accept().unwrap();
+					let mut request = [0; 4096];
+					assert!(stream.read(&mut request).unwrap() > 0);
+					let length = if status == 204 { "" } else { "content-length: 0\r\n" };
+					write!(stream, "HTTP/1.1 {status} X\r\n{length}connection: close\r\n\r\n").unwrap();
+				});
+				let answer = Client::new(reqwest::Client::new(), &url, None).call(operation, &path).empty().await;
+				server.join().unwrap();
+				match answer {
+					Ok(()) => assert_eq!(status, declared, "{operation} took {status} as a success"),
+					Err(Error::Status { status: seen, .. }) => {
+						assert_eq!(seen.as_u16(), status);
+						assert_ne!(status, declared, "{operation} refused its own success");
+					}
+					Err(other) => panic!("{operation} {status}: {other}"),
+				}
+			}
 		}
 	}
 

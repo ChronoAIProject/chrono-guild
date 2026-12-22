@@ -241,21 +241,17 @@ fn header_parameters(operation: &Operation) -> Vec<Value> {
 
 fn responses(operation: &Operation, generator: &mut SchemaGenerator) -> Value {
 	let mut responses = Map::new();
-	let (status, success) = match operation.output {
-		Output::Json(status, schema) => (
-			status,
-			json!({ "description": "Done.", "content": { "application/json": { "schema": schema(generator) } } }),
-		),
-		Output::NoContent => (204, json!({ "description": "Done." })),
-		Output::Stream(schema) => (
-			200,
-			json!({
-				"description": "Server-sent events. Each `data` line is one JSON value of the type in `x-stream-item`.",
-				"content": { "text/event-stream": { "schema": { "type": "string" }, "x-stream-item": schema(generator) } },
-			}),
-		),
+	let success = match operation.output {
+		Output::Json(_, schema) => {
+			json!({ "description": "Done.", "content": { "application/json": { "schema": schema(generator) } } })
+		}
+		Output::NoContent => json!({ "description": "Done." }),
+		Output::Stream(schema) => json!({
+			"description": "Server-sent events. Each `data` line is one JSON value of the type in `x-stream-item`.",
+			"content": { "text/event-stream": { "schema": { "type": "string" }, "x-stream-item": schema(generator) } },
+		}),
 	};
-	responses.insert(status.to_string(), success);
+	responses.insert(operation.success().to_string(), success);
 	if operation.id == "streamRuntimeEvents" {
 		responses["200"]["headers"] = json!({ "Stream-Id": {
 			"required": true,
