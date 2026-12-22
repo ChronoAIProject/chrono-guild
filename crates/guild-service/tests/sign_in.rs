@@ -331,3 +331,22 @@ async fn an_operator_can_make_guild_forget() -> Outcome {
 	assert!(setup.guild.all("audit").await?.iter().any(|d| d["record"]["operation"] == "clearIdentity"));
 	setup.guild.clean().await
 }
+
+/// The exporter and the code that counts must share one recorder, and nothing but this page shows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_metrics_page_shows_what_happened() -> Outcome {
+	let setup = Setup::new().await?;
+	setup.warm().await;
+	let page = reqwest::get(&setup.guild.replicas[0].metrics).await?.text().await?;
+	for start in [
+		"guild_requests_total{operation=\"getWorkspace\",status=\"200\"} ",
+		"guild_request_seconds_bucket{",
+		"guild_identity_checks_total{result=\"active\"} ",
+		"guild_valkey_up 1",
+	] {
+		assert!(page.lines().any(|line| line.starts_with(start)), "no {start} in\n{page}");
+	}
+	let hidden = reqwest::get(format!("{}/metrics", setup.guild.replicas[0].url)).await?;
+	assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+	setup.guild.clean().await
+}

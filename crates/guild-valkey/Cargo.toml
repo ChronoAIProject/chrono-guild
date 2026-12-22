@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
-metrics = "0.24"
+metrics = "0.25"
 redis = { version = "1.8", default-features = false, features = ["connection-manager", "script", "tokio-comp", "tokio-rustls-comp"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 sha2 = "0.11"

@@ -55,6 +55,8 @@ pub fn pick(end: usize) -> usize {
 
 pub struct Replica {
 	pub url: String,
+	/// Only `serve` answers here.
+	pub metrics: String,
 	process: Child,
 	/// What it wrote to its log.
 	log: Arc<Mutex<Vec<String>>>,
@@ -324,11 +326,11 @@ impl Guild {
 
 	/// Returns false if the process ended by itself.
 	async fn try_add(&mut self) -> Outcome<bool> {
-		let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-		let listen = format!("127.0.0.1:{port}");
+		let free = || Outcome::Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.to_string());
+		let (listen, metrics) = (free()?, free()?);
 		let mut process = Command::new(env!("CARGO_BIN_EXE_guild"));
 		process.args([self.command, "--listen", &listen, "--mongodb-database", &self.database]);
-		process.env("GUILD_METRICS_LISTEN", "127.0.0.1:0");
+		process.env("GUILD_METRICS_LISTEN", &metrics);
 		process
 			.env("GUILD_MONGODB_URL", mongodb_url())
 			.env("GUILD_LOG", std::env::var("GUILD_TEST_LOG").unwrap_or_else(|_| "warn".into()))
@@ -366,7 +368,7 @@ impl Guild {
 			return Ok(false);
 		}
 		self.addresses.lock().unwrap().push(url.clone());
-		self.replicas.push(Replica { url, process, log });
+		self.replicas.push(Replica { url, metrics: format!("http://{metrics}/metrics"), process, log });
 		Ok(true)
 	}
 
