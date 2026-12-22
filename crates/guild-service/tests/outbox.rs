@@ -37,7 +37,7 @@ async fn deliver(outbox: &Outbox<Folder>, client: &Client) -> Outcome<Sent> {
 	until("the outbox is empty", 40, async || {
 		let sent = outbox.send(client).await?;
 		all.done.extend(sent.done);
-		all.failed = sent.failed;
+		(all.failed, all.held) = (sent.failed, sent.held);
 		Ok(sent.again.is_none().then_some(()))
 	})
 	.await?;
@@ -142,6 +142,55 @@ async fn a_refused_result_stays_until_the_worker_knows() -> Outcome {
 	assert_eq!(failed.call, result("too late"));
 	outbox.forget("stale").await?;
 	assert!(outbox.send(&office.runtime).await?.failed.is_empty());
+	std::fs::remove_dir_all(path)?;
+	guild.clean().await
+}
+
+/// A result that speaks of a child must not arrive when the child was refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_call_holds_back_the_later_ones_of_its_run() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 2, 1).await?;
+	let parent = office.person.create_work_item(&office.workspace.id, &office.task(0), &random()).await?;
+	let (worker, key) = (office.worker(0), random());
+	let run = Held::from(&worker.claim_work_item(&office.workspace.id, &parent.id, &claim(None), &key).await?);
+	let (_, other) = start(&office, 1).await?;
+	let status = async || {
+		let item = office.person.get_work_item(&office.workspace.id, parent.id.as_str()).await?;
+		Outcome::Ok(item.status)
+	};
+	let path = folder();
+	let outbox = open(&path).await?;
+	// Guild refuses a child that waits for its parent, and the run goes on.
+	let blocked_by = vec![parent.id.clone()];
+	let child = CreateWorkItem { parent_id: Some(parent.id.clone()), blocked_by, ..office.task(1) };
+	let agent = &office.agents[0].id;
+	outbox.keep(agent, &run, Call::CreateWorkItem(Box::new(child)), "child").await?;
+	outbox.keep(agent, &run, result("I gave it to a child"), "claims a child").await?;
+	outbox.keep(&office.agents[1].id, &other, result("done"), "other").await?;
+	// The worker crashes before it sent anything.
+	drop(outbox);
+	let outbox = open(&path).await?;
+	for done in [1, 0] {
+		let sent = deliver(&outbox, &office.runtime).await?;
+		assert_eq!(sent.done.len(), done, "the other run did not go on alone: {sent:?}");
+		let [failed] = &sent.failed[..] else { return Err(format!("{sent:?}").into()) };
+		assert!(matches!(&failed.state, State::Refused { code: Some(ErrorCode::DependencyCycle), .. }), "{failed:?}");
+		let held = sent.held.iter().map(|held| (&*held.entry.key, &*held.by)).collect::<Vec<_>>();
+		assert_eq!(held, [("claims a child", "child")]);
+		assert_eq!(status().await?, Status::Working);
+	}
+	assert!(outbox.forget("claims a child").await? && outbox.forget("child").await?);
+
+	// The usual case. A result is refused, and a corrected one follows with a new key.
+	outbox.keep(agent, &run, result(""), "empty").await?;
+	assert_eq!(deliver(&outbox, &office.runtime).await?.failed.len(), 1);
+	outbox.keep(agent, &run, result("I did it myself"), "corrected").await?;
+	assert_eq!(deliver(&outbox, &office.runtime).await?.held[0].by, "empty");
+	assert!(outbox.forget("empty").await?);
+	let sent = deliver(&outbox, &office.runtime).await?;
+	assert_eq!((sent.done.len(), sent.failed.len(), sent.held.len()), (1, 0, 0));
+	assert_eq!(status().await?, Status::Completed);
 	std::fs::remove_dir_all(path)?;
 	guild.clean().await
 }

@@ -84,8 +84,11 @@ let sent = outbox.send(&guild).await?;
 
 - Call `send` again while `sent.again` has a value, and once after each start of your worker. Wait at least that long, and longer after each try.
 - `sent.failed` holds calls that Guild refused, and calls that waited for almost 7 days. They stay in every answer until you call `forget`. Nothing is dropped without your knowledge.
-- The calls of one run go in the order in which you kept them.
+- The calls of one run go in the order in which you kept them. After one failed, the later ones of that run wait, because they may rely on it. `sent.held` names them and the call that holds them back. Other runs go on.
+- To withdraw a call that is held back, call `forget` for it first and for the failed one after that. To correct a refused result, keep the new one with a new key and forget the old one.
+- A key names one call. The same call with the same key changes nothing. Another call with that key gets `KeepError::KeyInUse`, and nothing is stored.
 - `Folder` writes files that only its user can read. They hold results in plain text. To use your own database, implement `outbox::Store`.
+- One outbox at a time may use a store, because it holds the entries in memory. If your product runs as several replicas, give each worker or each run a store of its own. Let another replica take it over only under a lease of your product, and open a new outbox on it then.
 - Do not put a claim in it. A claim that arrives late would start a run that nobody works on.
 
 Two answers need care. If `Error::ends_run` is true, stop the agent at once. After a successful heartbeat, also look at the run's `state` and stop unless it is `active`. [Workers](../spec/workers.md) has all the rules.

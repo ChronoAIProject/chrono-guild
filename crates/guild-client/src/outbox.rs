@@ -63,7 +63,11 @@ pub struct Entry {
 	pub state: State,
 }
 
-/// Where entries are kept. One outbox at a time may use it. A product can use its own database.
+/// Where entries are kept. A product can use its own database.
+///
+/// One outbox at a time may use a store, because the outbox holds the entries in memory and does not see
+/// what another one writes. With several replicas, give each worker or each run a store of its own. Another
+/// replica may take it over only under a lease of your product, and opens a new outbox on it then.
 pub trait Store: Send + Sync {
 	type Error: Display + Send;
 
@@ -83,8 +87,29 @@ pub struct Sent {
 	/// These will not be sent again, and every later `send` names them too, until you call
 	/// [`Outbox::forget`].
 	pub failed: Vec<Entry>,
-	/// Calls still wait. Send again after this time, plus your own growing delay.
+	/// These wait until you forget the failed call before them, because they may rely on it.
+	pub held: Vec<HeldBack>,
+	/// Other calls still wait. Send again after this time, plus your own growing delay.
 	pub again: Option<Duration>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldBack {
+	pub entry: Entry,
+	/// The key of the failed call of the same run.
+	pub by: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum KeepError<E> {
+	/// Nothing was stored. A new call needs a new key.
+	#[error("the key already belongs to another call")]
+	KeyInUse,
+	/// Nothing was stored.
+	#[error("the call does not survive being written as JSON: {0}")]
+	Json(serde_json::Error),
+	#[error("the outbox cannot store the call: {0}")]
+	Store(E),
 }
 
 pub struct Outbox<S> {
@@ -101,12 +126,14 @@ impl<S: Store> Outbox<S> {
 		Ok(Self { store, entries: Mutex::new(entries), sending: Mutex::default() })
 	}
 
-	/// Stores the call. It is not sent before [`Outbox::send`]. The same key again changes nothing. After a
-	/// refusal, a new try needs a new key. Rule W10.
-	pub async fn keep(&self, agent: &AgentId, run: &Held, call: Call, key: &str) -> Result<(), S::Error> {
+	/// Stores the call. It is not sent before [`Outbox::send`]. The same call with the same key again
+	/// changes nothing. After a refusal, a new try needs a new key. Rule W10.
+	pub async fn keep(&self, agent: &AgentId, run: &Held, call: Call, key: &str) -> Result<(), KeepError<S::Error>> {
+		let call = as_read_back(call).map_err(KeepError::Json)?;
 		let mut entries = self.entries.lock().await;
-		if entries.values().any(|entry| entry.key == key) {
-			return Ok(());
+		if let Some(known) = entries.values().find(|entry| entry.key == key) {
+			let same = known.agent == *agent && known.run == *run && known.call == call;
+			return if same { Ok(()) } else { Err(KeepError::KeyInUse) };
 		}
 		let now = now_ms();
 		let next = entries.last_key_value().map_or(0, |(last, _)| last + 1);
@@ -119,17 +146,17 @@ impl<S: Store> Outbox<S> {
 			call,
 			state: State::Waiting,
 		};
-		self.store.put(&entry).await?;
+		self.store.put(&entry).await.map_err(KeepError::Store)?;
 		entries.insert(entry.order, entry);
 		Ok(())
 	}
 
 	/// Sends every waiting call once. The calls of one run go one after another, and none overtakes one
-	/// that still waits. `client` needs the credential of the runtime and a timeout.
+	/// that still waits or that failed. `client` needs the credential of the runtime and a timeout.
 	pub async fn send(&self, client: &Client) -> Result<Sent, S::Error> {
 		let _alone = self.sending.lock().await;
 		let mut runs = BTreeMap::<String, Vec<Entry>>::new();
-		for entry in self.entries.lock().await.values().filter(|entry| entry.state == State::Waiting) {
+		for entry in self.entries.lock().await.values() {
 			runs.entry(entry.run.run_id.to_string()).or_default().push(entry.clone());
 		}
 		let rounds = stream::iter(runs.into_values().map(|run| self.send_run(client, run)));
@@ -141,22 +168,30 @@ impl<S: Store> Outbox<S> {
 			sent.again = sent.again.into_iter().chain(again).min();
 		}
 		let entries = self.entries.lock().await;
-		if entries.values().any(|entry| entry.state == State::Waiting) {
-			// Or one was kept during this round.
-			sent.again.get_or_insert_default();
+		for entry in entries.values() {
+			if entry.state != State::Waiting {
+				sent.failed.push(entry.clone());
+			} else if let Some(failed) = holder(&entries, entry) {
+				sent.held.push(HeldBack { entry: entry.clone(), by: failed.key.clone() });
+			} else {
+				// Its time is known, unless it was kept during this round.
+				sent.again.get_or_insert_default();
+			}
 		}
-		sent.failed = entries.values().filter(|entry| entry.state != State::Waiting).cloned().collect();
 		Ok(sent)
 	}
 
-	/// Stops at the first call that must wait, and says for how long.
+	/// Stops at the first call that failed or must wait, and says for how long.
 	async fn send_run(&self, client: &Client, run: Vec<Entry>) -> Result<(Vec<Done>, Option<Duration>), S::Error> {
 		let mut done = vec![];
 		for mut entry in run {
+			if entry.state != State::Waiting {
+				break;
+			}
 			if now_ms().saturating_sub(entry.kept_ms) >= GIVE_UP_MS {
 				entry.state = State::GaveUp;
 				self.change(entry).await?;
-				continue;
+				break;
 			}
 			let item = match entry.send(client).await {
 				Ok(item) => Some(item),
@@ -169,7 +204,7 @@ impl<S: Store> Outbox<S> {
 					}
 					entry.state = State::Refused { code: error.code(), detail: error.to_string() };
 					self.change(entry).await?;
-					continue;
+					break;
 				}
 			};
 			self.store.remove(entry.order).await?;
@@ -185,15 +220,37 @@ impl<S: Store> Outbox<S> {
 		Ok(())
 	}
 
-	/// Removes a call that failed, once you have dealt with it. A call that waits stays.
-	pub async fn forget(&self, key: &str) -> Result<(), S::Error> {
+	/// Removes a call that failed, once you have dealt with it, or withdraws one that a failed call holds
+	/// back. Withdraw those first, because the next `send` sends what is held no longer. Returns false if
+	/// there is no such call, or if it still waits and may already be with Guild.
+	pub async fn forget(&self, key: &str) -> Result<bool, S::Error> {
 		let mut entries = self.entries.lock().await;
-		let failed = entries.values().find(|entry| entry.key == key && entry.state != State::Waiting);
-		if let Some(order) = failed.map(|entry| entry.order) {
-			self.store.remove(order).await?;
-			entries.remove(&order);
+		let Some(entry) = entries.values().find(|entry| entry.key == key) else { return Ok(false) };
+		if entry.state == State::Waiting && holder(&entries, entry).is_none() {
+			return Ok(false);
 		}
-		Ok(())
+		let order = entry.order;
+		self.store.remove(order).await?;
+		entries.remove(&order);
+		Ok(true)
+	}
+}
+
+/// The failed call that holds this one back.
+fn holder<'a>(entries: &'a BTreeMap<u64, Entry>, held: &Entry) -> Option<&'a Entry> {
+	let mut earlier = entries.range(..held.order).map(|(_, entry)| entry);
+	earlier.find(|entry| entry.run.run_id == held.run.run_id && entry.state != State::Waiting)
+}
+
+/// A number can change in its last digit when it is read. A repeat after a restart must have the same
+/// body as the first try, so the outbox holds the call as a restart would find it.
+fn as_read_back(mut call: Call) -> Result<Call, serde_json::Error> {
+	loop {
+		let read = serde_json::from_slice(&serde_json::to_vec(&call)?)?;
+		if read == call {
+			return Ok(call);
+		}
+		call = read;
 	}
 }
 
@@ -351,9 +408,57 @@ mod tests {
 		let outbox = Outbox::open(Folder::open(&path).unwrap()).await.unwrap();
 		let sent = outbox.send(&nobody()).await.unwrap();
 		assert!(sent.done.is_empty() && sent.failed.is_empty() && sent.again.is_some());
-		outbox.forget("a").await.unwrap();
+		assert!(!outbox.forget("a").await.unwrap());
 		let keys = outbox.entries.lock().await.values().map(|entry| entry.key.clone()).collect::<Vec<_>>();
 		assert_eq!(keys, ["a", "b"], "a waiting call was forgotten, doubled or moved");
+		fs::remove_dir_all(path).unwrap();
+	}
+
+	#[tokio::test]
+	async fn a_call_is_the_same_after_a_restart() {
+		let mut changed = vec![];
+		for n in 1..20_000_u32 {
+			let output = serde_json::json!({ "n": f64::from(n).sqrt() * 1e-7, "m": 1.0 / f64::from(n) });
+			let result = Submission { summary: "done".into(), output: Some(output) };
+			let given = Call::Submit(Submit { result, artifacts: vec![], usage: None, continuation: None });
+			let kept = as_read_back(given.clone()).unwrap();
+			let text = serde_json::to_string(&kept).unwrap();
+			let read: Call = serde_json::from_str(&text).unwrap();
+			assert_eq!(serde_json::to_string(&read).unwrap(), text);
+			if kept != given {
+				changed.push(given);
+			}
+		}
+		println!("{} of 19999 calls had a number that changes when it is read", changed.len());
+		let path = folder("number");
+		let agent: AgentId = serde_json::from_value("agt_01k6z0000000000000000000aa".into()).unwrap();
+		let outbox = Outbox::open(Folder::open(&path).unwrap()).await.unwrap();
+		outbox.keep(&agent, &held(), changed[0].clone(), "a").await.unwrap();
+		let first = outbox.entries.lock().await.clone();
+		let outbox = Outbox::open(Folder::open(&path).unwrap()).await.unwrap();
+		assert_eq!(*outbox.entries.lock().await, first);
+		outbox.keep(&agent, &held(), changed[0].clone(), "a").await.unwrap();
+		fs::remove_dir_all(path).unwrap();
+	}
+
+	#[tokio::test]
+	async fn a_key_names_one_call_only() {
+		let path = folder("key");
+		let agent: AgentId = serde_json::from_value("agt_01k6z0000000000000000000aa".into()).unwrap();
+		let other: AgentId = serde_json::from_value("agt_01k6z0000000000000000000bb".into()).unwrap();
+		let outbox = Outbox::open(Folder::open(&path).unwrap()).await.unwrap();
+		outbox.keep(&agent, &held(), release(), "a").await.unwrap();
+		drop(outbox);
+		let outbox = Outbox::open(Folder::open(&path).unwrap()).await.unwrap();
+		let before = Folder::open(&path).unwrap().read().unwrap();
+		outbox.keep(&agent, &held(), release(), "a").await.unwrap();
+		let counted = Call::Release(Release { reason: String::new(), counts: true, continuation: None, usage: None });
+		let next = Held { fence: Fence(2), ..held() };
+		for (agent, run, call) in [(&agent, held(), counted), (&agent, next, release()), (&other, held(), release())] {
+			let refused = outbox.keep(agent, &run, call, "a").await;
+			assert!(matches!(refused, Err(KeepError::KeyInUse)), "{refused:?}");
+		}
+		assert_eq!(Folder::open(&path).unwrap().read().unwrap(), before);
 		fs::remove_dir_all(path).unwrap();
 	}
 
@@ -394,11 +499,19 @@ mod tests {
 		let outbox = Outbox::open(Folder::open(&path).unwrap()).await.unwrap();
 		outbox.keep(&agent, &held(), release(), "old").await.unwrap();
 		outbox.entries.lock().await.values_mut().for_each(|entry| entry.kept_ms -= GIVE_UP_MS);
+		outbox.keep(&agent, &held(), release(), "later").await.unwrap();
 		for _ in 0..2 {
 			let sent = outbox.send(&nobody()).await.unwrap();
 			assert_eq!((sent.failed.len(), &sent.failed[0].state, sent.again), (1, &State::GaveUp, None));
+			assert_eq!((sent.held.len(), &*sent.held[0].entry.key, &*sent.held[0].by), (1, "later", "old"));
 		}
-		outbox.forget("old").await.unwrap();
+		assert!(outbox.forget("old").await.unwrap());
+		let sent = outbox.send(&nobody()).await.unwrap();
+		assert!(sent.held.is_empty() && sent.again.is_some(), "the later call does not go on: {sent:?}");
+		assert!(!outbox.forget("later").await.unwrap(), "a call that may be with Guild was withdrawn");
+		outbox.entries.lock().await.values_mut().for_each(|entry| entry.kept_ms -= GIVE_UP_MS);
+		outbox.send(&nobody()).await.unwrap();
+		assert!(outbox.forget("later").await.unwrap());
 		assert!(Folder::open(&path).unwrap().read().unwrap().is_empty());
 		fs::remove_dir_all(path).unwrap();
 	}
