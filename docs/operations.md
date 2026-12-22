@@ -56,7 +56,7 @@ Each user, each organization and NyxID as a whole has a generation in Valkey. A 
 
 1. **Read.** A cached entry carries the generations it was stored under. It counts only if they equal the current ones.
 2. **Fill.** Before asking NyxID, a replica notes the generations, and it stores the answer under those. So an answer from before a clear can never count after it. A script also refuses to store it if the user's or organization's generation has changed. Then the replica asks NyxID once more and uses that answer without storing it. The generation for NyxID as a whole is in another hash slot, so only the read checks it.
-   An entry's time limit counts from step 2's start, before the question to NyxID. The question has a limit of 5 seconds. So a slow answer never gets extra time, and even a clear that a failover lost cannot make an entry live longer than its limit.
+   An entry's time limit counts from step 2's start, before the question to NyxID. It is a moment on Valkey's own clock, so a command that arrives late adds no time. The question has a limit of 5 seconds. So a slow answer never gets extra time, and even a clear that a failover lost cannot make an entry live longer than its limit.
 3. **Clear.** A new generation makes every older entry useless at once, on every replica.
 
 Permission facts have no copy in a replica's memory, so there is nothing else to clear. Parsed signing keys do stay in memory. Each request compares their generation, which it reads together with the token's entry.
@@ -65,7 +65,7 @@ Token entries use the SHA-256 of the token as the key. A user's entries and gene
 
 ### Where clears come from
 
-- **NyxID.** `receiveIdentityEvent` checks the signature, stores the clear in MongoDB and answers. The replica then clears Valkey. Every replica also looks for unfinished clears in MongoDB once a second and does them. This is not split by shards and needs no lock in Valkey. So a replica that lost only its own way to Valkey cannot hold up a clear. A repeated or late event only clears again. Guild never reads a role or status from it.
+- **NyxID.** `receiveIdentityEvent` checks the signature, stores the clear in MongoDB and answers. Every replica looks for unfinished clears in MongoDB once a second and does them in Valkey, 100 at a time. This is not split by shards and needs no lock in Valkey. So a replica that lost only its own way to Valkey cannot hold up a clear. A late event only clears again, and a repeated one changes nothing. An event of an unknown kind is answered with `204` and counted, and unknown fields are ignored. Guild never reads a role or status from it.
 - **An operator.** `clearIdentity` takes the same path and writes an audit record.
 
 ### When NyxID or Valkey is down
@@ -132,6 +132,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_valkey_fallback_total`, by use | How often a rate limit was checked without Valkey |
 | `guild_cache_requests_total`, by cache and result | Hits and misses of remembered sign-ins |
 | `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer |
+| `guild_identity_events_ignored_total` | Events from NyxID of a kind that this version does not know |
 | `guild_identity_clear_seconds` | How long a clear took from the order to this replica |
 | `guild_shards_held` | How background work is split |
 | `guild_commit_to_send_seconds` | The delivery target |

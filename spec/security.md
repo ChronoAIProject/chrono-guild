@@ -18,7 +18,7 @@ A workspace is the tenant. A caller who is not a member, or not a connected runt
 
 ### Which tokens count
 
-Guild checks each token's signature against NyxID's published keys, and its issuer, audience and expiry. It accepts RS256 only. A token must also have been issued for use with Guild, so each kind of credential has a further condition.
+Guild checks each token's signature against NyxID's published keys, and its issuer, audience, start and expiry. It accepts RS256 only. A request with the same sign-in header twice is refused. A token must also have been issued for use with Guild, so each kind of credential has a further condition.
 
 | Credential | Also required |
 | --- | --- |
@@ -80,7 +80,7 @@ Guild remembers what NyxID said for a short time, because asking on every reques
 | Agent key | Within 5 seconds after Guild receives it, where the credential names the key | When the assertion expires |
 | Signing key | Within 5 seconds after Guild receives it | 60 seconds |
 
-These are the longest times that v1 allows. They count from the moment Guild asked NyxID, not from when the answer came. They hold on every replica. Nothing is remembered past the token's own expiry. When NyxID or the shared cache is down, the times do not grow. Guild refuses with `identity_unavailable` instead. If the cache fails over and loses a clear that it had confirmed, the last column applies.
+These are the longest times that v1 allows. They count from the moment Guild asked NyxID, not from when the answer came. They hold on every replica. Nothing is remembered past the token's own expiry, and no time is added to it for clocks that differ. When NyxID or the shared cache is down, the times do not grow. Guild refuses with `identity_unavailable` instead. If the cache fails over and loses a clear that it had confirmed, the last column applies.
 
 | Withdrawn in Guild | Takes effect |
 | --- | --- |

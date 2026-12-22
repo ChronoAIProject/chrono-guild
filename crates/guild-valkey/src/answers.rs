@@ -14,7 +14,7 @@ use crate::{Down, LIMIT, Valkey, digest};
 const GENERATION: Duration = Duration::from_secs(24 * 3600);
 
 /// Reads a generation, and starts a new one if there is none. Reads an entry in the same slot, if one
-/// is named.
+/// is named, and the server's time in milliseconds.
 static READ: LazyLock<Script> = LazyLock::new(|| {
 	Script::new(
 		r"
@@ -23,17 +23,23 @@ static READ: LazyLock<Script> = LazyLock::new(|| {
 			generation = ARGV[1]
 			redis.call('SET', KEYS[1], generation, 'PX', ARGV[2])
 		end
-		return { generation, KEYS[2] and redis.call('GET', KEYS[2]) or '' }
+		local time = redis.call('TIME')
+		local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+		return { generation, KEYS[2] and redis.call('GET', KEYS[2]) or '', now }
 		",
 	)
 });
 
-/// Stores an answer unless its user was cleared since the question.
+/// Stores an answer unless its user was cleared since the question. The end is a moment on the server's
+/// clock, so a command that arrives late cannot add time.
 static STORE: LazyLock<Script> = LazyLock::new(|| {
 	Script::new(
 		r"
 		if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-		redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
+		local time = redis.call('TIME')
+		if tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000) < tonumber(ARGV[3]) then
+			redis.call('SET', KEYS[2], ARGV[2], 'PXAT', ARGV[3])
+		end
 		return 1
 		",
 	)
@@ -58,6 +64,8 @@ pub struct Place {
 	/// Of everything and of the user.
 	generations: String,
 	user: String,
+	/// When the server read it, by its own clock in milliseconds.
+	read_at: u64,
 }
 
 impl Place {
@@ -80,7 +88,7 @@ impl Answers {
 			self.clear_everything().await?;
 			self.trusted.store(epoch, Ordering::Relaxed);
 		}
-		let (generation, _) = self.read(&self.all(), None).await?;
+		let (generation, ..) = self.read(&self.all(), None).await?;
 		Ok(Everything(generation))
 	}
 
@@ -89,17 +97,18 @@ impl Answers {
 		let slot = digest(&[user]);
 		let generation_key = self.valkey.key("answers", &slot, "generation");
 		let entry_key = self.valkey.key("answers", &slot, &digest(&[token]));
-		let (user, entry) = self.read(&generation_key, Some(&entry_key)).await?;
+		let (user, entry, read_at) = self.read(&generation_key, Some(&entry_key)).await?;
 		let generations = format!("{}.{user}", all.0);
 		let value = entry.strip_prefix(&generations).and_then(|rest| rest.strip_prefix(' ')).map(str::to_owned);
-		Ok((Place { generation_key, entry_key, generations, user }, value))
+		Ok((Place { generation_key, entry_key, generations, user, read_at }, value))
 	}
 
-	/// Returns false if the user was cleared since [`Self::get`].
+	/// The time counts from [`Self::get`], whenever this arrives. Returns false if the user was cleared
+	/// since then.
 	pub async fn put(&self, place: &Place, value: &str, lives: Duration) -> Result<bool, Down> {
 		let mut call = STORE.key(&place.generation_key);
 		call.key(&place.entry_key).arg(&place.user).arg(format!("{} {value}", place.generations));
-		call.arg((lives.as_millis() as u64).max(1));
+		call.arg(place.read_at + lives.as_millis() as u64);
 		self.valkey.ask(LIMIT, async |c| call.invoke_async::<bool>(c).await).await
 	}
 
@@ -115,7 +124,7 @@ impl Answers {
 		self.valkey.key("answers", "all", "generation")
 	}
 
-	async fn read(&self, generation: &str, entry: Option<&str>) -> Result<(String, String), Down> {
+	async fn read(&self, generation: &str, entry: Option<&str>) -> Result<(String, String, u64), Down> {
 		let mut call = READ.key(generation);
 		if let Some(entry) = entry {
 			call.key(entry);

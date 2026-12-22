@@ -119,7 +119,7 @@ Exactly one of these ends a run from the worker's side.
 | `releaseRun` | This worker cannot go on, another attempt might | `queued` |
 | `failRun` | It went wrong | `queued` again, or `failed` |
 
-**W10.** When a call fails without a response, a runtime must repeat it with the same `Idempotency-Key`. It must not send a new key, and must not assume failure. A repeated `claimWorkItem` answers `201` only while that run is still active. Otherwise it answers `stale_fence`, and the runtime waits for the next offer.
+**W10.** When a call fails without a response, a runtime must repeat it with the same `Idempotency-Key`. It must not send a new key, and must not assume failure. A refusal is a response, so a later new try needs a new key. A repeated `claimWorkItem` answers `201` only while that run is still active. Otherwise it answers `stale_fence`, and the runtime waits for the next offer.
 
 **W11.** On a planned shutdown a runtime must either finish its runs or release them with `counts` set to `false`.
 

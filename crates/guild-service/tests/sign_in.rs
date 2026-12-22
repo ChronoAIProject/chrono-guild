@@ -247,12 +247,12 @@ async fn a_slow_answer_cannot_undo_a_clear() -> Outcome {
 async fn a_replica_without_valkey_holds_up_no_clear() -> Outcome {
 	let setup = Setup::new().await?;
 	setup.warm().await;
-	setup.line.set(Flow::Cut);
+	setup.line.set(false);
 	setup.nyxid.revoke("alice");
 	setup.nyxid.tell(&setup.guild.replicas[1].url, "user.disabled", json!({ "user_id": "alice" })).await?;
 	setup.refused_after(&[0, 1], 5).await?;
 	// It comes back and trusts nothing from before.
-	setup.line.set(Flow::Open);
+	setup.line.set(true);
 	setup.nyxid.allow("alice");
 	setup.warm().await;
 	setup.guild.clean().await
@@ -283,7 +283,7 @@ async fn a_withdrawn_signing_key_stops_counting_on_both_replicas() -> Outcome {
 	setup.warm().await;
 	setup.nyxid.replace_key().await?;
 	// One replica cannot reach Valkey, and its keys are in its own memory.
-	setup.line.set(Flow::Cut);
+	setup.line.set(false);
 	setup.nyxid.tell(&setup.guild.replicas[0].url, "signing_keys.changed", json!({})).await?;
 	setup.refused_after(&[0, 1], 5).await?;
 	let fresh = client(&setup.guild.url, &setup.nyxid.person("alice"));

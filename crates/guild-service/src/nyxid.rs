@@ -29,7 +29,8 @@ const KEYS_LIVE: Duration = Duration::from_secs(60);
 /// A token can name any key, so an unknown one leads to a question only this often.
 const UNKNOWN_KEY: Duration = Duration::from_secs(30);
 const QUESTIONS_AT_ONCE: usize = 64;
-const CLOCK_SKEW: u64 = 5;
+/// How far NyxID's clock may be ahead when a token starts to count.
+const CLOCK_SKEW: f64 = 5.0;
 
 pub struct Settings {
 	/// Where NyxID answers, without a slash at the end.
@@ -82,6 +83,14 @@ struct AccessClaims {
 }
 
 #[derive(Deserialize)]
+struct Dated<C> {
+	/// It may have a fraction.
+	nbf: Option<f64>,
+	#[serde(flatten)]
+	claims: C,
+}
+
+#[derive(Deserialize)]
 struct AssertionClaims {
 	sub: String,
 	nyx_service_id: String,
@@ -129,9 +138,13 @@ impl NyxId {
 	/// `changes` says that the request writes something. A person who writes is confirmed by NyxID at
 	/// that moment.
 	pub async fn verify(&self, headers: &HeaderMap, changes: bool) -> Result<Caller, Fault> {
-		let text = |name: &str| match headers.get(name) {
-			Some(value) => value.to_str().map(Some).map_err(|_| refused("A sign-in header is not text.")),
-			None => Ok(None),
+		let text = |name: &str| {
+			let mut values = headers.get_all(name).iter();
+			match (values.next(), values.next()) {
+				(None, _) => Ok(None),
+				(Some(value), None) => value.to_str().map(Some).map_err(|_| refused("A sign-in header is not text.")),
+				(Some(_), Some(_)) => Err(refused("A sign-in header came twice.")),
+			}
 		};
 		let (assertion, authorization) = (text(ASSERTION_HEADER)?, text("authorization")?);
 		if assertion.is_none() && authorization.is_none() {
@@ -209,8 +222,15 @@ impl NyxId {
 		rules.set_audience(&[audience]);
 		rules.set_issuer(&[&self.settings.issuer]);
 		rules.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-		rules.leeway = CLOCK_SKEW;
-		Ok(jsonwebtoken::decode::<C>(token, &key, &rules).map_err(broken)?.claims)
+		// No time is added after the expiry, because the longest time to a withdrawal ends there.
+		rules.leeway = 0;
+		// The library would still take a token in the second in which it expires.
+		rules.reject_tokens_expiring_in_less_than = 1;
+		let claims = jsonwebtoken::decode::<Dated<C>>(token, &key, &rules).map_err(broken)?.claims;
+		if claims.nbf.is_some_and(|start| start > jiff::Timestamp::now().as_second() as f64 + CLOCK_SKEW) {
+			return Err(refused("The token does not count yet."));
+		}
+		Ok(claims.claims)
 	}
 
 	/// The answer that some replica got in the last 30 seconds, or a new one.
@@ -247,12 +267,9 @@ impl NyxId {
 	async fn remember(&self, answers: &Answers, place: &Place, answer: Answer, exp: i64, asked: Instant) -> bool {
 		let Answer::Active { operator } = answer else { return true };
 		let until_expiry = u64::try_from(exp - jiff::Timestamp::now().as_second()).unwrap_or_default();
-		// The time counts from the question, so a slow answer does not live longer. Someone who joined a
-		// running question may have come up to one question's time after it began.
-		let lives = (ANSWER_LIVES - QUESTION).saturating_sub(asked.elapsed()).min(Duration::from_secs(until_expiry));
-		if lives.is_zero() {
-			return true;
-		}
+		// Both count from the read before the question, so a slow answer does not live longer. Someone who
+		// joined a running question may have come up to one question's time after it began.
+		let lives = (ANSWER_LIVES - QUESTION).min(asked.elapsed() + Duration::from_secs(until_expiry));
 		let value = if operator { "operator" } else { "active" };
 		answers.put(place, value, lives).await.unwrap_or(true)
 	}

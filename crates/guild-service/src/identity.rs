@@ -34,7 +34,24 @@ pub async fn receive_identity_event(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	mac.update(b".");
 	mac.update(&cx.call().body);
 	mac.verify_slice(&unhex(signature).ok_or_else(refused)?).map_err(|_| refused())?;
-	let event: IdentityEvent = cx.body()?;
+	#[derive(serde::Deserialize)]
+	struct Kind {
+		event_type: String,
+	}
+	// NyxID may add fields and kinds later. A refusal would lose an event that Guild understands, and
+	// NyxID would repeat one that it does not.
+	let body: &[u8] = &cx.call().body;
+	let malformed = |error: serde_json::Error| Fault::field("", error.to_string());
+	let kind: Kind = serde_json::from_slice(body).map_err(malformed)?;
+	if !IdentityChange::KINDS.contains(&kind.event_type.as_str()) {
+		metrics::counter!("guild_identity_events_ignored_total").increment(1);
+		tracing::warn!("NyxID sent an event of a kind that this version does not know");
+		return Ok(Reply::empty());
+	}
+	let event: IdentityEvent = serde_json::from_slice(body).map_err(malformed)?;
+	if event.event_id.is_empty() || event.event_id.len() > 128 {
+		return Err(Fault::field("event_id", "is 1 to 128 characters"));
+	}
 	if cx.header("x-nyxid-delivery-id") != Some(event.event_id.as_str()) {
 		return Err(Fault::field("X-NyxID-Delivery-Id", "must equal `event_id`"));
 	}
@@ -70,8 +87,9 @@ async fn order(cx: &mut Cx<'_>, key: String, clear: ClearIdentity) -> Result<Rep
 }
 
 const LOOK: Duration = Duration::from_secs(1);
-/// Longer than the clocks of two replicas may differ, plus a few looks.
-const RECENT_MS: i64 = 15_000;
+/// Keys end after 60 seconds by themselves. The rest is for clocks that differ and looks that fail.
+const RECENT_MS: i64 = 90_000;
+const AT_ONCE: usize = 100;
 
 /// Does every clear that is not finished, whichever replica stored it. All replicas do this, so one that
 /// lost only its own way to Valkey holds up nobody.
@@ -97,35 +115,38 @@ async fn clears(
 ) -> Result<(), Fault> {
 	let mut look = Cx::begin(app, None).await?;
 	let recent = look.tx.find::<ClearDoc>(Query::default().at_most("recent", RECENT_MS - look.now_ms())).await?;
-	let unfinished = look.tx.find::<ClearDoc>(Query::default().is("unfinished", 1).limit(100)).await?;
 	drop(look);
 	// Keys are in the memory of each replica. While Valkey is down, only this tells it to drop them.
-	let keys: std::collections::BTreeSet<String> =
-		recent.into_iter().filter(|doc| doc.clear == ClearIdentity::Everything).map(|doc| doc.key).collect();
+	let keys: std::collections::BTreeSet<String> = recent.into_iter().map(|doc| doc.key).collect();
 	if !keys.is_subset(seen) {
 		nyxid.forget_keys();
 	}
 	*seen = keys;
-	for mut doc in unfinished {
-		let cleared = match &doc.clear {
-			ClearIdentity::User(user) => nyxid.clear(Some(&user.0)).await,
-			// Nothing about organizations is remembered yet.
-			ClearIdentity::Organization(_) => true,
-			ClearIdentity::Everything => nyxid.clear(None).await,
-		};
-		if cleared {
-			let mut cx = Cx::begin(app, None).await?;
-			let waited = Duration::from_millis(cx.now_ms().abs_diff(doc.received_ms));
-			metrics::histogram!("guild_identity_clear_seconds").record(waited);
-			doc.done = true;
-			cx.tx.put(&doc).await?;
-			match cx.commit().await {
-				Ok(()) | Err(Fault::Conflict) => {}
-				Err(fault) => return Err(fault),
-			}
-		}
-	}
+	while clear_some(app, nyxid).await? {}
 	Ok(())
+}
+
+/// Many at once, so that one behind a burst does not wait for the others. Returns whether there may be more.
+async fn clear_some(app: &Shared, nyxid: &crate::nyxid::NyxId) -> Result<bool, Fault> {
+	let mut cx = Cx::begin(app, None).await?;
+	let mut unfinished = cx.tx.find::<ClearDoc>(Query::default().is("unfinished", 1).limit(AT_ONCE)).await?;
+	let cleared = unfinished.iter().map(async |doc| match &doc.clear {
+		ClearIdentity::User(user) => nyxid.clear(Some(&user.0)).await,
+		// Nothing about organizations is remembered yet.
+		ClearIdentity::Organization(_) => true,
+		ClearIdentity::Everything => nyxid.clear(None).await,
+	});
+	let cleared = futures_util::future::join_all(cleared).await;
+	let more = unfinished.len() == AT_ONCE && cleared.iter().all(|done| *done);
+	for (doc, _) in unfinished.iter_mut().zip(cleared).filter(|(_, done)| *done) {
+		let waited = Duration::from_millis(cx.now_ms().abs_diff(doc.received_ms));
+		metrics::histogram!("guild_identity_clear_seconds").record(waited);
+		doc.done = true;
+		cx.tx.put(doc).await?;
+	}
+	// If another replica was faster, the next look finds what is left.
+	cx.commit().await?;
+	Ok(more)
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {

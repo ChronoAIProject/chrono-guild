@@ -305,7 +305,7 @@ docs! {
 	ClearDoc "identity_clears", |d| d.key.clone(), [
 		"unfinished" => (!d.done).then_some(1),
 		// Negative, so that `at_most` finds the newest.
-		"recent" => [-d.received_ms],
+		"recent" => (d.clear == ClearIdentity::Everything).then_some(-d.received_ms),
 		"expires" => d.done.then_some(Scalar::Time(d.received_ms + CLEAR_KEPT_MS))
 	];
 }

@@ -126,8 +126,8 @@ impl Serve {
 		};
 		let some = |value: Option<String>| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
 		let url = filled("GUILD_NYXID_URL", self.nyxid_url)?.trim_end_matches('/').to_owned();
-		if !url.starts_with("https://") && !is_local(&url) {
-			return Err("GUILD_NYXID_URL must be HTTPS".into());
+		if !is_safe(&url) {
+			return Err("GUILD_NYXID_URL must be an HTTPS address without a user name, a query or a fragment".into());
 		}
 		let issuer = some(self.nyxid_issuer).unwrap_or_else(|| url.clone());
 		let (clients, people_clients) = (list(self.nyxid_clients), list(self.nyxid_people_clients));
@@ -164,8 +164,17 @@ impl Serve {
 }
 
 /// Plain HTTP is only for a stand-in on this machine.
-fn is_local(url: &str) -> bool {
-	["http://127.0.0.1:", "http://localhost:"].iter().any(|start| url.starts_with(start))
+fn is_safe(address: &str) -> bool {
+	let Ok(url) = url::Url::parse(address) else { return false };
+	let local = match url.host() {
+		Some(url::Host::Domain(name)) => name == "localhost",
+		Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+		Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+		None => return false,
+	};
+	let plain =
+		url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none();
+	plain && (url.scheme() == "https" || url.scheme() == "http" && local)
 }
 
 async fn connect(valkey: &Valkey) {
@@ -215,4 +224,25 @@ fn pem(value: String) -> Result<String, String> {
 		return Ok(value);
 	}
 	std::fs::read_to_string(&value).map_err(|error| format!("the certificate authority of Valkey: {error}"))
+}
+
+#[cfg(test)]
+#[test]
+fn plain_http_is_only_for_this_machine() {
+	for good in
+		["https://id.example", "https://id.example/base", "http://localhost:1", "http://127.0.0.1:1", "http://[::1]:1"]
+	{
+		assert!(is_safe(good), "{good}");
+	}
+	for bad in [
+		"http://id.example",
+		"http://localhost:1@id.example",
+		"http://localhost.id.example",
+		"https://a@id.example",
+		"https://id.example?a",
+		"id.example",
+		"",
+	] {
+		assert!(!is_safe(bad), "{bad}");
+	}
 }
