@@ -2,8 +2,13 @@
 # Builds the image and checks what a deployment relies on. Needs Docker.
 set -eu
 cd "$(dirname "$0")/.."
-image=${1:-chrono-guild:local}
-docker build -q --platform linux/amd64 -t "$image" . >/dev/null
+commit=${GITHUB_SHA:-$(git rev-parse HEAD)}
+if [ "${1:-}" = --check ]; then
+	image=${2:?supply the built image}
+else
+	image=${1:-chrono-guild:local}
+	docker build -q --platform linux/amd64 --build-arg "GUILD_COMMIT=$commit" -t "$image" . >/dev/null
+fi
 fail() { echo "$1" >&2; exit 1; }
 
 [ "$(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$image")" = "linux/amd64 65532:65532" ] ||
@@ -11,8 +16,8 @@ fail() { echo "$1" >&2; exit 1; }
 docker run --rm --platform linux/amd64 "$image" --help | grep -q "^  serve" || fail "there is no serve command"
 if docker run --rm --platform linux/amd64 "$image" mock >/dev/null 2>&1; then fail "the image can start the mock"; fi
 tmp=$(mktemp -d)
-name=chrono-guild-image-check
-trap 'docker rm -f $name >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+name=chrono-guild-image-check-$$
+trap 'docker rm -f "$name" >/dev/null 2>&1 || true; docker compose -p "$name" down -v; rm -rf "$tmp"' EXIT
 made=$(docker create --platform linux/amd64 "$image")
 docker cp -q "$made:/guild" "$tmp/guild"
 docker rm "$made" >/dev/null
@@ -21,18 +26,25 @@ if docker run --rm --platform linux/amd64 "$image" >/dev/null 2>&1; then fail "i
 
 # It shares Valkey's network, because Valkey's certificate is for localhost. NyxID is not there.
 scripts/dev-tls.sh
-docker compose up -d --wait --no-recreate
-docker run -d --name $name --platform linux/amd64 --network container:chrono-guild-valkey-1 \
+docker compose -p "$name" -f compose.yaml -f - up -d --wait <<'YAML'
+services:
+  mongodb:
+    ports: !reset []
+  valkey:
+    ports: !reset []
+YAML
+valkey=$(docker compose -p "$name" ps -q valkey)
+docker run -d --name "$name" --platform linux/amd64 --network "container:$valkey" \
 	--read-only --cap-drop ALL --memory 512m \
 	-e GUILD_MONGODB_URL='mongodb://mongodb:28200/image_check?directConnection=true' \
 	-e GUILD_VALKEY_URL=rediss://localhost:28201 -e GUILD_VALKEY_USER=guild -e GUILD_VALKEY_PASSWORD=development \
-	-e GUILD_VALKEY_CA="$(docker exec chrono-guild-valkey-1 cat /tls/ca.crt)" -e GUILD_ENVIRONMENT=image-check \
+	-e GUILD_VALKEY_CA="$(docker exec "$valkey" cat /tls/ca.crt)" -e GUILD_ENVIRONMENT=image-check \
 	-e GUILD_MASTER_KEYS="1:$(head -c 32 /dev/zero | base64)" \
 	-e GUILD_NYXID_URL=https://nyxid.invalid -e GUILD_NYXID_SERVICE_ID=guild \
 	-e GUILD_NYXID_ASSERTION_AUDIENCE=https://guild.invalid \
 	-e GUILD_NYXID_CLIENT_ID=guild -e GUILD_NYXID_CLIENT_SECRET=none "$image" >/dev/null
 get() {
-	docker exec chrono-guild-valkey-1 bash -c \
+	docker exec "$valkey" bash -c \
 		'exec 3<>/dev/tcp/localhost/$0; printf "GET $1 HTTP/1.1\r\nHost: guild\r\nConnection: close\r\n\r\n" >&3; cat <&3' "$1" "$2"
 }
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
@@ -40,11 +52,13 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
 	sleep 1
 done
 [ "${ready:-}" ] || { docker logs $name >&2; fail "it did not become ready"; }
+contract=$(python3 -c 'import json; print(json.load(open("spec/openapi.json"))["info"]["version"])')
+get 8080 /readyz | grep -iF "x-guild-version: $contract $commit" || fail "unexpected contract or commit"
+get 8080 /v1/me | grep -q "^HTTP/1.1 401" || fail "/v1/me did not require a token"
 get 8080 /healthz | grep -q "^HTTP/1.1 20" || fail "/healthz does not answer"
 get 9090 /metrics | grep -q "^guild_valkey_up" || { get 9090 /metrics >&2; fail "/metrics does not answer"; }
 get 8080 /metrics | grep -q "^HTTP/1.1 404" || fail "/metrics is on the public port"
 echo "memory: $(docker stats --no-stream --format '{{.MemUsage}}' $name)"
 docker stop -t 20 $name >/dev/null
 [ "$(docker inspect -f '{{.State.ExitCode}}' $name)" = 0 ] || fail "it did not stop by itself"
-docker exec chrono-guild-mongodb-1 mongosh --quiet --port 28200 image_check --eval 'db.dropDatabase()' >/dev/null
 echo "the image is as expected"

@@ -5,12 +5,31 @@ This page is for whoever runs Guild. [Running Guild](operations.md) explains how
 ## The image
 
 ```sh
-docker build --platform linux/amd64 -t <registry>/chrono-guild:<version> .
+docker build --platform linux/amd64 --build-arg GUILD_COMMIT="$(git rev-parse HEAD)" -t chrono-guild:local .
 ```
 
 The image holds one program and starts `guild serve`. It runs as user and group 65532, needs no writable disk and no added rights. It is built without the mock, so no setting can turn on the development sign-in. `scripts/image.sh` builds it and checks all of this.
 
 Run the same image two times or more. Every replica does the same job, and none needs a fixed name or a disk.
+
+## Deploying from GitHub Actions
+
+Forks run checks only. To publish your own builds, use an independent repository. Change the repository and image names in both workflows and [release.py](../.github/scripts/release.py), and the source label in the Dockerfile. Allow Actions to publish to GHCR and make the package public.
+
+Restrict the `staging` environment to the `main` branch. Restrict `production` to protected `v*` tags and require reviewers. Give each environment its own account with the `proxy` scope and three environment secrets, never repository secrets.
+
+- `GUILD_DEPLOY_CLIENT_ID` and `GUILD_DEPLOY_CLIENT_SECRET` are the account's client credentials.
+- `GUILD_DEPLOY_TARGET` is one line of JSON. Use the full apps collection URL through the proxy and the public base URL, both HTTPS without credentials, query or fragment.
+
+```json
+{"apps_url":"<apps collection URL>","org_id":"<organization>","app":"<app>","service":"<service>","public_url":"<public base URL>"}
+```
+
+The deployment platform must already serve a pinned image. For a first switch from another repository, add `"previous_repository":"ghcr.io/<owner>/<package>"` to the target and remove it after the switch. Keep the old digest for manual recovery. Automation writes only attested Guild images.
+
+A push to `main` that changes more than documentation publishes `main-<12 hex digits>` after CI passes. Staging applies its digest and checks the running commit, readiness, contract version and unauthenticated `/v1/me`. A failed update restores and checks the previous verified Guild digest. To release, push a `v*` tag on the same commit and approve the production job. It takes the digest from the successful `staging sha256:…` job in Actions. Keep that run available. An empty production environment does nothing.
+
+To roll back by hand, pause deployments and wait for active updates to finish. In the deployment platform set only the service image to `ghcr.io/chronoaiproject/chrono-guild@sha256:<digest>` from a known good staging job. Check that `/readyz` reports `ready` and [`X-Guild-Version`](../spec/http.md#headers) matches that commit three times in a row. Check that `/v1/me` without a token returns 401. Land a revert or fix on `main` before resuming.
 
 ## What must exist first
 

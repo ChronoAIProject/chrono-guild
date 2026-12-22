@@ -4,12 +4,15 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -41,6 +44,8 @@ jobs:
   client:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      RUST_VERSION: ${{ matrix.rust }}
     strategy:
       matrix:
         rust: ["1.96.1", "1.100.1"] # CMA, NyxID
@@ -48,8 +53,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal
-      - run: cargo +${{ matrix.rust }} test --locked
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      - run: cargo "+$RUST_VERSION" test --locked
         working-directory: compat
 
   spec:
@@ -63,6 +68,7 @@ jobs:
         with:
           node-version: 22
       - run: python3 scripts/check_docs.py
+      - run: python3 -m unittest discover -s .github/scripts -v
       - run: npx --yes @redocly/cli@2.98.0 lint spec/openapi.json
 
   supply-chain:
@@ -92,8 +98,112 @@ jobs:
   image:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.save.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - run: scripts/image.sh
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        env:
+          BUILDKIT_PROGRESS: quiet
+          DOCKER_BUILD_SUMMARY: 'false'
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: GUILD_COMMIT=${{ github.sha }}
+          load: true
+          # The separate attest job signs the digest returned by the registry.
+          provenance: false
+          tags: chrono-guild:ci
+          cache-from: type=gha,scope=guild
+          cache-to: type=gha,scope=guild,mode=max,ignore-error=true
+      - run: scripts/image.sh --check chrono-guild:ci
+      - if: github.event_name == 'push' && !github.event.repository.fork
+        run: docker save -o "$RUNNER_TEMP/guild.tar" chrono-guild:ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: save
+        if: github.event_name == 'push' && !github.event.repository.fork
+        with:
+          name: guild-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/guild.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-image:
+    needs: [rust, client, spec, supply-chain, image]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted &&
+      !github.event.repository.fork && github.repository == 'ChronoAIProject/chrono-guild'
+    permissions:
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.image.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Push the checked image
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          docker load -i "$RUNNER_TEMP/guild.tar"
+          tag="ghcr.io/chronoaiproject/chrono-guild:main-${GITHUB_SHA:0:12}"
+          docker tag chrono-guild:ci "$tag"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$tag" | tee "$RUNNER_TEMP/push.log"
+          digest=$(awk '$2 == "digest:" {print $3}' "$RUNNER_TEMP/push.log")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  attest:
+    needs: publish-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-name: ghcr.io/chronoaiproject/chrono-guild
+          subject-digest: ${{ needs.publish-image.outputs.digest }}
+
+  staging:
+    needs: [publish-image, attest]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !github.event.repository.fork && github.repository == 'ChronoAIProject/chrono-guild'
+    # Release tags select this exact digest from the successful job on this SHA.
+    name: staging ${{ needs.publish-image.outputs.digest }}
+    environment: staging
+    concurrency:
+      group: guild-deployment
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Deploy and check staging
+        env:
+          GUILD_DIGEST: ${{ needs.publish-image.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+          GUILD_DEPLOY_TARGET: ${{ secrets.GUILD_DEPLOY_TARGET }}
+          GUILD_DEPLOY_CLIENT_ID: ${{ secrets.GUILD_DEPLOY_CLIENT_ID }}
+          GUILD_DEPLOY_CLIENT_SECRET: ${{ secrets.GUILD_DEPLOY_CLIENT_SECRET }}
+        run: python3 .github/scripts/deploy.py staging
