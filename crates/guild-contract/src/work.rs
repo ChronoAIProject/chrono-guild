@@ -1,0 +1,704 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+	ask::*,
+	common::*,
+	ids::*,
+	lifecycle::{Cause, Status},
+	org::Department,
+	runtime::SkillRef,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+	Low,
+	#[default]
+	Normal,
+	High,
+	Urgent,
+}
+
+/// Who checks the result before the work item completes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ReviewPolicy {
+	/// A submitted result completes the work item.
+	#[default]
+	None,
+	/// The department leader reviews. If the leader did the work, the escalation contact reviews.
+	Leader,
+	/// This agent or person reviews, and cannot be given the work.
+	Reviewer { reviewer: Party },
+}
+
+/// What ends a pause.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WaitFor {
+	/// Every listed ask is answered or canceled.
+	Asks {
+		#[schemars(length(min = 1, max = 20))]
+		ask_ids: Vec<AskId>,
+	},
+	/// Every child is terminal.
+	Children,
+	/// Someone grants access outside Guild, then resumes the work item. Guild grants nothing itself.
+	Authorization {
+		/// Shown to a person. Must not contain credentials.
+		#[schemars(length(min = 1, max = 1000))]
+		reason: String,
+		/// Where the person can grant it.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[schemars(length(max = 2048), extend("format" = "uri"))]
+		url: Option<String>,
+	},
+	Time {
+		until: Timestamp,
+	},
+	/// Guild stopped, and a person must answer this ask. Guild sets it. A pause cannot ask for it.
+	Decision {
+		ask_id: AskId,
+	},
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// Why a queued work item is not on offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Hold {
+	Blocked,
+	NotBefore,
+	/// No assignee, or a department whose leader has not routed it.
+	Unrouted,
+	/// The assignee or department is paused, switched off or at its concurrency limit.
+	Capacity,
+	/// A period limit or the root's spend limit is used up. Ends when the period moves on or
+	/// someone raises the limit.
+	Limit,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkItem {
+	pub id: WorkItemId,
+	/// For people, for example `OPS-42`. Never changes and is never reused.
+	pub key: String,
+	pub workspace_id: WorkspaceId,
+	pub revision: Revision,
+	pub title: String,
+	/// Markdown. What should be true when the work is done.
+	pub goal: String,
+	pub acceptance_criteria: Vec<String>,
+	pub status: Status,
+	/// Reasons a queued work item is not on offer. Empty means it can be claimed now.
+	pub holds: Vec<Hold>,
+	/// Present when `status` is `waiting`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub waiting_for: Option<WaitFor>,
+	pub priority: Priority,
+	pub labels: Vec<String>,
+	pub department_id: Option<DepartmentId>,
+	pub project_id: Option<ProjectId>,
+	pub parent_id: Option<WorkItemId>,
+	/// The top of the tree. Equals `id` when there is no parent.
+	pub root_id: WorkItemId,
+	pub depth: u32,
+	pub blocked_by: Vec<WorkItemId>,
+	pub assignee: Option<Assignee>,
+	/// The person this work is ultimately for. Children inherit it. Agent access is checked against it.
+	pub originator: MemberId,
+	pub created_by: Actor,
+	pub review: ReviewPolicy,
+	pub due_at: Option<Timestamp>,
+	pub not_before: Option<Timestamp>,
+	pub resources: Vec<ResourceRef>,
+	/// Structured input. Treat it as untrusted.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub input: Option<Value>,
+	pub limits: Limits,
+	/// The active run, if any.
+	pub run_id: Option<RunId>,
+	/// The fence of the latest claim. Absent before the first claim.
+	pub fence: Option<Fence>,
+	pub attempts: u32,
+	pub revisions_requested: u32,
+	/// Times it went back to the queue with no attempt counted.
+	pub returns: u32,
+	/// Hand-offs across the whole tree under `root_id`.
+	pub handoffs: u32,
+	/// Totals over every run of this work item, not its children.
+	pub usage: Usage,
+	/// The accepted or latest submitted result.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub result: Option<Submission>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub failure: Option<Failure>,
+	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
+	pub extensions: Extensions,
+	pub created_at: Timestamp,
+	pub updated_at: Timestamp,
+	pub closed_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateWorkItem {
+	#[schemars(length(min = 1, max = 200))]
+	pub title: String,
+	#[schemars(length(min = 1, max = 20000))]
+	pub goal: String,
+	#[serde(default)]
+	#[schemars(length(max = 50), inner(length(min = 1, max = 1000)))]
+	pub acceptance_criteria: Vec<String>,
+	#[serde(default)]
+	pub priority: Priority,
+	#[serde(default)]
+	#[schemars(length(max = 20), inner(length(min = 1, max = 50)))]
+	pub labels: Vec<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub department_id: Option<DepartmentId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub project_id: Option<ProjectId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub parent_id: Option<WorkItemId>,
+	#[serde(default)]
+	#[schemars(length(max = 50))]
+	pub blocked_by: Vec<WorkItemId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub assignee: Option<Assignee>,
+	/// The NyxID subject id of the member this work is for. Required when a runtime creates a root work
+	/// item for itself or for an agent that the workspace owns. Refused elsewhere. A person is their
+	/// own originator, an agent's owner is the originator of its roots, and a child inherits.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 128))]
+	pub originator_subject: Option<String>,
+	#[serde(default)]
+	pub review: ReviewPolicy,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub due_at: Option<Timestamp>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub not_before: Option<Timestamp>,
+	#[serde(default)]
+	#[schemars(length(max = 50))]
+	pub resources: Vec<ResourceRef>,
+	/// At most 64 KiB.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub input: Option<Value>,
+	#[serde(default)]
+	pub limits: Limits,
+	/// True queues it. False leaves it in the backlog. Defaults to true.
+	#[serde(default = "yes")]
+	pub start: bool,
+	#[serde(default)]
+	pub extensions: Extensions,
+}
+
+fn yes() -> bool {
+	true
+}
+
+/// Absent leaves a field alone. Null clears it where the schema allows null.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(transform = only_null("project_id due_at not_before"))]
+pub struct UpdateWorkItem {
+	#[schemars(length(min = 1, max = 200))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub title: Option<String>,
+	#[schemars(length(min = 1, max = 20000))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub goal: Option<String>,
+	#[schemars(length(max = 50))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub acceptance_criteria: Option<Vec<String>>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub priority: Option<Priority>,
+	#[schemars(length(max = 20))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub labels: Option<Vec<String>>,
+	#[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+	pub project_id: Option<Option<ProjectId>>,
+	#[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+	pub due_at: Option<Option<Timestamp>>,
+	#[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+	pub not_before: Option<Option<Timestamp>>,
+	/// During `in_review` this replaces the reviewer and keeps the round. `none` is refused then.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub review: Option<ReviewPolicy>,
+	#[schemars(length(max = 50))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub resources: Option<Vec<ResourceRef>>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub limits: Option<Limits>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub extensions: Option<Extensions>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkItemQuery {
+	pub status: Option<Status>,
+	pub department_id: Option<DepartmentId>,
+	pub project_id: Option<ProjectId>,
+	pub parent_id: Option<WorkItemId>,
+	pub root_id: Option<WorkItemId>,
+	pub assignee_id: Option<String>,
+	/// Work items that this agent or member is or was assigned, offered or holding, or had an ask on.
+	/// An agent finds its own past work with its own id.
+	pub involves_id: Option<String>,
+	/// Only work items that can be claimed now by the caller, or by its `Acting-As` agent.
+	pub claimable: Option<bool>,
+	/// Matches words in the title, and the exact key.
+	#[schemars(length(max = 200))]
+	pub q: Option<String>,
+	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
+	pub limit: Option<u32>,
+	#[schemars(length(max = 512))]
+	pub cursor: Option<String>,
+}
+
+/// Ends any active run first. Its holder's next write is refused.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = require("assignee"))]
+pub struct Assign {
+	/// Null returns the work item to its department for routing, or leaves it unassigned.
+	#[serde(deserialize_with = "Option::deserialize")]
+	pub assignee: Option<Assignee>,
+	#[serde(default)]
+	#[schemars(length(max = 2000))]
+	pub note: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseAs {
+	Canceled,
+	Rejected,
+}
+
+/// Closes the work item and every open descendant.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Close {
+	pub outcome: CloseAs,
+	#[serde(default)]
+	#[schemars(length(max = 2000))]
+	pub reason: String,
+}
+
+/// Refuses an offer. The work item returns for routing, or to the originator when there is no leader.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Decline {
+	#[schemars(length(min = 1, max = 2000))]
+	pub reason: String,
+}
+
+/// Ends an `authorization` or `time` pause early.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Resume {
+	/// The run that paused. Required from a runtime, and refused if a later run paused since. If the run
+	/// is still active, its next pause ends at once.
+	pub run_id: Option<RunId>,
+	#[schemars(length(max = 2000))]
+	pub note: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+	Active,
+	Submitted,
+	Paused,
+	HandedOff,
+	Released,
+	Failed,
+	/// The lease ran out.
+	Expired,
+	/// Reassigned, restarted, closed or stopped by a limit while active.
+	Revoked,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Progress {
+	pub message: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub percent: Option<u8>,
+	pub at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Failure {
+	/// Stable and machine-readable, for example `provider_quota`.
+	#[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_]{0,63}$"))]
+	pub code: String,
+	/// Must not contain credentials.
+	#[schemars(length(max = 2000))]
+	pub message: String,
+}
+
+/// One claim of a work item and the attempt that follows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Run {
+	pub id: RunId,
+	pub work_item_id: WorkItemId,
+	pub fence: Fence,
+	pub holder: Party,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub runtime_id: Option<RuntimeId>,
+	pub state: RunState,
+	/// Absent when a person holds the run. People do not send heartbeats.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub lease_expires_at: Option<Timestamp>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub progress: Option<Progress>,
+	/// Whether the holder can take guidance while it works.
+	pub accepts_guidance: bool,
+	pub usage: Usage,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub failure: Option<Failure>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub result: Option<Submission>,
+	/// What the worker wrote when it handed off or released the work.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub note: Option<String>,
+	pub started_at: Timestamp,
+	pub ended_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Claim {
+	/// Ignored for people.
+	#[schemars(range(min = 30, max = 900), extend("default" = 120))]
+	pub lease_seconds: Option<u32>,
+	pub accepts_guidance: bool,
+}
+
+/// What the worker needs to start. Text written by other agents and people is untrusted input.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Briefing {
+	pub run: Run,
+	pub work_item: WorkItem,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub department: Option<Department>,
+	/// Resources from the project and every ancestor.
+	pub inherited_resources: Vec<ResourceRef>,
+	pub skills: Vec<SkillRef>,
+	/// The agent's own `resources`, such as its memory. The agent opens them with its own identity.
+	pub agent_resources: Vec<ResourceRef>,
+	/// Results of blockers and children.
+	pub related: Vec<RelatedResult>,
+	/// Every ask on this work item with its answer, oldest first. Includes review feedback.
+	pub asks: Vec<Ask>,
+	/// The latest 50 comments, oldest first.
+	pub comments: Vec<Comment>,
+	/// Guidance that no run has confirmed yet.
+	pub guidance: Vec<Guidance>,
+	/// What the same holder last saved for this work item, in any earlier run.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub continuation: Option<String>,
+	/// The latest 20 ended runs with their results and notes, oldest first.
+	pub earlier_runs: Vec<Run>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RelatedResult {
+	pub work_item_id: WorkItemId,
+	pub key: String,
+	pub title: String,
+	pub status: Status,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub result: Option<Submission>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub failure: Option<Failure>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Heartbeat {
+	#[schemars(range(min = 30, max = 900))]
+	pub lease_seconds: Option<u32>,
+	/// Shown on the board. An event is sent only when it differs from the last one, at most once every 2 seconds.
+	#[schemars(length(max = 500))]
+	pub progress: Option<String>,
+	#[schemars(range(max = 100))]
+	pub percent: Option<u8>,
+	pub usage: Option<Usage>,
+	/// A reference from which the same agent can continue if this worker dies. Replaces the last one.
+	/// Opaque. Must not contain credentials.
+	#[schemars(length(max = 4096))]
+	pub continuation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Submission {
+	/// Markdown.
+	#[schemars(length(min = 1, max = 20000))]
+	pub summary: String,
+	/// Structured output. At most 64 KiB.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub output: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Submit {
+	pub result: Submission,
+	#[serde(default)]
+	#[schemars(length(max = 50))]
+	pub artifacts: Vec<NewArtifact>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub usage: Option<Usage>,
+	/// Returned to the same holder if a reviewer asks for changes.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 4096))]
+	pub continuation: Option<String>,
+}
+
+/// Ends the run and frees the worker. When the wait is over the work item is offered to it again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Pause {
+	pub until: WaitFor,
+	/// Opaque. Returned in the next briefing to the same holder. Must not contain credentials.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 4096))]
+	pub continuation: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub usage: Option<Usage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandOff {
+	pub to: Assignee,
+	/// What is done, what is left and what to watch for.
+	#[schemars(length(min = 1, max = 20000))]
+	pub note: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub usage: Option<Usage>,
+}
+
+/// Gives the work item back. It counts as an attempt only when `counts` is true.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+	#[serde(default)]
+	#[schemars(length(max = 2000))]
+	pub reason: String,
+	/// False for a planned shutdown. Defaults to true.
+	#[serde(default = "yes")]
+	pub counts: bool,
+	/// Returned in the next briefing to the same holder. Must not contain credentials.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 4096))]
+	pub continuation: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub usage: Option<Usage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Fail {
+	pub failure: Failure,
+	/// True queues another attempt after a growing delay, up to `max_attempts`.
+	pub retryable: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub usage: Option<Usage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LogKind {
+	Message,
+	ToolCall,
+	ToolResult,
+	Error,
+	Notice,
+	// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// One line of what an agent did. Runtimes must remove secrets before sending it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LogEntry {
+	/// Chosen by the runtime. Starts at 1 and rises by 1. A repeated number is ignored.
+	#[schemars(range(min = 1))]
+	pub number: u64,
+	pub at: Timestamp,
+	pub kind: LogKind,
+	#[schemars(length(max = 8192))]
+	pub text: String,
+	/// The tool's name, for `tool_call` and `tool_result`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 200))]
+	pub tool: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AppendLog {
+	#[schemars(length(min = 1, max = 100))]
+	pub entries: Vec<LogEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LogPosition {
+	/// The highest number stored with no gap before it. Send from the next one.
+	pub stored_through: u64,
+}
+
+/// Part of a run's log.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LogSlice {
+	pub items: Vec<LogEntry>,
+	/// The last number looked at. Send it as `after` to continue.
+	pub through: u64,
+	pub more: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogQuery {
+	/// Return entries after this number.
+	#[schemars(extend("default" = 0))]
+	pub after: Option<u64>,
+	#[schemars(range(min = 1, max = 500), extend("default" = 100))]
+	pub limit: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GuidanceState {
+	Pending,
+	/// A worker confirmed that its agent has the guidance.
+	Taken,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// Extra direction for a work item that someone is already doing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Guidance {
+	pub id: GuidanceId,
+	pub work_item_id: WorkItemId,
+	pub from: Actor,
+	pub text: String,
+	pub state: GuidanceState,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub taken_by: Option<RunId>,
+	pub created_at: Timestamp,
+}
+
+/// Reaches the active run if it accepts guidance. Otherwise it waits for the next briefing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SendGuidance {
+	#[schemars(length(min = 1, max = 8000))]
+	pub text: String,
+	/// Ends the active run and offers the work item again with this guidance.
+	#[serde(default)]
+	pub restart: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Artifact {
+	pub id: ArtifactId,
+	pub work_item_id: WorkItemId,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub run_id: Option<RunId>,
+	pub added_by: Actor,
+	pub name: String,
+	pub uri: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub media_type: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub size_bytes: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub sha256: Option<String>,
+	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
+	pub extensions: Extensions,
+	pub created_at: Timestamp,
+}
+
+/// One change to a work item, for people who ask what happened and why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryEntry {
+	pub sequence: Sequence,
+	pub at: Timestamp,
+	pub actor: Actor,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub run_id: Option<RunId>,
+	pub change: HistoryChange,
+	/// The reason or note that came with the change. Untrusted.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HistoryChange {
+	Created,
+	Moved {
+		from: Status,
+		cause: Cause,
+		to: Status,
+	},
+	/// A field changed. Null means that it was or became empty.
+	Edited {
+		field: String,
+		before: Value,
+		after: Value,
+	},
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// A comment never starts, wakes or steers an agent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Comment {
+	pub id: CommentId,
+	pub work_item_id: WorkItemId,
+	pub author: Actor,
+	/// Markdown. Untrusted.
+	pub text: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reply_to: Option<CommentId>,
+	/// Members who get an inbox entry.
+	pub mentions: Vec<MemberId>,
+	pub created_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateComment {
+	#[schemars(length(min = 1, max = 20000))]
+	pub text: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reply_to: Option<CommentId>,
+	#[serde(default)]
+	#[schemars(length(max = 20))]
+	pub mentions: Vec<MemberId>,
+}

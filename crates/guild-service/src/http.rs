@@ -1,0 +1,377 @@
+//! The HTTP surface. Routes come from the contract's operation table.
+
+use std::{
+	collections::BTreeMap,
+	time::{Duration, Instant},
+};
+
+use axum::{
+	Router,
+	body::{Body, Bytes, to_bytes},
+	extract::{RawPathParams, Request, State},
+	http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+	response::Response,
+	routing::{MethodFilter, on},
+};
+use guild_contract::{
+	common::Actor,
+	error::ErrorCode,
+	ids::{RunId, WorkspaceId},
+	inbox::{AuditOutcome, AuditRecord, Readiness, ReadinessStatus},
+	operation::{Access, Method, OPERATIONS, Operation, Repeat},
+	work::RunState,
+};
+
+use crate::{
+	app::Shared,
+	auth::Caller,
+	cx::{Call, Cx, Reply},
+	docs::*,
+	fault::{Fault, refuse},
+	identity, org,
+	vault::{random, sha256},
+	work,
+};
+
+const MAX_BODY: usize = 1 << 20;
+const REPLAY_MS: i64 = 7 * 86_400_000;
+const TRIES: u32 = 12;
+
+macro_rules! operations {
+	($($id:literal => $handler:path,)*) => {
+		/// The operations that this build serves.
+		pub const SERVED: &[&str] = &[$($id,)*];
+
+		async fn handle(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+			match cx.call().operation.id {
+				$($id => Box::pin($handler(cx)).await,)*
+				other => Err(Fault::Internal(format!("{other} has no handler"))),
+			}
+		}
+	};
+}
+
+operations! {
+	"createWorkspace" => org::create_workspace,
+	"getWorkspace" => org::get_workspace,
+	"listMembers" => org::list_members,
+	"putMember" => org::put_member,
+	"removeMember" => org::remove_member,
+	"createRuntime" => org::create_runtime,
+	"listRuntimeConnections" => org::list_runtime_connections,
+	"putConnection" => org::put_connection,
+	"removeConnection" => org::remove_connection,
+	"resumeConnection" => org::resume_connection,
+	"listAgents" => org::list_agents,
+	"getAgent" => org::get_agent,
+	"putAgent" => org::put_agent,
+	"listWorkItems" => work::list_work_items,
+	"createWorkItem" => work::create_work_item,
+	"getWorkItem" => work::get_work_item,
+	"assignWorkItem" => work::assign_work_item,
+	"closeWorkItem" => work::close_work_item,
+	"claimWorkItem" => work::claim_work_item,
+	"listRuns" => work::list_runs,
+	"getRun" => work::get_run,
+	"heartbeatRun" => work::heartbeat_run,
+	"submitRun" => work::submit_run,
+	"releaseRun" => work::release_run,
+	"failRun" => work::fail_run,
+	"getAsk" => work::get_ask,
+	"answerAsk" => work::answer_ask,
+	"listArtifacts" => work::list_artifacts,
+	"receiveIdentityEvent" => identity::receive_identity_event,
+	"getHealth" => health,
+	"getReadiness" => readiness,
+}
+
+async fn health(_: &mut Cx<'_>) -> Result<Reply, Fault> {
+	Ok(Reply::empty())
+}
+
+async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	if *cx.app.draining.borrow() {
+		return Err(refuse(ErrorCode::Unavailable, "This replica is draining."));
+	}
+	Reply::json(200, &Readiness { status: ReadinessStatus::Ready })
+}
+
+pub fn router(app: Shared) -> Router {
+	let served = OPERATIONS.iter().filter(|o| SERVED.contains(&o.id));
+	let router = served.fold(Router::new(), |router, operation| {
+		let method = match operation.method {
+			Method::Get => MethodFilter::GET,
+			Method::Post => MethodFilter::POST,
+			Method::Put => MethodFilter::PUT,
+			Method::Patch => MethodFilter::PATCH,
+			Method::Delete => MethodFilter::DELETE,
+		};
+		let serve = move |State(app): State<Shared>, path: RawPathParams, request: Request| async move {
+			let path = path.iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
+			serve(app, operation, path, request).await
+		};
+		router.route(operation.path, on(method, serve))
+	});
+	router.fallback(unknown).method_not_allowed_fallback(unknown).with_state(app)
+}
+
+async fn unknown() -> Response {
+	let id = new_request_id();
+	respond(Err(refuse(ErrorCode::NotFound, "This build does not serve this operation.")), &id)
+}
+
+fn new_request_id() -> String {
+	random::<16>().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+async fn serve(
+	app: Shared,
+	operation: &'static Operation,
+	path: BTreeMap<String, String>,
+	request: Request,
+) -> Response {
+	let started = Instant::now();
+	let request_id = new_request_id();
+	let (parts, body) = request.into_parts();
+	let outcome = async {
+		let body = to_bytes(body, MAX_BODY);
+		let body = body.await.map_err(|_| refuse(ErrorCode::PayloadTooLarge, "The body is over 1 MiB."))?;
+		let query = parts.uri.query().unwrap_or_default().to_owned();
+		run(&app, operation, path, query, parts.headers, body, &request_id).await
+	};
+	let outcome = outcome.await;
+	if let Err(Fault::Internal(why)) = &outcome {
+		tracing::error!(operation = operation.id, request_id, why, "a request failed");
+	}
+	let response = respond(outcome, &request_id);
+	let milliseconds = started.elapsed().as_millis() as u64;
+	tracing::info!(operation = operation.id, request_id, status = response.status().as_u16(), milliseconds, "request");
+	response
+}
+
+async fn run(
+	app: &Shared,
+	operation: &'static Operation,
+	path: BTreeMap<String, String>,
+	query: String,
+	headers: HeaderMap,
+	body: Bytes,
+	request_id: &str,
+) -> Result<Reply, Fault> {
+	let caller = match operation.access {
+		Access::Public | Access::Signed => Caller { subject: String::new(), person_present: false, operator: false },
+		_ => app.identity.verify(&headers).await?,
+	};
+	let call = Call { operation, path, query, headers, body, caller, request_id: request_id.to_owned() };
+	if operation.person && !call.caller.person_present {
+		let refusal = refuse(ErrorCode::PersonRequired, "Sign in as a person to do this.");
+		record_denial(app, &call).await?;
+		return Err(refusal);
+	}
+	let replay = replay_key(&call)?;
+	let mut wait = Duration::from_millis(5);
+	for _ in 0..TRIES {
+		match attempt(app, &call, replay.as_ref()).await {
+			Err(Fault::Conflict) => {
+				let jitter = u64::from(random::<1>()[0]) * wait.as_millis() as u64 / 255;
+				tokio::time::sleep(wait + Duration::from_millis(jitter)).await;
+				wait = (wait * 2).min(Duration::from_millis(200));
+			}
+			Err(fault) => {
+				if operation.person {
+					record_denial(app, &call).await?;
+				}
+				return Err(fault);
+			}
+			Ok(reply) => return Ok(reply),
+		}
+	}
+	Err(refuse(ErrorCode::Unavailable, "Too many changes happened at once. Try again."))
+}
+
+struct ReplayKey {
+	key: String,
+	fingerprint: String,
+}
+
+/// The caller is the subject together with `Acting-As`. Everything else that changes what the request
+/// means is part of the request.
+fn replay_key(call: &Call) -> Result<Option<ReplayKey>, Fault> {
+	if !matches!(call.operation.repeat, Repeat::Key | Repeat::KeyAndRevision) {
+		return Ok(None);
+	}
+	let bytes = |name: &str| call.headers.get(name).map_or(&b""[..], HeaderValue::as_bytes);
+	let sent = bytes("idempotency-key");
+	if sent.is_empty() {
+		return Err(refuse(ErrorCode::PreconditionRequired, "`Idempotency-Key` is required."));
+	}
+	if sent.len() > 255 || !sent.iter().all(u8::is_ascii_graphic) {
+		return Err(Fault::field("Idempotency-Key", "is 1 to 255 visible ASCII characters"));
+	}
+	let workspace = call.path.get("workspace_id").map_or("", String::as_str);
+	let path = serde_json::to_vec(&call.path).map_err(Fault::internal)?;
+	Ok(Some(ReplayKey {
+		key: sha256(&[workspace.as_bytes(), call.caller.subject.as_bytes(), bytes("acting-as"), sent]),
+		fingerprint: sha256(&[
+			call.operation.id.as_bytes(),
+			&path,
+			call.query.as_bytes(),
+			&call.body,
+			bytes("if-match"),
+			bytes("acting-run"),
+			bytes("fencing-token"),
+		]),
+	}))
+}
+
+async fn attempt(app: &Shared, call: &Call, replay: Option<&ReplayKey>) -> Result<Reply, Fault> {
+	let mut cx = Cx::begin(app, Some(call)).await?;
+	if let Some(replay) = replay
+		&& let Some(stored) = cx.tx.get::<ReplayDoc>(&replay.key).await?
+		&& cx.now_ms() - stored.created_ms < REPLAY_MS
+	{
+		return repeat(&mut cx, replay, stored).await;
+	}
+	let outcome = handle(&mut cx).await;
+	let Some(replay) = replay else {
+		let reply = outcome?;
+		record(&mut cx, AuditOutcome::Allowed).await?;
+		cx.commit().await?;
+		return Ok(reply);
+	};
+	match outcome {
+		Ok(reply) => {
+			remember(&mut cx, replay, reply.status, reply.body.as_deref(), reply.run_id.clone()).await?;
+			record(&mut cx, AuditOutcome::Allowed).await?;
+			cx.commit().await?;
+			Ok(reply)
+		}
+		Err(Fault::Refused(refusal)) if refusal.code.status() < 429 => {
+			drop(cx);
+			let problem = refusal.problem(&call.request_id);
+			let body = serde_json::to_string(&problem).map_err(Fault::internal)?;
+			let mut cx = Cx::begin(app, Some(call)).await?;
+			let other = cx.tx.get::<ReplayDoc>(&replay.key).await?;
+			if other.is_some_and(|d| cx.now_ms() - d.created_ms < REPLAY_MS) {
+				return Err(Fault::Conflict);
+			}
+			remember(&mut cx, replay, problem.status, Some(&body), None).await?;
+			cx.commit().await?;
+			if call.operation.person {
+				record_denial(app, call).await?;
+			}
+			Ok(Reply { status: problem.status, body: Some(body), run_id: None })
+		}
+		Err(fault) => Err(fault),
+	}
+}
+
+async fn remember(
+	cx: &mut Cx<'_>,
+	replay: &ReplayKey,
+	status: u16,
+	body: Option<&str>,
+	run_id: Option<(WorkspaceId, RunId)>,
+) -> Result<(), Fault> {
+	let doc = ReplayDoc {
+		key: replay.key.clone(),
+		fingerprint: replay.fingerprint.clone(),
+		status,
+		sealed_body: cx.app.vault.seal(body.unwrap_or_default())?,
+		run_id,
+		created_ms: cx.now_ms(),
+	};
+	cx.tx.put(&doc).await
+}
+
+async fn repeat(cx: &mut Cx<'_>, replay: &ReplayKey, stored: ReplayDoc) -> Result<Reply, Fault> {
+	if stored.fingerprint != replay.fingerprint {
+		return Err(refuse(ErrorCode::IdempotencyConflict, "This key was used for a different request."));
+	}
+	if let Some((workspace, run)) = &stored.run_id {
+		let run: Option<RunDoc> = cx.tx.get(&within(workspace, run)).await?;
+		if run.is_none_or(|d| d.run.state != RunState::Active) {
+			return Err(refuse(ErrorCode::StaleFence, "The run that this claim started has ended."));
+		}
+	}
+	let body = cx.app.vault.open(&stored.sealed_body)?;
+	Ok(Reply { status: stored.status, body: Some(body).filter(|b| !b.is_empty()), run_id: None })
+}
+
+/// Writes who changed access, in the transaction that changed it.
+async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
+	let call = cx.call();
+	let manages = call.operation.person || matches!(call.operation.id, "putAgent" | "resumeConnection" | "answerAsk");
+	if !manages {
+		return Ok(());
+	}
+	let workspace_id = call.path.get("workspace_id").and_then(|id| WorkspaceId::try_from(id.clone()).ok());
+	let names = ["subject", "external_id", "agent_id", "runtime_id", "ask_id", "workspace_id"];
+	let target = names.iter().find_map(|name| call.path.get(*name)).cloned().unwrap_or_default();
+	let record = AuditRecord {
+		id: cx.id(),
+		at: cx.time(),
+		actor: Some(cx.actor.clone()).filter(|actor| *actor != Actor::System),
+		subject: call.caller.subject.clone(),
+		operation: call.operation.id.to_owned(),
+		target,
+		request_id: call.request_id.clone(),
+		outcome,
+		fields: vec![],
+	};
+	cx.tx.put(&AuditDoc { workspace_id, record }).await
+}
+
+async fn record_denial(app: &Shared, call: &Call) -> Result<(), Fault> {
+	let mut cx = Cx::begin(app, Some(call)).await?;
+	record(&mut cx, AuditOutcome::Denied).await?;
+	cx.commit().await
+}
+
+fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
+	let reply = outcome.unwrap_or_else(|fault| {
+		let refusal = match fault {
+			Fault::Refused(refusal) => refusal,
+			Fault::Conflict => refused(ErrorCode::Unavailable, "Too many changes happened at once."),
+			Fault::Internal(_) => refused(ErrorCode::Internal, "Something went wrong here. Quote the request id."),
+		};
+		let problem = refusal.problem(request_id);
+		let body = serde_json::to_string(&problem).unwrap_or_default();
+		Reply { status: problem.status, body: Some(body), run_id: None }
+	});
+	let mut response = Response::new(reply.body.map_or_else(Body::empty, Body::from));
+	*response.status_mut() = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+	let headers = response.headers_mut();
+	let kind = if reply.status < 400 { "application/json" } else { "application/problem+json" };
+	if reply.status != 204 {
+		headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+	}
+	headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+	if let Ok(id) = HeaderValue::from_str(request_id) {
+		headers.insert(HeaderName::from_static("x-request-id"), id);
+	}
+	if matches!(reply.status, 429 | 503) {
+		headers.insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+	}
+	response
+}
+
+fn refused(code: ErrorCode, why: &str) -> Box<crate::fault::Refusal> {
+	match refuse(code, why) {
+		Fault::Refused(refusal) => refusal,
+		_ => unreachable!("`refuse` makes a refusal"),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use guild_contract::operation::CORE_OPERATIONS;
+
+	use super::*;
+
+	#[test]
+	fn every_core_operation_is_served_and_nothing_else() {
+		let sorted = |ids: &[&'static str]| ids.iter().copied().collect::<std::collections::BTreeSet<_>>();
+		assert_eq!(sorted(SERVED), sorted(CORE_OPERATIONS));
+	}
+}

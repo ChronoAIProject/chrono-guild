@@ -1,0 +1,327 @@
+//! One request or one background step, inside one transaction.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use axum::{body::Bytes, http::HeaderMap};
+use guild_contract::{
+	common::*, error::ErrorCode, event::*, ids::*, operation::Operation, org::*, request, runtime::*,
+};
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::{
+	app::Shared,
+	auth::Caller,
+	docs::*,
+	fault::{Fault, not_found, refuse},
+	store::{Query, Tx},
+	vault::new_id,
+};
+
+pub const PAGE: usize = 50;
+
+/// The caller, as one workspace sees it.
+#[derive(Clone)]
+pub enum Who {
+	Member(Member),
+	Agent(Box<Agent>, Box<Connection>),
+	Runtime(Box<Connection>),
+}
+
+impl Who {
+	pub fn actor(&self) -> Actor {
+		match self {
+			Self::Member(member) => Actor::Member(member.id.clone()),
+			Self::Agent(agent, _) => Actor::Agent(agent.id.clone()),
+			Self::Runtime(connection) => Actor::Runtime(connection.runtime_id.clone()),
+		}
+	}
+
+	pub fn party(&self) -> Option<Party> {
+		match self {
+			Self::Member(member) => Some(Party::Member(member.id.clone())),
+			Self::Agent(agent, _) => Some(Party::Agent(agent.id.clone())),
+			Self::Runtime(_) => None,
+		}
+	}
+
+	pub fn connection(&self) -> Option<&Connection> {
+		match self {
+			Self::Member(_) => None,
+			Self::Agent(_, connection) | Self::Runtime(connection) => Some(connection),
+		}
+	}
+}
+
+/// What was asked, before anyone checked it.
+pub struct Call {
+	pub operation: &'static Operation,
+	pub path: BTreeMap<String, String>,
+	pub query: String,
+	pub headers: HeaderMap,
+	pub body: Bytes,
+	pub caller: Caller,
+	pub request_id: String,
+}
+
+pub struct Cx<'a> {
+	pub app: &'a Shared,
+	pub call: Option<&'a Call>,
+	pub tx: Tx,
+	pub now: jiff::Timestamp,
+	pub actor: Actor,
+	workspace: Option<WorkspaceDoc>,
+	workspace_changed: bool,
+	/// Queued work items whose holds may have changed.
+	pub(crate) recheck: BTreeSet<String>,
+}
+
+pub struct Reply {
+	pub status: u16,
+	pub body: Option<String>,
+	/// The run that this reply starts. A repeat must not start it again after it ended.
+	pub run_id: Option<(WorkspaceId, RunId)>,
+}
+
+impl Reply {
+	pub fn json(status: u16, body: &impl Serialize) -> Result<Self, Fault> {
+		Ok(Self { status, body: Some(serde_json::to_string(body).map_err(Fault::internal)?), run_id: None })
+	}
+
+	pub fn empty() -> Self {
+		Self { status: 204, body: None, run_id: None }
+	}
+}
+
+impl<'a> Cx<'a> {
+	pub async fn begin(app: &'a Shared, call: Option<&'a Call>) -> Result<Self, Fault> {
+		Ok(Self {
+			app,
+			call,
+			tx: app.store.begin().await?,
+			now: jiff::Timestamp::now().round(jiff::Unit::Millisecond).map_err(Fault::internal)?,
+			actor: Actor::System,
+			workspace: None,
+			workspace_changed: false,
+			recheck: BTreeSet::new(),
+		})
+	}
+
+	pub async fn commit(mut self) -> Result<(), Fault> {
+		self.settle_all().await?;
+		if let Some(workspace) = self.workspace.as_ref().filter(|_| self.workspace_changed) {
+			self.tx.put(workspace).await?;
+		}
+		self.tx.commit().await?;
+		self.app.committed.notify_one();
+		Ok(())
+	}
+
+	pub fn call(&self) -> &'a Call {
+		self.call.expect("a handler always has a call")
+	}
+
+	pub fn time(&self) -> Timestamp {
+		Timestamp(self.now)
+	}
+
+	pub fn now_ms(&self) -> i64 {
+		self.now.as_millisecond()
+	}
+
+	pub fn after(&self, seconds: i64) -> Timestamp {
+		Timestamp(self.now + jiff::SignedDuration::from_secs(seconds))
+	}
+
+	pub fn id<I: Id>(&self) -> I {
+		new_id(self.now)
+	}
+
+	pub fn header(&self, name: &str) -> Option<&'a str> {
+		self.call().headers.get(name).and_then(|value| value.to_str().ok())
+	}
+
+	pub fn segment(&self, name: &str) -> &'a str {
+		self.call().path.get(name).map_or("", |value| value)
+	}
+
+	/// An id that is malformed cannot exist.
+	pub fn path_id<I: Id>(&self, name: &str) -> Result<I, Fault> {
+		I::try_from(self.segment(name).to_owned()).map_err(|_| not_found())
+	}
+
+	pub fn body<T: DeserializeOwned + Serialize>(&self) -> Result<T, Fault> {
+		let body: &[u8] = &self.call().body;
+		let value = serde_json::from_slice(body).map_err(|error| Fault::field("", error.to_string()))?;
+		self.app.checks.body(self.call().operation.id, &value)?;
+		request::parse(body).map_err(|error| match error {
+			request::BadBody::Unknown(field) => Fault::field(field, "is not a field of this request"),
+			request::BadBody::Null(field) => Fault::field(field, "cannot be null"),
+			request::BadBody::Malformed(error) => Fault::field("", error.to_string()),
+		})
+	}
+
+	pub fn query<T: DeserializeOwned + Serialize>(&self) -> Result<T, Fault> {
+		let query: T =
+			serde_urlencoded::from_str(&self.call().query).map_err(|error| Fault::field("query", error.to_string()))?;
+		let mut value = serde_json::to_value(&query).map_err(Fault::internal)?;
+		value.as_object_mut().into_iter().for_each(|fields| fields.retain(|_, v| !v.is_null()));
+		self.app.checks.query(self.call().operation.id, &value)?;
+		Ok(query)
+	}
+
+	pub fn workspace(&self) -> &WorkspaceDoc {
+		self.workspace.as_ref().expect("the workspace is loaded first")
+	}
+
+	pub fn workspace_id(&self) -> WorkspaceId {
+		self.workspace().workspace.id.clone()
+	}
+
+	pub fn change_workspace(&mut self) -> &mut WorkspaceDoc {
+		self.workspace_changed = true;
+		self.workspace.as_mut().expect("the workspace is loaded first")
+	}
+
+	pub fn new_workspace(&mut self, workspace: Workspace) {
+		self.workspace = Some(WorkspaceDoc { workspace, sequence: 0, items: 0 });
+		self.workspace_changed = true;
+	}
+
+	pub async fn load_workspace(&mut self, id: &str) -> Result<(), Fault> {
+		self.workspace = Some(self.tx.get(id).await?.ok_or_else(not_found)?);
+		Ok(())
+	}
+
+	/// Loads the workspace in the path and finds out who the caller is in it. Someone with no place in
+	/// it learns nothing, not even that it exists.
+	pub async fn enter(&mut self) -> Result<Who, Fault> {
+		self.load_workspace(self.segment("workspace_id")).await?;
+		let who = self.who().await?;
+		self.actor = who.actor();
+		Ok(who)
+	}
+
+	async fn who(&mut self) -> Result<Who, Fault> {
+		let workspace = self.workspace_id();
+		let subject = &self.call().caller.subject;
+		let Some(acting_as) = self.header("acting-as") else {
+			let member: Option<MemberDoc> = self.tx.get(&within(&workspace, subject)).await?;
+			return member.filter(|d| d.member.active).map(|d| Who::Member(d.member)).ok_or_else(not_found);
+		};
+		if let Ok(id) = RuntimeId::try_from(acting_as.to_owned()) {
+			return Ok(Who::Runtime(Box::new(self.connection_of_caller(&id).await?)));
+		}
+		let id = AgentId::try_from(acting_as.to_owned())
+			.map_err(|_| Fault::field("Acting-As", "is not an agent or runtime id"))?;
+		let agent: AgentDoc = self.tx.get(&within(&workspace, &id)).await?.ok_or_else(not_found)?;
+		let connection = self.connection_of_caller(&agent.agent.runtime_id).await?;
+		if !connection.scopes.contains(&Scope::WorkPerform) {
+			return Err(refuse(ErrorCode::Forbidden, "The connection has no `work_perform` scope."));
+		}
+		Ok(Who::Agent(Box::new(agent.agent), Box::new(connection)))
+	}
+
+	async fn connection_of_caller(&mut self, runtime: &RuntimeId) -> Result<Connection, Fault> {
+		self.own_runtime(runtime).await?;
+		let key = within(&self.workspace_id(), runtime);
+		let doc: Option<ConnectionDoc> = self.tx.get(&key).await?;
+		doc.filter(|d| d.connected).map(|d| d.connection).ok_or_else(not_found)
+	}
+
+	/// The caller must be this runtime's principal.
+	pub async fn own_runtime(&mut self, id: &RuntimeId) -> Result<Runtime, Fault> {
+		let runtime: Option<RuntimeDoc> = self.tx.get(id.as_str()).await?;
+		let runtime = runtime.map(|d| d.runtime).filter(|r| r.principal == self.call().caller.subject);
+		runtime.filter(|r| r.state == Lifecycle::Active).ok_or_else(not_found)
+	}
+
+	pub async fn member(&mut self, id: &MemberId) -> Result<Option<Member>, Fault> {
+		let workspace = self.workspace_id();
+		let found: Vec<MemberDoc> = self.tx.find(Query::default().is("id", id.as_str())).await?;
+		Ok(found.into_iter().find(|d| d.workspace_id == workspace).map(|d| d.member))
+	}
+
+	/// Gives the event the next place in the workspace's order.
+	pub async fn emit(
+		&mut self,
+		subject: &str,
+		visible_to: BTreeSet<String>,
+		body: EventBody,
+	) -> Result<Sequence, Fault> {
+		let doc = self.change_workspace();
+		doc.sequence += 1;
+		let workspaceid = doc.workspace.id.clone();
+		let sequence = Sequence::new(doc.sequence).ok_or_else(|| Fault::Internal("the event order ran out".into()))?;
+		let kind = serde_json::to_value(&body).map_err(Fault::internal)?["type"].as_str().unwrap_or("").to_owned();
+		let (actortype, actorid) = match &self.actor {
+			Actor::Agent(id) => (ActorType::Agent, Some(id.to_string())),
+			Actor::Member(id) => (ActorType::Member, Some(id.to_string())),
+			Actor::Runtime(id) => (ActorType::Runtime, Some(id.to_string())),
+			Actor::Trigger(id) => (ActorType::Trigger, Some(id.to_string())),
+			Actor::System => (ActorType::System, None),
+		};
+		let event = Event {
+			specversion: SpecVersion::V1,
+			id: self.id(),
+			source: format!("/v1/workspaces/{workspaceid}"),
+			subject: subject.to_owned(),
+			time: self.time(),
+			datacontenttype: JsonMediaType::Json,
+			dataschema: format!("{SCHEMA_BASE}/{kind}.json"),
+			workspaceid,
+			sequence,
+			actortype,
+			actorid,
+			traceparent: self.call.and_then(|c| c.headers.get("traceparent")?.to_str().ok().map(str::to_owned)),
+			body,
+		};
+		self.tx.put(&EventDoc { event, visible_to }).await?;
+		Ok(sequence)
+	}
+
+	/// Reads one page of documents whose keys start with the workspace. `keep` drops what the caller
+	/// may not see.
+	pub async fn page<D: crate::store::Doc, T: Serialize>(
+		&mut self,
+		query: Query,
+		limit: Option<u32>,
+		cursor: Option<String>,
+		mut keep: impl FnMut(D) -> Option<T>,
+	) -> Result<Reply, Fault> {
+		let limit = limit.map_or(PAGE, |n| n as usize);
+		let mut after = cursor.map(|c| open_cursor(&c)).transpose()?;
+		let mut items = Vec::new();
+		let mut next_cursor = None;
+		'pages: loop {
+			let docs: Vec<D> = self.tx.find(query.clone().after(after.clone()).limit(limit + 1)).await?;
+			let full = docs.len() > limit;
+			for doc in docs {
+				let key = doc.key();
+				if let Some(item) = keep(doc) {
+					if items.len() == limit {
+						next_cursor = after.as_deref().map(seal_cursor);
+						break 'pages;
+					}
+					items.push(item);
+				}
+				after = Some(key);
+			}
+			if !full {
+				break;
+			}
+		}
+		let as_of = self.workspace.as_ref().and_then(|w| Sequence::new(w.sequence));
+		Reply::json(200, &Page { items, next_cursor, as_of })
+	}
+}
+
+fn seal_cursor(key: &str) -> String {
+	use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+	URL_SAFE_NO_PAD.encode(key)
+}
+
+fn open_cursor(cursor: &str) -> Result<String, Fault> {
+	use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+	let bytes = URL_SAFE_NO_PAD.decode(cursor).ok();
+	bytes.and_then(|b| String::from_utf8(b).ok()).ok_or_else(|| Fault::field("cursor", "is not a cursor from a list"))
+}

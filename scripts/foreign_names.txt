@@ -1,0 +1,15 @@
+api_key
+auth_method
+awaiting_review
+changes_requested
+client_id
+conversation_output_gap
+in_progress
+introspection_client_ids
+nyx_service_id
+service_account
+service_id
+snake_case
+token_type
+token_type_hint
+waiting_approval

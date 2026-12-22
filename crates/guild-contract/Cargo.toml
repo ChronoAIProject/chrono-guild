@@ -1,0 +1,38 @@
+[package]
+name = "guild-contract"
+description = "The wire contract: types, operations, events, errors, state machine and push signing"
+version.workspace = true
+edition.workspace = true
+# CMA builds with 1.96. Raising this is a breaking change for the products.
+rust-version = "1.96"
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Keeps the order of fields in generated files. It changes `serde_json` for the whole build, so a product
+# must never get it through the client.
+spec = ["schemars/preserve_order", "serde_json/preserve_order"]
+
+[[bin]]
+name = "spec"
+required-features = ["spec"]
+
+[[test]]
+name = "contract"
+required-features = ["spec"]
+
+[dependencies]
+base64 = "0.23"
+hmac = "0.13"
+jiff = { version = "1", features = ["serde"] }
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+
+[dev-dependencies]
+jsonschema = { version = "0.67", default-features = false }

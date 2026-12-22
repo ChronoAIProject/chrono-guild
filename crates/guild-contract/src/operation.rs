@@ -1,0 +1,923 @@
+//! Every HTTP operation. The OpenAPI document is generated from this table.
+
+use schemars::{JsonSchema, Schema, SchemaGenerator};
+
+use crate::{
+	ask::*, common::*, error::ErrorCode, event::EventSlice, identity::*, inbox::*, org::*, runtime::*, trigger::*,
+	work::*,
+};
+
+pub type TypeFn = fn(&mut SchemaGenerator) -> Schema;
+
+fn of<T: JsonSchema>(g: &mut SchemaGenerator) -> Schema {
+	g.subschema_for::<T>()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+	Get,
+	Post,
+	Put,
+	Patch,
+	Delete,
+}
+
+/// How a repeated request stays safe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+	Safe,
+	/// `Idempotency-Key` is required.
+	Key,
+	/// `If-Match` is required, and `Idempotency-Key` too, so a lost response can be fetched again.
+	KeyAndRevision,
+	/// Needs no key. The request names its end state, or carries its own identity for a repeat, such as
+	/// log entry numbers or `webhook-id`.
+	Natural,
+}
+
+/// Who may call. Workspace roles are cumulative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+	Public,
+	/// No token. A signature proves who sent it.
+	Signed,
+	Subject,
+	Operator,
+	Directory,
+	Viewer,
+	Member,
+	Admin,
+	RuntimeOwner,
+	Runtime,
+	Holder,
+	Addressee,
+	Planner,
+	AgentOwner,
+}
+
+pub enum Output {
+	Json(u16, TypeFn),
+	NoContent,
+	/// `text/event-stream`. Each `data` line holds this type.
+	Stream(TypeFn),
+}
+
+pub struct Operation {
+	pub id: &'static str,
+	pub method: Method,
+	pub path: &'static str,
+	pub tag: &'static str,
+	pub summary: &'static str,
+	pub notes: &'static str,
+	pub access: Access,
+	/// Only a signed-in person may call it, and Guild asks NyxID at that moment.
+	pub person: bool,
+	/// An agent may call it for work that it holds, and then names its run.
+	pub acting_run: bool,
+	pub repeat: Repeat,
+	pub query: Option<TypeFn>,
+	pub body: Option<TypeFn>,
+	pub output: Output,
+	pub errors: &'static [ErrorCode],
+}
+
+const fn op(
+	id: &'static str,
+	method: Method,
+	path: &'static str,
+	tag: &'static str,
+	access: Access,
+	repeat: Repeat,
+	summary: &'static str,
+) -> Operation {
+	Operation {
+		id,
+		method,
+		path,
+		tag,
+		summary,
+		notes: "",
+		access,
+		person: false,
+		acting_run: false,
+		repeat,
+		query: None,
+		body: None,
+		output: Output::NoContent,
+		errors: &[],
+	}
+}
+
+impl Operation {
+	const fn notes(mut self, notes: &'static str) -> Self {
+		self.notes = notes;
+		self
+	}
+
+	const fn person(mut self) -> Self {
+		self.person = true;
+		self
+	}
+
+	const fn acting_run(mut self) -> Self {
+		self.acting_run = true;
+		self
+	}
+
+	const fn query(mut self, schema: TypeFn) -> Self {
+		self.query = Some(schema);
+		self
+	}
+
+	const fn body(mut self, schema: TypeFn) -> Self {
+		self.body = Some(schema);
+		self
+	}
+
+	const fn ok(mut self, schema: TypeFn) -> Self {
+		self.output = Output::Json(200, schema);
+		self
+	}
+
+	const fn created(mut self, schema: TypeFn) -> Self {
+		self.output = Output::Json(201, schema);
+		self
+	}
+
+	const fn stream(mut self, schema: TypeFn) -> Self {
+		self.output = Output::Stream(schema);
+		self
+	}
+
+	const fn errors(mut self, errors: &'static [ErrorCode]) -> Self {
+		self.errors = errors;
+		self
+	}
+
+	/// Errors that follow from how the operation is called, plus its own.
+	pub fn all_errors(&self) -> Vec<ErrorCode> {
+		use ErrorCode::*;
+		let mut all = vec![InvalidRequest, RateLimited, Internal, Unavailable];
+		if self.access == Access::Signed {
+			all.push(ErrorCode::SignatureInvalid);
+		} else if self.access != Access::Public {
+			all.extend([Unauthenticated, Forbidden, NotFound, IdentityUnavailable]);
+		}
+		if self.person {
+			all.push(PersonRequired);
+		}
+		if self.access == Access::Holder || self.acting_run {
+			all.extend([StaleFence, PreconditionRequired]);
+		}
+		match self.repeat {
+			Repeat::Safe | Repeat::Natural => {}
+			Repeat::Key => all.extend([IdempotencyConflict, IdempotencyInFlight, PreconditionRequired]),
+			Repeat::KeyAndRevision => {
+				all.extend([IdempotencyConflict, IdempotencyInFlight, PreconditionRequired, RevisionMismatch])
+			}
+		}
+		if self.body.is_some() {
+			all.push(PayloadTooLarge);
+		}
+		all.extend(self.errors);
+		all.sort_by_key(|code| (code.status(), code.as_str()));
+		all.dedup();
+		all
+	}
+}
+
+use Access as A;
+use ErrorCode as E;
+use Method::*;
+use Repeat as R;
+
+const WORKSPACES: &str = "Workspaces";
+const DEPARTMENTS: &str = "Departments";
+const PROJECTS: &str = "Projects";
+const RUNTIMES: &str = "Runtimes";
+const AGENTS: &str = "Agents";
+const WORK: &str = "Work items";
+const RUNS: &str = "Runs";
+const ASKS: &str = "Asks";
+const TALK: &str = "Comments and artifacts";
+const TRIGGERS: &str = "Triggers";
+const EVENTS: &str = "Events";
+const PEOPLE: &str = "Me";
+const OPERATIONS_TAG: &str = "Service";
+
+pub const CORE_OPERATIONS: &[&str] = &[
+	"createWorkspace",
+	"getWorkspace",
+	"listMembers",
+	"putMember",
+	"removeMember",
+	"createRuntime",
+	"putConnection",
+	"removeConnection",
+	"listRuntimeConnections",
+	"resumeConnection",
+	"listAgents",
+	"getAgent",
+	"putAgent",
+	"createWorkItem",
+	"getWorkItem",
+	"listWorkItems",
+	"assignWorkItem",
+	"closeWorkItem",
+	"claimWorkItem",
+	"listRuns",
+	"getRun",
+	"heartbeatRun",
+	"submitRun",
+	"releaseRun",
+	"failRun",
+	"getAsk",
+	"answerAsk",
+	"listArtifacts",
+	"receiveIdentityEvent",
+	"getHealth",
+	"getReadiness",
+];
+
+pub const OPERATIONS: &[Operation] = &[
+	op("getMe", Get, "/v1/me", PEOPLE, A::Subject, R::Safe, "Show who the caller is").ok(of::<Me>),
+	op("listInbox", Get, "/v1/me/inbox", PEOPLE, A::Subject, R::Safe, "List the caller's inbox across workspaces")
+		.query(of::<InboxQuery>)
+		.ok(of::<Page<InboxEntry>>),
+	op("updateInboxEntry", Put, "/v1/me/inbox/{inbox_entry_id}", PEOPLE, A::Subject, R::Natural, "Mark an inbox entry")
+		.body(of::<UpdateInboxEntry>)
+		.ok(of::<InboxEntry>),
+	op("createWorkspace", Post, "/v1/workspaces", WORKSPACES, A::Subject, R::Key, "Create a workspace")
+		.notes("For an organization, the caller must be a platform administrator, or an administrator of it where Guild can check that with NyxID.")
+		.person()
+		.body(of::<CreateWorkspace>)
+		.created(of::<Workspace>)
+		.errors(&[E::AlreadyExists]),
+	op("getWorkspace", Get, "/v1/workspaces/{workspace_id}", WORKSPACES, A::Directory, R::Safe, "Read a workspace")
+		.ok(of::<Workspace>),
+	op(
+		"updateWorkspace",
+		Patch,
+		"/v1/workspaces/{workspace_id}",
+		WORKSPACES,
+		A::Admin,
+		R::KeyAndRevision,
+		"Change a workspace",
+	)	.person()
+
+	.body(of::<UpdateWorkspace>)
+	.ok(of::<Workspace>),
+	op("listMembers", Get, "/v1/workspaces/{workspace_id}/members", WORKSPACES, A::Directory, R::Safe, "List members")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<Member>>),
+	op(
+		"putMember",
+		Put,
+		"/v1/workspaces/{workspace_id}/members/{subject}",
+		WORKSPACES,
+		A::Admin,
+		R::Natural,
+		"Add a person or change their role",
+	)	.person()
+
+	.notes("`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner`.")
+	.body(of::<PutMember>)
+	.ok(of::<Member>)
+	.errors(&[E::InvalidState]),
+	op(
+		"removeMember",
+		Delete,
+		"/v1/workspaces/{workspace_id}/members/{subject}",
+		WORKSPACES,
+		A::Admin,
+		R::Natural,
+		"Remove a person",
+	)	.person()
+
+	.notes("Archives their agents, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed.")
+	.errors(&[E::InvalidState]),
+	op("listAudit", Get, "/v1/workspaces/{workspace_id}/audit", WORKSPACES, A::Admin, R::Safe, "List audit records, newest first")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<AuditRecord>>),
+	op("listDepartments", Get, "/v1/workspaces/{workspace_id}/departments", DEPARTMENTS, A::Directory, R::Safe, "List departments")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<Department>>),
+	op("createDepartment", Post, "/v1/workspaces/{workspace_id}/departments", DEPARTMENTS, A::Admin, R::Key, "Create a department")
+		.person()
+		.body(of::<CreateDepartment>)
+		.created(of::<Department>)
+		.errors(&[E::AlreadyExists]),
+	op(
+		"getDepartment",
+		Get,
+		"/v1/workspaces/{workspace_id}/departments/{department_id}",
+		DEPARTMENTS,
+		A::Directory,
+		R::Safe,
+		"Read a department",
+	)
+	.ok(of::<Department>),
+	op(
+		"updateDepartment",
+		Patch,
+		"/v1/workspaces/{workspace_id}/departments/{department_id}",
+		DEPARTMENTS,
+		A::Admin,
+		R::KeyAndRevision,
+		"Change a department",
+	)
+	.person()
+	.body(of::<UpdateDepartment>)
+	.ok(of::<Department>),
+	op("listProjects", Get, "/v1/workspaces/{workspace_id}/projects", PROJECTS, A::Directory, R::Safe, "List projects")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<Project>>),
+	op("createProject", Post, "/v1/workspaces/{workspace_id}/projects", PROJECTS, A::Member, R::Key, "Create a project")
+		.body(of::<CreateProject>)
+		.created(of::<Project>)
+		.errors(&[E::AlreadyExists]),
+	op("getProject", Get, "/v1/workspaces/{workspace_id}/projects/{project_id}", PROJECTS, A::Directory, R::Safe, "Read a project")
+		.ok(of::<Project>),
+	op(
+		"updateProject",
+		Patch,
+		"/v1/workspaces/{workspace_id}/projects/{project_id}",
+		PROJECTS,
+		A::Member,
+		R::KeyAndRevision,
+		"Change a project",
+	)
+	.body(of::<UpdateProject>)
+	.ok(of::<Project>),
+	op("listRuntimes", Get, "/v1/runtimes", RUNTIMES, A::Subject, R::Safe, "List runtimes the caller owns or may connect")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<Runtime>>),
+	op("createRuntime", Post, "/v1/runtimes", RUNTIMES, A::Subject, R::Key, "Register a runtime")
+		.person()
+		.notes("For `push`, the response holds the signing secret. It is not shown again. Only a platform administrator can create a `public` runtime.")
+		.body(of::<CreateRuntime>)
+		.created(of::<RuntimeAndSecret>),
+	op("getRuntime", Get, "/v1/runtimes/{runtime_id}", RUNTIMES, A::Subject, R::Safe, "Read a runtime").ok(of::<Runtime>),
+	op("updateRuntime", Patch, "/v1/runtimes/{runtime_id}", RUNTIMES, A::RuntimeOwner, R::KeyAndRevision, "Change a runtime")
+		.person()
+		.notes("Changing from `stream` to `push` creates a signing secret, and the response holds it.")
+		.body(of::<UpdateRuntime>)
+		.ok(of::<RuntimeAndSecret>),
+	op(
+		"rotateRuntimeSecret",
+		Post,
+		"/v1/runtimes/{runtime_id}/rotate-secret",
+		RUNTIMES,
+		A::RuntimeOwner,
+		R::Key,
+		"Replace the signing secret",
+	)
+	.person()
+	.notes("During the overlap every push carries one signature for each secret.")
+	.body(of::<RotateSecret>)
+	.ok(of::<IssuedSecret>)
+	.errors(&[E::InvalidState]),
+	op(
+		"listRuntimeConnections",
+		Get,
+		"/v1/runtimes/{runtime_id}/connections",
+		RUNTIMES,
+		A::Runtime,
+		R::Safe,
+		"List the workspaces that connect this runtime",
+	)
+	.query(of::<PageQuery>)
+	.ok(of::<Page<Connection>>),
+	op("listConnections", Get, "/v1/workspaces/{workspace_id}/runtimes", RUNTIMES, A::Viewer, R::Safe, "List connected runtimes")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<Connection>>),
+	op(
+		"putConnection",
+		Put,
+		"/v1/workspaces/{workspace_id}/runtimes/{runtime_id}",
+		RUNTIMES,
+		A::Admin,
+		R::Natural,
+		"Connect a runtime or change its scopes",
+	)
+	.person()
+	.notes("Delivery starts with the event that records the connection.")
+	.body(of::<PutConnection>)
+	.ok(of::<Connection>),
+	op(
+		"removeConnection",
+		Delete,
+		"/v1/workspaces/{workspace_id}/runtimes/{runtime_id}",
+		RUNTIMES,
+		A::Admin,
+		R::Natural,
+		"Disconnect a runtime",
+	)
+	.person()
+	.notes("Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection."),
+	op(
+		"resumeConnection",
+		Post,
+		"/v1/workspaces/{workspace_id}/runtimes/{runtime_id}/resume",
+		RUNTIMES,
+		A::Admin,
+		R::Key,
+		"Resume suspended delivery",
+	)
+	.notes("The runtime's own principal may also call this. Anyone else must be signed in as a person.")
+	.ok(of::<Connection>)
+	.errors(&[E::PersonRequired]),
+	op(
+		"seekConnection",
+		Post,
+		"/v1/workspaces/{workspace_id}/runtimes/{runtime_id}/seek",
+		RUNTIMES,
+		A::Admin,
+		R::Key,
+		"Replay or skip events",
+	)
+	.notes("The runtime's own principal may also call this. Anyone else must be signed in as a person. An open stream closes.")
+	.body(of::<SeekConnection>)
+	.ok(of::<Connection>)
+	.errors(&[E::PersonRequired]),
+	op("listAgents", Get, "/v1/workspaces/{workspace_id}/agents", AGENTS, A::Directory, R::Safe, "List agents")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<Agent>>),
+	op("getAgent", Get, "/v1/workspaces/{workspace_id}/agents/{agent_id}", AGENTS, A::Directory, R::Safe, "Read an agent")
+		.ok(of::<Agent>),
+	op(
+		"putAgent",
+		Put,
+		"/v1/workspaces/{workspace_id}/runtimes/{runtime_id}/agents/{external_id}",
+		AGENTS,
+		A::Runtime,
+		R::Natural,
+		"Register or change an agent",
+	)
+	.notes("Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history.")
+	.body(of::<PutAgent>)
+	.ok(of::<Agent>)
+	.errors(&[E::InvalidState]),
+	op(
+		"updateAgent",
+		Patch,
+		"/v1/workspaces/{workspace_id}/agents/{agent_id}",
+		AGENTS,
+		A::AgentOwner,
+		R::KeyAndRevision,
+		"Stop or allow new offers to an agent",
+	)
+	.person()
+	.body(of::<UpdateAgent>)
+	.ok(of::<Agent>),
+	op(
+		"moveAgent",
+		Post,
+		"/v1/workspaces/{workspace_id}/agents/{agent_id}/move",
+		AGENTS,
+		A::AgentOwner,
+		R::Key,
+		"Move an agent to another runtime",
+	)
+	.person()
+	.notes("The agent keeps its id, history and open work. Its active runs end with `restart`, and the old runtime can no longer act for it.")
+	.body(of::<MoveAgent>)
+	.ok(of::<Agent>)
+	.errors(&[E::AlreadyExists, E::InvalidState]),
+	op(
+		"putAgentKey",
+		Put,
+		"/v1/workspaces/{workspace_id}/agents/{agent_id}/keys/{key_id}",
+		AGENTS,
+		A::AgentOwner,
+		R::Natural,
+		"Let a NyxID agent key sign in as this agent",
+	)
+	.person()
+	.notes("`key_id` is NyxID's id of the key, never the key itself. The key must belong to the agent's owner. An agent can have several, so a new key can be added before the old one is removed.")
+	.ok(of::<Agent>)
+	.errors(&[E::AlreadyExists, E::InvalidState]),
+	op(
+		"removeAgentKey",
+		Delete,
+		"/v1/workspaces/{workspace_id}/agents/{agent_id}/keys/{key_id}",
+		AGENTS,
+		A::AgentOwner,
+		R::Natural,
+		"Stop a NyxID agent key from signing in as this agent",
+	)
+	.person(),
+	op("listWorkItems", Get, "/v1/workspaces/{workspace_id}/work-items", WORK, A::Viewer, R::Safe, "List work items")
+		.query(of::<WorkItemQuery>)
+		.ok(of::<Page<WorkItem>>),
+	op("createWorkItem", Post, "/v1/workspaces/{workspace_id}/work-items", WORK, A::Member, R::Key, "Create a work item")
+		.notes("An agent may create children of a work item it holds. With `Acting-Run`, `parent_id` must be the work item of that run. A runtime needs `work_create` to create a root.")
+		.acting_run()
+		.body(of::<CreateWorkItem>)
+		.created(of::<WorkItem>)
+		.errors(&[E::LimitReached, E::DependencyCycle, E::InvalidState, E::NotIndependent]),
+	op("getWorkItem", Get, "/v1/workspaces/{workspace_id}/work-items/{work_item_id}", WORK, A::Viewer, R::Safe, "Read a work item")
+		.notes("`work_item_id` may also be the key, for example `OPS-42`.")
+		.ok(of::<WorkItem>),
+	op(
+		"listWorkItemHistory",
+		Get,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/history",
+		WORK,
+		A::Viewer,
+		R::Safe,
+		"List every change to a work item, oldest first",
+	)
+	.query(of::<PageQuery>)
+	.ok(of::<Page<HistoryEntry>>),
+	op(
+		"updateWorkItem",
+		Patch,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}",
+		WORK,
+		A::Planner,
+		R::KeyAndRevision,
+		"Change a work item's description or plan",
+	)
+	.acting_run()
+	.notes("The holder of the parent may also call this. Raising or removing a limit, or changing a review that is already set, needs a signed-in person.")
+	.body(of::<UpdateWorkItem>)
+	.ok(of::<WorkItem>)
+	.errors(&[E::InvalidState, E::NotIndependent, E::PersonRequired]),
+	op(
+		"startWorkItem",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/start",
+		WORK,
+		A::Planner,
+		R::Key,
+		"Move a work item from the backlog to the queue",
+	)
+	.acting_run()
+	.notes("The holder of the parent may also call this.")
+	.ok(of::<WorkItem>)
+	.errors(&[E::InvalidState]),
+	op(
+		"shelveWorkItem",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/shelve",
+		WORK,
+		A::Planner,
+		R::Key,
+		"Move a queued work item back to the backlog",
+	)
+	.ok(of::<WorkItem>)
+	.errors(&[E::InvalidState]),
+	op(
+		"assignWorkItem",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/assign",
+		WORK,
+		A::Planner,
+		R::Key,
+		"Assign or reassign a work item",
+	)
+	.acting_run()
+	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`.")
+	.body(of::<Assign>)
+	.ok(of::<WorkItem>)
+	.errors(&[E::InvalidState, E::NotIndependent, E::PersonRequired]),
+	op(
+		"declineWorkItem",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/decline",
+		WORK,
+		A::Member,
+		R::Key,
+		"Refuse an offered work item",
+	)
+	.notes("Only the assignee may decline.")
+	.body(of::<Decline>)
+	.ok(of::<WorkItem>)
+	.errors(&[E::InvalidState]),
+	op(
+		"resumeWorkItem",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/resume",
+		WORK,
+		A::Planner,
+		R::Key,
+		"End an authorization or time pause",
+	)
+	.notes("Only the runtime that paused, or a signed-in person. Refused while a decision is open.")
+	.body(of::<Resume>)
+	.ok(of::<WorkItem>)
+	.errors(&[E::InvalidState, E::StaleFence, E::PersonRequired]),
+	op(
+		"closeWorkItem",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/close",
+		WORK,
+		A::Planner,
+		R::Key,
+		"Cancel or reject a work item and its open descendants",
+	)
+	.acting_run()
+	.notes("The holder of the parent may also call this. While a decision is open on the work item it needs a signed-in person.")
+	.body(of::<Close>)
+	.ok(of::<WorkItem>)
+	.errors(&[E::InvalidState, E::PersonRequired]),
+	op(
+		"putBlocker",
+		Put,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/blockers/{blocker_id}",
+		WORK,
+		A::Planner,
+		R::Natural,
+		"Make a work item wait for another",
+	)
+	.acting_run()
+	.notes("The holder of the parent may also call this.")
+	.ok(of::<WorkItem>)
+	.errors(&[E::DependencyCycle, E::InvalidState]),
+	op(
+		"removeBlocker",
+		Delete,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/blockers/{blocker_id}",
+		WORK,
+		A::Planner,
+		R::Natural,
+		"Stop waiting for another work item",
+	)
+	.acting_run()
+	.notes("The holder of the parent may also call this. An agent may remove only a blocker that an agent added. While a decision is open it needs a signed-in person.")
+	.ok(of::<WorkItem>)
+	.errors(&[E::InvalidState, E::PersonRequired]),
+	op(
+		"watchWorkItem",
+		Put,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/watch",
+		WORK,
+		A::Viewer,
+		R::Natural,
+		"Get inbox entries when a work item finishes",
+	),
+	op(
+		"unwatchWorkItem",
+		Delete,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/watch",
+		WORK,
+		A::Viewer,
+		R::Natural,
+		"Stop watching a work item",
+	),
+	op(
+		"claimWorkItem",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/claim",
+		RUNS,
+		A::Member,
+		R::Key,
+		"Claim a work item and receive its briefing",
+	)
+	.notes("Exactly one claim succeeds for each offer. A person needs no `Acting-As` header. A repeat with the same key returns the briefing only while that run is active, and `stale_fence` after.")
+	.body(of::<Claim>)
+	.created(of::<Briefing>)
+	.errors(&[E::NotClaimable, E::StaleFence]),
+	op("listRuns", Get, "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/runs", RUNS, A::Viewer, R::Safe, "List a work item's runs")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<Run>>),
+	op("getRun", Get, "/v1/workspaces/{workspace_id}/runs/{run_id}", RUNS, A::Viewer, R::Safe, "Read a run").ok(of::<Run>),
+	op(
+		"heartbeatRun",
+		Post,
+		"/v1/workspaces/{workspace_id}/runs/{run_id}/heartbeat",
+		RUNS,
+		A::Holder,
+		R::Natural,
+		"Renew the lease and report progress and usage",
+	)
+	.notes("Usage is stored even if it uses up a limit. Then the run ends, and `state` in the response says so.")
+	.body(of::<Heartbeat>)
+	.ok(of::<Run>),
+	op("submitRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/submit", RUNS, A::Holder, R::Key, "Submit the result")
+		.notes("Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it.")
+		.body(of::<Submit>)
+		.ok(of::<WorkItem>)
+		.errors(&[E::OpenChildren]),
+	op("pauseRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/pause", RUNS, A::Holder, R::Key, "Stop until something happens")
+		.notes("If the wait is already over, the work item returns to the queue after 10 seconds.")
+		.body(of::<Pause>)
+		.ok(of::<WorkItem>),
+	op("handOffRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/hand-off", RUNS, A::Holder, R::Key, "Give the work to someone else")
+		.body(of::<HandOff>)
+		.ok(of::<WorkItem>)
+		.errors(&[E::LimitReached, E::NotIndependent]),
+	op("releaseRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/release", RUNS, A::Holder, R::Key, "Give the work back to the queue")
+		.body(of::<Release>)
+		.ok(of::<WorkItem>),
+	op("failRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/fail", RUNS, A::Holder, R::Key, "Report a failure")
+		.body(of::<Fail>)
+		.ok(of::<WorkItem>),
+	op("appendRunLog", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/log", RUNS, A::Holder, R::Natural, "Append to the run's log")
+		.notes("Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that.")
+		.body(of::<AppendLog>)
+		.ok(of::<LogPosition>),
+	op("listRunLog", Get, "/v1/workspaces/{workspace_id}/runs/{run_id}/log", RUNS, A::Viewer, R::Safe, "Read a run's log")
+		.query(of::<LogQuery>)
+		.ok(of::<LogSlice>),
+	op("streamRunLog", Get, "/v1/workspaces/{workspace_id}/runs/{run_id}/log/stream", RUNS, A::Viewer, R::Safe, "Follow a run's log")
+		.notes("The SSE `id` is the entry number. Reconnect with `Last-Event-ID`. The stream ends when the run does.")
+		.stream(of::<LogEntry>),
+	op(
+		"sendGuidance",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/guidance",
+		RUNS,
+		A::Planner,
+		R::Key,
+		"Steer work that is under way",
+	)
+	.body(of::<SendGuidance>)
+	.created(of::<Guidance>)
+	.errors(&[E::InvalidState]),
+	op(
+		"takeGuidance",
+		Post,
+		"/v1/workspaces/{workspace_id}/runs/{run_id}/guidance/{guidance_id}/take",
+		RUNS,
+		A::Holder,
+		R::Natural,
+		"Confirm that the agent has the guidance",
+	)
+	.notes("Call it after the agent received the text. Until then, later briefings repeat it.")
+	.ok(of::<Guidance>),
+	op(
+		"listGuidance",
+		Get,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/guidance",
+		RUNS,
+		A::Viewer,
+		R::Safe,
+		"List guidance, oldest first",
+	)
+	.query(of::<PageQuery>)
+	.ok(of::<Page<Guidance>>),
+	op("listAsks", Get, "/v1/workspaces/{workspace_id}/asks", ASKS, A::Viewer, R::Safe, "List asks")
+		.query(of::<AskQuery>)
+		.ok(of::<Page<Ask>>),
+	op("getAsk", Get, "/v1/workspaces/{workspace_id}/asks/{ask_id}", ASKS, A::Viewer, R::Safe, "Read an ask").ok(of::<Ask>),
+	op(
+		"createAsk",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/asks",
+		ASKS,
+		A::Member,
+		R::Key,
+		"Ask an agent or person a question",
+	)
+	.notes("An agent may ask only about a work item it holds. It then pauses on the ask, or keeps working. At a period limit the ask is refused and the run goes on.")
+	.acting_run()
+	.body(of::<CreateAsk>)
+	.created(of::<Ask>)
+	.errors(&[E::InvalidState, E::LimitReached]),
+	op("answerAsk", Post, "/v1/workspaces/{workspace_id}/asks/{ask_id}/answer", ASKS, A::Addressee, R::Key, "Answer an ask")
+		.body(of::<AnswerAsk>)
+		.ok(of::<Ask>)
+		.notes("An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit.")
+		.errors(&[E::AlreadyAnswered, E::NotIndependent, E::InvalidState, E::PersonRequired]),
+	op("cancelAsk", Post, "/v1/workspaces/{workspace_id}/asks/{ask_id}/cancel", ASKS, A::Planner, R::Key, "Withdraw a question")
+		.acting_run()
+		.notes("An agent that asked may also call this while it holds the work item. Only a `question` can be withdrawn.")
+		.ok(of::<Ask>)
+		.errors(&[E::InvalidState]),
+	op(
+		"listComments",
+		Get,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/comments",
+		TALK,
+		A::Viewer,
+		R::Safe,
+		"List comments, oldest first",
+	)
+	.query(of::<PageQuery>)
+	.ok(of::<Page<Comment>>),
+	op(
+		"createComment",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/comments",
+		TALK,
+		A::Member,
+		R::Key,
+		"Add a comment",
+	)
+	.acting_run()
+	.notes("An agent may comment on work that it holds, that its department received while it leads it, or that has an ask for it.")
+	.body(of::<CreateComment>)
+	.created(of::<Comment>),
+	op(
+		"listArtifacts",
+		Get,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/artifacts",
+		TALK,
+		A::Viewer,
+		R::Safe,
+		"List artifacts",
+	)
+	.query(of::<PageQuery>)
+	.ok(of::<Page<Artifact>>),
+	op(
+		"createArtifact",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/artifacts",
+		TALK,
+		A::Member,
+		R::Key,
+		"Add an artifact reference",
+	)
+	.acting_run()
+	.notes("An agent must hold the work item.")
+	.body(of::<NewArtifact>)
+	.created(of::<Artifact>)
+	.errors(&[E::InvalidState]),
+	op("listTriggers", Get, "/v1/workspaces/{workspace_id}/triggers", TRIGGERS, A::Viewer, R::Safe, "List triggers")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<Trigger>>),
+	op("createTrigger", Post, "/v1/workspaces/{workspace_id}/triggers", TRIGGERS, A::Member, R::Key, "Create a schedule or webhook")
+		.notes("The caller becomes the originator of every work item it creates.")
+		.person()
+		.body(of::<CreateTrigger>)
+		.created(of::<CreatedTrigger>),
+	op("getTrigger", Get, "/v1/workspaces/{workspace_id}/triggers/{trigger_id}", TRIGGERS, A::Viewer, R::Safe, "Read a trigger")
+		.ok(of::<Trigger>),
+	op(
+		"updateTrigger",
+		Patch,
+		"/v1/workspaces/{workspace_id}/triggers/{trigger_id}",
+		TRIGGERS,
+		A::Member,
+		R::KeyAndRevision,
+		"Change, enable or disable a trigger",
+	)	.person()
+
+	.notes("Only the originator or an admin may call this.")
+	.body(of::<UpdateTrigger>)
+	.ok(of::<Trigger>)
+	.errors(&[E::InvalidState]),
+	op(
+		"rotateTriggerSecret",
+		Post,
+		"/v1/workspaces/{workspace_id}/triggers/{trigger_id}/rotate-secret",
+		TRIGGERS,
+		A::Member,
+		R::Key,
+		"Replace a webhook's signing secret",
+	)	.person()
+
+	.notes("Only the originator or an admin may call this.")
+	.body(of::<RotateSecret>)
+	.ok(of::<IssuedSecret>)
+	.errors(&[E::InvalidState]),
+	op("receiveHook", Post, "/v1/hooks/{trigger_id}", TRIGGERS, A::Signed, R::Natural, "Fire a webhook trigger")
+		.notes("Signed as described in the signing document. A repeated `webhook-id` returns the first firing.")
+		.body(of::<HookPayload>)
+		.ok(of::<Firing>)
+		.errors(&[E::NotFound]),
+	op("listEvents", Get, "/v1/workspaces/{workspace_id}/events", EVENTS, A::Viewer, R::Safe, "Read events in order")
+		.notes("For recovery and history. Live consumers use a stream or push.")
+		.query(of::<EventQuery>)
+		.ok(of::<EventSlice>),
+	op("streamEvents", Get, "/v1/workspaces/{workspace_id}/events/stream", EVENTS, A::Viewer, R::Safe, "Follow one workspace")
+		.notes("For user interfaces. The SSE `id` is the event's `sequence`. Reconnect with `Last-Event-ID`, or start with `after`.")
+		.query(of::<EventQuery>)
+		.stream(of::<crate::event::Event>),
+	op("streamRuntimeEvents", Get, "/v1/runtimes/{runtime_id}/events/stream", EVENTS, A::Runtime, R::Safe, "Follow every connected workspace")
+		.notes("For runtimes with `stream` delivery. Starts after each workspace's acknowledged position. A new stream closes the previous one. The `Stream-Id` response header names it.")
+		.stream(of::<crate::event::Event>)
+		.errors(&[E::InvalidState]),
+	op("acknowledgeEvents", Post, "/v1/runtimes/{runtime_id}/events/acknowledge", EVENTS, A::Runtime, R::Natural, "Record what a stream has processed")
+		.body(of::<Acknowledge>)
+		.ok(of::<Connection>)
+		.errors(&[E::InvalidState]),
+	op("receiveIdentityEvent", Post, "/v1/identity/events", OPERATIONS_TAG, A::Signed, R::Natural, "Forget what NyxID says has changed")
+		.notes("Only NyxID can sign it. The answer comes after the clear is stored, so NyxID can repeat a call that got no answer.")
+		.body(of::<IdentityEvent>),
+	op("clearIdentity", Post, "/v1/admin/identity-clears", OPERATIONS_TAG, A::Operator, R::Key, "Forget cached sign-in data by hand")
+		.person()
+		.notes("Clears one user, one organization or everything on every replica, and writes an audit record.")
+		.body(of::<ClearIdentity>),
+	op("listOperatorAudit", Get, "/v1/admin/audit", OPERATIONS_TAG, A::Operator, R::Safe, "List what platform administrators did, newest first")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<AuditRecord>>),
+	op("getHealth", Get, "/healthz", OPERATIONS_TAG, A::Public, R::Safe, "Report that the process serves requests"),
+	op("getReadiness", Get, "/readyz", OPERATIONS_TAG, A::Public, R::Safe, "Report that the service can do work")
+		.notes("Answers 503 while draining or when the database does not answer.")
+		.ok(of::<Readiness>),
+];
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct EventQuery {
+	/// Return events after this position. Defaults to the start for a list and to now for a stream.
+	pub after: Option<Sequence>,
+	/// Only events about this work item.
+	pub work_item_id: Option<crate::ids::WorkItemId>,
+	/// For the list only.
+	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
+	pub limit: Option<u32>,
+}

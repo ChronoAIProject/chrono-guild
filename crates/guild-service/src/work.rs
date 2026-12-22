@@ -1,0 +1,1393 @@
+//! Work items and runs: the rules that decide who may hold what, and what happens next.
+
+use std::collections::BTreeSet;
+
+use guild_contract::{
+	ask::*,
+	common::*,
+	error::ErrorCode,
+	event::*,
+	ids::*,
+	lifecycle::{self, Cause, Status},
+	org::*,
+	runtime::*,
+	work::*,
+};
+use serde_json::Value;
+
+use crate::{
+	cx::{Cx, Reply, Who},
+	docs::*,
+	fault::{Fault, not_found, refuse},
+	org::{forbidden, next},
+	store::Query,
+};
+
+/// An offer that nobody claimed is sent again after this long.
+const REPEAT_OFFER_MS: i64 = 300_000;
+const RETURN_DELAY_SECONDS: i64 = 10;
+const DEFAULT_LEASE_SECONDS: u32 = 120;
+const MAX_JSON_BYTES: usize = 65_536;
+
+fn retry_delay_seconds(attempts: u32) -> i64 {
+	match attempts {
+		0 | 1 => 10,
+		2 => 60,
+		_ => 300,
+	}
+}
+
+/// What the current build does not do yet. A caller learns it at once, instead of from work that
+/// silently behaves differently.
+fn not_built(what: &str) -> Fault {
+	Fault::field("", format!("This build serves the core set only. It has no {what} yet."))
+}
+
+impl Cx<'_> {
+	pub async fn item(&mut self, id: &WorkItemId) -> Result<ItemDoc, Fault> {
+		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
+	}
+
+	pub async fn agent(&mut self, id: &AgentId) -> Result<AgentDoc, Fault> {
+		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
+	}
+
+	async fn run(&mut self, id: &RunId) -> Result<RunDoc, Fault> {
+		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
+	}
+
+	/// Finds the work item in the path, by id or key, if the caller may see it.
+	async fn visible_item(&mut self, who: &Who) -> Result<ItemDoc, Fault> {
+		let name = self.segment("work_item_id");
+		let doc = match WorkItemId::try_from(name.to_owned()) {
+			Ok(id) => self.item(&id).await?,
+			Err(_) => {
+				let key = within(&self.workspace_id(), name);
+				let found: Vec<ItemDoc> = self.tx.find(Query::default().is("key", key)).await?;
+				found.into_iter().next().ok_or_else(not_found)?
+			}
+		};
+		if self.may_see(who, &doc).await? { Ok(doc) } else { Err(not_found()) }
+	}
+
+	async fn may_see(&mut self, who: &Who, doc: &ItemDoc) -> Result<bool, Fault> {
+		let Some(connection) = who.connection() else { return Ok(true) };
+		if connection.scopes.contains(&Scope::WorkspaceRead) {
+			return Ok(true);
+		}
+		let own = self.own_agents(who).await?;
+		if own.iter().any(|id| doc.involved.contains(id)) {
+			return Ok(true);
+		}
+		Ok(self.parent_holder(&doc.item).await?.is_some_and(|id| own.contains(&id)))
+	}
+
+	/// A work item that a request names. One that the caller may not see looks like one that is not there.
+	async fn seen(&mut self, who: &Who, id: &WorkItemId, field: &str) -> Result<ItemDoc, Fault> {
+		let missing = || Fault::field(field, "is not a work item you can see");
+		let doc =
+			self.item(id).await.map_err(|fault| if matches!(fault, Fault::Refused(_)) { missing() } else { fault })?;
+		if self.may_see(who, &doc).await? { Ok(doc) } else { Err(missing()) }
+	}
+
+	/// The agents that the caller speaks for. An agent speaks only for itself.
+	async fn own_agents(&mut self, who: &Who) -> Result<BTreeSet<String>, Fault> {
+		match who {
+			Who::Member(_) => Ok(BTreeSet::new()),
+			Who::Agent(agent, _) => Ok(BTreeSet::from([agent.id.to_string()])),
+			Who::Runtime(connection) => {
+				let key = within(&self.workspace_id(), &connection.runtime_id);
+				let agents: Vec<AgentDoc> = self.tx.find(Query::default().is("runtime", key)).await?;
+				Ok(agents.into_iter().map(|d| d.agent.id.to_string()).collect())
+			}
+		}
+	}
+
+	async fn parent_holder(&mut self, item: &WorkItem) -> Result<Option<String>, Fault> {
+		let Some(parent) = &item.parent_id else { return Ok(None) };
+		let Some(run) = self.item(parent).await?.item.run_id else { return Ok(None) };
+		Ok(Some(party_id(&self.run(&run).await?.run.holder).to_owned()))
+	}
+
+	fn state_of(item: &WorkItem) -> WorkState {
+		WorkState {
+			id: item.id.clone(),
+			key: item.key.clone(),
+			revision: item.revision,
+			status: item.status,
+			root_id: item.root_id.clone(),
+			parent_id: item.parent_id.clone(),
+			department_id: item.department_id.clone(),
+			project_id: item.project_id.clone(),
+			assignee: item.assignee.clone(),
+			originator: item.originator.clone(),
+			priority: item.priority,
+		}
+	}
+
+	async fn emit_about(&mut self, doc: &ItemDoc, body: EventBody) -> Result<Sequence, Fault> {
+		let mut visible = doc.involved.clone();
+		visible.extend(self.parent_holder(&doc.item).await?);
+		self.emit(doc.item.id.as_str(), visible, body).await
+	}
+
+	async fn record(
+		&mut self,
+		doc: &ItemDoc,
+		sequence: Sequence,
+		part: u32,
+		change: HistoryChange,
+		note: Option<String>,
+	) -> Result<(), Fault> {
+		let entry = HistoryEntry {
+			sequence,
+			at: self.time(),
+			actor: self.actor.clone(),
+			run_id: doc.item.run_id.clone(),
+			change,
+			note: note.filter(|n| !n.is_empty()),
+		};
+		let doc = HistoryDoc { workspace_id: self.workspace_id(), work_item_id: doc.item.id.clone(), part, entry };
+		self.tx.put(&doc).await
+	}
+
+	/// Stores a change that is not a status change.
+	pub async fn edited(&mut self, doc: &mut ItemDoc, field: &str) -> Result<(), Fault> {
+		let old = self.item(&doc.item.id).await?;
+		doc.item.revision = next(doc.item.revision);
+		doc.item.updated_at = self.time();
+		self.tx.put(doc).await?;
+		let body = WorkUpdated { work_item: Self::state_of(&doc.item), fields: vec![field.to_owned()] };
+		let sequence = self.emit_about(doc, EventBody::WorkItemUpdated(body)).await?;
+		let value = |doc: &ItemDoc| serde_json::to_value(&doc.item).map(|v| v[field].clone()).unwrap_or(Value::Null);
+		let change = HistoryChange::Edited { field: field.to_owned(), before: value(&old), after: value(doc) };
+		self.record(doc, sequence, 0, change, None).await?;
+		self.recheck.insert(crate::store::Doc::key(doc));
+		Ok(())
+	}
+
+	/// Moves the work item, tells everyone, and lines up whatever depends on it.
+	pub async fn go(&mut self, doc: &mut ItemDoc, cause: Cause, note: Option<String>) -> Result<(), Fault> {
+		let from = doc.item.status;
+		let to = lifecycle::next(from, cause).map_err(|code| {
+			refuse(code, format!("A work item that is `{}` cannot do this.", word(from))).current(from)
+		})?;
+		// The run that ended or began is still in place while the event is made.
+		let run = match &doc.item.run_id {
+			Some(id) => Some(self.run(id).await?.run),
+			None => None,
+		};
+		let item = &mut doc.item;
+		item.status = to;
+		item.revision = next(item.revision);
+		item.updated_at = Timestamp(self.now);
+		item.closed_at = to.is_terminal().then_some(Timestamp(self.now));
+		if to != Status::Waiting {
+			item.waiting_for = None;
+		}
+		// Every arrival in the queue is a new offer, even to the same agent.
+		item.holds.clear();
+		doc.candidates.clear();
+		doc.wake_ms = None;
+		doc.offered_since_ms = None;
+		let failure_code =
+			run.as_ref().and_then(|r| r.failure.clone()).or_else(|| doc.item.failure.clone()).map(|f| f.code);
+		let moved = WorkMoved {
+			work_item: Self::state_of(&doc.item),
+			from,
+			cause,
+			run: run.as_ref().map(summary),
+			waiting_for: doc.item.waiting_for.as_ref().map(|w| match w {
+				WaitFor::Asks { .. } => WaitKind::Asks,
+				WaitFor::Children => WaitKind::Children,
+				WaitFor::Authorization { .. } => WaitKind::Authorization,
+				WaitFor::Time { .. } => WaitKind::Time,
+				WaitFor::Decision { .. } => WaitKind::Decision,
+				WaitFor::Unknown => WaitKind::Unknown,
+			}),
+			failure_code,
+		};
+		let sequence = self.emit_about(doc, EventBody::WorkItemMoved(moved)).await?;
+		let note_below = note.clone();
+		self.record(doc, sequence, 0, HistoryChange::Moved { from, cause, to }, note).await?;
+		if to != Status::Working {
+			doc.item.run_id = None;
+		}
+		self.tx.put(doc).await?;
+		self.recheck.insert(crate::store::Doc::key(doc));
+		if to.is_terminal() {
+			self.close_rest(doc, note_below).await?;
+			let waiting: Vec<ItemDoc> = self.tx.find(Query::default().is("blocker", doc.item.id.as_str())).await?;
+			self.recheck.extend(waiting.iter().map(crate::store::Doc::key));
+		}
+		Ok(())
+	}
+
+	/// Whatever closed the work item also ends its open asks and everything below it.
+	async fn close_rest(&mut self, doc: &ItemDoc, note: Option<String>) -> Result<(), Fault> {
+		let asks: Vec<AskDoc> = self.tx.find(Query::default().is("item", doc.item.id.as_str())).await?;
+		for mut ask in asks.into_iter().filter(|a| a.ask.state == AskState::Open) {
+			ask.ask.state = AskState::Canceled;
+			ask.ask.revision = next(ask.ask.revision);
+			self.tx.put(&ask).await?;
+			self.emit_about(doc, EventBody::AskCanceled(ask_changed(&ask.ask))).await?;
+		}
+		let children = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
+		for child in self.tx.find::<ItemDoc>(children).await? {
+			Box::pin(self.close(child, Cause::Cancel, note.clone())).await?;
+		}
+		Ok(())
+	}
+
+	/// Closes the work item and everything below it.
+	async fn close(&mut self, mut doc: ItemDoc, cause: Cause, note: Option<String>) -> Result<(), Fault> {
+		if doc.item.run_id.is_some() {
+			self.end_run(&mut doc, RunState::Revoked, |_| {}).await?;
+		}
+		self.go(&mut doc, cause, note).await
+	}
+
+	/// Ends the active run and gives its agent room again. The caller then moves the work item.
+	pub async fn end_run(
+		&mut self,
+		doc: &mut ItemDoc,
+		state: RunState,
+		change: impl FnOnce(&mut Run),
+	) -> Result<Run, Fault> {
+		let id = doc.item.run_id.clone().ok_or_else(|| Fault::Internal("the work item has no run".into()))?;
+		let mut run = self.run(&id).await?;
+		run.run.state = state;
+		run.run.ended_at = Some(self.time());
+		change(&mut run.run);
+		self.tx.put(&run).await?;
+		if let Party::Agent(id) = &run.run.holder {
+			let mut agent = self.agent(id).await?;
+			agent.agent.active_runs = agent.agent.active_runs.saturating_sub(1);
+			self.tx.put(&agent).await?;
+			self.recheck_queue_of(id).await?;
+		}
+		Ok(run.run)
+	}
+
+	pub async fn recheck_queue_of(&mut self, agent: &AgentId) -> Result<(), Fault> {
+		let queued: Vec<ItemDoc> = self.tx.find(Query::default().is("queued_for", agent.as_str())).await?;
+		self.recheck.extend(queued.iter().map(crate::store::Doc::key));
+		Ok(())
+	}
+
+	/// Decides for every touched work item whether it is on offer. Higher priority goes first.
+	pub async fn settle_all(&mut self) -> Result<(), Fault> {
+		while !self.recheck.is_empty() {
+			let mut docs = Vec::new();
+			for key in std::mem::take(&mut self.recheck) {
+				docs.extend(self.tx.get::<ItemDoc>(&key).await?);
+			}
+			docs.sort_by_key(|d| (std::cmp::Reverse(d.item.priority), d.item.id.clone()));
+			for mut doc in docs {
+				if doc.item.status == Status::Queued {
+					self.settle(&mut doc).await?;
+				}
+			}
+		}
+		Ok(())
+	}
+
+	async fn settle(&mut self, doc: &mut ItemDoc) -> Result<(), Fault> {
+		let mut holds = Vec::new();
+		let mut failed = false;
+		for blocker in doc.item.blocked_by.clone() {
+			let status = self.item(&blocker).await?.item.status;
+			failed |= status.is_terminal() && status != Status::Completed;
+			if status != Status::Completed && !holds.contains(&Hold::Blocked) {
+				holds.push(Hold::Blocked);
+			}
+		}
+		if failed {
+			return self.stop(doc, Cause::BlockerFailed, StopReason::BlockerFailed, None).await;
+		}
+		if doc.assignee_gone {
+			doc.assignee_gone = false;
+			return self.stop(doc, Cause::AssigneeGone, StopReason::AssigneeGone, None).await;
+		}
+		let not_before = doc.item.not_before.map_or(0, |t| t.0.as_millisecond()).max(doc.ready_ms);
+		if not_before > self.now_ms() {
+			holds.push(Hold::NotBefore);
+		}
+		if self.spent(doc).await? {
+			holds.push(Hold::Limit);
+		}
+		let mut switched_off = false;
+		match &doc.item.assignee {
+			None | Some(Assignee::Department(_)) => holds.push(Hold::Unrouted),
+			Some(Assignee::Member(_)) => {}
+			Some(Assignee::Agent(id)) => {
+				let agent = self.agent(id).await?.agent;
+				switched_off = !agent.enabled || agent.state != AgentState::Active || !self.can_work(&agent).await?;
+				if switched_off || agent.active_runs >= agent.max_concurrent_runs {
+					holds.push(Hold::Capacity);
+				}
+			}
+		}
+		let candidates: Vec<Party> = match &doc.item.assignee {
+			_ if !holds.is_empty() => vec![],
+			Some(Assignee::Agent(id)) => vec![Party::Agent(id.clone())],
+			Some(Assignee::Member(id)) => vec![Party::Member(id.clone())],
+			_ => vec![],
+		};
+		let agents_only = candidates.iter().all(|c| matches!(c, Party::Agent(_)));
+		let now = self.now_ms();
+		let due = doc.wake_ms.is_some_and(|wake| wake <= now);
+		let unclaimed_after = i64::from(self.limits(&doc.item).await?.max_unclaimed_seconds.unwrap_or(u32::MAX)) * 1000;
+		let runs_out = agents_only && !candidates.is_empty() || switched_off && holds == [Hold::Capacity];
+		if runs_out && doc.offered_since_ms.is_some_and(|since| now - since >= unclaimed_after) {
+			return self.stop(doc, Cause::Unclaimed, StopReason::Unclaimed, None).await;
+		}
+		let offer = !candidates.is_empty() && (doc.candidates != candidates || due);
+		let changed = offer || doc.item.holds != holds || doc.candidates != candidates;
+		let wake = if holds.contains(&Hold::NotBefore) {
+			Some(not_before)
+		} else if !runs_out {
+			None
+		} else if candidates.is_empty() {
+			Some(doc.offered_since_ms.unwrap_or(now) + unclaimed_after)
+		} else if offer {
+			Some(now + REPEAT_OFFER_MS.min(unclaimed_after))
+		} else {
+			doc.wake_ms
+		};
+		if !changed && wake == doc.wake_ms {
+			return Ok(());
+		}
+		doc.wake_ms = wake;
+		doc.item.holds = holds;
+		doc.offered_since_ms = if runs_out { doc.offered_since_ms.or(Some(now)) } else { None };
+		doc.involved.extend(candidates.iter().map(|c| party_id(c).to_owned()));
+		doc.candidates = candidates.clone();
+		if offer {
+			doc.offer += 1;
+			let body = WorkOffered { work_item: Self::state_of(&doc.item), candidates, offer: doc.offer };
+			self.emit_about(doc, EventBody::WorkItemOffered(body)).await?;
+		}
+		self.tx.put(doc).await
+	}
+
+	/// Stops the work item and asks a person. The active run, if any, has already ended.
+	async fn stop(
+		&mut self,
+		doc: &mut ItemDoc,
+		cause: Cause,
+		reason: StopReason,
+		detail: Option<String>,
+	) -> Result<(), Fault> {
+		let originator = self.member(&doc.item.originator).await?.filter(|m| m.active && m.role >= Role::Member);
+		let to = originator.map_or_else(|| self.workspace().workspace.escalation_contact.clone(), |m| m.id);
+		let mut options = vec![Choice::Reassign, Choice::Cancel];
+		if reason != StopReason::AssigneeGone {
+			options.insert(0, Choice::Continue);
+		}
+		if doc.item.result.is_some() {
+			options.push(Choice::Accept);
+		}
+		let ask = Ask {
+			id: self.id(),
+			revision: Revision(1),
+			work_item_id: doc.item.id.clone(),
+			from: Actor::System,
+			to: Party::Member(to),
+			body: AskBody::Decision { reason, options, detail },
+			state: AskState::Open,
+			answer: None,
+			answered_by: None,
+			escalates_at: None,
+			escalated_from: None,
+			created_at: self.time(),
+			answered_at: None,
+		};
+		self.tx.put(&AskDoc { workspace_id: self.workspace_id(), ask: ask.clone() }).await?;
+		self.emit_about(doc, EventBody::AskCreated(ask_changed(&ask))).await?;
+		doc.item.waiting_for = Some(WaitFor::Decision { ask_id: ask.id });
+		if reason == StopReason::SpendPerRoot {
+			self.hold_tree(doc).await?;
+		}
+		self.go(doc, cause, None).await
+	}
+
+	/// The root's spend is used up, so nothing under it may start. People are told once.
+	async fn hold_tree(&mut self, doc: &mut ItemDoc) -> Result<(), Fault> {
+		self.recheck_tree(&doc.item.root_id).await?;
+		let root = self.other_root(doc).await?;
+		let about = root.as_ref().unwrap_or(doc);
+		if about.spend_notices > passes(about, StopReason::SpendPerRoot) {
+			return Ok(());
+		}
+		let body = LimitUsedUp {
+			reason: StopReason::SpendPerRoot,
+			root_id: Some(about.item.id.clone()),
+			department_id: None,
+			resets_at: None,
+		};
+		self.emit_about(about, EventBody::LimitReached(body)).await?;
+		match root {
+			Some(mut root) => {
+				root.spend_notices += 1;
+				self.tx.put(&root).await
+			}
+			None => {
+				doc.spend_notices += 1;
+				Ok(())
+			}
+		}
+	}
+
+	async fn recheck_tree(&mut self, root: &WorkItemId) -> Result<(), Fault> {
+		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", root.as_str())).await?;
+		self.recheck.extend(tree.iter().map(crate::store::Doc::key));
+		Ok(())
+	}
+
+	/// The root, unless the work item is one itself.
+	async fn other_root(&mut self, doc: &ItemDoc) -> Result<Option<ItemDoc>, Fault> {
+		if doc.item.root_id == doc.item.id { Ok(None) } else { self.item(&doc.item.root_id).await.map(Some) }
+	}
+
+	/// The lowest ceiling among the workspace and every ancestor.
+	async fn limits(&mut self, item: &WorkItem) -> Result<Limits, Fault> {
+		let mut limits = self.workspace().workspace.limits.ceilings.clone();
+		fill(&mut limits, &WorkspaceLimits::DEFAULTS.ceilings);
+		let mut at = Some(item.clone());
+		while let Some(item) = at {
+			lower(&mut limits, &item.limits);
+			at = match &item.parent_id {
+				Some(parent) => Some(self.item(parent).await?.item),
+				None => None,
+			};
+		}
+		Ok(limits)
+	}
+
+	/// The run that the caller names and holds, with its fence.
+	async fn held(&mut self) -> Result<(Who, RunDoc, ItemDoc), Fault> {
+		let who = self.enter().await?;
+		let fence = self.header("fencing-token");
+		let fence = fence.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`Fencing-Token` is required."))?;
+		let fence: u64 = fence.parse().map_err(|_| Fault::field("Fencing-Token", "is not a number"))?;
+		let run = self.run(&self.path_id("run_id")?).await?;
+		let item = self.item(&run.run.work_item_id).await?;
+		if who.party().as_ref() != Some(&run.run.holder) {
+			let seen = self.may_see(&who, &item).await?;
+			return Err(if seen { forbidden("Someone else holds this run.") } else { not_found() });
+		}
+		if run.run.state != RunState::Active || run.run.fence.0 != fence {
+			return Err(stale(&run.run));
+		}
+		Ok((who, run, item))
+	}
+
+	/// The work item that the calling agent holds, proved by `Acting-Run`.
+	async fn acting(&mut self, agent: &Agent) -> Result<Option<ItemDoc>, Fault> {
+		let Some(id) = self.header("acting-run") else { return Ok(None) };
+		let id = RunId::try_from(id.to_owned()).map_err(|_| Fault::field("Acting-Run", "is not a run id"))?;
+		let run = self.run(&id).await?;
+		if run.run.holder != Party::Agent(agent.id.clone()) {
+			return Err(not_found());
+		}
+		if run.run.state != RunState::Active {
+			return Err(stale(&run.run));
+		}
+		Ok(Some(self.item(&run.run.work_item_id).await?))
+	}
+
+	/// Whether this person may start the agent.
+	async fn allows(&mut self, agent: &Agent, person: &MemberId) -> Result<bool, Fault> {
+		let Some(member) = self.member(person).await?.filter(|m| m.active) else { return Ok(false) };
+		Ok(match (&agent.access, &agent.owner) {
+			(AgentAccess::Workspace, _) => true,
+			(_, AgentOwner::Member(owner)) => *owner == member.id,
+			(_, AgentOwner::Workspace) => member.role >= Role::Admin,
+		})
+	}
+
+	async fn check_assignee(&mut self, who: &Who, originator: &MemberId, assignee: &Assignee) -> Result<(), Fault> {
+		let missing = || Fault::field("/assignee/id", "is not an active agent or member of this workspace");
+		let id = match assignee {
+			Assignee::Department(_) => return Err(not_built("departments")),
+			Assignee::Member(id) => {
+				let member = self.member(id).await?.filter(|m| m.active && m.role >= Role::Member);
+				return member.map(|_| ()).ok_or_else(missing);
+			}
+			Assignee::Agent(id) => id,
+		};
+		let doc: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
+		let agent = doc.map(|d| d.agent).filter(|a| a.state != AgentState::Archived).ok_or_else(missing)?;
+		let giver = match who {
+			Who::Member(member) => self.allows(&agent, &member.id).await?,
+			Who::Agent(giver, _) => match &giver.owner {
+				AgentOwner::Member(owner) => self.allows(&agent, owner).await?,
+				AgentOwner::Workspace => agent.access == AgentAccess::Workspace || agent.owner == AgentOwner::Workspace,
+			},
+			Who::Runtime(connection) => {
+				agent.runtime_id == connection.runtime_id || agent.access == AgentAccess::Workspace
+			}
+		};
+		if giver && self.allows(&agent, originator).await? {
+			return Ok(());
+		}
+		Err(forbidden("The agent's `access` does not allow this person to give it work."))
+	}
+
+	/// Adds what the holder reported. Totals never go down, so a late report changes nothing.
+	fn count(item: &mut WorkItem, run: &mut Run, usage: Option<Usage>) {
+		let Some(new) = usage else { return };
+		let add = |total: &mut u64, old: &mut u64, new: u64| {
+			*total = total.saturating_add(new.saturating_sub(*old));
+			*old = new.max(*old);
+		};
+		add(&mut item.usage.input_tokens, &mut run.usage.input_tokens, new.input_tokens);
+		add(&mut item.usage.output_tokens, &mut run.usage.output_tokens, new.output_tokens);
+		add(&mut item.usage.spend_micros, &mut run.usage.spend_micros, new.spend_micros);
+	}
+
+	/// Stores the last report of a run that is about to end.
+	async fn report(&mut self, doc: &mut ItemDoc, mut run: RunDoc, usage: Option<Usage>) -> Result<(), Fault> {
+		Self::count(&mut doc.item, &mut run.run, usage);
+		self.tx.put(&run).await
+	}
+
+	async fn spent(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
+		let Some(most) = self.limits(&doc.item).await?.max_spend_micros_per_root else { return Ok(false) };
+		let root = self.other_root(doc).await?;
+		let allowed = passes(root.as_ref().unwrap_or(doc), StopReason::SpendPerRoot);
+		let most = most.saturating_mul(1 + u64::from(allowed));
+		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", doc.item.root_id.as_str())).await?;
+		let others = tree.iter().filter(|d| d.item.id != doc.item.id).map(|d| d.item.usage.spend_micros);
+		Ok(others.fold(doc.item.usage.spend_micros, u64::saturating_add) >= most)
+	}
+
+	/// Queues the next attempt, or stops when there were enough.
+	pub async fn again(
+		&mut self,
+		doc: &mut ItemDoc,
+		cause: Cause,
+		counts: bool,
+		note: Option<String>,
+	) -> Result<(), Fault> {
+		let limits = self.limits(&doc.item).await?;
+		let (count, most, reason) = if counts {
+			doc.item.attempts += 1;
+			(doc.item.attempts, limits.max_attempts, StopReason::Attempts)
+		} else {
+			doc.item.returns += 1;
+			(doc.item.returns, limits.max_returns, StopReason::Returns)
+		};
+		if most.is_some_and(|most| count >= most.saturating_mul(1 + passes(doc, reason))) {
+			return self.stop(doc, Cause::LimitReached, reason, note).await;
+		}
+		let delay = if counts { retry_delay_seconds(doc.item.attempts) } else { RETURN_DELAY_SECONDS };
+		doc.ready_ms = self.now_ms() + delay * 1000;
+		self.go(doc, cause, note).await
+	}
+
+	async fn item_reply(&mut self, status: u16, id: &WorkItemId) -> Result<Reply, Fault> {
+		self.settle_all().await?;
+		Reply::json(status, &self.item(id).await?.item)
+	}
+
+	/// Called by the background worker when a lease has run out.
+	pub async fn expire(&mut self, run: &RunDoc) -> Result<(), Fault> {
+		let mut doc = self.item(&run.run.work_item_id).await?;
+		self.end_run(&mut doc, RunState::Expired, |_| {}).await?;
+		self.again(&mut doc, Cause::LeaseExpired, true, None).await
+	}
+}
+
+fn passes(doc: &ItemDoc, reason: StopReason) -> u32 {
+	doc.passes.get(&word(reason)).copied().unwrap_or(0)
+}
+
+/// The ask that the work item waits for, if Guild stopped it.
+fn open_decision(item: &WorkItem) -> Option<&AskId> {
+	match &item.waiting_for {
+		Some(WaitFor::Decision { ask_id }) => Some(ask_id),
+		_ => None,
+	}
+}
+
+fn stale(run: &Run) -> Fault {
+	refuse(ErrorCode::StaleFence, format!("The run is `{}`.", word(run.state))).current(run.state)
+}
+
+fn summary(run: &Run) -> RunSummary {
+	RunSummary {
+		id: run.id.clone(),
+		fence: run.fence,
+		holder: run.holder.clone(),
+		runtime_id: run.runtime_id.clone(),
+		state: run.state,
+		usage: run.usage,
+	}
+}
+
+fn ask_changed(ask: &Ask) -> AskChanged {
+	let (kind, stop_reason) = match &ask.body {
+		AskBody::Question { .. } => (AskKind::Question, None),
+		AskBody::Review { .. } => (AskKind::Review, None),
+		AskBody::Routing { .. } => (AskKind::Routing, None),
+		AskBody::Decision { reason, .. } => (AskKind::Decision, Some(*reason)),
+		AskBody::Unknown => (AskKind::Unknown, None),
+	};
+	AskChanged {
+		id: ask.id.clone(),
+		revision: ask.revision,
+		work_item_id: ask.work_item_id.clone(),
+		kind,
+		state: ask.state,
+		from: ask.from.clone(),
+		to: ask.to.clone(),
+		answered_by: ask.answered_by.clone(),
+		escalated_from: ask.escalated_from.clone(),
+		stop_reason,
+	}
+}
+
+macro_rules! each_limit {
+	($into:ident, $from:ident, $join:expr) => {{
+		let Limits {
+			max_depth,
+			max_children,
+			max_descendants,
+			max_handoffs,
+			max_revisions,
+			max_attempts,
+			max_returns,
+			max_unclaimed_seconds,
+			max_runs_per_period,
+			max_spend_micros_per_period,
+			max_spend_micros_per_root,
+		} = $from;
+		$into.max_depth = $join($into.max_depth.map(u64::from), max_depth.map(u64::from)).map(|n| n as u32);
+		$into.max_children = $join($into.max_children.map(u64::from), max_children.map(u64::from)).map(|n| n as u32);
+		$into.max_descendants =
+			$join($into.max_descendants.map(u64::from), max_descendants.map(u64::from)).map(|n| n as u32);
+		$into.max_handoffs = $join($into.max_handoffs.map(u64::from), max_handoffs.map(u64::from)).map(|n| n as u32);
+		$into.max_revisions = $join($into.max_revisions.map(u64::from), max_revisions.map(u64::from)).map(|n| n as u32);
+		$into.max_attempts = $join($into.max_attempts.map(u64::from), max_attempts.map(u64::from)).map(|n| n as u32);
+		$into.max_returns = $join($into.max_returns.map(u64::from), max_returns.map(u64::from)).map(|n| n as u32);
+		$into.max_unclaimed_seconds =
+			$join($into.max_unclaimed_seconds.map(u64::from), max_unclaimed_seconds.map(u64::from)).map(|n| n as u32);
+		$into.max_runs_per_period =
+			$join($into.max_runs_per_period.map(u64::from), max_runs_per_period.map(u64::from)).map(|n| n as u32);
+		$into.max_spend_micros_per_period = $join($into.max_spend_micros_per_period, *max_spend_micros_per_period);
+		$into.max_spend_micros_per_root = $join($into.max_spend_micros_per_root, *max_spend_micros_per_root);
+	}};
+}
+
+fn fill(into: &mut Limits, from: &Limits) {
+	each_limit!(into, from, |a: Option<u64>, b: Option<u64>| a.or(b));
+}
+
+fn lower(into: &mut Limits, from: &Limits) {
+	each_limit!(into, from, |a: Option<u64>, b: Option<u64>| a.into_iter().chain(b).min());
+}
+
+fn small(field: &str, value: Option<&Value>) -> Result<(), Fault> {
+	match value.map(|v| v.to_string().len()) {
+		Some(size) if size > MAX_JSON_BYTES => {
+			Err(refuse(ErrorCode::PayloadTooLarge, format!("`{field}` is over 64 KiB.")))
+		}
+		_ => Ok(()),
+	}
+}
+
+/// An address that carries a password would hand it to everyone who can read the record.
+pub fn clean_address(field: &str, uri: &str) -> Result<(), Fault> {
+	match url::Url::parse(uri) {
+		Ok(url) if url.username().is_empty() && url.password().is_none() => Ok(()),
+		Ok(_) => Err(Fault::field(field, "must not contain credentials")),
+		Err(_) => Err(Fault::field(field, "is not a URI")),
+	}
+}
+
+pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let wanted: CreateWorkItem = cx.body()?;
+	if cx.workspace().workspace.state == Lifecycle::Archived {
+		return Err(refuse(ErrorCode::InvalidState, "The workspace is archived."));
+	}
+	if wanted.review != ReviewPolicy::None {
+		return Err(not_built("reviews"));
+	}
+	if wanted.department_id.is_some() {
+		return Err(not_built("departments"));
+	}
+	if wanted.project_id.is_some() {
+		return Err(not_built("projects"));
+	}
+	small("input", wanted.input.as_ref())?;
+	for (i, resource) in wanted.resources.iter().enumerate() {
+		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
+	}
+	let parent = match &wanted.parent_id {
+		Some(id) => Some(cx.seen(&who, id, "/parent_id").await?),
+		None => None,
+	};
+	let mut holder = None;
+	if parent.is_none() && cx.header("acting-run").is_some() {
+		return Err(Fault::field("/parent_id", "is required with `Acting-Run`"));
+	}
+	match (&who, &parent) {
+		(Who::Member(member), _) if member.role >= Role::Member => {}
+		(Who::Member(_), _) => return Err(forbidden("This needs the role `member` or higher.")),
+		(Who::Agent(agent, _), Some(parent)) => {
+			let held = cx.acting(agent).await?;
+			let held = held.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`Acting-Run` is required."))?;
+			if held.item.id != parent.item.id {
+				return Err(forbidden("An agent can create children only of the work item it holds."));
+			}
+			let siblings = Query::default().is("parent", parent.item.id.as_str()).is("open", 1);
+			let siblings: Vec<ItemDoc> = cx.tx.find(siblings).await?;
+			if let Some(stopped) = siblings.iter().find(|d| open_decision(&d.item).is_some()) {
+				let why = format!("{} waits for a person's decision.", stopped.item.key);
+				return Err(refuse(ErrorCode::InvalidState, why));
+			}
+			holder = Some(held);
+		}
+		(Who::Agent(_, connection) | Who::Runtime(connection), None)
+			if connection.scopes.contains(&Scope::WorkCreate) => {}
+		(_, None) => return Err(forbidden("The connection has no `work_create` scope.")),
+		(Who::Runtime(_), Some(_)) => {
+			return Err(forbidden("Only the agent that holds the parent can create a child."));
+		}
+	}
+	let inherited = parent.as_ref().map(|p| p.item.originator.clone());
+	let own = match &who {
+		Who::Member(member) => Some(member.id.clone()),
+		Who::Agent(agent, _) => match &agent.owner {
+			AgentOwner::Member(id) => Some(id.clone()),
+			AgentOwner::Workspace => None,
+		},
+		Who::Runtime(_) => None,
+	};
+	let originator = match (inherited.or(own), &wanted.originator_subject) {
+		(Some(id), None) => id,
+		(Some(_), Some(_)) => return Err(Fault::field("/originator_subject", "is not allowed here")),
+		(None, None) => return Err(Fault::field("/originator_subject", "is required here")),
+		(None, Some(subject)) => {
+			let member: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), subject)).await?;
+			let member = member.filter(|d| d.member.active);
+			member.ok_or_else(|| Fault::field("/originator_subject", "is not an active member"))?.member.id
+		}
+	};
+	if let Some(assignee) = &wanted.assignee {
+		cx.check_assignee(&who, &originator, assignee).await?;
+	}
+	if let Some(parent) = &parent {
+		if parent.item.status.is_terminal() {
+			return Err(refuse(ErrorCode::InvalidState, "The parent is closed.").current(parent.item.status));
+		}
+		if let Some(reason) = over_tree_limit(cx, parent).await? {
+			let refusal = |limit| {
+				let detail = "The work tree is at a limit.".to_owned();
+				Fault::Refused(Box::new(crate::fault::Refusal {
+					code: ErrorCode::LimitReached,
+					detail,
+					errors: vec![],
+					current: None,
+					limit: Some(limit),
+				}))
+			};
+			let Some(mut held) = holder else { return Err(refusal(reason)) };
+			// An agent that asks for more than it may have stops, and a person decides.
+			cx.end_run(&mut held, RunState::Revoked, |_| {}).await?;
+			cx.stop(&mut held, Cause::LimitReached, reason, None).await?;
+			let Fault::Refused(refusal) = refusal(reason) else { unreachable!("it was just made") };
+			return Reply::json(409, &refusal.problem(&cx.call().request_id));
+		}
+	}
+	let mut blocked_by = wanted.blocked_by.clone();
+	blocked_by.dedup();
+	for (i, blocker) in blocked_by.iter().enumerate() {
+		let field = format!("/blocked_by/{i}");
+		let blocker = cx.seen(&who, blocker, &field).await?;
+		let mut at = parent.as_ref().map(|p| p.item.clone());
+		while let Some(ancestor) = at {
+			if ancestor.id == blocker.item.id {
+				return Err(refuse(ErrorCode::DependencyCycle, "A child cannot wait for its own parent."));
+			}
+			at = match &ancestor.parent_id {
+				Some(id) => Some(cx.item(id).await?.item),
+				None => None,
+			};
+		}
+	}
+	let number = {
+		let workspace = cx.change_workspace();
+		workspace.items += 1;
+		format!("{}-{}", workspace.workspace.key_prefix, workspace.items)
+	};
+	let id: WorkItemId = cx.id();
+	let item = WorkItem {
+		id: id.clone(),
+		key: number,
+		workspace_id: cx.workspace_id(),
+		revision: Revision(1),
+		title: wanted.title,
+		goal: wanted.goal,
+		acceptance_criteria: wanted.acceptance_criteria,
+		status: if wanted.start { Status::Queued } else { Status::Backlog },
+		holds: vec![],
+		waiting_for: None,
+		priority: wanted.priority,
+		labels: wanted.labels,
+		department_id: None,
+		project_id: None,
+		parent_id: wanted.parent_id,
+		root_id: parent.as_ref().map_or(id.clone(), |p| p.item.root_id.clone()),
+		depth: parent.as_ref().map_or(0, |p| p.item.depth + 1),
+		blocked_by,
+		assignee: wanted.assignee,
+		originator,
+		created_by: who.actor(),
+		review: wanted.review,
+		due_at: wanted.due_at,
+		not_before: wanted.not_before,
+		resources: wanted.resources,
+		input: wanted.input,
+		limits: wanted.limits,
+		run_id: None,
+		fence: None,
+		attempts: 0,
+		revisions_requested: 0,
+		returns: 0,
+		handoffs: 0,
+		usage: Usage::default(),
+		result: None,
+		failure: None,
+		extensions: wanted.extensions,
+		created_at: cx.time(),
+		updated_at: cx.time(),
+		closed_at: None,
+	};
+	let involved = item.assignee.iter().map(|a| assignee_id(a).to_owned()).collect();
+	let doc = ItemDoc {
+		item,
+		offer: 0,
+		candidates: vec![],
+		ready_ms: 0,
+		wake_ms: None,
+		offered_since_ms: None,
+		assignee_gone: false,
+		passes: Default::default(),
+		spend_notices: 0,
+		involved,
+		continuations: Default::default(),
+	};
+	cx.tx.put(&doc).await?;
+	let notice = WorkItemNotice { work_item: Cx::state_of(&doc.item) };
+	let sequence = cx.emit_about(&doc, EventBody::WorkItemCreated(notice)).await?;
+	cx.record(&doc, sequence, 0, HistoryChange::Created, None).await?;
+	cx.recheck.insert(crate::store::Doc::key(&doc));
+	cx.item_reply(201, &id).await
+}
+
+async fn over_tree_limit(cx: &mut Cx<'_>, doc: &ItemDoc) -> Result<Option<StopReason>, Fault> {
+	let parent = &doc.item;
+	let limits = cx.limits(parent).await?;
+	let children: Vec<ItemDoc> = cx.tx.find(Query::default().is("parent", parent.id.as_str())).await?;
+	let tree: Vec<ItemDoc> = cx.tx.find(Query::default().is("root", parent.root_id.as_str())).await?;
+	let counts = [
+		(parent.depth as usize, limits.max_depth, StopReason::Depth),
+		(children.len(), limits.max_children, StopReason::Children),
+		(tree.len() - 1, limits.max_descendants, StopReason::Descendants),
+	];
+	let over = |(count, most, reason): &(usize, Option<u32>, StopReason)| {
+		most.is_some_and(|most| *count as u64 >= u64::from(most) * u64::from(1 + passes(doc, *reason)))
+	};
+	Ok(counts.into_iter().find(over).map(|(_, _, reason)| reason))
+}
+
+pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	Reply::json(200, &cx.visible_item(&who).await?.item)
+}
+
+pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let query: WorkItemQuery = cx.query()?;
+	let mut find = Query::default().is("workspace", cx.workspace_id().as_str());
+	let filters = [
+		("status", query.status.map(word)),
+		("department", query.department_id.map(String::from)),
+		("project", query.project_id.map(String::from)),
+		("parent", query.parent_id.map(String::from)),
+		("root", query.root_id.map(String::from)),
+		("assignee", query.assignee_id),
+		("involved", query.involves_id),
+	];
+	for (field, value) in filters {
+		if let Some(value) = value {
+			find = find.is(field, value);
+		}
+	}
+	if query.claimable == Some(true) {
+		let party = who.party().ok_or_else(|| Fault::field("claimable", "needs an agent or a person"))?;
+		find = find.is("candidate", party_id(&party));
+	}
+	let all = who.connection().is_none_or(|c| c.scopes.contains(&Scope::WorkspaceRead));
+	let own = cx.own_agents(&who).await?;
+	let held: BTreeSet<String> = {
+		let mut held = BTreeSet::new();
+		for agent in own.iter().filter(|_| !all) {
+			let runs: Vec<RunDoc> = cx.tx.find(Query::default().is("active_holder", agent.as_str())).await?;
+			held.extend(runs.into_iter().map(|r| r.run.work_item_id.to_string()));
+		}
+		held
+	};
+	let words: Vec<String> = query.q.iter().flat_map(|q| q.split_whitespace()).map(str::to_lowercase).collect();
+	let keep = |doc: ItemDoc| {
+		let child_of_held = doc.item.parent_id.as_ref().is_some_and(|id| held.contains(id.as_str()));
+		let seen = all || child_of_held || own.iter().any(|id| doc.involved.contains(id));
+		let title = doc.item.title.to_lowercase();
+		let found = words.iter().all(|w| title.contains(w)) || query.q.as_deref() == Some(doc.item.key.as_str());
+		(seen && found).then_some(doc.item)
+	};
+	cx.page(find, query.limit, query.cursor, keep).await
+}
+
+pub async fn close_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let wanted: Close = cx.body()?;
+	let doc = cx.visible_item(&who).await?;
+	let allowed = match &who {
+		Who::Member(member) => member.role >= Role::Admin || member.id == doc.item.originator,
+		Who::Agent(agent, _) => {
+			let parent = cx.acting(agent).await?;
+			let parent = parent.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`Acting-Run` is required."))?;
+			doc.item.parent_id.as_ref() == Some(&parent.item.id)
+		}
+		Who::Runtime(_) => false,
+	};
+	if !allowed {
+		return Err(forbidden("Only the originator, an admin or the holder of the parent may close this."));
+	}
+	if open_decision(&doc.item).is_some() {
+		cx.need_member(&who)?;
+	}
+	let cause = match wanted.outcome {
+		CloseAs::Canceled => Cause::Cancel,
+		CloseAs::Rejected => Cause::Reject,
+	};
+	let id = doc.item.id.clone();
+	cx.close(doc, cause, Some(wanted.reason)).await?;
+	cx.item_reply(200, &id).await
+}
+
+impl Cx<'_> {
+	pub fn need_person(&self) -> Result<(), Fault> {
+		if self.call().caller.person_present {
+			return Ok(());
+		}
+		Err(refuse(ErrorCode::PersonRequired, "This work item waits for a person's decision."))
+	}
+
+	/// A person's token does not help an agent that sends it with `Acting-As`.
+	fn need_member(&self, who: &Who) -> Result<(), Fault> {
+		match who {
+			Who::Member(_) => self.need_person(),
+			_ => Err(refuse(ErrorCode::PersonRequired, "This work item waits for a person's decision.")),
+		}
+	}
+
+	pub async fn escalated(&mut self, ask: &Ask) -> Result<(), Fault> {
+		let doc = self.item(&ask.work_item_id).await?;
+		self.emit_about(&doc, EventBody::AskEscalated(ask_changed(ask))).await?;
+		Ok(())
+	}
+
+	/// Gives the work item to someone and queues it at once.
+	async fn give(&mut self, doc: &mut ItemDoc, assignee: Option<Assignee>, note: String) -> Result<(), Fault> {
+		if doc.item.run_id.is_some() {
+			self.end_run(doc, RunState::Revoked, |_| {}).await?;
+		}
+		doc.involved.extend(assignee.iter().map(|a| assignee_id(a).to_owned()));
+		doc.item.assignee = assignee;
+		doc.assignee_gone = false;
+		doc.ready_ms = 0;
+		if doc.item.status == Status::Backlog {
+			return self.edited(doc, "assignee").await;
+		}
+		self.go(doc, Cause::Reassign, Some(note)).await
+	}
+
+	/// Records the answer to a decision and lifts the stop once.
+	async fn decide(&mut self, doc: &mut ItemDoc, mut ask: AskDoc, answer: Answer, by: &Member) -> Result<Ask, Fault> {
+		let AskBody::Decision { reason, .. } = &ask.ask.body else {
+			return Err(Fault::Internal("the ask is not a decision".into()));
+		};
+		match self.other_root(doc).await?.filter(|_| *reason == StopReason::SpendPerRoot) {
+			Some(mut root) => {
+				*root.passes.entry(word(reason)).or_default() += 1;
+				self.tx.put(&root).await?;
+			}
+			None => *doc.passes.entry(word(reason)).or_default() += 1,
+		}
+		if *reason == StopReason::SpendPerRoot {
+			self.recheck_tree(&doc.item.root_id).await?;
+		}
+		if *reason == StopReason::BlockerFailed {
+			let mut left = Vec::new();
+			for id in doc.item.blocked_by.clone() {
+				let status = self.item(&id).await?.item.status;
+				if status == Status::Completed || !status.is_terminal() {
+					left.push(id);
+				}
+			}
+			doc.item.blocked_by = left;
+		}
+		ask.ask.state = AskState::Answered;
+		ask.ask.revision = next(ask.ask.revision);
+		ask.ask.answer = Some(answer);
+		ask.ask.answered_by = Some(Party::Member(by.id.clone()));
+		ask.ask.answered_at = Some(self.time());
+		self.tx.put(&ask).await?;
+		self.emit_about(doc, EventBody::AskAnswered(ask_changed(&ask.ask))).await?;
+		Ok(ask.ask)
+	}
+
+	async fn ask(&mut self, id: &AskId) -> Result<AskDoc, Fault> {
+		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
+	}
+}
+
+pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let wanted: Assign = cx.body()?;
+	let mut doc = cx.visible_item(&who).await?;
+	let allowed = match &who {
+		Who::Member(member) => member.role >= Role::Admin || member.id == doc.item.originator,
+		Who::Agent(agent, _) => {
+			let parent = cx.acting(agent).await?;
+			let parent = parent.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`Acting-Run` is required."))?;
+			doc.item.parent_id.as_ref() == Some(&parent.item.id)
+		}
+		Who::Runtime(_) => false,
+	};
+	if !allowed {
+		return Err(forbidden("Only the originator, an admin or the holder of the parent may assign this."));
+	}
+	let decision = open_decision(&doc.item).cloned();
+	if decision.is_some() {
+		cx.need_member(&who)?;
+	}
+	if let Some(assignee) = &wanted.assignee {
+		let originator = doc.item.originator.clone();
+		cx.check_assignee(&who, &originator, assignee).await?;
+	}
+	if let (Some(id), Who::Member(member)) = (decision, &who) {
+		let ask = cx.ask(&id).await?;
+		let answer =
+			Answer::Decision { choice: Choice::Reassign, assignee: wanted.assignee.clone(), note: wanted.note.clone() };
+		cx.decide(&mut doc, ask, answer, member).await?;
+	}
+	cx.give(&mut doc, wanted.assignee, wanted.note).await?;
+	cx.item_reply(200, &doc.item.id).await
+}
+
+pub async fn get_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let ask = cx.ask(&cx.path_id("ask_id")?).await?.ask;
+	let item = cx.item(&ask.work_item_id).await?;
+	if cx.may_see(&who, &item).await? { Reply::json(200, &ask) } else { Err(not_found()) }
+}
+
+pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let wanted: AnswerAsk = cx.body()?;
+	let ask = cx.ask(&cx.path_id("ask_id")?).await?;
+	let mut doc = cx.item(&ask.ask.work_item_id).await?;
+	if !cx.may_see(&who, &doc).await? {
+		return Err(not_found());
+	}
+	let Who::Member(member) = &who else { return Err(forbidden("This ask is put to a person.")) };
+	if ask.ask.to != Party::Member(member.id.clone()) {
+		return Err(forbidden("This ask is put to someone else."));
+	}
+	cx.need_person()?;
+	if ask.ask.state != AskState::Open {
+		return Err(
+			refuse(ErrorCode::AlreadyAnswered, "Someone was faster, or the work item closed.").current(&ask.ask.answer)
+		);
+	}
+	let AskBody::Decision { options, .. } = &ask.ask.body else { return Err(not_built("questions or reviews")) };
+	let Answer::Decision { choice, assignee, note } = wanted.answer.clone() else {
+		return Err(Fault::field("/answer/kind", "must be `decision`, like the ask"));
+	};
+	if !options.contains(&choice) {
+		return Err(Fault::field("/answer/choice", "is not one of the ask's options"));
+	}
+	if (choice == Choice::Reassign) != assignee.is_some() {
+		return Err(Fault::field("/answer/assignee", "goes with `reassign` and only with it"));
+	}
+	if let Some(assignee) = &assignee {
+		let originator = doc.item.originator.clone();
+		cx.check_assignee(&who, &originator, assignee).await?;
+	}
+	let answered = cx.decide(&mut doc, ask, wanted.answer, member).await?;
+	match choice {
+		Choice::Continue => {
+			doc.ready_ms = 0;
+			cx.go(&mut doc, Cause::Resume, Some(note)).await?;
+		}
+		Choice::Reassign => cx.give(&mut doc, assignee, note).await?,
+		Choice::Accept => cx.go(&mut doc, Cause::Approve, Some(note)).await?,
+		Choice::Cancel => cx.close(doc, Cause::Cancel, Some(note)).await?,
+		Choice::Unknown => return Err(Fault::Internal("the options were checked above".into())),
+	}
+	Reply::json(200, &answered)
+}
+
+pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let wanted: Claim = cx.body()?;
+	let mut doc = cx.visible_item(&who).await?;
+	let party = who.party().ok_or_else(|| forbidden("A runtime claims for one of its agents."))?;
+	if matches!(&who, Who::Member(member) if member.role < Role::Member) {
+		return Err(forbidden("This needs the role `member` or higher."));
+	}
+	if doc.item.status != Status::Queued || !doc.candidates.contains(&party) {
+		let refusal = refuse(ErrorCode::NotClaimable, "This work item is not on offer to you.");
+		return Err(refusal.current(serde_json::json!({ "status": doc.item.status, "holds": doc.item.holds })));
+	}
+	let lease = matches!(party, Party::Agent(_)).then(|| wanted.lease_seconds.unwrap_or(DEFAULT_LEASE_SECONDS));
+	let run = Run {
+		id: cx.id(),
+		work_item_id: doc.item.id.clone(),
+		fence: Fence(doc.item.fence.map_or(1, |f| f.0 + 1)),
+		holder: party.clone(),
+		runtime_id: who.connection().map(|c| c.runtime_id.clone()),
+		state: RunState::Active,
+		lease_expires_at: lease.map(|seconds| cx.after(seconds.into())),
+		progress: None,
+		accepts_guidance: wanted.accepts_guidance,
+		usage: Usage::default(),
+		failure: None,
+		result: None,
+		note: None,
+		started_at: cx.time(),
+		ended_at: None,
+	};
+	cx.tx
+		.put(&RunDoc { workspace_id: cx.workspace_id(), run: run.clone(), lease_seconds: lease, progress_sent_ms: 0 })
+		.await?;
+	let mut own: Option<Agent> = None;
+	if let Party::Agent(id) = &party {
+		let mut agent = cx.agent(id).await?;
+		agent.agent.active_runs += 1;
+		cx.tx.put(&agent).await?;
+		cx.recheck_queue_of(id).await?;
+		own = Some(agent.agent);
+	}
+	doc.item.run_id = Some(run.id.clone());
+	doc.item.fence = Some(run.fence);
+	doc.involved.insert(party_id(&party).to_owned());
+	cx.go(&mut doc, Cause::Claim, None).await?;
+	let briefing = briefing(cx, &doc, run, own).await?;
+	let mut reply = Reply::json(201, &briefing)?;
+	reply.run_id = Some((cx.workspace_id(), briefing.run.id));
+	Ok(reply)
+}
+
+async fn briefing(cx: &mut Cx<'_>, doc: &ItemDoc, run: Run, agent: Option<Agent>) -> Result<Briefing, Fault> {
+	let by_item = || Query::default().is("item", doc.item.id.as_str());
+	let mut inherited_resources = Vec::new();
+	let mut parent = doc.item.parent_id.clone();
+	while let Some(id) = parent {
+		let ancestor = cx.item(&id).await?.item;
+		inherited_resources.extend(ancestor.resources);
+		parent = ancestor.parent_id;
+	}
+	let mut related: Vec<ItemDoc> = cx.tx.find(Query::default().is("parent", doc.item.id.as_str())).await?;
+	for blocker in &doc.item.blocked_by {
+		related.push(cx.item(blocker).await?);
+	}
+	let asks: Vec<AskDoc> = cx.tx.find(by_item()).await?;
+	let runs: Vec<RunDoc> = cx.tx.find(by_item()).await?;
+	let mut earlier_runs: Vec<Run> = runs.into_iter().map(|d| d.run).filter(|r| r.state != RunState::Active).collect();
+	earlier_runs.sort_by_key(|r| r.fence);
+	earlier_runs.drain(..earlier_runs.len().saturating_sub(20));
+	let (skills, agent_resources) = agent.map(|a| (a.skills, a.resources)).unwrap_or_default();
+	Ok(Briefing {
+		continuation: doc.continuations.get(party_id(&run.holder)).cloned(),
+		run,
+		work_item: doc.item.clone(),
+		department: None,
+		inherited_resources,
+		skills,
+		agent_resources,
+		related: related
+			.into_iter()
+			.map(|d| RelatedResult {
+				work_item_id: d.item.id,
+				key: d.item.key,
+				title: d.item.title,
+				status: d.item.status,
+				result: d.item.result,
+				failure: d.item.failure,
+			})
+			.collect(),
+		asks: asks.into_iter().map(|d| d.ask).collect(),
+		comments: vec![],
+		guidance: vec![],
+		earlier_runs,
+	})
+}
+
+pub async fn list_runs(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let query: PageQuery = cx.query()?;
+	let doc = cx.visible_item(&who).await?;
+	let runs = Query::default().is("item", doc.item.id.as_str());
+	cx.page(runs, query.limit, query.cursor, |doc: RunDoc| Some(doc.run)).await
+}
+
+pub async fn list_artifacts(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let query: PageQuery = cx.query()?;
+	let doc = cx.visible_item(&who).await?;
+	let artifacts = Query::default().is("item", doc.item.id.as_str());
+	cx.page(artifacts, query.limit, query.cursor, |doc: ArtifactDoc| Some(doc.artifact)).await
+}
+
+pub async fn get_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let run = cx.run(&cx.path_id("run_id")?).await?;
+	let item = cx.item(&run.run.work_item_id).await?;
+	if cx.may_see(&who, &item).await? { Reply::json(200, &run.run) } else { Err(not_found()) }
+}
+
+pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let (_, mut run, mut doc) = cx.held().await?;
+	let beat: Heartbeat = cx.body()?;
+	if let Some(seconds) = run.lease_seconds {
+		let seconds = beat.lease_seconds.unwrap_or(seconds);
+		run.lease_seconds = Some(seconds);
+		run.run.lease_expires_at = Some(cx.after(seconds.into()));
+	}
+	let mut store_item = false;
+	if let Some(continuation) = beat.continuation {
+		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
+		store_item = true;
+	}
+	if beat.usage.is_some() {
+		Cx::count(&mut doc.item, &mut run.run, beat.usage);
+		store_item = true;
+	}
+	let old = run.run.progress.clone();
+	let message = beat.progress.or_else(|| old.as_ref().map(|p| p.message.clone()));
+	let percent = beat.percent.or_else(|| old.as_ref().and_then(|p| p.percent));
+	let news = old.as_ref().is_none_or(|p| Some(&p.message) != message.as_ref() || p.percent != percent);
+	if let Some(message) = message.filter(|_| news) {
+		let progress = Progress { message, percent, at: cx.time() };
+		run.run.progress = Some(progress.clone());
+		if cx.now_ms() - run.progress_sent_ms >= 2000 {
+			run.progress_sent_ms = cx.now_ms();
+			let body = RunProgressed { work_item_id: doc.item.id.clone(), run: summary(&run.run), progress };
+			cx.emit_about(&doc, EventBody::RunProgressedEvent(body)).await?;
+		}
+	}
+	cx.tx.put(&run).await?;
+	if store_item {
+		cx.tx.put(&doc).await?;
+	}
+	if beat.usage.is_some() && cx.spent(&doc).await? {
+		let ended = cx.end_run(&mut doc, RunState::Revoked, |_| {}).await?;
+		cx.stop(&mut doc, Cause::LimitReached, StopReason::SpendPerRoot, None).await?;
+		return Reply::json(200, &ended);
+	}
+	Reply::json(200, &run.run)
+}
+
+pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let (who, run, mut doc) = cx.held().await?;
+	let wanted: Submit = cx.body()?;
+	small("output", wanted.result.output.as_ref())?;
+	for (i, artifact) in wanted.artifacts.iter().enumerate() {
+		clean_address(&format!("/artifacts/{i}/uri"), &artifact.uri)?;
+	}
+	let children = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
+	if !cx.tx.find::<ItemDoc>(children.limit(1)).await?.is_empty() {
+		return Err(refuse(ErrorCode::OpenChildren, "A child is still open."));
+	}
+	let run_id = run.run.id.clone();
+	if let Some(continuation) = wanted.continuation {
+		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
+	}
+	cx.report(&mut doc, run, wanted.usage).await?;
+	doc.item.result = Some(wanted.result.clone());
+	cx.tx.put(&doc).await?;
+	for artifact in wanted.artifacts {
+		let artifact = Artifact {
+			id: cx.id(),
+			work_item_id: doc.item.id.clone(),
+			run_id: Some(run_id.clone()),
+			added_by: who.actor(),
+			name: artifact.name,
+			uri: artifact.uri,
+			media_type: artifact.media_type,
+			size_bytes: artifact.size_bytes,
+			sha256: artifact.sha256,
+			extensions: artifact.extensions,
+			created_at: cx.time(),
+		};
+		let added = ArtifactAdded {
+			id: artifact.id.clone(),
+			work_item_id: doc.item.id.clone(),
+			run_id: artifact.run_id.clone(),
+		};
+		cx.tx.put(&ArtifactDoc { workspace_id: cx.workspace_id(), artifact }).await?;
+		cx.emit_about(&doc, EventBody::ArtifactCreated(added)).await?;
+	}
+	let over = wanted.usage.is_some() && cx.spent(&doc).await?;
+	cx.end_run(&mut doc, RunState::Submitted, |run| run.result = Some(wanted.result)).await?;
+	if over {
+		cx.stop(&mut doc, Cause::LimitReached, StopReason::SpendPerRoot, None).await?;
+	} else {
+		cx.go(&mut doc, Cause::Submit, None).await?;
+	}
+	cx.item_reply(200, &doc.item.id).await
+}
+
+pub async fn release_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let (_, run, mut doc) = cx.held().await?;
+	let wanted: Release = cx.body()?;
+	if let Some(continuation) = wanted.continuation {
+		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
+	}
+	cx.report(&mut doc, run, wanted.usage).await?;
+	let over = wanted.usage.is_some() && cx.spent(&doc).await?;
+	let note = Some(wanted.reason).filter(|r| !r.is_empty());
+	cx.end_run(&mut doc, RunState::Released, |run| run.note = note.clone()).await?;
+	if over {
+		cx.stop(&mut doc, Cause::LimitReached, StopReason::SpendPerRoot, note).await?;
+	} else {
+		cx.again(&mut doc, Cause::Release, wanted.counts, note).await?;
+	}
+	cx.item_reply(200, &doc.item.id).await
+}
+
+pub async fn fail_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let (_, run, mut doc) = cx.held().await?;
+	let wanted: Fail = cx.body()?;
+	cx.report(&mut doc, run, wanted.usage).await?;
+	let over = wanted.usage.is_some() && cx.spent(&doc).await?;
+	let failure = wanted.failure.clone();
+	cx.end_run(&mut doc, RunState::Failed, |run| run.failure = Some(failure)).await?;
+	if !wanted.retryable {
+		doc.item.failure = Some(wanted.failure);
+		cx.go(&mut doc, Cause::PermanentFailure, None).await?;
+	} else if over {
+		cx.stop(&mut doc, Cause::LimitReached, StopReason::SpendPerRoot, None).await?;
+	} else {
+		cx.again(&mut doc, Cause::RetryableFailure, true, None).await?;
+	}
+	cx.item_reply(200, &doc.item.id).await
+}

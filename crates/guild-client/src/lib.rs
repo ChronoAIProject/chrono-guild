@@ -1,0 +1,478 @@
+//! Calls Guild's core operations and checks the events that it pushes.
+//!
+//! The types are the contract's own, in [`contract`]. This crate never retries, sleeps or starts a task.
+//! [`Error::repeat`] says when the same call may be sent again.
+
+mod push;
+
+use std::time::Duration;
+
+pub use guild_contract as contract;
+use guild_contract::{
+	ask::{AnswerAsk, Ask},
+	common::{Fence, Page, PageQuery},
+	error::{ErrorCode, Problem},
+	ids::{AgentId, AskId, RunId, RuntimeId, WorkItemId, WorkspaceId},
+	inbox::Readiness,
+	operation::{Method, OPERATIONS},
+	org::{CreateWorkspace, Member, PutMember, Workspace},
+	runtime::{Agent, Connection, CreateRuntime, PutAgent, PutConnection, RuntimeAndSecret},
+	work::{
+		Artifact, Assign, Briefing, Claim, Close, CreateWorkItem, Fail, Heartbeat, Release, Run, Submit, WorkItem,
+		WorkItemQuery,
+	},
+};
+pub use push::{Push, PushError, receive};
+use reqwest::{RequestBuilder, StatusCode, header::HeaderValue};
+use serde::{Serialize, de::DeserializeOwned};
+
+/// Guild said no.
+#[derive(Debug)]
+pub struct Refusal {
+	pub problem: Problem,
+	pub retry_after: Option<Duration>,
+	about_run: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+	/// Branch on `problem.code`.
+	#[error("{} ({}): {}", .0.problem.code.as_str(), .0.problem.status, .0.problem.detail)]
+	Refused(Box<Refusal>),
+	/// Not from Guild, or a code that is newer than this crate. Go by the status.
+	#[error("answered {status}, request {}", .request_id.as_deref().unwrap_or("unknown"))]
+	Status { status: StatusCode, retry_after: Option<Duration>, request_id: Option<String> },
+	/// No answer. The call may have worked.
+	#[error("no answer: {0}")]
+	NoAnswer(#[source] reqwest::Error),
+	/// The call worked, and this crate cannot read the answer.
+	#[error("cannot read the answer to request {}: {source}", .request_id.as_deref().unwrap_or("unknown"))]
+	Unreadable { source: serde_json::Error, request_id: Option<String> },
+	#[error("cannot build the request: {0}")]
+	Request(String),
+}
+
+impl Error {
+	pub fn code(&self) -> Option<ErrorCode> {
+		match self {
+			Self::Refused(refusal) => Some(refusal.problem.code),
+			_ => None,
+		}
+	}
+
+	/// Quote this when you report a problem. It is in Guild's log.
+	pub fn request_id(&self) -> Option<&str> {
+		match self {
+			Self::Refused(refusal) => Some(&refusal.problem.request_id),
+			Self::Status { request_id, .. } | Self::Unreadable { request_id, .. } => request_id.as_deref(),
+			Self::NoAnswer(_) | Self::Request(_) => None,
+		}
+	}
+
+	/// The shortest wait before the same call, with the same key, may be sent again. None if a repeat
+	/// cannot help. Add your own backoff to it.
+	pub fn repeat(&self) -> Option<Duration> {
+		let (again, retry_after) = match self {
+			Self::NoAnswer(_) => (true, None),
+			Self::Refused(refusal) => {
+				let status = refusal.problem.status;
+				let running = refusal.problem.code == ErrorCode::IdempotencyInFlight;
+				(running || status == 429 || status >= 500, refusal.retry_after)
+			}
+			Self::Status { status, retry_after, .. } => {
+				(status.as_u16() == 429 || status.is_server_error(), *retry_after)
+			}
+			Self::Unreadable { .. } | Self::Request(_) => (false, None),
+		};
+		again.then(|| retry_after.unwrap_or_default())
+	}
+
+	/// Whether the agent must stop at once, because its run can never be valid again. Rule W8. A
+	/// heartbeat can also succeed with a run that is no longer `active`.
+	pub fn ends_run(&self) -> bool {
+		let Self::Refused(refusal) = self else { return false };
+		match refusal.problem.code {
+			ErrorCode::StaleFence | ErrorCode::LimitReached => true,
+			ErrorCode::Forbidden | ErrorCode::NotFound => refusal.about_run,
+			_ => false,
+		}
+	}
+}
+
+/// A NyxID credential.
+#[derive(Clone)]
+pub enum Credential {
+	/// An access token, or an agent key that is tied to an agent.
+	Bearer(String),
+	/// The assertion that the NyxID proxy adds.
+	Assertion(String),
+}
+
+impl std::fmt::Debug for Credential {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("Credential(..)")
+	}
+}
+
+/// The run that a claim started. Every call about the run needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+	pub workspace_id: WorkspaceId,
+	pub run_id: RunId,
+	pub fence: Fence,
+}
+
+impl From<&Briefing> for Held {
+	fn from(briefing: &Briefing) -> Self {
+		Self {
+			workspace_id: briefing.work_item.workspace_id.clone(),
+			run_id: briefing.run.id.clone(),
+			fence: briefing.run.fence,
+		}
+	}
+}
+
+/// Speaks to one Guild as one caller. Cheap to clone.
+#[derive(Clone, Debug)]
+pub struct Client {
+	http: reqwest::Client,
+	base: String,
+	credential: Option<Credential>,
+	acting_as: Option<String>,
+	acting_run: Option<RunId>,
+}
+
+type Reply<T> = Result<T, Error>;
+
+impl Client {
+	/// Give `http` a timeout. This crate sets none.
+	pub fn new(http: reqwest::Client, base_url: &str, credential: Option<Credential>) -> Self {
+		let base = base_url.trim_end_matches('/').to_owned();
+		Self { http, base, credential, acting_as: None, acting_run: None }
+	}
+
+	/// The same client with a new token.
+	pub fn with(&self, credential: Credential) -> Self {
+		Self { credential: Some(credential), ..self.clone() }
+	}
+
+	/// Calls for one of the runtime's agents.
+	pub fn as_agent(&self, agent: &AgentId) -> Self {
+		Self { acting_as: Some(agent.to_string()), acting_run: None, ..self.clone() }
+	}
+
+	/// Calls for the runtime itself.
+	pub fn as_runtime(&self, runtime: &RuntimeId) -> Self {
+		Self { acting_as: Some(runtime.to_string()), acting_run: None, ..self.clone() }
+	}
+
+	/// Calls that the agent makes because it holds this run, such as creating a child. Rule W6.
+	pub fn during(&self, run: &Held) -> Self {
+		Self { acting_run: Some(run.run_id.clone()), ..self.clone() }
+	}
+
+	fn call(&self, operation: &'static str, path: &[&str]) -> Call {
+		let operation = OPERATIONS.iter().find(|o| o.id == operation).expect("the operation is in the contract");
+		let mut url = self.base.clone();
+		let mut bad = None;
+		let mut values = path.iter();
+		for segment in operation.path.split('/').skip(1) {
+			url.push('/');
+			if segment.starts_with('{') {
+				let value = values.next().expect("every path parameter has a value");
+				if matches!(*value, "" | "." | "..") {
+					bad = Some(Error::Request(format!("`{value}` cannot be part of a path")));
+				}
+				url.push_str(&escape(value));
+			} else {
+				url.push_str(segment);
+			}
+		}
+		let method = match operation.method {
+			Method::Get => reqwest::Method::GET,
+			Method::Post => reqwest::Method::POST,
+			Method::Put => reqwest::Method::PUT,
+			Method::Patch => reqwest::Method::PATCH,
+			Method::Delete => reqwest::Method::DELETE,
+		};
+		let mut request = self.http.request(method, url);
+		request = match &self.credential {
+			Some(Credential::Bearer(token)) => request.bearer_auth(token),
+			Some(Credential::Assertion(token)) => match HeaderValue::from_str(token) {
+				Ok(mut token) => {
+					token.set_sensitive(true);
+					request.header("x-nyxid-identity-token", token)
+				}
+				Err(_) => {
+					bad = Some(Error::Request("the assertion is not a header value".into()));
+					request
+				}
+			},
+			None => request,
+		};
+		if let Some(id) = &self.acting_as {
+			request = request.header("acting-as", id);
+		}
+		if let Some(id) = &self.acting_run {
+			request = request.header("acting-run", id.as_str());
+		}
+		Call { request, bad, about_run: false }
+	}
+
+	fn run(&self, operation: &'static str, run: &Held) -> Call {
+		let call = self.call(operation, &[run.workspace_id.as_str(), run.run_id.as_str()]);
+		Call { request: call.request.header("fencing-token", run.fence.0), about_run: true, ..call }
+	}
+
+	pub async fn get_health(&self) -> Reply<()> {
+		self.call("getHealth", &[]).empty().await
+	}
+
+	pub async fn get_readiness(&self) -> Reply<Readiness> {
+		self.call("getReadiness", &[]).json().await
+	}
+
+	pub async fn create_workspace(&self, body: &CreateWorkspace, key: &str) -> Reply<Workspace> {
+		self.call("createWorkspace", &[]).body(body).key(key).json().await
+	}
+
+	pub async fn get_workspace(&self, id: &WorkspaceId) -> Reply<Workspace> {
+		self.call("getWorkspace", &[id.as_str()]).json().await
+	}
+
+	pub async fn list_members(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Member>> {
+		self.call("listMembers", &[id.as_str()]).query(query).json().await
+	}
+
+	pub async fn put_member(&self, id: &WorkspaceId, subject: &str, body: &PutMember) -> Reply<Member> {
+		self.call("putMember", &[id.as_str(), subject]).body(body).json().await
+	}
+
+	pub async fn remove_member(&self, id: &WorkspaceId, subject: &str) -> Reply<()> {
+		self.call("removeMember", &[id.as_str(), subject]).empty().await
+	}
+
+	pub async fn create_runtime(&self, body: &CreateRuntime, key: &str) -> Reply<RuntimeAndSecret> {
+		self.call("createRuntime", &[]).body(body).key(key).json().await
+	}
+
+	pub async fn list_runtime_connections(&self, id: &RuntimeId, query: &PageQuery) -> Reply<Page<Connection>> {
+		self.call("listRuntimeConnections", &[id.as_str()]).query(query).json().await
+	}
+
+	pub async fn put_connection(
+		&self,
+		id: &WorkspaceId,
+		runtime: &RuntimeId,
+		body: &PutConnection,
+	) -> Reply<Connection> {
+		self.call("putConnection", &[id.as_str(), runtime.as_str()]).body(body).json().await
+	}
+
+	pub async fn remove_connection(&self, id: &WorkspaceId, runtime: &RuntimeId) -> Reply<()> {
+		self.call("removeConnection", &[id.as_str(), runtime.as_str()]).empty().await
+	}
+
+	pub async fn resume_connection(&self, id: &WorkspaceId, runtime: &RuntimeId, key: &str) -> Reply<Connection> {
+		self.call("resumeConnection", &[id.as_str(), runtime.as_str()]).key(key).json().await
+	}
+
+	pub async fn list_agents(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Agent>> {
+		self.call("listAgents", &[id.as_str()]).query(query).json().await
+	}
+
+	pub async fn get_agent(&self, id: &WorkspaceId, agent: &AgentId) -> Reply<Agent> {
+		self.call("getAgent", &[id.as_str(), agent.as_str()]).json().await
+	}
+
+	/// `external_id` is your lasting id for the agent, never the id of a session or process. Rule W15.
+	pub async fn put_agent(
+		&self,
+		id: &WorkspaceId,
+		runtime: &RuntimeId,
+		external_id: &str,
+		body: &PutAgent,
+	) -> Reply<Agent> {
+		self.call("putAgent", &[id.as_str(), runtime.as_str(), external_id]).body(body).json().await
+	}
+
+	/// An agent needs [`Client::during`] with the run of the parent.
+	pub async fn create_work_item(&self, id: &WorkspaceId, body: &CreateWorkItem, key: &str) -> Reply<WorkItem> {
+		self.call("createWorkItem", &[id.as_str()]).body(body).key(key).json().await
+	}
+
+	/// `item` is an id or a key such as `OPS-42`.
+	pub async fn get_work_item(&self, id: &WorkspaceId, item: &str) -> Reply<WorkItem> {
+		self.call("getWorkItem", &[id.as_str(), item]).json().await
+	}
+
+	pub async fn list_work_items(&self, id: &WorkspaceId, query: &WorkItemQuery) -> Reply<Page<WorkItem>> {
+		self.call("listWorkItems", &[id.as_str()]).query(query).json().await
+	}
+
+	pub async fn assign_work_item(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		body: &Assign,
+		key: &str,
+	) -> Reply<WorkItem> {
+		self.call("assignWorkItem", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn close_work_item(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		body: &Close,
+		key: &str,
+	) -> Reply<WorkItem> {
+		self.call("closeWorkItem", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
+	}
+
+	/// The agent may start only after this succeeds. Rule W4. Take the key from the event that offered
+	/// the work item, so that a repeat after a crash finds the same run.
+	pub async fn claim_work_item(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		body: &Claim,
+		key: &str,
+	) -> Reply<Briefing> {
+		self.call("claimWorkItem", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn list_runs(&self, id: &WorkspaceId, item: &WorkItemId, query: &PageQuery) -> Reply<Page<Run>> {
+		self.call("listRuns", &[id.as_str(), item.as_str()]).query(query).json().await
+	}
+
+	pub async fn list_artifacts(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		query: &PageQuery,
+	) -> Reply<Page<Artifact>> {
+		self.call("listArtifacts", &[id.as_str(), item.as_str()]).query(query).json().await
+	}
+
+	pub async fn get_run(&self, id: &WorkspaceId, run: &RunId) -> Reply<Run> {
+		self.call("getRun", &[id.as_str(), run.as_str()]).json().await
+	}
+
+	/// Stop the agent if the run in the answer is not `active`. Rule W8.
+	pub async fn heartbeat_run(&self, run: &Held, body: &Heartbeat) -> Reply<Run> {
+		self.run("heartbeatRun", run).body(body).json().await
+	}
+
+	pub async fn submit_run(&self, run: &Held, body: &Submit, key: &str) -> Reply<WorkItem> {
+		self.run("submitRun", run).body(body).key(key).json().await
+	}
+
+	pub async fn release_run(&self, run: &Held, body: &Release, key: &str) -> Reply<WorkItem> {
+		self.run("releaseRun", run).body(body).key(key).json().await
+	}
+
+	pub async fn fail_run(&self, run: &Held, body: &Fail, key: &str) -> Reply<WorkItem> {
+		self.run("failRun", run).body(body).key(key).json().await
+	}
+
+	pub async fn get_ask(&self, id: &WorkspaceId, ask: &AskId) -> Reply<Ask> {
+		self.call("getAsk", &[id.as_str(), ask.as_str()]).json().await
+	}
+
+	pub async fn answer_ask(&self, id: &WorkspaceId, ask: &AskId, body: &AnswerAsk, key: &str) -> Reply<Ask> {
+		self.call("answerAsk", &[id.as_str(), ask.as_str()]).body(body).key(key).json().await
+	}
+}
+
+struct Call {
+	request: RequestBuilder,
+	bad: Option<Error>,
+	about_run: bool,
+}
+
+impl Call {
+	fn body(mut self, body: &impl Serialize) -> Self {
+		match serde_json::to_vec(body) {
+			Ok(bytes) => self.request = self.request.header("content-type", "application/json").body(bytes),
+			Err(error) => self.bad = Some(Error::Request(error.to_string())),
+		}
+		self
+	}
+
+	fn query(mut self, query: &impl Serialize) -> Self {
+		self.request = self.request.query(query);
+		self
+	}
+
+	fn key(mut self, key: &str) -> Self {
+		self.request = self.request.header("idempotency-key", key);
+		self
+	}
+
+	async fn send(self) -> Reply<(Vec<u8>, Option<String>)> {
+		if let Some(bad) = self.bad {
+			return Err(bad);
+		}
+		let sent = self.request.send().await;
+		let response =
+			sent.map_err(|e| if e.is_builder() { Error::Request(e.to_string()) } else { Error::NoAnswer(e) })?;
+		let status = response.status();
+		let after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse().ok());
+		let retry_after = after.map(Duration::from_secs);
+		let request_id = response.headers().get("x-request-id").and_then(|v| v.to_str().ok()).map(str::to_owned);
+		let body = response.bytes().await.map_err(Error::NoAnswer)?;
+		if status.is_success() {
+			return Ok((body.into(), request_id));
+		}
+		Err(match serde_json::from_slice(&body) {
+			Ok(problem) => Error::Refused(Box::new(Refusal { problem, retry_after, about_run: self.about_run })),
+			Err(_) => Error::Status { status, retry_after, request_id },
+		})
+	}
+
+	async fn json<T: DeserializeOwned>(self) -> Reply<T> {
+		let (body, request_id) = self.send().await?;
+		serde_json::from_slice(&body).map_err(|source| Error::Unreadable { source, request_id })
+	}
+
+	async fn empty(self) -> Reply<()> {
+		self.send().await.map(|_| ())
+	}
+}
+
+/// Keeps an id that holds `/`, `?` or `%` inside its own segment.
+fn escape(segment: &str) -> String {
+	let mut out = String::with_capacity(segment.len());
+	for byte in segment.bytes() {
+		if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+			out.push(byte.into());
+		} else {
+			out.push_str(&format!("%{byte:02X}"));
+		}
+	}
+	out
+}
+
+#[cfg(test)]
+mod tests {
+	use guild_contract::operation::CORE_OPERATIONS;
+
+	use super::*;
+
+	/// The runner in `guild-conformance` proves that each method works. This proves that none is missing.
+	#[test]
+	fn every_core_operation_has_a_method() {
+		let source = include_str!("lib.rs");
+		for id in CORE_OPERATIONS.iter().filter(|id| **id != "receiveIdentityEvent") {
+			assert!(source.contains(&format!("(\"{id}\", ")), "{id} has no method");
+		}
+	}
+
+	#[test]
+	fn a_path_value_cannot_leave_its_segment() {
+		assert_eq!(escape("a/b?c%d é"), "a%2Fb%3Fc%25d%20%C3%A9");
+		let client = Client::new(reqwest::Client::new(), "http://localhost/", None);
+		assert!(client.call("getWorkItem", &["..", "x"]).bad.is_some());
+	}
+}

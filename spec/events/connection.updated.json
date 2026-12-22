@@ -1,0 +1,190 @@
+{
+  "type": "object",
+  "title": "connection.updated",
+  "description": "A runtime was connected or disconnected, its scopes changed, or its delivery was suspended or resumed.",
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "$ref": "#/$defs/EventId"
+    },
+    "source": {
+      "type": "string",
+      "description": "The workspace, as a path relative to the API root.",
+      "pattern": "^/v1/workspaces/wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "type": {
+      "const": "connection.updated"
+    },
+    "subject": {
+      "type": "string",
+      "description": "The id of the resource the event is about."
+    },
+    "time": {
+      "$ref": "#/$defs/Timestamp"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "https://spec.chrono-ai.fun/coordination/v1/events/connection.updated.json"
+    },
+    "workspaceid": {
+      "$ref": "#/$defs/WorkspaceId"
+    },
+    "sequence": {
+      "$ref": "#/$defs/Sequence"
+    },
+    "actortype": {
+      "$ref": "#/$defs/ActorType"
+    },
+    "actorid": {
+      "type": "string",
+      "description": "Absent when `actortype` is `system`."
+    },
+    "traceparent": {
+      "type": "string",
+      "description": "W3C Trace Context of the request that caused the event."
+    },
+    "data": {
+      "$ref": "#/$defs/ConnectionChanged"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "workspaceid",
+    "sequence",
+    "actortype",
+    "data"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.chrono-ai.fun/coordination/v1/events/connection.updated.json",
+  "$defs": {
+    "ConnectionChanged": {
+      "type": "object",
+      "properties": {
+        "runtime_id": {
+          "$ref": "#/$defs/RuntimeId"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Scope"
+          }
+        },
+        "connected": {
+          "type": "boolean",
+          "description": "False after the workspace disconnects the runtime."
+        },
+        "delivery_state": {
+          "$ref": "#/$defs/DeliveryState"
+        }
+      },
+      "required": [
+        "runtime_id",
+        "revision",
+        "scopes",
+        "connected",
+        "delivery_state"
+      ]
+    },
+    "RuntimeId": {
+      "type": "string",
+      "description": "Identifies a runtime: a product or machine that runs agents.",
+      "pattern": "^rtm_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Revision": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Rises by one on every change to a resource. Sent back in `If-Match`."
+    },
+    "Scope": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "agents_manage",
+          "description": "Register, change and archive its own agents."
+        },
+        {
+          "type": "string",
+          "const": "work_perform",
+          "description": "Act for its own agents: claim, report, hand off, ask, answer, comment."
+        },
+        {
+          "type": "string",
+          "const": "work_create",
+          "description": "Create root work items."
+        },
+        {
+          "type": "string",
+          "const": "workspace_read",
+          "description": "Read every work item and receive every event. Without it a runtime sees the directory of members,\ndepartments, projects and agents, and only the work items and asks that involve its own agents."
+        }
+      ],
+      "description": "What a workspace lets a runtime do."
+    },
+    "DeliveryState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "healthy",
+          "description": "Caught up, or sending."
+        },
+        {
+          "type": "string",
+          "const": "retrying",
+          "description": "The last attempt failed. Guild is retrying the same batch."
+        },
+        {
+          "type": "string",
+          "const": "suspended",
+          "description": "Guild stopped after 24 hours of failures and told the workspace admins. Resume to continue."
+        }
+      ]
+    },
+    "EventId": {
+      "type": "string",
+      "description": "Identifies an event. It never changes across redelivery.",
+      "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
+    },
+    "WorkspaceId": {
+      "type": "string",
+      "description": "Identifies a workspace.",
+      "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Sequence": {
+      "type": "string",
+      "pattern": "^[0-9]{19}$",
+      "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
+    },
+    "ActorType": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "member",
+        "runtime",
+        "trigger",
+        "system"
+      ],
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+    }
+  }
+}

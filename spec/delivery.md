@@ -1,0 +1,119 @@
+# Event delivery
+
+Guild stores a change and its events in one database transaction. An event exists if and only if the change happened. A separate sender delivers it, so a crash after the commit delays an event and never loses it.
+
+## The event
+
+Events are [CloudEvents 1.0](https://github.com/cloudevents/spec) in the JSON format. The schemas are in [events/](events/) and the list is in [Event types](reference/events.md).
+
+```json
+{
+	"specversion": "1.0",
+	"id": "evt_01kd2yq6v8w3x5z7a9b1c2d3e5",
+	"source": "/v1/workspaces/wsp_01kd2yq6v8w3x5z7a9b1c2d3e4",
+	"type": "work_item.offered",
+	"subject": "wrk_01kd2yq6v8w3x5z7a9b1c2d3e6",
+	"time": "2026-12-22T10:00:00.123Z",
+	"datacontenttype": "application/json",
+	"dataschema": "https://spec.chrono-ai.fun/coordination/v1/events/work_item.offered.json",
+	"workspaceid": "wsp_01kd2yq6v8w3x5z7a9b1c2d3e4",
+	"sequence": "0000000000000000042",
+	"actortype": "member",
+	"actorid": "mem_01kd2yq6v8w3x5z7a9b1c2d3e7",
+	"data": {
+		"work_item": {
+			"id": "wrk_01kd2yq6v8w3x5z7a9b1c2d3e6",
+			"key": "OPS-42",
+			"revision": 3,
+			"status": "queued",
+			"root_id": "wrk_01kd2yq6v8w3x5z7a9b1c2d3e6",
+			"assignee": { "type": "agent", "id": "agt_01kd2yq6v8w3x5z7a9b1c2d3e8" },
+			"originator": "mem_01kd2yq6v8w3x5z7a9b1c2d3e7",
+			"priority": "normal"
+		},
+		"candidates": [{ "type": "agent", "id": "agt_01kd2yq6v8w3x5z7a9b1c2d3e8" }],
+		"offer": 1
+	}
+}
+```
+
+An event says what changed and holds ids and states. It never holds titles, goals, comments, results or progress text beyond the one short `progress` field of `run.progressed`. Read the resource for its content.
+
+## Guarantees
+
+- **At least once.** The same event can arrive again. Its `id` stays the same.
+- **Ordered within a workspace.** `sequence` rises in commit order. One subscriber receives one workspace's events in that order. There is no order between workspaces.
+- **Gaps are normal.** A subscriber gets only the events it may see, so the numbers it receives can skip. A gap does not mean loss.
+- **Replay.** Guild keeps every event in v1. A subscriber can go back to any position.
+
+Two events can describe the same resource before you process the first. Compare `revision` and read the resource for its current state.
+
+## Push
+
+Guild sends a `POST` to the runtime's URL with a JSON array of 1 to 100 events, up to 1 MiB. All events in one request come from one workspace.
+
+```http
+POST /guild/events HTTP/1.1
+Content-Type: application/cloudevents-batch+json
+webhook-id: dlv_01kd2yq6v8w3x5z7a9b1c2d3e4
+webhook-timestamp: 1797940800
+webhook-signature: v1,<base64>
+```
+
+Answer any `2xx` within 10 seconds after you have stored the batch. Do the work later.
+
+Guild sends one batch at a time for each runtime and workspace. The next batch waits for the answer to this one. That is what keeps the order. A slow or failing receiver for one workspace does not delay another workspace.
+
+Any other answer, a redirect or a timeout is a failure. Guild sends the same batch again with the same `webhook-id` and the same body. The waits are 1, 2, 4, 8, 16, 32, 64, 128 and then 300 seconds, each with up to 20 percent added at random. `Retry-After` on `429` or `503` is respected up to one hour.
+
+Before every attempt, Guild checks the connection and its scopes again. If the runtime may no longer see an event in the batch, Guild drops the batch and builds a new one with a new `webhook-id`. The ids of the events stay the same.
+
+When a workspace disconnects a runtime, Guild still sends what came before, up to and including the `connection.updated` that records it. Guild checks these events against the scopes from just before the disconnection. So the runtime learns that its runs were revoked. Guild tries these last batches for 24 hours. A narrowed scope works in the same way for the events that revoke runs.
+
+After 24 hours of failures the connection becomes `suspended` and the workspace admins are told. No event is lost. `resumeConnection` continues from the same position. `seekConnection` moves the position back to replay or forward to skip.
+
+A single failure and the retry after it cause no event. Only connecting, disconnecting, new scopes, suspension and resumption send `connection.updated`. Read the connection to see whether Guild is retrying.
+
+### Verify the signature
+
+The scheme is [Standard Webhooks](https://www.standardwebhooks.com/) with a shared secret, so existing libraries work.
+
+1. Take the secret, remove `whsec_` and decode the rest as standard base64. The result is the key.
+2. Join `webhook-id`, `.`, `webhook-timestamp`, `.` and the raw request body. Use the bytes you received, before any JSON parsing.
+3. Compute HMAC-SHA256 and encode it as standard base64.
+4. Split `webhook-signature` at spaces. Accept if any entry that starts with `v1,` equals your value. Compare in constant time. Ignore other versions.
+5. Refuse a timestamp more than 300 seconds from your clock.
+
+Each retry has a new timestamp and signature. Test your code against [signing/vectors.json](signing/vectors.json).
+
+`rotateRuntimeSecret` returns a new secret. For 24 hours, or the overlap you choose, each request carries one signature for each secret.
+
+### Addresses
+
+The URL must be HTTPS on port 443 or 8443. Guild resolves the name, refuses any private, loopback, link-local or reserved address, and connects to the address it checked. It never follows a redirect.
+
+## Streams
+
+Streams are server-sent events. Each has an `id`, an `event` with the type, and a `data` line with one event.
+
+| Stream | For | Starts |
+| --- | --- | --- |
+| `streamRuntimeEvents` | A runtime with `stream` delivery. Covers every connected workspace | After each workspace's acknowledged position |
+| `streamEvents` | User interfaces. Covers one workspace | After `Last-Event-ID`, else after `after`, else now |
+| `streamRunLog` | Watching one run | After `Last-Event-ID`, else at the start |
+
+A runtime calls `acknowledgeEvents` after it stores events. One call for each workspace with the highest `sequence` is enough. Without it, the next stream repeats everything since the last acknowledgement. Send the stream's id with it, from the `Stream-Id` response header. A second stream for the same runtime closes the first, and so does `seekConnection`. An acknowledgement from a closed stream is refused, so a late one cannot cancel a replay.
+
+Lists of events and log entries return `through` and `more`. Send `through` as `after` to continue. It can move forward even when `items` is empty, because you may not see every event.
+
+A user interface should list first and stream second. Every list has `as_of`. Start the stream with `after` set to that value and nothing is missed.
+
+Guild sends a comment line every 15 seconds to keep proxies from closing an idle stream. If 45 seconds pass without a byte, reconnect. Guild closes a stream when the caller's token expires or its access ends.
+
+## How fast
+
+The target from commit to the first byte sent is 250 ms at the 95th percentile and 1 second at the 99th, with a healthy receiver and no batch already waiting for an answer. The receiver's own time is not included. This is a target. It has not been measured, because the service does not exist yet. The service's test suite will measure it.
+
+If the shared cache between replicas is down, Guild learns of new events from the database instead. The target does not apply then, and nothing is lost.
+
+A check every 15 seconds looks for events that the normal path missed. It is a safety net and not the normal path.

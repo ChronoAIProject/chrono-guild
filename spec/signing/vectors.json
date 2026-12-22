@@ -1,0 +1,161 @@
+{
+  "description": "Verify each case with every listed secret at time `now`. `result` is `valid` or the reason to refuse. These secrets are public test values.",
+  "cases": [
+    {
+      "name": "one signature",
+      "secrets": [
+        "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940800",
+      "webhook_signature": "v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}]",
+      "now": 1797940800,
+      "result": "valid"
+    },
+    {
+      "name": "text outside ASCII is signed as UTF-8 bytes",
+      "secrets": [
+        "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940800",
+      "webhook_signature": "v1,gDf0T9VhNCNkA0jPUdZ/uTRljEm0+fPpE7m6qnbcNmo=",
+      "body": "[{\"note\":\"部門 é 🚀\"}]",
+      "now": 1797940800,
+      "result": "valid"
+    },
+    {
+      "name": "rotation: the receiver still has the old secret",
+      "secrets": [
+        "whsec_Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940800",
+      "webhook_signature": "v1,vMVhJZQhWtsTCButJgjQHj2GO9V6mCBYRzBK/nKKeio= v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}]",
+      "now": 1797940800,
+      "result": "valid"
+    },
+    {
+      "name": "rotation: the receiver has the new secret",
+      "secrets": [
+        "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940800",
+      "webhook_signature": "v1,vMVhJZQhWtsTCButJgjQHj2GO9V6mCBYRzBK/nKKeio= v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}]",
+      "now": 1797940800,
+      "result": "valid"
+    },
+    {
+      "name": "an unknown signature version is skipped",
+      "secrets": [
+        "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940800",
+      "webhook_signature": "v2a,AAAA v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}]",
+      "now": 1797940800,
+      "result": "valid"
+    },
+    {
+      "name": "exactly five minutes old",
+      "secrets": [
+        "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940800",
+      "webhook_signature": "v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}]",
+      "now": 1797941100,
+      "result": "valid"
+    },
+    {
+      "name": "one second too old",
+      "secrets": [
+        "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940800",
+      "webhook_signature": "v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}]",
+      "now": 1797941101,
+      "result": "outside_tolerance"
+    },
+    {
+      "name": "one second too far ahead",
+      "secrets": [
+        "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940800",
+      "webhook_signature": "v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}]",
+      "now": 1797940499,
+      "result": "outside_tolerance"
+    },
+    {
+      "name": "the body changed by one space",
+      "secrets": [
+        "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940800",
+      "webhook_signature": "v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}] ",
+      "now": 1797940800,
+      "result": "no_match"
+    },
+    {
+      "name": "the id changed",
+      "secrets": [
+        "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e6",
+      "webhook_timestamp": "1797940800",
+      "webhook_signature": "v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}]",
+      "now": 1797940800,
+      "result": "no_match"
+    },
+    {
+      "name": "the timestamp changed",
+      "secrets": [
+        "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940801",
+      "webhook_signature": "v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}]",
+      "now": 1797940800,
+      "result": "no_match"
+    },
+    {
+      "name": "another secret",
+      "secrets": [
+        "whsec_Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940800",
+      "webhook_signature": "v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}]",
+      "now": 1797940800,
+      "result": "no_match"
+    },
+    {
+      "name": "the timestamp is not a whole number",
+      "secrets": [
+        "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "webhook_id": "dlv_01kd2yq6v8w3x5z7a9b1c2d3e4",
+      "webhook_timestamp": "1797940800.5",
+      "webhook_signature": "v1,IEoaAbTFCn05aRTDzRxPvubtfjym6FQRbwO+1Kotzz8=",
+      "body": "[{\"specversion\":\"1.0\",\"id\":\"evt_01kd2yq6v8w3x5z7a9b1c2d3e5\"}]",
+      "now": 1797940800,
+      "result": "malformed_timestamp"
+    }
+  ]
+}

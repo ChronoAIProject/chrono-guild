@@ -1,0 +1,562 @@
+{
+  "type": "object",
+  "title": "work_item.moved",
+  "description": "A work item changed status. `cause` says why.",
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "$ref": "#/$defs/EventId"
+    },
+    "source": {
+      "type": "string",
+      "description": "The workspace, as a path relative to the API root.",
+      "pattern": "^/v1/workspaces/wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "type": {
+      "const": "work_item.moved"
+    },
+    "subject": {
+      "type": "string",
+      "description": "The id of the resource the event is about."
+    },
+    "time": {
+      "$ref": "#/$defs/Timestamp"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "https://spec.chrono-ai.fun/coordination/v1/events/work_item.moved.json"
+    },
+    "workspaceid": {
+      "$ref": "#/$defs/WorkspaceId"
+    },
+    "sequence": {
+      "$ref": "#/$defs/Sequence"
+    },
+    "actortype": {
+      "$ref": "#/$defs/ActorType"
+    },
+    "actorid": {
+      "type": "string",
+      "description": "Absent when `actortype` is `system`."
+    },
+    "traceparent": {
+      "type": "string",
+      "description": "W3C Trace Context of the request that caused the event."
+    },
+    "data": {
+      "$ref": "#/$defs/WorkMoved"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "workspaceid",
+    "sequence",
+    "actortype",
+    "data"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.chrono-ai.fun/coordination/v1/events/work_item.moved.json",
+  "$defs": {
+    "WorkMoved": {
+      "type": "object",
+      "properties": {
+        "work_item": {
+          "$ref": "#/$defs/WorkState"
+        },
+        "from": {
+          "$ref": "#/$defs/Status"
+        },
+        "cause": {
+          "$ref": "#/$defs/Cause"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run that ended or began, if any."
+        },
+        "waiting_for": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present when the new status is `waiting`."
+        },
+        "failure_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Present when a run or the work item failed."
+        }
+      },
+      "required": [
+        "work_item",
+        "from",
+        "cause"
+      ]
+    },
+    "WorkState": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WorkItemId"
+        },
+        "key": {
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        },
+        "root_id": {
+          "$ref": "#/$defs/WorkItemId"
+        },
+        "parent_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "department_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DepartmentId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assignee": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Assignee"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originator": {
+          "$ref": "#/$defs/MemberId"
+        },
+        "priority": {
+          "$ref": "#/$defs/Priority"
+        }
+      },
+      "required": [
+        "id",
+        "key",
+        "revision",
+        "status",
+        "root_id",
+        "originator",
+        "priority"
+      ],
+      "description": "Where a work item stands. Every work item event carries it."
+    },
+    "WorkItemId": {
+      "type": "string",
+      "description": "Identifies a work item.",
+      "pattern": "^wrk_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Revision": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Rises by one on every change to a resource. Sent back in `If-Match`."
+    },
+    "Status": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "completed",
+            "failed",
+            "canceled"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "backlog",
+          "description": "Written down. Nobody is offered it."
+        },
+        {
+          "type": "string",
+          "const": "queued",
+          "description": "Waiting for a claim. Blockers, a start time or a missing assignee can still hold it."
+        },
+        {
+          "type": "string",
+          "const": "working",
+          "description": "One run holds it."
+        },
+        {
+          "type": "string",
+          "const": "waiting",
+          "description": "Paused with no run. `waiting_for` says what ends the pause."
+        },
+        {
+          "type": "string",
+          "const": "in_review",
+          "description": "A result was submitted and a reviewer has not decided."
+        },
+        {
+          "type": "string",
+          "const": "rejected",
+          "description": "Whoever is answerable decided the work should not be done."
+        }
+      ]
+    },
+    "DepartmentId": {
+      "type": "string",
+      "description": "Identifies a department.",
+      "pattern": "^dep_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "ProjectId": {
+      "type": "string",
+      "description": "Identifies a project.",
+      "pattern": "^prj_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Assignee": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "agent"
+            },
+            "id": {
+              "$ref": "#/$defs/AgentId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "member"
+            },
+            "id": {
+              "$ref": "#/$defs/MemberId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "department"
+            },
+            "id": {
+              "$ref": "#/$defs/DepartmentId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      ],
+      "description": "Who is responsible for a work item."
+    },
+    "AgentId": {
+      "type": "string",
+      "description": "Identifies an agent registered in one workspace.",
+      "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "MemberId": {
+      "type": "string",
+      "description": "Identifies a person's membership of one workspace.",
+      "pattern": "^mem_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Priority": {
+      "type": "string",
+      "enum": [
+        "low",
+        "normal",
+        "high",
+        "urgent"
+      ]
+    },
+    "Cause": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "start",
+            "shelve",
+            "claim",
+            "submit",
+            "submit_for_review",
+            "approve",
+            "request_changes",
+            "pause",
+            "resume",
+            "hand_off",
+            "release",
+            "lease_expired",
+            "retryable_failure",
+            "permanent_failure",
+            "reassign",
+            "limit_reached",
+            "blocker_failed",
+            "declined",
+            "cancel",
+            "reject"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "unclaimed",
+          "description": "Nobody claimed it within `max_unclaimed_seconds`."
+        },
+        {
+          "type": "string",
+          "const": "assignee_gone",
+          "description": "The assignee left, was archived or lost its runtime."
+        },
+        {
+          "type": "string",
+          "const": "no_reviewer",
+          "description": "Nobody who may review the result is left."
+        },
+        {
+          "type": "string",
+          "const": "restart",
+          "description": "Guidance was sent with `restart`, or the agent moved, was archived or lost its runtime."
+        }
+      ]
+    },
+    "RunSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "fence": {
+          "$ref": "#/$defs/Fence"
+        },
+        "holder": {
+          "$ref": "#/$defs/Party"
+        },
+        "runtime_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/RunState"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "required": [
+        "id",
+        "fence",
+        "holder",
+        "state",
+        "usage"
+      ]
+    },
+    "RunId": {
+      "type": "string",
+      "description": "Identifies one claim of a work item and the attempt that follows.",
+      "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Fence": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Rises by one on every claim of a work item. A write that carries an older fence is refused."
+    },
+    "Party": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "agent"
+            },
+            "id": {
+              "$ref": "#/$defs/AgentId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "member"
+            },
+            "id": {
+              "$ref": "#/$defs/MemberId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      ]
+    },
+    "RuntimeId": {
+      "type": "string",
+      "description": "Identifies a runtime: a product or machine that runs agents.",
+      "pattern": "^rtm_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "RunState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "active",
+            "submitted",
+            "paused",
+            "handed_off",
+            "released",
+            "failed"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "expired",
+          "description": "The lease ran out."
+        },
+        {
+          "type": "string",
+          "const": "revoked",
+          "description": "Reassigned, restarted, closed or stopped by a limit while active."
+        }
+      ]
+    },
+    "Usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "output_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "spend_micros": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Millionths of the workspace's `spend_unit`.",
+          "default": 0
+        }
+      },
+      "description": "Totals for the whole run so far, never increments. A repeated report changes nothing."
+    },
+    "WaitKind": {
+      "type": "string",
+      "enum": [
+        "asks",
+        "children",
+        "authorization",
+        "time",
+        "decision"
+      ]
+    },
+    "EventId": {
+      "type": "string",
+      "description": "Identifies an event. It never changes across redelivery.",
+      "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
+    },
+    "WorkspaceId": {
+      "type": "string",
+      "description": "Identifies a workspace.",
+      "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Sequence": {
+      "type": "string",
+      "pattern": "^[0-9]{19}$",
+      "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
+    },
+    "ActorType": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "member",
+        "runtime",
+        "trigger",
+        "system"
+      ],
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+    }
+  }
+}

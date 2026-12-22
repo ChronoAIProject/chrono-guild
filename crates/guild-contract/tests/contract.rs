@@ -1,0 +1,387 @@
+use std::collections::HashSet;
+
+use guild_contract::{
+	ask::*,
+	event::{AskKind, CORE_EVENTS, EVENT_TYPES, Event, WaitKind},
+	identity::*,
+	inbox::*,
+	lifecycle::{Cause, Status, next},
+	openapi,
+	operation::{Access, CORE_OPERATIONS, OPERATIONS},
+	org::*,
+	request::{Received, parse, parse_patch},
+	runtime::*,
+	signing::{Secret, SigningError, verify},
+	spec,
+	trigger::*,
+	work::*,
+};
+use schemars::{JsonSchema, schema_for};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
+
+/// Builds a value that a schema allows. `full` includes the optional fields.
+fn sample(schema: &Value, root: &Value, full: bool) -> Value {
+	if let Some(path) = schema["$ref"].as_str() {
+		return sample(root.pointer(&path[1..]).expect("the reference resolves"), root, full);
+	}
+	if let Some(value) = schema.get("const") {
+		return value.clone();
+	}
+	if let Some(values) = schema["enum"].as_array() {
+		return values[0].clone();
+	}
+	if let (Some(_), Some(options)) = (schema.get("properties"), schema["oneOf"].as_array()) {
+		let mut shared = schema.clone();
+		shared.as_object_mut().unwrap().remove("oneOf");
+		let mut value = sample(&shared, root, full);
+		value.as_object_mut().unwrap().extend(sample(&options[0], root, full).as_object().unwrap().clone());
+		return value;
+	}
+	for key in ["oneOf", "anyOf"] {
+		if let Some(options) = schema[key].as_array() {
+			let null = options.iter().any(|o| o["type"] == "null");
+			return if null && !full { Value::Null } else { sample(&options[0], root, full) };
+		}
+	}
+	let kind = match &schema["type"] {
+		Value::Array(kinds) if !full && kinds.contains(&json!("null")) => return Value::Null,
+		Value::Array(kinds) => kinds[0].as_str(),
+		other => other.as_str(),
+	};
+	match kind {
+		Some("object") => {
+			let required: Vec<_> = schema["required"].as_array().into_iter().flatten().collect();
+			let fields = schema["properties"].as_object().into_iter().flatten();
+			let chosen = fields.filter(|(name, _)| full || required.contains(&&json!(name)));
+			Value::Object(chosen.map(|(name, field)| (name.clone(), sample(field, root, full))).collect::<Map<_, _>>())
+		}
+		Some("array") => json!([sample(&schema["items"], root, full)]),
+		Some("integer") => schema.get("minimum").cloned().unwrap_or(json!(1)),
+		Some("boolean") => json!(true),
+		Some("string") => json!(text(schema)),
+		_ => json!({ "any": "value" }),
+	}
+}
+
+fn text(schema: &Value) -> String {
+	if schema["format"] == "date-time" {
+		return "2026-12-22T10:00:00Z".into();
+	}
+	if schema["format"] == "uri" {
+		return "https://example.com/a".into();
+	}
+	let Some(pattern) = schema["pattern"].as_str() else {
+		return "x".repeat(schema["minLength"].as_u64().unwrap_or(1) as usize);
+	};
+	let ulid = "01kd2yq6v8w3x5z7a9b1c2d3e4";
+	if let Some(prefix) = pattern.strip_suffix("_[0-7][0-9a-hjkmnp-tv-z]{25}$") {
+		return format!("{}_{ulid}", &prefix[1..]);
+	}
+	match pattern {
+		"^[0-9]{19}$" => "0000000000000000042".into(),
+		"^[A-Z][A-Z0-9]{1,9}$" => "OPS".into(),
+		"^[0-9a-f]{64}$" => "ab".repeat(32),
+		_ => "example".into(),
+	}
+}
+
+fn check(schema: &Value, value: &Value, name: &str) {
+	let validator = jsonschema::validator_for(schema).unwrap_or_else(|e| panic!("{name} is not a valid schema: {e}"));
+	let errors: Vec<_> = validator.iter_errors(value).map(|e| format!("{e} at {}", e.instance_path())).collect();
+	assert!(errors.is_empty(), "{name}: {errors:?}\n{value:#}");
+}
+
+#[test]
+fn every_event_matches_its_published_schema() {
+	let files = spec::files();
+	for event in EVENT_TYPES {
+		let schema: Value = serde_json::from_str(&files[&format!("events/{}.json", event.name)]).unwrap();
+		for full in [false, true] {
+			let value = sample(&schema, &schema, full);
+			check(&schema, &value, event.name);
+			let parsed: Event = serde_json::from_value(value).unwrap_or_else(|e| panic!("{}: {e}", event.name));
+			let sent = serde_json::to_value(&parsed).unwrap();
+			assert_eq!(sent["type"], event.name);
+			check(&schema, &sent, event.name);
+		}
+	}
+}
+
+fn round_trip<T: JsonSchema + Serialize + DeserializeOwned>() {
+	let schema = schema_for!(T).to_value();
+	let name = std::any::type_name::<T>();
+	for full in [false, true] {
+		let value = sample(&schema, &schema, full);
+		check(&schema, &value, name);
+		let parsed: T = serde_json::from_value(value).unwrap_or_else(|e| panic!("{name}: {e}"));
+		check(&schema, &serde_json::to_value(&parsed).unwrap(), name);
+	}
+}
+
+#[test]
+fn bodies_match_their_published_schemas() {
+	round_trip::<CreateWorkspace>();
+	round_trip::<CreateDepartment>();
+	round_trip::<UpdateProject>();
+	round_trip::<CreateRuntime>();
+	round_trip::<PutConnection>();
+	round_trip::<PutAgent>();
+	round_trip::<CreateWorkItem>();
+	round_trip::<UpdateWorkItem>();
+	round_trip::<Submit>();
+	round_trip::<Pause>();
+	round_trip::<HandOff>();
+	round_trip::<Fail>();
+	round_trip::<AppendLog>();
+	round_trip::<AnswerAsk>();
+	round_trip::<CreateTrigger>();
+	round_trip::<Briefing>();
+	round_trip::<IdentityEvent>();
+	round_trip::<ClearIdentity>();
+	round_trip::<HistoryEntry>();
+	round_trip::<Assign>();
+}
+
+#[test]
+fn an_unknown_request_field_is_refused_at_any_depth() {
+	let member = "mem_01kd2yq6v8w3x5z7a9b1c2d3e4";
+	let good = json!({
+		"title": "t", "goal": "g", "input": { "anything": { "goes": 1 } }, "extensions": { "example.com/a": { "b": 1 } },
+		"assignee": { "type": "member", "id": member }, "limits": { "max_depth": 1 }, "due_at": null, "labels": [],
+		"resources": [{ "kind": "url", "name": "n", "uri": "https://example.com/a" }],
+	});
+	parse::<CreateWorkItem>(good.to_string().as_bytes()).unwrap();
+	for at in ["", "/assignee", "/limits", "/resources/0"] {
+		let mut bad = good.clone();
+		bad.pointer_mut(at).unwrap()["surprise"] = json!(1);
+		let refused = parse::<CreateWorkItem>(bad.to_string().as_bytes()).unwrap_err().to_string();
+		assert!(refused.contains("surprise"), "{at}: {refused}");
+	}
+}
+
+#[test]
+fn a_client_can_read_what_a_newer_server_sends() {
+	let document = openapi::document();
+	let mut open = Vec::new();
+	for operation in document["paths"].as_object().unwrap().values().flat_map(|p| p.as_object().unwrap().values()) {
+		open.extend(operation["responses"].as_object().unwrap().values());
+	}
+	let files = spec::files();
+	let events: Vec<Value> =
+		files.iter().filter(|(p, _)| p.starts_with("events/")).map(|(_, f)| serde_json::from_str(f).unwrap()).collect();
+	open.extend(&events);
+	let mut seen = HashSet::new();
+	while let Some(value) = open.pop() {
+		assert_ne!(value["additionalProperties"], false, "a response type is closed: {value:#}");
+		match value {
+			Value::Object(fields) => {
+				let path = fields.get("$ref").and_then(Value::as_str).filter(|p| p.starts_with("#/components"));
+				if let Some(path) = path.filter(|p| seen.insert(*p)) {
+					open.push(document.pointer(&path[1..]).unwrap());
+				}
+				open.extend(fields.values());
+			}
+			Value::Array(items) => open.extend(items),
+			_ => {}
+		}
+	}
+
+	let schema: Value = serde_json::from_str(&files["events/work_item.moved.json"]).unwrap();
+	let mut known = sample(&schema, &schema, true);
+	known["data"]["run"]["usage"]["cached_tokens"] = json!(25);
+	let mut unknown = known.clone();
+	unknown["type"] = json!("work_item.invented");
+	let batch: Vec<Received<Event>> = serde_json::from_value(json!([known, unknown])).unwrap();
+	assert!(matches!(batch.as_slice(), [Received::Known(_), Received::Unknown(_)]), "{batch:?}");
+}
+
+fn nulls_mean_what_the_schema_says<T: JsonSchema + Serialize + DeserializeOwned + PartialEq>() {
+	let schema = schema_for!(T).to_value();
+	for (name, field) in schema["properties"].as_object().unwrap() {
+		let published = field["type"].as_array().is_some_and(|kinds| kinds.contains(&json!("null")))
+			|| field["anyOf"].as_array().is_some_and(|options| options.iter().any(|o| o["type"] == "null"));
+		let accepted = parse_patch::<T>(json!({ name: null }).to_string().as_bytes()).is_ok();
+		assert_eq!(published, accepted, "{}.{name}", std::any::type_name::<T>());
+	}
+}
+
+#[test]
+fn a_patch_accepts_null_exactly_where_it_clears_something() {
+	nulls_mean_what_the_schema_says::<UpdateWorkspace>();
+	nulls_mean_what_the_schema_says::<UpdateDepartment>();
+	nulls_mean_what_the_schema_says::<UpdateProject>();
+	nulls_mean_what_the_schema_says::<UpdateRuntime>();
+	nulls_mean_what_the_schema_says::<UpdateWorkItem>();
+	nulls_mean_what_the_schema_says::<UpdateTrigger>();
+}
+
+#[test]
+fn an_empty_assignment_is_refused() {
+	assert!(parse::<Assign>(b"{}").is_err());
+	assert_eq!(parse::<Assign>(br#"{"assignee":null}"#).unwrap().assignee, None);
+}
+
+#[test]
+fn every_write_by_a_holder_names_its_run() {
+	let document = openapi::document();
+	for operation in OPERATIONS {
+		let method = format!("{:?}", operation.method).to_lowercase();
+		let described = &document["paths"][operation.path][method];
+		let headers: Vec<_> =
+			described["parameters"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
+		let holds = operation.access == Access::Holder && headers.contains(&"Fencing-Token")
+			|| operation.acting_run && headers.contains(&"Acting-Run");
+		let refuses = operation.all_errors().iter().any(|e| e.as_str() == "stale_fence");
+		let prose = described["description"].as_str().unwrap();
+		let says_holder = ["holder", "it holds", "must hold", "asked may"].iter().any(|words| prose.contains(words));
+		assert!(!says_holder || holds && refuses, "{} mentions a holder and has no fence", operation.id);
+	}
+}
+
+#[test]
+fn operations_for_a_person_never_act_for_an_agent() {
+	let document = openapi::document();
+	for operation in OPERATIONS.iter().filter(|o| o.person) {
+		let method = format!("{:?}", operation.method).to_lowercase();
+		let text = document["paths"][operation.path][method].to_string();
+		assert!(!text.contains("Acting-As") && text.contains("person_required"), "{}", operation.id);
+	}
+	let guarded = [
+		"createTrigger",
+		"updateTrigger",
+		"rotateTriggerSecret",
+		"updateRuntime",
+		"updateDepartment",
+		"updateAgent",
+		"moveAgent",
+		"putAgentKey",
+		"removeAgentKey",
+	];
+	for id in guarded {
+		assert!(OPERATIONS.iter().any(|o| o.id == id && o.person), "{id} can lift a limit or redirect events");
+	}
+}
+
+#[test]
+fn core_can_go_on_after_guild_stops_work() {
+	for id in ["getAsk", "answerAsk", "assignWorkItem"] {
+		assert!(CORE_OPERATIONS.contains(&id), "core stops work, and {id} is needed to go on");
+	}
+}
+
+#[test]
+fn a_public_runtime_can_be_made_with_core_alone() {
+	let schema = schema_for!(CreateRuntime).to_value();
+	assert!(schema["properties"]["visibility"].is_object());
+}
+
+#[test]
+fn a_stopped_review_or_offer_reaches_a_person() {
+	assert_eq!(next(Status::InReview, Cause::NoReviewer).unwrap(), Status::Waiting);
+	assert_eq!(next(Status::Queued, Cause::Unclaimed).unwrap(), Status::Waiting);
+	assert_eq!(next(Status::Queued, Cause::AssigneeGone).unwrap(), Status::Waiting);
+	assert_eq!(next(Status::Queued, Cause::LimitReached).unwrap(), Status::Waiting);
+	assert!(next(Status::Completed, Cause::Claim).is_err());
+}
+
+#[test]
+fn null_clears_a_date_and_absence_keeps_it() {
+	let cleared: UpdateWorkItem = serde_json::from_value(json!({ "due_at": null })).unwrap();
+	let kept: UpdateWorkItem = serde_json::from_value(json!({})).unwrap();
+	assert_eq!(cleared.due_at, Some(None));
+	assert_eq!(kept.due_at, None);
+}
+
+#[test]
+fn openapi_references_resolve_and_operations_are_unique() {
+	let document = openapi::document();
+	let mut open = vec![&document];
+	while let Some(value) = open.pop() {
+		match value {
+			Value::Object(fields) => {
+				if let Some(path) = fields.get("$ref").and_then(Value::as_str) {
+					assert!(document.pointer(&path[1..]).is_some(), "{path} does not resolve");
+				}
+				open.extend(fields.values());
+			}
+			Value::Array(items) => open.extend(items),
+			_ => {}
+		}
+	}
+	let ids: HashSet<_> = OPERATIONS.iter().map(|o| o.id).collect();
+	let routes: HashSet<_> = OPERATIONS.iter().map(|o| (format!("{:?}", o.method), o.path)).collect();
+	assert_eq!((ids.len(), routes.len()), (OPERATIONS.len(), OPERATIONS.len()));
+}
+
+#[test]
+fn schema_names_do_not_depend_on_order() {
+	let document = openapi::document();
+	for name in document["components"]["schemas"].as_object().unwrap().keys() {
+		assert!(!name.ends_with(|c: char| c.is_ascii_digit()), "{name} was numbered to avoid a clash");
+	}
+}
+
+#[test]
+fn published_signing_vectors_verify() {
+	let vectors: Value = serde_json::from_str(&spec::files()["signing/vectors.json"]).unwrap();
+	for case in vectors["cases"].as_array().unwrap() {
+		let field = |name: &str| case[name].as_str().unwrap();
+		let secrets: Vec<_> =
+			case["secrets"].as_array().unwrap().iter().map(|s| Secret::parse(s.as_str().unwrap()).unwrap()).collect();
+		let result = verify(
+			&secrets,
+			field("webhook_id"),
+			field("webhook_timestamp"),
+			field("webhook_signature"),
+			field("body").as_bytes(),
+			case["now"].as_i64().unwrap(),
+		);
+		let expected = match field("result") {
+			"valid" => Ok(()),
+			"outside_tolerance" => Err(SigningError::OutsideTolerance),
+			"no_match" => Err(SigningError::NoMatch),
+			"malformed_timestamp" => Err(SigningError::MalformedTimestamp),
+			other => panic!("unknown result {other}"),
+		};
+		assert_eq!(result, expected, "{}", field("name"));
+	}
+}
+
+#[test]
+fn the_documented_event_is_valid() {
+	let page = include_str!("../../../spec/delivery.md");
+	let example =
+		page.split("```json\n").nth(1).and_then(|rest| rest.split("```").next()).expect("the page has an example");
+	let value: Value = serde_json::from_str(example).unwrap();
+	let schema: Value = serde_json::from_str(&spec::files()["events/work_item.offered.json"]).unwrap();
+	check(&schema, &value, "delivery.md");
+	serde_json::from_value::<Event>(value).unwrap();
+}
+
+#[test]
+fn every_core_name_exists() {
+	for name in CORE_OPERATIONS {
+		assert!(OPERATIONS.iter().any(|o| o.id == *name), "{name} is not an operation");
+	}
+	for name in CORE_EVENTS {
+		assert!(EVENT_TYPES.iter().any(|e| e.name == *name), "{name} is not an event type");
+	}
+}
+
+/// The lists that `spec/versioning.md` calls complete are not here.
+#[test]
+fn a_value_that_can_grow_reads_as_unknown() {
+	macro_rules! grows {
+		($($word:ident)* ; $($tagged:ident)*) => {
+			$(assert!(matches!(serde_json::from_str(r#""new_in_v1_9""#), Ok($word::Unknown)), stringify!($word));)*
+			$(assert!(matches!(serde_json::from_str(r#"{"type":"new","kind":"new","x":1}"#), Ok($tagged::Unknown)), stringify!($tagged));)*
+		};
+	}
+	grows! {
+		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState DeliveryState Scope AgentState
+		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
+		FiringOutcome LogKind GuidanceState;
+		WaitFor AskBody Answer Delivery TriggerSource HistoryChange
+	}
+}

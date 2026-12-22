@@ -1,0 +1,183 @@
+use std::{collections::HashMap, sync::Arc};
+
+use guild_contract::{openapi, operation::OPERATIONS, runtime::Delivery, signing::Secret};
+use jsonschema::Validator;
+use serde_json::{Value, json};
+use tokio::sync::{Notify, watch};
+use url::{Host, Url};
+
+use crate::{
+	auth::Identity,
+	fault::Fault,
+	store::Store,
+	vault::{Vault, signing_secret},
+};
+
+pub struct App {
+	pub store: Store,
+	pub identity: Identity,
+	pub vault: Vault,
+	/// Shared with NyxID. Without it, no NyxID event is accepted.
+	pub identity_secret: Option<String>,
+	pub push: PushPolicy,
+	/// Every new runtime gets this secret, so that a receiver can be set up before the mock starts.
+	pub fixed_signing_secret: Option<String>,
+	pub checks: Checks,
+	/// A commit in this process may have made something ready to send.
+	pub committed: Notify,
+	pub draining: watch::Sender<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PushPolicy {
+	/// HTTPS to public addresses.
+	Public,
+	/// Also plain HTTP to this machine. For the local mock and for tests.
+	Local,
+}
+
+impl PushPolicy {
+	pub fn check(self, delivery: &Delivery) -> Result<(), Fault> {
+		let Delivery::Push { url, .. } = delivery else { return Ok(()) };
+		let refuse = |why: &str| Err(Fault::field("/delivery/url", why));
+		let Ok(url) = Url::parse(url) else { return refuse("is not a URL") };
+		if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+			return refuse("must not contain credentials or a fragment");
+		}
+		let local = match url.host() {
+			Some(Host::Domain(name)) => name == "localhost",
+			Some(Host::Ipv4(ip)) => ip.is_loopback(),
+			Some(Host::Ipv6(ip)) => ip.is_loopback(),
+			None => false,
+		};
+		if self == Self::Local && local && matches!(url.scheme(), "http" | "https") {
+			return Ok(());
+		}
+		if url.scheme() != "https" || !matches!(url.port_or_known_default(), Some(443 | 8443)) {
+			return refuse("must be HTTPS on port 443 or 8443");
+		}
+		match url.host() {
+			Some(Host::Domain(_)) => Ok(()),
+			_ => refuse("must name a host, not an address"),
+		}
+	}
+}
+
+impl App {
+	pub fn new(store: Store, identity: Identity, master_key: &[u8; 32], push: PushPolicy) -> Self {
+		Self {
+			store,
+			identity,
+			vault: Vault::new(master_key),
+			identity_secret: None,
+			push,
+			fixed_signing_secret: None,
+			checks: Checks::from_contract(),
+			committed: Notify::new(),
+			draining: watch::Sender::new(false),
+		}
+	}
+
+	pub fn new_signing_secret(&self) -> String {
+		self.fixed_signing_secret.clone().unwrap_or_else(signing_secret)
+	}
+
+	pub fn secret(&self, sealed: &str) -> Result<Secret, Fault> {
+		Secret::parse(&self.vault.open(sealed)?).map_err(Fault::internal)
+	}
+}
+
+/// The published schemas, ready to check requests. A bound that the document states is a bound that
+/// the service enforces.
+pub struct Checks {
+	document: Value,
+	fields: HashMap<&'static str, Value>,
+	bodies: HashMap<&'static str, Validator>,
+	queries: HashMap<&'static str, Validator>,
+}
+
+impl Checks {
+	fn from_contract() -> Self {
+		let document = openapi::document();
+		let compile = |schema: Value| {
+			let mut root = schema;
+			root["components"] = document["components"].clone();
+			jsonschema::options().build(&root).unwrap_or_else(|error| panic!("the contract has a bad schema: {error}"))
+		};
+		let mut checks = Self {
+			document: document.clone(),
+			fields: HashMap::new(),
+			bodies: HashMap::new(),
+			queries: HashMap::new(),
+		};
+		for operation in OPERATIONS {
+			let method = format!("{:?}", operation.method).to_lowercase();
+			let published = &document["paths"][operation.path][&method];
+			if operation.body.is_some() {
+				let schema = published["requestBody"]["content"]["application/json"]["schema"].clone();
+				checks.fields.insert(operation.id, schema.clone());
+				checks.bodies.insert(operation.id, compile(schema));
+			}
+			if operation.query.is_some() {
+				let parameters = published["parameters"].as_array().into_iter().flatten();
+				let properties: serde_json::Map<_, _> = parameters
+					.filter(|p| p["in"] == "query")
+					.filter_map(|p| Some((p["name"].as_str()?.to_owned(), p["schema"].clone())))
+					.collect();
+				checks.queries.insert(operation.id, compile(json!({ "type": "object", "properties": properties })));
+			}
+		}
+		checks
+	}
+
+	pub fn body(&self, operation: &str, body: &Value) -> Result<(), Fault> {
+		if let Some(field) = self.fields.get(operation).and_then(|schema| self.unknown(&[schema], body, "")) {
+			return Err(Fault::field(field, "is not a field of this request"));
+		}
+		check(self.bodies.get(operation), body)
+	}
+
+	/// Finds a field that the schema does not name. The schemas themselves allow more fields, because
+	/// clients must accept them in responses.
+	fn unknown(&self, schemas: &[&Value], value: &Value, at: &str) -> Option<String> {
+		let mut parts = Vec::new();
+		let mut open: Vec<&Value> = schemas.to_vec();
+		while let Some(schema) = open.pop() {
+			let target = schema["$ref"].as_str().and_then(|path| self.document.pointer(path.trim_start_matches('#')));
+			open.extend(target);
+			open.extend(["allOf", "anyOf", "oneOf"].iter().filter_map(|key| schema[*key].as_array()).flatten());
+			parts.push(schema);
+		}
+		match value {
+			Value::Object(fields) => {
+				let named: Vec<&Value> = parts.iter().map(|p| &p["properties"]).filter(|p| p.is_object()).collect();
+				let takes_any = |p: &&Value| !matches!(p["additionalProperties"], Value::Null | Value::Bool(false));
+				if named.is_empty() || parts.iter().any(takes_any) {
+					return None;
+				}
+				fields.iter().find_map(|(name, value)| {
+					let at = format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"));
+					let inner: Vec<&Value> = named.iter().filter_map(|p| p.get(name)).collect();
+					if inner.is_empty() { Some(at) } else { self.unknown(&inner, value, &at) }
+				})
+			}
+			Value::Array(items) => {
+				let inner: Vec<&Value> = parts.iter().filter_map(|p| p.get("items")).collect();
+				let mut items = items.iter().enumerate();
+				items.find_map(|(i, item)| self.unknown(&inner, item, &format!("{at}/{i}")))
+			}
+			_ => None,
+		}
+	}
+
+	pub fn query(&self, operation: &str, query: &Value) -> Result<(), Fault> {
+		check(self.queries.get(operation), query)
+	}
+}
+
+fn check(validator: Option<&Validator>, value: &Value) -> Result<(), Fault> {
+	let Some(error) = validator.and_then(|v| v.iter_errors(value).next()) else { return Ok(()) };
+	Err(Fault::field(error.instance_path().to_string(), error.to_string()))
+}
+
+pub type Shared = Arc<App>;

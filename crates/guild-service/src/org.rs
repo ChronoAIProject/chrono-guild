@@ -1,0 +1,538 @@
+//! Workspaces, members, runtimes, connections and agents.
+
+use std::collections::BTreeSet;
+
+use guild_contract::{common::*, error::ErrorCode, event::*, ids::*, lifecycle::Cause, org::*, runtime::*, work::*};
+
+use crate::{
+	cx::{Cx, Reply, Who},
+	docs::*,
+	fault::{Fault, not_found, refuse},
+	store::Query,
+	work::clean_address,
+};
+
+fn first() -> Revision {
+	Revision(1)
+}
+
+pub fn next(revision: Revision) -> Revision {
+	Revision(revision.0 + 1)
+}
+
+pub fn forbidden(why: &str) -> Fault {
+	refuse(ErrorCode::Forbidden, why)
+}
+
+fn nobody() -> BTreeSet<String> {
+	BTreeSet::new()
+}
+
+impl Cx<'_> {
+	/// The caller must be a member with at least this role.
+	pub async fn enter_as(&mut self, least: Role) -> Result<Member, Fault> {
+		match self.enter().await? {
+			Who::Member(member) if member.role >= least => Ok(member),
+			_ => Err(forbidden(&format!("This needs the role `{}` or higher.", word(least)))),
+		}
+	}
+
+	async fn runtime_agents(&mut self, runtime: &RuntimeId) -> Result<Vec<AgentDoc>, Fault> {
+		self.tx.find(Query::default().is("runtime", within(&self.workspace_id(), runtime))).await
+	}
+
+	pub async fn connection_changed(&mut self, doc: &ConnectionDoc) -> Result<Sequence, Fault> {
+		let connection = &doc.connection;
+		let body = EventBody::ConnectionUpdated(ConnectionChanged {
+			runtime_id: connection.runtime_id.clone(),
+			revision: connection.revision,
+			scopes: connection.scopes.clone(),
+			connected: doc.connected,
+			delivery_state: connection.delivery_state,
+		});
+		let id = connection.runtime_id.to_string();
+		self.emit(&id, BTreeSet::from([id.clone()]), body).await
+	}
+
+	pub async fn agent_changed(&mut self, agent: &Agent, fields: Vec<String>) -> Result<(), Fault> {
+		let body = EventBody::AgentUpdated(AgentChanged {
+			change: Changed { id: agent.id.clone(), revision: agent.revision, fields },
+			runtime_id: agent.runtime_id.clone(),
+			external_id: agent.external_id.clone(),
+			state: agent.state,
+		});
+		let id = agent.id.to_string();
+		self.emit(&id, BTreeSet::from([id.clone()]), body).await?;
+		Ok(())
+	}
+
+	/// Ends the agent's runs and takes its open work away. Its id and history stay.
+	async fn archive_agent(&mut self, mut doc: AgentDoc) -> Result<(), Fault> {
+		if doc.agent.state == AgentState::Archived {
+			return Ok(());
+		}
+		doc.agent.state = AgentState::Archived;
+		doc.agent.revision = next(doc.agent.revision);
+		doc.agent.updated_at = self.time();
+		self.tx.put(&doc).await?;
+		self.agent_changed(&doc.agent, vec!["state".into()]).await?;
+		self.orphan(doc.agent.id.as_str(), "The agent was archived.").await
+	}
+
+	/// Takes open work away from an assignee that is gone. Settling then tells someone.
+	async fn orphan(&mut self, assignee: &str, why: &str) -> Result<(), Fault> {
+		let items: Vec<ItemDoc> = self.tx.find(Query::default().is("assignee", assignee).is("open", 1)).await?;
+		for mut item in items {
+			item.item.assignee = None;
+			item.assignee_gone = true;
+			if item.item.run_id.is_some() {
+				self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
+				// It goes to a person at once, so the wait of a normal return does not apply.
+				item.item.returns += 1;
+				self.go(&mut item, Cause::Restart, Some(why.to_owned())).await?;
+			} else {
+				self.edited(&mut item, "assignee").await?;
+			}
+		}
+		Ok(())
+	}
+
+	/// Whether the agent's runtime may still act for it here.
+	pub async fn can_work(&mut self, agent: &Agent) -> Result<bool, Fault> {
+		let doc: Option<ConnectionDoc> = self.tx.get(&within(&self.workspace_id(), &agent.runtime_id)).await?;
+		Ok(doc.is_some_and(|d| d.connected && d.connection.scopes.contains(&Scope::WorkPerform)))
+	}
+}
+
+pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let wanted: CreateWorkspace = cx.body()?;
+	let subject = cx.call().caller.subject.clone();
+	match &wanted.owner {
+		Owner::Person(id) if *id == subject => {}
+		Owner::Person(_) => return Err(forbidden("A person can create a workspace only for themselves.")),
+		Owner::Organization(_) if cx.call().caller.operator => {}
+		Owner::Organization(_) => {
+			return Err(forbidden("Only a platform administrator can create a workspace for an organization."));
+		}
+	}
+	let workspace_id: WorkspaceId = cx.id();
+	let member = Member {
+		id: cx.id(),
+		revision: first(),
+		display_name: subject.clone(),
+		subject,
+		role: Role::Owner,
+		active: true,
+		created_at: cx.time(),
+	};
+	let workspace = Workspace {
+		id: workspace_id.clone(),
+		revision: first(),
+		owner: wanted.owner,
+		name: wanted.name,
+		key_prefix: wanted.key_prefix,
+		state: Lifecycle::Active,
+		escalation_contact: member.id.clone(),
+		spend_unit: wanted.spend_unit.unwrap_or_else(|| "usd".into()),
+		limits: wanted.limits,
+		extensions: wanted.extensions,
+		created_at: cx.time(),
+		updated_at: cx.time(),
+	};
+	cx.new_workspace(workspace.clone());
+	let prefix = crate::store::Doc::index(cx.workspace()).remove(0).1;
+	let taken: Vec<WorkspaceDoc> = cx.tx.find(Query::default().is("prefix", prefix).limit(1)).await?;
+	if !taken.is_empty() {
+		return Err(refuse(ErrorCode::AlreadyExists, "This owner already has a workspace with this `key_prefix`."));
+	}
+	cx.actor = Actor::Member(member.id.clone());
+	cx.tx.put(&MemberDoc { workspace_id: workspace_id.clone(), member }).await?;
+	let change = Changed { id: workspace_id.clone(), revision: first(), fields: vec![] };
+	let body = EventBody::WorkspaceCreated(WorkspaceChanged { change, state: Lifecycle::Active });
+	cx.emit(workspace_id.as_str(), nobody(), body).await?;
+	Reply::json(201, &workspace)
+}
+
+pub async fn get_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter().await?;
+	Reply::json(200, &cx.workspace().workspace)
+}
+
+pub async fn list_members(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter().await?;
+	let query: PageQuery = cx.query()?;
+	let members = Query::default().is("workspace", cx.workspace_id().as_str());
+	cx.page(members, query.limit, query.cursor, |doc: MemberDoc| Some(doc.member)).await
+}
+
+async fn another_owner(cx: &mut Cx<'_>, except: &str) -> Result<Option<Member>, Fault> {
+	let members: Vec<MemberDoc> = cx.tx.find(Query::default().is("workspace", cx.workspace_id().as_str())).await?;
+	let mut members = members.into_iter().map(|d| d.member);
+	Ok(members.find(|m| m.active && m.role == Role::Owner && m.subject != except))
+}
+
+async fn member_changed(cx: &mut Cx<'_>, member: &Member, fields: &[&str]) -> Result<(), Fault> {
+	let fields = fields.iter().map(|f| (*f).to_owned()).collect();
+	let change = Changed { id: member.id.clone(), revision: member.revision, fields };
+	let body = EventBody::MemberUpdated(MemberChanged { change, active: member.active });
+	cx.emit(member.id.as_str(), nobody(), body).await?;
+	Ok(())
+}
+
+pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let caller = cx.enter_as(Role::Admin).await?;
+	let wanted: PutMember = cx.body()?;
+	let subject = cx.segment("subject").to_owned();
+	let key = within(&cx.workspace_id(), &subject);
+	let existing: Option<MemberDoc> = cx.tx.get(&key).await?;
+	let held = existing.as_ref().filter(|d| d.member.active).map(|d| d.member.role);
+	if caller.role != Role::Owner && (wanted.role == Role::Owner || held == Some(Role::Owner)) {
+		return Err(forbidden("Only an owner may grant or remove `owner`."));
+	}
+	if held == Some(Role::Owner) && wanted.role != Role::Owner && another_owner(cx, &subject).await?.is_none() {
+		return Err(refuse(ErrorCode::InvalidState, "The last owner must stay an owner."));
+	}
+	let (member, fields): (Member, &[&str]) = match existing {
+		Some(doc)
+			if doc.member.active
+				&& doc.member.role == wanted.role
+				&& doc.member.display_name == wanted.display_name =>
+		{
+			return Reply::json(200, &doc.member);
+		}
+		Some(doc) => {
+			let revision = next(doc.member.revision);
+			let changed =
+				Member { role: wanted.role, display_name: wanted.display_name, active: true, revision, ..doc.member };
+			(changed, &["role", "display_name", "active"])
+		}
+		None => {
+			let member = Member {
+				id: cx.id(),
+				revision: first(),
+				subject,
+				display_name: wanted.display_name,
+				role: wanted.role,
+				active: true,
+				created_at: cx.time(),
+			};
+			(member, &[])
+		}
+	};
+	cx.tx.put(&MemberDoc { workspace_id: cx.workspace_id(), member: member.clone() }).await?;
+	member_changed(cx, &member, fields).await?;
+	Reply::json(200, &member)
+}
+
+pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let caller = cx.enter_as(Role::Admin).await?;
+	let subject = cx.segment("subject").to_owned();
+	let doc: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), &subject)).await?;
+	let mut doc = doc.ok_or_else(not_found)?;
+	if !doc.member.active {
+		return Ok(Reply::empty());
+	}
+	if doc.member.role == Role::Owner {
+		if caller.role != Role::Owner {
+			return Err(forbidden("Only an owner may remove an owner."));
+		}
+		if another_owner(cx, &subject).await?.is_none() {
+			return Err(refuse(ErrorCode::InvalidState, "The last owner cannot be removed."));
+		}
+	}
+	doc.member.active = false;
+	doc.member.revision = next(doc.member.revision);
+	cx.tx.put(&doc).await?;
+	if cx.workspace().workspace.escalation_contact == doc.member.id {
+		let successor = if caller.id == doc.member.id { another_owner(cx, &subject).await? } else { Some(caller) };
+		let successor = successor.ok_or_else(|| Fault::Internal("a workspace has no owner".into()))?;
+		let time = cx.time();
+		let workspace = &mut cx.change_workspace().workspace;
+		workspace.escalation_contact = successor.id;
+		workspace.revision = next(workspace.revision);
+		workspace.updated_at = time;
+	}
+	member_changed(cx, &doc.member, &["active"]).await?;
+	let agents: Vec<AgentDoc> = cx.tx.find(Query::default().is("owner", doc.member.id.as_str())).await?;
+	for agent in agents {
+		cx.archive_agent(agent).await?;
+	}
+	cx.orphan(doc.member.id.as_str(), "The person left the workspace.").await?;
+	let contact = Party::Member(cx.workspace().workspace.escalation_contact.clone());
+	let asks: Vec<AskDoc> = cx.tx.find(Query::default().is("open_to", doc.member.id.as_str())).await?;
+	for mut ask in asks {
+		ask.ask.escalated_from = Some(std::mem::replace(&mut ask.ask.to, contact.clone()));
+		ask.ask.revision = next(ask.ask.revision);
+		cx.tx.put(&ask).await?;
+		cx.escalated(&ask.ask).await?;
+	}
+	Ok(Reply::empty())
+}
+
+pub async fn create_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let wanted: CreateRuntime = cx.body()?;
+	if wanted.delivery == Delivery::Stream {
+		return Err(Fault::field("/delivery/type", "This build delivers by push only"));
+	}
+	let visibility = wanted.visibility.unwrap_or(RuntimeVisibility::Private);
+	if visibility == RuntimeVisibility::Public && !cx.call().caller.operator {
+		return Err(forbidden("Only a platform administrator can create a `public` runtime."));
+	}
+	cx.app.push.check(&wanted.delivery)?;
+	let subject = cx.call().caller.subject.clone();
+	let runtime = Runtime {
+		id: cx.id(),
+		revision: first(),
+		name: wanted.name,
+		principal: wanted.principal.unwrap_or_else(|| subject.clone()),
+		owner_subject: subject,
+		visibility,
+		delivery: wanted.delivery,
+		state: Lifecycle::Active,
+		created_at: cx.time(),
+		updated_at: cx.time(),
+	};
+	let secret = cx.app.new_signing_secret();
+	let secrets = vec![SealedSecret { sealed: cx.app.vault.seal(&secret)?, expires_ms: None }];
+	cx.tx.put(&RuntimeDoc { runtime: runtime.clone(), secrets }).await?;
+	let signing_secret = Some(IssuedSecret { secret, previous_expires_at: None });
+	Reply::json(201, &RuntimeAndSecret { runtime, signing_secret })
+}
+
+pub async fn list_runtime_connections(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let id: RuntimeId = cx.path_id("runtime_id")?;
+	cx.own_runtime(&id).await?;
+	let query: PageQuery = cx.query()?;
+	let connections = Query::default().is("runtime", id.as_str());
+	cx.page(connections, query.limit, query.cursor, |doc: ConnectionDoc| Some(doc.connection)).await
+}
+
+pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter_as(Role::Admin).await?;
+	let mut wanted: PutConnection = cx.body()?;
+	wanted.scopes.sort();
+	wanted.scopes.dedup();
+	let runtime_id: RuntimeId = cx.path_id("runtime_id")?;
+	let runtime: Option<RuntimeDoc> = cx.tx.get(runtime_id.as_str()).await?;
+	let runtime = runtime.ok_or_else(not_found)?.runtime;
+	if runtime.visibility == RuntimeVisibility::Private {
+		let owner: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), &runtime.owner_subject)).await?;
+		owner.filter(|d| d.member.active).ok_or_else(not_found)?;
+	}
+	let old: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), &runtime_id)).await?;
+	if let Some(old) = old.as_ref().filter(|d| d.connected && d.connection.scopes == wanted.scopes) {
+		return Reply::json(200, &old.connection);
+	}
+	// Delivery starts with the event that records the connection.
+	let before = Sequence::new(cx.workspace().sequence).unwrap_or_else(|| unreachable!("it was stored"));
+	let mut doc = match old {
+		Some(old) if old.connected => old,
+		// It still has to hear about the disconnection, so it goes on from where it was.
+		Some(old) if old.closing.is_some() => ConnectionDoc { connected: true, closing: None, batch: None, ..old },
+		old => ConnectionDoc {
+			connection: Connection {
+				workspace_id: cx.workspace_id(),
+				runtime_id,
+				revision: old.map_or(Revision(0), |d| d.connection.revision),
+				scopes: vec![],
+				delivery_state: DeliveryState::Healthy,
+				acknowledged: before,
+				last_acknowledged_at: None,
+				last_seen_at: None,
+				created_at: cx.time(),
+			},
+			connected: true,
+			closing: None,
+			batch: None,
+			failures: 0,
+			failing_since_ms: None,
+			next_attempt_ms: 0,
+		},
+	};
+	let could_work = doc.connection.scopes.contains(&Scope::WorkPerform);
+	doc.connection.scopes = wanted.scopes;
+	doc.connection.revision = next(doc.connection.revision);
+	cx.tx.put(&doc).await?;
+	if could_work && !doc.connection.scopes.contains(&Scope::WorkPerform) {
+		let runtime = within(&cx.workspace_id(), &doc.connection.runtime_id);
+		let runs: Vec<RunDoc> = cx.tx.find(Query::default().is("active_runtime", runtime)).await?;
+		for run in runs {
+			let mut item = cx.item(&run.run.work_item_id).await?;
+			cx.end_run(&mut item, RunState::Revoked, |_| {}).await?;
+			let why = "The runtime may no longer work here.";
+			cx.again(&mut item, Cause::Restart, false, Some(why.into())).await?;
+		}
+	}
+	for agent in cx.runtime_agents(&doc.connection.runtime_id).await? {
+		cx.recheck_queue_of(&agent.agent.id).await?;
+	}
+	cx.connection_changed(&doc).await?;
+	Reply::json(200, &doc.connection)
+}
+
+pub async fn remove_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter_as(Role::Admin).await?;
+	let runtime_id: RuntimeId = cx.path_id("runtime_id")?;
+	let doc: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), &runtime_id)).await?;
+	let mut doc = doc.ok_or_else(not_found)?;
+	if !doc.connected {
+		return Ok(Reply::empty());
+	}
+	for agent in cx.runtime_agents(&runtime_id).await? {
+		cx.archive_agent(agent).await?;
+	}
+	doc.connected = false;
+	doc.connection.revision = next(doc.connection.revision);
+	doc.closing = Some(cx.connection_changed(&doc).await?);
+	cx.tx.put(&doc).await?;
+	Ok(Reply::empty())
+}
+
+pub async fn resume_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.load_workspace(cx.segment("workspace_id")).await?;
+	let runtime_id: RuntimeId = cx.path_id("runtime_id")?;
+	if cx.own_runtime(&runtime_id).await.is_err() {
+		cx.enter_as(Role::Admin).await?;
+		cx.need_person()?;
+	} else {
+		cx.actor = Actor::Runtime(runtime_id.clone());
+	}
+	let doc: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), &runtime_id)).await?;
+	let mut doc = doc.filter(|d| d.connected).ok_or_else(not_found)?;
+	let suspended = doc.connection.delivery_state == DeliveryState::Suspended;
+	doc.next_attempt_ms = 0;
+	doc.failures = 0;
+	doc.failing_since_ms = None;
+	doc.connection.delivery_state = DeliveryState::Healthy;
+	if suspended {
+		doc.connection.revision = next(doc.connection.revision);
+		cx.connection_changed(&doc).await?;
+	}
+	cx.tx.put(&doc).await?;
+	Reply::json(200, &doc.connection)
+}
+
+/// The names of the top-level fields whose values differ.
+fn differences(old: &Agent, new: &Agent) -> Vec<String> {
+	let fields = |agent| serde_json::to_value(agent).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+	let (old, new) = (fields(old), fields(new));
+	let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+	names.into_iter().filter(|name| old.get(*name) != new.get(*name)).cloned().collect()
+}
+
+pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.load_workspace(cx.segment("workspace_id")).await?;
+	let runtime_id: RuntimeId = cx.path_id("runtime_id")?;
+	let runtime = cx.own_runtime(&runtime_id).await?;
+	let connection: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), &runtime_id)).await?;
+	let connection = connection.filter(|d| d.connected).ok_or_else(not_found)?;
+	if !connection.connection.scopes.contains(&Scope::AgentsManage) {
+		return Err(forbidden("The connection has no `agents_manage` scope."));
+	}
+	cx.actor = Actor::Runtime(runtime_id.clone());
+	let wanted: PutAgent = cx.body()?;
+	for (i, resource) in wanted.resources.iter().enumerate() {
+		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
+	}
+	for (i, skill) in wanted.skills.iter().enumerate() {
+		clean_address(&format!("/skills/{i}/uri"), &skill.uri)?;
+	}
+	let private = runtime.visibility == RuntimeVisibility::Private;
+	let owner = match wanted.owner {
+		NewAgentOwner::Workspace if private => {
+			return Err(forbidden("An agent of a `private` runtime belongs to the runtime's owner."));
+		}
+		NewAgentOwner::Person(subject) if private && subject != runtime.owner_subject => {
+			return Err(forbidden("An agent of a `private` runtime belongs to the runtime's owner."));
+		}
+		NewAgentOwner::Workspace => AgentOwner::Workspace,
+		NewAgentOwner::Person(subject) => {
+			let member: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), &subject)).await?;
+			let member = member.filter(|d| d.member.active);
+			let member = member.ok_or_else(|| Fault::field("/owner/id", "is not an active member"))?;
+			AgentOwner::Member(member.member.id)
+		}
+	};
+	let external_id = cx.segment("external_id").to_owned();
+	let key = within(&cx.workspace_id(), format_args!("{runtime_id}/{external_id}"));
+	let old: Vec<AgentDoc> = cx.tx.find(Query::default().is("external", key)).await?;
+	let old = old.into_iter().next();
+	let state = wanted.state.unwrap_or(AgentState::Active);
+	let mut agent = Agent {
+		id: old.as_ref().map_or_else(|| cx.id(), |d| d.agent.id.clone()),
+		revision: old.as_ref().map_or(first(), |d| d.agent.revision),
+		runtime_id,
+		external_id,
+		name: wanted.name,
+		description: wanted.description,
+		owner,
+		access: wanted.access.unwrap_or(AgentAccess::Owner),
+		state,
+		enabled: old.as_ref().is_none_or(|d| d.agent.enabled),
+		max_concurrent_runs: wanted.max_concurrent_runs.unwrap_or(1),
+		active_runs: old.as_ref().map_or(0, |d| d.agent.active_runs),
+		capabilities: wanted.capabilities,
+		skills: wanted.skills,
+		resources: wanted.resources,
+		key_ids: old.as_ref().map_or_else(Vec::new, |d| d.agent.key_ids.clone()),
+		extensions: wanted.extensions,
+		created_at: old.as_ref().map_or(cx.time(), |d| d.agent.created_at),
+		updated_at: old.as_ref().map_or(cx.time(), |d| d.agent.updated_at),
+	};
+	let workspace_id = cx.workspace_id();
+	match old {
+		Some(old) if old.agent == agent => return Reply::json(200, &agent),
+		Some(old) if state == AgentState::Archived && old.agent.state != AgentState::Archived => {
+			// Archiving bumps the revision and tells everyone, after the other fields are stored.
+			agent.state = old.agent.state;
+			let doc = AgentDoc { workspace_id, agent };
+			cx.tx.put(&doc).await?;
+			let id = doc.agent.id.clone();
+			cx.archive_agent(doc).await?;
+			return Reply::json(200, &cx.agent(&id).await?.agent);
+		}
+		Some(old) => {
+			agent.revision = next(old.agent.revision);
+			agent.updated_at = cx.time();
+			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone() }).await?;
+			cx.agent_changed(&agent, differences(&old.agent, &agent)).await?;
+		}
+		None => {
+			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone() }).await?;
+			cx.agent_changed(&agent, vec![]).await?;
+		}
+	}
+	cx.recheck_queue_of(&agent.id).await?;
+	Reply::json(200, &agent)
+}
+
+fn hide_resources(who: &Who, agent: &mut Agent) {
+	let own = match who {
+		Who::Member(member) => member.role >= Role::Admin || agent.owner == AgentOwner::Member(member.id.clone()),
+		Who::Agent(caller, _) => caller.id == agent.id,
+		Who::Runtime(connection) => connection.runtime_id == agent.runtime_id,
+	};
+	if !own {
+		agent.resources.clear();
+		agent.key_ids.clear();
+	}
+}
+
+pub async fn list_agents(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let query: PageQuery = cx.query()?;
+	let agents = Query::default().is("workspace", cx.workspace_id().as_str());
+	let keep = |mut doc: AgentDoc| {
+		hide_resources(&who, &mut doc.agent);
+		Some(doc.agent)
+	};
+	cx.page(agents, query.limit, query.cursor, keep).await
+}
+
+pub async fn get_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let id: AgentId = cx.path_id("agent_id")?;
+	let mut agent = cx.agent(&id).await?.agent;
+	hide_resources(&who, &mut agent);
+	Reply::json(200, &agent)
+}

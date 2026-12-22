@@ -1,0 +1,346 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{common::*, ids::*, org::Lifecycle};
+
+/// How a runtime learns about work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Delivery {
+	/// Guild posts signed batches of events to this URL.
+	Push {
+		/// HTTPS on port 443 or 8443, resolving only to public addresses.
+		#[schemars(length(min = 1, max = 2048), extend("format" = "uri"))]
+		url: String,
+		/// Most events in one batch.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[schemars(range(min = 1, max = 100), extend("default" = 100))]
+		max_batch: Option<u32>,
+	},
+	/// The runtime holds an event stream open. For machines with no public address.
+	Stream,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeVisibility {
+	/// Its owner, its principal and the workspaces it is connected to can see it. An admin can connect it
+	/// by its id if its owner is an active member of the workspace.
+	Private,
+	/// Any workspace admin can connect it. Only a platform administrator can set this.
+	Public,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// A product or machine that runs agents, such as a hosted agent service or a laptop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Runtime {
+	pub id: RuntimeId,
+	pub revision: Revision,
+	pub name: String,
+	/// The NyxID subject that created it and may change it.
+	pub owner_subject: String,
+	/// The NyxID subject the runtime authenticates as.
+	pub principal: String,
+	pub visibility: RuntimeVisibility,
+	pub delivery: Delivery,
+	pub state: Lifecycle,
+	pub created_at: Timestamp,
+	pub updated_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRuntime {
+	#[schemars(length(min = 1, max = 100))]
+	pub name: String,
+	/// Defaults to the caller.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 128))]
+	pub principal: Option<String>,
+	/// `public` is for platform administrators only.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(extend("default" = "private"))]
+	pub visibility: Option<RuntimeVisibility>,
+	pub delivery: Delivery,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(transform = only_null(""))]
+pub struct UpdateRuntime {
+	#[schemars(length(min = 1, max = 100))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub name: Option<String>,
+	#[schemars(length(min = 1, max = 128))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub principal: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub visibility: Option<RuntimeVisibility>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub delivery: Option<Delivery>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub state: Option<Lifecycle>,
+}
+
+/// A signing secret. Only the request that created it can read it, by repeating the same
+/// `Idempotency-Key`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IssuedSecret {
+	/// `whsec_` followed by standard base64 of 32 random bytes.
+	#[schemars(regex(pattern = r"^whsec_[A-Za-z0-9+/]{43}=$"))]
+	pub secret: String,
+	/// Until this time the previous secret is also valid.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub previous_expires_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RuntimeAndSecret {
+	pub runtime: Runtime,
+	/// Present when this request started `push` delivery.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub signing_secret: Option<IssuedSecret>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct RotateSecret {
+	/// How long the previous secret stays valid too. Zero ends it at once.
+	#[schemars(range(min = 0, max = 604_800), extend("default" = 86_400))]
+	pub overlap_seconds: Option<u32>,
+}
+
+/// What a workspace lets a runtime do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+	/// Register, change and archive its own agents.
+	AgentsManage,
+	/// Act for its own agents: claim, report, hand off, ask, answer, comment.
+	WorkPerform,
+	/// Create root work items.
+	WorkCreate,
+	/// Read every work item and receive every event. Without it a runtime sees the directory of members,
+	/// departments, projects and agents, and only the work items and asks that involve its own agents.
+	WorkspaceRead,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+	/// Caught up, or sending.
+	Healthy,
+	/// The last attempt failed. Guild is retrying the same batch.
+	Retrying,
+	/// Guild stopped after 24 hours of failures and told the workspace admins. Resume to continue.
+	Suspended,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// One workspace's permission for one runtime, with its delivery position.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Connection {
+	pub workspace_id: WorkspaceId,
+	pub runtime_id: RuntimeId,
+	pub revision: Revision,
+	pub scopes: Vec<Scope>,
+	pub delivery_state: DeliveryState,
+	/// Everything up to and including this position has been acknowledged.
+	pub acknowledged: Sequence,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_acknowledged_at: Option<Timestamp>,
+	/// When a stream was last seen open, or a push last succeeded.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_seen_at: Option<Timestamp>,
+	pub created_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PutConnection {
+	#[schemars(length(min = 1, max = 4))]
+	pub scopes: Vec<Scope>,
+}
+
+/// Moves the acknowledged position. Moving it back replays events. Moving it forward skips them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SeekConnection {
+	pub acknowledged: Sequence,
+}
+
+/// Acknowledges a stream up to and including a position. An older position changes nothing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Acknowledge {
+	/// From the `Stream-Id` header of the stream that delivered the events. Another id is refused.
+	pub stream_id: StreamId,
+	pub workspace_id: WorkspaceId,
+	pub through: Sequence,
+}
+
+/// Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and
+/// whoever gives the work. An agent counts as its owner here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAccess {
+	/// Only its owner. For an agent that the workspace owns, the admins.
+	Owner,
+	/// People in a department the agent belongs to, and its owner.
+	Department,
+	/// Every member of the workspace.
+	Workspace,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+	Active,
+	/// Keeps its work and gets no new offers.
+	Paused,
+	/// Gets no work. Its open work goes to the leader for routing, or waits for a decision. `putAgent`
+	/// can make it active again.
+	Archived,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// Who is answerable for an agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", content = "id", rename_all = "snake_case")]
+pub enum AgentOwner {
+	Member(MemberId),
+	/// The workspace, for an agent that belongs to an organization. Its admins are answerable.
+	Workspace,
+}
+
+/// Names an agent's owner in the terms a product has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", content = "id", rename_all = "snake_case")]
+pub enum NewAgentOwner {
+	/// The NyxID subject id of an active member.
+	Person(#[schemars(length(min = 1, max = 128))] String),
+	/// Refused for a `private` runtime.
+	Workspace,
+}
+
+/// A reusable instruction package held elsewhere. Guild passes the reference to the runtime.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillRef {
+	#[schemars(length(min = 1, max = 100))]
+	pub name: String,
+	#[schemars(length(min = 1, max = 2048), extend("format" = "uri"))]
+	pub uri: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 100))]
+	pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Agent {
+	pub id: AgentId,
+	pub revision: Revision,
+	pub runtime_id: RuntimeId,
+	/// The runtime's own lasting id for this agent. Unique per workspace and runtime. It names the agent
+	/// and never a session, process, container, machine or model.
+	pub external_id: String,
+	pub name: String,
+	pub description: String,
+	pub owner: AgentOwner,
+	pub access: AgentAccess,
+	/// Set by the runtime.
+	pub state: AgentState,
+	/// Set by the agent's owner or a workspace admin. False stops new offers, whatever `state` says.
+	pub enabled: bool,
+	pub max_concurrent_runs: u32,
+	pub active_runs: u32,
+	/// Words a leader can route by, for example `rust` or `legal-review`.
+	pub capabilities: Vec<String>,
+	pub skills: Vec<SkillRef>,
+	/// Where the agent keeps what is its own, such as its memory or profile. Shown only to the agent,
+	/// its runtime, its owner and workspace admins.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub resources: Vec<ResourceRef>,
+	/// Ids of the NyxID agent keys that sign in as this agent. Never the keys. Shown to the same callers
+	/// as `resources`.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub key_ids: Vec<String>,
+	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
+	pub extensions: Extensions,
+	pub created_at: Timestamp,
+	pub updated_at: Timestamp,
+}
+
+/// Creates the agent, or updates the one with the same runtime and external id, even if it is archived.
+/// The agent keeps its id and its history.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PutAgent {
+	#[schemars(length(min = 1, max = 100))]
+	pub name: String,
+	#[serde(default)]
+	#[schemars(length(max = 2000))]
+	pub description: String,
+	/// For a `private` runtime it must be the runtime's own owner.
+	pub owner: NewAgentOwner,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(extend("default" = "owner"))]
+	pub access: Option<AgentAccess>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(extend("default" = "active"))]
+	pub state: Option<AgentState>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 1, max = 100), extend("default" = 1))]
+	pub max_concurrent_runs: Option<u32>,
+	#[serde(default)]
+	#[schemars(length(max = 50), inner(length(min = 1, max = 64)))]
+	pub capabilities: Vec<String>,
+	#[serde(default)]
+	#[schemars(length(max = 50))]
+	pub skills: Vec<SkillRef>,
+	/// Addresses of the agent's own resources elsewhere, returned in every briefing. An address gives
+	/// no access. Must not contain credentials.
+	#[serde(default)]
+	#[schemars(length(max = 20))]
+	pub resources: Vec<ResourceRef>,
+	#[serde(default)]
+	pub extensions: Extensions,
+}
+
+/// Moves an agent to another runtime. It keeps its id, history and open work.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveAgent {
+	/// Must be connected to the workspace with `agents_manage` and `work_perform`.
+	pub runtime_id: RuntimeId,
+	/// The new runtime's own lasting id for this agent.
+	#[schemars(length(min = 1, max = 200))]
+	pub external_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateAgent {
+	pub enabled: bool,
+}

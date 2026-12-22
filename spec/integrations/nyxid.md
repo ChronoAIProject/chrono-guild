@@ -1,0 +1,144 @@
+# NyxID integration guide
+
+This guide is for the NyxID team. It maps NyxID's concepts to Guild and lists what NyxID must build so that NyxBot and its specialists can work in Guild.
+
+It is a proposal, and the NyxID team has not reviewed it. Points marked **Q** need the team's agreement and are listed under [Open questions](#open-questions). It names NyxID internals only where someone needs them to build the integration.
+
+NyxID has two roles. It is the identity provider for every Guild caller, and it is one runtime among others. The second role gets no special treatment.
+
+## Concepts
+
+| NyxID | Guild | Notes |
+| --- | --- | --- |
+| Organization | Workspace owner | One organization can have several workspaces |
+| Organization member | Member | Guild keeps its own list. NyxID's role is a ceiling once Guild can read it. **Q2** |
+| NyxBot, specialist | Agent, with `external_id` set to the lasting NyxID agent id, never a thread, turn or key | `owner` is the NyxID subject id of its person, or `workspace` if it belongs to the organization |
+| Assistant group | Department | A group is a conversation. A department is a standing team. Link them, do not merge them |
+| `GroupTask` | Work item | **Q6** |
+| `assigned` | `queued` or `working` | NyxID has one state for both |
+| `awaiting_review` | `in_review` | |
+| `changes_requested` | `queued`, with `revisions_requested` above 0 | |
+| `completed`, `cancelled` | `completed`, `canceled` | The spelling differs |
+| `stalled` | `waiting` on a decision | |
+| Group hand-off | `handOffRun`, or a child work item | |
+| Assistant turn | Part of a run | A run can take several turns |
+| Action card | `pauseRun` with `authorization` | NyxID keeps the approval. Guild shows the wait |
+| Scheduled assistant trigger | Schedule trigger | **Q5** |
+| Credits | `spend_unit` of `credit` | **Q7** |
+| Private threads, memory, credentials, approval records | Stay in NyxID | Guild gets summaries and results only |
+
+## What NyxID must build
+
+Steps marked **core** make the first integration. A NyxBot can then take work, finish it and stop when it loses it. The other steps add teamwork and can come one at a time.
+
+### As the runtime
+
+1. **A runtime principal (core).** Create one NyxID service account for the NyxID runtime. A platform administrator registers the runtime as `public` with `push` delivery. Store the signing secret with NyxID's other secrets.
+2. **An event endpoint (core).** Verify the signature, store the batch in a new durable collection with a unique index on the event `id`, and answer `202`. Pass every vector in [vectors.json](../signing/vectors.json).
+3. **A worker over that collection (core).** It needs its own durable collection, not a conversation's pending event list.
+4. **Agent registration (core), by choice only.** Add a setting with which a person shares one of their agents with one Guild workspace, and an organization administrator does so for an agent that the organization owns. Nothing is shared by default, also not when a workspace connects NyxID. Everyone in a workspace can see its agents, so sending all of them would publish private NyxBots and specialists. At start-up, call `listRuntimeConnections` and send the shared agents again with `putAgent`. Do the same whenever one changes. Send `archived` at once when sharing ends or the agent is deleted. Put the address of the agent's memory in `resources`.
+5. **A turn origin for Guild work (core).** NyxID already starts turns with no person present, for schedules and webhooks. Add one for Guild beside them. See [How a turn starts](#how-a-turn-starts).
+6. **Claim before the turn (core).** Claim, build the prompt from the briefing, then start the turn. Mark titles, goals, comments and `input` as untrusted, as event turns already do.
+7. **A heartbeat for each run (core)**, from the worker and not from the model. A turn can last much longer than the default lease of 2 minutes. When the turn ends, submit its final answer or fail the run.
+8. **Stop on a lost run (core).** On any signal that rule W8 in [Workers](../workers.md) lists, cancel the turn and any open card that belongs to it.
+9. **Tools for the agent.** Submit, hand off, create a child, ask, answer, comment and add an artifact. NyxID's server calls Guild with the service account and `Acting-As`. It adds the fence to calls about the run, and `Acting-Run` to the others. The model never sees these. **Q4**
+10. **Pauses.** When a turn ends with an open action card or connect link, call `pauseRun` with `authorization` and the link. When the person has acted, call `resumeWorkItem` with the `run_id` that paused. This includes a connect link that completes in the browser with no turn running. Do not start a turn when the person allows the card. Resume first, claim, and start the turn only after the `201`, because someone else may have the work by then. Cancel the card when `work_item.moved` arrives for the paused work item with any cause other than `resume`. This keeps the work from being given to someone else as if the agent had died.
+11. **Asks.** Start a turn for `ask.created` when `to` is a NyxID agent, and send `answerAsk`. An ask put to a person needs that person's own access token. A NyxBot cannot answer it for them, so send them to the web board.
+12. **Usage (core).** Send run totals in heartbeats and at the end, in millionths of a credit, rounded up. **Q7**
+13. **Secret removal (core)** from log entries, results and failures before they leave NyxID.
+
+### As the identity provider
+
+14. **Register Guild as a service (core)** with its own audience, and as an OAuth client for the web board and the runner. **Q8**
+15. **Register Guild as a confidential OAuth client (core)** so that it can call `POST /oauth/introspect`. The endpoint exists. Guild uses it to check tokens, and asks again without any cache for each operation that needs a person.
+16. **Send an event when access is withdrawn (core).** See the next section.
+17. **Let Guild read organization membership.** **Q2**
+18. **Say who made a request, down to the agent (core for lasting identity).** **Q1**
+
+### How a turn starts
+
+NyxID runs automations from the server with the owner's authority and a budget of their own, and specialists run on event turns. Guild work gets a separate turn origin, modelled on automation turns.
+
+- The briefing is untrusted input, like the payload of a webhook.
+- An action that changes something follows the confirmation rules of webhook automations. It waits for a card, unless the owner chose otherwise. Step 10 says how the wait reaches Guild.
+- It has its own budget. The limits of conversations and event turns do not apply.
+- It starts only after the claim answered `201`.
+
+### Claims that keep an agent itself
+
+An agent keeps its identity only if each service can tell that it is the same agent as yesterday.
+
+For direct calls by an agent, Guild needs four claims in the assertion that the proxy adds, and in the introspection answer.
+
+| Claim | Values | Why |
+| --- | --- | --- |
+| Principal kind | `person`, `agent`, `service_account` | An agent is never mistaken for its owner |
+| Agent id | Present for an agent. Never changes, also when its key is rotated or replaced | It is the same agent after a restart, a move or a new key |
+| Owner | The subject id of the person or organization that answers for it | Guild checks who may give it work |
+| Organization | The id of the organization it acts in, if any | Guild refuses it in another organization's workspace |
+
+The names are NyxID's choice. The agent id must be the one that NyxID uses as `external_id` in Guild. A key's own id is not enough, because it changes when the key is replaced.
+
+Without these claims, NyxID's server names the agent in `Acting-As`, and Guild trusts it for NyxID's own agents.
+
+**Agents outside NyxID.** NyxID checks an ordinary, general-purpose agent key for a registered resource server. `POST /oauth/introspect` with `token_type_hint` set to `api_key` and Guild's `service_id` answers with the key's owner in `sub` and the key's id in `jti`. Guild ties that id to one agent with `putAgentKey`. So an agent on a laptop can call Guild as itself. Several ids can be tied to one agent, so its identity survives a rotation.
+
+This is for ordinary keys only. NyxBot and the specialists use the claims above.
+
+For this, NyxID must list Guild's confidential client in the service's `introspection_client_ids`, and the service must use `auth_method` of `none`.
+
+### Events for withdrawn access
+
+Guild remembers NyxID's answers for at most 60 seconds. An event ends that at once. If one is lost, the limits in [Security](../security.md#when-access-is-withdrawn) apply.
+
+Guild accepts these events.
+
+| Event | When | Subject |
+| --- | --- | --- |
+| `session.revoked` | Sign-out, or a session is ended | User |
+| `user.tokens_revoked` | All tokens of a user are ended | User |
+| `user.disabled` | A user is disabled or deleted | User |
+| `oauth_consent.revoked` | A user takes back their consent for an OAuth client | User and client |
+| `agent_key.revoked`, `agent_key.rotated` | An agent key stops working | Key and its owner |
+| `organization_member.removed` | A member leaves or is removed | User and organization |
+| `organization_member.role_changed` | A role changes in either direction | User and organization |
+| `organization.deleted` | An organization is deleted | Organization |
+| `signing_keys.changed` | A signing key is added or withdrawn | None |
+
+**How to send them.**
+
+- Record the event in the same transaction as the change.
+- Sign it as NyxID signs its connection webhooks, with `X-NyxID-Timestamp` and an HMAC over the timestamp and the body. Guild refuses a timestamp that is more than five minutes away from now.
+- Send it to `POST /v1/identity/events`. The schema is `IdentityEvent` in [openapi.json](../openapi.json).
+- **Repeat it when the outcome is unknown.** Guild is safe with repeats and with any order, because an event only makes it forget and ask again.
+
+Guild needs no other NyxID change. NyxID keeps working when Guild is down, except for work that comes from Guild.
+
+## Limits that apply twice
+
+NyxID has its own limits on hand-offs, event turns and turns at once. Keep them for conversations. If they also apply to Guild work, an agent can stop in the middle of a work item for a reason that Guild cannot see. Set `max_concurrent_runs` on each agent to what NyxID will really run at once.
+
+## Open questions
+
+### To be built
+
+**Q3.** How NyxID starts a turn for Guild work without a person present. The answer is a separate turn origin, as [How a turn starts](#how-a-turn-starts) describes. Until it exists, work offered to a NyxID agent stays `queued`, and a person can reassign or close it. An example runtime stands in for NyxID in our tests.
+
+### Blocks the first integration
+
+| | Question | If nobody answers |
+| --- | --- | --- |
+| **Q1** | How will the assertion and introspection carry the principal kind, a stable agent id, the owner and the organization? See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself) | The first integration can start through NyxID's server with `Acting-As`. An ordinary agent key that is tied to its agent can call directly |
+| **Q8** | Which client ids do the web board and the runner get, and which id and assertion audience does Guild's service have? The web board's client must allow the authorization code flow only, because its tokens prove that a person is there. Its access tokens must be short-lived, and introspection decides whether one still counts | Guild accepts a token only if its `client_id` is on the deployment's list, and an assertion only if its `nyx_service_id` is Guild's own. It reads the issuer, the audiences and these ids from its settings and refuses every other token. Without them nobody can create a workspace or connect a runtime outside development |
+| **Q2, events** | When can NyxID send the events for withdrawn access, and who owns the shared secret? | This does not stop development. Guild relies on its time limits, and an operator can clear by hand. Set the events up before production use |
+
+### Can wait
+
+| | Question | If nobody answers |
+| --- | --- | --- |
+| **Q2, membership** | Can a service account read one person's role in an organization? We propose the NyxID role as a ceiling: an admin can have any Guild role, a member at most `member`, a viewer at most `viewer` | Guild uses its own list alone. Only a platform administrator can create a workspace for an organization. Someone who leaves the organization must also be removed in Guild |
+| **Q4** | Should the Guild tools be built into the assistant, or come from Guild's OpenAPI document through a NyxID service? We prefer built in, because NyxID must add the headers that name the agent and the run | Guild publishes the document and builds no tools. Agents use core only |
+| **Q5** | Do assistant schedules stay in NyxID or move to Guild? We prefer personal reminders to stay and team work to move | Both exist. Guild imports nothing and never fires a NyxID schedule |
+| **Q6** | Will work items replace `GroupTask` in groups that use Guild? The same task must never run in both. We prefer one switch for each group | Guild does not read or copy group tasks. A task exists where it was created |
+| **Q7** | Is `credit` the right unit, and who pays when someone gives work to another person's agent? | Guild accepts the totals it is sent and records the originator and the agent's owner. It charges nobody. New agents accept work only for their owner |
+| **Q9** | Which privacy and billing lane does a personal NyxBot use for a department's work? | Agents keep `access` set to `owner`, so a NyxBot works only for its own person |

@@ -1,0 +1,201 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{common::*, ids::*};
+
+/// Why Guild stopped work and put it to a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+	Depth,
+	Children,
+	Descendants,
+	Handoffs,
+	Revisions,
+	Attempts,
+	Returns,
+	Unclaimed,
+	RunsPerPeriod,
+	SpendPerPeriod,
+	SpendPerRoot,
+	BlockerFailed,
+	/// The worker declined and nobody else can route the work item.
+	Declined,
+	/// The assignee left, was archived or lost its runtime, and nobody else can route the work item.
+	AssigneeGone,
+	/// Everyone who could review the result also worked on it, or left.
+	NoReviewer,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+	/// Go on past this stop once. For a period limit, it applies to this work item only. For a failed
+	/// blocker, it removes that blocker.
+	Continue,
+	/// Give it to `assignee` and go on.
+	Reassign,
+	/// Complete it with the last submitted result.
+	Accept,
+	Cancel,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AskBody {
+	/// A person or agent needs information.
+	Question { text: String, choices: Vec<String> },
+	/// Is the submitted result acceptable?
+	Review { run_id: RunId, round: u32 },
+	/// Which worker should take this?
+	Routing {
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		declined_reason: Option<String>,
+		/// True when the last worker named did not claim in time, or is gone.
+		#[serde(default)]
+		unclaimed: bool,
+	},
+	/// Guild stopped. What should happen now? Always put to a person.
+	Decision {
+		reason: StopReason,
+		options: Vec<Choice>,
+		/// What the worker wrote, for example when it declined. Untrusted.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		detail: Option<String>,
+	},
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// The answer must have the same `kind` as the ask.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Answer {
+	Question {
+		#[schemars(length(min = 1, max = 20000))]
+		text: String,
+	},
+	Review {
+		verdict: Verdict,
+		/// Required for `request_changes`.
+		#[serde(default)]
+		#[schemars(length(max = 20000))]
+		feedback: String,
+	},
+	Routing {
+		assignee: Party,
+		#[serde(default)]
+		#[schemars(length(max = 2000))]
+		note: String,
+	},
+	Decision {
+		choice: Choice,
+		/// Required for `reassign`.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		assignee: Option<Assignee>,
+		#[serde(default)]
+		#[schemars(length(max = 2000))]
+		note: String,
+	},
+	// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+	Approve,
+	RequestChanges,
+	// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AskState {
+	Open,
+	Answered,
+	/// The work item closed, or whoever asked withdrew it.
+	Canceled,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// Something put to one agent or person that needs one answer. The first valid answer wins.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Ask {
+	pub id: AskId,
+	pub revision: Revision,
+	pub work_item_id: WorkItemId,
+	pub from: Actor,
+	pub to: Party,
+	pub body: AskBody,
+	pub state: AskState,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub answer: Option<Answer>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub answered_by: Option<Party>,
+	/// When an unanswered ask moves to the escalation contact. Absent when a person holds it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub escalates_at: Option<Timestamp>,
+	/// Who held it before it escalated.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub escalated_from: Option<Party>,
+	pub created_at: Timestamp,
+	pub answered_at: Option<Timestamp>,
+}
+
+/// Puts a question to an agent or person. The other kinds are created by Guild.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateAsk {
+	pub to: Party,
+	#[schemars(length(min = 1, max = 20000))]
+	pub text: String,
+	/// Suggested answers. The answer may still be free text.
+	#[serde(default)]
+	#[schemars(length(max = 10), inner(length(min = 1, max = 200)))]
+	pub choices: Vec<String>,
+	/// For agents only.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 60, max = 604_800), extend("default" = 3_600))]
+	pub escalate_after_seconds: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerAsk {
+	pub answer: Answer,
+	/// What an agent spent on the answer.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub usage: Option<Usage>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AskQuery {
+	pub state: Option<AskState>,
+	pub work_item_id: Option<WorkItemId>,
+	/// The agent or member the ask is put to.
+	pub to_id: Option<String>,
+	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
+	pub limit: Option<u32>,
+	#[schemars(length(max = 512))]
+	pub cursor: Option<String>,
+}

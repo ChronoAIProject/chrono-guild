@@ -1,0 +1,263 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{common::*, ids::*};
+
+/// The organization or person that a workspace belongs to, by NyxID subject id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", content = "id", rename_all = "snake_case")]
+pub enum Owner {
+	Organization(#[schemars(length(min = 1, max = 128))] String),
+	Person(#[schemars(length(min = 1, max = 128))] String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+	/// Reads everything in the workspace.
+	Viewer,
+	/// Creates and works on items, comments, answers asks and registers their own agents.
+	Member,
+	/// Manages members, departments, projects, runtimes, triggers and limits.
+	Admin,
+	/// An admin who can also change owners and archive the workspace.
+	Owner,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Lifecycle {
+	Active,
+	/// Read-only. No new work starts.
+	Archived,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Workspace {
+	pub id: WorkspaceId,
+	pub revision: Revision,
+	pub owner: Owner,
+	pub name: String,
+	/// Starts every work item key, for example `OPS` in `OPS-42`. Never changes.
+	pub key_prefix: String,
+	pub state: Lifecycle,
+	/// The person who decides when a limit stops work and nobody closer can.
+	pub escalation_contact: MemberId,
+	/// The unit that `spend_micros` counts in millionths, for example `usd`. Never changes.
+	pub spend_unit: String,
+	pub limits: WorkspaceLimits,
+	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
+	pub extensions: Extensions,
+	pub created_at: Timestamp,
+	pub updated_at: Timestamp,
+}
+
+/// The caller becomes the first owner and the escalation contact.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateWorkspace {
+	pub owner: Owner,
+	#[schemars(length(min = 1, max = 100))]
+	pub name: String,
+	#[schemars(regex(pattern = r"^[A-Z][A-Z0-9]{1,9}$"))]
+	pub key_prefix: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(regex(pattern = r"^[a-z][a-z0-9_.-]{0,31}$"), extend("default" = "usd"))]
+	pub spend_unit: Option<String>,
+	#[serde(default)]
+	pub limits: WorkspaceLimits,
+	#[serde(default)]
+	pub extensions: Extensions,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(transform = only_null(""))]
+pub struct UpdateWorkspace {
+	#[schemars(length(min = 1, max = 100))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub name: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub escalation_contact: Option<MemberId>,
+	/// Replaces all limits.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub limits: Option<WorkspaceLimits>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub state: Option<Lifecycle>,
+	/// Replaces all extensions.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub extensions: Option<Extensions>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Member {
+	pub id: MemberId,
+	pub revision: Revision,
+	/// The person's NyxID subject id.
+	pub subject: String,
+	pub display_name: String,
+	pub role: Role,
+	/// False after removal. A removed member stays readable in history.
+	pub active: bool,
+	pub created_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PutMember {
+	#[schemars(length(min = 1, max = 100))]
+	pub display_name: String,
+	pub role: Role,
+}
+
+/// How work assigned to a department finds a worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Routing {
+	/// The leader answers a `routing` ask that names the worker.
+	Leader,
+	/// Any agent or person in the department may claim it. The first claim wins.
+	Open,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Department {
+	pub id: DepartmentId,
+	pub revision: Revision,
+	pub name: String,
+	pub description: String,
+	/// Guidance given to every worker in the department.
+	pub instructions: String,
+	pub leader: Party,
+	pub members: Vec<Party>,
+	pub routing: Routing,
+	/// Runs the department may have active at once.
+	pub max_concurrent_runs: u32,
+	pub limits: Limits,
+	pub state: Lifecycle,
+	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
+	pub extensions: Extensions,
+	pub created_at: Timestamp,
+	pub updated_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateDepartment {
+	#[schemars(length(min = 1, max = 100))]
+	pub name: String,
+	#[serde(default)]
+	#[schemars(length(max = 2000))]
+	pub description: String,
+	#[serde(default)]
+	#[schemars(length(max = 20000))]
+	pub instructions: String,
+	pub leader: Party,
+	/// The leader is always a member and need not be listed.
+	#[serde(default)]
+	#[schemars(length(max = 200))]
+	pub members: Vec<Party>,
+	pub routing: Routing,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 1, max = 1000), extend("default" = 10))]
+	pub max_concurrent_runs: Option<u32>,
+	#[serde(default)]
+	pub limits: Limits,
+	#[serde(default)]
+	pub extensions: Extensions,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(transform = only_null(""))]
+pub struct UpdateDepartment {
+	#[schemars(length(min = 1, max = 100))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub name: Option<String>,
+	#[schemars(length(max = 2000))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub description: Option<String>,
+	#[schemars(length(max = 20000))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub instructions: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub leader: Option<Party>,
+	/// Replaces the member list.
+	#[schemars(length(max = 200))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub members: Option<Vec<Party>>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub routing: Option<Routing>,
+	#[schemars(range(min = 1, max = 1000))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub max_concurrent_runs: Option<u32>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub limits: Option<Limits>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub state: Option<Lifecycle>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub extensions: Option<Extensions>,
+}
+
+/// Groups work items across departments and gives their workers shared resources.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Project {
+	pub id: ProjectId,
+	pub revision: Revision,
+	pub name: String,
+	pub description: String,
+	pub lead: Option<Party>,
+	pub resources: Vec<ResourceRef>,
+	pub state: Lifecycle,
+	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
+	pub extensions: Extensions,
+	pub created_at: Timestamp,
+	pub updated_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateProject {
+	#[schemars(length(min = 1, max = 100))]
+	pub name: String,
+	#[serde(default)]
+	#[schemars(length(max = 20000))]
+	pub description: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub lead: Option<Party>,
+	#[serde(default)]
+	#[schemars(length(max = 50))]
+	pub resources: Vec<ResourceRef>,
+	#[serde(default)]
+	pub extensions: Extensions,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(transform = only_null("lead"))]
+pub struct UpdateProject {
+	#[schemars(length(min = 1, max = 100))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub name: Option<String>,
+	#[schemars(length(max = 20000))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub description: Option<String>,
+	/// Null clears it.
+	#[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+	pub lead: Option<Option<Party>>,
+	#[schemars(length(max = 50))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub resources: Option<Vec<ResourceRef>>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub state: Option<Lifecycle>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub extensions: Option<Extensions>,
+}

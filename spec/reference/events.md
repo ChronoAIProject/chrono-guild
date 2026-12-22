@@ -1,0 +1,33 @@
+<!-- Generated from crates/guild-contract by `cargo run -p guild-contract --features spec --bin spec`. Do not edit. -->
+
+# Event types
+
+| `type` | Sent when | Schema |
+| --- | --- | --- |
+| `workspace.created` | A workspace was created. | [workspace.created.json](../events/workspace.created.json) |
+| `workspace.updated` | A workspace's settings, limits or state changed. | [workspace.updated.json](../events/workspace.updated.json) |
+| `department.created` | A department was created. | [department.created.json](../events/department.created.json) |
+| `department.updated` | A department changed, including its leader, members and state. | [department.updated.json](../events/department.updated.json) |
+| `project.created` | A project was created. | [project.created.json](../events/project.created.json) |
+| `project.updated` | A project changed. | [project.updated.json](../events/project.updated.json) |
+| `member.updated` | A person was added, changed role or was removed. | [member.updated.json](../events/member.updated.json) |
+| `agent.updated` | An agent was registered, changed, paused or archived. | [agent.updated.json](../events/agent.updated.json) |
+| `connection.updated` | A runtime was connected or disconnected, its scopes changed, or its delivery was suspended or resumed. | [connection.updated.json](../events/connection.updated.json) |
+| `work_item.created` | A work item was created. | [work_item.created.json](../events/work_item.created.json) |
+| `work_item.updated` | A work item's description, plan or assignee changed without a status change. | [work_item.updated.json](../events/work_item.updated.json) |
+| `work_item.offered` | A work item can be claimed now. This is the event that starts agents. | [work_item.offered.json](../events/work_item.offered.json) |
+| `work_item.moved` | A work item changed status. `cause` says why. | [work_item.moved.json](../events/work_item.moved.json) |
+| `work_item.overdue` | `due_at` passed and the work item is still open. Sent once for each `due_at`. | [work_item.overdue.json](../events/work_item.overdue.json) |
+| `work_item.blockers_changed` | Blockers were added or removed, or one completed. | [work_item.blockers_changed.json](../events/work_item.blockers_changed.json) |
+| `run.progressed` | A worker reported new progress. Sent at most once every 2 seconds for each run. | [run.progressed.json](../events/run.progressed.json) |
+| `ask.created` | Something needs an answer from `to`. This starts an agent when `to` is an agent. | [ask.created.json](../events/ask.created.json) |
+| `ask.answered` | An ask was answered. | [ask.answered.json](../events/ask.answered.json) |
+| `ask.canceled` | An ask no longer needs an answer. | [ask.canceled.json](../events/ask.canceled.json) |
+| `ask.escalated` | An agent did not answer in time, so the ask moved to a person. | [ask.escalated.json](../events/ask.escalated.json) |
+| `guidance.sent` | Someone sent extra direction. The worker reads it if `run_id` is its run. | [guidance.sent.json](../events/guidance.sent.json) |
+| `guidance.taken` | A worker confirmed that its agent has the guidance. | [guidance.taken.json](../events/guidance.taken.json) |
+| `comment.created` | A comment was added. It must not start an agent. | [comment.created.json](../events/comment.created.json) |
+| `artifact.created` | An artifact reference was added. | [artifact.created.json](../events/artifact.created.json) |
+| `limit.reached` | A period limit or a root's spend limit was used up. New claims under it are on hold. | [limit.reached.json](../events/limit.reached.json) |
+| `trigger.updated` | A trigger was created, changed, enabled or disabled. | [trigger.updated.json](../events/trigger.updated.json) |
+| `trigger.fired` | A trigger fired or skipped a firing. | [trigger.fired.json](../events/trigger.fired.json) |

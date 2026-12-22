@@ -1,0 +1,158 @@
+{
+  "type": "object",
+  "title": "trigger.fired",
+  "description": "A trigger fired or skipped a firing.",
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "$ref": "#/$defs/EventId"
+    },
+    "source": {
+      "type": "string",
+      "description": "The workspace, as a path relative to the API root.",
+      "pattern": "^/v1/workspaces/wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "type": {
+      "const": "trigger.fired"
+    },
+    "subject": {
+      "type": "string",
+      "description": "The id of the resource the event is about."
+    },
+    "time": {
+      "$ref": "#/$defs/Timestamp"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "https://spec.chrono-ai.fun/coordination/v1/events/trigger.fired.json"
+    },
+    "workspaceid": {
+      "$ref": "#/$defs/WorkspaceId"
+    },
+    "sequence": {
+      "$ref": "#/$defs/Sequence"
+    },
+    "actortype": {
+      "$ref": "#/$defs/ActorType"
+    },
+    "actorid": {
+      "type": "string",
+      "description": "Absent when `actortype` is `system`."
+    },
+    "traceparent": {
+      "type": "string",
+      "description": "W3C Trace Context of the request that caused the event."
+    },
+    "data": {
+      "$ref": "#/$defs/TriggerFired"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "workspaceid",
+    "sequence",
+    "actortype",
+    "data"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.chrono-ai.fun/coordination/v1/events/trigger.fired.json",
+  "$defs": {
+    "TriggerFired": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TriggerId"
+        },
+        "outcome": {
+          "$ref": "#/$defs/FiringOutcome"
+        },
+        "work_item_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fired_for": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "outcome",
+        "fired_for"
+      ]
+    },
+    "TriggerId": {
+      "type": "string",
+      "description": "Identifies a trigger.",
+      "pattern": "^trg_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "FiringOutcome": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "created",
+            "skipped_missed"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "skipped_overlap",
+          "description": "The previous work item is still open and `overlap` is `skip`."
+        }
+      ]
+    },
+    "WorkItemId": {
+      "type": "string",
+      "description": "Identifies a work item.",
+      "pattern": "^wrk_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
+    },
+    "EventId": {
+      "type": "string",
+      "description": "Identifies an event. It never changes across redelivery.",
+      "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "WorkspaceId": {
+      "type": "string",
+      "description": "Identifies a workspace.",
+      "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Sequence": {
+      "type": "string",
+      "pattern": "^[0-9]{19}$",
+      "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
+    },
+    "ActorType": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "member",
+        "runtime",
+        "trigger",
+        "system"
+      ],
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+    }
+  }
+}

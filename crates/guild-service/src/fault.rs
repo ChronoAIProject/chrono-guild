@@ -1,0 +1,79 @@
+use guild_contract::{
+	ask::StopReason,
+	error::{ErrorCode, FieldError, Problem},
+};
+use serde::Serialize;
+use serde_json::Value;
+
+const DOCS: &str = "https://spec.chrono-ai.fun/coordination/v1/errors";
+
+#[derive(Debug)]
+pub enum Fault {
+	Refused(Box<Refusal>),
+	/// Another transaction changed the same data first. Run the whole transaction again.
+	Conflict,
+	Internal(String),
+}
+
+#[derive(Debug)]
+pub struct Refusal {
+	pub code: ErrorCode,
+	pub detail: String,
+	pub errors: Vec<FieldError>,
+	pub current: Option<Value>,
+	pub limit: Option<StopReason>,
+}
+
+impl Fault {
+	pub fn internal(error: impl std::fmt::Display) -> Self {
+		Self::Internal(error.to_string())
+	}
+
+	pub fn current(self, value: impl Serialize) -> Self {
+		match self {
+			Self::Refused(mut refusal) => {
+				refusal.current = serde_json::to_value(value).ok();
+				Self::Refused(refusal)
+			}
+			other => other,
+		}
+	}
+
+	pub fn field(field: impl Into<String>, message: impl Into<String>) -> Self {
+		let message = message.into();
+		let error = FieldError { field: field.into(), message: message.clone() };
+		Self::Refused(Box::new(Refusal {
+			code: ErrorCode::InvalidRequest,
+			detail: format!("{}: {message}", error.field),
+			errors: vec![error],
+			current: None,
+			limit: None,
+		}))
+	}
+}
+
+pub fn refuse(code: ErrorCode, detail: impl Into<String>) -> Fault {
+	Fault::Refused(Box::new(Refusal { code, detail: detail.into(), errors: vec![], current: None, limit: None }))
+}
+
+pub fn not_found() -> Fault {
+	refuse(ErrorCode::NotFound, "Nothing you can see has this id.")
+}
+
+impl Refusal {
+	pub fn problem(self, request_id: &str) -> Problem {
+		let code = self.code;
+		let meaning = code.meaning();
+		Problem {
+			kind: format!("{DOCS}#{}", code.as_str()),
+			title: meaning.split_once(". ").map_or(meaning, |(first, _)| first).trim_end_matches('.').to_owned(),
+			status: code.status(),
+			detail: self.detail,
+			code,
+			request_id: request_id.to_owned(),
+			errors: self.errors,
+			current: self.current,
+			limit: self.limit,
+		}
+	}
+}

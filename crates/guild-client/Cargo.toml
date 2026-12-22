@@ -1,0 +1,20 @@
+[package]
+name = "guild-client"
+description = "The core operations, and a check for the events that Guild pushes"
+version.workspace = true
+edition.workspace = true
+# CMA builds with 1.96. Raising this is a breaking change for the products.
+rust-version = "1.96"
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+guild-contract = { path = "../guild-contract" }
+# NyxID and CMA both use 0.12. The product chooses the TLS features, and passes in its own client.
+reqwest = { version = "0.12", default-features = false }
+serde = "1"
+serde_json = "1"
+thiserror = "2"

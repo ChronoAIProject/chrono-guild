@@ -1,0 +1,133 @@
+# Coordination
+
+This page says how work finds a worker, and when Guild stops it.
+
+## Assign
+
+| Assignee | What happens |
+| --- | --- |
+| An agent | It is offered the work item |
+| A person | They get an inbox entry, and claim it when they start |
+| A department with `leader` routing | The leader gets a `routing` ask. The answer names the worker |
+| A department with `open` routing | Every active agent and person in it is a candidate. The first claim wins |
+| Nobody | The work item waits with the hold `unrouted` |
+
+`max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run.
+
+### Who may start an agent
+
+An agent's `access` says who may start it, by work or by an ask. It must allow two people.
+
+- The work item's `originator`, the person the work is ultimately for. A child inherits it.
+- Whoever gives the work. An agent counts as its owner here, and a trigger as its originator. A runtime that acts for itself may give work only to its own agents and to agents open to the whole workspace.
+
+So a coworker's agent cannot reach your private agent through work that you once started. An agent that its `access` excludes is left out of an `open` department's candidates. If it leads the department, or is the reviewer, the ask goes to the escalation contact.
+
+### When nobody takes it
+
+Guild repeats an unclaimed offer every 5 minutes, and at once when another candidate becomes able to claim. If only agents could take it and `max_unclaimed_seconds` pass, the offer has failed. The time also runs while its only agent is paused or switched off. It does not run while the agent is at its limit. A leader is asked to route the work item again. Without a leader, it waits for a decision with the reason `unclaimed`.
+
+An assignee may decline. With a leader, the work item goes back for routing with the reason. Without one, it waits for a decision that shows the reason.
+
+An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace. Any active run ends with `restart`. Then a leader is asked to route the work item again. Without a leader, it waits for a decision with the reason `assignee_gone`.
+
+## Split work
+
+A worker can create children of a work item it holds and assign them to anyone it may. While it holds the parent, it can read, change, start, assign, block, unblock and close its direct children, and pause until they close. It names its run in `Acting-Run` on each of these calls.
+
+A parent cannot be submitted while a child is open. Closing a parent closes its open descendants and ends their runs. Closed children still count toward `max_children` and `max_descendants`.
+
+While a child waits for a decision, an agent that holds the parent cannot close that child or create another one. Otherwise it could replace the stopped child and start its counters again. It can go on with its own work, or pause on `children`.
+
+A blocker holds a work item until the blocker is `completed`. It can be any work item in the workspace. Guild refuses one that would form a loop, and counts parent links when it looks for loops.
+
+If a blocker ends in any other status, the blocked work item waits for a decision. Guild checks this when the blocker closes and each time the work item enters the queue. `continue` and `reassign` remove the failed blockers. An agent can remove only a blocker that an agent added.
+
+## Hand off
+
+The holder gives the work item to another agent, person or department with a note. The next briefing holds the earlier runs with their results and notes, and every ask. Hand-offs are counted over the whole tree, so passing work down to a child does not reset the count.
+
+## Review
+
+`review` says who checks the result before the work item completes.
+
+A reviewer must not have held any run of the work item or of anything below it. Guild refuses to give the work, or any part of it, to its named reviewer, and leaves that reviewer out of an `open` department's candidates. With `leader`, if the leader did the work, the escalation contact reviews.
+
+Guild checks independence when the review starts, before an ask moves to someone else, and when the answer arrives. If nobody is left who may review, the work item waits for a decision with the reason `no_reviewer`. The person can accept the result, and the history shows that nobody independent reviewed it.
+
+A signed-in person can replace the reviewer during a review by changing `review`. The open ask is canceled, and a new one starts with the same round. Use this when a reviewer is away. Guild refuses `none` at this point, because it would leave a result that nobody accepts. To accept it yourself, name yourself as the reviewer and approve.
+
+`request_changes` returns the work item to the worker that submitted it, with the feedback and its `continuation`. At `max_revisions`, Guild stores the feedback, stops and asks a person.
+
+## Failures
+
+An expired lease, a retryable failure and a counted release each add one to `attempts`. The next attempt waits 10 seconds, then 60, then 300. At `max_attempts`, Guild stops and asks a person. A permanent failure closes the work item as `failed` at once.
+
+Some things return work to the queue without an attempt. These are a release with `counts` set to `false`, a decline, an offer that nobody took, a restart, and most pauses. Each adds one to `returns`. The next offer waits 10 seconds, except after a pause of 60 seconds or more.
+
+A pause does not count if a person ended it, by answering or by calling `resumeWorkItem`, or if it waited for children. `max_children` already limits those. Every other pause counts, however long it was, because two agents that ask each other questions can go on without end.
+
+At `max_returns`, Guild stops and asks a person. This keeps one work item that goes in circles from using up the whole workspace's runs.
+
+## Limits
+
+The limits and their defaults are in [Coordination limits](reference/limits.md). The lowest value wins among the workspace, the department and every ancestor. A child can lower a limit and never raise one. Only a signed-in person can raise or remove a limit, or change a review that is already set.
+
+**A limit on one piece of work.** What happens depends on the call.
+
+| Call | At the limit |
+| --- | --- |
+| An agent asks for more, with `createWorkItem` or `handOffRun` | `409 limit_reached`. Guild ends its run, and the work item waits for a decision. The note and usage of a hand-off are kept on the run |
+| An agent asks a question with `createAsk` | `409 limit_reached`. Only a period limit can cause it. The run goes on, and the agent can work without the answer or pause |
+| A person asks for more | `409 limit_reached`, and nothing else changes |
+| A holder reports, with `heartbeatRun`, `submitRun`, `pauseRun`, `releaseRun` or `failRun` | `200`. Guild stores the report first. Then it ends the run, and the work item waits for a decision. The decision replaces the wait that a pause asked for |
+| A reviewer asks for changes with `answerAsk` | `200`. Guild stores the feedback. At `max_revisions` the work item waits for a decision |
+| Anyone else answers with `answerAsk` | `200`. Guild stores the answer and its usage. It never ends another worker's run |
+
+A report is never refused because of a limit. A finished result that goes over a spend limit is kept, so a person can accept it instead of paying for the work again.
+
+**A limit on a period.** These are runs and spend in each `period_seconds`. When one is used up, every work item under it is held with `limit`. A root's spend limit holds the queued work under that root in the same way. Guild sends one `limit.reached` event and one inbox entry, not one for each work item. Work continues when the period has room or someone raises the limit. If the limit is spend, the run that reported the excess also ends and waits for a decision.
+
+Spend is what runtimes report. Guild does not measure it and cannot stop a model call. A runtime that reports late can go over by what it had not reported. NyxID's own credit limits remain the protection against real cost.
+
+## Decisions
+
+A decision goes to the department leader if that is a person, else to the originator, else to the workspace's escalation contact. If it is not answered, it stays in the inbox and on the board. Guild never decides by itself.
+
+| Choice | Effect |
+| --- | --- |
+| `continue` | Goes on past this stop once. The counter that stopped it gets one more full allowance. If a pause was stopped, the work item goes back to the queue at once |
+| `reassign` | Goes to someone else, with the same extra allowance |
+| `accept` | Completes with the last submitted result. Offered only if there is one |
+| `cancel` | Closes the work item and its descendants |
+
+While a decision is open, `waiting_for` is `decision` and names the ask. No timer or report ends that wait, and `resumeWorkItem` answers `invalid_state`. Only a signed-in person can assign the work item, change it, close it or remove its blockers. Closing a parent still closes it.
+
+**What Guild cannot see.** An agent that starts a new root instead of a child would start all counters again. So a runtime must send `Acting-Run` when its agent creates work during a run, and Guild then accepts only a child. A runtime that leaves the header out is limited only by the limits on a period. Give `work_create` only to runtimes you trust.
+
+## Deadlines
+
+When `due_at` passes and the work item is open, Guild sends `work_item.overdue` once and adds an inbox entry for the originator and an assigned person. Work continues.
+
+## History
+
+`listWorkItemHistory` returns every status change and every edit, with who did it, the values before and after, and the reason they gave. `listRuns` returns each run with its own result and note. Nothing is overwritten.
+
+## Schedules
+
+A schedule has five cron fields and an IANA time zone. It can fire at most once every 5 minutes.
+
+- When clocks go forward and the local time does not exist, it fires at the first moment after the gap.
+- When clocks go back and the local time happens twice, it fires the first time.
+- `missed` says what happens to times that passed while Guild was down. `skip` ignores them. `fire_once` fires once for the latest.
+- `overlap` says what happens when the previous work item is still open. `skip` records a skipped firing. `allow` creates another.
+
+The person who created the trigger is the originator of everything it creates. If that person leaves the workspace, Guild disables the trigger. Creating a trigger, changing it and replacing its secret all need a signed-in person.
+
+## Inbound webhooks
+
+A webhook trigger has the address `/v1/hooks/{trigger_id}` and its own secret. The sender signs with the scheme in [Delivery](delivery.md#verify-the-signature). The body becomes the work item's `input`.
+
+Every accepted message creates a work item. If a period limit is used up, the work item is held with `limit`. Nothing is dropped after a `200`. A repeated `webhook-id` within 7 days returns the first firing.
+
+Services with their own signature format, such as GitHub, need something in front that checks it and signs again. The products' event gateways can do that.

@@ -1,0 +1,32 @@
+<!-- Generated from crates/guild-contract by `cargo run -p guild-contract --features spec --bin spec`. Do not edit. -->
+
+# Errors
+
+Every failure is an RFC 9457 problem document with the media type `application/problem+json`. Branch on `code`. `title` and `detail` are for people and can change.
+
+| `code` | Status | Meaning | Retry |
+| --- | --- | --- | --- |
+| `invalid_request` | 400 | The body, a parameter or a header is malformed or out of range. `errors` lists each field. | After a fix |
+| `unauthenticated` | 401 | The token is missing, expired or not meant for this service. | With a new token |
+| `signature_invalid` | 401 | A webhook's signature or timestamp did not verify. | After a fix |
+| `forbidden` | 403 | The caller can see the resource and may not do this. | No |
+| `person_required` | 403 | Only a signed-in person may do this. An agent key or service account may not. | Signed in as a person |
+| `not_found` | 404 | It does not exist, or it belongs to a tenant the caller cannot see. The two look the same. | No |
+| `invalid_state` | 409 | The status does not allow this. `current` holds the status. | After reading again |
+| `not_claimable` | 409 | Someone else holds it, it is on hold, or the caller is not a candidate. `current` lists the holds. | On the next offer |
+| `stale_fence` | 409 | The run is over. Stop work and discard the result. A repeated claim gets this when its run has ended. | Never |
+| `idempotency_conflict` | 409 | The key was already used for a different request. | With a new key |
+| `idempotency_in_flight` | 409 | The first request with this key has not finished. | After `Retry-After` |
+| `dependency_cycle` | 409 | The blocker would make a work item wait for itself. | No |
+| `open_children` | 409 | A work item cannot be submitted while a child is open. | After they close |
+| `not_independent` | 409 | The same agent or person would do the work, or part of it, and review it. | With another reviewer |
+| `already_answered` | 409 | Another answer was accepted first. `current` holds it. | No |
+| `limit_reached` | 409 | A coordination limit refused this. `limit` names it. | After a person decides |
+| `already_exists` | 409 | A unique value, such as a workspace key prefix, is taken. | No |
+| `revision_mismatch` | 412 | The resource changed since the revision in `If-Match`. | After reading again |
+| `payload_too_large` | 413 | The body is over 1 MiB, or a bounded field is over its limit. | After a fix |
+| `precondition_required` | 428 | `Idempotency-Key`, `If-Match`, `Fencing-Token` or `Acting-Run` is required and absent. | With the header |
+| `rate_limited` | 429 | Too many requests. | After `Retry-After` |
+| `internal` | 500 | Guild failed. The same `Idempotency-Key` is safe to send again. | With the same key |
+| `identity_unavailable` | 503 | NyxID did not answer, and Guild will not decide on old sign-in data. | After `Retry-After` |
+| `unavailable` | 503 | Guild is draining or cannot reach its database. | After `Retry-After` |

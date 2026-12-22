@@ -1,0 +1,132 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{common::*, ids::*, org::*};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxReason {
+	/// An ask is waiting for this member.
+	Ask,
+	Assigned,
+	Mentioned,
+	/// A watched work item completed, failed or was closed.
+	Finished,
+	/// `due_at` passed. For the originator and an assigned person.
+	Overdue,
+	/// A period or root spend limit was used up. Sent once for each limit and period.
+	LimitReached,
+	/// A runtime's delivery was suspended. For admins.
+	DeliverySuspended,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxState {
+	Unread,
+	Read,
+	Archived,
+	// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// Something one member should look at. An `ask` entry archives itself when the ask is answered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InboxEntry {
+	pub id: InboxEntryId,
+	pub workspace_id: WorkspaceId,
+	pub reason: InboxReason,
+	pub state: InboxState,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub work_item_id: Option<WorkItemId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ask_id: Option<AskId>,
+	pub created_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateInboxEntry {
+	pub state: InboxState,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct InboxQuery {
+	pub state: Option<InboxState>,
+	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
+	pub limit: Option<u32>,
+	#[schemars(length(max = 512))]
+	pub cursor: Option<String>,
+}
+
+/// Who the caller is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Me {
+	pub subject: String,
+	/// True when the token proves that a person is signed in. Person-only operations need it.
+	pub person_present: bool,
+	pub memberships: Vec<Membership>,
+	pub runtimes: Vec<RuntimeId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Membership {
+	pub workspace_id: WorkspaceId,
+	pub workspace_name: String,
+	pub member_id: MemberId,
+	pub role: Role,
+}
+
+/// Who did what, for security review.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AuditRecord {
+	pub id: AuditId,
+	pub at: Timestamp,
+	/// Absent for a platform administrator who acts outside a workspace.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub actor: Option<Actor>,
+	/// The NyxID subject that authenticated.
+	pub subject: String,
+	/// The operation id in the OpenAPI document.
+	pub operation: String,
+	pub target: String,
+	pub request_id: String,
+	pub outcome: AuditOutcome,
+	/// Names of the fields that changed.
+	pub fields: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditOutcome {
+	Allowed,
+	Denied,
+	// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessStatus {
+	Ready,
+	/// Every operation works. The shared cache is down, so rate limits can be lower and events a little later.
+	Degraded,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Readiness {
+	pub status: ReadinessStatus,
+}

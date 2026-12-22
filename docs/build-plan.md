@@ -1,0 +1,59 @@
+# Plan for the service
+
+Deliverable B lands as small pull requests. Each one leaves `main` working. The order puts the [core set](../spec/reference/core.md) first.
+
+1. **Foundation.** Settings, health, readiness, logs, metrics and graceful drain. Docker Compose with a MongoDB replica set and Valkey, on ports 28200 to 28299. The `guild-valkey` module with the rate limit script.
+2. **Sign-in.** Token checks with NyxID, the cache with generations, NyxID events, clears after a commit and by an operator. A stand-in for NyxID in tests.
+3. **Core records.** Workspaces, members, runtimes, connections, agents and work items, with idempotency, tenant checks and the event log.
+4. **Core runs.** Claim, lease, fence, heartbeat, submit, release, fail and expiry.
+5. **Core delivery.** Signed push, wake-ups between replicas, retries and suspension.
+6. **Core proof.** An example worker takes work through two replicas while the tests below break things.
+7. **The rest.** Streams, pauses and asks, reviews, hand-offs, limits, decisions, guidance, run logs, triggers, inbox, history and audit.
+8. **For others.** The [kit](kit.md) came first, with the Rust client, the mock and the checks for core. Each later step adds its operations to it. The web board brings the TypeScript client.
+
+## What the tests must prove
+
+They use a real MongoDB and a real Valkey. Those marked with a star run at least two replicas.
+
+| Test | Passes when |
+| --- | --- |
+| Claim race * | Many workers claim one work item through both replicas and exactly one gets it |
+| Crash, lease and fence * | A worker dies, another finishes, and every later write by the first is refused |
+| Crash between commit and send * | The event still arrives |
+| Repeated delivery | A receiver that answers late gets the same `webhook-id` and body again |
+| Same agent, new executor * | The executor of an agent is killed and replaced. The same agent id gets the work and the last continuation, and can read its own past. Another agent cannot |
+| Agent moved to another runtime | It keeps its id, history and open work. The old runtime is refused |
+| Replay | A subscriber goes back and gets the same events in the same order |
+| Tenants | Every operation on another tenant's id looks the same as on an id that does not exist |
+| Shared rate limit * | Calls through both replicas together get exactly the limit |
+| Events between replicas * | A write through one replica reaches a stream on the other |
+| Same agent, old run * | An old run of an agent that has claimed again cannot create a child, ask, withdraw an ask, comment, add an artifact or change a blocker |
+| An agent with its owner's identity * | It cannot answer an ask put to the owner, or switch itself on |
+| Token of another app * | A valid NyxID access token issued to a client that is not listed is refused. So are one with no `client_id`, a refresh token, and an assertion made for another service |
+| Something that is not a person | A delegated token, a service account's token, a runner's token, an agent key and an assertion are each refused for every operation that needs a person |
+| Agent key | A tied key acts as its agent only. An untied one is refused and never counts as its owner. After a rotation the agent keeps its id and its past |
+| A stopped child | The parent's agent cannot close it, replace it or resume it |
+| Work done in parts | Whoever did a child cannot review the parent |
+| Assignee that goes away | The leader or a person is told |
+| Disconnected runtime | It receives the events that revoke its runs, and nothing after them |
+| Repeated claim after the run ended * | It answers `stale_fence` and starts nothing |
+| Offer that nobody takes | It repeats, reaches a candidate that has room, and then reaches a person |
+| Work that goes in circles, by short pauses, long pauses and questions between agents | It stops at `max_returns`, and other work continues |
+| Revoked and downgraded in NyxID, with the event * | Both replicas refuse within 5 seconds |
+| The same with the event lost * | Both replicas refuse within the limit |
+| Slow answer against a clear * | An answer from before the clear is never stored, whichever arrives first |
+| Clear while Valkey restarts * | After the restart, neither replica uses an entry from before the clear |
+| Clear while one replica has lost Valkey * | The other replica stops using the entry within 5 seconds, also when the first one received the event |
+| Generation lost while an entry still lives * | The entry is not used again |
+| Slow answer from NyxID * | The entry ends at its limit, counted from the question |
+| One replica without Valkey * | A caller who uses both replicas gets less than twice the limit |
+| Repeated and out-of-order NyxID events * | The result is what NyxID says now |
+| Change in Guild, crash before the clear * | The clear still happens |
+| NyxID down | Entries end at their limit, person-only operations are refused, no run is lost, and no offer or ask times out. A dead worker still expires when NyxID fails again and again |
+| Withdrawn permission * | Writes are refused at once and reads within 5 seconds, on both replicas |
+| Lost replica * | A replica dies while it holds background work, and the other continues it |
+| Valkey stopped, emptied and restarted during work * | No work and no event is lost or doubled, and limits still apply |
+| Time from commit to send * | The target in [Event delivery](../spec/delivery.md#how-fast) is measured |
+| Write rate of one workspace * | The number is measured and written into [decision 4](decisions/0004-workspace-order.md) |
+
+Streams arrive in step 7. Tests that need one are added then.

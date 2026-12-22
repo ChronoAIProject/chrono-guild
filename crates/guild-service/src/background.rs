@@ -1,0 +1,378 @@
+//! Work that no request waits for: leases, offers that nobody took, and push delivery. Each step is
+//! one transaction that checks the state it expects, so two replicas that try the same step do it once.
+
+use std::{
+	collections::{BTreeSet, HashSet},
+	net::{IpAddr, SocketAddr},
+	sync::{Arc, Mutex},
+	time::Duration,
+};
+
+use guild_contract::{
+	event::{Event, EventBody},
+	ids::DeliveryId,
+	runtime::{Delivery, DeliveryState, Scope},
+	signing::{ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER},
+	work::RunState,
+};
+use reqwest::{
+	Client,
+	dns::{Addrs, Name, Resolve, Resolving},
+	redirect,
+};
+
+use crate::{
+	app::{PushPolicy, Shared},
+	cx::Cx,
+	docs::*,
+	fault::Fault,
+	org::next,
+	store::{Doc, Query},
+	vault::random,
+};
+
+const TICK: Duration = Duration::from_millis(250);
+const AT_ONCE: usize = 100;
+const BATCH_BYTES: usize = 1 << 20;
+const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
+const SUSPEND_AFTER_MS: i64 = 24 * 3_600_000;
+const LONGEST_RETRY_AFTER: u64 = 3600;
+
+pub async fn work(app: Shared) {
+	let client = client(app.push);
+	let busy = Arc::new(Mutex::new(HashSet::new()));
+	let mut draining = app.draining.subscribe();
+	loop {
+		tokio::select! {
+			() = app.committed.notified() => {}
+			() = tokio::time::sleep(TICK) => {}
+			_ = draining.wait_for(|on| *on) => return,
+		}
+		for (step, outcome) in
+			[("leases", leases(&app).await), ("wakes", wakes(&app).await), ("push", push(&app, &client, &busy).await)]
+		{
+			report(step, outcome);
+		}
+	}
+}
+
+fn report(step: &str, outcome: Result<(), Fault>) {
+	match outcome {
+		// Someone else took the step. The next round looks again.
+		Ok(()) | Err(Fault::Conflict) => {}
+		Err(fault) => tracing::error!(step, ?fault, "background work failed"),
+	}
+}
+
+async fn leases(app: &Shared) -> Result<(), Fault> {
+	let mut look = Cx::begin(app, None).await?;
+	let due = Query::default().at_most("lease", look.now_ms()).limit(AT_ONCE);
+	let due: Vec<RunDoc> = look.tx.find(due).await?;
+	drop(look);
+	for seen in due {
+		let mut cx = Cx::begin(app, None).await?;
+		cx.load_workspace(seen.workspace_id.as_str()).await?;
+		let Some(run) = cx.tx.get::<RunDoc>(&seen.key()).await? else { continue };
+		let over = run.run.lease_expires_at.is_some_and(|at| at.0 <= cx.now);
+		if run.run.state == RunState::Active && over {
+			cx.expire(&run).await?;
+			report("lease", cx.commit().await);
+		}
+	}
+	Ok(())
+}
+
+async fn wakes(app: &Shared) -> Result<(), Fault> {
+	let mut look = Cx::begin(app, None).await?;
+	let due = Query::default().at_most("wake", look.now_ms()).limit(AT_ONCE);
+	let due: Vec<ItemDoc> = look.tx.find(due).await?;
+	drop(look);
+	for doc in due {
+		let mut cx = Cx::begin(app, None).await?;
+		cx.load_workspace(doc.item.workspace_id.as_str()).await?;
+		cx.recheck.insert(doc.key());
+		report("wake", cx.commit().await);
+	}
+	Ok(())
+}
+
+async fn push(app: &Shared, client: &Client, busy: &Arc<Mutex<HashSet<String>>>) -> Result<(), Fault> {
+	let mut look = Cx::begin(app, None).await?;
+	let connections: Vec<ConnectionDoc> = look.tx.find(Query::default().is("deliver", 1)).await?;
+	let now = look.now_ms();
+	drop(look);
+	for doc in connections {
+		let waits = doc.next_attempt_ms > now || doc.connection.delivery_state == DeliveryState::Suspended;
+		let key = doc.key();
+		if waits || !busy.lock().expect("no holder panics").insert(key.clone()) {
+			continue;
+		}
+		let (app, client, busy) = (app.clone(), client.clone(), busy.clone());
+		tokio::spawn(async move {
+			while let Ok(true) = deliver(&app, &client, &key).await.inspect_err(|fault| {
+				if !matches!(fault, Fault::Conflict) {
+					tracing::error!(?fault, "a delivery step failed");
+				}
+			}) {}
+			busy.lock().expect("no holder panics").remove(&key);
+		});
+	}
+	Ok(())
+}
+
+struct Ready {
+	url: String,
+	batch: Batch,
+	secrets: Vec<String>,
+}
+
+/// Sends one batch. Returns whether there may be more to send now.
+async fn deliver(app: &Shared, client: &Client, key: &str) -> Result<bool, Fault> {
+	let ready = match prepare(app, key).await? {
+		Next::Nothing => return Ok(false),
+		Next::Skipped => return Ok(true),
+		Next::Send(ready) => ready,
+	};
+	let at = jiff::Timestamp::now().as_second();
+	let id = ready.batch.id.as_str();
+	let signatures = ready.secrets.iter().map(|s| Ok(app.secret(s)?.sign(id, at, ready.batch.body.as_bytes())));
+	let signatures = signatures.collect::<Result<Vec<_>, Fault>>()?.join(" ");
+	let sent = client
+		.post(&ready.url)
+		.header("content-type", "application/cloudevents-batch+json")
+		.header(ID_HEADER, id)
+		.header(TIMESTAMP_HEADER, at.to_string())
+		.header(SIGNATURE_HEADER, signatures)
+		.body(ready.batch.body.clone())
+		.send()
+		.await;
+	let (accepted, retry_after) = match &sent {
+		Ok(response) => {
+			let wait = response.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+			let respected = matches!(response.status().as_u16(), 429 | 503);
+			(response.status().is_success(), wait.filter(|_| respected))
+		}
+		Err(_) => (false, None),
+	};
+	settle(app, key, &ready.batch.id, accepted, retry_after).await
+}
+
+enum Next {
+	Nothing,
+	/// The next events are not for this runtime. The position moved past them.
+	Skipped,
+	Send(Ready),
+}
+
+/// Finds the batch to send. A new one is stored before its first attempt.
+async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
+	let mut cx = Cx::begin(app, None).await?;
+	let Some(mut doc) = cx.tx.get::<ConnectionDoc>(key).await? else { return Ok(Next::Nothing) };
+	let stopped = !doc.connected && doc.closing.is_none() || doc.connection.delivery_state == DeliveryState::Suspended;
+	if stopped || doc.next_attempt_ms > cx.now_ms() {
+		return Ok(Next::Nothing);
+	}
+	let runtime = cx.tx.get::<RuntimeDoc>(doc.connection.runtime_id.as_str()).await?;
+	let runtime = runtime.ok_or_else(|| Fault::Internal("a connection has no runtime".into()))?;
+	let Delivery::Push { url, max_batch } = runtime.runtime.delivery else { return Ok(Next::Nothing) };
+	let now = cx.now_ms();
+	let secrets =
+		runtime.secrets.into_iter().filter(|s| s.expires_ms.is_none_or(|at| at > now)).map(|s| s.sealed).collect();
+	if let Some(batch) = doc.batch.take_if(|b| b.scopes == doc.connection.scopes) {
+		return Ok(Next::Send(Ready { url, batch, secrets }));
+	}
+	let workspace = &doc.connection.workspace_id;
+	let position = String::from(doc.connection.acknowledged);
+	let after = Query::default().is("workspace", workspace.as_str()).after(Some(within(workspace, position)));
+	let events: Vec<EventDoc> = cx.tx.find(after.limit(AT_ONCE)).await?;
+	let agents = Query::default().is("runtime", within(workspace, &doc.connection.runtime_id));
+	let agents: Vec<AgentDoc> = cx.tx.find(agents).await?;
+	let mut own: BTreeSet<String> = agents.into_iter().map(|d| d.agent.id.to_string()).collect();
+	own.insert(doc.connection.runtime_id.to_string());
+	let most = max_batch.map_or(AT_ONCE, |n| n as usize);
+	let (mut bodies, mut size, mut through) = (Vec::new(), 2, None);
+	for event in events {
+		if doc.closing.is_some_and(|last| event.event.sequence > last) {
+			break;
+		}
+		let sequence = event.event.sequence;
+		if let Some(event) = seen_by(event, &own, &doc.connection.scopes) {
+			let body = serde_json::to_string(&event).map_err(Fault::internal)?;
+			if bodies.len() == most || !bodies.is_empty() && size + body.len() + 1 > BATCH_BYTES {
+				break;
+			}
+			size += body.len() + 1;
+			bodies.push(body);
+		}
+		through = Some(sequence);
+	}
+	let Some(through) = through else { return Ok(Next::Nothing) };
+	if bodies.is_empty() {
+		doc.batch = None;
+		doc.connection.acknowledged = through;
+		doc.closing = doc.closing.filter(|last| *last > through);
+		cx.tx.put(&doc).await?;
+		cx.commit().await?;
+		return Ok(Next::Skipped);
+	}
+	let id: DeliveryId = cx.id();
+	let batch = Batch { id, through, scopes: doc.connection.scopes.clone(), body: format!("[{}]", bodies.join(",")) };
+	doc.batch = Some(batch.clone());
+	cx.tx.put(&doc).await?;
+	cx.commit().await?;
+	Ok(Next::Send(Ready { url, batch, secrets }))
+}
+
+/// Drops an event that this runtime may not see, and hides other runtimes' agents from an offer.
+fn seen_by(doc: EventDoc, own: &BTreeSet<String>, scopes: &[Scope]) -> Option<Event> {
+	if !scopes.contains(&Scope::WorkspaceRead) && doc.visible_to.is_disjoint(own) {
+		return None;
+	}
+	let mut event = doc.event;
+	if let EventBody::WorkItemOffered(offer) = &mut event.body {
+		offer.candidates.retain(|c| own.contains(party_id(c)));
+	}
+	Some(event)
+}
+
+/// Records how an attempt ended, unless something newer replaced the batch meanwhile.
+async fn settle(
+	app: &Shared,
+	key: &str,
+	id: &DeliveryId,
+	accepted: bool,
+	retry_after: Option<u64>,
+) -> Result<bool, Fault> {
+	for _ in 0..10 {
+		let mut cx = Cx::begin(app, None).await?;
+		let Some(mut doc) = cx.tx.get::<ConnectionDoc>(key).await? else { return Ok(false) };
+		let Some(batch) = doc.batch.clone().filter(|b| b.id == *id) else { return Ok(true) };
+		if accepted {
+			doc.connection.acknowledged = batch.through;
+			doc.connection.last_acknowledged_at = Some(cx.time());
+			doc.connection.last_seen_at = Some(cx.time());
+			doc.connection.delivery_state = DeliveryState::Healthy;
+			doc.closing = doc.closing.filter(|last| *last > batch.through);
+			doc.batch = None;
+			(doc.failures, doc.failing_since_ms, doc.next_attempt_ms) = (0, None, 0);
+		} else {
+			let since = *doc.failing_since_ms.get_or_insert(cx.now_ms());
+			doc.failures += 1;
+			let wait = retry_after.map_or_else(|| delay_ms(doc.failures), |s| s.min(LONGEST_RETRY_AFTER) as i64 * 1000);
+			doc.next_attempt_ms = cx.now_ms() + wait;
+			doc.connection.delivery_state = DeliveryState::Retrying;
+			// A runtime that was disconnected gets no more attempts. Any other one is suspended.
+			if cx.now_ms() - since >= SUSPEND_AFTER_MS && doc.closing.take().is_none() {
+				doc.connection.delivery_state = DeliveryState::Suspended;
+				doc.connection.revision = next(doc.connection.revision);
+				cx.load_workspace(doc.connection.workspace_id.as_str()).await?;
+				cx.connection_changed(&doc).await?;
+			}
+		}
+		cx.tx.put(&doc).await?;
+		match cx.commit().await {
+			Err(Fault::Conflict) => tokio::time::sleep(Duration::from_millis(20)).await,
+			other => return other.map(|()| accepted),
+		}
+	}
+	Err(Fault::Conflict)
+}
+
+/// 1, 2, 4 and so on up to 128 seconds, then 300, each with up to a fifth added.
+fn delay_ms(failures: u32) -> i64 {
+	let seconds = if failures > 8 { 300 } else { 1 << (failures.max(1) - 1) };
+	seconds * 1000 + seconds * 200 * i64::from(random::<1>()[0]) / 255
+}
+
+fn client(policy: PushPolicy) -> Client {
+	let client = Client::builder().redirect(redirect::Policy::none()).timeout(PUSH_TIMEOUT).no_proxy();
+	let client = client.dns_resolver(Arc::new(Checked(policy)));
+	client.build().expect("the client settings are fixed")
+}
+
+/// Gives the connection only addresses that it checked, so a name cannot change between the check and
+/// the use.
+struct Checked(PushPolicy);
+
+impl Resolve for Checked {
+	fn resolve(&self, name: Name) -> Resolving {
+		let local = self.0 == PushPolicy::Local && name.as_str() == "localhost";
+		Box::pin(async move {
+			let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+			if found.is_empty() || !found.iter().all(|a| if local { a.ip().is_loopback() } else { is_public(a.ip()) }) {
+				return Err("the name resolves to an address that is not allowed".into());
+			}
+			Ok(Box::new(found.into_iter()) as Addrs)
+		})
+	}
+}
+
+fn is_public(ip: IpAddr) -> bool {
+	match ip {
+		IpAddr::V4(ip) => {
+			let [a, b, c, _] = ip.octets();
+			!(ip.is_private()
+				|| ip.is_loopback()
+				|| ip.is_link_local()
+				|| ip.is_documentation()
+				|| a == 0
+				|| a >= 224
+				|| a == 100 && (64..128).contains(&b)
+				|| a == 192 && b == 0 && c == 0
+				|| a == 192 && b == 88 && c == 99
+				|| a == 198 && (18..20).contains(&b))
+		}
+		// Global unicast, without the blocks that wrap an IPv4 address or are for examples.
+		IpAddr::V6(ip) => {
+			let [a, b, ..] = ip.segments();
+			a & 0xe000 == 0x2000 && a != 0x2002 && !(a == 0x2001 && (b < 0x200 || b == 0xdb8)) && a != 0x3fff
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn only_public_addresses_pass() {
+		for ip in ["8.8.8.8", "1.1.1.1", "2606:4700::1111"] {
+			assert!(is_public(ip.parse().unwrap()), "{ip}");
+		}
+		let refused = [
+			"127.0.0.1",
+			"10.0.0.1",
+			"172.16.0.1",
+			"192.168.1.1",
+			"169.254.169.254",
+			"100.64.0.1",
+			"0.0.0.0",
+			"192.0.0.8",
+			"198.18.0.1",
+			"203.0.113.5",
+			"224.0.0.1",
+			"255.255.255.255",
+			"::1",
+			"::",
+			"fe80::1",
+			"fd00::1",
+			"::ffff:127.0.0.1",
+			"::ffff:8.8.8.8",
+			"64:ff9b::7f00:1",
+			"2002:7f00:1::",
+			"2001:db8::1",
+			"ff02::1",
+		];
+		for ip in refused {
+			assert!(!is_public(ip.parse().unwrap()), "{ip}");
+		}
+	}
+
+	#[test]
+	fn waits_grow_to_five_minutes() {
+		for (failures, seconds) in [(1, 1), (2, 2), (8, 128), (9, 300), (50, 300)] {
+			let wait = delay_ms(failures);
+			assert!((seconds * 1000..=seconds * 1200).contains(&wait), "{failures}: {wait}");
+		}
+	}
+}

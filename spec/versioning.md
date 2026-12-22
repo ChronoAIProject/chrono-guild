@@ -1,0 +1,46 @@
+# Versioning
+
+The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.2`, is in `openapi.json`.
+
+After `1.0.0`, the rules below hold for everything. Until then there are two promises.
+
+**The core set.** You can build against it now. For the operations, events, fields, errors and rules of the [core set](reference/core.md):
+
+- A breaking change always raises the draft number, for example from `1.0.0-draft.2` to `1.0.0-draft.3`. The list under [Changes that need v2](#changes-that-need-v2) says what is breaking.
+- It is listed in the [changelog](../CHANGELOG.md) with what to change on your side.
+- The previous tag is never moved or removed. Its contract, client, mock server and conformance checks keep working together, so you can stay on it until you are ready. The [kit](../docs/kit.md) is part of each tag.
+
+**Everything else.** It can change in any draft. The changelog lists each change.
+
+Each draft is a git tag, `v1.0.0-draft.2` for the first. Depend on a tag and never on a branch.
+
+## Changes that keep v1
+
+- A new operation, event type, optional request field, response field or header
+- A new value in a response or event enum, except the lists below that are complete
+- A new error code for a case that already failed
+- A higher size or rate limit
+- A new signature version sent beside `v1`
+
+Clients must therefore ignore unknown fields and event types, and must have a default for unknown enum values. Treat an unknown error code by its HTTP status. Treat an unknown work item status as open. Response and event schemas never forbid extra fields, and a test keeps it so. In Rust, `Received` keeps one unknown event from spoiling a batch, and a value that can grow reads as `Unknown`.
+
+These lists are complete and get no new value in v1: workspace roles, priorities, review policies, and the kinds of owner, party, assignee and actor.
+
+## Changes that need v2
+
+- Removing or renaming anything
+- Making an optional request field required
+- A narrower type, range or size
+- A different meaning for an existing value
+- A new way to start an agent
+- A weaker delivery, ordering or fencing guarantee
+
+If v2 comes, v1 keeps working for at least 6 months after v2 is available. Operations that will go away send `Deprecation` and `Sunset` headers.
+
+## Events
+
+`dataschema` names the exact schema. A change that keeps v1 updates the schema at the same address. A change that breaks it gets a new event type, and both are sent during the change.
+
+## How this is enforced
+
+The types live in `crates/guild-contract`. `scripts/check.sh` generates the files again and fails if one differs. CI runs it on every pull request. From the first stable version, CI will also compare `openapi.json` with the last release and fail on a breaking change. For the core set, this check starts with the draft after the first tag, because it needs one to compare with.

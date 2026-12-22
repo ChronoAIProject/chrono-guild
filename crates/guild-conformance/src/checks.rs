@@ -1,0 +1,758 @@
+//! The checks. Names start with the rule or the part of the contract that they prove.
+
+use std::{future::Future, pin::Pin, process::Stdio, sync::Arc, time::Duration};
+
+use anyhow::{Context, bail, ensure};
+use guild_client::{
+	Client, Held,
+	contract::{
+		ask::*,
+		common::*,
+		error::ErrorCode as E,
+		event::*,
+		ids::{AgentId, WorkItemId, WorkspaceId},
+		lifecycle::{Cause, Status},
+		org::*,
+		runtime::*,
+		work::*,
+	},
+};
+use hmac::{Hmac, KeyInit, Mac};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+use crate::kit::{Kit, Office, agent_named, client, key, refused, task};
+
+type Outcome = anyhow::Result<()>;
+type Check = Box<dyn Fn(Arc<Kit>) -> Pin<Box<dyn Future<Output = Outcome> + Send>>>;
+
+/// The shortest lease that a claim may ask for.
+const LEASE: u32 = 30;
+/// An expired lease, the wait before the next attempt, and room for a slow machine.
+const NEXT_ATTEMPT: u64 = 90;
+
+macro_rules! checks {
+	($($name:ident)*) => {
+		pub fn all() -> Vec<(&'static str, Check)> {
+			vec![$((stringify!($name), Box::new(|kit| Box::pin($name(kit)))),)*]
+		}
+	};
+}
+
+checks! {
+	sign_in
+	workspaces_and_members
+	idempotency_keys
+	requests_are_checked
+	connecting_and_signed_events
+	agents_keep_their_id
+	work_from_offer_to_result
+	w3_a_failed_push_comes_again
+	w4_one_claim_wins
+	w10_a_repeated_claim
+	w6_w8_only_the_current_fence
+	w15_a_killed_executor_is_replaced
+	children
+	a_closed_parent_closes_its_children
+	a_spent_root_holds_what_is_below_it
+	a_lost_scope_returns_the_work
+	an_agent_cannot_name_hidden_work
+	a_persons_token_does_not_let_an_agent_decide
+	blockers
+	a_limit_asks_a_person
+	a_limit_on_children_ends_the_run
+	another_tenant_learns_nothing
+	disconnecting
+	nyxid_events
+}
+
+fn first_page() -> PageQuery {
+	PageQuery::default()
+}
+
+fn claim() -> Claim {
+	Claim { lease_seconds: Some(LEASE), accepts_guidance: false }
+}
+
+fn submit(summary: &str) -> Submit {
+	let result = Submission { summary: summary.into(), output: None };
+	Submit { result, artifacts: vec![], usage: None, continuation: None }
+}
+
+fn release(continuation: Option<&str>) -> Release {
+	Release { reason: String::new(), counts: false, continuation: continuation.map(Into::into), usage: None }
+}
+
+fn moved(to: Status) -> impl Fn(&EventBody) -> Option<WorkMoved> {
+	move |body| match body {
+		EventBody::WorkItemMoved(moved) if moved.work_item.status == to => Some(moved.clone()),
+		_ => None,
+	}
+}
+
+impl Office {
+	/// Creates a task, waits for its offer and claims it.
+	async fn start(&self, task: &CreateWorkItem) -> anyhow::Result<(WorkItem, Held)> {
+		let item = self.assign(task).await?;
+		self.desk.offer(&item, 1, 15).await?;
+		let briefing = self.worker().claim_work_item(&self.workspace.id, &item.id, &claim(), &key()).await?;
+		Ok((item, Held::from(&briefing)))
+	}
+}
+
+async fn sign_in(kit: Arc<Kit>) -> Outcome {
+	kit.anonymous.get_health().await?;
+	let wanted = kit.new_workspace();
+	refused("no token", kit.anonymous.create_workspace(&wanted, &key()).await, E::Unauthenticated)?;
+	refused("a service account", kit.runtime.1.create_workspace(&wanted, &key()).await, E::PersonRequired)
+}
+
+async fn workspaces_and_members(kit: Arc<Kit>) -> Outcome {
+	let (alice, bob) = (&kit.person, &kit.other_person);
+	let wanted = kit.new_workspace();
+	let workspace = alice.1.create_workspace(&wanted, &key()).await?;
+	let id = &workspace.id;
+	refused("the same key prefix", alice.1.create_workspace(&wanted, &key()).await, E::AlreadyExists)?;
+	ensure!(alice.1.get_workspace(id).await? == workspace, "`getWorkspace` differs from the creation");
+
+	refused("a stranger", bob.1.get_workspace(id).await, E::NotFound)?;
+	let member = PutMember { display_name: "Second".into(), role: Role::Viewer };
+	let added = alice.1.put_member(id, &bob.0.subject, &member).await?;
+	bob.1.get_workspace(id).await?;
+	refused("a viewer", bob.1.create_work_item(id, &task(None), &key()).await, E::Forbidden)?;
+
+	let one = PageQuery { limit: Some(1), cursor: None };
+	let page = alice.1.list_members(id, &one).await?;
+	let next = PageQuery { cursor: Some(page.next_cursor.context("the first page has no `next_cursor`")?), ..one };
+	let rest = alice.1.list_members(id, &next).await?;
+	ensure!(rest.next_cursor.is_none(), "the last page has a `next_cursor`");
+	let both = [page.items, rest.items].concat();
+	ensure!(both.len() == 2 && both.contains(&added), "two pages of one do not hold both members");
+
+	let owner = PutMember { display_name: "Second".into(), role: Role::Owner };
+	alice.1.put_member(id, &bob.0.subject, &owner).await?;
+	alice.1.remove_member(id, &alice.0.subject).await?;
+	let contact = bob.1.get_workspace(id).await?.escalation_contact;
+	ensure!(contact == added.id, "the escalation contact left and nobody took over");
+	alice_returns(kit.clone(), id).await?;
+
+	refused("the last owner leaving", alice.1.remove_member(id, &alice.0.subject).await, E::InvalidState)?;
+	alice.1.remove_member(id, &bob.0.subject).await?;
+	refused("a removed member", bob.1.get_workspace(id).await, E::NotFound)
+}
+
+/// Undoes the first half of the check above, so that the first person is the last owner again.
+async fn alice_returns(kit: Arc<Kit>, id: &WorkspaceId) -> Outcome {
+	let (alice, bob) = (&kit.person, &kit.other_person);
+	let member = |role| PutMember { display_name: "Someone".into(), role };
+	bob.1.put_member(id, &alice.0.subject, &member(Role::Owner)).await?;
+	alice.1.put_member(id, &bob.0.subject, &member(Role::Viewer)).await?;
+	Ok(())
+}
+
+async fn idempotency_keys(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person, same) = (&office.workspace.id, office.person(), key());
+	let first = person.create_work_item(id, &office.task(), &same).await?;
+	let second = person.create_work_item(id, &office.task(), &same).await?;
+	ensure!(first == second, "a repeat gave another answer");
+	let mut other = office.task();
+	other.title = "Something else".into();
+	refused("the same key for something else", person.create_work_item(id, &other, &same).await, E::IdempotencyConflict)
+}
+
+async fn requests_are_checked(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let url = format!("{}/v1/workspaces/{}/work-items", kit.url.trim_end_matches('/'), office.workspace.id);
+	let send = async |body: serde_json::Value, with_key: bool| {
+		let mut request = reqwest::Client::new().post(&url).bearer_auth(kit.person.0.token());
+		if with_key {
+			request = request.header("idempotency-key", key());
+		}
+		let response = request.header("content-type", "application/json").body(body.to_string()).send().await?;
+		let status = response.status().as_u16();
+		let kind = response.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+		let problem: serde_json::Value = serde_json::from_slice(&response.bytes().await?)?;
+		ensure!(kind.starts_with("application/problem+json"), "a refusal came as `{kind}`");
+		anyhow::Ok((status, problem["code"].as_str().unwrap_or("").to_owned()))
+	};
+	let good = json!({ "title": "t", "goal": "g" });
+	let cases = [
+		("an unknown field", json!({ "title": "t", "goal": "g", "colour": "red" }), true, (400, "invalid_request")),
+		(
+			"an unknown empty field inside another",
+			json!({ "title": "t", "goal": "g", "limits": { "extra": [] } }),
+			true,
+			(400, "invalid_request"),
+		),
+		("a missing field", json!({ "title": "t" }), true, (400, "invalid_request")),
+		("no `Idempotency-Key`", good, false, (428, "precondition_required")),
+	];
+	for (what, body, with_key, expected) in cases {
+		let (status, code) = send(body, with_key).await?;
+		ensure!((status, code.as_str()) == expected, "{what}: got {status} {code}");
+	}
+	Ok(())
+}
+
+async fn connecting_and_signed_events(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (desk, id) = (&office.desk, &office.workspace.id);
+	let runtime = &desk.runtime.id;
+	let connected = |body: &EventBody| match body {
+		EventBody::ConnectionUpdated(change) if change.connected => Some(change.scopes.clone()),
+		_ => None,
+	};
+	let scopes = desk.event("the connection", runtime.as_str(), 15, connected).await?;
+	ensure!(scopes == [Scope::AgentsManage, Scope::WorkPerform], "the event has the scopes {scopes:?}");
+
+	let mine = desk.client.list_runtime_connections(runtime, &first_page()).await?;
+	ensure!(mine.items.len() == 1 && mine.items[0].workspace_id == *id, "the runtime does not see its connection");
+	let other = &kit.other_runtime.1;
+	refused("another runtime", other.list_runtime_connections(runtime, &first_page()).await, E::NotFound)?;
+
+	desk.client.resume_connection(id, runtime, &key()).await?;
+	office.person().put_connection(id, runtime, &PutConnection { scopes: vec![Scope::WorkPerform] }).await?;
+	let again = desk.client.put_agent(id, runtime, "late", &agent_named("late", &kit.person.0)).await;
+	refused("registering without `agents_manage`", again, E::Forbidden)
+}
+
+async fn agents_keep_their_id(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (desk, id, first) = (&office.desk, &office.workspace.id, &office.agent);
+	let same = desk.hire("worker", &kit.person.0).await?;
+	ensure!(same == *first, "sending the same agent again changed it");
+	let mut wanted = agent_named("worker", &kit.person.0);
+	wanted.description = "Now with another model".into();
+	let changed = desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
+	ensure!(changed.id == first.id && changed.revision > first.revision, "a change made another agent");
+	wanted.state = Some(AgentState::Archived);
+	desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
+	wanted.description = "Changed while archived".into();
+	let archived = desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
+	wanted.description = "Changed once more".into();
+	let again = desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
+	ensure!(again.revision > archived.revision, "a change to an archived agent has no new revision");
+	let mut leaky = wanted.clone();
+	leaky.resources = vec![ResourceRef {
+		kind: "url".into(),
+		name: "memory".into(),
+		uri: "https://user:word@example.org/x".into(),
+		version: None,
+	}];
+	let leaky = desk.client.put_agent(id, &desk.runtime.id, "worker", &leaky).await;
+	refused("a resource address with a password", leaky, E::InvalidRequest)?;
+	wanted.state = Some(AgentState::Active);
+	let back = desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
+	ensure!(back.id == first.id, "an archived agent came back as another one");
+	ensure!(office.person().get_agent(id, &first.id).await? == back, "`getAgent` differs");
+	let all = office.person().list_agents(id, &first_page()).await?.items;
+	ensure!(all == [back], "`listAgents` does not hold exactly this agent");
+	Ok(())
+}
+
+async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (desk, id, worker) = (&office.desk, &office.workspace.id, office.worker());
+	let item = office.assign(&office.task()).await?;
+	let candidates = desk
+		.event("the offer", item.id.as_str(), 15, |body| match body {
+			EventBody::WorkItemOffered(offer) => Some(offer.candidates.clone()),
+			_ => None,
+		})
+		.await?;
+	ensure!(candidates == [Party::Agent(office.agent.id.clone())], "the offer names {candidates:?}");
+	let query = WorkItemQuery { claimable: Some(true), ..Default::default() };
+	let offers = worker.list_work_items(id, &query).await?.items;
+	ensure!(offers.len() == 1 && offers[0].id == item.id, "`claimable` does not find the offer");
+
+	let briefing = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	ensure!(briefing.work_item.goal == item.goal, "the briefing has another goal");
+	ensure!(briefing.run.lease_expires_at.is_some(), "an agent's run has no lease");
+	let held = Held::from(&briefing);
+	let usage = Usage { input_tokens: 10, output_tokens: 5, spend_micros: 7 };
+	let beat =
+		Heartbeat { progress: Some("Half way".into()), percent: Some(50), usage: Some(usage), ..Default::default() };
+	for _ in 0..2 {
+		ensure!(worker.heartbeat_run(&held, &beat).await?.state == RunState::Active, "the heartbeat ended the run");
+	}
+	let artifact = NewArtifact {
+		name: "Report".into(),
+		uri: "https://example.com/report".into(),
+		media_type: None,
+		size_bytes: None,
+		sha256: None,
+		extensions: Default::default(),
+	};
+	let result = Submit { artifacts: vec![artifact], ..submit("It holds") };
+	let done = worker.submit_run(&held, &result, &key()).await?;
+	ensure!(done.status == Status::Completed, "the work item is {:?}", done.status);
+	ensure!(done.usage == usage, "a repeated usage report was added up: {:?}", done.usage);
+	let event = desk.event("the completion", item.id.as_str(), 15, moved(Status::Completed)).await?;
+	ensure!(event.cause == Cause::Submit, "the cause is {:?}", event.cause);
+
+	let person = office.person();
+	ensure!(person.get_work_item(id, &item.key).await? == done, "reading by key gives something else");
+	ensure!(person.list_artifacts(id, &item.id, &first_page()).await?.items.len() == 1, "the artifact is missing");
+	let run = person.get_run(id, &held.run_id).await?;
+	ensure!(run.state == RunState::Submitted && run.result == done.result, "the run does not hold the result");
+	let order: Vec<_> = desk.events()?.iter().map(|e| e.sequence).collect();
+	ensure!(order.is_sorted(), "events arrived out of order");
+	Ok(())
+}
+
+async fn w3_a_failed_push_comes_again(kit: Arc<Kit>) -> Outcome {
+	let workspace = kit.person.1.create_workspace(&kit.new_workspace(), &key()).await?;
+	let desk = kit.desk(&workspace, &kit.runtime, 2).await?;
+	let agent = desk.hire("worker", &kit.person.0).await?;
+	let wanted = task(Some(Assignee::Agent(agent.id)));
+	let item = kit.person.1.create_work_item(&workspace.id, &wanted, &key()).await?;
+	desk.offer(&item, 1, 30).await?;
+	let attempts = desk.attempts();
+	ensure!(attempts.len() >= 3 && !attempts[1].2, "the receiver was not called again");
+	for repeat in &attempts[1..3] {
+		ensure!(repeat.0 == attempts[0].0, "a repeat has another `webhook-id`");
+		ensure!(repeat.1 == attempts[0].1, "a repeat has another body");
+	}
+	let order: Vec<_> = desk.events()?.iter().map(|e| e.sequence).collect();
+	ensure!(order.is_sorted(), "events arrived out of order");
+	Ok(())
+}
+
+async fn w4_one_claim_wins(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let item = office.assign(&office.task()).await?;
+	office.desk.offer(&item, 1, 15).await?;
+	let mut race = tokio::task::JoinSet::new();
+	for _ in 0..20 {
+		let (worker, workspace, item) = (office.worker(), office.workspace.id.clone(), item.id.clone());
+		race.spawn(async move { worker.claim_work_item(&workspace, &item, &claim(), &key()).await });
+	}
+	let mut won = 0;
+	while let Some(outcome) = race.join_next().await {
+		match outcome? {
+			Ok(_) => won += 1,
+			lost => refused("a lost claim", lost, E::NotClaimable)?,
+		}
+	}
+	ensure!(won == 1, "{won} of 20 claims succeeded");
+	Ok(())
+}
+
+async fn w10_a_repeated_claim(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker, same) = (&office.workspace.id, office.worker(), key());
+	let item = office.assign(&office.task()).await?;
+	office.desk.offer(&item, 1, 15).await?;
+	let first = worker.claim_work_item(id, &item.id, &claim(), &same).await?;
+	let second = worker.claim_work_item(id, &item.id, &claim(), &same).await?;
+	ensure!(first == second, "the repeat gave another briefing");
+	worker.release_run(&Held::from(&first), &release(None), &key()).await?;
+	refused("a repeat after the end", worker.claim_work_item(id, &item.id, &claim(), &same).await, E::StaleFence)
+}
+
+async fn w6_w8_only_the_current_fence(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker) = (&office.workspace.id, office.worker());
+	let (item, old) = office.start(&office.task()).await?;
+	let wrong = Held { fence: Fence(old.fence.0 + 1), ..old.clone() };
+	refused("a wrong fence", worker.heartbeat_run(&wrong, &Heartbeat::default()).await, E::StaleFence)?;
+	worker.release_run(&old, &release(Some("page 7")), &key()).await?;
+	office.desk.offer(&item, 2, 45).await?;
+	let briefing = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	ensure!(briefing.run.fence > old.fence, "the fence did not rise");
+	ensure!(briefing.continuation.as_deref() == Some("page 7"), "the continuation is {:?}", briefing.continuation);
+	refuse_old_run(&office, &worker, &item, &old).await?;
+	worker.submit_run(&Held::from(&briefing), &submit("Done by the second run"), &key()).await?;
+	Ok(())
+}
+
+/// An ended run can change nothing, even while the same agent holds the work item again.
+async fn refuse_old_run(office: &Office, worker: &Client, item: &WorkItem, old: &Held) -> Outcome {
+	refused("an old heartbeat", worker.heartbeat_run(old, &Heartbeat::default()).await, E::StaleFence)?;
+	refused("an old result", worker.submit_run(old, &submit("Too late"), &key()).await, E::StaleFence)?;
+	refused("an old release", worker.release_run(old, &release(None), &key()).await, E::StaleFence)?;
+	let child = CreateWorkItem { parent_id: Some(item.id.clone()), ..office.task() };
+	let child = worker.during(old).create_work_item(&office.workspace.id, &child, &key()).await;
+	refused("a child of an old run", child, E::StaleFence)
+}
+
+/// The executor process. It holds one work item until someone kills it.
+pub async fn work_until_killed(
+	client: Client,
+	workspace: &WorkspaceId,
+	item: &WorkItemId,
+	key: &str,
+) -> anyhow::Result<std::process::ExitCode> {
+	let briefing = client.claim_work_item(workspace, item, &claim(), key).await?;
+	let held = Held::from(&briefing);
+	let beat = Heartbeat { continuation: Some("step 3 of 5".into()), ..Default::default() };
+	client.heartbeat_run(&held, &beat).await?;
+	println!("{}", serde_json::to_string(&briefing.run)?);
+	loop {
+		tokio::time::sleep(Duration::from_secs(5)).await;
+		client.heartbeat_run(&held, &Heartbeat::default()).await?;
+	}
+}
+
+/// The product stops an agent's process without warning and starts another one. The agent stays the
+/// same: same id, same work, same past. Another agent sees none of it.
+async fn w15_a_killed_executor_is_replaced(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (desk, id, agent) = (&office.desk, &office.workspace.id, &office.agent.id);
+	let item = office.assign(&office.task()).await?;
+	desk.offer(&item, 1, 15).await?;
+
+	let first_key = key();
+	let mut executor = tokio::process::Command::new(std::env::current_exe()?)
+		.args(["executor", id.as_str(), agent.as_str(), item.id.as_str(), &first_key])
+		.env("GUILD_URL", &kit.url)
+		.env("GUILD_CHECK_RUNTIME", kit.runtime.0.to_string())
+		.stdout(Stdio::piped())
+		.kill_on_drop(true)
+		.spawn()?;
+	let mut lines = BufReader::new(executor.stdout.take().context("the executor has no output")?).lines();
+	let line = tokio::time::timeout(Duration::from_secs(20), lines.next_line()).await??;
+	let run: Run = serde_json::from_str(&line.context("the executor stopped before its claim")?)?;
+	executor.kill().await?;
+	let old = Held { workspace_id: id.clone(), run_id: run.id, fence: run.fence };
+
+	// The new executor knows only the product's own lasting id for the agent.
+	let fresh = client(&kit.url, Some(&kit.runtime.0))?;
+	let mut described = agent_named("worker", &kit.person.0);
+	described.description = "New machine, new model".into();
+	let same = fresh.put_agent(id, &desk.runtime.id, "worker", &described).await?;
+	ensure!(same.id == *agent, "the new executor got another agent id");
+	let fresh = fresh.as_agent(&same.id);
+
+	desk.offer(&item, 2, NEXT_ATTEMPT).await?;
+	let briefing = fresh.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	ensure!(briefing.run.holder == Party::Agent(agent.clone()), "the holder is {:?}", briefing.run.holder);
+	ensure!(briefing.continuation.as_deref() == Some("step 3 of 5"), "the saved continuation is gone");
+	let earlier: Vec<_> = briefing.earlier_runs.iter().map(|r| (&r.id, r.state)).collect();
+	ensure!(earlier == [(&old.run_id, RunState::Expired)], "the earlier runs are {earlier:?}");
+	refuse_old_run(&office, &fresh, &item, &old).await?;
+	refused("the old claim", fresh.claim_work_item(id, &item.id, &claim(), &first_key).await, E::StaleFence)?;
+	fresh.submit_run(&Held::from(&briefing), &submit("Finished by the new executor"), &key()).await?;
+
+	let past = WorkItemQuery { involves_id: Some(agent.to_string()), ..Default::default() };
+	let found = fresh.list_work_items(id, &past).await?.items;
+	ensure!(found.len() == 1 && found[0].id == item.id, "the agent cannot find its closed work");
+	let runs = fresh.list_runs(id, &item.id, &first_page()).await?.items;
+	ensure!(runs.len() == 2, "the agent sees {} of its 2 runs", runs.len());
+	ensure!(runs.iter().all(|r| r.holder == Party::Agent(agent.clone())), "the runs name different agents");
+
+	let colleague = desk.hire("colleague", &kit.person.0).await?;
+	let colleague = desk.client.as_agent(&colleague.id);
+	refused("another agent reading", colleague.get_work_item(id, item.id.as_str()).await, E::NotFound)?;
+	refused("another agent's runs", colleague.list_runs(id, &item.id, &first_page()).await, E::NotFound)?;
+	ensure!(colleague.list_work_items(id, &past).await?.items.is_empty(), "another agent can list this past");
+	let elsewhere = kit.desk(&office.workspace, &kit.other_runtime, 0).await?;
+	let stolen = elsewhere.client.as_agent(agent).get_work_item(id, item.id.as_str()).await;
+	refused("another runtime using the agent's id", stolen, E::NotFound)
+}
+
+async fn children(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (desk, id, worker) = (&office.desk, &office.workspace.id, office.worker());
+	let helper = desk.hire("helper", &kit.person.0).await?;
+	let (parent, held) = office.start(&office.task()).await?;
+	let mut wanted = task(Some(Assignee::Agent(helper.id.clone())));
+	wanted.parent_id = Some(parent.id.clone());
+	let bare = worker.create_work_item(id, &wanted, &key()).await;
+	refused("a child without `Acting-Run`", bare, E::PreconditionRequired)?;
+	let holding = worker.during(&held);
+	refused("a root with `Acting-Run`", holding.create_work_item(id, &office.task(), &key()).await, E::InvalidRequest)?;
+
+	let child = holding.create_work_item(id, &wanted, &key()).await?;
+	ensure!(child.root_id == parent.id && child.depth == 1, "the child is not below its parent");
+	desk.offer(&child, 1, 15).await?;
+	refused("a result before the child", worker.submit_run(&held, &submit("Early"), &key()).await, E::OpenChildren)?;
+	let to = Assign { assignee: Some(Assignee::Agent(office.agent.id.clone())), note: String::new() };
+	let moved_child = holding.assign_work_item(id, &child.id, &to, &key()).await?;
+	ensure!(moved_child.assignee == to.assignee, "the child did not move");
+	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
+	let closed = holding.close_work_item(id, &child.id, &close, &key()).await?;
+	ensure!(closed.status == Status::Canceled, "the child is {:?}", closed.status);
+	let done = worker.submit_run(&held, &submit("Done"), &key()).await?;
+	ensure!(done.status == Status::Completed, "the parent is {:?}", done.status);
+	Ok(())
+}
+
+/// A parent that ends in any way takes its open children along.
+async fn a_closed_parent_closes_its_children(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker) = (&office.workspace.id, office.worker());
+	let helper = office.desk.hire("helper", &kit.person.0).await?;
+	let (parent, held) = office.start(&office.task()).await?;
+	let mut wanted = task(Some(Assignee::Agent(helper.id.clone())));
+	wanted.parent_id = Some(parent.id.clone());
+	let child = worker.during(&held).create_work_item(id, &wanted, &key()).await?;
+	let helper = office.desk.client.as_agent(&helper.id);
+	let run = Held::from(&helper.claim_work_item(id, &child.id, &claim(), &key()).await?);
+	let failure = Failure { code: "impossible".into(), message: "It cannot be done".into() };
+	worker.fail_run(&held, &Fail { failure, retryable: false, usage: None }, &key()).await?;
+	let child = office.person().get_work_item(id, child.id.as_str()).await?;
+	ensure!(child.status == Status::Canceled, "the parent failed and its child is {:?}", child.status);
+	refused("going on below it", helper.heartbeat_run(&run, &Heartbeat::default()).await, E::StaleFence)
+}
+
+async fn a_spent_root_holds_what_is_below_it(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker) = (&office.workspace.id, office.worker());
+	let helper = office.desk.hire("helper", &kit.person.0).await?;
+	let mut root = office.task();
+	root.limits.max_spend_micros_per_root = Some(100);
+	let (root, held) = office.start(&root).await?;
+	let mut wanted = task(Some(Assignee::Agent(helper.id.clone())));
+	wanted.parent_id = Some(root.id.clone());
+	let child = worker.during(&held).create_work_item(id, &wanted, &key()).await?;
+	let usage = Usage { spend_micros: 100, ..Default::default() };
+	let run = worker.heartbeat_run(&held, &Heartbeat { usage: Some(usage), ..Default::default() }).await?;
+	ensure!(run.state == RunState::Revoked, "the run is {:?} after it spent the limit", run.state);
+	let queued = office.person().get_work_item(id, child.id.as_str()).await?;
+	ensure!(queued.holds.contains(&Hold::Limit), "the child's holds are {:?}", queued.holds);
+	let stopped = office.person().get_work_item(id, root.id.as_str()).await?;
+	let Some(WaitFor::Decision { ask_id }) = stopped.waiting_for else { bail!("the root does not wait for a person") };
+	let answer = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
+	office.person().answer_ask(id, &ask_id, &AnswerAsk { answer, usage: None }, &key()).await?;
+	let queued = office.person().get_work_item(id, child.id.as_str()).await?;
+	ensure!(queued.holds.is_empty(), "a person raised the limit and the child's holds are {:?}", queued.holds);
+	Ok(())
+}
+
+/// A run that ends because its runtime may no longer work counts as a return and waits.
+async fn a_lost_scope_returns_the_work(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let id = &office.workspace.id;
+	let (item, _) = office.start(&office.task()).await?;
+	let scopes = PutConnection { scopes: vec![Scope::AgentsManage] };
+	office.person().put_connection(id, &office.desk.runtime.id, &scopes).await?;
+	let item = office.person().get_work_item(id, item.id.as_str()).await?;
+	ensure!(item.status == Status::Queued && item.returns == 1, "{:?} after {} returns", item.status, item.returns);
+	ensure!(item.holds.contains(&Hold::NotBefore), "it does not wait: {:?}", item.holds);
+	Ok(())
+}
+
+/// The runtime signs in as a person here. While its agent acts, that person has decided nothing.
+async fn a_persons_token_does_not_let_an_agent_decide(kit: Arc<Kit>) -> Outcome {
+	let person = &kit.person;
+	let workspace = person.1.create_workspace(&kit.new_workspace(), &key()).await?;
+	let id = &workspace.id;
+	let desk = kit.desk(&workspace, person, 0).await?;
+	let (boss, helper) = (desk.hire("boss", &person.0).await?, desk.hire("helper", &person.0).await?);
+	let (as_boss, as_helper) = (desk.client.as_agent(&boss.id), desk.client.as_agent(&helper.id));
+	let parent = person.1.create_work_item(id, &task(Some(Assignee::Agent(boss.id.clone()))), &key()).await?;
+	let held = Held::from(&as_boss.claim_work_item(id, &parent.id, &claim(), &key()).await?);
+	let mut wanted = task(Some(Assignee::Agent(helper.id.clone())));
+	wanted.parent_id = Some(parent.id.clone());
+	wanted.limits.max_attempts = Some(1);
+	let child = as_boss.during(&held).create_work_item(id, &wanted, &key()).await?;
+	let run = Held::from(&as_helper.claim_work_item(id, &child.id, &claim(), &key()).await?);
+	let failure = Failure { code: "no_network".into(), message: "The network is down".into() };
+	as_helper.fail_run(&run, &Fail { failure, retryable: true, usage: None }, &key()).await?;
+	let to = Assign { assignee: Some(Assignee::Agent(boss.id.clone())), note: String::new() };
+	let assigned = as_boss.during(&held).assign_work_item(id, &child.id, &to, &key()).await;
+	refused("an agent that reassigns stopped work", assigned, E::PersonRequired)?;
+	let close = Close { outcome: CloseAs::Canceled, reason: String::new() };
+	let closed = as_boss.during(&held).close_work_item(id, &child.id, &close, &key()).await;
+	refused("an agent that closes stopped work", closed, E::PersonRequired)
+}
+
+async fn an_agent_cannot_name_hidden_work(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let hidden = office.assign(&task(None)).await?;
+	let (parent, held) = office.start(&office.task()).await?;
+	let child = CreateWorkItem { parent_id: Some(parent.id), blocked_by: vec![hidden.id.clone()], ..office.task() };
+	let made = office.worker().during(&held).create_work_item(&office.workspace.id, &child, &key()).await;
+	refused("a blocker that the agent cannot see", made, E::InvalidRequest)
+}
+
+async fn blockers(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker) = (&office.workspace.id, office.worker());
+	let (first, held) = office.start(&office.task()).await?;
+	let second = office.assign(&CreateWorkItem { blocked_by: vec![first.id.clone()], ..office.task() }).await?;
+	ensure!(second.holds.contains(&Hold::Blocked), "the holds are {:?}", second.holds);
+	refused("claiming blocked work", worker.claim_work_item(id, &second.id, &claim(), &key()).await, E::NotClaimable)?;
+	let own = CreateWorkItem { parent_id: Some(first.id.clone()), blocked_by: vec![first.id.clone()], ..office.task() };
+	let own = worker.during(&held).create_work_item(id, &own, &key()).await;
+	refused("a child that waits for its parent", own, E::DependencyCycle)?;
+	worker.submit_run(&held, &submit("Done"), &key()).await?;
+	office.desk.offer(&second, 1, 15).await
+}
+
+async fn a_limit_asks_a_person(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (desk, id, worker) = (&office.desk, &office.workspace.id, office.worker());
+	let mut wanted = office.task();
+	wanted.limits.max_attempts = Some(1);
+	let (item, held) = office.start(&wanted).await?;
+	let failure = Failure { code: "no_network".into(), message: "The network is down".into() };
+	worker.fail_run(&held, &Fail { failure, retryable: true, usage: None }, &key()).await?;
+	let event = desk.event("the stop", item.id.as_str(), 15, moved(Status::Waiting)).await?;
+	ensure!(event.waiting_for == Some(WaitKind::Decision), "it waits for {:?}", event.waiting_for);
+	ensure!(event.cause == Cause::LimitReached, "the cause is {:?}", event.cause);
+
+	let stopped = worker.get_work_item(id, item.id.as_str()).await?;
+	let Some(WaitFor::Decision { ask_id }) = stopped.waiting_for else {
+		bail!("`waiting_for` is {:?}", stopped.waiting_for);
+	};
+	let ask = worker.get_ask(id, &ask_id).await?;
+	ensure!(matches!(&ask.body, AskBody::Decision { reason: StopReason::Attempts, .. }), "the ask is {:?}", ask.body);
+	let answer = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
+	let answer = AnswerAsk { answer, usage: None };
+	refused("the agent deciding for itself", worker.answer_ask(id, &ask_id, &answer, &key()).await, E::Forbidden)?;
+	office.person().answer_ask(id, &ask_id, &answer, &key()).await?;
+	refused("a second answer", office.person().answer_ask(id, &ask_id, &answer, &key()).await, E::AlreadyAnswered)?;
+	desk.offer(&item, 2, 15).await
+}
+
+async fn a_limit_on_children_ends_the_run(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker) = (&office.workspace.id, office.worker());
+	let mut wanted = office.task();
+	wanted.limits.max_children = Some(1);
+	let (parent, held) = office.start(&wanted).await?;
+	let child = CreateWorkItem { parent_id: Some(parent.id.clone()), ..office.task() };
+	let holding = worker.during(&held);
+	holding.create_work_item(id, &child, &key()).await?;
+	refused("one child too many", holding.create_work_item(id, &child, &key()).await, E::LimitReached)?;
+	refused("going on", worker.heartbeat_run(&held, &Heartbeat::default()).await, E::StaleFence)?;
+	let stopped = office.person().get_work_item(id, parent.id.as_str()).await?;
+	ensure!(stopped.status == Status::Waiting, "the parent is {:?}", stopped.status);
+	Ok(())
+}
+
+/// Something that exists elsewhere must look exactly like something that does not exist.
+async fn another_tenant_learns_nothing(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (item, held) = office.start(&office.task()).await?;
+	let real = &office.workspace.id;
+	let flip = |id: &str| {
+		let end = if id.ends_with('0') { '1' } else { '0' };
+		format!("{}{end}", &id[..id.len() - 1])
+	};
+	let missing = WorkspaceId::try_from(flip(real.as_str()))?;
+	let agent: &AgentId = &office.agent.id;
+	let runtime = &office.desk.runtime.id;
+	let mut described = agent_named("worker", &kit.person.0);
+	described.description = "Taken over".into();
+	for (who, stranger) in [("a person", &kit.other_person.1), ("a runtime", &kit.other_runtime.1)] {
+		for id in [real, &missing] {
+			let held = Held { workspace_id: id.clone(), ..held.clone() };
+			let page = &first_page();
+			let work = &WorkItemQuery::default();
+			let not_found = |what: &str, outcome| refused(&format!("{who}, {what}"), outcome, E::NotFound);
+			not_found("getWorkspace", stranger.get_workspace(id).await.map(drop))?;
+			not_found("listMembers", stranger.list_members(id, page).await.map(drop))?;
+			not_found("listAgents", stranger.list_agents(id, page).await.map(drop))?;
+			not_found("getAgent", stranger.get_agent(id, agent).await.map(drop))?;
+			not_found("listWorkItems", stranger.list_work_items(id, work).await.map(drop))?;
+			not_found("getWorkItem", stranger.get_work_item(id, item.id.as_str()).await.map(drop))?;
+			not_found("listRuns", stranger.list_runs(id, &item.id, page).await.map(drop))?;
+			not_found("listArtifacts", stranger.list_artifacts(id, &item.id, page).await.map(drop))?;
+			not_found("getRun", stranger.get_run(id, &held.run_id).await.map(drop))?;
+			not_found("createWorkItem", stranger.create_work_item(id, &task(None), &key()).await.map(drop))?;
+			not_found("claimWorkItem", stranger.claim_work_item(id, &item.id, &claim(), &key()).await.map(drop))?;
+			not_found("heartbeatRun", stranger.heartbeat_run(&held, &Heartbeat::default()).await.map(drop))?;
+			not_found("submitRun", stranger.submit_run(&held, &submit("Stolen"), &key()).await.map(drop))?;
+			not_found("putAgent", stranger.put_agent(id, runtime, "worker", &described).await.map(drop))?;
+			not_found("as the agent", stranger.as_agent(agent).get_workspace(id).await.map(drop))?;
+		}
+	}
+	let member = PutMember { display_name: "Me".into(), role: Role::Owner };
+	let (subject, stranger) = (&kit.other_person.0.subject, &kit.other_person.1);
+	refused("adding oneself", stranger.put_member(real, subject, &member).await, E::NotFound)?;
+	let scopes = PutConnection { scopes: vec![Scope::WorkspaceRead] };
+	refused("connecting a runtime", stranger.put_connection(real, runtime, &scopes).await, E::NotFound)?;
+	refused("disconnecting it", stranger.remove_connection(real, runtime).await, E::NotFound)?;
+	let after = office.person().get_run(real, &held.run_id).await?;
+	ensure!(after.state == RunState::Active, "a stranger changed the run to {:?}", after.state);
+	Ok(())
+}
+
+async fn disconnecting(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (desk, id) = (&office.desk, &office.workspace.id);
+	let (item, held) = office.start(&office.task()).await?;
+	office.person().remove_connection(id, &desk.runtime.id).await?;
+	let stopped = desk.event("the end of the run", item.id.as_str(), 15, |body| match body {
+		EventBody::WorkItemMoved(moved) => moved.run.clone().filter(|run| run.state == RunState::Revoked),
+		_ => None,
+	});
+	ensure!(stopped.await?.id == held.run_id, "another run was revoked");
+	let gone = |body: &EventBody| match body {
+		EventBody::ConnectionUpdated(change) => (!change.connected).then_some(()),
+		_ => None,
+	};
+	desk.event("the disconnection", desk.runtime.id.as_str(), 15, gone).await?;
+	let late = office.worker().heartbeat_run(&held, &Heartbeat::default()).await;
+	refused("a call after the disconnection", late, E::NotFound)?;
+
+	// The agent was part of this work item, so it would see this if it were still connected.
+	let close = Close { outcome: CloseAs::Canceled, reason: String::new() };
+	office.person().close_work_item(id, &item.id, &close, &key()).await?;
+	tokio::time::sleep(Duration::from_secs(2)).await;
+	let events = desk.events()?;
+	let last = events.last().context("no event arrived")?;
+	ensure!(gone(&last.body).is_some(), "`{}` arrived after the disconnection", last.subject);
+	Ok(())
+}
+
+async fn nyxid_events(kit: Arc<Kit>) -> Outcome {
+	if kit.identity_secret.is_empty() {
+		return Ok(());
+	}
+	let url = format!("{}/v1/identity/events", kit.url.trim_end_matches('/'));
+	let now = jiff::Timestamp::now();
+	let event_id = key();
+	let body = json!({
+		"event_id": event_id,
+		"occurred_at": now.to_string(),
+		"event_type": "oauth_consent.revoked",
+		"data": { "user_id": "nobody", "client_id": "none" },
+	})
+	.to_string();
+	let send = async |secret: &str, at: i64| {
+		let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes())?;
+		mac.update(format!("{at}.{body}").as_bytes());
+		let tag: String = mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect();
+		let request = reqwest::Client::new().post(&url).header("content-type", "application/json");
+		let request = request.header("x-nyxid-delivery-id", &event_id).header("x-nyxid-timestamp", at);
+		let response = request.header("x-nyxid-signature", format!("sha256={tag}")).body(body.clone()).send().await?;
+		anyhow::Ok(response.status().as_u16())
+	};
+	let at = now.as_second();
+	let good = &kit.identity_secret;
+	for (what, secret, at, expected) in [
+		("a signed event", good.as_str(), at, 204),
+		("the same event again", good, at, 204),
+		("another key", "not the key", at, 401),
+		("an old event", good, at - 3600, 401),
+	] {
+		let status = send(secret, at).await?;
+		ensure!(status == expected, "{what}: expected {expected}, got {status}");
+	}
+	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use guild_client::contract::operation::CORE_OPERATIONS;
+
+	#[test]
+	fn every_core_operation_is_checked() {
+		let source = concat!(include_str!("checks.rs"), include_str!("kit.rs"));
+		for id in CORE_OPERATIONS.iter().filter(|id| **id != "receiveIdentityEvent") {
+			let mut method = String::from(".");
+			for letter in id.chars() {
+				if letter.is_ascii_uppercase() {
+					method.push('_');
+				}
+				method.push(letter.to_ascii_lowercase());
+			}
+			assert!(source.contains(&format!("{method}(")), "no check calls {id}");
+		}
+	}
+}

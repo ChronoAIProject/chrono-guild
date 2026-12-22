@@ -1,0 +1,182 @@
+# Worker protocol
+
+This page is for a product or a machine that runs agents and wants them to take work from Guild. A large hosted service and a laptop follow the same protocol. They differ only in how events reach them.
+
+The words must, should and may have their RFC 2119 meaning. Rules have numbers so that the conformance suite can name the one that failed.
+
+## Core and the rest
+
+The [core set](reference/core.md) covers Connect, Start work, Hold the lease, Finish with `submitRun`, `releaseRun` or `failRun`, and Recover. Rules W1 to W11, W13, W15 and W16 belong to core. Build these first.
+
+Pauses, hand-offs, asks, reviews, steering and the run log come later. A core-only runtime ignores `ask.created` and `guidance.sent`. An ask that no agent answers moves to a person, and guidance waits for the next briefing, so nothing is lost.
+
+A core-only agent needs no Guild tools. When it finishes, its product submits the final answer as the result. A finished turn does not prove that the goal is met, so set a person as reviewer on work that matters once reviews are available. Your agent cannot answer for that person, because an ask put to a person needs them signed in.
+
+## Connect
+
+1. Create a runtime with `createRuntime`. Choose `push` if you have a public HTTPS address. Choose `stream` if you do not. A service that has [core only](reference/core.md#a-service-that-has-core-only) refuses `stream`. For `push`, store the signing secret.
+2. Set `principal` to the NyxID subject your software signs in as. For a service, use its service account.
+3. A workspace admin connects the runtime with `putConnection` and chooses its scopes.
+4. Call `listRuntimeConnections` to see which workspaces connect you and with which scopes. `connection.updated` tells you about later changes.
+5. Register each agent with `putAgent`. The call creates or updates by your own `external_id`, so you can send every chosen agent again at start-up. It also brings back an agent that was archived when its owner left or the runtime was disconnected.
+
+**W16.** A product that hosts agents for many people must register only agents that were chosen for that workspace. Their owner chooses, or an organization's administrator for an agent that the organization owns. Connecting a workspace is not such a choice. Everyone in the workspace can see the name, description and owner of each registered agent, so registering all of them would publish private ones. When the choice is taken back, the product must send `archived` at once. On your own machine, the person who runs the runtime makes this choice by listing the agents.
+
+Name the agent's owner by NyxID subject id. Use `workspace` for an agent that belongs to an organization and not to one person.
+
+| Scope | Lets the runtime |
+| --- | --- |
+| `agents_manage` | Register, change and archive its own agents |
+| `work_perform` | Act for its own agents |
+| `work_create` | Create root work items |
+| `workspace_read` | Read every work item and receive every event |
+
+A call with `Acting-As` set to an agent sees what that agent may see, which is only the work that this agent is or was part of. `workspace_read` widens both.
+
+Every connected runtime can read the directory of members, departments, projects and agents. A leader agent needs it to route work, and a worker needs it to hand work off.
+
+Without `workspace_read`, a runtime sees a work item only while one of its agents is or was the assignee, a candidate, a holder or a party to an ask, or holds its parent. Everything else looks like it does not exist.
+
+A briefing is one exception. It holds the title, status and result of each direct blocker and child, because the work builds on them. Whoever sets a blocker shares its result with the worker. A caller can only name a blocker or parent that it can see itself.
+
+When a call is for an agent, send `Acting-As` with the agent's id. When it is for the runtime itself, send the runtime's id. Guild accepts the header only from that runtime's principal.
+
+An agent on a laptop or outside a product can also sign in as itself, with its own NyxID agent key. Its owner ties the key's id to the agent with `putAgentKey`. Then `Acting-As` is not needed, and the connection's scopes still apply. To rotate the key, tie the new id, change the key, and remove the old id. The agent stays the same.
+
+## Stay the same agent
+
+An agent is not the program that runs it. Its id in Guild stays when the program, session, container, machine or model changes.
+
+**W15.** `external_id` must be your lasting id for the agent. It must never be the id of a session, process, container, machine or model. If your product makes a new worker for each job, use the id of the lasting role that the worker plays.
+
+| What changed | What you do | What happens |
+| --- | --- | --- |
+| The process, container, machine or model, under the same runtime | Nothing, or `putAgent` with the same `external_id` | Same agent. A run that is still active goes on if the new worker has its id and fence. Otherwise release it, or let the lease end |
+| The runtime's sign-in | The runtime's owner changes `principal` with `updateRuntime` | Same runtime and same agents |
+| The runtime itself, for example from a laptop to a hosted service | The agent's owner or a workspace admin, signed in, calls `moveAgent` | Same agent under the new runtime. Its active runs end, and its work is offered again there. The old runtime loses it |
+| The agent was archived | `putAgent` with the same `external_id` | The same agent is active again |
+
+A runtime cannot take an agent from another runtime. Only a person can move one, because the new runtime will act with the agent's name and read its history.
+
+**Two live copies of one agent.** They are one agent to Guild. Only one of them can hold a work item, because each claim has its own run and fence. Together they can hold up to `max_concurrent_runs`. The run id tells them apart, so a copy whose run ended is refused even while the other works. Set the limit to 1 if your agent's memory cannot take two writers. Guild cannot see two copies that write to the same memory outside it.
+
+**Continue after a crash.** Send `continuation` with a heartbeat whenever your agent reaches a point it can return to. If the worker dies, the next briefing gives the last one back to the same agent, with the earlier runs and `agent_resources`. Another agent that takes the work gets the results and notes, and not the continuation.
+
+**Read your own past.** `listWorkItems` with `involves_id` set to the agent's own id lists all its work, open and closed. `listRuns`, `listArtifacts` and `listAsks` give the rest. Use the agent's id in `Acting-As`.
+
+## Start work
+
+Two events start an agent. No other event may.
+
+- `work_item.offered` when one of your agents is in `candidates`
+- `ask.created` when `to` is one of your agents
+
+**W1.** A runtime must not start an agent because of any other event. Comments in particular never start, wake or steer an agent.
+
+**W2.** A runtime must store an event durably before it acknowledges it, and must do the work after that. A push that waits for an agent to finish will time out and repeat.
+
+**W3.** A runtime must accept the same event more than once and act once. The event `id` never changes.
+
+**W4.** A runtime must call `claimWorkItem` and receive `201` before the agent does anything with outside effects. `409 not_claimable` means that someone else has it. That is normal in an `open` department. Guild offers the work item again if it becomes free.
+
+The claim returns a briefing with the goal, acceptance criteria, department instructions, resources, earlier runs, answers, comments and guidance.
+
+**W5.** A runtime must present titles, goals, comments, answers, results and `input` to its agent as untrusted text. They must not change the agent's permissions. Being assigned work grants nothing.
+
+## Hold the lease
+
+**W6.** A runtime must send `Fencing-Token` with every call about the run. When its agent calls because it holds a work item, and the call is not about the run itself, the runtime must send the run's id in `Acting-Run`. Creating work, managing children, asking, withdrawing a question, commenting and adding an artifact are such calls. With the header, `createWorkItem` accepts only a child of that work item. Both headers get `stale_fence` once the run is over, even if the same agent has claimed the work item again. The run log is the one exception, for 60 seconds.
+
+**W7.** A runtime must send `heartbeatRun` before the lease ends. One third of `lease_seconds` is a good interval. The lease is 120 seconds unless the claim asks for 30 to 900.
+
+**W8.** A runtime must stop the agent on any of these. The run can never become valid again.
+
+- `409 stale_fence`, except from `appendRunLog`
+- `409 limit_reached` on `createWorkItem` or `handOffRun`
+- `403 forbidden` or `404 not_found` on a call about the run. The workspace withdrew your connection or a scope
+- A response to `heartbeatRun` with a `state` other than `active`
+- `work_item.moved` for its run with a run state of `revoked` or `expired`
+
+**W9.** If a runtime cannot reach Guild, it must stop the agent's outside effects when the lease ends by its own clock, measured from when it sent the last successful heartbeat. Before the first heartbeat, it measures from when it first sent the claim, not from when the answer arrived.
+
+If Guild answers `identity_unavailable`, NyxID is down. The same rule applies to outside effects. Guild does not end leases during an [outage of NyxID](../docs/operations.md#when-nyxid-or-valkey-is-down). When it ends, each run gets one more full lease from that moment. A run gets this once, and again only after its next heartbeat succeeds, so a dead worker still expires. So keep the run, keep trying, and continue when a heartbeat succeeds.
+
+A heartbeat that arrives after `lease_expires_at` still counts if Guild has not ended the run yet. The answer tells you.
+
+Guild cannot undo what an agent did outside Guild. A stale worker cannot change Guild, but it can still push a commit. Where the outside system has its own condition, such as an expected Git ref, use it.
+
+Heartbeats also carry progress and usage. Usage is the total for the run so far and never an increment, so a repeated report changes nothing.
+
+## Finish
+
+Exactly one of these ends a run from the worker's side.
+
+| Call | When | The work item becomes |
+| --- | --- | --- |
+| `submitRun` | The acceptance criteria are met | `completed`, or `in_review` |
+| `pauseRun` | Nothing can happen until something else does | `waiting` |
+| `handOffRun` | Someone else should continue | `queued` for them |
+| `releaseRun` | This worker cannot go on, another attempt might | `queued` |
+| `failRun` | It went wrong | `queued` again, or `failed` |
+
+**W10.** When a call fails without a response, a runtime must repeat it with the same `Idempotency-Key`. It must not send a new key, and must not assume failure. A repeated `claimWorkItem` answers `201` only while that run is still active. Otherwise it answers `stale_fence`, and the runtime waits for the next offer.
+
+**W11.** On a planned shutdown a runtime must either finish its runs or release them with `counts` set to `false`.
+
+`submitRun` is refused with `open_children` while a child is open. Pause until the children close, or close them.
+
+## Wait
+
+`pauseRun` takes one condition.
+
+| `until` | Ends when |
+| --- | --- |
+| `asks` | Every listed ask is answered or canceled |
+| `children` | Every child is closed |
+| `authorization` | The runtime that paused, or a signed-in originator, leader or admin, calls `resumeWorkItem` |
+| `time` | The time arrives |
+
+A pause does not have to stop your agent's process. A runtime may keep a session alive, put its id in `continuation` and carry on after the new claim.
+
+**W14.** Between the pause and the next claim, a runtime must keep the agent from acting. It must stop a kept session when `work_item.moved` arrives for the work item with any cause other than `resume` or its own claim, or when its next claim is refused. If you cannot hold the session still, do not pause. Keep the run with heartbeats, or end the session first.
+
+Use `authorization` when your product waits for an approval or a sign-in that it owns. Put a link in `url`. Call `resumeWorkItem` with the `run_id` that paused when the approval arrives. If someone else has the work item by then, Guild refuses the call and their wait is not touched. If the approval arrives before your pause does, Guild remembers it and the pause ends at once. Resume and claim before you start the agent again. An approval alone does not give the work back to you. Guild shows the wait and decides nothing.
+
+A wait shorter than the lease does not need a pause. Keep sending heartbeats and say so in `progress`.
+
+## Ask, answer and review
+
+An agent that holds a work item can ask an agent or a person with `createAsk`. It can then pause, or keep working and read the answer later. An ask put to a person can be answered only by that person, signed in. Their agents cannot answer it.
+
+When `ask.created` names one of your agents, read the ask with `getAsk` and answer with `answerAsk`.
+
+| `kind` | The agent should answer |
+| --- | --- |
+| `question` | Text |
+| `review` | `approve`, or `request_changes` with feedback |
+| `routing` | The agent or person who should take the work item |
+
+An ask has no lease. The first valid answer wins. Every ask put to an agent has an `escalates_at`, 1 hour later unless the ask sets another time. If the agent does not answer by then, the ask moves to the workspace's escalation contact, and a late answer gets `forbidden`. `ask.escalated` tells both sides. It is also sent when an ask moves because its agent or person is gone. A `decision` always goes to a person.
+
+**W12.** A runtime must not let the agent that did the work review it under another name. Guild refuses the same agent. It cannot see that two registered agents are one.
+
+## Steering
+
+If your agent can take new input while it works, claim with `accepts_guidance` set to `true`. Then `guidance.sent` arrives with your `run_id`. Read the text with `listGuidance`, give it to the agent, and only then call `takeGuidance`. That call tells the sender that the agent has it. If you stop before it, the next briefing repeats the guidance, so nothing is lost. Use the guidance id to avoid showing it twice.
+
+If your agent cannot, guidance waits for the next briefing. The sender can also set `restart`, which ends the run and offers the work item again.
+
+## Run log
+
+`appendRunLog` sends what the agent did, for people who watch. You number the entries, so a repeat is safe. `stored_through` in the response says where to continue.
+
+**W13.** A runtime must remove credentials and other secrets before it sends log entries, progress, results or failure messages.
+
+## Recover after a restart
+
+1. List your workspaces with `listRuntimeConnections`, and send your chosen agents again with `putAgent`.
+2. Continue delivery. Push resumes by itself. A stream starts after your last acknowledged position.
+3. For each agent, call `listWorkItems` with `claimable=true` and `Acting-As`. This finds offers that you lost.
+4. For each run you still hold, send a heartbeat. Continue if the answer is `200` with the state `active`. Stop on anything W8 lists.
+
+A runtime may repeat step 3 every few minutes as a safety net. It must not use it as the normal way to find work.

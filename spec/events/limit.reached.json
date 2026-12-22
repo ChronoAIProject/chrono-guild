@@ -1,0 +1,195 @@
+{
+  "type": "object",
+  "title": "limit.reached",
+  "description": "A period limit or a root's spend limit was used up. New claims under it are on hold.",
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "$ref": "#/$defs/EventId"
+    },
+    "source": {
+      "type": "string",
+      "description": "The workspace, as a path relative to the API root.",
+      "pattern": "^/v1/workspaces/wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "type": {
+      "const": "limit.reached"
+    },
+    "subject": {
+      "type": "string",
+      "description": "The id of the resource the event is about."
+    },
+    "time": {
+      "$ref": "#/$defs/Timestamp"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "https://spec.chrono-ai.fun/coordination/v1/events/limit.reached.json"
+    },
+    "workspaceid": {
+      "$ref": "#/$defs/WorkspaceId"
+    },
+    "sequence": {
+      "$ref": "#/$defs/Sequence"
+    },
+    "actortype": {
+      "$ref": "#/$defs/ActorType"
+    },
+    "actorid": {
+      "type": "string",
+      "description": "Absent when `actortype` is `system`."
+    },
+    "traceparent": {
+      "type": "string",
+      "description": "W3C Trace Context of the request that caused the event."
+    },
+    "data": {
+      "$ref": "#/$defs/LimitUsedUp"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "workspaceid",
+    "sequence",
+    "actortype",
+    "data"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.chrono-ai.fun/coordination/v1/events/limit.reached.json",
+  "$defs": {
+    "LimitUsedUp": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/StopReason"
+        },
+        "department_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DepartmentId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present when the department's own limit was used up."
+        },
+        "root_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkItemId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present for a root's spend limit."
+        },
+        "resets_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the period has room again. Absent for a root's spend limit."
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "description": "A limit that applies to more than one work item was used up."
+    },
+    "StopReason": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "depth",
+            "children",
+            "descendants",
+            "handoffs",
+            "revisions",
+            "attempts",
+            "returns",
+            "unclaimed",
+            "runs_per_period",
+            "spend_per_period",
+            "spend_per_root",
+            "blocker_failed"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "declined",
+          "description": "The worker declined and nobody else can route the work item."
+        },
+        {
+          "type": "string",
+          "const": "assignee_gone",
+          "description": "The assignee left, was archived or lost its runtime, and nobody else can route the work item."
+        },
+        {
+          "type": "string",
+          "const": "no_reviewer",
+          "description": "Everyone who could review the result also worked on it, or left."
+        }
+      ],
+      "description": "Why Guild stopped work and put it to a person."
+    },
+    "DepartmentId": {
+      "type": "string",
+      "description": "Identifies a department.",
+      "pattern": "^dep_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "WorkItemId": {
+      "type": "string",
+      "description": "Identifies a work item.",
+      "pattern": "^wrk_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
+    },
+    "EventId": {
+      "type": "string",
+      "description": "Identifies an event. It never changes across redelivery.",
+      "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "WorkspaceId": {
+      "type": "string",
+      "description": "Identifies a workspace.",
+      "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Sequence": {
+      "type": "string",
+      "pattern": "^[0-9]{19}$",
+      "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
+    },
+    "ActorType": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "member",
+        "runtime",
+        "trigger",
+        "system"
+      ],
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+    }
+  }
+}

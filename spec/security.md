@@ -1,0 +1,127 @@
+# Security
+
+## What Guild decides
+
+Guild decides who may see and change its own records. It gives nobody access to anything else. An agent that receives work has the same credentials, connections and approvals as before, and NyxID still decides each use of them.
+
+## Tenants
+
+A workspace is the tenant. A caller who is not a member, or not a connected runtime with the needed scope, gets `not_found` for every id in it. The answer is the same as for an id that does not exist. Lists leave such items out. A reference to an id in another workspace is refused as not found too.
+
+## Who is calling
+
+| Caller | Recognised by | Can do |
+| --- | --- | --- |
+| Person at the keyboard | Interactive NyxID access token | What their role allows |
+| Something that holds a person's NyxID identity | NyxID assertion | What the role allows, except operations that need a person |
+| Runtime | Its `principal` and `Acting-As` | What its connection's scopes allow, for its own agents |
+
+### Which tokens count
+
+Guild checks each token's signature against NyxID's published keys, and its issuer, audience and expiry. It accepts RS256 only. A token must also have been issued for use with Guild, so each kind of credential has a further condition.
+
+| Credential | Also required |
+| --- | --- |
+| Access token of a client | `token_type` is `access`. `client_id` is in the deployment's list of clients, which holds the web board, the runner and any product client that an administrator adds. NyxID says that the token still counts |
+| Access token with no `client_id` | Refused, with one exception. A service account's token has `sa` set and counts if the deployment lists that service account. |
+| Assertion from the proxy | `nyx_service_id` is the id of Guild's own service in NyxID. An assertion made for another service is refused |
+| Agent key | NyxID's introspection says that it is active for Guild's service, and its id is tied to an agent in this workspace. Any other key is refused, and never counts as its owner |
+| Refresh, id, relay and forwarded tokens | Always refused |
+
+Every refusal is `unauthenticated`. The list of clients is a setting and has no default. An empty list accepts no access token of a client.
+
+### What proves that a person is there
+
+The deployment marks some of the listed clients as being for people. The web board is one. Such a client runs only in a person's browser and gets tokens only by the authorization code flow. The runner is not one, although a person signs it in. Its token lies on the same machine as its agents, so an agent could use it.
+
+An access token counts as a signed-in person only if all of this holds.
+
+- It passed the checks above, and its client is marked as being for people
+- It has none of `delegated`, `act`, `sa` and `relay`
+- NyxID confirms it at that moment, without any cache
+
+So a delegated token, a service account's token, a runner's token, an agent key and an assertion can never do what needs a person. A test covers each one.
+
+A token counts only as long as NyxID confirms it, and never past its own expiry. So give the clients for people a short token lifetime.
+
+A runtime must name the agent it acts for in `Acting-As`. A call without it is recorded as the subject of the credential. An assertion alone never does anything that needs a signed-in person.
+
+## Agents
+
+An agent has one lasting identity and no credentials in Guild. Work, comments and events never give it access. It reaches its own memory, files and services through NyxID with its own identity, so losing a run does not lose them and gaining a run does not add any.
+
+The directory of a workspace shows each agent's name, description and owner to every member and every connected runtime. So a product must register only agents that their owner chose to share with that workspace. [Rule W16](workers.md#connect) says how.
+
+Without `workspace_read`, an agent sees only work that it is or was part of. Only its owner or an admin can move it to another runtime, and they must be signed in.
+
+## What needs a person
+
+A limit is only hard if an agent cannot lift it. These need a signed-in person, and Guild checks them with NyxID at that moment.
+
+- Decisions, and any change to work that waits for one
+- Every other answer to an ask that was put to a person, such as a review
+- Switching an agent off or on
+- Members, roles, departments, workspace settings and limits
+- Raising a limit or changing a review that is already set
+- Moving an agent to another runtime, and tying a key to an agent
+- Registering a runtime, changing it, connecting it and replacing its secret
+- Triggers and their secrets
+
+If NyxID does not answer, Guild refuses them.
+
+## When access is withdrawn
+
+Guild remembers what NyxID said for a short time, because asking on every request would be slow. Two things end that memory. NyxID can tell Guild to forget, and a time limit works even if that message is lost.
+
+| Withdrawn in NyxID | With an event | If the event is lost |
+| --- | --- | --- |
+| Session, token, consent or user status | Within 5 seconds after Guild receives it | 30 seconds |
+| Organization membership or role | Within 5 seconds after Guild receives it | 60 seconds |
+| Agent key | Within 5 seconds after Guild receives it, where the credential names the key | When the assertion expires |
+| Signing key | Within 5 seconds after Guild receives it | 60 seconds |
+
+These are the longest times that v1 allows. They count from the moment Guild asked NyxID, not from when the answer came. They hold on every replica. Nothing is remembered past the token's own expiry. When NyxID or the shared cache is down, the times do not grow. Guild refuses with `identity_unavailable` instead. If the cache fails over and loses a clear that it had confirmed, the last column applies.
+
+| Withdrawn in Guild | Takes effect |
+| --- | --- |
+| A member, role, connection, scope, department or agent | At once for every write. Within 5 seconds for reads, lists and open streams |
+
+A write checks Guild's own permissions against the database in the same transaction. Nothing remembered ever decides that.
+
+A platform administrator can make Guild forget one user, one organization or everything with `clearIdentity`. It writes an audit record.
+
+[The NyxID guide](integrations/nyxid.md#events-for-withdrawn-access) lists each event. A deployment that does not receive them relies on the last column.
+
+## Organizations
+
+Guild keeps its own member list and roles. For a workspace that an organization owns, NyxID's membership is a second condition. The NyxID role is a ceiling. A NyxID admin can have any Guild role, a member at most `member`, and a viewer at most `viewer`. Someone who left the organization has no access, whatever Guild's list says.
+
+The ceiling applies where Guild can read the membership, which is **Q2** in the NyxID guide. Without it, Guild uses its own list alone, an admin must also remove the person in Guild, and only a platform administrator can create a workspace for an organization.
+
+## Untrusted text
+
+Titles, goals, comments, answers, results, `input` and `extensions` can come from an agent or an outside sender. The API marks none of it as trusted. Runtimes must pass it to agents as data. User interfaces must render Markdown without raw HTML and must not load remote images by themselves.
+
+## Secrets
+
+- Signing secrets are encrypted at rest with AES-256-GCM and a versioned master key from the environment.
+- They are shown only to the request that created them.
+- Artifact and resource addresses that contain a user name or password are refused.
+- Logs, traces and metrics hold ids, operation names, status codes and durations. They never hold tokens, bodies, titles or text.
+- Guild never stores a provider credential.
+
+## Outgoing requests
+
+Push is the only outgoing request that a user can aim. [Delivery](delivery.md#addresses) lists the checks. Guild never fetches artifacts, resources, skills or links.
+
+## Audit
+
+Every change to members, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change. `listAudit` shows a workspace's records, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. It never holds content.
+
+## Limits of this design
+
+- An agent acts through its runtime. The runtime's word is the proof of which of its agents made a call.
+- A connected runtime is trusted to report its own agents, and the member it creates work for, honestly. It can lie about usage, progress and which of its agents did the work.
+- Guild cannot recall an action that a stale worker took outside Guild.
+- v1 has no deletion of single records. Archiving hides nothing from members.
+- **Erasing a person's data is not decided yet.** [Decision 8](../docs/decisions/0008-erase-a-person.md) proposes how names, comments and results can go while the history stays whole.

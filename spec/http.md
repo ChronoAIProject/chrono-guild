@@ -1,0 +1,93 @@
+# HTTP rules
+
+The operations are in [openapi.json](openapi.json). This page holds the rules they share.
+
+## Sign in
+
+Guild accepts three kinds of NyxID credential. It issues none of its own.
+
+| Token | Header | Proves |
+| --- | --- | --- |
+| Assertion that the NyxID proxy adds | `X-NyxID-Identity-Token` | Who the subject is. Not that a person is there |
+| NyxID access token | `Authorization: Bearer` | The subject. When its client is one that only people use, such as the web board, also that a person is there |
+| NyxID agent key that is tied to an agent | `Authorization: Bearer` | Which agent it is. Never that a person is there |
+
+If both headers are present, they must name the same subject.
+
+Guild accepts an access token only if its `client_id` is on the deployment's list, such as the web board and the runner. An assertion must name Guild as the service it was made for. [Security](security.md#which-tokens-count) has the exact rules.
+
+Some operations need a person, and answer `person_required` without the second kind. Each says so in [openapi.json](openapi.json). They set who has access, where events go, what the limits are, and what happens at a `decision`. They also give a person's own answer to an ask. For these, Guild asks NyxID at that moment and does not use anything it remembers. If NyxID does not answer, Guild refuses with `identity_unavailable`. An assertion is never enough for them. See [Security](security.md).
+
+## Headers
+
+| Header | Use |
+| --- | --- |
+| `Idempotency-Key` | Required on every `POST` that creates or moves something, and on every `PATCH` |
+| `If-Match` | Required on every `PATCH`. The resource's `revision` in double quotes |
+| `Fencing-Token` | Required on every call about a run. The run's `fence` |
+| `Acting-Run` | Required when an agent does something else because it holds a work item, such as creating a child. The run's id |
+| `Acting-As` | The agent or runtime a call is for |
+| `Last-Event-ID` | Where to continue a stream |
+| `Stream-Id` | Returned when a runtime opens its event stream. Sent back in `acknowledgeEvents` |
+| `X-Request-Id` | Returned on every response. Quote it in a problem report |
+
+## Repeat a request safely
+
+Send the same `Idempotency-Key` with the same request and you get the first response again, for 7 days. A key belongs to one workspace and one caller, which is the signed-in subject together with `Acting-As`. So two agents of one runtime can use the same key. The request is the method, the path, the query, the body, `If-Match`, `Acting-Run` and `Fencing-Token`. The same key with a different request is refused with `idempotency_conflict`. If the first is still running, you get `idempotency_in_flight` with `Retry-After`.
+
+A refusal such as `invalid_state` is also stored and returned. `429`, `500` and `503` are not stored, so repeat them with the same key.
+
+`claimWorkItem` is the one exception. A repeat returns the first response only while that run is active, and `stale_fence` after that. A stored `201` must never start work that someone else now holds.
+
+Operations without the header are safe. The request names the end state, or carries its own identity, such as log entry numbers or a `webhook-id`.
+
+`createRuntime`, `createTrigger` and the two rotate operations return a secret. So does `updateRuntime` when it starts `push` delivery. A repeat with the same key returns it again while it is current. Nothing else ever shows it.
+
+## Change without overwriting
+
+Each resource has a `revision`. A `PATCH` with an old one is refused with `revision_mismatch`. Read, decide again and repeat with a new `Idempotency-Key`.
+
+A field that is absent stays as it is. Null clears a field where the schema allows null, and is refused elsewhere. A list or an object in a `PATCH` replaces the whole old value.
+
+## Lists
+
+Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They return `items` and, if there is more, `next_cursor`. A cursor is opaque. `as_of` is the workspace position from just before the page was read. Events and log entries use `after` and `through` instead, as [Delivery](delivery.md#streams) explains.
+
+## Formats
+
+- JSON is UTF-8 with `snake_case` names.
+- Ids are a prefix, `_` and 26 lowercase characters. Treat them as opaque text.
+- Times that Guild sends are RFC 3339 in UTC and end in `Z`. It accepts any offset. Times can have fractions of a second. A parser that accepts only whole seconds is not enough.
+- Money is an integer number of millionths of the workspace's `spend_unit`.
+- An unknown field in a request is refused, at any depth. An unknown field in a response or event must be ignored.
+
+## Product data
+
+`extensions` holds data that belongs to one product. Keys look like `example.com/name`. Guild stores it, returns it and never acts on it. Everyone who can read the resource can read it, so it must not hold secrets.
+
+## Sizes and rates
+
+A request body is at most 1 MiB. `input` and `output` are at most 64 KiB each. `extensions` is at most 16 KiB.
+
+| Caller | Requests each minute |
+| --- | --- |
+| A person, in one workspace | 600 |
+| A runtime, in one workspace | 6000 |
+| A webhook trigger | 60 |
+
+These are defaults, and a deployment can change them. All replicas share one count. While the shared count is unavailable, limits stay in force and are less exact. If all replicas lost it, the limit is lower. If only some did, a caller who reaches both kinds can get more, and always less than twice the limit. Over the limit you get `rate_limited` with `Retry-After` in seconds.
+
+## Errors
+
+Errors are RFC 9457 problem documents. Branch on `code`. The list is in [Errors](reference/errors.md).
+
+```json
+{
+	"type": "https://spec.chrono-ai.fun/coordination/v1/errors#stale_fence",
+	"title": "The run is over",
+	"status": 409,
+	"detail": "Fence 1 was replaced by fence 2.",
+	"code": "stale_fence",
+	"request_id": "0b9d6c0e-6a51-4a0e-9a39-0d5a1a7f2f3c"
+}
+```

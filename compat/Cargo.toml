@@ -1,0 +1,18 @@
+# A stand-in for a product that depends on the client. It is not part of the workspace, so nothing here
+# can hide a problem that a product would have. CI builds it with the Rust version of each product.
+[package]
+name = "guild-client-compat"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[dependencies]
+guild-client = { path = "../crates/guild-client" }
+# As NyxID's backend and CMA's API declare them.
+hmac = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2", "multipart"] }
+serde_json = "1"
+sha2 = "0.10"

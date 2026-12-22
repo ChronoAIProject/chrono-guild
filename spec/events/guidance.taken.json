@@ -1,0 +1,163 @@
+{
+  "type": "object",
+  "title": "guidance.taken",
+  "description": "A worker confirmed that its agent has the guidance.",
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "$ref": "#/$defs/EventId"
+    },
+    "source": {
+      "type": "string",
+      "description": "The workspace, as a path relative to the API root.",
+      "pattern": "^/v1/workspaces/wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "type": {
+      "const": "guidance.taken"
+    },
+    "subject": {
+      "type": "string",
+      "description": "The id of the resource the event is about."
+    },
+    "time": {
+      "$ref": "#/$defs/Timestamp"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "https://spec.chrono-ai.fun/coordination/v1/events/guidance.taken.json"
+    },
+    "workspaceid": {
+      "$ref": "#/$defs/WorkspaceId"
+    },
+    "sequence": {
+      "$ref": "#/$defs/Sequence"
+    },
+    "actortype": {
+      "$ref": "#/$defs/ActorType"
+    },
+    "actorid": {
+      "type": "string",
+      "description": "Absent when `actortype` is `system`."
+    },
+    "traceparent": {
+      "type": "string",
+      "description": "W3C Trace Context of the request that caused the event."
+    },
+    "data": {
+      "$ref": "#/$defs/GuidanceChanged"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "workspaceid",
+    "sequence",
+    "actortype",
+    "data"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.chrono-ai.fun/coordination/v1/events/guidance.taken.json",
+  "$defs": {
+    "GuidanceChanged": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/GuidanceId"
+        },
+        "work_item_id": {
+          "$ref": "#/$defs/WorkItemId"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The active run that should read it now. Absent when it waits for the next briefing."
+        },
+        "state": {
+          "$ref": "#/$defs/GuidanceState"
+        }
+      },
+      "required": [
+        "id",
+        "work_item_id",
+        "state"
+      ]
+    },
+    "GuidanceId": {
+      "type": "string",
+      "description": "Identifies one piece of guidance sent to a run.",
+      "pattern": "^gdn_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "WorkItemId": {
+      "type": "string",
+      "description": "Identifies a work item.",
+      "pattern": "^wrk_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "RunId": {
+      "type": "string",
+      "description": "Identifies one claim of a work item and the attempt that follows.",
+      "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "GuidanceState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "pending"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "taken",
+          "description": "A worker confirmed that its agent has the guidance."
+        }
+      ]
+    },
+    "EventId": {
+      "type": "string",
+      "description": "Identifies an event. It never changes across redelivery.",
+      "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
+    },
+    "WorkspaceId": {
+      "type": "string",
+      "description": "Identifies a workspace.",
+      "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Sequence": {
+      "type": "string",
+      "pattern": "^[0-9]{19}$",
+      "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
+    },
+    "ActorType": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "member",
+        "runtime",
+        "trigger",
+        "system"
+      ],
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+    }
+  }
+}

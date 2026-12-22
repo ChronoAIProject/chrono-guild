@@ -1,0 +1,301 @@
+{
+  "type": "object",
+  "title": "run.progressed",
+  "description": "A worker reported new progress. Sent at most once every 2 seconds for each run.",
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "$ref": "#/$defs/EventId"
+    },
+    "source": {
+      "type": "string",
+      "description": "The workspace, as a path relative to the API root.",
+      "pattern": "^/v1/workspaces/wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "type": {
+      "const": "run.progressed"
+    },
+    "subject": {
+      "type": "string",
+      "description": "The id of the resource the event is about."
+    },
+    "time": {
+      "$ref": "#/$defs/Timestamp"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "https://spec.chrono-ai.fun/coordination/v1/events/run.progressed.json"
+    },
+    "workspaceid": {
+      "$ref": "#/$defs/WorkspaceId"
+    },
+    "sequence": {
+      "$ref": "#/$defs/Sequence"
+    },
+    "actortype": {
+      "$ref": "#/$defs/ActorType"
+    },
+    "actorid": {
+      "type": "string",
+      "description": "Absent when `actortype` is `system`."
+    },
+    "traceparent": {
+      "type": "string",
+      "description": "W3C Trace Context of the request that caused the event."
+    },
+    "data": {
+      "$ref": "#/$defs/RunProgressed"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "workspaceid",
+    "sequence",
+    "actortype",
+    "data"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.chrono-ai.fun/coordination/v1/events/run.progressed.json",
+  "$defs": {
+    "RunProgressed": {
+      "type": "object",
+      "properties": {
+        "work_item_id": {
+          "$ref": "#/$defs/WorkItemId"
+        },
+        "run": {
+          "$ref": "#/$defs/RunSummary"
+        },
+        "progress": {
+          "$ref": "#/$defs/Progress"
+        }
+      },
+      "required": [
+        "work_item_id",
+        "run",
+        "progress"
+      ]
+    },
+    "WorkItemId": {
+      "type": "string",
+      "description": "Identifies a work item.",
+      "pattern": "^wrk_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "RunSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "fence": {
+          "$ref": "#/$defs/Fence"
+        },
+        "holder": {
+          "$ref": "#/$defs/Party"
+        },
+        "runtime_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/RunState"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "required": [
+        "id",
+        "fence",
+        "holder",
+        "state",
+        "usage"
+      ]
+    },
+    "RunId": {
+      "type": "string",
+      "description": "Identifies one claim of a work item and the attempt that follows.",
+      "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Fence": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Rises by one on every claim of a work item. A write that carries an older fence is refused."
+    },
+    "Party": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "agent"
+            },
+            "id": {
+              "$ref": "#/$defs/AgentId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "member"
+            },
+            "id": {
+              "$ref": "#/$defs/MemberId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      ]
+    },
+    "AgentId": {
+      "type": "string",
+      "description": "Identifies an agent registered in one workspace.",
+      "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "MemberId": {
+      "type": "string",
+      "description": "Identifies a person's membership of one workspace.",
+      "pattern": "^mem_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "RuntimeId": {
+      "type": "string",
+      "description": "Identifies a runtime: a product or machine that runs agents.",
+      "pattern": "^rtm_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "RunState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "active",
+            "submitted",
+            "paused",
+            "handed_off",
+            "released",
+            "failed"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "expired",
+          "description": "The lease ran out."
+        },
+        {
+          "type": "string",
+          "const": "revoked",
+          "description": "Reassigned, restarted, closed or stopped by a limit while active."
+        }
+      ]
+    },
+    "Usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "output_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "spend_micros": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Millionths of the workspace's `spend_unit`.",
+          "default": 0
+        }
+      },
+      "description": "Totals for the whole run so far, never increments. A repeated report changes nothing."
+    },
+    "Progress": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "percent": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "message",
+        "at"
+      ]
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
+    },
+    "EventId": {
+      "type": "string",
+      "description": "Identifies an event. It never changes across redelivery.",
+      "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "WorkspaceId": {
+      "type": "string",
+      "description": "Identifies a workspace.",
+      "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Sequence": {
+      "type": "string",
+      "pattern": "^[0-9]{19}$",
+      "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
+    },
+    "ActorType": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "member",
+        "runtime",
+        "trigger",
+        "system"
+      ],
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+    }
+  }
+}

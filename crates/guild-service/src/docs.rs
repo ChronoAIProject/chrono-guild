@@ -1,0 +1,270 @@
+//! What the store holds. Each document wraps a contract type and adds what only the service needs.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use guild_contract::{
+	ask::{Ask, AskState},
+	common::*,
+	event::Event,
+	ids::*,
+	inbox::AuditRecord,
+	lifecycle::Status,
+	org::*,
+	runtime::*,
+	work::*,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::store::{Doc, Scalar};
+
+pub fn within(workspace: &WorkspaceId, rest: impl std::fmt::Display) -> String {
+	format!("{workspace}/{rest}")
+}
+
+pub fn word(value: impl Serialize) -> String {
+	match serde_json::to_value(value) {
+		Ok(Value::String(text)) => text,
+		other => unreachable!("a unit variant is a string, not {other:?}"),
+	}
+}
+
+macro_rules! docs {
+	($($doc:ident $name:literal, |$d:ident| $key:expr, [$($field:literal => $value:expr),*];)*) => {$(
+		impl Doc for $doc {
+			const NAME: &'static str = $name;
+
+			fn key(&self) -> String {
+				let $d = self;
+				$key
+			}
+
+			fn index(&self) -> Vec<(&'static str, Scalar)> {
+				#[allow(unused_variables)]
+				let $d = self;
+				#[allow(unused_mut)]
+				let mut fields = Vec::new();
+				$(fields.extend($value.into_iter().map(|v| ($field, Scalar::from(v))));)*
+				fields
+			}
+		}
+	)*};
+}
+
+/// Holds the counter that orders the workspace's events. Every transaction that emits one writes this
+/// document, so two such transactions in one workspace can never both succeed on the same old state.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WorkspaceDoc {
+	pub workspace: Workspace,
+	pub sequence: u64,
+	pub items: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MemberDoc {
+	pub workspace_id: WorkspaceId,
+	pub member: Member,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RuntimeDoc {
+	pub runtime: Runtime,
+	/// Encrypted. The newest is first.
+	pub secrets: Vec<SealedSecret>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SealedSecret {
+	pub sealed: String,
+	pub expires_ms: Option<i64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ConnectionDoc {
+	pub connection: Connection,
+	pub connected: bool,
+	/// The event that records the disconnection. Delivery goes on until the runtime has it.
+	pub closing: Option<Sequence>,
+	/// Stored before the first attempt, so that every attempt sends the same bytes.
+	pub batch: Option<Batch>,
+	pub failures: u32,
+	pub failing_since_ms: Option<i64>,
+	pub next_attempt_ms: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Batch {
+	pub id: DeliveryId,
+	pub through: Sequence,
+	pub scopes: Vec<Scope>,
+	pub body: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AgentDoc {
+	pub workspace_id: WorkspaceId,
+	pub agent: Agent,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ItemDoc {
+	pub item: WorkItem,
+	pub offer: u64,
+	/// Who the current offer went to. Empty while nothing is on offer.
+	pub candidates: Vec<Party>,
+	/// No offer before this time, after a failure or a return.
+	pub ready_ms: i64,
+	/// When the background worker must look at it again.
+	pub wake_ms: Option<i64>,
+	/// Since when it waits for an agent that could take it and does not.
+	pub offered_since_ms: Option<i64>,
+	/// Its assignee went away. Someone must be told instead of letting it wait.
+	pub assignee_gone: bool,
+	/// Extra full allowances that people granted, by the reason that stopped it.
+	pub passes: BTreeMap<String, u32>,
+	/// On a root, how many of its spend allowances people were told are used up.
+	pub spend_notices: u32,
+	/// Agents and members who are or were assignee, candidate or holder. It follows the agent, so an
+	/// agent that moves to another runtime takes its past along.
+	pub involved: BTreeSet<String>,
+	/// What each holder last saved, by its id.
+	pub continuations: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RunDoc {
+	pub workspace_id: WorkspaceId,
+	pub run: Run,
+	pub lease_seconds: Option<u32>,
+	/// When its progress was last sent as an event.
+	pub progress_sent_ms: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AskDoc {
+	pub workspace_id: WorkspaceId,
+	pub ask: Ask,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ArtifactDoc {
+	pub workspace_id: WorkspaceId,
+	pub artifact: Artifact,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct HistoryDoc {
+	pub workspace_id: WorkspaceId,
+	pub work_item_id: WorkItemId,
+	pub part: u32,
+	pub entry: HistoryEntry,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct EventDoc {
+	pub event: Event,
+	/// Agents, and runtimes, that may see it without `workspace_read`.
+	pub visible_to: BTreeSet<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AuditDoc {
+	pub workspace_id: Option<WorkspaceId>,
+	pub record: AuditRecord,
+}
+
+/// The first response to an `Idempotency-Key`. The body is encrypted, because some hold a secret.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ReplayDoc {
+	pub key: String,
+	pub fingerprint: String,
+	pub status: u16,
+	pub sealed_body: String,
+	pub run_id: Option<(WorkspaceId, RunId)>,
+	pub created_ms: i64,
+}
+
+/// A NyxID event that this service has accepted.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct IdentityEventDoc {
+	pub event: guild_contract::identity::IdentityEvent,
+	pub received_ms: i64,
+}
+
+fn owner_key(owner: &Owner) -> String {
+	match owner {
+		Owner::Organization(id) => format!("organization/{id}"),
+		Owner::Person(id) => format!("person/{id}"),
+	}
+}
+
+pub fn assignee_id(assignee: &Assignee) -> &str {
+	match assignee {
+		Assignee::Agent(id) => id.as_str(),
+		Assignee::Member(id) => id.as_str(),
+		Assignee::Department(id) => id.as_str(),
+	}
+}
+
+pub fn party_id(party: &Party) -> &str {
+	match party {
+		Party::Agent(id) => id.as_str(),
+		Party::Member(id) => id.as_str(),
+	}
+}
+
+docs! {
+	WorkspaceDoc "workspaces", |d| d.workspace.id.to_string(), [
+		"prefix" => [format!("{}/{}", owner_key(&d.workspace.owner), d.workspace.key_prefix)]
+	];
+	MemberDoc "members", |d| within(&d.workspace_id, &d.member.subject), [
+		"workspace" => [d.workspace_id.as_str()],
+		"id" => [d.member.id.as_str()]
+	];
+	RuntimeDoc "runtimes", |d| d.runtime.id.to_string(), ["owner" => [d.runtime.owner_subject.as_str()]];
+	ConnectionDoc "connections", |d| within(&d.connection.workspace_id, &d.connection.runtime_id), [
+		"runtime" => d.connected.then(|| d.connection.runtime_id.as_str()),
+		"deliver" => (d.connected || d.closing.is_some()).then_some(1),
+		"workspace" => d.connected.then(|| d.connection.workspace_id.as_str())
+	];
+	AgentDoc "agents", |d| within(&d.workspace_id, &d.agent.id), [
+		"workspace" => [d.workspace_id.as_str()],
+		"runtime" => [within(&d.workspace_id, &d.agent.runtime_id)],
+		"external" => [within(&d.workspace_id, format_args!("{}/{}", d.agent.runtime_id, d.agent.external_id))],
+		"owner" => match &d.agent.owner { AgentOwner::Member(id) => Some(id.as_str()), AgentOwner::Workspace => None }
+	];
+	ItemDoc "work_items", |d| within(&d.item.workspace_id, &d.item.id), [
+		"workspace" => [d.item.workspace_id.as_str()],
+		"key" => [within(&d.item.workspace_id, &d.item.key)],
+		"status" => [word(d.item.status)],
+		"open" => (!d.item.status.is_terminal()).then_some(1),
+		"queued_for" => (d.item.status == Status::Queued).then(|| d.item.assignee.as_ref().map(assignee_id)).flatten(),
+		"assignee" => d.item.assignee.as_ref().map(assignee_id),
+		"candidate" => d.candidates.iter().map(party_id).collect::<Vec<_>>(),
+		"parent" => d.item.parent_id.as_ref().map(|id| id.as_str()),
+		"root" => [d.item.root_id.as_str()],
+		"department" => d.item.department_id.as_ref().map(|id| id.as_str()),
+		"project" => d.item.project_id.as_ref().map(|id| id.as_str()),
+		"blocker" => d.item.blocked_by.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+		"involved" => d.involved.iter().map(String::as_str).collect::<Vec<_>>(),
+		"wake" => d.wake_ms
+	];
+	RunDoc "runs", |d| within(&d.workspace_id, &d.run.id), [
+		"item" => [d.run.work_item_id.as_str()],
+		"active_holder" => (d.run.state == RunState::Active).then(|| party_id(&d.run.holder)),
+		"active_runtime" => (d.run.state == RunState::Active).then(|| d.run.runtime_id.as_ref().map(|id| within(&d.workspace_id, id))).flatten(),
+		"lease" => (d.run.state == RunState::Active).then(|| d.run.lease_expires_at.map(|t| t.0.as_millisecond())).flatten()
+	];
+	AskDoc "asks", |d| within(&d.workspace_id, &d.ask.id), [
+		"item" => [d.ask.work_item_id.as_str()],
+		"open_to" => (d.ask.state == AskState::Open).then(|| party_id(&d.ask.to))
+	];
+	ArtifactDoc "artifacts", |d| within(&d.workspace_id, &d.artifact.id), ["item" => [d.artifact.work_item_id.as_str()]];
+	HistoryDoc "history", |d| within(&d.workspace_id, format_args!("{}/{}/{:04}", d.work_item_id, String::from(d.entry.sequence), d.part)), [
+		"item" => [d.work_item_id.as_str()]
+	];
+	EventDoc "events", |d| within(&d.event.workspaceid, String::from(d.event.sequence)), ["workspace" => [d.event.workspaceid.as_str()]];
+	AuditDoc "audit", |d| d.record.id.to_string(), ["workspace" => d.workspace_id.as_ref().map(|id| id.as_str())];
+	ReplayDoc "replays", |d| d.key.clone(), ["created" => [d.created_ms]];
+	IdentityEventDoc "identity_events", |d| d.event.event_id.clone(), [];
+}

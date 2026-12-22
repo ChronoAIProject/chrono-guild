@@ -1,0 +1,333 @@
+{
+  "type": "object",
+  "title": "work_item.updated",
+  "description": "A work item's description, plan or assignee changed without a status change.",
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "$ref": "#/$defs/EventId"
+    },
+    "source": {
+      "type": "string",
+      "description": "The workspace, as a path relative to the API root.",
+      "pattern": "^/v1/workspaces/wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "type": {
+      "const": "work_item.updated"
+    },
+    "subject": {
+      "type": "string",
+      "description": "The id of the resource the event is about."
+    },
+    "time": {
+      "$ref": "#/$defs/Timestamp"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "https://spec.chrono-ai.fun/coordination/v1/events/work_item.updated.json"
+    },
+    "workspaceid": {
+      "$ref": "#/$defs/WorkspaceId"
+    },
+    "sequence": {
+      "$ref": "#/$defs/Sequence"
+    },
+    "actortype": {
+      "$ref": "#/$defs/ActorType"
+    },
+    "actorid": {
+      "type": "string",
+      "description": "Absent when `actortype` is `system`."
+    },
+    "traceparent": {
+      "type": "string",
+      "description": "W3C Trace Context of the request that caused the event."
+    },
+    "data": {
+      "$ref": "#/$defs/WorkUpdated"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "workspaceid",
+    "sequence",
+    "actortype",
+    "data"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.chrono-ai.fun/coordination/v1/events/work_item.updated.json",
+  "$defs": {
+    "WorkUpdated": {
+      "type": "object",
+      "properties": {
+        "work_item": {
+          "$ref": "#/$defs/WorkState"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "work_item",
+        "fields"
+      ]
+    },
+    "WorkState": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WorkItemId"
+        },
+        "key": {
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        },
+        "root_id": {
+          "$ref": "#/$defs/WorkItemId"
+        },
+        "parent_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "department_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DepartmentId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assignee": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Assignee"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originator": {
+          "$ref": "#/$defs/MemberId"
+        },
+        "priority": {
+          "$ref": "#/$defs/Priority"
+        }
+      },
+      "required": [
+        "id",
+        "key",
+        "revision",
+        "status",
+        "root_id",
+        "originator",
+        "priority"
+      ],
+      "description": "Where a work item stands. Every work item event carries it."
+    },
+    "WorkItemId": {
+      "type": "string",
+      "description": "Identifies a work item.",
+      "pattern": "^wrk_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Revision": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Rises by one on every change to a resource. Sent back in `If-Match`."
+    },
+    "Status": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "completed",
+            "failed",
+            "canceled"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "backlog",
+          "description": "Written down. Nobody is offered it."
+        },
+        {
+          "type": "string",
+          "const": "queued",
+          "description": "Waiting for a claim. Blockers, a start time or a missing assignee can still hold it."
+        },
+        {
+          "type": "string",
+          "const": "working",
+          "description": "One run holds it."
+        },
+        {
+          "type": "string",
+          "const": "waiting",
+          "description": "Paused with no run. `waiting_for` says what ends the pause."
+        },
+        {
+          "type": "string",
+          "const": "in_review",
+          "description": "A result was submitted and a reviewer has not decided."
+        },
+        {
+          "type": "string",
+          "const": "rejected",
+          "description": "Whoever is answerable decided the work should not be done."
+        }
+      ]
+    },
+    "DepartmentId": {
+      "type": "string",
+      "description": "Identifies a department.",
+      "pattern": "^dep_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "ProjectId": {
+      "type": "string",
+      "description": "Identifies a project.",
+      "pattern": "^prj_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Assignee": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "agent"
+            },
+            "id": {
+              "$ref": "#/$defs/AgentId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "member"
+            },
+            "id": {
+              "$ref": "#/$defs/MemberId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "department"
+            },
+            "id": {
+              "$ref": "#/$defs/DepartmentId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      ],
+      "description": "Who is responsible for a work item."
+    },
+    "AgentId": {
+      "type": "string",
+      "description": "Identifies an agent registered in one workspace.",
+      "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "MemberId": {
+      "type": "string",
+      "description": "Identifies a person's membership of one workspace.",
+      "pattern": "^mem_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Priority": {
+      "type": "string",
+      "enum": [
+        "low",
+        "normal",
+        "high",
+        "urgent"
+      ]
+    },
+    "EventId": {
+      "type": "string",
+      "description": "Identifies an event. It never changes across redelivery.",
+      "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
+    },
+    "WorkspaceId": {
+      "type": "string",
+      "description": "Identifies a workspace.",
+      "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Sequence": {
+      "type": "string",
+      "pattern": "^[0-9]{19}$",
+      "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
+    },
+    "ActorType": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "member",
+        "runtime",
+        "trigger",
+        "system"
+      ],
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+    }
+  }
+}

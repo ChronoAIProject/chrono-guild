@@ -1,0 +1,15 @@
+//! The coordination service.
+
+pub mod app;
+pub mod auth;
+pub mod background;
+mod cx;
+mod docs;
+mod fault;
+pub mod http;
+mod identity;
+mod org;
+pub mod sample;
+pub mod store;
+mod vault;
+mod work;

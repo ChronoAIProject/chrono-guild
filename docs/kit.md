@@ -1,0 +1,89 @@
+# Build against Guild before it exists
+
+The kit lets your team write and test an integration now. NyxID, CMA and later products use the same one.
+
+| Part | What it is |
+| --- | --- |
+| `guild` | The mock server. It is the real service with its data in memory and a sign-in that believes everyone |
+| `guild-client` | A Rust crate with the types, one method for each core operation that a product calls, and the check for pushed events. Only NyxID signs and sends `receiveIdentityEvent` |
+| `guild-conformance` | Checks a running Guild against the rules of the core set, from outside |
+
+The kit covers the [core set](../spec/reference/core.md) and nothing else yet.
+
+## Start the mock
+
+You need Rust 1.100 or later. From a checkout of the tag you build against, run one command. Give it the address where your code receives events.
+
+```sh
+cargo run -p guild-service -- mock --push-to http://127.0.0.1:9000/guild/events
+```
+
+It creates a workspace, a runtime, an agent and one work item. It prints their ids, two tokens and the signing secret, then pushes the first signed events to your address. If nothing listens there yet, it tries again as [Delivery](../spec/delivery.md#push) says.
+
+Leave `--push-to` out to start empty. Add `--signing-secret` to choose the secret yourself, for example one from [the signing vectors](../spec/signing/vectors.json). Everything is gone when the mock stops. `--help` lists the other options.
+
+Three tokens work, for any name you like.
+
+| Send | To be |
+| --- | --- |
+| `Authorization: Bearer dev-person-<name>` | A person who is signed in |
+| `Authorization: Bearer dev-service-<name>` | A service account |
+| `X-NyxID-Identity-Token: dev-<name>` | Someone who came through the NyxID proxy, with no proof that a person is there |
+
+The mock never belongs on a network that others can reach. It accepts pushes only to your own machine over HTTP, or to a public HTTPS address.
+
+## What is the same as the real service
+
+Claims, leases, fences, idempotency keys, limits, decisions, tenant checks, signing, retries and event order are the same code. The mock differs in these points.
+
+- It keeps nothing on disk and runs as one process
+- It does not ask NyxID anything
+- It has no rate limits yet
+
+## Use the client
+
+```toml
+[dependencies]
+guild-client = { git = "https://github.com/ChronoAIProject/chrono-guild", tag = "v1.0.0-draft.2" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+```
+
+- It builds with Rust 1.96 and later. CI builds it with the versions that NyxID and CMA use, 1.100 and 1.96.
+- It takes your own `reqwest` 0.12 client. You choose its TLS features and its timeout.
+- It contains no server code. It turns on no feature that changes another crate in your build.
+- It never retries, sleeps or starts a task. `Error::repeat` says when the same call may be sent again.
+
+Receive events first. Use the bytes as they arrived.
+
+```rust
+let push = guild_client::receive(&secrets, &headers, &body, now_in_seconds)?;
+store(&push.delivery_id, &push.events).await?;
+// Now answer 2xx. Do the work after that.
+```
+
+Then claim, work and submit.
+
+```rust
+let guild = Client::new(http, &url, Some(Credential::Bearer(token)));
+let agent = guild.as_agent(&agent_id);
+let briefing = agent.claim_work_item(&workspace_id, &item_id, &Claim::default(), &key).await?;
+let held = Held::from(&briefing);
+
+agent.heartbeat_run(&held, &heartbeat).await?; // every third of the lease
+agent.during(&held).create_work_item(&workspace_id, &child, &other_key).await?;
+agent.submit_run(&held, &submission, &last_key).await?;
+```
+
+Two answers need care. If `Error::ends_run` is true, stop the agent at once. After a successful heartbeat, also look at the run's `state` and stop unless it is `active`. [Workers](../spec/workers.md) has all the rules.
+
+## Run the checks
+
+```sh
+scripts/conformance.sh
+```
+
+It starts a mock and runs every check against it, in about a minute. To check another Guild, run `cargo run -p guild-conformance -- --help` and set its address and tokens. It creates workspaces and leaves them there, so never point it at production.
+
+One check starts a real worker process, kills it and starts another for the same agent. The agent keeps its id, gets the work back with its saved continuation, and can read its own past. Another agent cannot.
+
+The checks prove what a Guild does. They do not prove that your product follows the rules for workers.

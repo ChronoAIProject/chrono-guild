@@ -1,0 +1,387 @@
+{
+  "type": "object",
+  "title": "ask.answered",
+  "description": "An ask was answered.",
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "$ref": "#/$defs/EventId"
+    },
+    "source": {
+      "type": "string",
+      "description": "The workspace, as a path relative to the API root.",
+      "pattern": "^/v1/workspaces/wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "type": {
+      "const": "ask.answered"
+    },
+    "subject": {
+      "type": "string",
+      "description": "The id of the resource the event is about."
+    },
+    "time": {
+      "$ref": "#/$defs/Timestamp"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "https://spec.chrono-ai.fun/coordination/v1/events/ask.answered.json"
+    },
+    "workspaceid": {
+      "$ref": "#/$defs/WorkspaceId"
+    },
+    "sequence": {
+      "$ref": "#/$defs/Sequence"
+    },
+    "actortype": {
+      "$ref": "#/$defs/ActorType"
+    },
+    "actorid": {
+      "type": "string",
+      "description": "Absent when `actortype` is `system`."
+    },
+    "traceparent": {
+      "type": "string",
+      "description": "W3C Trace Context of the request that caused the event."
+    },
+    "data": {
+      "$ref": "#/$defs/AskChanged"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "workspaceid",
+    "sequence",
+    "actortype",
+    "data"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.chrono-ai.fun/coordination/v1/events/ask.answered.json",
+  "$defs": {
+    "AskChanged": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/AskId"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "work_item_id": {
+          "$ref": "#/$defs/WorkItemId"
+        },
+        "kind": {
+          "$ref": "#/$defs/AskKind"
+        },
+        "state": {
+          "$ref": "#/$defs/AskState"
+        },
+        "from": {
+          "$ref": "#/$defs/Actor"
+        },
+        "to": {
+          "$ref": "#/$defs/Party"
+        },
+        "answered_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Party"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "escalated_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Party"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who held it before, on `ask.escalated`."
+        },
+        "stop_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StopReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present for a decision."
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "work_item_id",
+        "kind",
+        "state",
+        "from",
+        "to"
+      ]
+    },
+    "AskId": {
+      "type": "string",
+      "description": "Identifies something put to one agent or person that needs one answer.",
+      "pattern": "^ask_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Revision": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Rises by one on every change to a resource. Sent back in `If-Match`."
+    },
+    "WorkItemId": {
+      "type": "string",
+      "description": "Identifies a work item.",
+      "pattern": "^wrk_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "AskKind": {
+      "type": "string",
+      "enum": [
+        "question",
+        "review",
+        "routing",
+        "decision"
+      ]
+    },
+    "AskState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "open",
+            "answered"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "canceled",
+          "description": "The work item closed, or whoever asked withdrew it."
+        }
+      ]
+    },
+    "Actor": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "agent"
+            },
+            "id": {
+              "$ref": "#/$defs/AgentId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "member"
+            },
+            "id": {
+              "$ref": "#/$defs/MemberId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "runtime"
+            },
+            "id": {
+              "$ref": "#/$defs/RuntimeId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "trigger"
+            },
+            "id": {
+              "$ref": "#/$defs/TriggerId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "system"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "Guild itself, for example when a lease expires."
+        }
+      ],
+      "description": "Who caused a change."
+    },
+    "AgentId": {
+      "type": "string",
+      "description": "Identifies an agent registered in one workspace.",
+      "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "MemberId": {
+      "type": "string",
+      "description": "Identifies a person's membership of one workspace.",
+      "pattern": "^mem_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "RuntimeId": {
+      "type": "string",
+      "description": "Identifies a runtime: a product or machine that runs agents.",
+      "pattern": "^rtm_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "TriggerId": {
+      "type": "string",
+      "description": "Identifies a trigger.",
+      "pattern": "^trg_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Party": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "agent"
+            },
+            "id": {
+              "$ref": "#/$defs/AgentId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "member"
+            },
+            "id": {
+              "$ref": "#/$defs/MemberId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      ]
+    },
+    "StopReason": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "depth",
+            "children",
+            "descendants",
+            "handoffs",
+            "revisions",
+            "attempts",
+            "returns",
+            "unclaimed",
+            "runs_per_period",
+            "spend_per_period",
+            "spend_per_root",
+            "blocker_failed"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "declined",
+          "description": "The worker declined and nobody else can route the work item."
+        },
+        {
+          "type": "string",
+          "const": "assignee_gone",
+          "description": "The assignee left, was archived or lost its runtime, and nobody else can route the work item."
+        },
+        {
+          "type": "string",
+          "const": "no_reviewer",
+          "description": "Everyone who could review the result also worked on it, or left."
+        }
+      ],
+      "description": "Why Guild stopped work and put it to a person."
+    },
+    "EventId": {
+      "type": "string",
+      "description": "Identifies an event. It never changes across redelivery.",
+      "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
+    },
+    "WorkspaceId": {
+      "type": "string",
+      "description": "Identifies a workspace.",
+      "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Sequence": {
+      "type": "string",
+      "pattern": "^[0-9]{19}$",
+      "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
+    },
+    "ActorType": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "member",
+        "runtime",
+        "trigger",
+        "system"
+      ],
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+    }
+  }
+}
