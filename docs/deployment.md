@@ -55,7 +55,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_RATE_PER_SECOND`, `GUILD_RATE_BURST` | No | The limit for each caller in each workspace. The defaults are 50 and 200 |
 | `GUILD_MONGODB_DATABASE` | No | The database, if the connection string does not name it |
 | `GUILD_LISTEN`, `GUILD_METRICS_LISTEN` | No | The defaults are `0.0.0.0:8080` and `0.0.0.0:9090` |
-| `GUILD_LOG` | No | The log level. The default is `info` |
+| `GUILD_LOG` | No | The log level. The default is `info`. Logs go to standard output as one JSON object per line, with the text in `message`. Successful health and readiness checks appear only at `debug` |
 
 ## Ports and health
 

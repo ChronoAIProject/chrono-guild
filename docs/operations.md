@@ -99,7 +99,7 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 **Presence.** A runtime's open stream writes a key that names its replica and expires after 45 seconds. A new stream replaces it and tells the old replica to close. If two are open for a moment, the runtime gets repeats, which it must accept anyway.
 
-**Background work.** Work is split into 64 shards. A replica holds a shard through a key with a TTL of 15 seconds, renews it every 5 and releases it on shutdown. After a crash, the others take over within 20 seconds. A replica that does not know what it holds does everything.
+**Background work.** Work is split into 64 shards. A replica holds a shard through a key with a TTL of 15 seconds, renews it every 5 and releases it on shutdown. After a crash, the others take over within 20 seconds. A replica that does not know what it holds does everything. A replica that is asked to stop gives its shards back at once. It still announces the events of the requests that it finishes, and it waits for its running pushes before it ends.
 
 | Work | What makes it correct in MongoDB |
 | --- | --- |

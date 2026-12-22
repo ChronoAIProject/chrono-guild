@@ -58,13 +58,17 @@ macro_rules! operations {
 }
 
 operations! {
+	"getMe" => org::get_me,
 	"createWorkspace" => org::create_workspace,
 	"getWorkspace" => org::get_workspace,
 	"listMembers" => org::list_members,
 	"putMember" => org::put_member,
 	"removeMember" => org::remove_member,
+	"listRuntimes" => org::list_runtimes,
 	"createRuntime" => org::create_runtime,
+	"getRuntime" => org::get_runtime,
 	"listRuntimeConnections" => org::list_runtime_connections,
+	"listConnections" => org::list_connections,
 	"putConnection" => org::put_connection,
 	"removeConnection" => org::remove_connection,
 	"resumeConnection" => org::resume_connection,
@@ -167,7 +171,13 @@ async fn serve(
 	let status = response.status().as_str().to_owned();
 	metrics::counter!("guild_requests_total", "operation" => operation.id, "status" => status).increment(1);
 	metrics::histogram!("guild_request_seconds", "operation" => operation.id).record(started.elapsed());
-	tracing::info!(operation = operation.id, request_id, status = response.status().as_u16(), milliseconds, "request");
+	let status = response.status().as_u16();
+	if matches!(operation.id, "getHealth" | "getReadiness") && status < 400 {
+		// A platform asks every few seconds.
+		tracing::debug!(operation = operation.id, request_id, status, milliseconds, "request");
+	} else {
+		tracing::info!(operation = operation.id, request_id, status, milliseconds, "request");
+	}
 	response
 }
 
@@ -182,7 +192,11 @@ async fn run(
 ) -> Result<Reply, Fault> {
 	let caller = match operation.access {
 		Access::Public | Access::Signed => Caller { subject: String::new(), person_present: false, operator: false },
-		_ => app.identity.verify(&headers, operation.method != Method::Get || operation.person).await?,
+		_ => {
+			// `getMe` says whether a person is signed in, and only a fresh answer from NyxID shows that.
+			let fresh = operation.method != Method::Get || operation.person || operation.id == "getMe";
+			app.identity.verify(&headers, fresh).await?
+		}
 	};
 	if !matches!(operation.access, Access::Public | Access::Signed) {
 		let workspace = path.get("workspace_id").map_or("", String::as_str);

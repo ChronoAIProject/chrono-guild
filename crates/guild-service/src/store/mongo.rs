@@ -13,7 +13,7 @@ use mongodb::{
 };
 
 use super::{Query, Row, Scalar, Tables, Term};
-use crate::fault::Fault;
+use crate::{docs::INDEX_VERSION, fault::Fault};
 
 const DUPLICATE_KEY: i32 = 11_000;
 /// What version 8.0 answers as its protocol version.
@@ -35,7 +35,8 @@ pub struct MongoTx {
 
 /// The fields that each collection is searched by. Terms that only narrow a search need no index.
 const INDEXES: &[(&str, &[&str])] = &[
-	("members", &["workspace", "id"]),
+	("members", &["workspace", "id", "subject", INDEX_VERSION]),
+	("runtimes", &["for", INDEX_VERSION]),
 	("connections", &["runtime", "deliver", "open", "retry"]),
 	("agents", &["workspace", "runtime", "external", "owner"]),
 	(
@@ -74,7 +75,8 @@ impl Mongo {
 	async fn create_indexes(&self) -> Result<(), Error> {
 		for (name, fields) in INDEXES {
 			let indexes = fields.iter().map(|field| {
-				let options = IndexOptions::builder().sparse(true).build();
+				// The search for old documents looks for those without the field.
+				let options = IndexOptions::builder().sparse(*field != INDEX_VERSION).build();
 				IndexModel::builder().keys(doc! { format!("i.{field}"): 1, "_id": 1 }).options(options).build()
 			});
 			self.data.collection::<Document>(name).create_indexes(indexes).await?;
@@ -120,7 +122,13 @@ impl MongoTx {
 			every.push(match term {
 				Term::Is(field, value) => doc! { format!("i.{field}"): bson(value) },
 				Term::AtMost(field, most) => doc! { format!("i.{field}"): { "$lte": *most } },
-				Term::OneOf(field, values) => doc! { format!("i.{field}"): { "$in": values.clone() } },
+				Term::OneOf(field, values) => {
+					doc! { format!("i.{field}"): { "$in": values.iter().map(bson).collect::<Vec<_>>() } }
+				}
+				Term::Before(field, first) => {
+					let older = (1..*first).map(Bson::Int64);
+					doc! { format!("i.{field}"): { "$in": std::iter::once(Bson::Null).chain(older).collect::<Vec<_>>() } }
+				}
 			});
 		}
 		if let Some(after) = &query.after_key {

@@ -11,6 +11,8 @@ use crate::Valkey;
 
 pub const SHARDS: u8 = 64;
 const HELD_FOR: Duration = Duration::from_secs(15);
+/// Longer than any replica takes to stop.
+const LEFT_FOR: Duration = Duration::from_secs(3600);
 /// Nobody waits for these calls, so they get longer than others.
 const LIMIT: Duration = Duration::from_secs(1);
 
@@ -133,9 +135,10 @@ impl Shards {
 		valkey.ask(crate::LIMIT, async |c| call.invoke_async::<usize>(c).await).await.is_ok_and(|heard| heard > 1)
 	}
 
-	/// Lets the others take over at once instead of after the time limit.
+	/// Lets the others take over at once instead of after the time limit. Do not renew after this.
 	pub async fn leave(&self) {
 		let Some(valkey) = &self.valkey else { return };
+		*self.held.lock().expect("no holder panics") = Some((BTreeSet::new(), Instant::now() + LEFT_FOR));
 		let call = self.call(valkey, &LEAVE);
 		let _ = valkey.ask(LIMIT, async |c| call.invoke_async::<i64>(c).await).await;
 	}

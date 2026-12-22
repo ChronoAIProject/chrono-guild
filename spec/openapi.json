@@ -113,7 +113,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-core": true
       }
     },
     "/v1/me/inbox": {
@@ -1655,7 +1656,7 @@
           "Runtimes"
         ],
         "summary": "List runtimes the caller owns or may connect",
-        "description": "Any verified caller.",
+        "description": "These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id. Any verified caller.",
         "parameters": [
           {
             "name": "limit",
@@ -1716,7 +1717,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-core": true
       },
       "post": {
         "operationId": "createRuntime",
@@ -1809,7 +1811,7 @@
           "Runtimes"
         ],
         "summary": "Read a runtime",
-        "description": "Any verified caller.",
+        "description": "A runtime that the caller may not see looks like one that does not exist. Any verified caller.",
         "parameters": [
           {
             "name": "runtime_id",
@@ -1861,7 +1863,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-core": true
       },
       "patch": {
         "operationId": "updateRuntime",
@@ -2234,7 +2237,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-core": true
       }
     },
     "/v1/workspaces/{workspace_id}/runtimes/{runtime_id}": {
@@ -8977,13 +8981,15 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Membership"
-            }
+            },
+            "description": "The workspaces where the caller is an active member."
           },
           "runtimes": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/RuntimeId"
-            }
+            },
+            "description": "The runtimes that the caller owns or authenticates as."
           }
         },
         "required": [
@@ -10507,7 +10513,7 @@
               },
               "url": {
                 "type": "string",
-                "description": "HTTPS on port 443 or 8443, resolving only to public addresses.",
+                "description": "HTTPS on port 443 or 8443, resolving only to public addresses. Only the runtime's owner and\nprincipal see all of it. Others see the scheme, host and port.",
                 "minLength": 1,
                 "maxLength": 2048,
                 "format": "uri"

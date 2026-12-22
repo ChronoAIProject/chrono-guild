@@ -379,7 +379,7 @@ async fn it_does_not_start_when_the_assertion_audience_is_the_service_id() -> Ou
 		.kill_on_drop(true)
 		.output();
 	let ended = tokio::time::timeout(Duration::from_secs(10), start).await??;
-	let said = String::from_utf8_lossy(&ended.stderr);
+	let said = String::from_utf8_lossy(&ended.stdout);
 	assert!(!ended.status.success() && said.contains("GUILD_NYXID_ASSERTION_AUDIENCE must differ"), "{said}");
 	Ok(())
 }
@@ -407,5 +407,18 @@ async fn fields_that_nyxid_adds_change_nothing() -> Outcome {
 		Ok((setup.send(false, &token).await?.0 == StatusCode::UNAUTHORIZED).then_some(()))
 	})
 	.await?;
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_me_asks_nyxid_each_time() -> Outcome {
+	let setup = Setup::new().await?;
+	let (nyxid, url) = (&setup.nyxid, &setup.guild.replicas[0].url);
+	let person = client(url, &nyxid.person("alice"));
+	let me = person.get_me().await?;
+	assert!(me.person_present && me.subject == "alice", "{me:?}");
+	nyxid.revoke("alice");
+	// An answer that is a moment old may count for reads. It never shows that a person is there now.
+	assert_eq!(person.get_me().await.unwrap_err().code(), Some(ErrorCode::Unauthenticated));
 	setup.guild.clean().await
 }

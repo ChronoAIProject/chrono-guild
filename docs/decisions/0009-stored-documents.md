@@ -8,6 +8,6 @@
 
 **Two transactions must notice each other.** MongoDB refuses the second of two transactions that write the same document. It does not notice when each one reads what the other one writes. Two workers could each report a cost that keeps the total under a limit, while both together pass it. So every transaction that writes a member, an agent, a work item or an ask also writes its workspace document. The store does this by the kind of document, and no handler can forget it. A test fails without it.
 
-**Cost.** Nobody can search the JSON text in a database tool by a field that is not in `i`. A new query needs a new field there, and old documents need a migration. The commit uses a bulk write that needs MongoDB 8.0.
+**Cost.** Nobody can search the JSON text in a database tool by a field that is not in `i`. A new query needs a new field there. Each document records the version of its fields in `v`. Every replica looks for documents with an older version at its start and every 15 seconds, and writes them again. So a list can miss old records for the first moments after an upgrade. The commit uses a bulk write that needs MongoDB 8.0.
 
 **What would change it.** A need for reports straight from the database. We would then send the events to a store made for reports.

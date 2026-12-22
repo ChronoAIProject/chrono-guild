@@ -10,7 +10,7 @@ use guild_client::{
 		common::*,
 		error::ErrorCode as E,
 		event::*,
-		ids::{AgentId, WorkItemId, WorkspaceId},
+		ids::{AgentId, RuntimeId, WorkItemId, WorkspaceId},
 		lifecycle::{Cause, Status},
 		org::*,
 		runtime::*,
@@ -114,6 +114,10 @@ async fn workspaces_and_members(kit: Arc<Kit>) -> Outcome {
 	let id = &workspace.id;
 	refused("the same key prefix", alice.1.create_workspace(&wanted, &key()).await, E::AlreadyExists)?;
 	ensure!(alice.1.get_workspace(id).await? == workspace, "`getWorkspace` differs from the creation");
+	let me = alice.1.get_me().await?;
+	ensure!(me.subject == alice.0.subject && me.person_present, "`getMe` does not show the signed-in person");
+	let mine = me.memberships.iter().find(|m| m.workspace_id == *id).context("`getMe` misses the new workspace")?;
+	ensure!(mine.role == Role::Owner && mine.workspace_name == workspace.name, "`getMe` shows {mine:?}");
 
 	refused("a stranger", bob.1.get_workspace(id).await, E::NotFound)?;
 	let member = PutMember { display_name: "Second".into(), role: Role::Viewer };
@@ -138,7 +142,10 @@ async fn workspaces_and_members(kit: Arc<Kit>) -> Outcome {
 
 	refused("the last owner leaving", alice.1.remove_member(id, &alice.0.subject).await, E::InvalidState)?;
 	alice.1.remove_member(id, &bob.0.subject).await?;
-	refused("a removed member", bob.1.get_workspace(id).await, E::NotFound)
+	refused("a removed member", bob.1.get_workspace(id).await, E::NotFound)?;
+	let left = bob.1.get_me().await?.memberships.iter().all(|m| m.workspace_id != *id);
+	ensure!(left, "`getMe` shows a workspace that the caller was removed from");
+	Ok(())
 }
 
 /// Undoes the first half of the check above, so that the first person is the last owner again.
@@ -216,11 +223,54 @@ async fn connecting_and_signed_events(kit: Arc<Kit>) -> Outcome {
 	ensure!(mine.items.len() == 1 && mine.items[0].workspace_id == *id, "the runtime does not see its connection");
 	let other = &kit.other_runtime.1;
 	refused("another runtime", other.list_runtime_connections(runtime, &first_page()).await, E::NotFound)?;
+	runtimes_are_seen_by_those_who_may(&office).await?;
 
 	desk.client.resume_connection(id, runtime, &key()).await?;
 	office.person().put_connection(id, runtime, &PutConnection { scopes: vec![Scope::WorkPerform] }).await?;
 	let again = desk.client.put_agent(id, runtime, "late", &agent_named("late", &kit.person.0)).await;
 	refused("registering without `agents_manage`", again, E::Forbidden)
+}
+
+async fn runtimes_are_seen_by_those_who_may(office: &Office) -> Outcome {
+	let (desk, id, person) = (&office.desk, &office.workspace.id, office.person());
+	let runtime = &desk.runtime;
+	for (who, client) in [("the owner", person), ("the principal", &desk.client)] {
+		ensure!(client.get_runtime(&runtime.id).await? == *runtime, "{who} reads another runtime");
+		ensure!(client.get_me().await?.runtimes.contains(&runtime.id), "`getMe` of {who} misses the runtime");
+		ensure!(lists(client, &runtime.id).await?, "`listRuntimes` of {who} misses the runtime");
+	}
+	ensure!(!desk.client.get_me().await?.person_present, "`getMe` takes a service account for a person");
+	for client in [person, &desk.client.as_agent(&office.agent.id)] {
+		let connections = client.list_connections(id, &first_page()).await?.items;
+		ensure!(connections.len() == 1 && connections[0].runtime_id == runtime.id, "got {connections:?}");
+	}
+
+	let (login, other) = &office.kit.other_person;
+	refused("a stranger", other.get_runtime(&runtime.id).await, E::NotFound)?;
+	refused("a stranger", other.list_connections(id, &first_page()).await, E::NotFound)?;
+	ensure!(!lists(other, &runtime.id).await?, "a stranger's list has a `private` runtime");
+	let viewer = PutMember { display_name: "Second".into(), role: Role::Viewer };
+	person.put_member(id, &login.subject, &viewer).await?;
+	let seen = other.get_runtime(&runtime.id).await?;
+	let Delivery::Push { url, .. } = &seen.delivery else { bail!("the delivery is {:?}", seen.delivery) };
+	let hidden = url.split("://").nth(1).is_some_and(|rest| !rest.trim_end_matches('/').contains('/'));
+	ensure!(seen.id == runtime.id && hidden, "a member who is not the owner reads the address `{url}`");
+	Ok(())
+}
+
+/// Whether any page of the caller's runtimes has this one.
+async fn lists(client: &Client, runtime: &RuntimeId) -> anyhow::Result<bool> {
+	let mut query = first_page();
+	loop {
+		let page = client.list_runtimes(&query).await?;
+		if page.items.iter().any(|r| r.id == *runtime) {
+			return Ok(true);
+		}
+		query.cursor = page.next_cursor;
+		if query.cursor.is_none() {
+			return Ok(false);
+		}
+	}
 }
 
 async fn agents_keep_their_id(kit: Arc<Kit>) -> Outcome {

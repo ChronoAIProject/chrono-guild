@@ -21,7 +21,10 @@ use reqwest::{
 	dns::{Addrs, Name, Resolve, Resolving},
 	redirect,
 };
-use tokio::{sync::mpsc::UnboundedReceiver, time::MissedTickBehavior};
+use tokio::{
+	sync::{mpsc::UnboundedReceiver, oneshot},
+	time::MissedTickBehavior,
+};
 
 use crate::{
 	app::{PushPolicy, Shared},
@@ -46,8 +49,9 @@ const ATTEMPT_MS: i64 = 12_000;
 const SUSPEND_AFTER_MS: i64 = 24 * 3_600_000;
 const LONGEST_RETRY_AFTER: u64 = 3600;
 
-/// Does its share of the background work until the service drains.
-pub async fn work(app: Shared) {
+/// Does its share of the background work until the service drains. Requests that are under way then
+/// still store events, so it sends or hands over those until `served` says that the last one ended.
+pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	let sender = Sender { client: client(app.push), busy: Arc::default() };
 	let mut signals = app.valkey.as_ref().map(guild_valkey::Valkey::listen);
 	let mut draining = app.draining.subscribe();
@@ -57,16 +61,12 @@ pub async fn work(app: Shared) {
 	app.shards.renew().await;
 	let clock = tokio::spawn(watch_clock(app.clone()));
 	tokio::spawn(crate::identity::watch_clears(app.clone()));
+	tokio::spawn(crate::reindex::watch_old_documents(app.clone()));
+	let mut leaving = false;
 	loop {
 		tokio::select! {
-			workspaces = app.wakes.take() => {
-				for workspace in workspaces {
-					if !handed_over(&app, &workspace).await {
-						report("push", push(&app, &sender, Due::In(&workspace)).await);
-					}
-				}
-			}
-			signal = next_signal(&mut signals) => match signal {
+			workspaces = app.wakes.take() => announce(&app, &sender, workspaces).await,
+			signal = next_signal(&mut signals), if !leaving => match signal {
 				Signal::Workspace(workspace) if !elsewhere(&app, &workspace) => {
 					report("push", push(&app, &sender, Due::In(&workspace)).await);
 				}
@@ -78,14 +78,30 @@ pub async fn work(app: Shared) {
 					sweep.reset_immediately();
 				}
 			},
-			_ = retry.tick() => report("retry", push(&app, &sender, Due::Again).await),
-			_ = sweep.tick() => report("sweep", push(&app, &sender, Due::Any).await),
-			_ = renew.tick() => if app.shards.renew().await { sweep.reset_immediately() },
-			() = drained(&mut draining) => break,
+			_ = retry.tick(), if !leaving => report("retry", push(&app, &sender, Due::Again).await),
+			_ = sweep.tick(), if !leaving => report("sweep", push(&app, &sender, Due::Any).await),
+			_ = renew.tick(), if !leaving => if app.shards.renew().await { sweep.reset_immediately() },
+			() = drained(&mut draining), if !leaving => {
+				leaving = true;
+				app.shards.leave().await;
+			}
+			_ = &mut served => break,
 		}
 	}
+	announce(&app, &sender, app.wakes.now()).await;
 	let _ = clock.await;
-	app.shards.leave().await;
+	while !sender.busy.lock().expect("no holder panics").is_empty() {
+		tokio::time::sleep(Duration::from_millis(20)).await;
+	}
+}
+
+/// Gets new events of these workspaces on their way.
+async fn announce(app: &Shared, sender: &Sender, workspaces: BTreeSet<String>) {
+	for workspace in workspaces {
+		if !handed_over(app, &workspace).await {
+			report("push", push(app, sender, Due::In(&workspace)).await);
+		}
+	}
 }
 
 async fn drained(draining: &mut tokio::sync::watch::Receiver<bool>) {
@@ -137,7 +153,7 @@ async fn handed_over(app: &Shared, workspace: &str) -> bool {
 /// Narrows a search to this replica's share.
 fn own(app: &Shared, query: Query) -> Query {
 	match app.shards.held() {
-		Some(held) => query.one_of("shard", held.into_iter().map(i64::from).collect()),
+		Some(held) => query.one_of("shard", held.into_iter().map(i64::from)),
 		None => query,
 	}
 }

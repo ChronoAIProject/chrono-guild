@@ -206,12 +206,16 @@ const PEOPLE: &str = "Me";
 const OPERATIONS_TAG: &str = "Service";
 
 pub const CORE_OPERATIONS: &[&str] = &[
+	"getMe",
 	"createWorkspace",
 	"getWorkspace",
 	"listMembers",
 	"putMember",
 	"removeMember",
+	"listRuntimes",
 	"createRuntime",
+	"getRuntime",
+	"listConnections",
 	"putConnection",
 	"removeConnection",
 	"listRuntimeConnections",
@@ -350,6 +354,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.body(of::<UpdateProject>)
 	.ok(of::<Project>),
 	op("listRuntimes", Get, "/v1/runtimes", RUNTIMES, A::Subject, R::Safe, "List runtimes the caller owns or may connect")
+		.notes("These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id.")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Runtime>>),
 	op("createRuntime", Post, "/v1/runtimes", RUNTIMES, A::Subject, R::Key, "Register a runtime")
@@ -357,7 +362,9 @@ pub const OPERATIONS: &[Operation] = &[
 		.notes("For `push`, the response holds the signing secret. It is not shown again. Only a platform administrator can create a `public` runtime.")
 		.body(of::<CreateRuntime>)
 		.created(of::<RuntimeAndSecret>),
-	op("getRuntime", Get, "/v1/runtimes/{runtime_id}", RUNTIMES, A::Subject, R::Safe, "Read a runtime").ok(of::<Runtime>),
+	op("getRuntime", Get, "/v1/runtimes/{runtime_id}", RUNTIMES, A::Subject, R::Safe, "Read a runtime")
+		.notes("A runtime that the caller may not see looks like one that does not exist.")
+		.ok(of::<Runtime>),
 	op("updateRuntime", Patch, "/v1/runtimes/{runtime_id}", RUNTIMES, A::RuntimeOwner, R::KeyAndRevision, "Change a runtime")
 		.person()
 		.notes("Changing from `stream` to `push` creates a signing secret, and the response holds it.")

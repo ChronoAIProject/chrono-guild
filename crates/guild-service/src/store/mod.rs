@@ -52,7 +52,9 @@ impl From<String> for Scalar {
 pub enum Term {
 	Is(&'static str, Scalar),
 	AtMost(&'static str, i64),
-	OneOf(&'static str, Vec<i64>),
+	OneOf(&'static str, Vec<Scalar>),
+	/// Has no such field, or a number below this one.
+	Before(&'static str, i64),
 }
 
 /// Results come in key order.
@@ -74,8 +76,13 @@ impl Query {
 		self
 	}
 
-	pub fn one_of(mut self, field: &'static str, values: Vec<i64>) -> Self {
-		self.terms.push(Term::OneOf(field, values));
+	pub fn one_of(mut self, field: &'static str, values: impl IntoIterator<Item = impl Into<Scalar>>) -> Self {
+		self.terms.push(Term::OneOf(field, values.into_iter().map(Into::into).collect()));
+		self
+	}
+
+	pub fn before(mut self, field: &'static str, value: i64) -> Self {
+		self.terms.push(Term::Before(field, value));
 		self
 	}
 
@@ -124,7 +131,8 @@ impl Row {
 		match term {
 			Term::Is(field, wanted) => values(field).any(|v| v == wanted),
 			Term::AtMost(field, most) => values(field).any(|v| matches!(v, Scalar::Int(i) if i <= most)),
-			Term::OneOf(field, wanted) => values(field).any(|v| matches!(v, Scalar::Int(i) if wanted.contains(i))),
+			Term::OneOf(field, wanted) => values(field).any(|v| wanted.contains(v)),
+			Term::Before(field, first) => !values(field).any(|v| matches!(v, Scalar::Int(i) if i >= first)),
 		}
 	}
 }

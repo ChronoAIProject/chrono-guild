@@ -19,6 +19,19 @@ use serde_json::Value;
 
 use crate::store::{Doc, Scalar};
 
+/// Counts the changes to the search fields of one kind of document. When a field is added, raise the
+/// number of that kind, and the service writes the older documents again.
+pub const INDEX_VERSION: &str = "v";
+pub const MEMBERS_VERSION: i64 = 1;
+pub const RUNTIMES_VERSION: i64 = 1;
+
+/// Stands for every caller in the field `for` of a runtime.
+pub const EVERYONE: &str = "everyone";
+
+pub fn subject_key(subject: &str) -> String {
+	format!("subject/{subject}")
+}
+
 /// How long a repeated request gets the first answer.
 pub const REPLAY_MS: i64 = 7 * 86_400_000;
 
@@ -220,6 +233,21 @@ impl ConnectionDoc {
 	}
 }
 
+impl RuntimeDoc {
+	pub fn belongs_to(&self, subject: &str) -> bool {
+		self.runtime.owner_subject == subject || self.runtime.principal == subject
+	}
+
+	fn listed_for(&self) -> BTreeSet<String> {
+		let runtime = &self.runtime;
+		let mut callers = BTreeSet::from([subject_key(&runtime.owner_subject), subject_key(&runtime.principal)]);
+		if runtime.visibility == RuntimeVisibility::Public {
+			callers.insert(EVERYONE.to_owned());
+		}
+		callers
+	}
+}
+
 fn owner_key(owner: &Owner) -> String {
 	match owner {
 		Owner::Organization(id) => format!("organization/{id}"),
@@ -248,9 +276,14 @@ docs! {
 	];
 	MemberDoc "members" together, |d| within(&d.workspace_id, &d.member.subject), [
 		"workspace" => [d.workspace_id.as_str()],
-		"id" => [d.member.id.as_str()]
+		"id" => [d.member.id.as_str()],
+		"subject" => d.member.active.then_some(d.member.subject.as_str()),
+		"v" => [MEMBERS_VERSION]
 	];
-	RuntimeDoc "runtimes", |d| d.runtime.id.to_string(), ["owner" => [d.runtime.owner_subject.as_str()]];
+	RuntimeDoc "runtimes", |d| d.runtime.id.to_string(), [
+		"for" => d.listed_for(),
+		"v" => [RUNTIMES_VERSION]
+	];
 	ConnectionDoc "connections", |d| within(&d.connection.workspace_id, &d.connection.runtime_id), [
 		"runtime" => d.connected.then(|| d.connection.runtime_id.as_str()),
 		"deliver" => d.may_deliver().then(|| d.connection.workspace_id.as_str()),

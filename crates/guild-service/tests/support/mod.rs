@@ -29,7 +29,7 @@ use guild_client::{
 use mongodb::bson::{Document, doc};
 use serde_json::Value;
 use tokio::{
-	io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt},
+	io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt},
 	process::{Child, Command},
 };
 
@@ -395,8 +395,17 @@ impl Guild {
 		process.env("GUILD_RATE_PER_SECOND", "100000").env("GUILD_RATE_BURST", "100000");
 		process.env("GUILD_MOCK_KEY", "test");
 		process.envs(self.settings.iter().map(|(name, value)| (name, value)));
-		let mut process = process.stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
-		let mut lines = tokio::io::BufReader::new(process.stderr.take().unwrap()).lines();
+		// The deployed command logs to its output. The mock has other things to say there.
+		let mut process = if self.command == "serve" {
+			process.stdout(Stdio::piped()).spawn()?
+		} else {
+			process.stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?
+		};
+		let output: Box<dyn AsyncRead + Send + Unpin> = match (process.stdout.take(), process.stderr.take()) {
+			(Some(output), _) => Box::new(output),
+			(None, errors) => Box::new(errors.unwrap()),
+		};
+		let mut lines = tokio::io::BufReader::new(output).lines();
 		let log = Arc::new(Mutex::new(vec![]));
 		let kept = log.clone();
 		tokio::spawn(async move {
@@ -431,10 +440,13 @@ impl Guild {
 		Ok(mongodb::Client::with_uri_str(url).await?.database(&self.database))
 	}
 
+	pub fn log(&self) -> Vec<String> {
+		self.replicas.iter().flat_map(|replica| replica.log.lock().unwrap().clone()).collect()
+	}
+
 	/// How many lines with this text the replicas have written to their logs.
 	pub fn logged(&self, text: &str) -> usize {
-		let count = |replica: &Replica| replica.log.lock().unwrap().iter().filter(|line| line.contains(text)).count();
-		self.replicas.iter().map(count).sum()
+		self.log().iter().filter(|line| line.contains(text)).count()
 	}
 
 	/// Every stored document of one kind, as the service wrote it.

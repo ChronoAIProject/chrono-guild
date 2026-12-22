@@ -270,10 +270,11 @@ impl NyxId {
 	/// Returns false if the answer must not be used.
 	async fn remember(&self, answers: &Answers, place: &Place, answer: Answer, exp: i64, asked: Instant) -> bool {
 		let Answer::Active { operator } = answer else { return true };
-		let until_expiry = u64::try_from(exp - jiff::Timestamp::now().as_second()).unwrap_or_default();
+		let until_expiry = exp.saturating_mul(1000).saturating_sub(jiff::Timestamp::now().as_millisecond());
+		let until_expiry = Duration::from_millis(u64::try_from(until_expiry).unwrap_or_default());
 		// Both count from the read before the question, so a slow answer does not live longer. Someone who
 		// joined a running question may have come up to one question's time after it began.
-		let lives = (ANSWER_LIVES - QUESTION).min(asked.elapsed() + Duration::from_secs(until_expiry));
+		let lives = (ANSWER_LIVES - QUESTION).min(asked.elapsed().saturating_add(until_expiry));
 		let value = if operator { "operator" } else { "active" };
 		answers.put(place, value, lives).await.unwrap_or(true)
 	}

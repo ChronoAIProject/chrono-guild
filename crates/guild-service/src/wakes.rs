@@ -16,10 +16,15 @@ impl Wakes {
 		self.added.notify_one();
 	}
 
+	/// Takes what is there.
+	pub fn now(&self) -> BTreeSet<String> {
+		std::mem::take(&mut *self.workspaces.lock().expect("no holder panics"))
+	}
+
 	/// Waits until there is one and takes them all.
 	pub async fn take(&self) -> BTreeSet<String> {
 		loop {
-			let taken = std::mem::take(&mut *self.workspaces.lock().expect("no holder panics"));
+			let taken = self.now();
 			if !taken.is_empty() {
 				return taken;
 			}

@@ -72,7 +72,9 @@ pub struct Me {
 	pub subject: String,
 	/// True when the token proves that a person is signed in. Person-only operations need it.
 	pub person_present: bool,
+	/// The workspaces where the caller is an active member.
 	pub memberships: Vec<Membership>,
+	/// The runtimes that the caller owns or authenticates as.
 	pub runtimes: Vec<RuntimeId>,
 }
 

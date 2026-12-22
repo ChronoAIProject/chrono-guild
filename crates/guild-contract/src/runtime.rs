@@ -9,7 +9,8 @@ use crate::{common::*, ids::*, org::Lifecycle};
 pub enum Delivery {
 	/// Guild posts signed batches of events to this URL.
 	Push {
-		/// HTTPS on port 443 or 8443, resolving only to public addresses.
+		/// HTTPS on port 443 or 8443, resolving only to public addresses. Only the runtime's owner and
+		/// principal see all of it. Others see the scheme, host and port.
 		#[schemars(length(min = 1, max = 2048), extend("format" = "uri"))]
 		url: String,
 		/// Most events in one batch.

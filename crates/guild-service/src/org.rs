@@ -2,7 +2,17 @@
 
 use std::collections::BTreeSet;
 
-use guild_contract::{common::*, error::ErrorCode, event::*, ids::*, lifecycle::Cause, org::*, runtime::*, work::*};
+use guild_contract::{
+	common::*,
+	error::ErrorCode,
+	event::*,
+	ids::*,
+	inbox::{Me, Membership},
+	lifecycle::Cause,
+	org::*,
+	runtime::*,
+	work::*,
+};
 
 use crate::{
 	cx::{Cx, Reply, Who},
@@ -102,6 +112,22 @@ impl Cx<'_> {
 		let doc: Option<ConnectionDoc> = self.tx.get(&within(&self.workspace_id(), &agent.runtime_id)).await?;
 		Ok(doc.is_some_and(|d| d.connected && d.connection.scopes.contains(&Scope::WorkPerform)))
 	}
+}
+
+pub async fn get_me(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let caller = &cx.call().caller;
+	let members: Vec<MemberDoc> = cx.tx.find(Query::default().is("subject", caller.subject.as_str())).await?;
+	let mut memberships = Vec::new();
+	for MemberDoc { workspace_id, member } in members {
+		let workspace: Option<WorkspaceDoc> = cx.tx.get(workspace_id.as_str()).await?;
+		let workspace = workspace.ok_or_else(|| Fault::Internal("a member has no workspace".into()))?;
+		let workspace_name = workspace.workspace.name;
+		memberships.push(Membership { workspace_id, workspace_name, member_id: member.id, role: member.role });
+	}
+	let runtimes: Vec<RuntimeDoc> = cx.tx.find(Query::default().is("for", subject_key(&caller.subject))).await?;
+	let runtimes = runtimes.into_iter().map(|d| d.runtime.id).collect();
+	let (subject, person_present) = (caller.subject.clone(), caller.person_present);
+	Reply::json(200, &Me { subject, person_present, memberships, runtimes })
 }
 
 pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -267,6 +293,58 @@ pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.escalated(&ask.ask).await?;
 	}
 	Ok(Reply::empty())
+}
+
+/// The path of an address for pushes can hold a secret of the receiver.
+fn hide_address(runtime: &mut Runtime) {
+	if let Delivery::Push { url, .. } = &mut runtime.delivery {
+		*url = url::Url::parse(url).map_or_else(|_| String::new(), |url| url.origin().ascii_serialization());
+	}
+}
+
+pub async fn list_runtimes(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let query: PageQuery = cx.query()?;
+	let subject = &cx.call().caller.subject;
+	let runtimes = Query::default().one_of("for", [subject_key(subject), EVERYONE.to_owned()]);
+	let keep = |mut doc: RuntimeDoc| {
+		if !doc.belongs_to(subject) {
+			hide_address(&mut doc.runtime);
+		}
+		Some(doc.runtime)
+	};
+	cx.page(runtimes, query.limit, query.cursor, keep).await
+}
+
+pub async fn get_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let id: RuntimeId = cx.path_id("runtime_id")?;
+	let subject = &cx.call().caller.subject;
+	let mut doc: RuntimeDoc = cx.tx.get(id.as_str()).await?.ok_or_else(not_found)?;
+	if !doc.belongs_to(subject) {
+		if doc.runtime.visibility != RuntimeVisibility::Public && !shares_workspace(cx, &id, subject).await? {
+			return Err(not_found());
+		}
+		hide_address(&mut doc.runtime);
+	}
+	Reply::json(200, &doc.runtime)
+}
+
+/// Whether the runtime is connected to a workspace that this subject is a member of.
+async fn shares_workspace(cx: &mut Cx<'_>, runtime: &RuntimeId, subject: &str) -> Result<bool, Fault> {
+	let connections: Vec<ConnectionDoc> = cx.tx.find(Query::default().is("runtime", runtime.as_str())).await?;
+	for doc in connections {
+		let member: Option<MemberDoc> = cx.tx.get(&within(&doc.connection.workspace_id, subject)).await?;
+		if member.is_some_and(|d| d.member.active) {
+			return Ok(true);
+		}
+	}
+	Ok(false)
+}
+
+pub async fn list_connections(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter().await?;
+	let query: PageQuery = cx.query()?;
+	let connections = Query::default().is("workspace", cx.workspace_id().as_str());
+	cx.page(connections, query.limit, query.cursor, |doc: ConnectionDoc| Some(doc.connection)).await
 }
 
 pub async fn create_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

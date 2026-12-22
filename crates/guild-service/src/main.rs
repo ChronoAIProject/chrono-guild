@@ -1,6 +1,6 @@
 mod settings;
 
-use std::{sync::Arc, time::Duration};
+use std::{process::ExitCode, sync::Arc, time::Duration};
 
 use clap::{Parser, Subcommand};
 #[cfg(feature = "mock")]
@@ -9,7 +9,8 @@ use guild_service::{app::Shared, background, http};
 #[cfg(feature = "mock")]
 use guild_service::{auth::Identity, sample};
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::oneshot};
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -31,13 +32,28 @@ enum Command {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Failure> {
+async fn main() -> ExitCode {
+	let command = Args::parse().command;
+	let output = match &command {
+		Command::Serve(_) => BoxMakeWriter::new(std::io::stdout),
+		// The mock prints its address and the sample's settings for scripts to read.
+		#[cfg(feature = "mock")]
+		Command::Mock(_) => BoxMakeWriter::new(std::io::stderr),
+	};
 	let filter = tracing_subscriber::EnvFilter::try_from_env("GUILD_LOG").unwrap_or_else(|_| "info".into());
-	tracing_subscriber::fmt().json().with_env_filter(filter).with_writer(std::io::stderr).init();
-	match Args::parse().command {
+	// Log stores look for the text in `message` at the top.
+	tracing_subscriber::fmt().json().flatten_event(true).with_env_filter(filter).with_writer(output).init();
+	let ended = match command {
 		Command::Serve(settings) => serve(*settings).await,
 		#[cfg(feature = "mock")]
 		Command::Mock(settings) => mock(*settings).await,
+	};
+	match ended {
+		Ok(()) => ExitCode::SUCCESS,
+		Err(error) => {
+			tracing::error!(%error, "guild ended");
+			ExitCode::FAILURE
+		}
 	}
 }
 
@@ -91,7 +107,8 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 
 /// Serves until a signal to stop, then finishes what has begun.
 async fn run(app: Shared, listener: TcpListener) -> Result<(), Failure> {
-	let worker = tokio::spawn(background::work(app.clone()));
+	let (served, last_request) = oneshot::channel();
+	let worker = tokio::spawn(background::work(app.clone(), last_request));
 	let stop = app.clone();
 	let server = axum::serve(listener, http::router(app)).with_graceful_shutdown(async move {
 		stop_signal().await;
@@ -99,6 +116,7 @@ async fn run(app: Shared, listener: TcpListener) -> Result<(), Failure> {
 		stop.draining.send_replace(true);
 	});
 	server.await?;
+	let _ = served.send(());
 	let _ = tokio::time::timeout(Duration::from_secs(12), worker).await;
 	Ok(())
 }

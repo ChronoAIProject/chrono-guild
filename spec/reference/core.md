@@ -2,17 +2,21 @@
 
 # Core set
 
-The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 31 of 90 operations and 3 of 27 event types. In `openapi.json` each core operation has `x-core` set to true.
+The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 35 of 90 operations and 3 of 27 event types. In `openapi.json` each core operation has `x-core` set to true.
 
 | Operation | Does | Rules and who may call |
 | --- | --- | --- |
+| `getMe` | Show who the caller is | Any verified caller. |
 | `createWorkspace` | Create a workspace | For an organization, the caller must be a platform administrator, or an administrator of it where Guild can check that with NyxID. Any verified caller. Must be signed in as a person. |
 | `getWorkspace` | Read a workspace | Workspace viewers and above, and every connected runtime. |
 | `listMembers` | List members | Workspace viewers and above, and every connected runtime. |
 | `putMember` | Add a person or change their role | `subject` is the person's NyxID subject id. Only an owner may grant or remove `owner`. Workspace admins and above. Must be signed in as a person. |
 | `removeMember` | Remove a person | Archives their agents, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed. Workspace admins and above. Must be signed in as a person. |
+| `listRuntimes` | List runtimes the caller owns or may connect | These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id. Any verified caller. |
 | `createRuntime` | Register a runtime | For `push`, the response holds the signing secret. It is not shown again. Only a platform administrator can create a `public` runtime. Any verified caller. Must be signed in as a person. |
+| `getRuntime` | Read a runtime | A runtime that the caller may not see looks like one that does not exist. Any verified caller. |
 | `listRuntimeConnections` | List the workspaces that connect this runtime | The runtime's own principal. |
+| `listConnections` | List connected runtimes | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `putConnection` | Connect a runtime or change its scopes | Delivery starts with the event that records the connection. Workspace admins and above. Must be signed in as a person. |
 | `removeConnection` | Disconnect a runtime | Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection. Workspace admins and above. Must be signed in as a person. |
 | `resumeConnection` | Resume suspended delivery | The runtime's own principal may also call this. Anyone else must be signed in as a person. Workspace admins and above. |

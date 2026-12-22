@@ -13,10 +13,10 @@ use guild_contract::{
 	common::{Fence, Page, PageQuery},
 	error::{ErrorCode, Problem},
 	ids::{AgentId, AskId, RunId, RuntimeId, WorkItemId, WorkspaceId},
-	inbox::Readiness,
+	inbox::{Me, Readiness},
 	operation::{Method, OPERATIONS},
 	org::{CreateWorkspace, Member, PutMember, Workspace},
-	runtime::{Agent, Connection, CreateRuntime, PutAgent, PutConnection, RuntimeAndSecret},
+	runtime::{Agent, Connection, CreateRuntime, PutAgent, PutConnection, Runtime, RuntimeAndSecret},
 	work::{
 		Artifact, Assign, Briefing, Claim, Close, CreateWorkItem, Fail, Heartbeat, Release, Run, Submit, WorkItem,
 		WorkItemQuery,
@@ -236,6 +236,10 @@ impl Client {
 		self.call("createWorkspace", &[]).body(body).key(key).json().await
 	}
 
+	pub async fn get_me(&self) -> Reply<Me> {
+		self.call("getMe", &[]).json().await
+	}
+
 	pub async fn get_workspace(&self, id: &WorkspaceId) -> Reply<Workspace> {
 		self.call("getWorkspace", &[id.as_str()]).json().await
 	}
@@ -254,6 +258,18 @@ impl Client {
 
 	pub async fn create_runtime(&self, body: &CreateRuntime, key: &str) -> Reply<RuntimeAndSecret> {
 		self.call("createRuntime", &[]).body(body).key(key).json().await
+	}
+
+	pub async fn list_runtimes(&self, query: &PageQuery) -> Reply<Page<Runtime>> {
+		self.call("listRuntimes", &[]).query(query).json().await
+	}
+
+	pub async fn get_runtime(&self, id: &RuntimeId) -> Reply<Runtime> {
+		self.call("getRuntime", &[id.as_str()]).json().await
+	}
+
+	pub async fn list_connections(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Connection>> {
+		self.call("listConnections", &[id.as_str()]).query(query).json().await
 	}
 
 	pub async fn list_runtime_connections(&self, id: &RuntimeId, query: &PageQuery) -> Reply<Page<Connection>> {

@@ -10,6 +10,7 @@ pub mod http;
 mod identity;
 pub mod nyxid;
 mod org;
+mod reindex;
 #[cfg(feature = "mock")]
 pub mod sample;
 pub mod store;
