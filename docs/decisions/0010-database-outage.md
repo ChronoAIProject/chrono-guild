@@ -1,6 +1,6 @@
 # 10. Keep held work going while MongoDB is away
 
-**State.** Proposed. Nothing here is built. The order of the work is at the end.
+**State.** Parts 1 and 2 and the outbox of part 3 are accepted. Part 4 waits for streams. Nothing here is built yet. The order of the work is at the end, and one question must be answered before part 2 is built.
 
 **Decision.** MongoDB stays the only authority. When it does not answer, Guild ends no run, starts no run and confirms no result. It can still tell a worker that its run goes on, from a copy in Valkey, and only while every replica agrees that MongoDB is away. Workers keep their results on their own side and send them again. Events reach readers through a short stream in Valkey that MongoDB can always fill again.
 
@@ -36,6 +36,12 @@ NyxID's outage goes into the same document. A replica whose checks have failed f
 
 ## Part 2. Heartbeats without MongoDB
 
+The limits of this part:
+
+- MongoDB stays the only authority. Valkey only keeps a run going that already has a lease.
+- No claim, no result and no end of a lease is ever confirmed from Valkey.
+- A Valkey that is empty or out of reach never leads to two holders.
+
 Here a replica counts MongoDB as away after 10 seconds without a successful call of its own. It makes one every 2 seconds, so an idle one notices too.
 
 ### The copy
@@ -50,7 +56,7 @@ Each script carries the last moment at which it may act, on Valkey's clock. A co
 
 **Mark first, then end.** Before a commit that ends a run, for whatever reason, the replica runs a script that marks the copy as ended and sets its own statement to `reached`. A mark is final, and a later write of the copy is refused. If the commit then fails, the run goes on in MongoDB and is only not confirmed in an outage.
 
-**Without Valkey, wait and then clean up.** A replica that cannot mark waits until its own last `away` statement must have ended. It knows that moment, at most 15 seconds after it wrote the statement. Then it ends the run. Before it may ever say `away` again, it changes the generation of all copies, which makes them useless. It does the same after a lost connection, because Valkey may have come back with old data. New copies come with the next heartbeats.
+**Without Valkey, wait and then clean up.** A replica that cannot mark waits until its own last `away` statement must have ended. It knows that moment, at most 15 seconds after it wrote the statement. Then it ends the run. Before it may ever say `away` again, it changes the generation of all copies, which makes them useless. A lost connection to Valkey counts as a mark that failed, even if a new one works at once. The new server may have old data, and another replica may still talk to the old one. So the replica waits and cleans up then too. New copies come with the next heartbeats.
 
 ### The hard case
 
@@ -64,6 +70,12 @@ Replica A loses MongoDB. Replica B still reaches it and gives the run to someone
 A commit can also succeed without B hearing of it, just as MongoDB goes away. The mark came first, so nobody confirms that run.
 
 So no heartbeat is confirmed from Valkey after MongoDB has ended the run. The price is availability. If a replica crashes during an outage, its statement ends and confirmations stop until MongoDB is back. Work is then paused and not lost.
+
+### Open before part 2 is built
+
+When Valkey fails over, the old server can stay alive for a while, cut off from the new one. Replicas that also lost MongoDB may still talk to it. The wait above covers members that said `away` on the old server, because their statements end there within 15 seconds. It does not cover a replica that joined through the new server. The others do not have it in their list, and they could confirm a run that it ends.
+
+So a new replica must not end runs of others until every member has confirmed the new list, or can no longer confirm heartbeats. The same holds for the removal of a crashed member after 60 seconds. We have two candidates. Either a heartbeat is confirmed only if a second Valkey server acknowledged the write, which a server that was cut off cannot offer. Or joining and removing wait for the limit of one hour. The first needs a Valkey with a replica, and a check that the managed service allows the command. A test with two servers must decide this first.
 
 ### The list of members
 
@@ -92,7 +104,7 @@ If every replica answered `503`, a load balancer would send heartbeats to nobody
 
 ## Part 3. Results, new work and comments
 
-| | The worker keeps it and repeats (proposed) | Guild takes it into a persistent stream |
+| | The worker keeps it and repeats (chosen) | Guild takes it into a persistent stream |
 | --- | --- | --- |
 | Answer during the outage | `503`, which means "send it again" | "Received, not yet done" |
 | What Guild can lose after its answer | Nothing. It confirmed nothing | What Valkey had not yet copied. A restart loses up to a second with an append-only file, and everything without one. A failover can lose the last writes, because replication does not wait |
@@ -101,7 +113,7 @@ If every replica answered `503`, a load balancer would send heartbeats to nobody
 | Order and limits | As always, in one transaction | A second set of rules for work that waits |
 | What Valkey becomes | Stays disposable | An authority that needs backups |
 
-We propose the first. "Received" sounds like a promise, and Valkey cannot keep it. The second is better only for a caller with no storage of its own, such as a sandbox that ends with its answer. Such a caller should hand its result to the product that started it.
+We chose the first. "Received" sounds like a promise, and Valkey cannot keep it. The second is better only for a caller with no storage of its own, such as a sandbox that ends with its answer. Such a caller should hand its result to the product that started it.
 
 **What an answer means.** `429` means that Guild did nothing. After `500`, `503` or no answer, the outcome is unknown, because MongoDB can store a change just before Guild loses it. In all these cases the caller sends the same call again with the same key. If it was stored, Guild returns the first answer and does nothing twice.
 
@@ -142,6 +154,7 @@ All tests run real replicas. Each replica reaches MongoDB and Valkey through a l
 | An unknown commit | MongoDB goes away between the commit and its answer | The run gets no `202` |
 | A late command | One replica's line to Valkey holds a statement, a copy and a mark for 30 seconds | None has an effect |
 | Agreement | A replica dies, joins or leaves during an outage | No `202` without a statement of every member |
+| Valkey fails over | A second server takes over with old data, while the first stays alive for some replicas. A replica joins, one is removed, and one ends a run at that time | No `202` after the run has ended in MongoDB, and never two holders |
 | Valkey is lost too | Valkey stopped, emptied, and started with old data during the outage of MongoDB | No wrong `202`. Workers get `503`, stop on time and go on afterwards |
 | Withdrawn access | A user is disabled in NyxID during the outage, with and without the event | `202` stops within 5 seconds with the event, and within 30 without it |
 | No acknowledged result is lost | Workers finish during the outage, one result is stored but its answer is lost, and one kit process is killed and started again | Each result is stored exactly once. No call got a success before its commit |
@@ -151,7 +164,7 @@ All tests run real replicas. Each replica reaches MongoDB and Valkey through a l
 
 Each rule of part 2 is also switched off once, and its test must then fail.
 
-Not covered by tests on one machine: a failover of a managed Valkey, and clocks of replicas that differ. The rules use only Valkey's clock and time measured inside one process.
+Not covered by tests on one machine: a failover of a managed Valkey service, and clocks of replicas that differ. The rules use only Valkey's clock and time measured inside one process.
 
 ## Order of the work
 
@@ -159,7 +172,7 @@ Not covered by tests on one machine: a failover of a managed Valkey, and clocks 
 2. **Part 2.** It helps when an outage is longer than what is left of a lease, 120 seconds by default. Without it, work pauses and goes on later. It adds one call to Valkey before each end of a run and most of the difficulty in this record.
 3. **Part 4,** together with streams.
 
-We recommend this order and to decide on part 2 after part 1 has run on real infrastructure.
+Each is a pull request of its own. Part 2 builds on part 1 and is merged only when all its tests in the table above pass.
 
 **Alternatives for part 2.** Longer leases need no new rule, but a crashed worker is then noticed later. Letting one replica confirm while another still reaches MongoDB would need the second to ask before each end, and to wait when it cannot. A lock in Valkey for the run cannot help, because a lock can be lost.
 

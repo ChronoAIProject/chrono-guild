@@ -21,6 +21,6 @@ Last changed on 22 December 2026. Nothing is called done here unless it has run.
 - Nothing has run against a real NyxID yet.
 - On one laptop, an event reached a receiver within 7 ms in 95 of 100 cases, and one workspace took about 200 writes a second. Neither is measured on real infrastructure.
 - After a crash of one replica, its share of leases and pushes can wait up to 20 seconds for another replica.
-- After an outage of MongoDB, every lease that ran out during it ends at once, so healthy workers lose their runs. [Decision 10](decisions/0010-database-outage.md) proposes the fix.
+- After an outage of MongoDB, every lease that ran out during it ends at once, so healthy workers lose their runs. [Decision 10](decisions/0010-database-outage.md) has the fix, which is not built yet.
 - Old events are never deleted yet.
 - A request is checked with NyxID before its rate limit counts. So one signed-in caller can cause as many questions to NyxID as they can send requests, with at most 64 at once for each replica.

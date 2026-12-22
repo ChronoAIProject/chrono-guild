@@ -1,6 +1,6 @@
 # Decision records
 
-Each record says what was decided, why, and what would change it. Numbers 8 and 10 are proposals. The others are accepted.
+Each record says what was decided, why, and what would change it. Number 8 is a proposal. The others are accepted. Number 10 is not built yet.
 
 1. [Generate the contract from Rust types with schemars](0001-contract-source.md)
 2. [Keep claims and leases in Guild's own database](0002-own-claims.md)
