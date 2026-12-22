@@ -7,7 +7,14 @@ mod breaker;
 mod rate;
 mod shards;
 
-use std::{fmt::Write, sync::Arc, time::Duration};
+use std::{
+	fmt::Write,
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, Ordering},
+	},
+	time::Duration,
+};
 
 use breaker::Breaker;
 use futures_util::StreamExt;
@@ -42,7 +49,10 @@ pub struct Valkey(Arc<Inner>);
 
 struct Inner {
 	client: Client,
-	connection: ConnectionManager,
+	config: ConnectionManagerConfig,
+	connection: Mutex<ConnectionManager>,
+	/// A new connection is being made.
+	renewing: AtomicBool,
 	prefix: String,
 	breaker: Breaker,
 }
@@ -88,10 +98,11 @@ impl Valkey {
 			.set_connection_timeout(Some(Duration::from_secs(2)))
 			.set_response_timeout(Some(Duration::from_secs(2)))
 			.set_number_of_retries(0);
-		let connection = ConnectionManager::new_lazy_with_config(client.clone(), config);
-		let connection = connection.map_err(|_| "the Valkey settings are not valid")?;
+		let connection = ConnectionManager::new_lazy_with_config(client.clone(), config.clone());
+		let connection = Mutex::new(connection.map_err(|_| "the Valkey settings are not valid")?);
 		let prefix = format!("guild:{}:v1", settings.environment);
-		Ok(Self(Arc::new(Inner { client, connection, prefix, breaker: Breaker::default() })))
+		let (breaker, renewing) = (Breaker::default(), AtomicBool::new(false));
+		Ok(Self(Arc::new(Inner { client, config, connection, renewing, prefix, breaker })))
 	}
 
 	/// Whether the last calls worked. A replica that never asked says yes.
@@ -124,6 +135,32 @@ impl Valkey {
 		format!("{}:wake", self.0.prefix)
 	}
 
+	/// A connection can go silent while the server is well, and the library waits for it. So the breaker
+	/// asks for a new one, which replaces the old one once it answers.
+	fn renew_connection(&self) {
+		if self.0.renewing.swap(true, Ordering::Relaxed) {
+			return;
+		}
+		let valkey = Arc::downgrade(&self.0);
+		tokio::spawn(async move {
+			while let Some(inner) = valkey.upgrade() {
+				if inner.breaker.is_closed() {
+					inner.renewing.store(false, Ordering::Relaxed);
+					// It may have opened again just before that.
+					if inner.breaker.is_closed() || inner.renewing.swap(true, Ordering::Relaxed) {
+						return;
+					}
+				}
+				let new = ConnectionManager::new_with_config(inner.client.clone(), inner.config.clone());
+				if let Ok(Ok(new)) = tokio::time::timeout(Duration::from_secs(4), new).await {
+					*inner.connection.lock().expect("no holder panics") = new;
+				}
+				drop(inner);
+				tokio::time::sleep(Duration::from_secs(3)).await;
+			}
+		});
+	}
+
 	async fn ask<T: FromRedisValue>(
 		&self,
 		limit: Duration,
@@ -132,7 +169,7 @@ impl Valkey {
 		if !self.0.breaker.may_call() {
 			return Err(Down);
 		}
-		let mut connection = self.0.connection.clone();
+		let mut connection = self.0.connection.lock().expect("no holder panics").clone();
 		let answer = tokio::time::timeout(limit, call(&mut connection)).await;
 		let why = match answer {
 			Ok(Ok(value)) => {
@@ -146,15 +183,9 @@ impl Valkey {
 		};
 		if self.0.breaker.failed() {
 			tracing::warn!(why, "Valkey does not answer, so each use falls back");
+			self.renew_connection();
 		}
 		Err(Down)
-	}
-
-	/// Tells every replica that the workspace has something new. It says nothing about what. Returns how
-	/// many replicas heard it.
-	pub async fn signal(&self, workspace: &str) -> Result<usize, Down> {
-		let channel = self.channel();
-		self.ask(LIMIT, async |c| redis::cmd("PUBLISH").arg(channel).arg(workspace).query_async(c).await).await
 	}
 
 	/// Sends every signal to the receiver until it is dropped, and connects again after each loss.

@@ -71,7 +71,11 @@ pub async fn work(app: Shared) {
 				}
 				Signal::Workspace(_) => {}
 				Signal::Shards => if app.shards.renew().await { sweep.reset_immediately() },
-				Signal::Connected => sweep.reset_immediately(),
+				// It may have missed that another replica gave shards back.
+				Signal::Connected => {
+					app.shards.renew().await;
+					sweep.reset_immediately();
+				}
 			},
 			_ = retry.tick() => report("retry", push(&app, &sender, Due::Again).await),
 			_ = sweep.tick() => report("sweep", push(&app, &sender, Due::Any).await),
@@ -126,8 +130,7 @@ fn elsewhere(app: &Shared, workspace: &str) -> bool {
 /// Tells the replica that holds the workspace's shard. If nobody may have heard it, this one does the
 /// work itself.
 async fn handed_over(app: &Shared, workspace: &str) -> bool {
-	let Some(valkey) = &app.valkey else { return false };
-	elsewhere(app, workspace) && valkey.signal(workspace).await.is_ok_and(|heard| heard > 1)
+	elsewhere(app, workspace) && app.shards.tell(workspace).await
 }
 
 /// Narrows a search to this replica's share.

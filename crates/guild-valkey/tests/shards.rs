@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use guild_valkey::{SHARDS, Settings, Shards, Signal, Valkey};
+use guild_valkey::{SHARDS, Settings, Shards, Signal, Valkey, shard_of};
 
 fn connect(environment: &str) -> Valkey {
 	let authority = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/dev-tls/ca.crt");
@@ -33,10 +33,19 @@ async fn replicas_split_the_shards_and_take_over() {
 	assert_eq!(count(&a), all);
 	assert!(matches!(signals.recv().await, Some(Signal::Shards)));
 
+	let mut other = connect(&environment).listen();
+	assert!(matches!(other.recv().await, Some(Signal::Connected)));
 	b.renew().await;
 	assert_eq!(count(&b), 0);
 	a.renew().await;
+	// Half of the shards belong to nobody now, and each of the two believes that the other has them.
+	let kept = a.held().unwrap();
+	let workspaces = (0..1000).map(|n| format!("wsp_{n}"));
+	let (of_a, of_none): (Vec<_>, Vec<_>) = workspaces.partition(|w| kept.contains(&shard_of(w)));
+	assert!(!a.tell(&of_none[0]).await && !b.tell(&of_none[0]).await, "nobody would do this work");
+	assert!(b.tell(&of_a[0]).await && !a.tell(&of_a[0]).await);
 	assert!(b.renew().await);
+	assert!(a.tell(&of_none[0]).await);
 	assert_eq!((count(&a), count(&b)), (all / 2, all / 2));
 	assert!(a.held().unwrap().is_disjoint(&b.held().unwrap()));
 

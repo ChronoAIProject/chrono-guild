@@ -65,6 +65,19 @@ static LEAVE: LazyLock<Script> = LazyLock::new(|| {
 	)
 });
 
+/// Tells every replica that a workspace has something new, and nothing about what. Returns how many heard
+/// it, or 0 if no other replica holds the shard now.
+static TELL: LazyLock<Script> = LazyLock::new(|| {
+	Script::new(
+		r"
+		local heard = redis.call('PUBLISH', ARGV[2], ARGV[3])
+		local holder = redis.call('GET', KEYS[1])
+		if not holder or holder == ARGV[1] then return 0 end
+		return heard
+		",
+	)
+});
+
 /// Which part of the background work a workspace belongs to.
 pub fn shard_of(workspace: &str) -> u8 {
 	Sha256::digest(workspace)[0] % SHARDS
@@ -107,6 +120,16 @@ impl Shards {
 		let valkey = self.valkey.as_ref()?;
 		let held = self.held.lock().expect("no holder panics");
 		held.as_ref().filter(|(_, until)| valkey.is_up() && *until > Instant::now()).map(|(held, _)| held.clone())
+	}
+
+	/// Tells the replica that holds the workspace's shard. False means that nobody may do the work. While
+	/// shards change hands, each replica can believe that another one has them.
+	pub async fn tell(&self, workspace: &str) -> bool {
+		let Some(valkey) = &self.valkey else { return false };
+		let mut call = TELL.key(valkey.key("shards", "shards", &shard_of(workspace).to_string()));
+		call.arg(&self.replica).arg(valkey.channel()).arg(workspace);
+		// This replica hears itself too.
+		valkey.ask(crate::LIMIT, async |c| call.invoke_async::<usize>(c).await).await.is_ok_and(|heard| heard > 1)
 	}
 
 	/// Lets the others take over at once instead of after the time limit.

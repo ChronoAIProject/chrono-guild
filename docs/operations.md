@@ -81,7 +81,7 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 ## Several replicas
 
-**Wake-ups.** After a commit, the replica publishes the workspace id and nothing else. The replica that holds the workspace's shard reads the new events from MongoDB and sends them. If nobody else heard it, the replica that wrote does this itself. Every 15 seconds, and after each reconnect, a replica also looks at everything in its share. A lost message delays an event and cannot lose it.
+**Wake-ups.** After a commit, the replica publishes the workspace id and nothing else. The replica that holds the workspace's shard reads the new events from MongoDB and sends them. If no other replica holds the shard at that moment, or nobody else heard it, the replica that wrote does this itself. Every 15 seconds, and after each reconnect, a replica also looks at everything in its share. A lost message delays an event and cannot lose it.
 
 **Stream fan-out.** A replica reads each new event once and gives it to all its own streams for that workspace.
 
@@ -99,7 +99,7 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 ## When Valkey is slow, down or empty
 
-A command may take 100 ms, and a rate limit check 50 ms. After 5 failures in 10 seconds, the replica stops calling Valkey and tries once every 2 seconds until it answers. Each use then has a fallback.
+A command may take 100 ms, and a rate limit check 50 ms. After 5 failures in 10 seconds, the replica stops calling Valkey and tries once every 2 seconds until it answers. It also makes a new connection, because an old one can go silent while Valkey is well. Each use then has a fallback.
 
 | Use | Fallback | What people notice |
 | --- | --- | --- |

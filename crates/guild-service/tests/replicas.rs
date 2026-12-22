@@ -392,7 +392,7 @@ async fn a_silent_database_holds_nobody_for_long() -> Outcome {
 	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
 	let person = client(&guild.replicas[1].url, "dev-person-alice");
 	person.get_workspace(&office.workspace.id).await?;
-	line.set(Flow::Silent);
+	line.hold(Stall::Everything);
 	let started = tokio::time::Instant::now();
 	let (task, key) = (office.task(0), random());
 	let (read, write, ready) = tokio::join!(
@@ -404,7 +404,7 @@ async fn a_silent_database_holds_nobody_for_long() -> Outcome {
 	assert!(ready.0.is_err() && ready.1 < Duration::from_secs(4), "{:?}", ready.1);
 	assert_eq!(read.unwrap_err().code(), Some(ErrorCode::Unavailable));
 	assert_eq!(write.unwrap_err().code(), Some(ErrorCode::Unavailable));
-	line.set(Flow::Open);
+	line.hold(Stall::Nothing);
 	until("the replica answers again", 30, async || Ok(person.get_readiness().await.ok())).await?;
 	person.create_work_item(&office.workspace.id, &task, &key).await?;
 	assert_eq!(guild.all("work_items").await?.len(), 1);

@@ -65,41 +65,61 @@ impl Replica {
 	}
 }
 
-/// A way to a server on this machine that can fail.
+/// What a line holds back. The connections stay open, and what was sent arrives when it flows again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Stall {
+	Nothing,
+	Everything,
+	/// Only the connection that was opened as this one, counted from 0.
+	Connection(usize),
+	/// Only connections that were opened before this one. New ones work.
+	Before(usize),
+}
+
+impl Stall {
+	fn holds(self, connection: usize) -> bool {
+		match self {
+			Self::Nothing => false,
+			Self::Everything => true,
+			Self::Connection(held) => connection == held,
+			Self::Before(first) => connection < first,
+		}
+	}
+}
+
+/// A way to a server on this machine that can be cut or held.
 #[derive(Clone)]
 pub struct Line {
 	pub port: u16,
-	state: tokio::sync::watch::Sender<Flow>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Flow {
-	Open,
-	/// Every connection ends, and new ones too.
-	Cut,
-	/// Connections stay, and nothing gets through.
-	Silent,
+	open: tokio::sync::watch::Sender<bool>,
+	held: tokio::sync::watch::Sender<Stall>,
+	opened: Arc<AtomicUsize>,
 }
 
 impl Line {
 	pub async fn to(server: u16) -> Outcome<Self> {
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-		let line = Self { port: listener.local_addr()?.port(), state: tokio::sync::watch::Sender::new(Flow::Open) };
-		let state = line.state.clone();
+		let line = Self {
+			port: listener.local_addr()?.port(),
+			open: tokio::sync::watch::Sender::new(true),
+			held: tokio::sync::watch::Sender::new(Stall::Nothing),
+			opened: Arc::default(),
+		};
+		let Self { open, held, opened, .. } = line.clone();
 		tokio::spawn(async move {
 			while let Ok((here, _)) = listener.accept().await {
-				let mut cut = state.subscribe();
-				let (up, down) = (state.subscribe(), state.subscribe());
+				let this = opened.fetch_add(1, Ordering::Relaxed);
+				let (mut open, held) = (open.subscribe(), held.clone());
 				tokio::spawn(async move {
-					if *cut.borrow() == Flow::Cut {
+					if !*open.borrow() {
 						return;
 					}
 					let Ok(there) = tokio::net::TcpStream::connect(("127.0.0.1", server)).await else { return };
 					let ((from_here, to_here), (from_there, to_there)) = (here.into_split(), there.into_split());
 					tokio::select! {
-						_ = pass_on(from_here, to_there, up) => {}
-						_ = pass_on(from_there, to_here, down) => {}
-						_ = cut.wait_for(|state| *state == Flow::Cut) => {}
+						_ = carry(from_here, to_there, held.subscribe(), this) => {}
+						_ = carry(from_there, to_here, held.subscribe(), this) => {}
+						_ = open.wait_for(|open| !open) => {}
 					}
 				});
 			}
@@ -107,24 +127,35 @@ impl Line {
 		Ok(line)
 	}
 
-	pub fn set(&self, state: Flow) {
-		self.state.send_replace(state);
+	/// Whether connections work at all. Without it, the open ones end and new ones too.
+	pub fn set(&self, open: bool) {
+		self.open.send_replace(open);
+	}
+
+	pub fn hold(&self, held: Stall) {
+		self.held.send_replace(held);
+	}
+
+	/// Holds the connections that are open now.
+	pub fn hold_open(&self) {
+		self.hold(Stall::Before(self.opened.load(Ordering::Relaxed)));
 	}
 }
 
-async fn pass_on(
+async fn carry(
 	mut from: tokio::net::tcp::OwnedReadHalf,
 	mut to: tokio::net::tcp::OwnedWriteHalf,
-	mut state: tokio::sync::watch::Receiver<Flow>,
+	mut held: tokio::sync::watch::Receiver<Stall>,
+	this: usize,
 ) -> Outcome {
-	let mut buffer = vec![0; 1 << 16];
+	let mut bytes = vec![0; 1 << 16];
 	loop {
-		let read = from.read(&mut buffer).await?;
-		state.wait_for(|state| *state != Flow::Silent).await?;
-		if read == 0 {
+		let count = from.read(&mut bytes).await?;
+		held.wait_for(|held| !held.holds(this)).await?;
+		if count == 0 {
 			return Ok(());
 		}
-		to.write_all(&buffer[..read]).await?;
+		to.write_all(&bytes[..count]).await?;
 	}
 }
 
