@@ -417,6 +417,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_call_is_the_same_after_a_restart() {
 		let mut changed = vec![];
+		let mut same = release();
 		for n in 1..20_000_u32 {
 			let output = serde_json::json!({ "n": f64::from(n).sqrt() * 1e-7, "m": 1.0 / f64::from(n) });
 			let result = Submission { summary: "done".into(), output: Some(output) };
@@ -425,19 +426,23 @@ mod tests {
 			let text = serde_json::to_string(&kept).unwrap();
 			let read: Call = serde_json::from_str(&text).unwrap();
 			assert_eq!(serde_json::to_string(&read).unwrap(), text);
-			if kept != given {
+			if kept == given {
+				same = given;
+			} else {
 				changed.push(given);
 			}
 		}
 		println!("{} of 19999 calls had a number that changes when it is read", changed.len());
+		// None changes when another crate turns on `float_roundtrip` of `serde_json`.
+		let given = changed.pop().unwrap_or(same);
 		let path = folder("number");
 		let agent: AgentId = serde_json::from_value("agt_01k6z0000000000000000000aa".into()).unwrap();
 		let outbox = Outbox::open(Folder::open(&path).unwrap()).await.unwrap();
-		outbox.keep(&agent, &held(), changed[0].clone(), "a").await.unwrap();
+		outbox.keep(&agent, &held(), given.clone(), "a").await.unwrap();
 		let first = outbox.entries.lock().await.clone();
 		let outbox = Outbox::open(Folder::open(&path).unwrap()).await.unwrap();
 		assert_eq!(*outbox.entries.lock().await, first);
-		outbox.keep(&agent, &held(), changed[0].clone(), "a").await.unwrap();
+		outbox.keep(&agent, &held(), given.clone(), "a").await.unwrap();
 		fs::remove_dir_all(path).unwrap();
 	}
 
