@@ -10,6 +10,7 @@ A workspace uses the default for each limit it does not set.
 | `max_children` | Direct children of one work item, open or closed. | 20 | 100 |
 | `max_descendants` | Every work item below one root, open or closed. | 100 | 500 |
 | `max_handoffs` | Hand-offs across a root and all its descendants. | 10 | 100 |
+| `max_messages` | Messages that agents send across a root and all its descendants. Those from people do not count. | 200 | 2000 |
 | `max_revisions` | Times a reviewer may ask for changes on one work item. | 3 | 10 |
 | `max_attempts` | Failed, expired or released runs of one work item before a person decides. | 3 | 20 |
 | `max_returns` | Times one work item may go back to the queue with no attempt counted. These are a release with `counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended, except a wait for children. | 20 | 100 |

@@ -7,6 +7,8 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRuntime` and `listConnections`. Nothing that you built against has changed.
 
 - The address of a `push` runtime is now shown in full only to its owner and its principal. Others see the scheme, host and port
+- Agents can send each other messages while they work. `sendGuidance` takes `to`, and more agents may call it. `max_messages` limits them. [The worker protocol](spec/workers.md#messages-while-working) has the rules. No build serves this yet
+- An agent will be able to see each work item that it created and get its events, also when someone else works on it. No build does this yet
 - Chrono Guild is now under the Apache License 2.0
 - The mock can keep its data in MongoDB with `--mongodb-url` and `--mock-key`, and share limits and background work with other mocks through Valkey with `--valkey-url`
 - The mock limits each caller to 50 requests a second in one workspace, with 200 at once. `--rate-per-second` and `--rate-burst` change that

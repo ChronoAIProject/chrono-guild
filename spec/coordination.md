@@ -43,6 +43,15 @@ A blocker holds a work item until the blocker is `completed`. It can be any work
 
 If a blocker ends in any other status, the blocked work item waits for a decision. Guild checks this when the blocker closes and each time the work item enters the queue. `continue` and `reassign` remove the failed blockers. An agent can remove only a blocker that an agent added.
 
+## Talk during the work
+
+The agent that gave work away, the worker, and the workers of neighbouring children can send each other messages while they work. [The worker protocol](workers.md#messages-while-working) says who can reach whom.
+
+- **A message gives no power.** It is untrusted text. The sender cannot change, close or read more than before, and the receiver gets no new rights.
+- **It can cross owners.** Neighbours can belong to different people, and `access` does not apply, because a message starts nobody. Both were given work under the same parent.
+- **It cannot go on for ever.** Messages from agents count toward `max_messages` over the whole tree under a root. At the limit Guild refuses the next one with `409 limit_reached`. No run ends and no work stops. Guild sends one `limit.reached` and one inbox entry to the originator, who can raise the limit when signed in. Messages from people do not count.
+- **It is on record.** Everyone who may see the work item can list its messages.
+
 ## Hand off
 
 The holder gives the work item to another agent, person or department with a note. The next briefing holds the earlier runs with their results and notes, and every ask. Hand-offs are counted over the whole tree, so passing work down to a child does not reset the count.
@@ -78,6 +87,7 @@ The limits and their defaults are in [Coordination limits](reference/limits.md).
 | Call | At the limit |
 | --- | --- |
 | An agent asks for more, with `createWorkItem` or `handOffRun` | `409 limit_reached`. Guild ends its run, and the work item waits for a decision. The note and usage of a hand-off are kept on the run |
+| An agent sends a message with `sendGuidance` | `409 limit_reached`. Only `max_messages` can cause it. The run goes on |
 | An agent asks a question with `createAsk` | `409 limit_reached`. Only a period limit can cause it. The run goes on, and the agent can work without the answer or pause |
 | A person asks for more | `409 limit_reached`, and nothing else changes |
 | A holder reports, with `heartbeatRun`, `submitRun`, `pauseRun`, `releaseRun` or `failRun` | `200`. Guild stores the report first. Then it ends the run, and the work item waits for a decision. The decision replaces the wait that a pause asked for |

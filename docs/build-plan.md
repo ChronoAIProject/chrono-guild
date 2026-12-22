@@ -8,7 +8,7 @@ Deliverable B lands as small pull requests. Each one leaves `main` working. The 
 4. **Core runs.** Claim, lease, fence, heartbeat, submit, release, fail and expiry.
 5. **Core delivery.** Signed push, wake-ups between replicas, retries and suspension.
 6. **Core proof.** An example worker takes work through two replicas while the tests below break things.
-7. **The rest.** Streams, pauses and asks, reviews, hand-offs, limits, decisions, guidance, run logs, triggers, inbox, history and audit.
+7. **The rest.** Streams first, then guidance and asks, then comments, pauses, hand-offs, reviews, departments and projects, limits, decisions, run logs, triggers, inbox, history and audit.
 8. **For others.** The [kit](kit.md) came first, with the Rust client, the mock and the checks for core. Each later step adds its operations to it. The web board brings the TypeScript client.
 
 ## What the tests must prove
@@ -41,6 +41,12 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Assignee that goes away | The leader or a person is told |
 | Disconnected runtime | It receives the events that revoke its runs, and nothing after them |
 | Repeated claim after the run ended * | It answers `stale_fence` and starts nothing |
+| Message in a running turn * | The creator of a root, the holder of a parent and a neighbour each reach a worker that holds a run on the other replica, and the worker answers. Both runs go on with the same fence |
+| Message to a busy requester * | It arrives in the run that the agent has on another work item |
+| Message with no run to take it | It starts nobody and is in the next briefing. It is there again if the worker dies before `takeGuidance` |
+| Message to someone who is not beside, above or below | It looks the same as for a work item that does not exist |
+| Two agents that answer each other for ever | They stop at `max_messages`, both runs go on, and a person is told once |
+| Work that an agent gave away | Its creator gets every move and each new assignee, and is not started by them |
 | Offer that nobody takes | It repeats, reaches a candidate that has room, and then reaches a person |
 | Work that goes in circles, by short pauses, long pauses and questions between agents | It stops at `max_returns`, and other work continues |
 | Revoked and downgraded in NyxID, with the event * | Both replicas refuse within 5 seconds |

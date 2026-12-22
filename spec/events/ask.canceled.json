@@ -336,6 +336,11 @@
         },
         {
           "type": "string",
+          "const": "messages",
+          "description": "Agents sent as many messages under one root as they may. It stops messages and no work."
+        },
+        {
+          "type": "string",
           "const": "declined",
           "description": "The worker declined and nobody else can route the work item."
         },

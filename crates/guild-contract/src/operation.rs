@@ -52,6 +52,7 @@ pub enum Access {
 	Holder,
 	Addressee,
 	Planner,
+	Messenger,
 	AgentOwner,
 }
 
@@ -736,13 +737,15 @@ pub const OPERATIONS: &[Operation] = &[
 		Post,
 		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/guidance",
 		RUNS,
-		A::Planner,
+		A::Messenger,
 		R::Key,
-		"Steer work that is under way",
+		"Send a message about work that is under way",
 	)
+	.acting_run()
+	.notes("It reaches a running turn and never starts one. With `to` set to `requester`, only the worker may call this. An agent that sends because it holds another work item names that run in `Acting-Run`. Only the originator, the leader or an admin may set `restart`. At `max_messages` the call is refused and the run goes on.")
 	.body(of::<SendGuidance>)
 	.created(of::<Guidance>)
-	.errors(&[E::InvalidState]),
+	.errors(&[E::InvalidState, E::LimitReached]),
 	op(
 		"takeGuidance",
 		Post,
@@ -752,7 +755,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Confirm that the agent has the guidance",
 	)
-	.notes("Call it after the agent received the text. Until then, later briefings repeat it.")
+	.notes("Call it after the agent received the text. Until then, later briefings repeat it. For a message put to an agent, use any active run of that agent.")
 	.ok(of::<Guidance>),
 	op(
 		"listGuidance",
@@ -763,7 +766,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Safe,
 		"List guidance, oldest first",
 	)
-	.query(of::<PageQuery>)
+	.query(of::<GuidanceQuery>)
 	.ok(of::<Page<Guidance>>),
 	op("listAsks", Get, "/v1/workspaces/{workspace_id}/asks", ASKS, A::Viewer, R::Safe, "List asks")
 		.query(of::<AskQuery>)

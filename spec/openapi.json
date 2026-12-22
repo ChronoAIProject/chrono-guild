@@ -3309,7 +3309,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Work items that this agent or member is or was assigned, offered or holding, or had an ask on.\nAn agent finds its own past work with its own id."
+            "description": "Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on.\nAn agent finds its own past work with its own id."
           },
           {
             "name": "claimable",
@@ -6250,8 +6250,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Steer work that is under way",
-        "description": "The work item's originator, its department leader, or an admin.",
+        "summary": "Send a message about work that is under way",
+        "description": "It reaches a running turn and never starts one. With `to` set to `requester`, only the worker may call this. An agent that sends because it holds another work item names that run in `Acting-Run`. Only the originator, the leader or an admin may set `restart`. At `max_messages` the call is refused and the run goes on. The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6284,13 +6284,13 @@
             }
           },
           {
-            "name": "Acting-As",
+            "name": "Acting-Run",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The run that lets the agent do this. Required when an agent calls because it holds the work item or its parent. Refused with `stale_fence` once that run has ended.",
             "schema": {
               "type": "string",
-              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+              "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
             }
           }
         ],
@@ -6323,7 +6323,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -6383,6 +6383,13 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/GuidanceState"
             }
           },
           {
@@ -6464,7 +6471,7 @@
           "Runs"
         ],
         "summary": "Confirm that the agent has the guidance",
-        "description": "Call it after the agent received the text. Until then, later briefings repeat it. The run's holder, with the run's fence.",
+        "description": "Call it after the agent received the text. Until then, later briefings repeat it. For a message put to an agent, use any active run of that agent. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -8951,6 +8958,11 @@
           },
           {
             "type": "string",
+            "const": "messages",
+            "description": "Agents sent as many messages under one root as they may. It stops messages and no work."
+          },
+          {
+            "type": "string",
             "const": "declined",
             "description": "The worker declined and nobody else can route the work item."
           },
@@ -9182,7 +9194,7 @@
           {
             "type": "string",
             "const": "limit_reached",
-            "description": "A period or root spend limit was used up. Sent once for each limit and period."
+            "description": "A period limit, or a root's spend or message limit, was used up. Sent once for each limit and period."
           },
           {
             "type": "string",
@@ -9385,6 +9397,16 @@
             "minimum": 0,
             "description": "Hand-offs across a root and all its descendants.",
             "maximum": 100
+          },
+          "max_messages": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Messages that agents send across a root and all its descendants. Those from people do not count.",
+            "maximum": 2000
           },
           "max_revisions": {
             "type": [
@@ -10019,6 +10041,16 @@
             "minimum": 0,
             "description": "Hand-offs across a root and all its descendants.",
             "maximum": 100
+          },
+          "max_messages": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Messages that agents send across a root and all its descendants. Those from people do not count.",
+            "maximum": 2000
           },
           "max_revisions": {
             "type": [
@@ -12471,7 +12503,14 @@
             "items": {
               "$ref": "#/components/schemas/Guidance"
             },
-            "description": "Guidance that no run has confirmed yet."
+            "description": "Guidance that no run has confirmed yet, for this work item or put to this agent about another one."
+          },
+          "peers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Peer"
+            },
+            "description": "Other open work items with the same parent. Their workers can be sent messages."
           },
           "continuation": {
             "type": [
@@ -13111,6 +13150,28 @@
           "from": {
             "$ref": "#/components/schemas/Actor"
           },
+          "from_work_item_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The work item that the sender held. To answer a sender with the same parent, send guidance on it."
+          },
+          "to": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent it is put to. Absent when it is for whoever works on the work item."
+          },
           "text": {
             "type": "string"
           },
@@ -13139,7 +13200,7 @@
           "state",
           "created_at"
         ],
-        "description": "Extra direction for a work item that someone is already doing."
+        "description": "A message about work that is under way. Untrusted, like every text from someone else."
       },
       "GuidanceId": {
         "type": "string",
@@ -13160,6 +13221,36 @@
             "description": "A worker confirmed that its agent has the guidance."
           }
         ]
+      },
+      "Peer": {
+        "type": "object",
+        "properties": {
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Assignee"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "work_item_id",
+          "key",
+          "title"
+        ],
+        "description": "A work item beside this one. Nothing else about it can be read."
       },
       "Claim": {
         "type": "object",
@@ -13590,6 +13681,10 @@
             "minLength": 1,
             "maxLength": 8000
           },
+          "to": {
+            "$ref": "#/components/schemas/Recipient",
+            "default": "worker"
+          },
           "restart": {
             "type": "boolean",
             "description": "Ends the active run and offers the work item again with this guidance.",
@@ -13599,7 +13694,22 @@
         "required": [
           "text"
         ],
-        "description": "Reaches the active run if it accepts guidance. Otherwise it waits for the next briefing."
+        "description": "Reaches an active run that accepts guidance. Otherwise it waits for the next briefing."
+      },
+      "Recipient": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "worker",
+            "description": "Whoever works on the work item."
+          },
+          {
+            "type": "string",
+            "const": "requester",
+            "description": "The agent that holds the parent, or else the agent that created the work item."
+          }
+        ],
+        "description": "Who should read a message."
       },
       "GuidancePage": {
         "type": "object",
@@ -15660,7 +15770,7 @@
           },
           {
             "title": "guidance.sent",
-            "description": "Someone sent extra direction. The worker reads it if `run_id` is its run.",
+            "description": "Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent.",
             "type": "object",
             "properties": {
               "specversion": {
@@ -15932,7 +16042,7 @@
           },
           {
             "title": "limit.reached",
-            "description": "A period limit or a root's spend limit was used up. New claims under it are on hold.",
+            "description": "A period limit, or a root's spend or message limit, was used up. New claims are on hold, except for the message limit, which stops only messages.",
             "type": "object",
             "properties": {
               "specversion": {
@@ -16705,6 +16815,17 @@
             ],
             "description": "The active run that should read it now. Absent when it waits for the next briefing."
           },
+          "to": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent it is put to. Its run can be about another work item. Absent when it is for whoever works\non this one."
+          },
           "state": {
             "$ref": "#/components/schemas/GuidanceState"
           }
@@ -16792,7 +16913,7 @@
                 "type": "null"
               }
             ],
-            "description": "Present for a root's spend limit."
+            "description": "Present for a root's spend or message limit."
           },
           "resets_at": {
             "anyOf": [
@@ -16803,7 +16924,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the period has room again. Absent for a root's spend limit."
+            "description": "When the period has room again. Absent for a root's limit."
           }
         },
         "required": [

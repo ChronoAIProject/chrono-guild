@@ -112,7 +112,7 @@ Guild sends a comment line every 15 seconds to keep proxies from closing an idle
 
 ## How fast
 
-The target from commit to the first byte sent is 250 ms at the 95th percentile and 1 second at the 99th, with a healthy receiver and no batch already waiting for an answer. The receiver's own time is not included. This is a target. It has not been measured, because the service does not exist yet. The service's test suite will measure it.
+The target from commit to the first byte sent is 250 ms at the 95th percentile and 1 second at the 99th, with a healthy receiver and no batch already waiting for an answer. The receiver's own time is not included. On one laptop, with two replicas and one new work item about every 50 ms, 600 events reached the receiver within 14 ms at the 95th percentile and 15 ms at the 99th. That counts from the start of each transaction to the arrival, so it includes the commit. It has not been measured on real infrastructure or under load. The measurement is part of the service's tests and can be repeated.
 
 If the shared cache between replicas is down, Guild learns of new events from the database instead. The target does not apply then, and nothing is lost.
 

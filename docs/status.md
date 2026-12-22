@@ -17,9 +17,10 @@ Last changed on 23 December 2026. Nothing is called done here unless it has run.
 - NyxID and CMA have not reviewed their guides. The questions that block them are at the end of each guide.
 - NyxBot and the specialists act through NyxID's server, which names them in `Acting-As`. An ordinary agent key can be tied to its agent.
 - The integrations in NyxID and CMA are not built.
+- Agents cannot send each other messages while they work, and an agent cannot see a work item without a parent that it created for another agent. The [rules](../spec/workers.md#messages-while-working) are proposed and not built.
 - Erasing a person's data is not decided and not built. Decision 8 has the proposal.
 - Pushes to a receiver outside a test, events from a real NyxID, failover and load have run only on one machine, with stand-ins.
-- On one laptop, an event reached a receiver within 7 ms in 95 of 100 cases, and one workspace took about 200 writes a second. Neither is measured on real infrastructure.
+- On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. Neither is measured on real infrastructure.
 - After a crash of one replica, its share of leases and pushes can wait up to 20 seconds for another replica.
 - With three or more replicas, an event for the share of a crashed replica also waits until another one takes that share. A test measured 17 seconds.
 - When five commands to Valkey fail within 10 seconds, the replica stops using it for a moment. All replicas then ask NyxID again for every caller. Nobody keeps a right for longer because of it.

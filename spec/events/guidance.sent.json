@@ -1,7 +1,7 @@
 {
   "type": "object",
   "title": "guidance.sent",
-  "description": "Someone sent extra direction. The worker reads it if `run_id` is its run.",
+  "description": "Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent.",
   "properties": {
     "specversion": {
       "const": "1.0"
@@ -88,6 +88,17 @@
           ],
           "description": "The active run that should read it now. Absent when it waits for the next briefing."
         },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent it is put to. Its run can be about another work item. Absent when it is for whoever works\non this one."
+        },
         "state": {
           "$ref": "#/$defs/GuidanceState"
         }
@@ -112,6 +123,11 @@
       "type": "string",
       "description": "Identifies one claim of a work item and the attempt that follows.",
       "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "AgentId": {
+      "type": "string",
+      "description": "Identifies an agent registered in one workspace.",
+      "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
     },
     "GuidanceState": {
       "oneOf": [

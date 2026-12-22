@@ -18,6 +18,8 @@ pub enum StopReason {
 	RunsPerPeriod,
 	SpendPerPeriod,
 	SpendPerRoot,
+	/// Agents sent as many messages under one root as they may. It stops messages and no work.
+	Messages,
 	BlockerFailed,
 	/// The worker declined and nobody else can route the work item.
 	Declined,

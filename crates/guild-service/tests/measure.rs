@@ -56,7 +56,8 @@ async fn writes_in_one_workspace() -> Outcome {
 	Ok(())
 }
 
-/// From just before the commit answer reaches the caller to the arrival of the event.
+/// From the moment the caller has the answer to the arrival of the event, and from the start of the
+/// transaction, which is more than the time since the commit.
 #[ignore = "a measurement"]
 #[tokio::test(flavor = "multi_thread")]
 async fn delivery_of_an_event() -> Outcome {
@@ -70,20 +71,35 @@ async fn delivery_of_an_event() -> Outcome {
 		tokio::time::sleep(Duration::from_millis(20 + pick(60) as u64)).await;
 	}
 	settled(&guild, &office).await?;
-	let mut waits = HashMap::new();
+	let (mut waits, mut since_start) = (HashMap::new(), HashMap::new());
 	let attempts = receiver.attempts(&office.secret)?;
 	for (push, arrived) in attempts.iter().map(|(push, ..)| push).zip(receiver.arrivals()) {
 		for event in &push.events {
 			let Received::Known(event) = event else { continue };
 			if let Some(answered) = answered.get(&event.subject) {
-				waits.entry(event.subject.clone()).or_insert(arrived.duration_since(*answered).as_secs_f64() * 1000.0);
+				let since = |start: jiff::Timestamp| arrived.duration_since(start).as_secs_f64() * 1000.0;
+				waits.entry(event.subject.clone()).or_insert(since(*answered));
+				since_start.entry(event.id.clone()).or_insert(since(event.time.0));
 			}
 		}
 	}
-	let mut waits: Vec<f64> = waits.into_values().collect();
-	waits.sort_by(f64::total_cmp);
+	let in_order = |waits: Vec<f64>| {
+		let mut waits = waits;
+		waits.sort_by(f64::total_cmp);
+		waits
+	};
+	let since_start = in_order(since_start.into_values().collect());
+	let waits = in_order(waits.into_values().collect());
 	println!(
-		"{} events: p50 {:.0} ms, p95 {:.0} ms, p99 {:.0} ms, longest {:.0} ms, {} pushes",
+		"{} events after the start: p50 {:.0} ms, p95 {:.0} ms, p99 {:.0} ms, longest {:.0} ms",
+		since_start.len(),
+		at(&since_start, 0.5),
+		at(&since_start, 0.95),
+		at(&since_start, 0.99),
+		at(&since_start, 1.0)
+	);
+	println!(
+		"{} events after the answer: p50 {:.0} ms, p95 {:.0} ms, p99 {:.0} ms, longest {:.0} ms, {} pushes",
 		waits.len(),
 		at(&waits, 0.5),
 		at(&waits, 0.95),

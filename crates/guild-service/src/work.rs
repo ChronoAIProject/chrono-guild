@@ -656,6 +656,7 @@ macro_rules! each_limit {
 			max_children,
 			max_descendants,
 			max_handoffs,
+			max_messages,
 			max_revisions,
 			max_attempts,
 			max_returns,
@@ -669,6 +670,7 @@ macro_rules! each_limit {
 		$into.max_descendants =
 			$join($into.max_descendants.map(u64::from), max_descendants.map(u64::from)).map(|n| n as u32);
 		$into.max_handoffs = $join($into.max_handoffs.map(u64::from), max_handoffs.map(u64::from)).map(|n| n as u32);
+		$into.max_messages = $join($into.max_messages.map(u64::from), max_messages.map(u64::from)).map(|n| n as u32);
 		$into.max_revisions = $join($into.max_revisions.map(u64::from), max_revisions.map(u64::from)).map(|n| n as u32);
 		$into.max_attempts = $join($into.max_attempts.map(u64::from), max_attempts.map(u64::from)).map(|n| n as u32);
 		$into.max_returns = $join($into.max_returns.map(u64::from), max_returns.map(u64::from)).map(|n| n as u32);
@@ -1242,6 +1244,7 @@ async fn briefing(cx: &mut Cx<'_>, doc: &ItemDoc, run: Run, agent: Option<Agent>
 		asks: asks.into_iter().map(|d| d.ask).collect(),
 		comments: vec![],
 		guidance: vec![],
+		peers: vec![],
 		earlier_runs,
 	})
 }

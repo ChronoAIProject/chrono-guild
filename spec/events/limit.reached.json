@@ -1,7 +1,7 @@
 {
   "type": "object",
   "title": "limit.reached",
-  "description": "A period limit or a root's spend limit was used up. New claims under it are on hold.",
+  "description": "A period limit, or a root's spend or message limit, was used up. New claims are on hold, except for the message limit, which stops only messages.",
   "properties": {
     "specversion": {
       "const": "1.0"
@@ -94,7 +94,7 @@
               "type": "null"
             }
           ],
-          "description": "Present for a root's spend limit."
+          "description": "Present for a root's spend or message limit."
         },
         "resets_at": {
           "anyOf": [
@@ -105,7 +105,7 @@
               "type": "null"
             }
           ],
-          "description": "When the period has room again. Absent for a root's spend limit."
+          "description": "When the period has room again. Absent for a root's limit."
         }
       },
       "required": [
@@ -131,6 +131,11 @@
             "spend_per_root",
             "blocker_failed"
           ]
+        },
+        {
+          "type": "string",
+          "const": "messages",
+          "description": "Agents sent as many messages under one root as they may. It stops messages and no work."
         },
         {
           "type": "string",

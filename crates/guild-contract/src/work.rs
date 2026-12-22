@@ -252,7 +252,7 @@ pub struct WorkItemQuery {
 	pub parent_id: Option<WorkItemId>,
 	pub root_id: Option<WorkItemId>,
 	pub assignee_id: Option<String>,
-	/// Work items that this agent or member is or was assigned, offered or holding, or had an ask on.
+	/// Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on.
 	/// An agent finds its own past work with its own id.
 	pub involves_id: Option<String>,
 	/// Only work items that can be claimed now by the caller, or by its `Acting-As` agent.
@@ -408,13 +408,26 @@ pub struct Briefing {
 	pub asks: Vec<Ask>,
 	/// The latest 50 comments, oldest first.
 	pub comments: Vec<Comment>,
-	/// Guidance that no run has confirmed yet.
+	/// Guidance that no run has confirmed yet, for this work item or put to this agent about another one.
 	pub guidance: Vec<Guidance>,
+	/// Other open work items with the same parent. Their workers can be sent messages.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub peers: Vec<Peer>,
 	/// What the same holder last saved for this work item, in any earlier run.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub continuation: Option<String>,
 	/// The latest 20 ended runs with their results and notes, oldest first.
 	pub earlier_runs: Vec<Run>,
+}
+
+/// A work item beside this one. Nothing else about it can be read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Peer {
+	pub work_item_id: WorkItemId,
+	pub key: String,
+	pub title: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub assignee: Option<Assignee>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -597,12 +610,18 @@ pub enum GuidanceState {
 	Unknown,
 }
 
-/// Extra direction for a work item that someone is already doing.
+/// A message about work that is under way. Untrusted, like every text from someone else.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Guidance {
 	pub id: GuidanceId,
 	pub work_item_id: WorkItemId,
 	pub from: Actor,
+	/// The work item that the sender held. To answer a sender with the same parent, send guidance on it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub from_work_item_id: Option<WorkItemId>,
+	/// The agent it is put to. Absent when it is for whoever works on the work item.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub to: Option<AgentId>,
 	pub text: String,
 	pub state: GuidanceState,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -610,12 +629,39 @@ pub struct Guidance {
 	pub created_at: Timestamp,
 }
 
-/// Reaches the active run if it accepts guidance. Otherwise it waits for the next briefing.
+/// Who should read a message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Recipient {
+	/// Whoever works on the work item.
+	#[default]
+	Worker,
+	/// The agent that holds the parent, or else the agent that created the work item.
+	Requester,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct GuidanceQuery {
+	pub state: Option<GuidanceState>,
+	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
+	pub limit: Option<u32>,
+	#[schemars(length(max = 512))]
+	pub cursor: Option<String>,
+}
+
+/// Reaches an active run that accepts guidance. Otherwise it waits for the next briefing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendGuidance {
 	#[schemars(length(min = 1, max = 8000))]
 	pub text: String,
+	#[serde(default)]
+	pub to: Recipient,
 	/// Ends the active run and offers the work item again with this guidance.
 	#[serde(default)]
 	pub restart: bool,

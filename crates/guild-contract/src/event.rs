@@ -196,6 +196,10 @@ pub struct GuidanceChanged {
 	/// The active run that should read it now. Absent when it waits for the next briefing.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub run_id: Option<RunId>,
+	/// The agent it is put to. Its run can be about another work item. Absent when it is for whoever works
+	/// on this one.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub to: Option<AgentId>,
 	pub state: GuidanceState,
 }
 
@@ -238,10 +242,10 @@ pub struct LimitUsedUp {
 	/// Present when the department's own limit was used up.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub department_id: Option<DepartmentId>,
-	/// Present for a root's spend limit.
+	/// Present for a root's spend or message limit.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub root_id: Option<WorkItemId>,
-	/// When the period has room again. Absent for a root's spend limit.
+	/// When the period has room again. Absent for a root's limit.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub resets_at: Option<Timestamp>,
 }
@@ -340,11 +344,11 @@ events! {
 	AskAnswered(AskChanged) "ask.answered" "An ask was answered.";
 	AskCanceled(AskChanged) "ask.canceled" "An ask no longer needs an answer.";
 	AskEscalated(AskChanged) "ask.escalated" "An agent did not answer in time, so the ask moved to a person.";
-	GuidanceSent(GuidanceChanged) "guidance.sent" "Someone sent extra direction. The worker reads it if `run_id` is its run.";
+	GuidanceSent(GuidanceChanged) "guidance.sent" "Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent.";
 	GuidanceTaken(GuidanceChanged) "guidance.taken" "A worker confirmed that its agent has the guidance.";
 	CommentCreated(CommentAdded) "comment.created" "A comment was added. It must not start an agent.";
 	ArtifactCreated(ArtifactAdded) "artifact.created" "An artifact reference was added.";
-	LimitReached(LimitUsedUp) "limit.reached" "A period limit or a root's spend limit was used up. New claims under it are on hold.";
+	LimitReached(LimitUsedUp) "limit.reached" "A period limit, or a root's spend or message limit, was used up. New claims are on hold, except for the message limit, which stops only messages.";
 	TriggerUpdated(TriggerChanged) "trigger.updated" "A trigger was created, changed, enabled or disabled.";
 	TriggerFiredEvent(TriggerFired) "trigger.fired" "A trigger fired or skipped a firing.";
 }

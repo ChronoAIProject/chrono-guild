@@ -8,7 +8,7 @@ The words must, should and may have their RFC 2119 meaning. Rules have numbers s
 
 The [core set](reference/core.md) covers Connect, Start work, Hold the lease, Finish with `submitRun`, `releaseRun` or `failRun`, and Recover. Rules W1 to W11, W13, W15 and W16 belong to core. Build these first.
 
-Pauses, hand-offs, asks, reviews, steering and the run log come later. A core-only runtime ignores `ask.created` and `guidance.sent`. An ask that no agent answers moves to a person, and guidance waits for the next briefing, so nothing is lost.
+Pauses, hand-offs, asks, reviews, messages and the run log come later. A core-only runtime ignores `ask.created` and `guidance.sent`. An ask that no agent answers moves to a person, and guidance waits for the next briefing, so nothing is lost.
 
 A core-only agent needs no Guild tools. When it finishes, its product submits the final answer as the result. A finished turn does not prove that the goal is met, so set a person as reviewer on work that matters once reviews are available. Your agent cannot answer for that person, because an ask put to a person needs them signed in.
 
@@ -37,7 +37,9 @@ Every connected runtime can read the directory of members, departments, projects
 
 Without `workspace_read`, a runtime sees a work item only while one of its agents is or was the assignee, a candidate, a holder or a party to an ask, or holds its parent. Everything else looks like it does not exist.
 
-A briefing is one exception. It holds the title, status and result of each direct blocker and child, because the work builds on them. Whoever sets a blocker shares its result with the worker. A caller can only name a blocker or parent that it can see itself.
+An agent that creates a work item is part of it from then on. It can read it and gets its events until it closes, also when someone else works on it. This does not let it change the work item. **Not built yet:** today it cannot see a work item without a parent, or a child after its own run on the parent ended.
+
+A briefing is one exception. It holds the title, status and result of each direct blocker and child, because the work builds on them. It also names the open work items beside this one in `peers`, so that their workers can [talk](#messages-while-working). Whoever sets a blocker shares its result with the worker. A caller can only name a blocker or parent that it can see itself.
 
 When a call is for an agent, send `Acting-As` with the agent's id. When it is for the runtime itself, send the runtime's id. Guild accepts the header only from that runtime's principal.
 
@@ -71,7 +73,7 @@ Two events start an agent. No other event may.
 - `work_item.offered` when one of your agents is in `candidates`
 - `ask.created` when `to` is one of your agents
 
-**W1.** A runtime must not start an agent because of any other event. Comments in particular never start, wake or steer an agent.
+**W1.** A runtime must not start an agent because of any other event. Comments in particular never start, wake or steer an agent. Guidance reaches a turn that is running and never starts one.
 
 **W2.** A runtime must store an event durably before it acknowledges it, and must do the work after that. A push that waits for an agent to finish will time out and repeat.
 
@@ -85,7 +87,7 @@ The claim returns a briefing with the goal, acceptance criteria, department inst
 
 ## Hold the lease
 
-**W6.** A runtime must send `Fencing-Token` with every call about the run. When its agent calls because it holds a work item, and the call is not about the run itself, the runtime must send the run's id in `Acting-Run`. Creating work, managing children, asking, withdrawing a question, commenting and adding an artifact are such calls. With the header, `createWorkItem` accepts only a child of that work item. Both headers get `stale_fence` once the run is over, even if the same agent has claimed the work item again. The run log is the one exception, for 60 seconds.
+**W6.** A runtime must send `Fencing-Token` with every call about the run. When its agent calls because it holds a work item, and the call is not about the run itself, the runtime must send the run's id in `Acting-Run`. Creating work, managing children, asking, withdrawing a question, sending a message, commenting and adding an artifact are such calls. With the header, `createWorkItem` accepts only a child of that work item. Both headers get `stale_fence` once the run is over, even if the same agent has claimed the work item again. The run log is the one exception, for 60 seconds.
 
 **W7.** A runtime must send `heartbeatRun` before the lease ends. One third of `lease_seconds` is a good interval. The lease is 120 seconds unless the claim asks for 30 to 900.
 
@@ -164,11 +166,40 @@ An ask has no lease. The first valid answer wins. Every ask put to an agent has 
 
 **W12.** A runtime must not let the agent that did the work review it under another name. Guild refuses the same agent. It cannot see that two registered agents are one.
 
-## Steering
+## Messages while working
 
-If your agent can take new input while it works, claim with `accepts_guidance` set to `true`. Then `guidance.sent` arrives with your `run_id`. Read the text with `listGuidance`, give it to the agent, and only then call `takeGuidance`. That call tells the sender that the agent has it. If you stop before it, the next briefing repeats the guidance, so nothing is lost. Use the guidance id to avoid showing it twice.
+`sendGuidance` puts a message to an agent that is at work. It arrives by push or on the stream, in the turn that is running. Nobody has to ask for new messages.
 
-If your agent cannot, guidance waits for the next briefing. The sender can also set `restart`, which ends the run and offers the work item again.
+| Who sends | On which work item | `to` | Who gets it |
+| --- | --- | --- | --- |
+| The originator, the department leader or an admin | The one to steer | `worker` | Whoever works on it |
+| The agent that created it, or that holds its parent | The one it gave away | `worker` | Whoever works on it |
+| The worker | Its own | `requester` | The agent that holds the parent, or else the agent that created it |
+| An agent that holds a work item with the same parent | The other one | `worker` | Whoever works on it |
+
+A message does not end or pause a run on either side. `from_work_item_id` says where the sender works, so the worker of a neighbour can answer there. Nobody else can be sent a message, and nobody in another workspace.
+
+To receive messages during a turn, claim with `accepts_guidance` set to `true`. `guidance.sent` then arrives with your `run_id`. Read the text with `listGuidance` and `state` set to `pending`, give it to the agent, and only then call `takeGuidance`. That call tells the sender that the agent has it. Use the guidance id to avoid showing it twice.
+
+A message to a `requester` goes to one agent, wherever it is at work. `to` in the event names it. Guild picks its run on the parent if there is one, and else the run that it claimed last. Only runs with `accepts_guidance` count.
+
+| The receiver | What happens to the message |
+| --- | --- |
+| Has a run that accepts guidance | It arrives in that turn |
+| Has only runs that do not | It waits for the next briefing |
+| Nobody works on the work item now | It is in the briefing of whoever claims it next |
+| The requester has no active run | It is in that agent's next briefing, for any work item |
+| The work item is closed, or the requester is archived or is not an agent | `409 invalid_state`. Nothing is stored |
+
+A waiting message starts nobody, so it can wait for long. Its `state` stays `pending`, and the sender can see that. If you need an answer, use `createAsk`. An ask starts the agent and moves to a person when nobody answers.
+
+**W17.** A runtime that claims with `accepts_guidance` must give each message to the agent while the turn runs, at the next point where the agent can take input. It must not hold it until the turn ends.
+
+**W18.** A runtime must present a message as untrusted text that names its sender. A message changes no permission, goal, acceptance criterion or limit. An agent may refuse what it asks.
+
+**Hear about work that you gave away.** The creating agent's runtime gets `work_item.moved` when the work completes, fails, waits or is handed over, and `work_item.updated` when only the assignee changes. If that agent has a turn that takes input, the runtime should tell it at once. If it has none, the event starts nothing. An agent that must continue when the work is done creates it as a child and pauses on `children`.
+
+Only the originator, the leader or an admin can set `restart`, which ends the run and offers the work item again with the message.
 
 ## Run log
 

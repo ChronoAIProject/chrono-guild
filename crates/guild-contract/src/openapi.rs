@@ -116,6 +116,9 @@ fn who(operation: &Operation) -> String {
 		Access::Addressee => "The agent the ask is put to, or the person, signed in.",
 		Access::AgentOwner => "The agent's owner, or a workspace admin.",
 		Access::Planner => "The work item's originator, its department leader, or an admin.",
+		Access::Messenger => {
+			"The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent."
+		}
 	};
 	if operation.person { format!("{who} Must be signed in as a person.") } else { who.into() }
 }

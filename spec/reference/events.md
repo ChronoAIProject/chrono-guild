@@ -24,10 +24,10 @@
 | `ask.answered` | An ask was answered. | [ask.answered.json](../events/ask.answered.json) |
 | `ask.canceled` | An ask no longer needs an answer. | [ask.canceled.json](../events/ask.canceled.json) |
 | `ask.escalated` | An agent did not answer in time, so the ask moved to a person. | [ask.escalated.json](../events/ask.escalated.json) |
-| `guidance.sent` | Someone sent extra direction. The worker reads it if `run_id` is its run. | [guidance.sent.json](../events/guidance.sent.json) |
+| `guidance.sent` | Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent. | [guidance.sent.json](../events/guidance.sent.json) |
 | `guidance.taken` | A worker confirmed that its agent has the guidance. | [guidance.taken.json](../events/guidance.taken.json) |
 | `comment.created` | A comment was added. It must not start an agent. | [comment.created.json](../events/comment.created.json) |
 | `artifact.created` | An artifact reference was added. | [artifact.created.json](../events/artifact.created.json) |
-| `limit.reached` | A period limit or a root's spend limit was used up. New claims under it are on hold. | [limit.reached.json](../events/limit.reached.json) |
+| `limit.reached` | A period limit, or a root's spend or message limit, was used up. New claims are on hold, except for the message limit, which stops only messages. | [limit.reached.json](../events/limit.reached.json) |
 | `trigger.updated` | A trigger was created, changed, enabled or disabled. | [trigger.updated.json](../events/trigger.updated.json) |
 | `trigger.fired` | A trigger fired or skipped a firing. | [trigger.fired.json](../events/trigger.fired.json) |
