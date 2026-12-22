@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use guild_contract::{
 	common::Sequence,
 	error::ErrorCode,
-	event::{Event, EventBody, EventSlice},
+	event::{Event, EventBody, EventSlice, WorkState},
 	ids::*,
 	operation::EventQuery,
 	runtime::*,
@@ -29,6 +29,7 @@ pub enum Sight {
 	Everything,
 	/// The ids of the runtime and the agents that the caller speaks for.
 	Runtime {
+		id: RuntimeId,
 		own: BTreeSet<String>,
 		scopes: Vec<Scope>,
 	},
@@ -37,7 +38,7 @@ pub enum Sight {
 impl Sight {
 	/// Hides an event that the caller may not see, and other runtimes' agents in an offer.
 	pub fn of(&self, doc: &EventDoc) -> Option<Event> {
-		let Self::Runtime { own, scopes } = self else { return Some(doc.event.clone()) };
+		let Self::Runtime { id, own, scopes } = self else { return Some(doc.event.clone()) };
 		if !scopes.contains(&Scope::WorkspaceRead) && doc.visible_to.is_disjoint(own) {
 			return None;
 		}
@@ -45,7 +46,22 @@ impl Sight {
 		if let EventBody::WorkItemOffered(offer) = &mut event.body {
 			offer.candidates.retain(|c| own.contains(party_id(c)));
 		}
+		if let (Some(place), Some(state)) = (&doc.place, work_state(&mut event.body)) {
+			state.creator_ref = place.for_runtime(id, own);
+		}
 		Some(event)
+	}
+}
+
+fn work_state(body: &mut EventBody) -> Option<&mut WorkState> {
+	use EventBody as B;
+	match body {
+		B::WorkItemCreated(e) | B::WorkItemOverdue(e) => Some(&mut e.work_item),
+		B::WorkItemUpdated(e) => Some(&mut e.work_item),
+		B::WorkItemOffered(e) => Some(&mut e.work_item),
+		B::WorkItemMoved(e) => Some(&mut e.work_item),
+		B::WorkItemBlockersChanged(e) => Some(&mut e.work_item),
+		_ => None,
 	}
 }
 
@@ -96,14 +112,15 @@ impl Cx<'_> {
 		let agents: Vec<AgentDoc> = self.tx.find(agents).await?;
 		let mut own: BTreeSet<String> = agents.into_iter().map(|d| d.agent.id.to_string()).collect();
 		own.insert(connection.runtime_id.to_string());
-		Ok(Sight::Runtime { own, scopes: connection.scopes.clone() })
+		Ok(Sight::Runtime { id: connection.runtime_id.clone(), own, scopes: connection.scopes.clone() })
 	}
 
 	pub async fn sight(&mut self, who: &Who) -> Result<Sight, Fault> {
 		match who {
 			Who::Member(_) => Ok(Sight::Everything),
 			Who::Agent(agent, connection) => {
-				Ok(Sight::Runtime { own: BTreeSet::from([agent.id.to_string()]), scopes: connection.scopes.clone() })
+				let own = BTreeSet::from([agent.id.to_string()]);
+				Ok(Sight::Runtime { id: connection.runtime_id.clone(), own, scopes: connection.scopes.clone() })
 			}
 			Who::Runtime(connection) => self.sight_of_runtime(connection).await,
 		}

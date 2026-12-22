@@ -6,7 +6,7 @@ The kit lets your team write and test an integration now. NyxID, CMA and later p
 | --- | --- |
 | `guild` | The mock server. It is the real service with its data in memory and a sign-in that believes everyone |
 | `guild-client` | A Rust crate with the types, one method for each core operation that a product calls, and the check for pushed events. Only NyxID signs and sends `receiveIdentityEvent` |
-| `guild-conformance` | Checks a running Guild against the rules of the core set and of event streams, from outside |
+| `guild-conformance` | Checks a running Guild against the rules of the core set and of event streams and work given away, from outside |
 
 The kit covers the [core set](../spec/reference/core.md) and nothing else yet.
 

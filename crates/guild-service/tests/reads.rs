@@ -45,9 +45,12 @@ async fn documents_of_an_older_version_are_found_after_an_upgrade() -> Outcome {
 	let person = client(&guild.url, "dev-person-alice");
 	let before = person.get_me().await?;
 	assert_eq!((before.memberships.len(), before.runtimes.len()), (1, 1));
+	let item = office.assign(0).await?;
+	let creator = before.memberships[0].member_id.to_string();
+	let query = guild_client::contract::work::WorkItemQuery { involves_id: Some(creator), ..Default::default() };
 	// This is how the version before these fields stored them.
 	let data = guild.data().await?;
-	for (kind, field) in [("members", "i.subject"), ("runtimes", "i.for")] {
+	for (kind, field) in [("members", "i.subject"), ("runtimes", "i.for"), ("work_items", "i.involved")] {
 		let old = doc! { "$unset": { field: "", "i.v": "" } };
 		data.collection::<Document>(kind).update_many(doc! {}, old).await?;
 	}
@@ -55,6 +58,11 @@ async fn documents_of_an_older_version_are_found_after_an_upgrade() -> Outcome {
 	until("the new replica brings them up to date", 10, async || Ok((person.get_me().await? == before).then_some(())))
 		.await?;
 	assert_eq!(person.get_runtime(&office.runtime_id).await?.id, office.runtime_id);
+	until("the creator finds the work", 10, async || {
+		let found = person.list_work_items(&office.workspace.id, &query).await?.items;
+		Ok((found.len() == 1 && found[0].id == item.id).then_some(()))
+	})
+	.await?;
 	guild.clean().await
 }
 

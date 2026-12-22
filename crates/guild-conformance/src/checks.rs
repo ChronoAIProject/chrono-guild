@@ -67,6 +67,8 @@ checks! {
 	disconnecting
 	events_over_a_stream
 	a_person_follows_a_workspace
+	a_creator_hears_of_its_work
+	follow_ups_end
 	nyxid_events
 }
 
@@ -877,6 +879,82 @@ async fn a_person_follows_a_workspace(kit: Arc<Kit>) -> Outcome {
 	let after = Some(streamed[1].sequence);
 	let mut resumed = person.stream_events(id, &EventQuery { after, ..Default::default() }).await?;
 	ensure!(read_to_offer(&mut resumed, &item).await? == streamed[2..], "`after` does not go on where it says");
+	Ok(())
+}
+
+/// An office whose agent may create roots, and a second agent for the work.
+async fn creating_office(kit: &Arc<Kit>) -> anyhow::Result<(Office, CreateWorkItem)> {
+	let office = kit.office().await?;
+	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate] };
+	office.person().put_connection(&office.workspace.id, &office.desk.runtime.id, &scopes).await?;
+	let second = office.desk.hire("second", &kit.person.0).await?;
+	Ok((office, task(Some(Assignee::Agent(second.id)))))
+}
+
+async fn a_creator_hears_of_its_work(kit: Arc<Kit>) -> Outcome {
+	let (office, mut task) = creating_office(&kit).await?;
+	let id = &office.workspace.id;
+	let Some(Assignee::Agent(second)) = task.assignee.clone() else { bail!("the work has no agent") };
+	refused("a place that a person names", person_with_place(&office, &task).await, E::InvalidRequest)?;
+	task.creator_ref = Some("chat-1".into());
+	let creator = office.worker();
+	let item = creator.create_work_item(id, &task, &key()).await?;
+	ensure!(item.creator_ref == task.creator_ref, "the creator's answer has {:?}", item.creator_ref);
+
+	let worker = office.desk.client.as_agent(&second);
+	office.desk.offer(&item, 1, 15).await?;
+	let briefing = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	ensure!(briefing.work_item.creator_ref.is_none(), "the worker sees the creator's place");
+	worker.submit_run(&Held::from(&briefing), &submit("done"), &key()).await?;
+	let end = office.desk.event("the end", item.id.as_str(), 15, moved(Status::Completed)).await?;
+	ensure!(end.work_item.creator_ref == task.creator_ref, "the event has {:?}", end.work_item.creator_ref);
+
+	let own = WorkItemQuery { involves_id: Some(office.agent.id.to_string()), ..Default::default() };
+	let listed = creator.list_work_items(id, &own).await?.items;
+	ensure!(listed.len() == 1 && listed[0].creator_ref == task.creator_ref, "the creator lists {listed:?}");
+	let seen = office.person().get_work_item(id, item.id.as_str()).await?;
+	ensure!(seen.creator_ref.is_none(), "a person sees the creator's place");
+	let events = office.person().list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
+	ensure!(!serde_json::to_string(&events)?.contains("chat-1"), "a person's events have the creator's place");
+	Ok(())
+}
+
+async fn person_with_place(office: &Office, task: &CreateWorkItem) -> Result<WorkItem, guild_client::Error> {
+	let task = CreateWorkItem { creator_ref: Some("chat-1".into()), ..task.clone() };
+	office.person().create_work_item(&office.workspace.id, &task, &key()).await
+}
+
+async fn follow_ups_end(kit: Arc<Kit>) -> Outcome {
+	let (office, mut task) = creating_office(&kit).await?;
+	let id = &office.workspace.id;
+	let creator = office.worker();
+	task.limits.max_follow_ups = Some(2);
+	let first = creator.create_work_item(id, &task, &key()).await?;
+	task.limits = Limits::default();
+	task.follows_id = Some(first.id.clone());
+	refused(
+		"a line that someone else began",
+		office.person().create_work_item(id, &task, &key()).await,
+		E::InvalidRequest,
+	)?;
+	for _ in 0..2 {
+		let next = creator.create_work_item(id, &task, &key()).await?;
+		ensure!(next.follows_id == task.follows_id, "the answer has {:?}", next.follows_id);
+		task.follows_id = Some(next.id);
+	}
+	for _ in 0..2 {
+		refused("one root too many", creator.create_work_item(id, &task, &key()).await, E::LimitReached)?;
+	}
+	let events = office.person().list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
+	let told = events.items.iter().filter(|event| match &event.body {
+		EventBody::LimitReached(limit) => {
+			limit.reason == StopReason::FollowUps && limit.root_id.as_ref() == Some(&first.id)
+		}
+		_ => false,
+	});
+	ensure!(told.count() == 1, "people must be told once that the line is at its limit");
+	task.follows_id = None;
+	creator.create_work_item(id, &task, &key()).await?;
 	Ok(())
 }
 

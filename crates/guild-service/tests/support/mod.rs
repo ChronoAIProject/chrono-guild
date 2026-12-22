@@ -737,6 +737,31 @@ pub fn claim(lease_seconds: Option<u32>) -> Claim {
 	Claim { lease_seconds, accepts_guidance: false }
 }
 
+/// The next event, or None at the end of the stream. It says where the stream was silent.
+#[track_caller]
+pub fn next(
+	stream: &mut guild_client::Events,
+	seconds: u64,
+) -> impl Future<Output = Outcome<Option<guild_client::contract::event::Event>>> {
+	let place = std::panic::Location::caller();
+	let wait = async {
+		loop {
+			match stream.next().await? {
+				Some(guild_client::Heard::Event(guild_client::contract::request::Received::Known(event))) => {
+					return Outcome::Ok(Some(*event));
+				}
+				Some(guild_client::Heard::Event(other)) => return Err(format!("{other:?}").into()),
+				Some(guild_client::Heard::Alive) => {}
+				None => return Ok(None),
+			}
+		}
+	};
+	async move {
+		let heard = tokio::time::timeout(Duration::from_secs(seconds), wait).await;
+		heard.map_err(|_| format!("the stream is silent for {seconds} s at {place}"))?
+	}
+}
+
 pub async fn until<T>(what: &str, seconds: u64, mut look: impl AsyncFnMut() -> Outcome<Option<T>>) -> Outcome<T> {
 	let wait = async {
 		loop {

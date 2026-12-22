@@ -70,4 +70,4 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Time from commit to send * | The target in [Event delivery](../spec/delivery.md#how-fast) is measured |
 | Write rate of one workspace * | The number is measured and written into [decision 4](decisions/0004-workspace-order.md) |
 
-`tests/streams.rs` proves the rows about replay, events between replicas and withdrawn permission for open streams. The rows about messages follow with them.
+`tests/streams.rs` proves the rows about replay, events between replicas and withdrawn permission for open streams. `tests/creators.rs` proves those about `creator_ref`, `follows_id` and work that an agent gave away. No operation moves an agent yet, so that test changes the record itself. The rows about messages follow with them.

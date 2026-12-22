@@ -274,6 +274,17 @@ impl<'a> Cx<'a> {
 		visible_to: BTreeSet<String>,
 		body: EventBody,
 	) -> Result<Sequence, Fault> {
+		self.emit_with(subject, visible_to, None, body).await
+	}
+
+	/// Stores an event that names a place to one runtime only.
+	pub async fn emit_with(
+		&mut self,
+		subject: &str,
+		visible_to: BTreeSet<String>,
+		place: Option<Place>,
+		body: EventBody,
+	) -> Result<Sequence, Fault> {
 		let doc = self.change_workspace();
 		doc.sequence += 1;
 		let workspaceid = doc.workspace.id.clone();
@@ -301,7 +312,7 @@ impl<'a> Cx<'a> {
 			traceparent: self.call.and_then(|c| c.headers.get("traceparent")?.to_str().ok().map(str::to_owned)),
 			body,
 		};
-		self.tx.put(&EventDoc { event, visible_to }).await?;
+		self.tx.put(&EventDoc { event, visible_to, place }).await?;
 		Ok(sequence)
 	}
 

@@ -8,37 +8,16 @@ use std::{
 };
 
 use guild_client::{
-	Client, Events, Heard,
+	Client, Events,
 	contract::{
 		error::ErrorCode,
 		event::{Event, EventBody},
 		operation::EventQuery,
 		org::*,
-		request::Received,
 		runtime::*,
 	},
 };
 use support::{nyxid::NyxId, *};
-
-/// Says where the stream was silent.
-#[track_caller]
-fn next(stream: &mut Events, seconds: u64) -> impl Future<Output = Outcome<Option<Event>>> {
-	let place = std::panic::Location::caller();
-	let wait = async {
-		loop {
-			match stream.next().await? {
-				Some(Heard::Event(Received::Known(event))) => return Outcome::Ok(Some(*event)),
-				Some(Heard::Event(other)) => return Err(format!("{other:?}").into()),
-				Some(Heard::Alive) => {}
-				None => return Ok(None),
-			}
-		}
-	};
-	async move {
-		let heard = tokio::time::timeout(Duration::from_secs(seconds), wait).await;
-		heard.map_err(|_| format!("the stream is silent for {seconds} s at {place}"))?
-	}
-}
 
 /// Reads until this event has arrived, and returns all.
 async fn read_to(stream: &mut Events, last: u64) -> Outcome<Vec<Event>> {

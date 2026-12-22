@@ -28,6 +28,7 @@ use crate::{
 pub const INDEX_VERSION: &str = "v";
 pub const MEMBERS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 1;
+pub const ITEMS_VERSION: i64 = 1;
 
 /// The data keys of the sealed values in a document.
 pub const SEALED: &str = "sealed";
@@ -169,8 +170,49 @@ pub struct ItemDoc {
 	/// Agents and members who are or were assignee, candidate or holder. It follows the agent, so an
 	/// agent that moves to another runtime takes its past along.
 	pub involved: BTreeSet<String>,
+	#[serde(default)]
+	pub place: Option<Place>,
+	/// On a root with `follows_id`, the first root of the line.
+	#[serde(default)]
+	pub first_id: Option<WorkItemId>,
+	/// On the first root of a line, the limits that people were told are used up, and how high they were.
+	#[serde(default)]
+	pub told: BTreeMap<String, u32>,
 	/// What each holder last saved, by its id.
 	pub continuations: BTreeMap<String, String>,
+}
+
+impl ItemDoc {
+	/// Whoever created it or was ever part of it.
+	pub fn parties(&self) -> BTreeSet<&str> {
+		let creator = match &self.item.created_by {
+			Actor::Agent(id) => Some(id.as_str()),
+			Actor::Member(id) => Some(id.as_str()),
+			Actor::Runtime(id) => Some(id.as_str()),
+			Actor::Trigger(_) | Actor::System => None,
+		};
+		self.involved.iter().map(String::as_str).chain(creator).collect()
+	}
+
+	pub fn concerns(&self, own: &BTreeSet<String>) -> bool {
+		self.parties().iter().any(|id| own.contains(*id))
+	}
+}
+
+/// Where an agent created a work item and wants to hear about it, in the words of its runtime. It is
+/// kept outside the work item and its events, so that only a reader who may have it gets it.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Place {
+	pub runtime_id: RuntimeId,
+	pub agent_id: AgentId,
+	pub creator_ref: String,
+}
+
+impl Place {
+	/// For the runtime that set it, as long as the agent is still there.
+	pub fn for_runtime(&self, runtime: &RuntimeId, own: &BTreeSet<String>) -> Option<String> {
+		(self.runtime_id == *runtime && own.contains(self.agent_id.as_str())).then(|| self.creator_ref.clone())
+	}
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -211,6 +253,8 @@ pub struct EventDoc {
 	pub event: Event,
 	/// Agents, and runtimes, that may see it without `workspace_read`.
 	pub visible_to: BTreeSet<String>,
+	#[serde(default)]
+	pub place: Option<Place>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -387,9 +431,11 @@ docs! {
 		"department" => d.item.department_id.as_ref().map(|id| id.as_str()),
 		"project" => d.item.project_id.as_ref().map(|id| id.as_str()),
 		"blocker" => d.item.blocked_by.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
-		"involved" => d.involved.iter().map(String::as_str).collect::<Vec<_>>(),
+		"involved" => d.parties(),
+		"first" => d.first_id.as_ref().map(|id| id.as_str()),
 		"wake" => d.wake_ms,
-		"shard" => [shard(&d.item.workspace_id)]
+		"shard" => [shard(&d.item.workspace_id)],
+		"v" => [ITEMS_VERSION]
 	];
 	RunDoc "runs", |d| within(&d.workspace_id, &d.run.id), [
 		"item" => [d.run.work_item_id.as_str()],

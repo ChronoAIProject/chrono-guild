@@ -23,6 +23,7 @@ pub async fn watch_old_documents(app: Shared) {
 			() = async { let _ = draining.wait_for(|on| *on).await; } => return,
 		}
 		report("search fields of members", all::<MemberDoc>(&app, MEMBERS_VERSION).await);
+		report("search fields of work items", all::<ItemDoc>(&app, ITEMS_VERSION).await);
 		report("search fields of runtimes", all::<RuntimeDoc>(&app, RUNTIMES_VERSION).await);
 	}
 }

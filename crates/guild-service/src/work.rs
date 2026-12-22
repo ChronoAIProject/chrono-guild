@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::{
 	cx::{Cx, Reply, Who},
 	docs::*,
-	fault::{Fault, not_found, refuse},
+	fault::{Fault, Refusal, not_found, refuse},
 	org::{forbidden, next},
 	store::Query,
 };
@@ -75,8 +75,8 @@ impl Cx<'_> {
 		if connection.scopes.contains(&Scope::WorkspaceRead) {
 			return Ok(true);
 		}
-		let own = self.own_agents(who).await?;
-		if own.iter().any(|id| doc.involved.contains(id)) {
+		let own = self.own_ids(who).await?;
+		if doc.concerns(&own) {
 			return Ok(true);
 		}
 		Ok(self.parent_holder(&doc.item).await?.is_some_and(|id| own.contains(&id)))
@@ -90,17 +90,27 @@ impl Cx<'_> {
 		if self.may_see(who, &doc).await? { Ok(doc) } else { Err(missing()) }
 	}
 
-	/// The agents that the caller speaks for. An agent speaks only for itself.
-	async fn own_agents(&mut self, who: &Who) -> Result<BTreeSet<String>, Fault> {
+	/// The caller and the agents that it speaks for. An agent speaks only for itself.
+	async fn own_ids(&mut self, who: &Who) -> Result<BTreeSet<String>, Fault> {
 		match who {
 			Who::Member(_) => Ok(BTreeSet::new()),
 			Who::Agent(agent, _) => Ok(BTreeSet::from([agent.id.to_string()])),
 			Who::Runtime(connection) => {
 				let key = within(&self.workspace_id(), &connection.runtime_id);
 				let agents: Vec<AgentDoc> = self.tx.find(Query::default().is("runtime", key)).await?;
-				Ok(agents.into_iter().map(|d| d.agent.id.to_string()).collect())
+				let own = agents.into_iter().map(|d| d.agent.id.to_string());
+				Ok(own.chain([connection.runtime_id.to_string()]).collect())
 			}
 		}
+	}
+
+	/// The work item as the caller may read it.
+	async fn shown(&mut self, who: &Who, doc: ItemDoc) -> Result<WorkItem, Fault> {
+		let mut item = doc.item;
+		if let (Some(place), Some(connection)) = (&doc.place, who.connection()) {
+			item.creator_ref = place.for_runtime(&connection.runtime_id, &self.own_ids(who).await?);
+		}
+		Ok(item)
 	}
 
 	async fn parent_holder(&mut self, item: &WorkItem) -> Result<Option<String>, Fault> {
@@ -127,9 +137,9 @@ impl Cx<'_> {
 	}
 
 	async fn emit_about(&mut self, doc: &ItemDoc, body: EventBody) -> Result<Sequence, Fault> {
-		let mut visible = doc.involved.clone();
+		let mut visible: BTreeSet<String> = doc.parties().into_iter().map(str::to_owned).collect();
 		visible.extend(self.parent_holder(&doc.item).await?);
-		self.emit(doc.item.id.as_str(), visible, body).await
+		self.emit_with(doc.item.id.as_str(), visible, doc.place.clone(), body).await
 	}
 
 	async fn record(
@@ -460,16 +470,53 @@ impl Cx<'_> {
 		if doc.item.root_id == doc.item.id { Ok(None) } else { self.item(&doc.item.root_id).await.map(Some) }
 	}
 
-	/// The lowest ceiling among the workspace and every ancestor.
+	/// The first root of the line that a new root joins. Whoever names a work item of someone else learns
+	/// no more than with one that is not there.
+	async fn first_of_line(&mut self, who: &Who, followed: &WorkItemId) -> Result<ItemDoc, Fault> {
+		let missing = || Fault::field("/follows_id", "is not a work item that this agent created");
+		let found: Option<ItemDoc> = self.tx.get(&within(&self.workspace_id(), followed)).await?;
+		let own = |doc: &ItemDoc| matches!(who, Who::Agent(..)) && doc.item.created_by == who.actor();
+		let followed = found.filter(own).ok_or_else(missing)?;
+		let root = self.other_root(&followed).await?.unwrap_or(followed);
+		match &root.first_id {
+			Some(first) => self.item(first).await,
+			None => Ok(root),
+		}
+	}
+
+	/// The limit, if no other root may join the line. The new root has no say in it, because an agent sets
+	/// its limits.
+	async fn over_line_limit(&mut self, first: &ItemDoc) -> Result<Option<u32>, Fault> {
+		let limits = self.limits(&first.item).await?;
+		let line: Vec<ItemDoc> = self.tx.find(Query::default().is("first", first.item.id.as_str())).await?;
+		Ok(limits.max_follow_ups.filter(|most| line.len() as u64 >= u64::from(*most)))
+	}
+
+	/// Tells people that a line is at a limit, once for each height of the limit. False if they know.
+	async fn tell_limit(&mut self, first: &mut ItemDoc, reason: StopReason, most: u32) -> Result<bool, Fault> {
+		if first.told.insert(word(reason), most) == Some(most) {
+			return Ok(false);
+		}
+		let body = LimitUsedUp { reason, root_id: Some(first.item.id.clone()), department_id: None, resets_at: None };
+		self.emit_about(first, EventBody::LimitReached(body)).await?;
+		self.tx.put(first).await?;
+		Ok(true)
+	}
+
+	/// The lowest ceiling among the workspace, every ancestor and the first root of the line.
 	async fn limits(&mut self, item: &WorkItem) -> Result<Limits, Fault> {
 		let mut limits = self.workspace().workspace.limits.ceilings.clone();
 		fill(&mut limits, &WorkspaceLimits::DEFAULTS.ceilings);
 		let mut at = Some(item.clone());
 		while let Some(item) = at {
 			lower(&mut limits, &item.limits);
-			at = match &item.parent_id {
-				Some(parent) => Some(self.item(parent).await?.item),
-				None => None,
+			at = match (&item.parent_id, &item.follows_id) {
+				(Some(parent), _) => Some(self.item(parent).await?.item),
+				(None, Some(_)) => match self.item(&item.id).await?.first_id {
+					Some(first) => Some(self.item(&first).await?.item),
+					None => None,
+				},
+				(None, None) => None,
 			};
 		}
 		Ok(limits)
@@ -597,9 +644,10 @@ impl Cx<'_> {
 		self.go(doc, cause, note).await
 	}
 
-	async fn item_reply(&mut self, status: u16, id: &WorkItemId) -> Result<Reply, Fault> {
+	async fn item_reply(&mut self, status: u16, who: &Who, id: &WorkItemId) -> Result<Reply, Fault> {
 		self.settle_all().await?;
-		Reply::json(status, &self.item(id).await?.item)
+		let doc = self.item(id).await?;
+		Reply::json(status, &self.shown(who, doc).await?)
 	}
 
 	/// Called by the background worker when a lease has run out.
@@ -737,9 +785,6 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if wanted.project_id.is_some() {
 		return Err(not_built("projects"));
 	}
-	if wanted.creator_ref.is_some() || wanted.follows_id.is_some() {
-		return Err(not_built("messages to the creator"));
-	}
 	small("input", wanted.input.as_ref())?;
 	for (i, resource) in wanted.resources.iter().enumerate() {
 		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
@@ -803,23 +848,31 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			return Err(refuse(ErrorCode::InvalidState, "The parent is closed.").current(parent.item.status));
 		}
 		if let Some(reason) = over_tree_limit(cx, parent).await? {
-			let refusal = |limit| {
-				let detail = "The work tree is at a limit.".to_owned();
-				Fault::Refused(Box::new(crate::fault::Refusal {
-					code: ErrorCode::LimitReached,
-					detail,
-					errors: vec![],
-					current: None,
-					limit: Some(limit),
-				}))
-			};
-			let Some(mut held) = holder else { return Err(refusal(reason)) };
+			let refusal = at_limit("The work tree is at a limit.", reason);
+			let Some(mut held) = holder else { return Err(Fault::Refused(refusal)) };
 			// An agent that asks for more than it may have stops, and a person decides.
 			cx.end_run(&mut held, RunState::Revoked, |_| {}).await?;
 			cx.stop(&mut held, Cause::LimitReached, reason, None).await?;
-			let Fault::Refused(refusal) = refusal(reason) else { unreachable!("it was just made") };
 			return Reply::json(409, &refusal.problem(&cx.call().request_id));
 		}
+	}
+	if wanted.creator_ref.is_some() && !matches!(who, Who::Agent(..)) {
+		return Err(Fault::field("/creator_ref", "is for agents only"));
+	}
+	let mut first_id = None;
+	if let Some(followed) = &wanted.follows_id {
+		if parent.is_some() {
+			return Err(Fault::field("/follows_id", "is for a work item without a parent"));
+		}
+		let mut first = cx.first_of_line(&who, followed).await?;
+		if let Some(most) = cx.over_line_limit(&first).await? {
+			let refusal = at_limit("As many work items follow from the first one as may.", StopReason::FollowUps);
+			if !cx.tell_limit(&mut first, StopReason::FollowUps, most).await? {
+				return Err(Fault::Refused(refusal));
+			}
+			return Reply::json(409, &refusal.problem(&cx.call().request_id));
+		}
+		first_id = Some(first.item.id);
 	}
 	let mut blocked_by = wanted.blocked_by.clone();
 	blocked_by.dedup();
@@ -866,7 +919,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		originator,
 		created_by: who.actor(),
 		creator_ref: None,
-		follows_id: None,
+		follows_id: wanted.follows_id,
 		review: wanted.review,
 		due_at: wanted.due_at,
 		not_before: wanted.not_before,
@@ -887,6 +940,12 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		updated_at: cx.time(),
 		closed_at: None,
 	};
+	let place = match (&who, wanted.creator_ref) {
+		(Who::Agent(agent, connection), Some(creator_ref)) => {
+			Some(Place { runtime_id: connection.runtime_id.clone(), agent_id: agent.id.clone(), creator_ref })
+		}
+		_ => None,
+	};
 	let involved = item.assignee.iter().map(|a| assignee_id(a).to_owned()).collect();
 	let doc = ItemDoc {
 		item,
@@ -900,6 +959,9 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		passes: Default::default(),
 		spend_notices: 0,
 		involved,
+		place,
+		first_id,
+		told: Default::default(),
 		continuations: Default::default(),
 	};
 	cx.tx.put(&doc).await?;
@@ -907,7 +969,17 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let sequence = cx.emit_about(&doc, EventBody::WorkItemCreated(notice)).await?;
 	cx.record(&doc, sequence, 0, HistoryChange::Created, None).await?;
 	cx.recheck.insert(crate::store::Doc::key(&doc));
-	cx.item_reply(201, &id).await
+	cx.item_reply(201, &who, &id).await
+}
+
+fn at_limit(detail: &str, limit: StopReason) -> Box<Refusal> {
+	Box::new(Refusal {
+		code: ErrorCode::LimitReached,
+		detail: detail.to_owned(),
+		errors: vec![],
+		current: None,
+		limit: Some(limit),
+	})
 }
 
 async fn over_tree_limit(cx: &mut Cx<'_>, doc: &ItemDoc) -> Result<Option<StopReason>, Fault> {
@@ -928,7 +1000,8 @@ async fn over_tree_limit(cx: &mut Cx<'_>, doc: &ItemDoc) -> Result<Option<StopRe
 
 pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
-	Reply::json(200, &cx.visible_item(&who).await?.item)
+	let doc = cx.visible_item(&who).await?;
+	Reply::json(200, &cx.shown(&who, doc).await?)
 }
 
 pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -954,7 +1027,8 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		find = find.is("candidate", party_id(&party));
 	}
 	let all = who.connection().is_none_or(|c| c.scopes.contains(&Scope::WorkspaceRead));
-	let own = cx.own_agents(&who).await?;
+	let own = cx.own_ids(&who).await?;
+	let runtime = who.connection().map(|c| c.runtime_id.clone());
 	let held: BTreeSet<String> = {
 		let mut held = BTreeSet::new();
 		for agent in own.iter().filter(|_| !all) {
@@ -964,11 +1038,13 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		held
 	};
 	let words: Vec<String> = query.q.iter().flat_map(|q| q.split_whitespace()).map(str::to_lowercase).collect();
-	let keep = |doc: ItemDoc| {
+	let keep = |mut doc: ItemDoc| {
 		let child_of_held = doc.item.parent_id.as_ref().is_some_and(|id| held.contains(id.as_str()));
-		let seen = all || child_of_held || own.iter().any(|id| doc.involved.contains(id));
+		let seen = all || child_of_held || doc.concerns(&own);
 		let title = doc.item.title.to_lowercase();
 		let found = words.iter().all(|w| title.contains(w)) || query.q.as_deref() == Some(doc.item.key.as_str());
+		doc.item.creator_ref =
+			doc.place.zip(runtime.as_ref()).and_then(|(place, runtime)| place.for_runtime(runtime, &own));
 		(seen && found).then_some(doc.item)
 	};
 	cx.page(find, query.limit, query.cursor, keep).await
@@ -999,7 +1075,7 @@ pub async fn close_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	let id = doc.item.id.clone();
 	cx.close(doc, cause, Some(wanted.reason)).await?;
-	cx.item_reply(200, &id).await
+	cx.item_reply(200, &who, &id).await
 }
 
 impl Cx<'_> {
@@ -1115,7 +1191,7 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.decide(&mut doc, ask, answer, member).await?;
 	}
 	cx.give(&mut doc, wanted.assignee, wanted.note).await?;
-	cx.item_reply(200, &doc.item.id).await
+	cx.item_reply(200, &who, &doc.item.id).await
 }
 
 pub async fn get_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -1222,7 +1298,8 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	doc.item.fence = Some(run.fence);
 	doc.involved.insert(party_id(&party).to_owned());
 	cx.go(&mut doc, Cause::Claim, None).await?;
-	let briefing = briefing(cx, &doc, run, own).await?;
+	let mut briefing = briefing(cx, &doc, run, own).await?;
+	briefing.work_item = cx.shown(&who, doc).await?;
 	let mut reply = Reply::json(201, &briefing)?;
 	reply.run_id = Some((cx.workspace_id(), briefing.run.id));
 	Ok(reply)
@@ -1387,11 +1464,11 @@ pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	} else {
 		cx.go(&mut doc, Cause::Submit, None).await?;
 	}
-	cx.item_reply(200, &doc.item.id).await
+	cx.item_reply(200, &who, &doc.item.id).await
 }
 
 pub async fn release_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let (_, run, mut doc) = cx.held().await?;
+	let (who, run, mut doc) = cx.held().await?;
 	let wanted: Release = cx.body()?;
 	if let Some(continuation) = wanted.continuation {
 		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
@@ -1405,11 +1482,11 @@ pub async fn release_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	} else {
 		cx.again(&mut doc, Cause::Release, wanted.counts, note).await?;
 	}
-	cx.item_reply(200, &doc.item.id).await
+	cx.item_reply(200, &who, &doc.item.id).await
 }
 
 pub async fn fail_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let (_, run, mut doc) = cx.held().await?;
+	let (who, run, mut doc) = cx.held().await?;
 	let wanted: Fail = cx.body()?;
 	cx.report(&mut doc, run, wanted.usage).await?;
 	let over = wanted.usage.is_some() && cx.spent(&doc).await?;
@@ -1423,5 +1500,5 @@ pub async fn fail_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	} else {
 		cx.again(&mut doc, Cause::RetryableFailure, true, None).await?;
 	}
-	cx.item_reply(200, &doc.item.id).await
+	cx.item_reply(200, &who, &doc.item.id).await
 }
