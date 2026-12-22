@@ -38,7 +38,7 @@ counters! {
 #[error("a sequence is 19 decimal digits")]
 pub struct InvalidSequence;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Sequence(u64);
 

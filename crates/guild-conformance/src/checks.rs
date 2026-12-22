@@ -4,7 +4,7 @@ use std::{future::Future, pin::Pin, process::Stdio, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail, ensure};
 use guild_client::{
-	Client, Held,
+	Client, Events, Heard, Held,
 	contract::{
 		ask::*,
 		common::*,
@@ -12,7 +12,9 @@ use guild_client::{
 		event::*,
 		ids::{AgentId, RuntimeId, WorkItemId, WorkspaceId},
 		lifecycle::{Cause, Status},
+		operation::EventQuery,
 		org::*,
+		request::Received,
 		runtime::*,
 		work::*,
 	},
@@ -63,6 +65,8 @@ checks! {
 	a_limit_on_children_ends_the_run
 	another_tenant_learns_nothing
 	disconnecting
+	events_over_a_stream
+	a_person_follows_a_workspace
 	nyxid_events
 }
 
@@ -718,6 +722,9 @@ async fn another_tenant_learns_nothing(kit: Arc<Kit>) -> Outcome {
 			not_found("getAgent", stranger.get_agent(id, agent).await.map(drop))?;
 			not_found("listWorkItems", stranger.list_work_items(id, work).await.map(drop))?;
 			not_found("getWorkItem", stranger.get_work_item(id, item.id.as_str()).await.map(drop))?;
+			let events = &EventQuery::default();
+			not_found("listEvents", stranger.list_events(id, events).await.map(drop))?;
+			not_found("streamEvents", stranger.stream_events(id, events).await.map(drop))?;
 			not_found("listRuns", stranger.list_runs(id, &item.id, page).await.map(drop))?;
 			not_found("listArtifacts", stranger.list_artifacts(id, &item.id, page).await.map(drop))?;
 			not_found("getRun", stranger.get_run(id, &held.run_id).await.map(drop))?;
@@ -735,6 +742,9 @@ async fn another_tenant_learns_nothing(kit: Arc<Kit>) -> Outcome {
 	let scopes = PutConnection { scopes: vec![Scope::WorkspaceRead] };
 	refused("connecting a runtime", stranger.put_connection(real, runtime, &scopes).await, E::NotFound)?;
 	refused("disconnecting it", stranger.remove_connection(real, runtime).await, E::NotFound)?;
+	let back = SeekConnection { acknowledged: Sequence::default() };
+	refused("replaying", stranger.seek_connection(real, runtime, &back, &key()).await, E::NotFound)?;
+	refused("a stream of another's runtime", stranger.stream_runtime_events(runtime).await, E::NotFound)?;
 	let after = office.person().get_run(real, &held.run_id).await?;
 	ensure!(after.state == RunState::Active, "a stranger changed the run to {:?}", after.state);
 	Ok(())
@@ -765,6 +775,108 @@ async fn disconnecting(kit: Arc<Kit>) -> Outcome {
 	let events = desk.events()?;
 	let last = events.last().context("no event arrived")?;
 	ensure!(gone(&last.body).is_some(), "`{}` arrived after the disconnection", last.subject);
+	Ok(())
+}
+
+/// The next event. None when Guild has closed the stream.
+async fn next(stream: &mut Events) -> anyhow::Result<Option<Event>> {
+	loop {
+		// An open stream says something every 15 seconds.
+		let heard = tokio::time::timeout(Duration::from_secs(20), stream.next()).await;
+		match heard.context("the stream was silent for 20 seconds")?? {
+			Some(Heard::Event(Received::Known(event))) => return Ok(Some(*event)),
+			Some(_) => {}
+			None => return Ok(None),
+		}
+	}
+}
+
+async fn read_to_offer(stream: &mut Events, item: &WorkItem) -> anyhow::Result<Vec<Event>> {
+	let mut events: Vec<Event> = vec![];
+	loop {
+		let event = next(stream).await?.context("the stream closed")?;
+		if let Some(before) = events.last() {
+			ensure!(before.sequence < event.sequence, "the stream brought {event:?} after {before:?}");
+		}
+		let found = matches!(&event.body, EventBody::WorkItemOffered(offer) if offer.work_item.id == item.id);
+		events.push(event);
+		if found {
+			return Ok(events);
+		}
+	}
+}
+
+async fn events_over_a_stream(kit: Arc<Kit>) -> Outcome {
+	let (person, client) = (&kit.person.1, &kit.runtime.1);
+	let id = &person.create_workspace(&kit.new_workspace(), &key()).await?.id;
+	let wanted = CreateRuntime {
+		name: "Conformance check".into(),
+		principal: Some(kit.runtime.0.subject.clone()),
+		visibility: None,
+		delivery: Delivery::Stream,
+	};
+	let made = person.create_runtime(&wanted, &key()).await?;
+	ensure!(made.signing_secret.is_none(), "`stream` delivery came with a signing secret");
+	let runtime = &made.runtime.id;
+	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform];
+	person.put_connection(id, runtime, &PutConnection { scopes }).await?;
+	let agent = client.put_agent(id, runtime, "worker", &agent_named("worker", &kit.person.0)).await?;
+	let task = task(Some(Assignee::Agent(agent.id)));
+
+	let mut first = client.stream_runtime_events(runtime).await?;
+	let item = person.create_work_item(id, &task, &key()).await?;
+	let events = read_to_offer(&mut first, &item).await?;
+	let through = events.last().context("no event")?.sequence;
+	let done = |stream: &Events| {
+		let stream_id = stream.stream_id().context("the answer has no `Stream-Id`")?.clone();
+		anyhow::Ok(Acknowledge { stream_id, workspace_id: id.clone(), through })
+	};
+
+	let mut second = client.stream_runtime_events(runtime).await?;
+	while let Some(event) = next(&mut first).await? {
+		ensure!(event.sequence > through, "the older stream repeats {event:?}");
+	}
+	let late = client.acknowledge_events(runtime, &done(&first)?).await;
+	refused("an acknowledgement from the closed stream", late, E::InvalidState)?;
+	ensure!(read_to_offer(&mut second, &item).await? == events, "the new stream differs from the first");
+	let connection = client.acknowledge_events(runtime, &done(&second)?).await?;
+	ensure!(connection.acknowledged == through, "the position is {:?}", connection.acknowledged);
+
+	let mut third = client.stream_runtime_events(runtime).await?;
+	let item = person.create_work_item(id, &task, &key()).await?;
+	let news = read_to_offer(&mut third, &item).await?;
+	ensure!(news.iter().all(|event| event.sequence > through), "an acknowledged event came again");
+
+	let back = SeekConnection { acknowledged: Sequence::default() };
+	client.seek_connection(id, runtime, &back, &key()).await?;
+	let late = client.acknowledge_events(runtime, &done(&third)?).await;
+	refused("an acknowledgement after a replay began", late, E::InvalidState)?;
+	let mut replay = client.stream_runtime_events(runtime).await?;
+	let again = read_to_offer(&mut replay, &item).await?;
+	ensure!(again.ends_with(&[events, news].concat()), "the replay differs from what came before");
+	Ok(())
+}
+
+async fn a_person_follows_a_workspace(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (person, id) = (office.person(), &office.workspace.id);
+	let start = EventQuery { after: Some(Sequence::default()), ..Default::default() };
+	let mut stream = person.stream_events(id, &start).await?;
+	let item = office.assign(&office.task()).await?;
+	let streamed = read_to_offer(&mut stream, &item).await?;
+	let mut query = EventQuery { limit: Some(2), ..Default::default() };
+	let mut listed = vec![];
+	while listed.len() < streamed.len() {
+		let slice = person.list_events(id, &query).await?;
+		ensure!(slice.items.len() <= 2, "a slice of 2 has {} events", slice.items.len());
+		listed.extend(slice.items);
+		query.after = Some(slice.through);
+		ensure!(slice.more || listed.len() >= streamed.len(), "the list ends before the stream");
+	}
+	ensure!(listed.starts_with(&streamed), "the list and the stream differ");
+	let after = Some(streamed[1].sequence);
+	let mut resumed = person.stream_events(id, &EventQuery { after, ..Default::default() }).await?;
+	ensure!(read_to_offer(&mut resumed, &item).await? == streamed[2..], "`after` does not go on where it says");
 	Ok(())
 }
 

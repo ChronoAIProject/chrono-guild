@@ -14,6 +14,7 @@ use crate::{
 	docs::*,
 	fault::{Fault, not_found, refuse},
 	store::{Query, Tx},
+	streams::Opening,
 	vault::new_id,
 };
 
@@ -74,6 +75,8 @@ pub struct Cx<'a> {
 	workspace_changed: bool,
 	/// Queued work items whose holds may have changed.
 	pub(crate) recheck: BTreeSet<String>,
+	/// Runtimes whose streams must look at this change.
+	pub(crate) told: BTreeSet<String>,
 }
 
 pub struct Reply {
@@ -81,15 +84,26 @@ pub struct Reply {
 	pub body: Option<String>,
 	/// The run that this reply starts. A repeat must not start it again after it ended.
 	pub run_id: Option<(WorkspaceId, RunId)>,
+	/// The reply is this stream instead of a body.
+	pub stream: Option<Opening>,
 }
 
 impl Reply {
 	pub fn json(status: u16, body: &impl Serialize) -> Result<Self, Fault> {
-		Ok(Self { status, body: Some(serde_json::to_string(body).map_err(Fault::internal)?), run_id: None })
+		Ok(Self {
+			status,
+			body: Some(serde_json::to_string(body).map_err(Fault::internal)?),
+			run_id: None,
+			stream: None,
+		})
 	}
 
 	pub fn empty() -> Self {
-		Self { status: 204, body: None, run_id: None }
+		Self { status: 204, body: None, run_id: None, stream: None }
+	}
+
+	pub fn stream(opening: Opening) -> Self {
+		Self { status: 200, stream: Some(opening), ..Self::empty() }
 	}
 }
 
@@ -104,6 +118,7 @@ impl<'a> Cx<'a> {
 			workspace: None,
 			workspace_changed: false,
 			recheck: BTreeSet::new(),
+			told: BTreeSet::new(),
 		})
 	}
 
@@ -119,6 +134,7 @@ impl<'a> Cx<'a> {
 		if let Some(workspace) = self.workspace.filter(|_| wrote) {
 			self.app.wakes.add(workspace.workspace.id.as_str());
 		}
+		self.told.iter().for_each(|runtime| self.app.wakes.add(runtime));
 		Ok(())
 	}
 

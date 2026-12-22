@@ -12,8 +12,10 @@ use crate::{
 	auth::Identity,
 	docs::RuntimeDoc,
 	fault::Fault,
+	feeds::Feeds,
 	keys::Keys,
 	store::Store,
+	streams::Places,
 	turns::Turns,
 	vault::{random, signing_secret},
 	wakes::Wakes,
@@ -33,6 +35,8 @@ pub struct App {
 	pub limiter: Limiter,
 	pub shards: Shards,
 	pub wakes: Wakes,
+	pub feeds: Feeds,
+	pub places: Places,
 	pub draining: watch::Sender<bool>,
 	pub turns: Turns,
 }
@@ -86,6 +90,8 @@ impl App {
 			limiter: Limiter::new(None, Rate { per_second: 50, burst: 200 }, 1),
 			shards: Shards::new(None, String::new()),
 			wakes: Wakes::default(),
+			feeds: Feeds::default(),
+			places: Places::default(),
 			draining: watch::Sender::new(false),
 			turns: Turns::default(),
 		}

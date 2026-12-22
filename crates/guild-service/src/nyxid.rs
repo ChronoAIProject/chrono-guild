@@ -118,6 +118,7 @@ struct Dated<C> {
 #[derive(Deserialize)]
 struct AssertionClaims {
 	sub: String,
+	exp: i64,
 	nyx_service_id: String,
 }
 
@@ -203,18 +204,22 @@ impl NyxId {
 			None => None,
 		};
 		let Some(authorization) = authorization else {
-			let subject = asserted.ok_or_else(|| refused("No NyxID token was sent."))?;
-			return Ok(Caller { subject, person_present: false, operator: false });
+			let claims = asserted.ok_or_else(|| refused("No NyxID token was sent."))?;
+			let expires = Some(claims.exp);
+			return Ok(Caller { subject: claims.sub, person_present: false, operator: false, expires });
 		};
 		let token = authorization.strip_prefix("Bearer ").ok_or_else(|| refused("Only bearer tokens count."))?;
-		let caller = self.access(token, everything.as_ref(), changes).await?;
-		if asserted.is_some_and(|subject| subject != caller.subject) {
-			return Err(refused("The two tokens name different subjects."));
+		let mut caller = self.access(token, everything.as_ref(), changes).await?;
+		if let Some(claims) = asserted {
+			if claims.sub != caller.subject {
+				return Err(refused("The two tokens name different subjects."));
+			}
+			caller.expires = caller.expires.min(Some(claims.exp));
 		}
 		Ok(caller)
 	}
 
-	async fn assertion(&self, token: &str, everything: Option<&Everything>) -> Result<String, Fault> {
+	async fn assertion(&self, token: &str, everything: Option<&Everything>) -> Result<AssertionClaims, Fault> {
 		let broken = |_| refused("The assertion is not valid.");
 		if jsonwebtoken::decode_header(token).map_err(broken)?.typ.is_some_and(|kind| kind != "JWT") {
 			return Err(refused("Only an identity assertion counts here."));
@@ -223,7 +228,7 @@ impl NyxId {
 		if claims.nyx_service_id != self.settings.service_id || claims.sub.is_empty() {
 			return Err(refused("The assertion was made for another service."));
 		}
-		Ok(claims.sub)
+		Ok(claims)
 	}
 
 	async fn access(&self, token: &str, everything: Option<&Everything>, changes: bool) -> Result<Caller, Fault> {
@@ -251,7 +256,7 @@ impl NyxId {
 			return Err(refused("NyxID says that the token no longer counts."));
 		};
 		let person_present = person && changes;
-		Ok(Caller { subject: claims.sub, person_present, operator: person && operator })
+		Ok(Caller { subject: claims.sub, person_present, operator: person && operator, expires: Some(claims.exp) })
 	}
 
 	async fn claims<C: DeserializeOwned>(

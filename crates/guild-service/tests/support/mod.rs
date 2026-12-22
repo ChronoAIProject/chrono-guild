@@ -69,6 +69,13 @@ impl Replica {
 		self.process.kill().await.unwrap();
 	}
 
+	/// Asks the process to finish, as a platform does.
+	pub async fn stop(&self) -> Outcome {
+		let id = self.process.id().ok_or("it has ended")?.to_string();
+		Command::new("kill").args(["-TERM", &id]).status().await?;
+		Ok(())
+	}
+
 	/// Whether the process has ended by itself.
 	pub fn ended(&mut self) -> bool {
 		self.process.try_wait().is_ok_and(|status| status.is_some())
@@ -356,7 +363,7 @@ impl Guild {
 		Self::with(replicas, vec![]).await
 	}
 
-	/// These settings replace the usual ones.
+	/// These settings replace the usual ones. An empty one is not set at all.
 	pub async fn with(replicas: usize, settings: Vec<(&'static str, String)>) -> Outcome<Self> {
 		let addresses = Arc::new(Mutex::new(vec![]));
 		let url = proxy(addresses.clone()).await?;
@@ -397,7 +404,9 @@ impl Guild {
 		let mut replica = self.launch()?;
 		let client = Client::new(reqwest::Client::new(), &replica.url, None);
 		let ready = async {
-			while client.get_readiness().await.is_err() {
+			// Whoever took the port meanwhile may accept a connection and never answer.
+			let once = async || tokio::time::timeout(Duration::from_secs(1), client.get_readiness()).await;
+			while !matches!(once().await, Ok(Ok(_))) {
 				if replica.ended() {
 					return false;
 				}
@@ -444,7 +453,13 @@ impl Guild {
 		// One caller does the work of many here.
 		process.env("GUILD_RATE_PER_SECOND", "100000").env("GUILD_RATE_BURST", "100000");
 		process.env("GUILD_MOCK_KEY", "test").env_remove("GOOGLE_APPLICATION_CREDENTIALS");
-		process.envs(self.settings.iter().map(|(name, value)| (name, value)));
+		for (name, value) in &self.settings {
+			if value.is_empty() {
+				process.env_remove(name)
+			} else {
+				process.env(name, value)
+			};
+		}
 		// The deployed command logs to its output. The mock has other things to say there.
 		let mut process = if self.command == "serve" {
 			process.stdout(Stdio::piped()).spawn()?
@@ -542,7 +557,11 @@ async fn proxy(addresses: Addresses) -> Outcome<String> {
 					let mut response = Response::new(Body::empty());
 					*response.status_mut() = answer.status();
 					*response.headers_mut() = answer.headers().clone();
-					*response.body_mut() = Body::from(answer.bytes().await.unwrap_or_default());
+					// Piece by piece, because an event stream has no end.
+					*response.body_mut() =
+						Body::from_stream(futures_util::stream::try_unfold(answer, async |mut answer| {
+							Ok::<_, reqwest::Error>(answer.chunk().await?.map(|chunk| (chunk, answer)))
+						}));
 					return response;
 				}
 				// A load balancer may try another replica only when the first one got nothing.

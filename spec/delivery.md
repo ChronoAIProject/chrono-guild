@@ -94,7 +94,7 @@ The URL must be HTTPS on port 443 or 8443. Guild resolves the name, refuses any 
 
 ## Streams
 
-Streams are server-sent events. Each has an `id`, an `event` with the type, and a `data` line with one event.
+Streams are server-sent events. Each has an `id`, an `event` with the type, and a `data` line with one event. In `streamEvents`, the `id` is the event's `sequence`. In `streamRuntimeEvents` it is the event's own `id`, and `Last-Event-ID` has no effect there.
 
 | Stream | For | Starts |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ Lists of events and log entries return `through` and `more`. Send `through` as `
 
 A user interface should list first and stream second. Every list has `as_of`. Start the stream with `after` set to that value and nothing is missed.
 
-Guild sends a comment line every 15 seconds to keep proxies from closing an idle stream. If 45 seconds pass without a byte, reconnect. Guild closes a stream when the caller's token expires or its access ends.
+Guild sends a comment line every 15 seconds to keep proxies from closing an idle stream. If 45 seconds pass without a byte, reconnect. Guild closes a stream when the caller's token expires or its access ends. An assertion from the NyxID proxy expires soon, so a stream that came through the proxy closes soon too. Open the next one, and nothing is missed. Guild can close a stream at other times, for example when it restarts.
 
 ## How fast
 

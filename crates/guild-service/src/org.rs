@@ -15,6 +15,7 @@ use guild_contract::{
 };
 
 use crate::{
+	background::ATTEMPT_MS,
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
@@ -349,9 +350,6 @@ pub async fn list_connections(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 
 pub async fn create_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: CreateRuntime = cx.body()?;
-	if wanted.delivery == Delivery::Stream {
-		return Err(Fault::field("/delivery/type", "This build delivers by push only"));
-	}
 	let visibility = wanted.visibility.unwrap_or(RuntimeVisibility::Private);
 	if visibility == RuntimeVisibility::Public && !cx.call().caller.operator {
 		return Err(forbidden("Only a platform administrator can create a `public` runtime."));
@@ -370,11 +368,12 @@ pub async fn create_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		created_at: cx.time(),
 		updated_at: cx.time(),
 	};
-	let secret = cx.app.new_signing_secret();
-	let secrets =
-		vec![SealedSecret { sealed: cx.app.keys.seal::<RuntimeDoc>(runtime.id.as_str(), &secret)?, expires_ms: None }];
+	let secret = matches!(runtime.delivery, Delivery::Push { .. }).then(|| cx.app.new_signing_secret());
+	let sealed = secret.iter().map(|secret| cx.app.keys.seal::<RuntimeDoc>(runtime.id.as_str(), secret));
+	let secrets = sealed.map(|sealed| Ok(SealedSecret { sealed: sealed?, expires_ms: None }));
+	let secrets = secrets.collect::<Result<_, Fault>>()?;
 	cx.tx.put(&RuntimeDoc { runtime: runtime.clone(), secrets }).await?;
-	let signing_secret = Some(IssuedSecret { secret, previous_expires_at: None });
+	let signing_secret = secret.map(|secret| IssuedSecret { secret, previous_expires_at: None });
 	Reply::json(201, &RuntimeAndSecret { runtime, signing_secret })
 }
 
@@ -423,6 +422,7 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 				created_at: cx.time(),
 			},
 			connected: true,
+			streams: runtime.delivery == Delivery::Stream,
 			closing: None,
 			batch: None,
 			failures: 0,
@@ -430,6 +430,7 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			next_attempt_ms: 0,
 		},
 	};
+	cx.told.insert(doc.connection.runtime_id.to_string());
 	let could_work = doc.connection.scopes.contains(&Scope::WorkPerform);
 	doc.connection.scopes = wanted.scopes;
 	doc.connection.revision = next(doc.connection.revision);
@@ -469,7 +470,8 @@ pub async fn remove_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Ok(Reply::empty())
 }
 
-pub async fn resume_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+/// The connection in the path, for the runtime's own principal or a signed-in admin.
+async fn managed_connection(cx: &mut Cx<'_>) -> Result<ConnectionDoc, Fault> {
 	cx.load_workspace(cx.segment("workspace_id")).await?;
 	let runtime_id: RuntimeId = cx.path_id("runtime_id")?;
 	if cx.own_runtime(&runtime_id).await.is_err() {
@@ -479,7 +481,33 @@ pub async fn resume_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.actor = Actor::Runtime(runtime_id.clone());
 	}
 	let doc: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), &runtime_id)).await?;
-	let mut doc = doc.filter(|d| d.connected).ok_or_else(not_found)?;
+	doc.filter(|d| d.connected).ok_or_else(not_found)
+}
+
+pub async fn seek_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let mut doc = managed_connection(cx).await?;
+	let wanted: SeekConnection = cx.body()?;
+	doc.connection.acknowledged = cx.position("/acknowledged", wanted.acknowledged, cx.workspace().sequence)?;
+	if doc.streams {
+		// The old stream must not acknowledge what is about to be replayed.
+		let runtime_id = doc.connection.runtime_id.clone();
+		cx.told.insert(runtime_id.to_string());
+		cx.tx.put(&StreamDoc { runtime_id, open: None }).await?;
+	}
+	doc.batch = None;
+	// An attempt may be running, and no other may start before it ends.
+	doc.next_attempt_ms = doc.next_attempt_ms.min(cx.now_ms() + ATTEMPT_MS);
+	doc.failures = 0;
+	doc.failing_since_ms = None;
+	if doc.connection.delivery_state == DeliveryState::Retrying {
+		doc.connection.delivery_state = DeliveryState::Healthy;
+	}
+	cx.tx.put(&doc).await?;
+	Reply::json(200, &doc.connection)
+}
+
+pub async fn resume_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let mut doc = managed_connection(cx).await?;
 	let suspended = doc.connection.delivery_state == DeliveryState::Suspended;
 	doc.next_attempt_ms = 0;
 	doc.failures = 0;

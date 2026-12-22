@@ -83,7 +83,7 @@ impl Cx<'_> {
 	}
 
 	/// A work item that a request names. One that the caller may not see looks like one that is not there.
-	async fn seen(&mut self, who: &Who, id: &WorkItemId, field: &str) -> Result<ItemDoc, Fault> {
+	pub async fn seen(&mut self, who: &Who, id: &WorkItemId, field: &str) -> Result<ItemDoc, Fault> {
 		let missing = || Fault::field(field, "is not a work item you can see");
 		let doc =
 			self.item(id).await.map_err(|fault| if matches!(fault, Fault::Refused(_)) { missing() } else { fault })?;

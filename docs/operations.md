@@ -116,9 +116,13 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 **Wake-ups.** After a commit, the replica publishes the workspace id and nothing else. The replica that holds the workspace's shard reads the new events from MongoDB and sends them. If no other replica holds the shard at that moment, or nobody else heard it, the replica that wrote does this itself. Every 15 seconds, and after each reconnect, a replica also looks at everything in its share. A lost message delays an event and cannot lose it.
 
-**Stream fan-out.** A replica reads each new event once and gives it to all its own streams for that workspace. Decision 10 plans to read it from a short stream in Valkey, and from MongoDB when a number is missing.
+**Stream fan-out.** After a commit, each replica hears that a workspace has something new. It reads the new events once from MongoDB and gives them to all its own streams for that workspace. It keeps the last 256 in memory. A stream that is further behind reads for itself. If no signals arrive, because Valkey is away, a replica with open streams looks once a second. Decision 10 plans to read from a short stream in Valkey instead, and from MongoDB when a number is missing.
 
-**Presence.** A runtime's open stream writes a key that names its replica and expires after 45 seconds. A new stream replaces it and tells the old replica to close. If two are open for a moment, the runtime gets repeats, which it must accept anyway.
+**One stream for each runtime.** MongoDB holds the id of the runtime's current stream. A new stream replaces the id and tells every replica, and the one that has the older stream closes it. An acknowledgement counts only with the current id, whatever Valkey does. If two are open for a moment, the runtime gets repeats, which it must accept anyway.
+
+**Rights of open streams.** Nothing is sent on a check that is older than 4 seconds. The check asks who the caller is, with the remembered sign-in, and reads their rights from MongoDB. An event that can change rights leads to a new check before anything after it is sent. While MongoDB or NyxID is away, a stream stays open and sends nothing.
+
+**Stopping a replica** closes its streams at once, and each client opens another one elsewhere. One caller can have 100 open streams on a replica. A reader that takes nothing for 30 seconds loses its stream.
 
 **Background work.** Work is split into 64 shards. A replica holds a shard through a key with a TTL of 15 seconds, renews it every 5 and releases it on shutdown. After a crash, the others take over within 20 seconds. A replica that does not know what it holds does everything. A replica that is asked to stop gives its shards back at once. It still announces the events of the requests that it finishes, and it waits for its running pushes before it ends.
 
@@ -139,7 +143,7 @@ A command may take 100 ms, and a rate limit check 50 ms. After 5 failures in 10 
 | Rate limits | Each replica that lost Valkey enforces the limit divided by the configured highest number of replicas. Limiting never stops. The others go on with the shared count, so a caller who reaches both kinds can get up to the limit times one plus the share of replicas that lost it. This also happens for a single request when Valkey needs more than 50 ms for it. A caller can never get more than twice the limit | Some callers get `rate_limited` early |
 | Caches | Ask NyxID, with one question at a time for each key in a replica | Slower answers |
 | Wake-ups | The replica that wrote also sends. The 15-second check continues | Nothing for push |
-| Presence | None. An older stream stays open until it ends by itself | Repeated events |
+| Streams | Each replica looks for new events once a second. An older stream of a runtime closes within 15 seconds, because it looks by itself | Events arrive up to a second later, and some twice |
 | Background work | Every replica does everything. The MongoDB conditions above decide | More database load |
 
 If Valkey is empty after a restart, caches fill again, shards are taken again and each rate limit allows one extra burst. After any reconnect, a replica checks MongoDB at once for events it may have missed.
@@ -171,6 +175,8 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_key_service_calls_total`, by call and result | Calls to the cloud key service |
 | `guild_older_keys_needed` | 1 while a stored value or data key needs a key other than the current one |
 | `guild_shards_held` | How background work is split |
-| `guild_commit_to_send_seconds` | The delivery target |
+| `guild_commit_to_send_seconds` | The delivery target for pushes |
+| `guild_commit_to_stream_seconds` | The same for streams. Events from before a stream opened count too, so look at it together with reconnects |
+| `guild_open_streams` | Open streams on this replica |
 
 Alert when `guild_valkey_up` is 0 for 1 minute, when `guild_identity_checks_total` with the result `silent` rises for 5 minutes, and when the delivery target is missed for 10 minutes.

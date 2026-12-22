@@ -5,7 +5,9 @@ pub mod auth;
 pub mod background;
 mod cx;
 mod docs;
+mod events;
 mod fault;
+mod feeds;
 pub mod http;
 mod identity;
 pub mod keys;
@@ -17,6 +19,7 @@ mod reindex;
 #[cfg(feature = "mock")]
 pub mod sample;
 pub mod store;
+mod streams;
 mod turns;
 pub mod vault;
 mod wakes;

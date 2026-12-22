@@ -135,6 +135,14 @@ impl Shards {
 		valkey.ask(crate::LIMIT, async |c| call.invoke_async::<usize>(c).await).await.is_ok_and(|heard| heard > 1)
 	}
 
+	/// Tells the open streams on every replica. A lost signal delays them until they look by themselves.
+	pub async fn tell_streams(&self, name: &str) {
+		let Some(valkey) = &self.valkey else { return };
+		let channel = valkey.streams_channel();
+		let publish = async |c: &mut _| redis::cmd("PUBLISH").arg(channel).arg(name).query_async::<i64>(c).await;
+		let _ = valkey.ask(crate::LIMIT, publish).await;
+	}
+
 	/// Lets the others take over at once instead of after the time limit. Do not renew after this.
 	pub async fn leave(&self) {
 		let Some(valkey) = &self.valkey else { return };

@@ -9,9 +9,8 @@ use std::{
 };
 
 use guild_contract::{
-	event::{Event, EventBody},
-	ids::DeliveryId,
-	runtime::{Delivery, DeliveryState, Scope},
+	ids::{DeliveryId, Id, RuntimeId},
+	runtime::{Delivery, DeliveryState},
 	signing::{ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER},
 	work::RunState,
 };
@@ -38,6 +37,8 @@ use crate::{
 
 const TICK: Duration = Duration::from_millis(250);
 const SWEEP: Duration = Duration::from_secs(15);
+/// How often streams look for new events while no signal from another replica can arrive.
+const DEAF: Duration = Duration::from_secs(1);
 const RENEW: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 100;
 /// How long a step may keep its turn when the database is silent.
@@ -45,7 +46,7 @@ const LONGEST_STEP: Duration = Duration::from_secs(12);
 const BATCH_BYTES: usize = 1 << 20;
 const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
 /// While an attempt runs, nobody else may start one. Longer than the attempt can take.
-const ATTEMPT_MS: i64 = 12_000;
+pub const ATTEMPT_MS: i64 = 12_000;
 const SUSPEND_AFTER_MS: i64 = 24 * 3_600_000;
 const LONGEST_RETRY_AFTER: u64 = 3600;
 
@@ -58,6 +59,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	let mut retry = interval(TICK);
 	let mut sweep = interval(SWEEP);
 	let mut renew = interval(RENEW);
+	let mut deaf = interval(DEAF);
 	app.shards.renew().await;
 	let clock = tokio::spawn(watch_clock(app.clone()));
 	tokio::spawn(crate::identity::watch_clears(app.clone()));
@@ -75,19 +77,27 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 		tokio::select! {
 			workspaces = app.wakes.take() => announce(&app, &sender, workspaces).await,
 			signal = next_signal(&mut signals), if !leaving => match signal {
-				Signal::Workspace(workspace) if !elsewhere(&app, &workspace) => {
-					report("push", push(&app, &sender, Due::In(&workspace)).await);
+				Signal::Workspace(workspace) => {
+					app.feeds.tell(&workspace);
+					if !elsewhere(&app, &workspace) {
+						report("push", push(&app, &sender, Due::In(&workspace)).await);
+					}
 				}
-				Signal::Workspace(_) => {}
+				Signal::Streams(name) => app.feeds.tell(&name),
 				Signal::Shards => if app.shards.renew().await { sweep.reset_immediately() },
 				// It may have missed that another replica gave shards back.
 				Signal::Connected => {
+					app.feeds.tell_all();
 					app.shards.renew().await;
 					sweep.reset_immediately();
 				}
 			},
 			_ = retry.tick(), if !leaving => report("retry", push(&app, &sender, Due::Again).await),
-			_ = sweep.tick(), if !leaving => report("sweep", push(&app, &sender, Due::Any).await),
+			_ = sweep.tick(), if !leaving => {
+				app.feeds.tell_all();
+				report("sweep", push(&app, &sender, Due::Any).await);
+			}
+			_ = deaf.tick(), if !leaving && app.valkey.as_ref().is_some_and(|v| !v.hears()) => app.feeds.tell_all(),
 			_ = renew.tick(), if !leaving => if app.shards.renew().await { sweep.reset_immediately() },
 			() = drained(&mut draining), if !leaving => {
 				leaving = true;
@@ -105,9 +115,16 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 
 /// Gets new events of these workspaces on their way.
 async fn announce(app: &Shared, sender: &Sender, workspaces: BTreeSet<String>) {
-	for workspace in workspaces {
-		if !handed_over(app, &workspace).await {
-			report("push", push(app, sender, Due::In(&workspace)).await);
+	for name in workspaces {
+		app.feeds.tell(&name);
+		if name.starts_with(RuntimeId::PREFIX) {
+			app.shards.tell_streams(&name).await;
+		} else if !elsewhere(app, &name) {
+			let ((), pushed) = tokio::join!(app.shards.tell_streams(&name), push(app, sender, Due::In(&name)));
+			report("push", pushed);
+		// If nobody may have heard it, this one does the work itself.
+		} else if !app.shards.tell(&name).await {
+			report("push", push(app, sender, Due::In(&name)).await);
 		}
 	}
 }
@@ -150,12 +167,6 @@ async fn next_signal(signals: &mut Option<UnboundedReceiver<Signal>>) -> Signal 
 /// Whether the workspace's shard is known to belong to another replica, or to none yet.
 fn elsewhere(app: &Shared, workspace: &str) -> bool {
 	app.shards.held().is_some_and(|held| !held.contains(&guild_valkey::shard_of(workspace)))
-}
-
-/// Tells the replica that holds the workspace's shard. If nobody may have heard it, this one does the
-/// work itself.
-async fn handed_over(app: &Shared, workspace: &str) -> bool {
-	elsewhere(app, workspace) && app.shards.tell(workspace).await
 }
 
 /// Narrows a search to this replica's share.
@@ -372,10 +383,7 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	let position = String::from(doc.connection.acknowledged);
 	let after = Query::default().is("workspace", workspace.as_str()).after(Some(within(workspace, position)));
 	let events: Vec<EventDoc> = cx.tx.find(after.limit(AT_ONCE)).await?;
-	let agents = Query::default().is("runtime", within(workspace, &doc.connection.runtime_id));
-	let agents: Vec<AgentDoc> = cx.tx.find(agents).await?;
-	let mut own: BTreeSet<String> = agents.into_iter().map(|d| d.agent.id.to_string()).collect();
-	own.insert(doc.connection.runtime_id.to_string());
+	let sight = cx.sight_of_runtime(&doc.connection).await?;
 	let most = max_batch.map_or(AT_ONCE, |n| n as usize);
 	let (mut bodies, mut size, mut through) = (Vec::new(), 2, None);
 	let mut oldest = None;
@@ -384,7 +392,7 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 			break;
 		}
 		let sequence = event.event.sequence;
-		if let Some(event) = seen_by(event, &own, &doc.connection.scopes) {
+		if let Some(event) = sight.of(&event) {
 			let body = serde_json::to_string(&event).map_err(Fault::internal)?;
 			if bodies.len() == most || !bodies.is_empty() && size + body.len() + 1 > BATCH_BYTES {
 				break;
@@ -395,7 +403,14 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 		}
 		through = Some(sequence);
 	}
-	let Some(through) = through else { return Ok(Next::Nothing) };
+	let Some(through) = through else {
+		if doc.next_attempt_ms > 0 {
+			doc.next_attempt_ms = 0;
+			cx.tx.put(&doc).await?;
+			cx.commit().await?;
+		}
+		return Ok(Next::Nothing);
+	};
 	if bodies.is_empty() {
 		doc.batch = None;
 		doc.connection.acknowledged = through;
@@ -417,18 +432,6 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	Ok(Next::Send(Ready { url, batch, runtime: runtime_id, secrets }))
 }
 
-/// Drops an event that this runtime may not see, and hides other runtimes' agents from an offer.
-fn seen_by(doc: EventDoc, own: &BTreeSet<String>, scopes: &[Scope]) -> Option<Event> {
-	if !scopes.contains(&Scope::WorkspaceRead) && doc.visible_to.is_disjoint(own) {
-		return None;
-	}
-	let mut event = doc.event;
-	if let EventBody::WorkItemOffered(offer) = &mut event.body {
-		offer.candidates.retain(|c| own.contains(party_id(c)));
-	}
-	Some(event)
-}
-
 /// Records how an attempt ended, unless something newer replaced the batch meanwhile.
 async fn settle(
 	app: &Shared,
@@ -440,7 +443,15 @@ async fn settle(
 	for _ in 0..10 {
 		let mut cx = Cx::begin(app, None).await?;
 		let Some(mut doc) = cx.tx.get::<ConnectionDoc>(key).await? else { return Ok(false) };
-		let Some(batch) = doc.batch.clone().filter(|b| b.id == *id) else { return Ok(true) };
+		let Some(batch) = doc.batch.clone().filter(|b| b.id == *id) else {
+			if doc.batch.is_none() && doc.next_attempt_ms > 0 {
+				// The position moved during this attempt, and now the next one may start.
+				doc.next_attempt_ms = 0;
+				cx.tx.put(&doc).await?;
+				cx.commit().await?;
+			}
+			return Ok(true);
+		};
 		if accepted {
 			doc.connection.acknowledged = batch.through;
 			doc.connection.last_acknowledged_at = Some(cx.time());

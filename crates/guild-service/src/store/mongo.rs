@@ -41,7 +41,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("members", &["workspace", "id", "subject", INDEX_VERSION]),
 	("runtimes", &["for", INDEX_VERSION, SEALED]),
 	("replays", &[SEALED]),
-	("connections", &["runtime", "deliver", "open", "retry"]),
+	("connections", &["runtime", "deliver", "open", "retry", "stream"]),
 	("agents", &["workspace", "runtime", "external", "owner"]),
 	(
 		"work_items",

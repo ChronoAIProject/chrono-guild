@@ -1,0 +1,360 @@
+//! Open event streams. One task for each stream reads what is new, checks what the caller may see and
+//! hands it to the connection. It keeps only positions, so a stream can end at any moment without loss.
+
+use std::{
+	collections::{BTreeMap, HashMap},
+	sync::{Arc, Mutex},
+	time::{Duration, Instant},
+};
+
+use axum::body::{Body, Bytes};
+use guild_contract::{error::ErrorCode, event::Event, ids::*};
+use tokio::sync::mpsc;
+
+use crate::{
+	app::Shared,
+	background::{drained, in_time, interval},
+	cx::{Call, Cx},
+	docs::*,
+	events::{Sight, changes_rights, is_about},
+	fault::{Fault, not_found, refuse},
+	feeds::{AT_ONCE, Feed},
+	store::Query,
+	wakes::Wakes,
+};
+
+/// Keeps proxies from closing a stream on which nothing happens.
+const COMMENT: Duration = Duration::from_secs(15);
+/// Nothing is sent on a check that is older. A withdrawn right ends within 5 seconds.
+const FRESH: Duration = Duration::from_secs(4);
+/// How long a reader may take nothing before its stream ends.
+const SLOWEST: Duration = Duration::from_secs(30);
+/// How often a connection notes that its stream is open.
+const SEEN: Duration = Duration::from_secs(60);
+const RETRY: Duration = Duration::from_secs(1);
+/// For one caller on one replica.
+const MOST: usize = 100;
+
+pub enum Opening {
+	Workspace { id: WorkspaceId, after: u64, item: Option<WorkItemId> },
+	Runtime { id: RuntimeId, stream_id: StreamId },
+}
+
+impl Opening {
+	fn name(&self) -> &str {
+		match self {
+			Self::Workspace { id, .. } => id.as_str(),
+			Self::Runtime { id, .. } => id.as_str(),
+		}
+	}
+}
+
+/// How many streams each caller has open here.
+#[derive(Default)]
+pub struct Places(Mutex<HashMap<String, usize>>);
+
+pub struct Place {
+	app: Shared,
+	subject: String,
+}
+
+impl Place {
+	pub fn take(app: &Shared, subject: &str) -> Result<Self, Fault> {
+		let mut open = app.places.0.lock().expect("no holder panics");
+		let count = open.entry(subject.to_owned()).or_default();
+		if *count == MOST {
+			return Err(refuse(ErrorCode::RateLimited, "This caller has too many open streams."));
+		}
+		*count += 1;
+		metrics::gauge!("guild_open_streams").increment(1);
+		Ok(Self { app: app.clone(), subject: subject.to_owned() })
+	}
+}
+
+impl Drop for Place {
+	fn drop(&mut self) {
+		metrics::gauge!("guild_open_streams").decrement(1);
+		let mut open = self.app.places.0.lock().expect("no holder panics");
+		if let Some(count) = open.get_mut(&self.subject) {
+			*count -= 1;
+			if *count == 0 {
+				open.remove(&self.subject);
+			}
+		}
+	}
+}
+
+struct Stream {
+	app: Shared,
+	call: Call,
+	opening: Opening,
+	bell: Arc<Wakes>,
+	/// By workspace.
+	lines: BTreeMap<String, Line>,
+	/// When the caller was last known to be who they say, and this stream the current one.
+	checked: Option<Instant>,
+	seen: Option<Instant>,
+	out: mpsc::Sender<Bytes>,
+}
+
+struct Line {
+	feed: Arc<Feed>,
+	position: u64,
+	look: Option<Look>,
+}
+
+/// What the caller may see, as the database said at one moment.
+struct Look {
+	sight: Sight,
+	at: Instant,
+	/// The newest event at that moment.
+	newest: u64,
+	/// Nothing up to here is for this runtime, because it acknowledged it or was connected later.
+	from: u64,
+	/// The event that records a disconnection. Nothing after it is for this runtime.
+	last: Option<u64>,
+}
+
+/// Follows until the caller leaves, their token expires, their access ends, or this replica stops.
+pub fn start(app: Shared, call: Call, opening: Opening, place: Place) -> Body {
+	let (out, chunks) = mpsc::channel(1);
+	tokio::spawn(async move {
+		let _place = place;
+		let (operation, request_id) = (call.operation.id, call.request_id.clone());
+		let expires = call.caller.expires;
+		let mut draining = app.draining.subscribe();
+		let closed = out.clone();
+		let mut stream =
+			Stream { bell: Arc::default(), lines: BTreeMap::new(), checked: None, seen: None, app, call, opening, out };
+		let why = tokio::select! {
+			fault = stream.follow() => match fault {
+				Fault::Refused(refusal) => refusal.code.as_str(),
+				Fault::Internal(why) => {
+					tracing::error!(operation, request_id, why, "a stream failed");
+					"internal"
+				}
+				_ => "unavailable",
+			},
+			() = expiry(expires) => "expired",
+			() = drained(&mut draining) => "draining",
+			() = closed.closed() => "left",
+		};
+		tracing::info!(operation, request_id, why, "a stream ended");
+	});
+	let chunks = futures_util::stream::unfold(chunks, async |mut chunks| {
+		let chunk = chunks.recv().await?;
+		Some((Ok::<_, std::convert::Infallible>(chunk), chunks))
+	});
+	Body::from_stream(chunks)
+}
+
+async fn expiry(at: Option<i64>) {
+	let Some(at) = at else { return std::future::pending().await };
+	loop {
+		let left = at.saturating_mul(1000).saturating_sub(jiff::Timestamp::now().as_millisecond());
+		let Some(left) = u64::try_from(left).ok().filter(|left| *left > 0) else { return };
+		// In short steps, because the clock of the machine can be set.
+		tokio::time::sleep(Duration::from_millis(left.min(60_000))).await;
+	}
+}
+
+/// Whether it can work a moment later. If not, the stream ends.
+fn passes(fault: &Fault) -> bool {
+	match fault {
+		Fault::Conflict | Fault::Unreachable | Fault::Limited(_) => true,
+		Fault::Refused(refusal) => matches!(refusal.code, ErrorCode::Unavailable | ErrorCode::IdentityUnavailable),
+		Fault::Internal(_) => false,
+	}
+}
+
+fn sse(id: &str, kind: &str, data: &str) -> String {
+	format!("id: {id}\nevent: {kind}\ndata: {data}\n\n")
+}
+
+impl Stream {
+	async fn follow(&mut self) -> Fault {
+		match &self.opening {
+			Opening::Workspace { id, after, .. } => {
+				let (id, after) = (id.to_string(), *after);
+				self.add(id, after);
+			}
+			Opening::Runtime { id, .. } => drop(self.app.feeds.follow(id.as_str(), &self.bell)),
+		}
+		let bell = self.bell.clone();
+		let mut comment = interval(COMMENT);
+		loop {
+			let done = tokio::select! {
+				_ = comment.tick() => match self.check().await {
+					Err(fault) if !passes(&fault) => Err(fault),
+					checked => {
+						if checked.is_err() {
+							self.bell.add(self.opening.name());
+						}
+						self.send(": open\n\n".into()).await
+					}
+				},
+				names = bell.take() => self.answer(names).await,
+			};
+			if let Err(fault) = done {
+				return fault;
+			}
+		}
+	}
+
+	async fn answer(&mut self, names: std::collections::BTreeSet<String>) -> Result<(), Fault> {
+		for name in names {
+			let done = match &self.opening {
+				Opening::Runtime { id, .. } if name == id.as_str() => self.check().await,
+				_ => self.pass_on(&name).await,
+			};
+			match done {
+				Err(fault) if passes(&fault) => {
+					tokio::time::sleep(RETRY).await;
+					self.bell.add(&name);
+				}
+				other => other?,
+			}
+		}
+		Ok(())
+	}
+
+	fn add(&mut self, workspace: String, position: u64) {
+		if !self.lines.contains_key(&workspace) {
+			let feed = self.app.feeds.follow(&workspace, &self.bell);
+			self.bell.add(&workspace);
+			self.lines.insert(workspace, Line { feed, position, look: None });
+		}
+	}
+
+	/// Asks again who the caller is, and which workspaces the runtime is connected to.
+	async fn check(&mut self) -> Result<(), Fault> {
+		let started = Instant::now();
+		self.app.identity.verify(&self.call.headers, false).await?;
+		if let Opening::Runtime { id, stream_id } = &self.opening {
+			let due = self.seen.is_none_or(|at| at.elapsed() > SEEN);
+			let connections = in_time(async {
+				let mut cx = Cx::begin(&self.app, Some(&self.call)).await?;
+				cx.own_runtime(id).await?;
+				let current: Option<StreamDoc> = cx.tx.get(id.as_str()).await?;
+				if current.and_then(|d| d.open).as_ref() != Some(stream_id) {
+					return Err(refuse(ErrorCode::InvalidState, "Another stream took over."));
+				}
+				let mut connections: Vec<ConnectionDoc> =
+					cx.tx.find(Query::default().is("stream", id.as_str())).await?;
+				for doc in connections.iter_mut().filter(|_| due) {
+					doc.connection.last_seen_at = Some(cx.time());
+					cx.tx.put(doc).await?;
+				}
+				cx.commit().await?;
+				Ok(connections)
+			})
+			.await?;
+			if due {
+				self.seen = Some(started);
+			}
+			for doc in connections {
+				self.add(doc.connection.workspace_id.to_string(), doc.connection.acknowledged.get());
+			}
+		}
+		self.checked = Some(started);
+		Ok(())
+	}
+
+	/// What the caller may see now. None if nothing in this workspace is for them any more.
+	async fn look(&self, workspace: &str) -> Result<Option<Look>, Fault> {
+		let at = Instant::now();
+		in_time(async {
+			let mut cx = Cx::begin(&self.app, Some(&self.call)).await?;
+			let (sight, from, last) = match &self.opening {
+				Opening::Workspace { .. } => {
+					let who = cx.enter().await?;
+					(cx.sight(&who).await?, 0, None)
+				}
+				Opening::Runtime { id, .. } => {
+					cx.load_workspace(workspace).await?;
+					let doc: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), id)).await?;
+					let doc = doc.ok_or_else(not_found)?;
+					if !doc.connected && doc.closing.is_none() {
+						return Ok(None);
+					}
+					let sight = cx.sight_of_runtime(&doc.connection).await?;
+					(sight, doc.connection.acknowledged.get(), doc.closing.map(|last| last.get()))
+				}
+			};
+			let newest = cx.workspace().sequence;
+			cx.commit().await?;
+			Ok(Some(Look { sight, at, newest, from, last }))
+		})
+		.await
+	}
+
+	/// Sends the next events of one workspace.
+	async fn pass_on(&mut self, workspace: &str) -> Result<(), Fault> {
+		let Some(line) = self.lines.get(workspace) else { return Ok(()) };
+		let found = line.feed.after(&self.app, workspace, line.position).await?;
+		let Some(newest) = found.last().map(|doc| doc.event.sequence.get()) else { return Ok(()) };
+		if self.checked.is_none_or(|at| at.elapsed() > FRESH) {
+			self.check().await?;
+		}
+		let changed = found.iter().rev().find(|doc| changes_rights(&doc.event.body));
+		let changed = changed.map_or(0, |doc| doc.event.sequence.get());
+		let look = self.lines.get(workspace).and_then(|line| line.look.as_ref());
+		if look.is_none_or(|look| look.at.elapsed() > FRESH || look.newest < changed) {
+			let look = self.look(workspace).await?;
+			if look.is_none() {
+				self.lines.remove(workspace);
+				return Ok(());
+			}
+			if let Some(line) = self.lines.get_mut(workspace) {
+				line.look = look;
+			}
+		}
+		let Some(look) = self.lines.get(workspace).and_then(|line| line.look.as_ref()) else { return Ok(()) };
+		let mut text = String::new();
+		let mut reached = None;
+		for doc in &found {
+			let sequence = doc.event.sequence.get();
+			if look.last.is_some_and(|last| sequence > last) {
+				break;
+			}
+			reached = Some(sequence);
+			if let Some(event) = look.sight.of(doc).filter(|event| sequence > look.from && self.wants(event)) {
+				text.push_str(&self.frame(&event)?);
+			}
+		}
+		if !text.is_empty() {
+			self.send(text).await?;
+		}
+		if let (Some(line), Some(reached)) = (self.lines.get_mut(workspace), reached) {
+			line.position = reached;
+			if reached == newest && found.len() == AT_ONCE {
+				self.bell.add(workspace);
+			}
+		}
+		Ok(())
+	}
+
+	fn wants(&self, event: &Event) -> bool {
+		match &self.opening {
+			Opening::Workspace { item: Some(item), .. } => is_about(&event.body, item),
+			_ => true,
+		}
+	}
+
+	fn frame(&self, event: &Event) -> Result<String, Fault> {
+		let data = serde_json::to_value(event).map_err(Fault::internal)?;
+		let kind = data["type"].as_str().unwrap_or_default();
+		let waited = jiff::Timestamp::now().as_millisecond().abs_diff(event.time.0.as_millisecond());
+		metrics::histogram!("guild_commit_to_stream_seconds").record(Duration::from_millis(waited));
+		Ok(match &self.opening {
+			Opening::Workspace { .. } => sse(&String::from(event.sequence), kind, &data.to_string()),
+			// Sequences of several workspaces say nothing next to each other.
+			Opening::Runtime { .. } => sse(event.id.as_str(), kind, &data.to_string()),
+		})
+	}
+
+	async fn send(&self, text: String) -> Result<(), Fault> {
+		let sent = tokio::time::timeout(SLOWEST, self.out.send(text.into())).await;
+		sent.ok().and_then(Result::ok).ok_or_else(|| refuse(ErrorCode::InvalidState, "The reader takes nothing."))
+	}
+}

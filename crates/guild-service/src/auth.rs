@@ -17,6 +17,8 @@ pub struct Caller {
 	pub person_present: bool,
 	/// A platform administrator.
 	pub operator: bool,
+	/// When the first of the caller's tokens expires, in seconds since 1970.
+	pub expires: Option<i64>,
 }
 
 pub enum Identity {
@@ -67,7 +69,7 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	};
 	let Some(authorization) = text("authorization") else {
 		let subject = assertion.ok_or_else(|| unauthenticated("No NyxID token was sent."))?;
-		return Ok(Caller { subject: subject.to_owned(), person_present: false, operator: false });
+		return Ok(Caller { subject: subject.to_owned(), person_present: false, operator: false, expires: None });
 	};
 	let token = authorization.strip_prefix("Bearer ").unwrap_or_default();
 	let (subject, person_present) = match (token.strip_prefix("dev-person-"), token.strip_prefix("dev-service-")) {
@@ -81,5 +83,5 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	if assertion.is_some_and(|other| other != subject) {
 		return Err(unauthenticated("The two tokens name different subjects."));
 	}
-	Ok(Caller { subject: subject.to_owned(), person_present, operator: person_present })
+	Ok(Caller { subject: subject.to_owned(), person_present, operator: person_present, expires: None })
 }

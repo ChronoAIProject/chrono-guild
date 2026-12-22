@@ -118,6 +118,9 @@ pub struct SealedSecret {
 pub struct ConnectionDoc {
 	pub connection: Connection,
 	pub connected: bool,
+	/// The runtime takes its events from a stream, so nothing is pushed.
+	#[serde(default)]
+	pub streams: bool,
 	/// The event that records the disconnection. Delivery goes on until the runtime has it.
 	pub closing: Option<Sequence>,
 	/// Stored before the first attempt, so that every attempt sends the same bytes.
@@ -237,6 +240,13 @@ impl OutageDoc {
 	pub const KEY: &str = "all";
 }
 
+/// Names the one stream of a runtime that may acknowledge. None after a replay or skip closed it.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StreamDoc {
+	pub runtime_id: RuntimeId,
+	pub open: Option<StreamId>,
+}
+
 /// A key that seals values, wrapped by a key provider. The ids sort by age.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DataKeyDoc {
@@ -266,6 +276,10 @@ const CLEAR_KEPT_MS: i64 = 7 * 24 * 3_600_000;
 impl ConnectionDoc {
 	fn may_deliver(&self) -> bool {
 		(self.connected || self.closing.is_some()) && self.connection.delivery_state != DeliveryState::Suspended
+	}
+
+	fn may_push(&self) -> bool {
+		self.may_deliver() && !self.streams
 	}
 }
 
@@ -347,9 +361,10 @@ docs! {
 	];
 	ConnectionDoc "connections", |d| within(&d.connection.workspace_id, &d.connection.runtime_id), [
 		"runtime" => d.connected.then(|| d.connection.runtime_id.as_str()),
-		"deliver" => d.may_deliver().then(|| d.connection.workspace_id.as_str()),
-		"open" => d.may_deliver().then_some(1),
-		"retry" => (d.may_deliver() && d.batch.is_some()).then_some(d.next_attempt_ms),
+		"deliver" => d.may_push().then(|| d.connection.workspace_id.as_str()),
+		"open" => d.may_push().then_some(1),
+		"retry" => (d.may_push() && (d.batch.is_some() || d.next_attempt_ms > 0)).then_some(d.next_attempt_ms),
+		"stream" => (d.streams && d.may_deliver()).then(|| d.connection.runtime_id.as_str()),
 		"shard" => [shard(&d.connection.workspace_id)],
 		"workspace" => d.connected.then(|| d.connection.workspace_id.as_str())
 	];
@@ -398,6 +413,7 @@ docs! {
 		"expires" => [Scalar::Time(d.created_ms + REPLAY_MS)]
 	];
 	OutageDoc "outages", |_d| Self::KEY.to_owned(), [];
+	StreamDoc "streams", |d| d.runtime_id.to_string(), [];
 	DataKeyDoc "data_keys", |d| d.id.clone(), [];
 	ClearDoc "identity_clears", |d| d.key.clone(), [
 		"unfinished" => (!d.done).then_some(1),

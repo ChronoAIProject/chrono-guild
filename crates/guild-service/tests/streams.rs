@@ -1,0 +1,565 @@
+//! Events that arrive over an open stream, on real replicas.
+
+mod support;
+
+use std::{
+	collections::BTreeSet,
+	time::{Duration, Instant},
+};
+
+use guild_client::{
+	Client, Events, Heard,
+	contract::{
+		error::ErrorCode,
+		event::{Event, EventBody},
+		operation::EventQuery,
+		org::*,
+		request::Received,
+		runtime::*,
+	},
+};
+use support::{nyxid::NyxId, *};
+
+/// Says where the stream was silent.
+#[track_caller]
+fn next(stream: &mut Events, seconds: u64) -> impl Future<Output = Outcome<Option<Event>>> {
+	let place = std::panic::Location::caller();
+	let wait = async {
+		loop {
+			match stream.next().await? {
+				Some(Heard::Event(Received::Known(event))) => return Outcome::Ok(Some(*event)),
+				Some(Heard::Event(other)) => return Err(format!("{other:?}").into()),
+				Some(Heard::Alive) => {}
+				None => return Ok(None),
+			}
+		}
+	};
+	async move {
+		let heard = tokio::time::timeout(Duration::from_secs(seconds), wait).await;
+		heard.map_err(|_| format!("the stream is silent for {seconds} s at {place}"))?
+	}
+}
+
+/// Reads until this event has arrived, and returns all.
+async fn read_to(stream: &mut Events, last: u64) -> Outcome<Vec<Event>> {
+	let mut events = vec![];
+	while events.last().is_none_or(|event: &Event| event.sequence.get() < last) {
+		events.push(next(stream, 20).await?.ok_or("the stream closed")?);
+	}
+	Ok(events)
+}
+
+/// Whether the stream ends without another event.
+async fn closes(stream: &mut Events, seconds: u64) -> Outcome<bool> {
+	Ok(matches!(next(stream, seconds).await, Ok(None)))
+}
+
+async fn open(guild: &Guild) -> Outcome<Office> {
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	Office::open_as(callers, Delivery::Stream, 1, 5).await
+}
+
+fn runtime(guild: &Guild, replica: usize) -> Client {
+	client(&guild.replicas[replica].url, "dev-service-svc")
+}
+
+fn person(guild: &Guild, replica: usize) -> Client {
+	client(&guild.replicas[replica].url, "dev-person-alice")
+}
+
+async fn newest(guild: &Guild) -> Outcome<u64> {
+	Ok(guild.all("workspaces").await?[0]["sequence"].as_u64().ok_or("no sequence")?)
+}
+
+fn acknowledge(office: &Office, stream: &Events, event: &Event) -> Acknowledge {
+	Acknowledge {
+		stream_id: stream.stream_id().unwrap().clone(),
+		workspace_id: office.workspace.id.clone(),
+		through: event.sequence,
+	}
+}
+
+fn offers(events: &[Event]) -> Vec<String> {
+	let offered = events.iter().filter(|event| matches!(event.body, EventBody::WorkItemOffered(_)));
+	offered.map(|event| event.subject.clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_on_one_replica_brings_what_the_other_stores() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	assert_eq!(office.secret, "", "a stream needs no signing secret");
+	for (here, there) in [(0, 1), (1, 0)] {
+		let mut stream = runtime(&guild, here).stream_runtime_events(&office.runtime_id).await?;
+		read_to(&mut stream, newest(&guild).await?).await?;
+		let mut slowest = Duration::ZERO;
+		for _ in 0..20 {
+			let started = Instant::now();
+			let item = person(&guild, there).create_work_item(&office.workspace.id, &office.task(0), &random()).await?;
+			loop {
+				let event = next(&mut stream, 5).await?.ok_or("the stream closed")?;
+				if matches!(&event.body, EventBody::WorkItemOffered(offer) if offer.work_item.id == item.id) {
+					break;
+				}
+			}
+			slowest = slowest.max(started.elapsed());
+		}
+		assert!(slowest < Duration::from_secs(1), "an offer took {slowest:?}");
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_stream_starts_after_what_was_acknowledged_and_closes_the_old_one() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let item = office.assign(0).await?;
+	let mut first = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await?;
+	let events = read_to(&mut first, newest(&guild).await?).await?;
+	assert_eq!(offers(&events), [item.id.to_string()]);
+
+	let mut second = runtime(&guild, 1).stream_runtime_events(&office.runtime_id).await?;
+	assert!(closes(&mut first, 3).await?, "the older stream stays open");
+	assert_eq!(read_to(&mut second, newest(&guild).await?).await?, events, "nothing was acknowledged");
+
+	let last = events.last().unwrap();
+	let late = office.runtime.acknowledge_events(&office.runtime_id, &acknowledge(&office, &first, last)).await;
+	assert_eq!(late.unwrap_err().code(), Some(ErrorCode::InvalidState));
+	let done = office.runtime.acknowledge_events(&office.runtime_id, &acknowledge(&office, &second, last)).await?;
+	assert_eq!(done.acknowledged, last.sequence);
+	let older = acknowledge(&office, &second, &events[0]);
+	let done = office.runtime.acknowledge_events(&office.runtime_id, &older).await?;
+	assert_eq!(done.acknowledged, last.sequence, "an older position changes nothing");
+	let mut future = acknowledge(&office, &second, last);
+	future.through = String::from("0000000000000009999").try_into()?;
+	let refused = office.runtime.acknowledge_events(&office.runtime_id, &future).await;
+	assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::InvalidRequest));
+
+	let mut third = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await?;
+	let item = office.assign(0).await?;
+	let events = read_to(&mut third, newest(&guild).await?).await?;
+	assert!(events[0].sequence > last.sequence);
+	assert_eq!(offers(&events), [item.id.to_string()]);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replay_repeats_the_same_events_and_no_late_acknowledgement_undoes_it() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	for _ in 0..3 {
+		office.assign(0).await?;
+	}
+	let (id, runtime_id) = (&office.workspace.id, &office.runtime_id);
+	let mut stream = runtime(&guild, 0).stream_runtime_events(runtime_id).await?;
+	let events = read_to(&mut stream, newest(&guild).await?).await?;
+	let last = events.last().unwrap();
+	office.runtime.acknowledge_events(runtime_id, &acknowledge(&office, &stream, last)).await?;
+
+	let start = SeekConnection { acknowledged: events[0].sequence };
+	let moved = runtime(&guild, 1).seek_connection(id, runtime_id, &start, &random()).await?;
+	assert_eq!(moved.acknowledged, events[0].sequence);
+	let late = office.runtime.acknowledge_events(runtime_id, &acknowledge(&office, &stream, last)).await;
+	assert_eq!(late.unwrap_err().code(), Some(ErrorCode::InvalidState));
+	assert!(closes(&mut stream, 3).await?);
+	let mut again = runtime(&guild, 1).stream_runtime_events(runtime_id).await?;
+	assert_eq!(read_to(&mut again, last.sequence.get()).await?, events[1..]);
+	guild.clean().await
+}
+
+/// The runtime stores what it gets and opens a new stream whenever one breaks, while replicas are killed.
+#[tokio::test(flavor = "multi_thread")]
+async fn killed_replicas_lose_no_event() -> Outcome {
+	let mut guild = Guild::start(3).await?;
+	let office = open(&guild).await?;
+	let begun = newest(&guild).await?;
+	let urls: Vec<String> = guild.replicas.iter().map(|replica| replica.url.clone()).collect();
+	let runtime_id = office.runtime_id.clone();
+	let workspace_id = office.workspace.id.clone();
+	let (stop, stopped) = tokio::sync::watch::channel(0);
+	let reader = tokio::spawn(async move {
+		let (mut kept, mut breaks) = (Vec::<Event>::new(), 0);
+		for url in urls.iter().cycle() {
+			let client = client(url, "dev-service-svc");
+			let Ok(mut stream) = client.stream_runtime_events(&runtime_id).await else {
+				tokio::time::sleep(Duration::from_millis(50)).await;
+				continue;
+			};
+			let mut before = 0;
+			loop {
+				let end = *stopped.borrow();
+				if end > 0 && kept.last().is_some_and(|event| event.sequence.get() >= end) {
+					return Outcome::Ok((kept, breaks));
+				}
+				let Ok(Some(event)) = next(&mut stream, 20).await else { break };
+				assert!(event.sequence.get() > before, "one stream brought events out of order");
+				before = event.sequence.get();
+				if kept.iter().any(|old| old.id == event.id) {
+					continue;
+				}
+				assert!(kept.last().is_none_or(|old| old.sequence < event.sequence), "an event came too late");
+				let stream_id = stream.stream_id().unwrap().clone();
+				let done = Acknowledge { stream_id, workspace_id: workspace_id.clone(), through: event.sequence };
+				kept.push(event);
+				if kept.len() % 5 == 0 {
+					let _ = client.acknowledge_events(&runtime_id, &done).await;
+				}
+			}
+			breaks += 1;
+		}
+		unreachable!()
+	});
+	for n in 0..60 {
+		if n == 20 || n == 40 {
+			guild.replicas[n / 20 - 1].kill().await;
+		}
+		let (key, task) = (random(), office.task(0));
+		until("the work item is stored", 40, async || {
+			match office.person.create_work_item(&office.workspace.id, &task, &key).await {
+				Ok(_) => Ok(Some(())),
+				Err(error) if error.repeat().is_some() => Ok(None),
+				Err(error) => Err(error.into()),
+			}
+		})
+		.await?;
+	}
+	stop.send_replace(newest(&guild).await?);
+	let (kept, breaks) = reader.await??;
+	assert!(breaks > 0, "no stream was on a killed replica");
+	let own: BTreeSet<String> = [office.runtime_id.to_string(), office.agents[0].id.to_string()].into();
+	let stored = guild.all("events").await?;
+	let visible = stored.iter().filter(|doc| {
+		let to = doc["visible_to"].as_array().unwrap();
+		to.iter().any(|id| own.contains(id.as_str().unwrap()))
+	});
+	let expected: Vec<_> = visible.map(|doc| doc["event"]["id"].as_str().unwrap().to_owned()).collect();
+	let kept: Vec<_> = kept.iter().map(|event| event.id.to_string()).collect();
+	assert!(expected.len() as u64 > 60 && begun > 0);
+	assert_eq!(kept, expected);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_stream_follows_every_change_of_rights() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let mut stream = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await?;
+	read_to(&mut stream, newest(&guild).await?).await?;
+
+	// A new agent, and an offer to it right after. The stream has seen neither before.
+	for n in 0..5 {
+		let name = format!("new{n}");
+		let agent = office.runtime.put_agent(&office.workspace.id, &office.runtime_id, &name, &new_agent()).await?;
+		let mut task = office.task(0);
+		task.assignee = Some(guild_client::contract::common::Assignee::Agent(agent.id));
+		let item = office.person.create_work_item(&office.workspace.id, &task, &random()).await?;
+		let events = read_to(&mut stream, newest(&guild).await?).await?;
+		assert_eq!(offers(&events), [item.id.to_string()]);
+	}
+
+	// A second workspace is connected while the stream is open.
+	let wanted = CreateWorkspace {
+		owner: Owner::Person("alice".into()),
+		name: "Second".into(),
+		key_prefix: format!("S{}", &random().to_uppercase()[..8]),
+		spend_unit: None,
+		limits: Default::default(),
+		extensions: Default::default(),
+	};
+	let second = office.person.create_workspace(&wanted, &random()).await?;
+	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+	person(&guild, 1).put_connection(&second.id, &office.runtime_id, &scopes).await?;
+	let event = next(&mut stream, 3).await?.ok_or("the stream closed")?;
+	assert_eq!(event.workspaceid, second.id);
+	assert!(matches!(&event.body, EventBody::ConnectionUpdated(change) if change.connected));
+
+	// The first one disconnects the runtime. It hears of it, and of nothing after it.
+	let item = office.assign(0).await?;
+	office.person.remove_connection(&office.workspace.id, &office.runtime_id).await?;
+	let mut events = vec![];
+	loop {
+		let event = next(&mut stream, 5).await?.ok_or("the stream closed")?;
+		let end = matches!(&event.body, EventBody::ConnectionUpdated(change) if !change.connected);
+		events.push(event);
+		if end {
+			break;
+		}
+	}
+	assert_eq!(offers(&events), [item.id.to_string()]);
+	let close = guild_client::contract::work::Close {
+		outcome: guild_client::contract::work::CloseAs::Canceled,
+		reason: String::new(),
+	};
+	office.person.close_work_item(&office.workspace.id, &item.id, &close, &random()).await?;
+	assert!(next(&mut stream, 17).await.is_err(), "something came after the disconnection, or it came twice");
+
+	// It is connected again and hears that, and nothing of the time between.
+	let last = events.last().unwrap();
+	office.runtime.acknowledge_events(&office.runtime_id, &acknowledge(&office, &stream, last)).await?;
+	office.person.put_connection(&office.workspace.id, &office.runtime_id, &scopes).await?;
+	let event = next(&mut stream, 5).await?.ok_or("the stream closed")?;
+	assert!(matches!(&event.body, EventBody::ConnectionUpdated(change) if change.connected), "{event:?}");
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_follows_a_workspace_until_they_are_removed() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let id = &office.workspace.id;
+	let bob = client(&guild.replicas[0].url, "dev-person-bob");
+	assert_eq!(
+		bob.stream_events(id, &EventQuery::default()).await.unwrap_err().code(),
+		Some(ErrorCode::NotFound),
+		"a stranger learns nothing"
+	);
+	let viewer = PutMember { display_name: "Bob".into(), role: Role::Viewer };
+	office.person.put_member(id, "bob", &viewer).await?;
+	let mut now = bob.stream_events(id, &EventQuery::default()).await?;
+	let all = EventQuery { after: Some(Default::default()), ..Default::default() };
+	let mut all = bob.stream_events(id, &all).await?;
+	let other = office.assign(0).await?;
+	let item = office.assign(0).await?;
+	let only = EventQuery { after: Some(Default::default()), work_item_id: Some(item.id.clone()), limit: None };
+	let mut only = bob.stream_events(id, &only).await?;
+
+	let end = newest(&guild).await?;
+	let events = read_to(&mut all, end).await?;
+	assert_eq!(events.iter().map(|e| e.sequence.get()).collect::<Vec<_>>(), (1..=end).collect::<Vec<_>>());
+	let live = read_to(&mut now, end).await?;
+	assert_eq!(live, events[events.len() - live.len()..]);
+	assert_eq!(live[0].subject, other.id.as_str());
+	assert!(read_to(&mut only, end).await?.iter().all(|event| event.subject == item.id.as_str()));
+
+	// The list says the same in small steps.
+	let mut query = EventQuery { limit: Some(3), ..Default::default() };
+	let mut listed = vec![];
+	loop {
+		let slice = bob.list_events(id, &query).await?;
+		listed.extend(slice.items);
+		query.after = Some(slice.through);
+		if !slice.more {
+			break;
+		}
+	}
+	assert_eq!(listed, events);
+
+	office.person.remove_member(id, "bob").await?;
+	office.assign(0).await?;
+	assert!(closes(&mut now, 5).await?, "an event came after the removal");
+	guild.clean().await
+}
+
+/// A browser sends the id of the last event it saw.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_goes_on_where_it_was() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let url = format!("{}/v1/workspaces/{}/events/stream", guild.replicas[0].url, office.workspace.id);
+	let get = |last: &str| {
+		let request = reqwest::Client::new().get(&url).bearer_auth("dev-person-alice");
+		request.header("last-event-id", last).send()
+	};
+	let mut answer = get("0000000000000000002").await?;
+	assert_eq!(answer.headers()["content-type"], "text/event-stream");
+	let mut text = String::new();
+	while !text.contains("data: ") {
+		text.push_str(std::str::from_utf8(&answer.chunk().await?.ok_or("it closed")?)?);
+	}
+	let first = text.split("\n\n").find(|message| message.contains("data: ")).unwrap();
+	assert!(first.starts_with("id: 0000000000000000003\nevent: "), "{first}");
+	for bad in ["evt_1", "0000000000000099999"] {
+		assert_eq!(get(bad).await?.status(), 400, "{bad}");
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_go_on_without_valkey() -> Outcome {
+	let valkey = OwnValkey::start().await?;
+	let guild = Guild::with(2, vec![("GUILD_VALKEY_URL", valkey.url.clone())]).await?;
+	let office = open(&guild).await?;
+	let mut stream = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await?;
+	read_to(&mut stream, newest(&guild).await?).await?;
+	let mut made = vec![];
+	let mut waits = vec![];
+	for step in 0..12 {
+		match step {
+			2 => valkey.stop().await?,
+			8 => valkey.start_again().await?,
+			_ => {}
+		}
+		let item = person(&guild, 1).create_work_item(&office.workspace.id, &office.task(0), &random()).await?;
+		let started = Instant::now();
+		let events = read_to(&mut stream, newest(&guild).await?).await?;
+		waits.push(started.elapsed());
+		made.push((item.id.to_string(), offers(&events)));
+	}
+	println!("without Valkey: {waits:?}");
+	assert!(made.iter().all(|(id, offered)| offered == std::slice::from_ref(id)), "{made:?}");
+	assert!(waits.iter().all(|wait| *wait < Duration::from_secs(5)), "{waits:?}");
+	guild.clean().await
+}
+
+/// Only a token that NyxID still confirms keeps a stream open, and only until it expires.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_ends_with_the_token() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.add().await?;
+	guild.add().await?;
+	let callers = [client(&guild.url, &nyxid.person("alice")), client(&guild.url, &nyxid.access_for("runner", "svc"))];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 5).await?;
+	let id = &office.workspace.id;
+
+	let mut claims = NyxId::claims(Some("board"), "alice");
+	claims["exp"] = (jiff::Timestamp::now().as_second() + 4).into();
+	let short = client(&guild.replicas[0].url, &nyxid.sign(&claims));
+	let mut stream = short.stream_events(id, &EventQuery::default()).await?;
+	let started = Instant::now();
+	assert!(closes(&mut stream, 6).await?);
+	assert!(started.elapsed() > Duration::from_secs(2));
+
+	let token = nyxid.person("alice");
+	let mut stream = client(&guild.replicas[1].url, &token).stream_events(id, &EventQuery::default()).await?;
+	office.assign(0).await?;
+	read_to(&mut stream, newest(&guild).await?).await?;
+	nyxid.revoke_token(&token);
+	let told = nyxid.tell(&guild.url, "user.tokens_revoked", serde_json::json!({ "user_id": "alice" })).await?;
+	assert_eq!(told, 204);
+	tokio::time::sleep(Duration::from_secs(5)).await;
+	office.runtime.put_agent(id, &office.runtime_id, "late", &new_agent()).await?;
+	assert!(closes(&mut stream, 5).await?, "an event came after the token was withdrawn");
+	guild.clean().await
+}
+
+fn new_agent() -> PutAgent {
+	PutAgent {
+		name: "new".into(),
+		description: String::new(),
+		owner: NewAgentOwner::Person("alice".into()),
+		access: None,
+		state: None,
+		max_concurrent_runs: None,
+		capabilities: vec![],
+		skills: vec![],
+		resources: vec![],
+		extensions: Default::default(),
+	}
+}
+
+/// A replica that is asked to stop closes its streams at once. The next one goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_that_stops_closes_its_streams() -> Outcome {
+	let mut guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let mut stream = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await?;
+	read_to(&mut stream, newest(&guild).await?).await?;
+	guild.replicas[0].stop().await?;
+	assert!(closes(&mut stream, 2).await?);
+	let replica = &mut guild.replicas[0];
+	until("the process ends", 5, async || Ok(replica.ended().then_some(()))).await?;
+	let item = office.assign(0).await?;
+	let mut stream = runtime(&guild, 1).stream_runtime_events(&office.runtime_id).await?;
+	assert_eq!(offers(&read_to(&mut stream, newest(&guild).await?).await?), [item.id.to_string()]);
+	guild.clean().await
+}
+
+/// A replay of pushes starts while an attempt still runs. No two attempts are open at once, and the
+/// answer to the old one moves nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replay_of_pushes_waits_for_the_running_attempt() -> Outcome {
+	// Without Valkey both replicas send, and only the record in the database keeps them apart.
+	let guild = Guild::with(2, vec![("GUILD_VALKEY_URL", String::new())]).await?;
+	let receiver = Receiver::start().await?;
+	let office = Office::open(&guild, &receiver, 1, 5).await?;
+	office.assign(0).await?;
+	settled(&guild, &office).await?;
+	let before = receiver.attempts(&office.secret)?.len();
+	receiver.late_ms.store(2000, std::sync::atomic::Ordering::Relaxed);
+	office.assign(0).await?;
+	until("an attempt runs", 5, async || Ok((receiver.arrivals().len() > before).then_some(()))).await?;
+	let start = SeekConnection { acknowledged: Default::default() };
+	office.runtime.seek_connection(&office.workspace.id, &office.runtime_id, &start, &random()).await?;
+	// Each replica gets a reason to look for something to send.
+	for replica in 0..2 {
+		person(&guild, replica).create_work_item(&office.workspace.id, &office.task(0), &random()).await?;
+	}
+	until("the replay arrives", 10, async || Ok((receiver.arrivals().len() > before + 1).then_some(()))).await?;
+	receiver.late_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+	settled(&guild, &office).await?;
+	let arrivals = receiver.arrivals();
+	let apart = arrivals[before + 1].as_millisecond() - arrivals[before].as_millisecond();
+	assert!((1950..5000).contains(&apart), "{apart} ms");
+	let attempts = receiver.attempts(&office.secret)?;
+	let first = delivered(&attempts[..=before]);
+	assert_eq!(delivered(&attempts[before + 1..])[..first.len()], first);
+	assert_ne!(attempts[before].0.delivery_id, attempts[before + 1].0.delivery_id);
+	guild.clean().await
+}
+
+/// Run it alone: `cargo test --release -p guild-service --test streams -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "it measures"]
+async fn many_streams_on_one_replica() -> Outcome {
+	const PEOPLE: usize = 10;
+	const STREAMS: usize = 100;
+	const ITEMS: usize = 100;
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let id = office.workspace.id.clone();
+	let latest = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+	let (stop, stopped) = tokio::sync::watch::channel(u64::MAX);
+	let mut readers = tokio::task::JoinSet::new();
+	for n in 0..PEOPLE {
+		let viewer = PutMember { display_name: format!("Viewer {n}"), role: Role::Viewer };
+		office.person.put_member(&id, &format!("viewer{n}"), &viewer).await?;
+		let reader = client(&guild.replicas[0].url, &format!("dev-person-viewer{n}"));
+		for _ in 0..STREAMS {
+			let (reader, id, latest, mut stopped) = (reader.clone(), id.clone(), latest.clone(), stopped.clone());
+			let mut stream = reader.stream_events(&id, &EventQuery::default()).await?;
+			readers.spawn(async move {
+				let (mut late, mut last) = (vec![], 0);
+				while last < *stopped.borrow_and_update() {
+					let event = next(&mut stream, 30).await.map_err(|e| e.to_string())?.ok_or("it closed")?;
+					late.push(jiff::Timestamp::now().as_millisecond() - event.time.0.as_millisecond());
+					last = event.sequence.get();
+				}
+				latest.lock().unwrap().extend(late);
+				Ok::<_, String>(())
+			});
+		}
+	}
+	let reads = async || {
+		let top = guild.data().await?.client().database("admin").run_command(mongodb::bson::doc! { "top": 1 }).await?;
+		let events = top.get_document("totals")?.get_document(format!("{}.events", guild.database))?;
+		let count = |kind| events.get_document(kind).and_then(|k| k.get_i32("count").map(i64::from));
+		Outcome::Ok(count("queries")? + count("getmore")?)
+	};
+	let before = reads().await?;
+	let mut pace = tokio::time::interval(Duration::from_millis(100));
+	for n in 0..ITEMS {
+		pace.tick().await;
+		if n == ITEMS - 1 {
+			stop.send_replace(newest(&guild).await? + 1);
+		}
+		person(&guild, 1).create_work_item(&id, &office.task(0), &random()).await?;
+	}
+	while let Some(done) = readers.join_next().await {
+		done??;
+	}
+	let mut late = std::mem::take(&mut *latest.lock().unwrap());
+	late.sort_unstable();
+	let at = |part: usize| late[(late.len() - 1) * part / 100];
+	println!(
+		"{} streams, {} events each, from the start of a transaction to the reader: p50 {} ms, p95 {} ms, p99 {} ms, longest {} ms. Reads of events: {}",
+		PEOPLE * STREAMS,
+		late.len() / (PEOPLE * STREAMS),
+		at(50),
+		at(95),
+		at(99),
+		at(100),
+		reads().await? - before
+	);
+	guild.clean().await
+}

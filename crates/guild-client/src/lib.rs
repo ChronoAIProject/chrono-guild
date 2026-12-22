@@ -1,4 +1,4 @@
-//! Calls Guild's core operations and checks the events that it pushes.
+//! Calls Guild's core operations, follows its event streams and checks the events that it pushes.
 //!
 //! The types are the contract's own, in [`contract`]. This crate never retries, sleeps or starts a task.
 //! [`Error::repeat`] says when the same call may be sent again. [`outbox`] keeps the calls that must not be
@@ -6,6 +6,7 @@
 
 pub mod outbox;
 mod push;
+mod stream;
 
 use std::time::Duration;
 
@@ -14,19 +15,24 @@ use guild_contract::{
 	ask::{AnswerAsk, Ask},
 	common::{Fence, Page, PageQuery},
 	error::{ErrorCode, Problem},
+	event::EventSlice,
 	ids::{AgentId, AskId, RunId, RuntimeId, WorkItemId, WorkspaceId},
 	inbox::{Me, Readiness},
-	operation::{Method, OPERATIONS},
+	operation::{EventQuery, Method, OPERATIONS},
 	org::{CreateWorkspace, Member, PutMember, Workspace},
-	runtime::{Agent, Connection, CreateRuntime, PutAgent, PutConnection, Runtime, RuntimeAndSecret},
+	runtime::{
+		Acknowledge, Agent, Connection, CreateRuntime, PutAgent, PutConnection, Runtime, RuntimeAndSecret,
+		SeekConnection,
+	},
 	work::{
 		Artifact, Assign, Briefing, Claim, Close, CreateWorkItem, Fail, Heartbeat, Release, Run, Submit, WorkItem,
 		WorkItemQuery,
 	},
 };
 pub use push::{Push, PushError, receive};
-use reqwest::{RequestBuilder, StatusCode, header::HeaderValue};
+use reqwest::{RequestBuilder, Response, StatusCode, header::HeaderValue};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+pub use stream::{Events, Heard};
 
 /// Guild said no.
 #[derive(Debug)]
@@ -146,6 +152,9 @@ pub struct Client {
 }
 
 type Reply<T> = Result<T, Error>;
+
+/// Tokens end long before.
+const LONGEST_STREAM: Duration = Duration::from_secs(7 * 86_400);
 
 impl Client {
 	/// Give `http` a timeout. This crate sets none.
@@ -296,6 +305,38 @@ impl Client {
 		self.call("resumeConnection", &[id.as_str(), runtime.as_str()]).key(key).json().await
 	}
 
+	/// Moves the position back to replay events, or forward to skip them. An open stream closes.
+	pub async fn seek_connection(
+		&self,
+		id: &WorkspaceId,
+		runtime: &RuntimeId,
+		body: &SeekConnection,
+		key: &str,
+	) -> Reply<Connection> {
+		self.call("seekConnection", &[id.as_str(), runtime.as_str()]).body(body).key(key).json().await
+	}
+
+	/// For recovery and history. Send `through` as `after` while `more` is true.
+	pub async fn list_events(&self, id: &WorkspaceId, query: &EventQuery) -> Reply<EventSlice> {
+		self.call("listEvents", &[id.as_str()]).query(query).json().await
+	}
+
+	/// Follows one workspace, for a user interface. To go on after a break, set `after` to the `sequence`
+	/// of the last event.
+	pub async fn stream_events(&self, id: &WorkspaceId, query: &EventQuery) -> Reply<Events> {
+		self.call("streamEvents", &[id.as_str()]).query(query).stream().await
+	}
+
+	/// Follows every workspace that this runtime is connected to. It closes the runtime's older stream.
+	pub async fn stream_runtime_events(&self, runtime: &RuntimeId) -> Reply<Events> {
+		self.call("streamRuntimeEvents", &[runtime.as_str()]).stream().await
+	}
+
+	/// Call this after the events are stored. A stream that is closed cannot acknowledge.
+	pub async fn acknowledge_events(&self, runtime: &RuntimeId, body: &Acknowledge) -> Reply<Connection> {
+		self.call("acknowledgeEvents", &[runtime.as_str()]).body(body).json().await
+	}
+
 	pub async fn list_agents(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Agent>> {
 		self.call("listAgents", &[id.as_str()]).query(query).json().await
 	}
@@ -430,7 +471,8 @@ impl Call {
 		self
 	}
 
-	async fn send(self) -> Reply<(Vec<u8>, Option<String>)> {
+	/// The answer, once its status says that the call worked.
+	async fn answer(self) -> Reply<Response> {
 		if let Some(bad) = self.bad {
 			return Err(bad);
 		}
@@ -438,17 +480,29 @@ impl Call {
 		let response =
 			sent.map_err(|e| if e.is_builder() { Error::Request(e.to_string()) } else { Error::NoAnswer(e) })?;
 		let status = response.status();
+		if status.as_u16() == self.success {
+			return Ok(response);
+		}
 		let after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse().ok());
 		let retry_after = after.map(Duration::from_secs);
-		let request_id = response.headers().get("x-request-id").and_then(|v| v.to_str().ok()).map(str::to_owned);
+		let request_id = request_id(&response);
 		let body = response.bytes().await.map_err(Error::NoAnswer)?;
-		if status.as_u16() == self.success {
-			return Ok((body.into(), request_id));
-		}
 		Err(match serde_json::from_slice(&body) {
 			Ok(problem) => Error::Refused(Box::new(Refusal { problem, retry_after, about_run: self.about_run })),
 			Err(_) => Error::Status { status, retry_after, request_id },
 		})
+	}
+
+	async fn send(self) -> Reply<(Vec<u8>, Option<String>)> {
+		let response = self.answer().await?;
+		let request_id = request_id(&response);
+		Ok((response.bytes().await.map_err(Error::NoAnswer)?.into(), request_id))
+	}
+
+	/// The client's own timeout is for whole answers, and a stream has no end.
+	async fn stream(mut self) -> Reply<Events> {
+		self.request = self.request.timeout(LONGEST_STREAM);
+		self.answer().await.map(Events::new)
 	}
 
 	async fn json<T: DeserializeOwned>(self) -> Reply<T> {
@@ -459,6 +513,10 @@ impl Call {
 	async fn empty(self) -> Reply<()> {
 		self.send().await.map(|_| ())
 	}
+}
+
+fn request_id(response: &Response) -> Option<String> {
+	response.headers().get("x-request-id").and_then(|v| v.to_str().ok()).map(str::to_owned)
 }
 
 /// Keeps an id that holds `/`, `?` or `%` inside its own segment.

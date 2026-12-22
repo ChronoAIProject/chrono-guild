@@ -7,7 +7,7 @@ Last changed on 23 December 2026. Nothing is called done here unless it has run.
 | A. Specification | Draft `1.0.0-draft.2` |
 | [Kit](kit.md) for NyxID and CMA: Rust client, mock server, conformance checks | Core set done. All checks pass against the mock |
 | B. Service, core set | Runs on MongoDB and Valkey with two replicas. Tests kill replicas, change the primary, and stop and empty Valkey during work. `guild serve` signs callers in with NyxID. A real NyxID has confirmed sign-in, the claim, heartbeat, fence and submit steps, and a call through its proxy. The [image](deployment.md) is built and started in CI |
-| B. Service, the rest | 36 of 90 operations are served. The others answer `not_found`. [The plan](build-plan.md) has the order |
+| B. Service, the rest | 41 of 90 operations are served, now also event streams, replay and the list of events. The others answer `not_found`. [The plan](build-plan.md) has the order |
 | C. Web board | Not started |
 | D. Runner | Not started |
 | E. Two example products and the run between them | Not started |
@@ -25,5 +25,6 @@ Last changed on 23 December 2026. Nothing is called done here unless it has run.
 - With three or more replicas, an event for the share of a crashed replica also waits until another one takes that share. A test measured 17 seconds.
 - When five commands to Valkey fail within 10 seconds, the replica stops using it for a moment. All replicas then ask NyxID again for every caller. Nobody keeps a right for longer because of it.
 - After an outage of MongoDB or NyxID, each run gets one more lease. During an outage of MongoDB a heartbeat still gets no answer, so a worker pauses when its lease ends by its own clock. Part 2 of [decision 10](decisions/0010-database-outage.md) will change that.
+- One replica held 1,000 open streams on a busy laptop, with a build for debugging. Half of the events arrived within 81 ms of the start of their transaction and 95 of 100 within 172 ms. The limit of a replica is not known.
 - Old events are never deleted yet.
 - A request is checked with NyxID before its rate limit counts. So one signed-in caller can cause as many questions to NyxID as they can send requests, with at most 64 at once for each replica.

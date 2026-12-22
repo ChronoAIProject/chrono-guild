@@ -59,6 +59,7 @@ struct Inner {
 	breaker: Breaker,
 	/// Rises when the server may have lost something: after an outage and after a lost connection.
 	epoch: AtomicU64,
+	hears: AtomicBool,
 }
 
 /// It does not answer, or this replica has stopped asking for a moment.
@@ -68,6 +69,8 @@ pub struct Down;
 pub enum Signal {
 	/// Something was stored in this workspace.
 	Workspace(String),
+	/// Something was stored that only open streams need to hear of. It names a workspace or a runtime.
+	Streams(String),
 	/// A replica came, left or gave something back, so there may be shards to take.
 	Shards,
 	/// The connection is new. Earlier signals may be lost, so look at everything.
@@ -106,7 +109,16 @@ impl Valkey {
 		let connection = Mutex::new(connection.map_err(|_| "the Valkey settings are not valid")?);
 		let prefix = format!("guild:{}:v1", settings.environment);
 		let (breaker, renewing) = (Breaker::default(), AtomicBool::new(false));
-		Ok(Self(Arc::new(Inner { client, config, connection, renewing, prefix, breaker, epoch: AtomicU64::new(0) })))
+		Ok(Self(Arc::new(Inner {
+			client,
+			config,
+			connection,
+			renewing,
+			prefix,
+			breaker,
+			epoch: AtomicU64::new(0),
+			hears: AtomicBool::new(false),
+		})))
 	}
 
 	/// Whether the last calls worked. A replica that never asked says yes.
@@ -145,6 +157,16 @@ impl Valkey {
 
 	fn channel(&self) -> String {
 		format!("{}:wake", self.0.prefix)
+	}
+
+	/// Apart from the other channel, so that nobody looks for something to push.
+	fn streams_channel(&self) -> String {
+		format!("{}:streams", self.0.prefix)
+	}
+
+	/// Whether signals from other replicas arrive now.
+	pub fn hears(&self) -> bool {
+		self.0.hears.load(Ordering::Relaxed)
 	}
 
 	/// A connection can go silent while the server is well, and the library waits for it. So the breaker
@@ -211,6 +233,7 @@ impl Valkey {
 		tokio::spawn(async move {
 			while !send.is_closed() {
 				let _ = valkey.follow(&send).await;
+				valkey.0.hears.store(false, Ordering::Relaxed);
 				valkey.0.epoch.fetch_add(1, Ordering::Relaxed);
 				tokio::select! {
 					() = send.closed() => {}
@@ -226,6 +249,8 @@ impl Valkey {
 		let connect = tokio::time::timeout(Duration::from_secs(2), self.0.client.get_async_pubsub());
 		let mut connection = connect.await.map_err(timeout)??;
 		connection.subscribe(self.channel()).await?;
+		connection.subscribe(self.streams_channel()).await?;
+		self.0.hears.store(true, Ordering::Relaxed);
 		let _ = send.send(Signal::Connected);
 		let (mut commands, mut messages) = connection.split();
 		let mut check = tokio::time::interval(Duration::from_secs(5));
@@ -233,8 +258,12 @@ impl Valkey {
 			tokio::select! {
 				message = messages.next() => {
 					let Some(message) = message else { return Ok(()) };
-					let workspace: String = message.get_payload()?;
-					let _ = send.send(if workspace.is_empty() { Signal::Shards } else { Signal::Workspace(workspace) });
+					let name: String = message.get_payload()?;
+					let _ = send.send(match name {
+						name if message.get_channel_name() == self.streams_channel() => Signal::Streams(name),
+						name if name.is_empty() => Signal::Shards,
+						name => Signal::Workspace(name),
+					});
 				}
 				// A connection that the network dropped without a word would otherwise look idle for ever.
 				_ = check.tick() => {

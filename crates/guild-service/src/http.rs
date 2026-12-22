@@ -18,7 +18,7 @@ use guild_contract::{
 	error::ErrorCode,
 	ids::{RunId, WorkspaceId},
 	inbox::{AuditOutcome, AuditRecord, Readiness, ReadinessStatus},
-	operation::{Access, Method, OPERATIONS, Operation, Repeat},
+	operation::{Access, Method, OPERATIONS, Operation, Output, Repeat},
 	work::RunState,
 };
 
@@ -27,8 +27,10 @@ use crate::{
 	auth::Caller,
 	cx::{Call, Cx, Reply},
 	docs::*,
+	events,
 	fault::{Fault, no_database, refuse, unavailable},
 	identity, org,
+	streams::{self, Opening, Place},
 	vault::{random, sha256},
 	work,
 };
@@ -72,6 +74,7 @@ operations! {
 	"putConnection" => org::put_connection,
 	"removeConnection" => org::remove_connection,
 	"resumeConnection" => org::resume_connection,
+	"seekConnection" => org::seek_connection,
 	"listAgents" => org::list_agents,
 	"getAgent" => org::get_agent,
 	"putAgent" => org::put_agent,
@@ -90,6 +93,10 @@ operations! {
 	"getAsk" => work::get_ask,
 	"answerAsk" => work::answer_ask,
 	"listArtifacts" => work::list_artifacts,
+	"listEvents" => events::list_events,
+	"streamEvents" => events::stream_events,
+	"streamRuntimeEvents" => events::stream_runtime_events,
+	"acknowledgeEvents" => events::acknowledge_events,
 	"clearIdentity" => identity::clear_identity,
 	"receiveIdentityEvent" => identity::receive_identity_event,
 	"getHealth" => health,
@@ -169,7 +176,15 @@ async fn serve(
 	if let Err(Fault::Internal(why)) = &outcome {
 		tracing::error!(operation = operation.id, request_id, why, "a request failed");
 	}
+	let mut opened = None;
+	let outcome = outcome.map(|(reply, stream)| {
+		opened = stream;
+		reply
+	});
 	let mut response = respond(outcome, &request_id);
+	if let Some(stream) = opened {
+		stream.answer(&mut response);
+	}
 	if operation.id == "getReadiness" {
 		let commit = option_env!("GUILD_COMMIT").unwrap_or("unknown");
 		let version = format!("{} {commit}", guild_contract::CONTRACT_VERSION);
@@ -199,9 +214,11 @@ async fn run(
 	headers: HeaderMap,
 	body: Bytes,
 	request_id: &str,
-) -> Result<Reply, Fault> {
+) -> Result<(Reply, Option<Opened>), Fault> {
 	let caller = match operation.access {
-		Access::Public | Access::Signed => Caller { subject: String::new(), person_present: false, operator: false },
+		Access::Public | Access::Signed => {
+			Caller { subject: String::new(), person_present: false, operator: false, expires: None }
+		}
 		_ => {
 			// `getMe` says whether a person is signed in, and only a fresh answer from NyxID shows that.
 			let fresh = operation.method != Method::Get || operation.person || operation.id == "getMe";
@@ -212,6 +229,8 @@ async fn run(
 		let workspace = path.get("workspace_id").map_or("", String::as_str);
 		app.limiter.take(&[&caller.subject, workspace]).await.map_err(Fault::Limited)?;
 	}
+	let streams = matches!(operation.output, Output::Stream(_));
+	let place = streams.then(|| Place::take(app, &caller.subject)).transpose()?;
 	let audit_id = crate::vault::new_id(jiff::Timestamp::now());
 	let call = Call { operation, path, query, headers, body, caller, request_id: request_id.to_owned(), audit_id };
 	let reply = tokio::time::timeout(LONGEST_REQUEST, perform(app, &call)).await;
@@ -220,7 +239,33 @@ async fn run(
 		tracing::warn!(operation = operation.id, request_id, "the database does not answer");
 		return Err(no_database());
 	}
-	reply
+	let mut reply = reply?;
+	let opened = reply.stream.take().zip(place).map(|(opening, place)| Opened {
+		id: match &opening {
+			Opening::Runtime { stream_id, .. } => Some(stream_id.to_string()),
+			Opening::Workspace { .. } => None,
+		},
+		body: streams::start(app.clone(), call, opening, place),
+	});
+	Ok((reply, opened))
+}
+
+struct Opened {
+	id: Option<String>,
+	body: Body,
+}
+
+impl Opened {
+	fn answer(self, response: &mut Response) {
+		*response.body_mut() = self.body;
+		let headers = response.headers_mut();
+		headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+		// Some proxies collect an answer before they pass it on, unless this says no.
+		headers.insert(HeaderName::from_static("x-accel-buffering"), HeaderValue::from_static("no"));
+		if let Some(id) = self.id.and_then(|id| HeaderValue::from_str(&id).ok()) {
+			headers.insert(HeaderName::from_static("stream-id"), id);
+		}
+	}
 }
 
 async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
@@ -339,7 +384,7 @@ async fn attempt(app: &Shared, call: &Call, replay: Option<&ReplayKey>, lost_bef
 			if call.operation.person {
 				record_denial(app, call).await?;
 			}
-			Ok(Reply { status: problem.status, body: Some(body), run_id: None })
+			Ok(Reply { status: problem.status, body: Some(body), run_id: None, stream: None })
 		}
 		Err(fault) => Err(fault),
 	}
@@ -374,13 +419,14 @@ async fn repeat(cx: &mut Cx<'_>, replay: &ReplayKey, stored: ReplayDoc) -> Resul
 		}
 	}
 	let body = cx.app.keys.open::<ReplayDoc>(&cx.app.store, &stored.key, &stored.sealed_body).await?;
-	Ok(Reply { status: stored.status, body: Some(body).filter(|b| !b.is_empty()), run_id: None })
+	Ok(Reply { status: stored.status, body: Some(body).filter(|b| !b.is_empty()), run_id: None, stream: None })
 }
 
 /// Writes who changed access, in the transaction that changed it.
 async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 	let call = cx.call();
-	let manages = call.operation.person || matches!(call.operation.id, "putAgent" | "resumeConnection" | "answerAsk");
+	let manages = call.operation.person
+		|| matches!(call.operation.id, "putAgent" | "resumeConnection" | "seekConnection" | "answerAsk");
 	if !manages {
 		return Ok(());
 	}
@@ -423,7 +469,7 @@ fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
 		};
 		let problem = refusal.problem(request_id);
 		let body = serde_json::to_string(&problem).unwrap_or_default();
-		Reply { status: problem.status, body: Some(body), run_id: None }
+		Reply { status: problem.status, body: Some(body), run_id: None, stream: None }
 	});
 	let mut response = Response::new(reply.body.map_or_else(Body::empty, Body::from));
 	*response.status_mut() = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -456,7 +502,8 @@ mod tests {
 	use super::*;
 
 	/// Served although the core profile does not ask for them.
-	const BEYOND_CORE: &[&str] = &["clearIdentity"];
+	const BEYOND_CORE: &[&str] =
+		&["clearIdentity", "seekConnection", "listEvents", "streamEvents", "streamRuntimeEvents", "acknowledgeEvents"];
 
 	#[test]
 	fn every_core_operation_is_served_and_only_named_ones_beyond() {
