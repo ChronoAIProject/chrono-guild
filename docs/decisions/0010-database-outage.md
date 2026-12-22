@@ -75,7 +75,30 @@ So no heartbeat is confirmed from Valkey after MongoDB has ended the run. The pr
 
 When Valkey fails over, the old server can stay alive for a while, cut off from the new one. Replicas that also lost MongoDB may still talk to it. The wait above covers members that said `away` on the old server, because their statements end there within 15 seconds. It does not cover a replica that joined through the new server. The others do not have it in their list, and they could confirm a run that it ends.
 
-So a new replica must not end runs of others until every member has confirmed the new list, or can no longer confirm heartbeats. The same holds for the removal of a crashed member after 60 seconds. We have two candidates. Either a heartbeat is confirmed only if a second Valkey server acknowledged the write, which a server that was cut off cannot offer. Or joining and removing wait for the limit of one hour. The first needs a Valkey with a replica, and a check that the managed service allows the command. A test with two servers must decide this first.
+So two servers must never both be able to support a confirmation. We have two candidates, in this order.
+
+**1. Every Valkey replica acknowledges the write.** The script that confirms a heartbeat also writes. The replica of Guild then sends `WAIT` on the same connection and reads how many Valkey replicas have the write. It answers `202` only if all of them do. Fewer, a timeout or an error means "not confirmed", and the worker gets `503`. A mark counts only with the same acknowledgement. Otherwise it is a mark that failed.
+
+`WAIT` does not make Valkey strongly consistent. With two replicas, one can acknowledge and the other can be promoted. That is why the rule asks for all of them. A server that was promoted no longer acknowledges writes of the old one, so the old one can confirm nothing.
+
+| Setup | Confirmations |
+| --- | --- |
+| One primary, and every replica that can be promoted acknowledges. Guild's setting names their exact number | Allowed, if the test passes |
+| Some of the replicas acknowledge | Never |
+| More replicas exist than the setting says | Not safe. The operator must change the setting before adding one |
+| No replica, or the service does not allow `WAIT` | Off with this candidate |
+
+While a Valkey replica is missing, nothing is confirmed and work pauses. `WAIT` holds up its connection, so it needs one of its own.
+
+**2. Joining and removing wait.** A new replica ends no run of others, and a crashed one is not removed, until every other member has confirmed the new list or has passed the limit of one hour and the longest lease.
+
+A test with a primary and one replica, and one with two replicas, must prove candidate 1. If it fails, or a managed service does not allow the command, we test candidate 2. If neither can be proven, part 2 is not built. The rule against two holders is not relaxed.
+
+### What the fence still guarantees
+
+The rules above keep two workers from acting at the same time. If all of them failed, one guarantee would remain, because it does not depend on Valkey. Every call about a run checks the run and its fence in MongoDB, in the same transaction as the change. A new holder always has a new run and a higher fence. So **a stale worker's result is never accepted**, and it can change nothing in Guild.
+
+The fence cannot undo what a stale worker did outside Guild, such as a commit that it pushed. That is why a wrong confirmation still matters.
 
 ### The list of members
 
@@ -154,7 +177,10 @@ All tests run real replicas. Each replica reaches MongoDB and Valkey through a l
 | An unknown commit | MongoDB goes away between the commit and its answer | The run gets no `202` |
 | A late command | One replica's line to Valkey holds a statement, a copy and a mark for 30 seconds | None has an effect |
 | Agreement | A replica dies, joins or leaves during an outage | No `202` without a statement of every member |
-| Valkey fails over | A second server takes over with old data, while the first stays alive for some replicas. A replica joins, one is removed, and one ends a run at that time | No `202` after the run has ended in MongoDB, and never two holders |
+| Valkey fails over | A second server takes over with old data, while the first stays alive for some replicas. A replica joins, one is removed, and one ends a run at that time. Once with one Valkey replica and once with two | Nothing is confirmed after the run has ended in MongoDB, and never two holders |
+| A server that never got the write is promoted | One of two Valkey replicas is held back and then promoted | The write was never confirmed. A build that asks for only one acknowledgement must fail this test |
+| No acknowledgement | Valkey replicas are stopped, or their line is silent | The worker gets `503` within the time limit and never `202` |
+| A stale worker's result | The rules of part 2 are switched off, so that a worker is confirmed after its run has ended. It then submits | It gets `stale_fence`, and the work item does not change |
 | Valkey is lost too | Valkey stopped, emptied, and started with old data during the outage of MongoDB | No wrong `202`. Workers get `503`, stop on time and go on afterwards |
 | Withdrawn access | A user is disabled in NyxID during the outage, with and without the event | `202` stops within 5 seconds with the event, and within 30 without it |
 | No acknowledged result is lost | Workers finish during the outage, one result is stored but its answer is lost, and one kit process is killed and started again | Each result is stored exactly once. No call got a success before its commit |
