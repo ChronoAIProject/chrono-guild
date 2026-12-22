@@ -258,6 +258,7 @@ fn crc32c(bytes: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::vault::random;
 
 	#[test]
 	fn the_checksum_is_the_published_one() {
@@ -276,9 +277,9 @@ mod tests {
 
 	#[tokio::test]
 	async fn a_local_key_unwraps_only_what_it_wrapped_for_the_same_use() {
-		let (one, other) = (Local::new(&[1; 32]), Local::new(&[2; 32]));
+		let (one, other) = (Local::new(&random()), Local::new(&random()));
 		assert_ne!(one.id(), other.id());
-		let key = RawKey::new([7; 32]);
+		let key = RawKey::new(random());
 		let wrapped = one.wrap(&key, "a").await.unwrap();
 		assert_eq!(one.unwrap(&wrapped, "a").await.unwrap(), key);
 		assert_eq!(one.unwrap(&wrapped, "b").await.unwrap_err(), KeyFault::Refused);

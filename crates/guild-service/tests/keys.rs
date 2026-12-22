@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 
 use aes_gcm::{
 	Aes256Gcm, KeyInit,
@@ -23,7 +23,12 @@ use support::{
 };
 
 const DAY_MS: i64 = 86_400_000;
-const MASTER: [u8; 32] = [7; 32];
+/// The key that all replicas of a test get from their environment.
+static MASTER: LazyLock<[u8; 32]> = LazyLock::new(|| {
+	let mut key = [0; 32];
+	getrandom::fill(&mut key).unwrap();
+	key
+});
 
 fn now_ms() -> i64 {
 	jiff::Timestamp::now().as_millisecond()
@@ -39,7 +44,7 @@ async fn serve(nyxid: &NyxId, settings: Vec<(&'static str, String)>) -> Outcome<
 }
 
 fn with_master(mut settings: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
-	settings.push(("GUILD_MASTER_KEYS", format!("1:{}", STANDARD.encode(MASTER))));
+	settings.push(("GUILD_MASTER_KEYS", format!("1:{}", STANDARD.encode(*MASTER))));
 	settings
 }
 
@@ -128,7 +133,7 @@ async fn store_old_answers(guild: &Guild, count: usize) -> Outcome {
 	let docs: Vec<Document> = (0..count)
 		.map(|n| {
 			let (key, nonce) = (format!("old-{n:04}"), [n as u8; 12]);
-			let sealed = Aes256Gcm::new(&MASTER.into()).encrypt(&nonce.into(), Payload::from(&b"{}"[..])).unwrap();
+			let sealed = Aes256Gcm::new(&(*MASTER).into()).encrypt(&nonce.into(), Payload::from(&b"{}"[..])).unwrap();
 			let sealed = format!("1.{}.{}", STANDARD.encode(nonce), STANDARD.encode(sealed));
 			let body = json!({
 				"key": key, "fingerprint": "", "status": 200, "sealed_body": sealed, "run_id": null, "created_ms": now_ms(),
@@ -143,8 +148,9 @@ async fn store_old_answers(guild: &Guild, count: usize) -> Outcome {
 
 /// Nothing in a log may name the key, the project, the account or the token.
 fn assert_quiet(log: &[String]) {
-	for secret in ["secret-project", "secret-ring", "cryptoKeys", "ya29", "metadata", "account@", "/nonexistent"] {
-		assert!(!log.iter().any(|line| line.contains(secret)), "the log holds `{secret}`");
+	let words = ["secret-project", "secret-ring", "cryptoKeys", "ya29", "metadata", "account@", "/nonexistent"];
+	for (n, word) in words.iter().enumerate() {
+		assert!(!log.iter().any(|line| line.contains(word)), "the log holds word {n} of the list");
 	}
 }
 

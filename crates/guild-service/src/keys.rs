@@ -510,7 +510,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn a_value_opens_only_where_it_was_sealed() {
-		let (store, keys) = (Store::memory(), Keys::local(&[7; 32]));
+		let (master, store) = (random(), Store::memory());
+		let keys = Keys::local(&master);
 		assert!(keys.seal::<ReplayDoc>("a", "text").is_err(), "it sealed before the keys were loaded");
 		keys.load(&store).await.unwrap();
 		let sealed = keys.seal::<ReplayDoc>("a", "text").unwrap();
@@ -522,9 +523,9 @@ mod tests {
 		assert!(keys.open::<ReplayDoc>(&store, "a", &format!("{sealed}.")).await.is_err());
 
 		// Another replica finds the same key. One with another key does not start.
-		let other = Keys::local(&[7; 32]);
+		let other = Keys::local(&master);
 		assert_eq!(other.open::<ReplayDoc>(&store, "a", &sealed).await.unwrap(), "text");
-		let stranger = Keys::local(&[8; 32]);
+		let stranger = Keys::local(&random());
 		assert_eq!(stranger.load(&store).await, Err(KeyFault::Unknown.reason()));
 		assert_eq!(stranger.waits_for(), Some(KeyFault::Unknown.reason()));
 	}
