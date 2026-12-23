@@ -117,14 +117,15 @@ impl Program {
 		Ok(Self { child, _files: files, known: start.known.clone(), mark, tell, said })
 	}
 
-	/// Ends the program and everything that it started.
-	pub async fn end(mut self) {
+	/// Ends the program and everything that it started. Returns what it said that nobody has read yet.
+	pub async fn end(mut self) -> mpsc::Receiver<Said> {
 		let ended = self.mark.kill().await;
 		let _ = self.child.start_kill();
 		let _ = self.child.wait().await;
 		if let Err(error) = ended.and_then(|()| self.known.done_process(&self.mark)) {
 			tracing::warn!(%error, "some processes of a program may still run");
 		}
+		self.said
 	}
 }
 

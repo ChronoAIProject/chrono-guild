@@ -93,6 +93,8 @@ pub struct Working<'a> {
 	lines: VecDeque<LogEntry>,
 	log_is_full: bool,
 	lease: Lease,
+	/// What the agent decided when its turn ended. Guild may not know it yet.
+	decided: Option<Decision>,
 	/// The outcome is on the disk, and reaches Guild also without this run.
 	kept: bool,
 	/// Messages that the program was sent, with its count of texts at that time.
@@ -170,6 +172,7 @@ pub async fn work(
 		lines: VecDeque::new(),
 		log_is_full: false,
 		lease,
+		decided: None,
 		kept: false,
 		messages: VecDeque::new(),
 		shown: HashSet::new(),
@@ -220,7 +223,7 @@ impl Working<'_> {
 		tracing::info!(%run, end = ?end, "the run ended");
 		match end {
 			End::Told | End::Over => {}
-			End::Stopping if self.kept => {}
+			End::Stopping if self.kept || self.keep_decided().await? => {}
 			End::Stopping => {
 				let reason = "The machine was stopped".to_owned();
 				let release =
@@ -275,7 +278,10 @@ impl Working<'_> {
 			Err(error) => Err(error),
 		};
 		self.lease.no_program().await;
-		program.end().await;
+		let said = program.end().await;
+		if matches!(end, Ok(End::Stopping)) {
+			self.hear_out(said).await;
+		}
 		self.run.used = self.usage();
 		self.used = Usage::default();
 		end
@@ -331,6 +337,7 @@ impl Working<'_> {
 					Finished::Told => return Ok(End::Told),
 					Finished::Over => return Ok(End::Over),
 					Finished::Refused { what, why } => {
+						self.decided = None;
 						refusals += 1;
 						if refusals == REFUSALS {
 							return Ok(End::Broken(format!("Guild refused `{what}` again and again: {why}")));
@@ -340,6 +347,45 @@ impl Working<'_> {
 				},
 			}
 		}
+	}
+
+	/// This process stops, and the program is gone. A call to Guild can have held up the last things that it
+	/// said, and with them the end of its work.
+	async fn hear_out(&mut self, mut said: mpsc::Receiver<Said>) {
+		let all = async {
+			while let Some(said) = said.recv().await {
+				match said {
+					Said::Session(session) => self.run.session = Some(session),
+					Said::Used(used) => self.used = used,
+					Said::Line { kind, text, tool } => self.line(kind, &text, tool),
+					Said::Took(took) => self.took = took,
+					Said::Turn(Ok(last)) if self.took >= self.sent => self.decided = self.decision(&last),
+					Said::Turn(_) => {}
+				}
+			}
+		};
+		if tokio::time::timeout(Duration::from_secs(2), all).await.is_err() {
+			tracing::warn!("the program said more than could be read");
+		}
+	}
+
+	/// Puts what the agent decided on the disk, so that its work is not done again. False if there is
+	/// nothing, or if the next run has to decide again.
+	async fn keep_decided(&mut self) -> Result<bool, Failure> {
+		let Some(decision) = self.decided.take() else { return Ok(false) };
+		if !matches!(decision, Decision::Finish(_) | Decision::Fail { .. }) {
+			return Ok(false);
+		}
+		let branch = match self.commit(self.title()).await {
+			Ok(branch) => branch,
+			Err(error) => {
+				tracing::warn!(%error, "the files of finished work could not be committed");
+				return Ok(false);
+			}
+		};
+		let Outcome::Kept(_, call) = self.outcome(decision, branch)? else { return Ok(false) };
+		self.machine.results.keep(&self.run, call).await?;
+		Ok(true)
 	}
 
 	fn tell(&mut self, program: &Program, text: String) {
@@ -401,17 +447,25 @@ impl Working<'_> {
 		}
 	}
 
+	/// None if the agent ended its turn without a word.
+	fn decision(&self, last: &str) -> Option<Decision> {
+		let said = Some(last.trim()).filter(|last| !last.is_empty());
+		self.desk.take().or_else(|| said.map(|last| Decision::Finish(secrets::remove(last))))
+	}
+
+	fn title(&self) -> String {
+		format!("{}\n\nWork item {}", self.item.title, self.item.key)
+	}
+
 	/// The turn is over, and nothing waits for the agent. Tells Guild what the agent decided.
 	async fn finish(&mut self, last: String) -> Result<Finished, Failure> {
-		let decision = match self.desk.take() {
-			Some(decision) => decision,
-			None if last.trim().is_empty() => {
-				let why = "You ended your turn without a word. Say with `finish` what you did.".into();
-				return Ok(Finished::Refused { what: "nothing", why });
-			}
-			None => Decision::Finish(secrets::remove(last.trim())),
+		// If this process stops from here on, the decision is still known.
+		self.decided = self.decision(&last);
+		let Some(decision) = self.decided.clone() else {
+			let why = "You ended your turn without a word. Say with `finish` what you did.".into();
+			return Ok(Finished::Refused { what: "nothing", why });
 		};
-		let branch = match self.commit(format!("{}\n\nWork item {}", self.item.title, self.item.key)).await {
+		let branch = match self.commit(self.title()).await {
 			Ok(branch) => branch,
 			// The agent can put right what it did, such as a repository of its own without a commit.
 			Err(error) => {
@@ -420,31 +474,35 @@ impl Working<'_> {
 			}
 		};
 		self.send_lines().await;
-		let (usage, continuation) = (Some(self.usage()), self.continuation());
-		let (what, sent) = match decision {
-			Decision::Finish(summary) => {
-				let output = branch.map(|branch| json!({ "branch": branch.name, "commit": branch.commit }));
-				let result = Submission { summary: cut(&summary, LONGEST_SUMMARY), output };
-				let submit = Submit { result, artifacts: vec![], usage, continuation };
-				("finish", self.call(Call::Submit(submit)).await?)
-			}
-			Decision::Fail { reason, another_try_may_help } => {
-				let fail = Fail { failure: failure("agent_gave_up", &reason), retryable: another_try_may_help, usage };
-				("fail", self.call(Call::Fail(fail)).await?)
-			}
-			Decision::Wait(until) => {
-				("wait", self.directly(&Direct::Pause(Pause { until, continuation, usage })).await)
-			}
-			Decision::HandOff { to, note } => {
-				let hand_off = HandOff { to, note: cut(&note, LONGEST_SUMMARY), usage };
-				("hand_off", self.directly(&Direct::HandOff(hand_off)).await)
-			}
-			Decision::Answer(_) => return Err("an answer does not end a run".into()),
+		let (what, sent) = match self.outcome(decision, branch)? {
+			Outcome::Kept(what, call) => (what, self.call(call).await?),
+			Outcome::Direct(what, call) => (what, self.directly(&call).await),
 		};
 		Ok(match sent {
 			Sent::Done => Finished::Told,
 			Sent::Over => Finished::Over,
 			Sent::Refused(why) => Finished::Refused { what, why },
+		})
+	}
+
+	fn outcome(&self, decision: Decision, branch: Option<Branch>) -> Result<Outcome, Failure> {
+		let (usage, continuation) = (Some(self.usage()), self.continuation());
+		Ok(match decision {
+			Decision::Finish(summary) => {
+				let output = branch.map(|branch| json!({ "branch": branch.name, "commit": branch.commit }));
+				let result = Submission { summary: cut(&summary, LONGEST_SUMMARY), output };
+				Outcome::Kept("finish", Call::Submit(Submit { result, artifacts: vec![], usage, continuation }))
+			}
+			Decision::Fail { reason, another_try_may_help } => {
+				let fail = Fail { failure: failure("agent_gave_up", &reason), retryable: another_try_may_help, usage };
+				Outcome::Kept("fail", Call::Fail(fail))
+			}
+			Decision::Wait(until) => Outcome::Direct("wait", Direct::Pause(Pause { until, continuation, usage })),
+			Decision::HandOff { to, note } => {
+				let hand_off = HandOff { to, note: cut(&note, LONGEST_SUMMARY), usage };
+				Outcome::Direct("hand_off", Direct::HandOff(hand_off))
+			}
+			Decision::Answer(_) => return Err("an answer does not end a run".into()),
 		})
 	}
 
@@ -551,6 +609,13 @@ enum Finished {
 	Told,
 	Over,
 	Refused { what: &'static str, why: String },
+}
+
+/// How Guild hears what the agent decided, with its name for the agent.
+enum Outcome {
+	/// From the disk, also if this process dies.
+	Kept(&'static str, Call),
+	Direct(&'static str, Direct),
 }
 
 enum Direct {

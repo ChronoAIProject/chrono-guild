@@ -145,6 +145,14 @@ impl Setup {
 		Ok(runs)
 	}
 
+	/// The log of the last run.
+	async fn said(&self, item: &WorkItemId) -> Outcome<Vec<String>> {
+		let Some(run) = self.runs(item).await?.pop() else { return Ok(vec![]) };
+		let workspace = &self.office.workspace.id;
+		let page = self.office.person.list_run_log(workspace, &run.id, &Default::default()).await?;
+		Ok(page.items.into_iter().map(|entry| entry.text).collect())
+	}
+
 	async fn clean(mut self) -> Outcome {
 		if let Some(mut runner) = self.runner.take() {
 			signal(&runner, "TERM").await?;
@@ -465,15 +473,33 @@ async fn a_repository_that_does_not_answer_holds_up_nobody_else() -> Outcome {
 	setup.clean().await
 }
 
-/// The answers to a claim and to a result are lost, and the process is stopped while it waits for one.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stop_while_a_result_waits_loses_neither_the_result_nor_a_process() -> Outcome {
+/// Guild is silent while the agent does these last steps and finishes, and then the process is stopped.
+async fn stop_after(last: &[Value], result_is_kept: bool) -> Outcome {
 	let mut setup = Setup::new().await?;
-	let goal = json!([["beat", "beat.txt"], ["sleep", 3], ["tool", "finish", { "summary": "Done" }]]);
-	let item = setup.give(0, goal).await?;
+	let [go, ended] = ["go", "ended"].map(|name| setup.folder.join(name));
+	let mut steps = vec![
+		json!(["beat", "beat.txt"]),
+		json!(["write", "made.txt", "x"]),
+		json!(["mark_end", ended]),
+		json!(["say", "Begun"]),
+		json!(["wait_for_file", go]),
+	];
+	steps.extend_from_slice(last);
+	steps.push(json!(["tool", "finish", { "summary": "Done" }]));
+	let item = setup.give(0, json!(steps)).await?;
 	let beat = setup.wait_for_file(&item.id, "beat.txt").await?;
+	// From here on the runner waits for no answer from Guild.
+	until("the first line is in Guild", 20, async || {
+		Ok(setup.said(&item.id).await?.contains(&"Begun".into()).then_some(()))
+	})
+	.await?;
 	setup.line.hold(Stall::Everything);
-	seconds(6).await;
+	fs::write(&go, "")?;
+	until("the agent has finished", 20, async || Ok(ended.exists().then_some(()))).await?;
+	if result_is_kept {
+		let kept = async || Ok((fs::read_dir(setup.folder.join("state/outbox"))?.count() > 0).then_some(()));
+		until("the result is on the disk", 15, kept).await?;
+	}
 	let mut runner = setup.runner.take().unwrap();
 	signal(&runner, "TERM").await?;
 	seconds(1).await;
@@ -482,8 +508,29 @@ async fn a_stop_while_a_result_waits_loses_neither_the_result_nor_a_process() ->
 	assert!(!grows(&beat).await, "a command of the stopped runner still runs");
 	setup.run()?;
 	let done = setup.reach(&item.id, Status::Completed, 40).await?;
-	assert_eq!((done.result.unwrap().summary.as_str(), setup.runs(&item.id).await?.len()), ("Done", 1));
+	assert_eq!((done.result.as_ref().unwrap().summary.as_str(), setup.runs(&item.id).await?.len()), ("Done", 1));
+	assert_eq!((setup.committed(&done, "made.txt").as_str(), done.usage.input_tokens), ("x", 100));
+	let said = last.iter().filter(|step| step[0] == "say").map(|step| step[1].as_str().unwrap());
+	assert_eq!(setup.said(&item.id).await?, ["Begun"].into_iter().chain(said).collect::<Vec<_>>());
 	setup.clean().await
+}
+
+/// The answer to a result is lost, and the process is stopped while it waits for one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_while_a_result_waits_loses_neither_the_result_nor_a_process() -> Outcome {
+	stop_after(&[], true).await
+}
+
+/// The runner knows that the agent has finished, and still waits for an answer about its last line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_before_a_result_is_kept_does_not_lose_it() -> Outcome {
+	stop_after(&[json!(["say", "Nearly there"])], false).await
+}
+
+/// The runner waits for an answer about a line, and has not read yet that the agent has finished.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_before_the_end_of_a_turn_is_read_does_not_lose_the_result() -> Outcome {
+	stop_after(&[json!(["sleep", 2]), json!(["say", "Nearly there"])], false).await
 }
 
 /// A crash while an agent answers a question.

@@ -9,6 +9,7 @@ import json, os, queue, re, subprocess, sys, threading, time, urllib.request
 CODEX = "app-server" in sys.argv
 heard, waiting, session = queue.Queue(), queue.Queue(), None
 settings, turn, turns = {}, None, 0
+mark = None
 
 
 def send(message):
@@ -110,6 +111,7 @@ def told(text):
 
 
 def follow(steps):
+	global mark
 	last, results = "Done", {}
 
 	def fill(value):
@@ -143,6 +145,11 @@ def follow(steps):
 			end(last)
 			hear()
 			last = "Done"
+		elif what == "wait_for_file":
+			while not os.path.exists(rest[0]):
+				time.sleep(0.05)
+		elif what == "mark_end":
+			mark = rest[0]
 		elif what == "die":
 			os._exit(1)
 	return last
@@ -181,5 +188,8 @@ if isinstance(steps, dict):
 while True:
 	last = follow(steps)
 	end(last)
+	if mark:
+		# The runner can read the end of the turn now, also if this program is killed.
+		open(mark, "w").close()
 	steps = []
 	hear()
