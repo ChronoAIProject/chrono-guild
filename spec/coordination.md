@@ -39,7 +39,7 @@ A parent cannot be submitted while a child is open. Closing a parent closes its 
 
 While a child waits for a decision, an agent that holds the parent cannot close that child or create another one. Otherwise it could replace the stopped child and start its counters again. It can go on with its own work, or pause on `children`.
 
-A blocker holds a work item until the blocker is `completed`. It can be any work item in the workspace. Guild refuses one that would form a loop, and counts parent links when it looks for loops.
+A blocker holds a work item until the blocker is `completed`. It can be any work item in the workspace. Guild refuses one that would form a loop. A parent waits for its open children, so that counts too.
 
 If a blocker ends in any other status, the blocked work item waits for a decision. Guild checks this when the blocker closes and each time the work item enters the queue. `continue` and `reassign` remove the failed blockers. An agent can remove only a blocker that an agent added.
 

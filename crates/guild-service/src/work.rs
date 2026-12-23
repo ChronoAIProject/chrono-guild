@@ -43,6 +43,9 @@ fn not_built(what: &str) -> Fault {
 	Fault::field("", format!("This build serves the core set only. It has no {what} yet."))
 }
 
+/// How many work items one look for a loop may read.
+const MAX_CHAIN: usize = 1000;
+
 impl Cx<'_> {
 	pub async fn item(&mut self, id: &WorkItemId) -> Result<ItemDoc, Fault> {
 		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
@@ -553,6 +556,30 @@ impl Cx<'_> {
 		Ok(limits)
 	}
 
+	/// Refuses `blocker` if it cannot complete before `waiting` does. A work item waits for its blockers and
+	/// for its open children.
+	pub async fn no_loop(&mut self, blocker: ItemDoc, waiting: &WorkItemId) -> Result<(), Fault> {
+		let mut seen = BTreeSet::new();
+		let mut next = vec![blocker];
+		while let Some(doc) = next.pop() {
+			if doc.item.id == *waiting {
+				return Err(refuse(ErrorCode::DependencyCycle, "The blocker itself waits for this work."));
+			}
+			if doc.item.status.is_terminal() || !seen.insert(doc.item.id.to_string()) {
+				continue;
+			}
+			if seen.len() > MAX_CHAIN {
+				return Err(refuse(ErrorCode::InvalidState, "Too many work items wait for each other here."));
+			}
+			let children = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
+			next.extend(self.tx.find::<ItemDoc>(children).await?);
+			for id in &doc.item.blocked_by {
+				next.push(self.item(id).await?);
+			}
+		}
+		Ok(())
+	}
+
 	/// The run that the caller names and holds, with its fence.
 	pub async fn held(&mut self) -> Result<(Who, RunDoc, ItemDoc), Fault> {
 		let who = self.enter().await?;
@@ -923,15 +950,8 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	for (i, blocker) in blocked_by.iter().enumerate() {
 		let field = format!("/blocked_by/{i}");
 		let blocker = cx.seen(&who, blocker, &field).await?;
-		let mut at = parent.as_ref().map(|p| p.item.clone());
-		while let Some(ancestor) = at {
-			if ancestor.id == blocker.item.id {
-				return Err(refuse(ErrorCode::DependencyCycle, "A child cannot wait for its own parent."));
-			}
-			at = match &ancestor.parent_id {
-				Some(id) => Some(cx.item(id).await?.item),
-				None => None,
-			};
+		if let Some(parent) = &parent {
+			cx.no_loop(blocker, &parent.item.id).await?;
 		}
 	}
 	let number = {

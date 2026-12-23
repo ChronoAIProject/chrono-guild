@@ -656,6 +656,17 @@ async fn blockers(kit: Arc<Kit>) -> Outcome {
 	let own = CreateWorkItem { parent_id: Some(first.id.clone()), blocked_by: vec![first.id.clone()], ..office.task() };
 	let own = worker.during(&held).create_work_item(id, &own, &key()).await;
 	refused("a child that waits for its parent", own, E::DependencyCycle)?;
+	// The parent cannot complete before its child, so these two could never end.
+	let third = office.assign(&office.task()).await?;
+	let below =
+		CreateWorkItem { parent_id: Some(third.id.clone()), blocked_by: vec![second.id.clone()], ..office.task() };
+	office.assign(&below).await?;
+	for blocker in [&second, &third] {
+		let child =
+			CreateWorkItem { parent_id: Some(first.id.clone()), blocked_by: vec![blocker.id.clone()], ..office.task() };
+		let child = worker.during(&held).create_work_item(id, &child, &key()).await;
+		refused("a child whose blocker waits for its parent", child, E::DependencyCycle)?;
+	}
 	worker.submit_run(&held, &submit("Done"), &key()).await?;
 	office.desk.offer(&second, 1, 15).await
 }
