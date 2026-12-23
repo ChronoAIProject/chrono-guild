@@ -216,6 +216,9 @@ async fn a_changed_role_counts_at_once_with_an_event_and_within_a_minute_without
 	setup.change("bob", Some("viewer")).await?;
 	setup.has_role("bob", Some(Role::Viewer)).await?;
 	assert_eq!(code(bob.create_work_item(id, &task(None), &random()).await), Some(ErrorCode::Forbidden));
+	setup.change("bob", Some("member")).await?;
+	setup.has_role("bob", Some(Role::Member)).await?;
+	bob.create_work_item(id, &task(None), &random()).await?;
 	setup.change("bob", None).await?;
 	setup.has_role("bob", None).await?;
 	assert_eq!(code(bob.get_workspace(id).await), Some(ErrorCode::NotFound));
@@ -535,6 +538,40 @@ async fn a_picker_learns_where_a_person_can_work() -> Outcome {
 
 fn about_many(subject: &str, ids: &[&str]) -> FindWorkspaces {
 	FindWorkspaces { subject: subject.into(), organization_ids: ids.iter().map(|id| (*id).to_owned()).collect() }
+}
+
+/// NyxID sends no event when somebody joins.
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_who_joins_gets_in_within_seconds() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let id = &setup.workspace.id;
+	let at = |who: &str| {
+		let token = setup.nyxid.person(who);
+		setup.guild.replicas.iter().map(|replica| client(&replica.url, &token)).collect::<Vec<_>>()
+	};
+	// An outsider who does not give up causes few questions, and a member hardly any.
+	let repeat = async |who: &[Client], lets_in: bool| {
+		let (before, begun) = (setup.nyxid.checks().len(), Instant::now());
+		while begun.elapsed() < Duration::from_secs(8) {
+			for one in who {
+				let answer = one.get_workspace(id).await;
+				assert_eq!(answer.is_ok(), lets_in, "{answer:?}");
+			}
+			tokio::time::sleep(Duration::from_millis(50)).await;
+		}
+		Outcome::Ok(setup.nyxid.checks().len() - before)
+	};
+	let (eve, bob) = (at("eve"), at("bob"));
+	let asked = (repeat(&eve, false).await?, repeat(&bob, true).await?);
+	assert!((2..=4).contains(&asked.0) && asked.1 <= 1, "{asked:?} questions");
+
+	setup.nyxid.set_role(ORG, "eve", Some("member"));
+	let joined = Instant::now();
+	for eve in &eve {
+		until("the one who joined gets in", 30, async || Ok(eve.get_workspace(id).await.ok())).await?;
+	}
+	assert!(joined.elapsed() < Duration::from_secs(10), "it took {:?}", joined.elapsed());
+	setup.clean().await
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -69,7 +69,7 @@ One Lua script applies the limit to one key and reads the time from Valkey, so a
 | Cached | Limit | Cleared by |
 | --- | --- | --- |
 | NyxID: token, session, consent and user status | 30 seconds, never past the token's expiry | A NyxID event for the user, `clearIdentity` |
-| NyxID: organization membership and role | 60 seconds | A NyxID event for the member or the organization, `clearIdentity` |
+| NyxID: organization membership and role | 60 seconds, and 10 seconds for no role | A NyxID event for the member or the organization, `clearIdentity` |
 | NyxID: signing keys | 60 seconds | A NyxID event, `clearIdentity`, or a token that names an unknown key |
 
 Guild's own roles, scopes and settings are not cached. Each request reads them from MongoDB in the same snapshot as its data, so a change counts for the next request on every replica.

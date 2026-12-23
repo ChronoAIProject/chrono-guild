@@ -33,6 +33,9 @@ const QUESTION: Duration = Duration::from_secs(5);
 /// It counts from the question. With the way through memory and the last look of a stream, a role counts for
 /// less than 60 seconds.
 const LIVES: Duration = Duration::from_secs(50);
+/// NyxID sends no event when somebody joins, so "no role" counts only for a moment. It still answers an outsider
+/// who asks again and again.
+const NO_ROLE_LIVES: Duration = Duration::from_secs(5);
 /// How long an answer waits in memory for the transaction that needs it.
 const CARRIED: Duration = Duration::from_secs(2);
 const CHECKS_AT_ONCE: usize = 100;
@@ -226,13 +229,13 @@ impl Memberships {
 	async fn remember(&self, places: &BTreeMap<&Check, Place>, said: &Said) -> BTreeSet<Check> {
 		let Some(answers) = &self.answers else { return BTreeSet::new() };
 		let puts = places.iter().filter_map(|(check, place)| {
-			let value = match said.get(*check)? {
-				Some(OrganizationRole::Admin) => "admin",
-				Some(OrganizationRole::Member) => "member",
-				Some(OrganizationRole::Viewer) => "viewer",
-				_ => "none",
+			let (value, lives) = match said.get(*check)? {
+				Some(OrganizationRole::Admin) => ("admin", LIVES),
+				Some(OrganizationRole::Member) => ("member", LIVES),
+				Some(OrganizationRole::Viewer) => ("viewer", LIVES),
+				_ => ("none", NO_ROLE_LIVES),
 			};
-			Some(async move { (*check, answers.put(place, value, LIVES).await.unwrap_or(true)) })
+			Some(async move { (*check, answers.put(place, value, lives).await.unwrap_or(true)) })
 		});
 		let put = futures_util::future::join_all(puts).await;
 		put.into_iter().filter(|(_, counts)| !counts).map(|(check, _)| check.clone()).collect()
