@@ -36,6 +36,7 @@ The contract is Rust code in `crates/guild-contract`. The files in `spec/` that 
 ```sh
 scripts/check.sh --write   # format, regenerate spec/, then run every check
 scripts/check.sh           # what CI runs. It starts MongoDB and Valkey in Docker
+scripts/check.sh lint      # one part of it, as CI runs them. The script lists the others
 ```
 
 A second copy on the same machine needs its own `COMPOSE_PROJECT_NAME`, `GUILD_TEST_MONGODB_PORT`, `GUILD_TEST_VALKEY_PORT` and `GUILD_TEST_CONFORMANCE_PORT`.
