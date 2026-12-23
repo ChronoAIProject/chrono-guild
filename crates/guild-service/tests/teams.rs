@@ -1,0 +1,515 @@
+//! Departments and projects, and who in a department gets its work.
+
+mod support;
+
+use futures_util::future::join_all;
+use guild_client::{
+	Client, Error, Held,
+	contract::{
+		ask::*, common::*, error::ErrorCode, event::EventBody, inbox::AuditOutcome, lifecycle::Status,
+		operation::EventQuery, org::*, runtime::*, work::*,
+	},
+};
+use support::*;
+
+async fn open(guild: &Guild, agents: usize, at_once: u32) -> Outcome<Office> {
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	Office::open_as(callers, Delivery::Stream, agents, at_once).await
+}
+
+fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
+	outcome.expect_err("it must be refused").code()
+}
+
+fn agent(office: &Office, n: usize) -> Party {
+	Party::Agent(office.agents[n].id.clone())
+}
+
+fn team(name: &str, members: Vec<Party>) -> CreateDepartment {
+	CreateDepartment {
+		name: name.into(),
+		description: String::new(),
+		instructions: "Cite every source".into(),
+		leader: members[0].clone(),
+		members,
+		routing: Routing::Open,
+		max_concurrent_runs: None,
+		limits: Limits::default(),
+		extensions: Default::default(),
+	}
+}
+
+fn plan(name: &str, address: &str) -> CreateProject {
+	CreateProject {
+		name: name.into(),
+		description: String::new(),
+		lead: None,
+		resources: vec![link(address)],
+		extensions: Default::default(),
+	}
+}
+
+fn link(address: &str) -> ResourceRef {
+	serde_json::from_value(serde_json::json!({ "kind": "document", "uri": address, "name": address })).unwrap()
+}
+
+async fn founded(office: &Office, wanted: &CreateDepartment) -> Outcome<Department> {
+	Ok(office.person.create_department(&office.workspace.id, wanted, &random()).await?)
+}
+
+async fn create(office: &Office, caller: &Client, change: impl FnOnce(&mut CreateWorkItem)) -> Result<WorkItem, Error> {
+	let mut task = office.task(0);
+	task.assignee = None;
+	change(&mut task);
+	caller.create_work_item(&office.workspace.id, &task, &random()).await
+}
+
+fn given(department: &Department) -> Option<Assignee> {
+	Some(Assignee::Department(department.id.clone()))
+}
+
+async fn work_for(office: &Office, department: &Department) -> Outcome<WorkItem> {
+	Ok(create(office, &office.person, |task| task.assignee = given(department)).await?)
+}
+
+async fn take(office: &Office, agent: usize, item: &WorkItem) -> Result<Briefing, Error> {
+	office.worker(agent).claim_work_item(&office.workspace.id, &item.id, &claim(None), &random()).await
+}
+
+async fn done(office: &Office, agent: usize, briefing: &Briefing) -> Result<WorkItem, Error> {
+	let result = Submission { summary: "Done".into(), output: None };
+	let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+	office.worker(agent).submit_run(&Held::from(briefing), &submit, &random()).await
+}
+
+async fn read(office: &Office, item: &WorkItem) -> Outcome<WorkItem> {
+	Ok(office.person.get_work_item(&office.workspace.id, item.id.as_str()).await?)
+}
+
+/// Whom each offer of this work item went to.
+async fn offers(office: &Office, item: &WorkItem) -> Outcome<Vec<Vec<Party>>> {
+	let query = EventQuery { limit: Some(200), ..Default::default() };
+	let events = office.person.list_events(&office.workspace.id, &query).await?.items;
+	Ok(events
+		.into_iter()
+		.filter_map(|event| match event.body {
+			EventBody::WorkItemOffered(offer) if offer.work_item.id == item.id => Some(offer.candidates),
+			_ => None,
+		})
+		.collect())
+}
+
+async fn stopped(office: &Office, item: &WorkItem) -> Outcome<StopReason> {
+	let item = read(office, item).await?;
+	let Some(WaitFor::Decision { ask_id }) = &item.waiting_for else { return Err(format!("{item:?}").into()) };
+	match office.person.get_ask(&office.workspace.id, ask_id).await?.body {
+		AskBody::Decision { reason, .. } => Ok(reason),
+		other => Err(format!("{other:?}").into()),
+	}
+}
+
+async fn register(office: &Office, name: &str, owner: &str, change: impl FnOnce(&mut PutAgent)) -> Outcome<Agent> {
+	let mut wanted = PutAgent {
+		name: name.into(),
+		description: String::new(),
+		owner: NewAgentOwner::Person(owner.into()),
+		access: None,
+		state: None,
+		max_concurrent_runs: Some(1),
+		capabilities: vec![],
+		skills: vec![],
+		resources: vec![],
+		extensions: Default::default(),
+	};
+	change(&mut wanted);
+	Ok(office.runtime.put_agent(&office.workspace.id, &office.runtime_id, name, &wanted).await?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn admins_run_departments_and_members_run_projects() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2, 1).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let bob_id = Party::Member(alice.put_member(id, "bob", &member).await?.id);
+	let viewer = PutMember { role: Role::Viewer, display_name: "Vera".into() };
+	let vera_id = Party::Member(alice.put_member(id, "vera", &viewer).await?.id);
+	let (bob, vera) = (client(&guild.url, "dev-person-bob"), client(&guild.url, "dev-person-vera"));
+
+	// Two replicas get the same name at once, and one wins.
+	let wanted = team("Research", vec![agent(&office, 1), agent(&office, 0), agent(&office, 1), bob_id.clone()]);
+	let both = join_all([0, 1].map(|_| async {
+		loop {
+			match alice.create_department(id, &wanted, &random()).await {
+				Err(error) if error.repeat().is_some() => tokio::time::sleep(error.repeat().unwrap()).await,
+				done => return done,
+			}
+		}
+	}))
+	.await;
+	let (mut made, refused): (Vec<_>, Vec<_>) = both.into_iter().partition(Result::is_ok);
+	assert_eq!((made.len(), refused.len()), (1, 1));
+	assert!(refused.into_iter().all(|outcome| code(outcome) == Some(ErrorCode::AlreadyExists)));
+	let research = made.remove(0)?;
+	assert_eq!(research.members, [agent(&office, 1), agent(&office, 0), bob_id.clone()]);
+	assert_eq!((research.max_concurrent_runs, research.state), (10, Lifecycle::Active));
+	assert_eq!(bob.get_department(id, &research.id).await?, research);
+	assert_eq!(
+		office.worker(0).list_departments(id, &PageQuery::default()).await?.items,
+		std::slice::from_ref(&research)
+	);
+
+	let sales = team("Sales", vec![agent(&office, 0)]);
+	assert_eq!(code(bob.create_department(id, &sales, &random()).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(office.worker(0).create_department(id, &sales, &random()).await), Some(ErrorCode::PersonRequired));
+	let watched = team("Watched", vec![vera_id]);
+	assert_eq!(code(alice.create_department(id, &watched, &random()).await), Some(ErrorCode::InvalidRequest));
+	// A leader cannot route work yet, so nobody can choose that.
+	let led = CreateDepartment { routing: Routing::Leader, ..sales.clone() };
+	assert_eq!(code(alice.create_department(id, &led, &random()).await), Some(ErrorCode::InvalidRequest));
+	let sales = founded(&office, &sales).await?;
+
+	let change = |change: UpdateDepartment, revision: Revision| {
+		let (alice, research) = (alice.clone(), research.id.clone());
+		async move { alice.update_department(id, &research, revision, &change, &random()).await }
+	};
+	let taken = UpdateDepartment { name: Some("Sales".into()), ..Default::default() };
+	assert_eq!(code(change(taken, research.revision).await), Some(ErrorCode::AlreadyExists));
+	let leader = UpdateDepartment { leader: Some(bob_id.clone()), ..Default::default() };
+	let led = change(leader.clone(), research.revision).await?;
+	assert_eq!(led.members, [bob_id.clone(), agent(&office, 1), agent(&office, 0)]);
+	assert_eq!(code(change(leader.clone(), research.revision).await), Some(ErrorCode::RevisionMismatch));
+	assert_eq!(change(leader, led.revision).await?.revision, led.revision);
+	let state = |state| UpdateDepartment { state: Some(state), ..Default::default() };
+	let archived = change(state(Lifecycle::Archived), led.revision).await?;
+	let quiet = UpdateDepartment { description: Some("Quiet".into()), ..Default::default() };
+	assert_eq!(code(change(quiet, archived.revision).await), Some(ErrorCode::InvalidState));
+	let new_work = create(&office, alice, |task| task.assignee = given(&research)).await;
+	assert_eq!(code(new_work), Some(ErrorCode::InvalidRequest));
+	let filed = create(&office, alice, |task| task.department_id = Some(research.id.clone())).await;
+	assert_eq!(code(filed), Some(ErrorCode::InvalidRequest));
+	change(state(Lifecycle::Active), archived.revision).await?;
+	work_for(&office, &research).await?;
+	let two = create(&office, alice, |task| {
+		(task.assignee, task.department_id) = (given(&research), Some(sales.id.clone()));
+	});
+	assert_eq!(code(two.await), Some(ErrorCode::InvalidRequest));
+
+	let audit = alice.list_audit(id, &PageQuery::default()).await?.items;
+	let changed = audit.iter().find(|r| r.fields == ["leader", "members"]).ok_or("the change is not on record")?;
+	assert_eq!((changed.target.as_str(), changed.outcome), (research.id.as_str(), AuditOutcome::Allowed));
+
+	// Projects belong to everyone who works.
+	let launch = bob.create_project(id, &plan("Launch", "https://example.com/a"), &random()).await?;
+	assert_eq!(
+		code(bob.create_project(id, &plan("Launch", "https://example.com/b"), &random()).await),
+		Some(ErrorCode::AlreadyExists)
+	);
+	assert_eq!(
+		code(vera.create_project(id, &plan("Other", "https://example.com/b"), &random()).await),
+		Some(ErrorCode::Forbidden)
+	);
+	let secret = plan("Secret", "https://user:password@example.com/");
+	assert_eq!(code(bob.create_project(id, &secret, &random()).await), Some(ErrorCode::InvalidRequest));
+	assert_eq!(vera.list_projects(id, &PageQuery::default()).await?.items, std::slice::from_ref(&launch));
+	let lead = UpdateProject { lead: Some(Some(agent(&office, 0))), ..Default::default() };
+	let led = office.worker(0).update_project(id, &launch.id, launch.revision, &lead, &random()).await?;
+	assert_eq!(led.lead, Some(agent(&office, 0)));
+	let nobody = UpdateProject { lead: Some(None), state: Some(Lifecycle::Archived), ..Default::default() };
+	assert_eq!(bob.update_project(id, &launch.id, led.revision, &nobody, &random()).await?.lead, None);
+	let late = create(&office, alice, |task| task.project_id = Some(launch.id.clone())).await;
+	assert_eq!(code(late), Some(ErrorCode::InvalidRequest));
+
+	let query = EventQuery { limit: Some(200), ..Default::default() };
+	let events = alice.list_events(id, &query).await?.items;
+	let count = |kind: fn(&EventBody) -> bool| events.iter().filter(|event| kind(&event.body)).count();
+	assert_eq!(count(|body| matches!(body, EventBody::DepartmentCreated(_))), 2);
+	assert_eq!(count(|body| matches!(body, EventBody::DepartmentUpdated(_))), 3);
+	assert_eq!(count(|body| matches!(body, EventBody::ProjectCreated(_))), 1);
+	assert_eq!(count(|body| matches!(body, EventBody::ProjectUpdated(_))), 2);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_claim_wins_and_the_next_worker_goes_on() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3, 1).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let project = alice.create_project(id, &plan("Launch", "https://example.com/shared"), &random()).await?;
+	let research = founded(&office, &team("Research", (0..3).map(|n| agent(&office, n)).collect())).await?;
+	let item = create(&office, alice, |task| {
+		(task.assignee, task.project_id) = (given(&research), Some(project.id.clone()));
+	})
+	.await?;
+	assert_eq!((&item.department_id, item.holds.len()), (&Some(research.id.clone()), 0));
+	assert_eq!(offers(&office, &item).await?, [[agent(&office, 0), agent(&office, 1), agent(&office, 2)]]);
+
+	let claims = join_all((0..3).map(|n| {
+		let (office, item) = (&office, &item);
+		async move {
+			loop {
+				match take(office, n, item).await {
+					Err(error) if error.repeat().is_some() => tokio::time::sleep(error.repeat().unwrap()).await,
+					done => return done,
+				}
+			}
+		}
+	}))
+	.await;
+	let winner = claims.iter().position(Result::is_ok).ok_or("nobody got it")?;
+	let mut briefing = None;
+	for outcome in claims {
+		match outcome {
+			Ok(run) => assert!(briefing.replace(run).is_none(), "two hold it"),
+			Err(error) => assert_eq!(error.code(), Some(ErrorCode::NotClaimable)),
+		}
+	}
+	let briefing = briefing.ok_or("nobody got it")?;
+	assert_eq!(briefing.department.as_ref().map(|d| &*d.instructions), Some("Cite every source"));
+	assert_eq!(briefing.inherited_resources, [link("https://example.com/shared")]);
+
+	// A part of the work gets what the whole has.
+	let next = (winner + 1) % 3;
+	let holding = office.worker(winner).during(&Held::from(&briefing));
+	let part = create(&office, &holding, |task| {
+		task.parent_id = Some(item.id.clone());
+		task.assignee = Some(Assignee::Agent(office.agents[next].id.clone()));
+	})
+	.await?;
+	let below = take(&office, next, &part).await?;
+	assert_eq!((&below.department, &below.inherited_resources[..]), (&None, &[link("https://example.com/shared")][..]));
+	done(&office, next, &below).await?;
+
+	// The holder is archived. The work stays with the department and goes to someone else there.
+	register(&office, &format!("w{winner}"), "alice", |agent| agent.state = Some(AgentState::Archived)).await?;
+	let back = read(&office, &item).await?;
+	assert_eq!((back.status, &back.assignee, back.returns), (Status::Queued, &given(&research), 1));
+	until("the next offer", 30, async || Ok(read(&office, &item).await?.holds.is_empty().then_some(()))).await?;
+	let last = offers(&office, &item).await?.pop().ok_or("no offer")?;
+	assert_eq!((last.len(), last.contains(&agent(&office, winner))), (2, false));
+	let briefing = take(&office, next, &item).await?;
+	assert_eq!(done(&office, next, &briefing).await?.status, Status::Completed);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_department_has_room_for_so_many_runs() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3, 9).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let wanted = CreateDepartment {
+		max_concurrent_runs: Some(1),
+		..team("Research", vec![agent(&office, 0), agent(&office, 1)])
+	};
+	let research = founded(&office, &wanted).await?;
+	let (first, second) = (work_for(&office, &research).await?, work_for(&office, &research).await?);
+	// Work that names its agent takes a place in the department too.
+	let direct = create(&office, alice, |task| {
+		task.assignee = Some(Assignee::Agent(office.agents[2].id.clone()));
+		task.department_id = Some(research.id.clone());
+	})
+	.await?;
+
+	let claims = join_all([(0, &first), (1, &second), (2, &direct)].map(|(n, item)| {
+		let office = &office;
+		async move {
+			loop {
+				match take(office, n, item).await {
+					Err(error) if error.repeat().is_some() => tokio::time::sleep(error.repeat().unwrap()).await,
+					done => return (n, done),
+				}
+			}
+		}
+	}))
+	.await;
+	let mut held: Vec<_> = claims.into_iter().filter_map(|(n, claim)| Some((n, claim.ok()?))).collect();
+	assert_eq!(held.len(), 1, "one place, and {} runs", held.len());
+	let (holder, briefing) = held.remove(0);
+	for item in [&first, &second, &direct] {
+		let item = read(&office, item).await?;
+		if item.id != briefing.work_item.id {
+			assert_eq!((item.status, &item.holds[..]), (Status::Queued, &[Hold::Capacity][..]));
+		}
+	}
+	done(&office, holder, &briefing).await?;
+	for item in [&first, &second, &direct].into_iter().filter(|item| item.id != briefing.work_item.id) {
+		assert_eq!(read(&office, item).await?.holds, []);
+	}
+
+	// A new limit counts at once, and so does work that moves away.
+	let third = work_for(&office, &research).await?;
+	take(&office, 0, &third).await?;
+	let waiting = work_for(&office, &research).await?;
+	assert_eq!(waiting.holds, [Hold::Capacity]);
+	let two = UpdateDepartment { max_concurrent_runs: Some(2), ..Default::default() };
+	let research = alice.update_department(id, &research.id, research.revision, &two, &random()).await?;
+	assert_eq!(read(&office, &waiting).await?.holds, []);
+	let one = UpdateDepartment { max_concurrent_runs: Some(1), ..Default::default() };
+	alice.update_department(id, &research.id, research.revision, &one, &random()).await?;
+	assert_eq!(read(&office, &waiting).await?.holds, [Hold::Capacity]);
+	let other = founded(&office, &team("Other", vec![agent(&office, 2)])).await?;
+	let to = Assign { assignee: given(&other), note: String::new() };
+	let moved = alice.assign_work_item(id, &third.id, &to, &random()).await?;
+	assert_eq!(moved.department_id, Some(other.id));
+	assert_eq!(read(&office, &waiting).await?.holds, []);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_department_offers_work_only_to_those_who_may_do_it() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2, 1).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let bob_id = Party::Member(alice.put_member(id, "bob", &member).await?.id);
+	let bob = client(&guild.url, "dev-person-bob");
+	let mine = [agent(&office, 0), agent(&office, 1)];
+	// Only the owner of a private runtime can have agents there, so this one is Bob's.
+	let wanted = CreateRuntime {
+		name: "Bob's".into(),
+		principal: Some("svc".into()),
+		visibility: None,
+		delivery: Delivery::Stream,
+	};
+	let runtime = bob.create_runtime(&wanted, &random()).await?.runtime;
+	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+	alice.put_connection(id, &runtime.id, &scopes).await?;
+	let private = PutAgent {
+		name: "private".into(),
+		description: String::new(),
+		owner: NewAgentOwner::Person("bob".into()),
+		access: Some(AgentAccess::Owner),
+		state: None,
+		max_concurrent_runs: Some(1),
+		capabilities: vec![],
+		skills: vec![],
+		resources: vec![],
+		extensions: Default::default(),
+	};
+	let his = office.runtime.put_agent(id, &runtime.id, "private", &private).await?;
+	let his_id = Party::Agent(his.id.clone());
+	let everyone = vec![mine[0].clone(), mine[1].clone(), his_id.clone()];
+	let research = founded(&office, &team("Research", everyone)).await?;
+
+	// Alice's work never reaches Bob's private agent, and his never reaches hers.
+	let hers = work_for(&office, &research).await?;
+	assert_eq!(offers(&office, &hers).await?, std::slice::from_ref(&mine));
+	let as_his = office.runtime.as_agent(&his.id);
+	assert_eq!(code(as_his.claim_work_item(id, &hers.id, &claim(None), &random()).await), Some(ErrorCode::NotFound));
+	let bobs = create(&office, &bob, |task| task.assignee = given(&research)).await?;
+	assert_eq!(offers(&office, &bobs).await?, [[his_id.clone()]]);
+	// Whoever gives work on counts too. Bob asked for it, and Alice sends it to the department.
+	let to = Assign { assignee: given(&research), note: String::new() };
+	let stuck = alice.assign_work_item(id, &bobs.id, &to, &random()).await?;
+	assert_eq!((stuck.status, &stuck.holds[..]), (Status::Queued, &[Hold::Capacity][..]));
+	let open = PutAgent { access: Some(AgentAccess::Workspace), ..private.clone() };
+	office.runtime.put_agent(id, &runtime.id, "private", &open).await?;
+	assert_eq!(offers(&office, &bobs).await?.last(), Some(&vec![his_id.clone()]));
+	assert_eq!(offers(&office, &hers).await?.last().map(Vec::len), Some(3));
+
+	// Someone who can no longer take it does not make the others hear of it again.
+	let before = offers(&office, &hers).await?.len();
+	let small = office.assign(1).await?;
+	let busy = take(&office, 1, &small).await?;
+	assert_eq!(offers(&office, &hers).await?.len(), before);
+	assert_eq!(code(take(&office, 1, &hers).await), Some(ErrorCode::NotClaimable));
+	done(&office, 1, &busy).await?;
+	assert_eq!(offers(&office, &hers).await?.len(), before + 1);
+
+	// Nobody is offered what they are named to review, or a part of it.
+	let by = |reviewer: &Party| ReviewPolicy::Reviewer { reviewer: reviewer.clone() };
+	let whole = create(&office, alice, |task| {
+		(task.assignee, task.review) = (given(&research), by(&mine[1]));
+	})
+	.await?;
+	assert_eq!(offers(&office, &whole).await?, [[mine[0].clone(), his_id.clone()]]);
+	let part = create(&office, alice, |task| {
+		(task.assignee, task.parent_id) = (given(&research), Some(whole.id.clone()));
+	})
+	.await?;
+	assert_eq!(offers(&office, &part).await?, [[mine[0].clone(), his_id.clone()]]);
+	let now = read(&office, &whole).await?.revision;
+	let review = UpdateWorkItem { review: Some(by(&mine[0])), ..Default::default() };
+	alice.update_work_item(id, &whole.id, now, &review, &random()).await?;
+	assert_eq!(offers(&office, &part).await?.last(), Some(&vec![mine[1].clone(), his_id.clone()]));
+	assert_eq!(code(take(&office, 0, &part).await), Some(ErrorCode::NotClaimable));
+
+	// A person in the department can take work too, until they may only look on.
+	let people = founded(&office, &team("People", vec![bob_id.clone()])).await?;
+	let open = work_for(&office, &people).await?;
+	assert_eq!(offers(&office, &open).await?, [[bob_id.clone()]]);
+	let viewer = PutMember { role: Role::Viewer, display_name: "Bob".into() };
+	alice.put_member(id, "bob", &viewer).await?;
+	assert_eq!(read(&office, &open).await?.holds, [Hold::Capacity]);
+	alice.put_member(id, "bob", &member).await?;
+	bob.claim_work_item(id, &open.id, &claim(None), &random()).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_a_department_cannot_do_reaches_a_person() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, 1).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let research = founded(&office, &team("Research", vec![agent(&office, 0)])).await?;
+	let paused = |state| move |agent: &mut PutAgent| agent.state = Some(state);
+	register(&office, "w0", "alice", paused(AgentState::Paused)).await?;
+	let item = work_for(&office, &research).await?;
+	assert_eq!(item.holds, [Hold::Capacity]);
+	// As if an hour and a half had passed.
+	guild
+		.edit("work_items", &format!("{id}/{}", item.id), |doc| {
+			let since = doc["offered_since_ms"].as_i64().expect("the time runs");
+			doc["offered_since_ms"] = (since - 5_400_000).into();
+		})
+		.await?;
+	register(&office, "w0", "alice", |agent| {
+		agent.state = Some(AgentState::Paused);
+		agent.description = "Still away".into();
+	})
+	.await?;
+	assert_eq!(stopped(&office, &item).await?, StopReason::Unclaimed);
+
+	// While its agents are only busy, the time does not run.
+	register(&office, "w0", "alice", paused(AgentState::Active)).await?;
+	let running = work_for(&office, &research).await?;
+	take(&office, 0, &running).await?;
+	let next = work_for(&office, &research).await?;
+	let docs = guild.all("work_items").await?;
+	let stored = docs.iter().find(|doc| doc["item"]["id"] == next.id.as_str()).ok_or("it is not stored")?;
+	assert!(stored["offered_since_ms"].is_null() && stored["wake_ms"].is_null(), "{stored}");
+
+	// An archived department takes nothing new. What runs goes on.
+	let archive = UpdateDepartment { state: Some(Lifecycle::Archived), ..Default::default() };
+	alice.update_department(id, &research.id, research.revision, &archive, &random()).await?;
+	assert_eq!(stopped(&office, &next).await?, StopReason::AssigneeGone);
+	assert_eq!(read(&office, &running).await?.status, Status::Working);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_limits_of_a_department_hold_for_all_below_its_work() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, 9).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let limits = Limits { max_depth: Some(1), max_spend_micros_per_root: Some(50), ..Default::default() };
+	let research = founded(&office, &CreateDepartment { limits, ..team("Research", vec![agent(&office, 0)]) }).await?;
+	let root = work_for(&office, &research).await?;
+	let below = |parent: &WorkItem| {
+		let (parent, assignee) = (parent.id.clone(), office.task(0).assignee);
+		move |task: &mut CreateWorkItem| (task.parent_id, task.assignee) = (Some(parent), assignee)
+	};
+	let child = create(&office, alice, below(&root)).await?;
+	assert_eq!((child.depth, &child.department_id), (1, &None));
+	assert_eq!(code(create(&office, alice, below(&child)).await), Some(ErrorCode::LimitReached));
+
+	let held = Held::from(&take(&office, 0, &root).await?);
+	let usage = Some(Usage { spend_micros: 40, ..Default::default() });
+	office.worker(0).heartbeat_run(&held, &Heartbeat { usage, ..Default::default() }).await?;
+	assert_eq!(read(&office, &child).await?.holds, []);
+	let less = Limits { max_spend_micros_per_root: Some(30), ..Default::default() };
+	let less = UpdateDepartment { limits: Some(less), ..Default::default() };
+	alice.update_department(id, &research.id, research.revision, &less, &random()).await?;
+	assert_eq!(read(&office, &child).await?.holds, [Hold::Limit]);
+	guild.clean().await
+}

@@ -32,7 +32,7 @@ use crate::{
 	fault::{Fault, no_database, refuse, unavailable},
 	identity, inbox, messages, org, plan,
 	streams::{self, Opening, Place},
-	talk,
+	talk, teams,
 	vault::{random, sha256},
 	waits, work,
 };
@@ -74,6 +74,14 @@ operations! {
 	"listMembers" => org::list_members,
 	"putMember" => org::put_member,
 	"removeMember" => org::remove_member,
+	"listDepartments" => teams::list_departments,
+	"createDepartment" => teams::create_department,
+	"getDepartment" => teams::get_department,
+	"updateDepartment" => teams::update_department,
+	"listProjects" => teams::list_projects,
+	"createProject" => teams::create_project,
+	"getProject" => teams::get_project,
+	"updateProject" => teams::update_project,
 	"listRuntimes" => org::list_runtimes,
 	"createRuntime" => org::create_runtime,
 	"getRuntime" => org::get_runtime,
@@ -461,7 +469,8 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		return Ok(());
 	}
 	let workspace_id = call.path.get("workspace_id").and_then(|id| WorkspaceId::try_from(id.clone()).ok());
-	let names = ["subject", "external_id", "agent_id", "runtime_id", "ask_id", "work_item_id", "workspace_id"];
+	let names =
+		["subject", "external_id", "agent_id", "runtime_id", "department_id", "ask_id", "work_item_id", "workspace_id"];
 	let target = names.iter().find_map(|name| call.path.get(*name)).cloned().unwrap_or_default();
 	let record = AuditRecord {
 		// A second run of the same request replaces the record of the first.
@@ -564,6 +573,14 @@ mod tests {
 		"unwatchWorkItem",
 		"listAudit",
 		"listOperatorAudit",
+		"listDepartments",
+		"createDepartment",
+		"getDepartment",
+		"updateDepartment",
+		"listProjects",
+		"createProject",
+		"getProject",
+		"updateProject",
 	];
 
 	#[test]

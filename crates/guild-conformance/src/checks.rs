@@ -79,6 +79,7 @@ checks! {
 	hand_offs
 	inbox_and_audit
 	reviews
+	departments_and_projects
 	nyxid_events
 }
 
@@ -1357,6 +1358,69 @@ async fn reviews(kit: Arc<Kit>) -> Outcome {
 	reviewer.answer_ask(id, &open(2).await?, &approve, &key()).await?;
 	let end = office.person().get_work_item(id, item.id.as_str()).await?;
 	ensure!(end.status == Status::Completed, "after the approval it is {:?}", end.status);
+	Ok(())
+}
+
+async fn departments_and_projects(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let second = office.desk.hire("second", &kit.person.0).await?;
+	let shared = ResourceRef {
+		kind: "document".into(),
+		uri: "https://example.com/shared".into(),
+		name: "Shared".into(),
+		version: None,
+	};
+	let wanted = CreateProject {
+		name: "Launch".into(),
+		description: String::new(),
+		lead: None,
+		resources: vec![shared.clone()],
+		extensions: Default::default(),
+	};
+	let project = person.create_project(id, &wanted, &key()).await?;
+	refused("a second project of that name", person.create_project(id, &wanted, &key()).await, E::AlreadyExists)?;
+	let wanted = CreateDepartment {
+		name: "Research".into(),
+		description: String::new(),
+		instructions: "Cite every source".into(),
+		leader: Party::Agent(office.agent.id.clone()),
+		members: vec![Party::Agent(second.id.clone())],
+		routing: Routing::Open,
+		max_concurrent_runs: Some(1),
+		limits: Limits::default(),
+		extensions: Default::default(),
+	};
+	let by_agent = office.worker().create_department(id, &wanted, &key()).await;
+	refused("a department by an agent", by_agent, E::PersonRequired)?;
+	let department = person.create_department(id, &wanted, &key()).await?;
+	ensure!(department.members.len() == 2, "the leader is not a member: {department:?}");
+	let task = CreateWorkItem {
+		assignee: Some(Assignee::Department(department.id.clone())),
+		project_id: Some(project.id.clone()),
+		..office.task()
+	};
+	let item = person.create_work_item(id, &task, &key()).await?;
+	let waiting = person.create_work_item(id, &task, &key()).await?;
+	ensure!(item.department_id.as_ref() == Some(&department.id), "it is not in its department");
+	let other = office.desk.client.as_agent(&second.id);
+	let briefing = other.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	refused("a second claim", office.worker().claim_work_item(id, &item.id, &claim(), &key()).await, E::NotClaimable)?;
+	ensure!(briefing.department.is_some_and(|d| d.instructions == "Cite every source"), "no instructions");
+	ensure!(briefing.inherited_resources == [shared], "the resources of the project are missing");
+	let held = person.get_work_item(id, waiting.id.as_str()).await?;
+	ensure!(held.holds == [Hold::Capacity], "a full department offers more work: {:?}", held.holds);
+	let archive = UpdateDepartment { state: Some(Lifecycle::Archived), ..Default::default() };
+	let stale = person.update_department(id, &department.id, Revision(99), &archive, &key()).await;
+	refused("a change to an old revision", stale, E::RevisionMismatch)?;
+	person.update_department(id, &department.id, department.revision, &archive, &key()).await?;
+	refused("work for an archived department", person.create_work_item(id, &task, &key()).await, E::InvalidRequest)?;
+	let stopped = person.get_work_item(id, waiting.id.as_str()).await?;
+	ensure!(
+		matches!(stopped.waiting_for, Some(WaitFor::Decision { .. })),
+		"nobody is asked: {:?}",
+		stopped.waiting_for
+	);
 	Ok(())
 }
 

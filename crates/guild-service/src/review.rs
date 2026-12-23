@@ -60,13 +60,25 @@ impl Cx<'_> {
 		review: &ReviewPolicy,
 		parent: Option<&WorkItemId>,
 	) -> Result<(), Fault> {
-		let mut review = review.clone();
-		let mut parent = parent.cloned();
+		if self.reviewers(review, parent).await?.contains(assignee_id(assignee)) {
+			return Err(not_independent("The assignee is named to review this work."));
+		}
+		Ok(())
+	}
+
+	/// Whoever is named to review the work or something above it.
+	pub async fn reviewers(
+		&mut self,
+		review: &ReviewPolicy,
+		parent: Option<&WorkItemId>,
+	) -> Result<BTreeSet<String>, Fault> {
+		let (mut review, mut parent) = (review.clone(), parent.cloned());
+		let mut found = BTreeSet::new();
 		loop {
-			if matches!(&review, ReviewPolicy::Reviewer { reviewer } if party_id(reviewer) == assignee_id(assignee)) {
-				return Err(not_independent("The assignee is named to review this work."));
+			if let ReviewPolicy::Reviewer { reviewer } = &review {
+				found.insert(party_id(reviewer).to_owned());
 			}
-			let Some(id) = parent else { return Ok(()) };
+			let Some(id) = parent else { return Ok(found) };
 			let above = self.item(&id).await?.item;
 			(review, parent) = (above.review, above.parent_id);
 		}

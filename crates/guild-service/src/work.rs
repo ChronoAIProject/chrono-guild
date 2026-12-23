@@ -21,6 +21,7 @@ use crate::{
 	fault::{Fault, Refusal, not_found, refuse},
 	org::{forbidden, next},
 	store::Query,
+	teams::Teams,
 };
 
 /// An offer that nobody claimed is sent again after this long.
@@ -283,6 +284,14 @@ impl Cx<'_> {
 		}
 		self.tx.put(doc).await?;
 		self.recheck.insert(crate::store::Doc::key(doc));
+		if let Some(id) = doc.item.department_id.as_ref().filter(|_| from == Status::Working || to == Status::Working) {
+			let most = self.department(id).await?.department.max_concurrent_runs as usize;
+			let active = self.active_runs_in(id).await?;
+			// It is full now, or was until now.
+			if active == most || active + 1 == most {
+				self.recheck_queue_of(id.as_str()).await?;
+			}
+		}
 		if to.is_terminal() {
 			self.close_rest(doc, note_below).await?;
 			if let Some(parent) = &doc.item.parent_id {
@@ -335,22 +344,36 @@ impl Cx<'_> {
 		change(&mut run.run);
 		self.tx.put(&run).await?;
 		if let Party::Agent(id) = &run.run.holder {
-			let mut agent = self.agent(id).await?;
-			agent.agent.active_runs = agent.agent.active_runs.saturating_sub(1);
-			self.tx.put(&agent).await?;
-			self.recheck_queue_of(id).await?;
+			self.count_run(id, |active| active.saturating_sub(1)).await?;
 		}
 		Ok(run.run)
 	}
 
-	pub async fn recheck_queue_of(&mut self, agent: &AgentId) -> Result<(), Fault> {
-		let queued: Vec<ItemDoc> = self.tx.find(Query::default().is("queued_for", agent.as_str())).await?;
+	/// Work waits for this agent only when it has no room, so nothing else changes for the queues.
+	async fn count_run(&mut self, id: &AgentId, count: impl FnOnce(u32) -> u32) -> Result<Agent, Fault> {
+		let mut doc = self.agent(id).await?;
+		let agent = &mut doc.agent;
+		let was_full = agent.active_runs >= agent.max_concurrent_runs;
+		agent.active_runs = count(agent.active_runs);
+		let changed = was_full != (agent.active_runs >= agent.max_concurrent_runs);
+		self.tx.put(&doc).await?;
+		if changed {
+			self.recheck_queue_of(id.as_str()).await?;
+			self.recheck_teams_of(id.as_str()).await?;
+		}
+		Ok(doc.agent)
+	}
+
+	/// The queue of an agent, a person or a department.
+	pub async fn recheck_queue_of(&mut self, whose: &str) -> Result<(), Fault> {
+		let queued: Vec<ItemDoc> = self.tx.find(Query::default().is("queued_for", whose)).await?;
 		self.recheck.extend(queued.iter().map(crate::store::Doc::key));
 		Ok(())
 	}
 
 	/// Decides for every touched work item whether it is on offer. Higher priority goes first.
 	pub async fn settle_all(&mut self) -> Result<(), Fault> {
+		let mut teams = Teams::new();
 		while !self.recheck.is_empty() {
 			let mut docs = Vec::new();
 			for key in std::mem::take(&mut self.recheck) {
@@ -359,7 +382,7 @@ impl Cx<'_> {
 			docs.sort_by_key(|d| (std::cmp::Reverse(d.item.priority), d.item.id.clone()));
 			for mut doc in docs {
 				match doc.item.status {
-					Status::Queued => self.settle(&mut doc).await?,
+					Status::Queued => self.settle(&mut doc, &mut teams).await?,
 					Status::Waiting if doc.wake_ms.is_some_and(|wake| wake <= self.now_ms()) => {
 						doc.wake_ms = None;
 						self.tx.put(&doc).await?;
@@ -372,7 +395,7 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	async fn settle(&mut self, doc: &mut ItemDoc) -> Result<(), Fault> {
+	async fn settle(&mut self, doc: &mut ItemDoc, teams: &mut Teams) -> Result<(), Fault> {
 		let mut holds = Vec::new();
 		let mut failed = false;
 		for blocker in doc.item.blocked_by.clone() {
@@ -385,7 +408,11 @@ impl Cx<'_> {
 		if failed {
 			return self.stop(doc, Cause::BlockerFailed, StopReason::BlockerFailed, None).await;
 		}
-		if doc.assignee_gone {
+		let closed = match &doc.item.assignee {
+			Some(Assignee::Department(id)) => self.department(id).await?.department.state != Lifecycle::Active,
+			_ => false,
+		};
+		if doc.assignee_gone || closed {
 			doc.assignee_gone = false;
 			return self.stop(doc, Cause::AssigneeGone, StopReason::AssigneeGone, None).await;
 		}
@@ -397,24 +424,41 @@ impl Cx<'_> {
 			holds.push(Hold::Limit);
 		}
 		let mut switched_off = false;
+		let mut candidates = vec![];
+		let full = match &doc.item.department_id {
+			Some(id) => self.is_full(id, teams).await?,
+			None => false,
+		};
+		if full {
+			holds.push(Hold::Capacity);
+		}
 		match &doc.item.assignee {
-			None | Some(Assignee::Department(_)) => holds.push(Hold::Unrouted),
-			Some(Assignee::Member(_)) => {}
+			None => holds.push(Hold::Unrouted),
+			Some(Assignee::Department(_)) if full => {}
+			Some(Assignee::Department(id)) => {
+				let takers = self.takers(doc, id, teams).await?;
+				if takers.candidates.is_empty() {
+					switched_off = !takers.busy;
+					holds.push(Hold::Capacity);
+				}
+				candidates = takers.candidates;
+			}
+			Some(Assignee::Member(id)) => candidates.push(Party::Member(id.clone())),
 			Some(Assignee::Agent(id)) => {
 				let agent = self.agent(id).await?.agent;
 				switched_off = !agent.enabled || agent.state != AgentState::Active || !self.can_work(&agent).await?;
-				if switched_off || agent.active_runs >= agent.max_concurrent_runs {
+				if !full && (switched_off || agent.active_runs >= agent.max_concurrent_runs) {
 					holds.push(Hold::Capacity);
 				}
+				switched_off &= !full;
+				candidates.push(Party::Agent(id.clone()));
 			}
 		}
-		let candidates: Vec<Party> = match &doc.item.assignee {
-			_ if !holds.is_empty() => vec![],
-			Some(Assignee::Agent(id)) => vec![Party::Agent(id.clone())],
-			Some(Assignee::Member(id)) => vec![Party::Member(id.clone())],
-			_ => vec![],
-		};
-		let agents_only = candidates.iter().all(|c| matches!(c, Party::Agent(_)));
+		if !holds.is_empty() {
+			candidates.clear();
+		}
+		let agents = candidates.iter().filter(|c| matches!(c, Party::Agent(_))).count();
+		let agents_only = agents == candidates.len();
 		let now = self.now_ms();
 		let due = doc.wake_ms.is_some_and(|wake| wake <= now);
 		let unclaimed_after = i64::from(self.limits(&doc.item).await?.max_unclaimed_seconds.unwrap_or(u32::MAX)) * 1000;
@@ -428,18 +472,18 @@ impl Cx<'_> {
 			}
 		}
 		let look_again = now + REPEAT_OFFER_MS.min(unclaimed_after);
-		let offer = !candidates.is_empty() && (doc.candidates != candidates || due);
+		// Nobody hears again of an offer because someone else can no longer take it.
+		let offer = !candidates.is_empty() && (candidates.iter().any(|c| !doc.candidates.contains(c)) || due);
 		let changed = offer || doc.item.holds != holds || doc.candidates != candidates;
 		let wake = if holds.contains(&Hold::NotBefore) {
 			Some(not_before)
-		} else if !runs_out {
-			None
 		} else if candidates.is_empty() {
-			Some(if unclaimed_until > now { unclaimed_until } else { look_again })
-		} else if offer {
-			Some(if unclaimed_until > now { unclaimed_until.min(look_again) } else { look_again })
+			runs_out.then_some(if unclaimed_until > now { unclaimed_until } else { look_again })
+		} else if agents == 0 {
+			None
 		} else {
-			doc.wake_ms
+			let again = if offer { look_again } else { doc.wake_ms.unwrap_or(look_again) };
+			Some(if runs_out && unclaimed_until > now { unclaimed_until.min(again) } else { again })
 		};
 		if !changed && wake == doc.wake_ms {
 			return Ok(());
@@ -581,13 +625,17 @@ impl Cx<'_> {
 		Ok(true)
 	}
 
-	/// The lowest ceiling among the workspace, every ancestor and the first root of the line.
+	/// The lowest ceiling among the workspace, every ancestor, the first root of the line, and the
+	/// departments of all these.
 	pub async fn limits(&mut self, item: &WorkItem) -> Result<Limits, Fault> {
 		let mut limits = self.workspace().workspace.limits.ceilings.clone();
 		fill(&mut limits, &WorkspaceLimits::DEFAULTS.ceilings);
 		let mut at = Some(item.clone());
 		while let Some(item) = at {
 			lower(&mut limits, &item.limits);
+			if let Some(id) = &item.department_id {
+				lower(&mut limits, &self.department(id).await?.department.limits);
+			}
 			at = match (&item.parent_id, &item.follows_id) {
 				(Some(parent), _) => Some(self.item(parent).await?.item),
 				(None, Some(_)) => match self.item(&item.id).await?.first_id {
@@ -656,16 +704,6 @@ impl Cx<'_> {
 		Ok(Some(self.item(&run.run.work_item_id).await?))
 	}
 
-	/// Whether this person may start the agent.
-	async fn allows(&mut self, agent: &Agent, person: &MemberId) -> Result<bool, Fault> {
-		let Some(member) = self.member(person).await?.filter(|m| m.active) else { return Ok(false) };
-		Ok(match (&agent.access, &agent.owner) {
-			(AgentAccess::Workspace, _) => true,
-			(_, AgentOwner::Member(owner)) => *owner == member.id,
-			(_, AgentOwner::Workspace) => member.role >= Role::Admin,
-		})
-	}
-
 	pub async fn check_assignee(&mut self, who: &Who, originator: &MemberId, assignee: &Assignee) -> Result<(), Fault> {
 		self.check_party(who, originator, assignee, "/assignee/id").await
 	}
@@ -686,7 +724,7 @@ impl Cx<'_> {
 	) -> Result<(), Fault> {
 		let missing = || Fault::field(field, "is not an active agent or member of this workspace");
 		let id = match assignee {
-			Assignee::Department(_) => return Err(not_built("departments")),
+			Assignee::Department(id) => return self.open_department(id, field).await,
 			Assignee::Member(id) => {
 				let member = self.member(id).await?.filter(|m| m.active && m.role >= Role::Member);
 				return member.map(|_| ()).ok_or_else(missing);
@@ -695,17 +733,9 @@ impl Cx<'_> {
 		};
 		let doc: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
 		let agent = doc.map(|d| d.agent).filter(|a| a.state != AgentState::Archived).ok_or_else(missing)?;
-		let giver = match who {
-			Who::Member(member) => self.allows(&agent, &member.id).await?,
-			Who::Agent(giver, _) => match &giver.owner {
-				AgentOwner::Member(owner) => self.allows(&agent, owner).await?,
-				AgentOwner::Workspace => agent.access == AgentAccess::Workspace || agent.owner == AgentOwner::Workspace,
-			},
-			Who::Runtime(connection) => {
-				agent.runtime_id == connection.runtime_id || agent.access == AgentAccess::Workspace
-			}
-		};
-		if giver && self.allows(&agent, originator).await? {
+		let giver = self.giver(&who.actor(), originator).await?;
+		let originator = self.giver(&Actor::System, originator).await?;
+		if giver.may_start(&agent) && originator.may_start(&agent) {
 			return Ok(());
 		}
 		Err(forbidden("The agent's `access` does not allow this person to give it work."))
@@ -901,14 +931,19 @@ pub fn clean_address(field: &str, uri: &str) -> Result<(), Fault> {
 pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: CreateWorkItem = cx.body()?;
-	if cx.workspace().workspace.state == Lifecycle::Archived {
-		return Err(refuse(ErrorCode::InvalidState, "The workspace is archived."));
+	cx.open_workspace()?;
+	let mut department_id = wanted.department_id;
+	if let Some(id) = &department_id {
+		cx.open_department(id, "/department_id").await?;
 	}
-	if wanted.department_id.is_some() {
-		return Err(not_built("departments"));
+	if let Some(Assignee::Department(id)) = &wanted.assignee {
+		if department_id.as_ref().is_some_and(|other| other != id) {
+			return Err(Fault::field("/department_id", "is not the department that gets the work"));
+		}
+		department_id = Some(id.clone());
 	}
-	if wanted.project_id.is_some() {
-		return Err(not_built("projects"));
+	if let Some(id) = &wanted.project_id {
+		cx.open_project(id, "/project_id").await?;
 	}
 	small("input", wanted.input.as_ref())?;
 	for (i, resource) in wanted.resources.iter().enumerate() {
@@ -1030,8 +1065,8 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		waiting_for: None,
 		priority: wanted.priority,
 		labels: wanted.labels,
-		department_id: None,
-		project_id: None,
+		department_id,
+		project_id: wanted.project_id,
 		parent_id: wanted.parent_id,
 		root_id: parent.as_ref().map_or(id.clone(), |p| p.item.root_id.clone()),
 		depth: parent.as_ref().map_or(0, |p| p.item.depth + 1),
@@ -1084,6 +1119,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		paused_ms: 0,
 		short_waits: 0,
 		assignee_gone: false,
+		given_by: Some(who.actor()),
 		passes: Default::default(),
 		spend_notices: 0,
 		involved,
@@ -1237,14 +1273,31 @@ impl Cx<'_> {
 		if doc.item.run_id.is_some() {
 			self.end_run(doc, RunState::Revoked, |_| {}).await?;
 		}
-		doc.involved.extend(assignee.iter().map(|a| assignee_id(a).to_owned()));
-		doc.item.assignee = assignee;
-		doc.assignee_gone = false;
+		let moved = self.set_assignee(doc, assignee).await?;
 		doc.ready_ms = 0;
 		if doc.item.status == Status::Backlog {
-			return self.edited(doc, &["assignee"]).await;
+			let fields: &[&str] = if moved { &["assignee", "department_id"] } else { &["assignee"] };
+			return self.edited(doc, fields).await;
 		}
 		self.go(doc, Cause::Reassign, Some(note)).await
+	}
+
+	/// The active run, if any, has already ended. True if the work goes to another department.
+	pub async fn set_assignee(&mut self, doc: &mut ItemDoc, assignee: Option<Assignee>) -> Result<bool, Fault> {
+		doc.involved.extend(assignee.iter().map(|a| assignee_id(a).to_owned()));
+		doc.assignee_gone = false;
+		doc.given_by = Some(self.actor.clone());
+		let to = match &assignee {
+			Some(Assignee::Department(id)) if doc.item.department_id.as_ref() != Some(id) => Some(id.clone()),
+			_ => None,
+		};
+		doc.item.assignee = assignee;
+		let moved = to.is_some();
+		if moved && let Some(left) = std::mem::replace(&mut doc.item.department_id, to) {
+			// It may have taken a place there.
+			self.recheck_queue_of(left.as_str()).await?;
+		}
+		Ok(moved)
 	}
 
 	/// Records the answer to a decision and lifts the stop once.
@@ -1424,11 +1477,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		.await?;
 	let mut own: Option<Agent> = None;
 	if let Party::Agent(id) = &party {
-		let mut agent = cx.agent(id).await?;
-		agent.agent.active_runs += 1;
-		cx.tx.put(&agent).await?;
-		cx.recheck_queue_of(id).await?;
-		own = Some(agent.agent);
+		own = Some(cx.count_run(id, |active| active + 1).await?);
 	}
 	doc.item.run_id = Some(run.id.clone());
 	doc.item.fence = Some(run.fence);
@@ -1444,12 +1493,21 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 async fn briefing(cx: &mut Cx<'_>, doc: &ItemDoc, run: Run, agent: Option<Agent>) -> Result<Briefing, Fault> {
 	let by_item = || Query::default().is("item", doc.item.id.as_str());
 	let mut inherited_resources = Vec::new();
+	let mut projects: Vec<ProjectId> = doc.item.project_id.iter().cloned().collect();
 	let mut parent = doc.item.parent_id.clone();
 	while let Some(id) = parent {
 		let ancestor = cx.item(&id).await?.item;
 		inherited_resources.extend(ancestor.resources);
+		projects.extend(ancestor.project_id.filter(|id| !projects.contains(id)));
 		parent = ancestor.parent_id;
 	}
+	for id in &projects {
+		inherited_resources.extend(cx.project(id).await?.project.resources);
+	}
+	let department = match &doc.item.department_id {
+		Some(id) => Some(cx.department(id).await?.department),
+		None => None,
+	};
 	let mut related: Vec<ItemDoc> = cx.tx.find(Query::default().is("parent", doc.item.id.as_str())).await?;
 	for blocker in &doc.item.blocked_by {
 		related.push(cx.item(blocker).await?);
@@ -1472,7 +1530,7 @@ async fn briefing(cx: &mut Cx<'_>, doc: &ItemDoc, run: Run, agent: Option<Agent>
 		continuation: doc.continuations.get(party_id(&run.holder)).cloned(),
 		run,
 		work_item: doc.item.clone(),
-		department: None,
+		department,
 		inherited_resources,
 		skills,
 		agent_resources,

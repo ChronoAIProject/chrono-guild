@@ -43,12 +43,15 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("replays", &[SEALED]),
 	("connections", &["runtime", "deliver", "open", "retry", "stream"]),
 	("agents", &["workspace", "runtime", "external", "owner"]),
+	("departments", &["workspace", "name", "member"]),
+	("projects", &["workspace", "name"]),
 	(
 		"work_items",
 		&[
 			"workspace",
 			"key",
 			"queued_for",
+			"department",
 			"assignee",
 			"candidate",
 			"parent",

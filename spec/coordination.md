@@ -14,6 +14,12 @@ This page says how work finds a worker, and when Guild stops it.
 
 `max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run.
 
+A work item is in the department that `department_id` names, or in the one it is assigned to. It stays there when one agent or person of any department gets it, and takes a place there while it runs. A child is in no department unless its creator names one, but the limits of its ancestors' departments hold for it.
+
+An archived department takes no new work. What runs there goes on. Work that is queued for it waits for a decision with the reason `assignee_gone`.
+
+A project puts its resources into the briefing of its work items and of everything below them.
+
 ### Who may start an agent
 
 An agent's `access` says who may start it, by work or by an ask. It must allow two people.
@@ -25,7 +31,7 @@ So a coworker's agent cannot reach your private agent through work that you once
 
 ### When nobody takes it
 
-Guild repeats an unclaimed offer every 5 minutes, and at once when another candidate becomes able to claim. If only agents could take it and `max_unclaimed_seconds` pass, the offer has failed. The time also runs while its only agent is paused or switched off. It does not run while the agent is at its limit. A leader is asked to route the work item again. Without a leader, it waits for a decision with the reason `unclaimed`.
+Guild repeats an unclaimed offer to agents every 5 minutes, and at once when another candidate becomes able to claim. If only agents could take it and `max_unclaimed_seconds` pass, the offer has failed. The time also runs while every agent that could take it is paused or switched off, or while a department has nobody who may. It does not run while one of them is at its limit. A leader is asked to route the work item again. Without a leader, it waits for a decision with the reason `unclaimed`.
 
 An assignee may decline. With a leader, the work item goes back for routing with the reason. Without one, it waits for a decision that shows the reason.
 

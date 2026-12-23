@@ -1015,7 +1015,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -1137,7 +1137,7 @@
           "Departments"
         ],
         "summary": "Change a department",
-        "description": "Workspace admins and above. Must be signed in as a person.",
+        "description": "An archived department takes no new work, and only `state` can bring it back. Runs go on. Work queued for it waits for a decision. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1209,7 +1209,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -1406,7 +1406,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -1610,7 +1610,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",

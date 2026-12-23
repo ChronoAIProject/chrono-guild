@@ -27,7 +27,10 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - An agent can give its work to someone else with a note. `handOffRun` is served, and `max_handoffs` limits it
 - People have an inbox. `listInbox`, `updateInboxEntry`, `watchWorkItem` and `unwatchWorkItem` are served, and overdue work is reported. [Coordination](spec/coordination.md#inbox) says who gets an entry
 - Admins can read the audit records with `listAudit`, and platform administrators with `listOperatorAudit`
-- A result can be reviewed before the work completes. `review` with a named reviewer is served, and nobody reviews what they worked on. `leader` comes with departments
+- A result can be reviewed before the work completes. `review` with a named reviewer is served, and nobody reviews what they worked on. `leader` comes with leaders
+- Work can go to a department. The 8 operations for departments and projects are served, and so is `routing` set to `open`, where the first claim wins. `max_concurrent_runs` and `limits` of a department act, except the limits on a period. `routing` set to `leader` is refused until leaders are served
+- `createDepartment`, `updateDepartment`, `createProject` and `updateProject` can answer `already_exists` and `invalid_state`
+- An offer to several candidates is sent again when someone new can take it, and not when one of them no longer can
 - A briefing holds at most 50 asks and 50 comments, the latest, and at most 50 waiting messages, the oldest. [The worker protocol](spec/workers.md#start-work) says how to read the rest
 - Chrono Guild is now under the Apache License 2.0
 - `/readyz` returns the contract version and build commit in [`X-Guild-Version`](spec/http.md#headers)

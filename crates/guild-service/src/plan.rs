@@ -8,7 +8,7 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	org::forbidden,
 	store::Query,
-	work::{at_limit, clean_address, not_built, open_decision, passes, raises},
+	work::{at_limit, clean_address, open_decision, passes, raises},
 };
 
 const MAX_BLOCKERS: usize = 50;
@@ -46,8 +46,8 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let originator = doc.item.originator.clone();
 		cx.check_review(&who, &originator, review, Some(&doc)).await?;
 	}
-	if matches!(wanted.project_id, Some(Some(_))) {
-		return Err(not_built("projects"));
+	if let Some(Some(id)) = &wanted.project_id {
+		cx.open_project(id, "/project_id").await?;
 	}
 	for (i, resource) in wanted.resources.iter().flatten().enumerate() {
 		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
@@ -64,11 +64,15 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			}
 		)*};
 	}
-	set!(title goal acceptance_criteria priority labels due_at not_before resources limits review extensions);
+	set!(title goal acceptance_criteria priority labels project_id due_at not_before resources limits review extensions);
 	if !fields.is_empty() {
 		cx.edited(&mut doc, &fields).await?;
 		if fields.contains(&"review") && doc.item.status == Status::InReview {
 			cx.replace_reviewer(&mut doc).await?;
+		}
+		if fields.contains(&"review") {
+			// A department does not offer the work, or a part of it, to the new reviewer.
+			cx.recheck_tree(&doc.item.root_id).await?;
 		}
 		if fields.contains(&"limits") {
 			cx.changed_fields.push("limits".into());
@@ -179,9 +183,7 @@ pub async fn hand_off_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let state = if refusal.is_some() { RunState::Revoked } else { RunState::HandedOff };
 	cx.end_run(&mut doc, state, |run| run.note = note.clone()).await?;
 	// Also when it stops here, so that `continue` gives the work to whom the holder chose.
-	doc.involved.insert(assignee_id(&wanted.to).to_owned());
-	doc.item.assignee = Some(wanted.to);
-	doc.assignee_gone = false;
+	cx.set_assignee(&mut doc, Some(wanted.to)).await?;
 	doc.ready_ms = 0;
 	if let Some(mut refusal) = refusal {
 		refusal.run_ended = true;

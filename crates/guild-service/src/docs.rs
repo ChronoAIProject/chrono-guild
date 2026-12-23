@@ -147,6 +147,18 @@ pub struct AgentDoc {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct DepartmentDoc {
+	pub workspace_id: WorkspaceId,
+	pub department: Department,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProjectDoc {
+	pub workspace_id: WorkspaceId,
+	pub project: Project,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ItemDoc {
 	pub item: WorkItem,
 	pub offer: u64,
@@ -171,6 +183,9 @@ pub struct ItemDoc {
 	pub short_waits: u32,
 	/// Its assignee went away. Someone must be told instead of letting it wait.
 	pub assignee_gone: bool,
+	/// Who gave it to its assignee. A department looks at the `access` of its agents with this.
+	#[serde(default)]
+	pub given_by: Option<Actor>,
 	/// Extra full allowances that people granted, by the reason that stopped it.
 	pub passes: BTreeMap<String, u32>,
 	/// On a root, how many of its spend allowances people were told are used up.
@@ -199,6 +214,13 @@ pub struct ItemDoc {
 }
 
 impl ItemDoc {
+	/// Whose queue it is in. A department also limits work that it gave to one agent.
+	fn queued_for(&self) -> BTreeSet<&str> {
+		let assignee = self.item.assignee.as_ref().map(assignee_id);
+		let department = self.item.department_id.as_ref().map(|id| id.as_str());
+		assignee.into_iter().chain(department).filter(|_| self.item.status == Status::Queued).collect()
+	}
+
 	/// When people must be told that it is late.
 	pub fn due(&self) -> Option<Timestamp> {
 		self.item.due_at.filter(|due| !self.item.status.is_terminal() && self.overdue != Some(*due))
@@ -498,12 +520,21 @@ docs! {
 		"external" => [within(&d.workspace_id, format_args!("{}/{}", d.agent.runtime_id, d.agent.external_id))],
 		"owner" => match &d.agent.owner { AgentOwner::Member(id) => Some(id.as_str()), AgentOwner::Workspace => None }
 	];
+	DepartmentDoc "departments" together, |d| within(&d.workspace_id, &d.department.id), [
+		"workspace" => [d.workspace_id.as_str()],
+		"name" => [within(&d.workspace_id, &d.department.name)],
+		"member" => d.department.members.iter().map(party_id).collect::<Vec<_>>()
+	];
+	ProjectDoc "projects" together, |d| within(&d.workspace_id, &d.project.id), [
+		"workspace" => [d.workspace_id.as_str()],
+		"name" => [within(&d.workspace_id, &d.project.name)]
+	];
 	ItemDoc "work_items" together, |d| within(&d.item.workspace_id, &d.item.id), [
 		"workspace" => [d.item.workspace_id.as_str()],
 		"key" => [within(&d.item.workspace_id, &d.item.key)],
 		"status" => [word(d.item.status)],
 		"open" => (!d.item.status.is_terminal()).then_some(1),
-		"queued_for" => (d.item.status == Status::Queued).then(|| d.item.assignee.as_ref().map(assignee_id)).flatten(),
+		"queued_for" => d.queued_for(),
 		"assignee" => d.item.assignee.as_ref().map(assignee_id),
 		"candidate" => d.candidates.iter().map(party_id).collect::<Vec<_>>(),
 		"parent" => d.item.parent_id.as_ref().map(|id| id.as_str()),

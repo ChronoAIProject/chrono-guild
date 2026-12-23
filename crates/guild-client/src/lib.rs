@@ -16,10 +16,15 @@ use guild_contract::{
 	common::{Fence, NewArtifact, Page, PageQuery, Revision},
 	error::{ErrorCode, Problem},
 	event::EventSlice,
-	ids::{AgentId, AskId, GuidanceId, InboxEntryId, RunId, RuntimeId, WorkItemId, WorkspaceId},
+	ids::{
+		AgentId, AskId, DepartmentId, GuidanceId, InboxEntryId, ProjectId, RunId, RuntimeId, WorkItemId, WorkspaceId,
+	},
 	inbox::{AuditRecord, InboxEntry, InboxQuery, InboxState, Me, Readiness, UpdateInboxEntry},
 	operation::{EventQuery, Method, OPERATIONS},
-	org::{CreateWorkspace, Member, PutMember, Workspace},
+	org::{
+		CreateDepartment, CreateProject, CreateWorkspace, Department, Member, Project, PutMember, UpdateDepartment,
+		UpdateProject, Workspace,
+	},
 	runtime::{
 		Acknowledge, Agent, Connection, CreateRuntime, PutAgent, PutConnection, Runtime, RuntimeAndSecret,
 		SeekConnection,
@@ -295,6 +300,57 @@ impl Client {
 
 	pub async fn remove_member(&self, id: &WorkspaceId, subject: &str) -> Reply<()> {
 		self.call("removeMember", &[id.as_str(), subject]).empty().await
+	}
+
+	pub async fn list_departments(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Department>> {
+		self.call("listDepartments", &[id.as_str()]).query(query).json().await
+	}
+
+	pub async fn create_department(&self, id: &WorkspaceId, body: &CreateDepartment, key: &str) -> Reply<Department> {
+		self.call("createDepartment", &[id.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn get_department(&self, id: &WorkspaceId, department: &DepartmentId) -> Reply<Department> {
+		self.call("getDepartment", &[id.as_str(), department.as_str()]).json().await
+	}
+
+	pub async fn update_department(
+		&self,
+		id: &WorkspaceId,
+		department: &DepartmentId,
+		revision: Revision,
+		body: &UpdateDepartment,
+		key: &str,
+	) -> Reply<Department> {
+		self.call("updateDepartment", &[id.as_str(), department.as_str()])
+			.revision(revision)
+			.body(body)
+			.key(key)
+			.json()
+			.await
+	}
+
+	pub async fn list_projects(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Project>> {
+		self.call("listProjects", &[id.as_str()]).query(query).json().await
+	}
+
+	pub async fn create_project(&self, id: &WorkspaceId, body: &CreateProject, key: &str) -> Reply<Project> {
+		self.call("createProject", &[id.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn get_project(&self, id: &WorkspaceId, project: &ProjectId) -> Reply<Project> {
+		self.call("getProject", &[id.as_str(), project.as_str()]).json().await
+	}
+
+	pub async fn update_project(
+		&self,
+		id: &WorkspaceId,
+		project: &ProjectId,
+		revision: Revision,
+		body: &UpdateProject,
+		key: &str,
+	) -> Reply<Project> {
+		self.call("updateProject", &[id.as_str(), project.as_str()]).revision(revision).body(body).key(key).json().await
 	}
 
 	pub async fn create_runtime(&self, body: &CreateRuntime, key: &str) -> Reply<RuntimeAndSecret> {

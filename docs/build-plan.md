@@ -64,6 +64,9 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Audit | Each change of access and each refusal is on record. Only admins read it |
 | Review | The reviewer sends work back with feedback and accepts it later. It stops at `max_revisions` |
 | Reviewer who is gone or late | The escalation contact reviews. If they did the work too, a person decides |
+| Department with room for one * | Three workers claim three of its work items through both replicas and one gets a run. The others are offered when it ends, when the limit rises, or when the work moves away |
+| Department with agents of several owners | Each gets only offers that its `access` allows for the originator and for whoever gave the work. A named reviewer gets no part of what they review |
+| Worker of a department who goes away * | Someone else in the department goes on. If nobody can, a person decides |
 | Offer that nobody takes | It repeats, reaches a candidate that has room, and then reaches a person |
 | Work that goes in circles, by short pauses, long pauses and questions between agents | It stops at `max_returns`, and other work continues |
 | Revoked and downgraded in NyxID, with the event * | Both replicas refuse within 5 seconds |

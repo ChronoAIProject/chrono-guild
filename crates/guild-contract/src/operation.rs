@@ -321,7 +321,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.person()
 		.body(of::<CreateDepartment>)
 		.created(of::<Department>)
-		.errors(&[E::AlreadyExists]),
+		.errors(&[E::AlreadyExists, E::InvalidState]),
 	op(
 		"getDepartment",
 		Get,
@@ -342,15 +342,17 @@ pub const OPERATIONS: &[Operation] = &[
 		"Change a department",
 	)
 	.person()
+	.notes("An archived department takes no new work, and only `state` can bring it back. Runs go on. Work queued for it waits for a decision.")
 	.body(of::<UpdateDepartment>)
-	.ok(of::<Department>),
+	.ok(of::<Department>)
+	.errors(&[E::AlreadyExists, E::InvalidState]),
 	op("listProjects", Get, "/v1/workspaces/{workspace_id}/projects", PROJECTS, A::Directory, R::Safe, "List projects")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Project>>),
 	op("createProject", Post, "/v1/workspaces/{workspace_id}/projects", PROJECTS, A::Member, R::Key, "Create a project")
 		.body(of::<CreateProject>)
 		.created(of::<Project>)
-		.errors(&[E::AlreadyExists]),
+		.errors(&[E::AlreadyExists, E::InvalidState]),
 	op("getProject", Get, "/v1/workspaces/{workspace_id}/projects/{project_id}", PROJECTS, A::Directory, R::Safe, "Read a project")
 		.ok(of::<Project>),
 	op(
@@ -363,7 +365,8 @@ pub const OPERATIONS: &[Operation] = &[
 		"Change a project",
 	)
 	.body(of::<UpdateProject>)
-	.ok(of::<Project>),
+	.ok(of::<Project>)
+	.errors(&[E::AlreadyExists, E::InvalidState]),
 	op("listRuntimes", Get, "/v1/runtimes", RUNTIMES, A::Subject, R::Safe, "List runtimes the caller owns or may connect")
 		.notes("These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id.")
 		.query(of::<PageQuery>)

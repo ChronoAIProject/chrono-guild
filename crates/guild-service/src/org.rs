@@ -105,6 +105,13 @@ impl Cx<'_> {
 				self.edited(&mut item, &["assignee"]).await?;
 			}
 		}
+		// What is left was given to a department, so someone else there can take it.
+		for run in self.tx.find::<RunDoc>(Query::default().is("active_holder", assignee)).await? {
+			let mut item = self.item(&run.run.work_item_id).await?;
+			self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
+			self.again(&mut item, Cause::Restart, false, Some(why.to_owned())).await?;
+		}
+		self.recheck_teams_of(assignee).await?;
 		self.pass_on_asks(assignee).await
 	}
 
@@ -248,6 +255,7 @@ pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	cx.tx.put(&MemberDoc { workspace_id: cx.workspace_id(), member: member.clone() }).await?;
 	member_changed(cx, &member, fields).await?;
+	cx.recheck_teams_of(member.id.as_str()).await?;
 	Reply::json(200, &member)
 }
 
@@ -438,7 +446,8 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 	}
 	for agent in cx.runtime_agents(&doc.connection.runtime_id).await? {
-		cx.recheck_queue_of(&agent.agent.id).await?;
+		cx.recheck_queue_of(agent.agent.id.as_str()).await?;
+		cx.recheck_teams_of(agent.agent.id.as_str()).await?;
 	}
 	cx.connection_changed(&doc).await?;
 	Reply::json(200, &doc.connection)
@@ -603,7 +612,8 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			cx.agent_changed(&agent, vec![]).await?;
 		}
 	}
-	cx.recheck_queue_of(&agent.id).await?;
+	cx.recheck_queue_of(agent.id.as_str()).await?;
+	cx.recheck_teams_of(agent.id.as_str()).await?;
 	Reply::json(200, &agent)
 }
 

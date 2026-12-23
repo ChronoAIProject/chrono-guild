@@ -1,0 +1,420 @@
+//! Departments and projects, and who in a department may take its work.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use guild_contract::{common::*, error::ErrorCode, event::*, ids::*, lifecycle::Status, org::*, runtime::*};
+
+use crate::{
+	cx::{Cx, Reply, Who},
+	docs::*,
+	fault::{Fault, not_found, refuse},
+	org::{forbidden, next},
+	store::Query,
+	work::{clean_address, not_built},
+};
+
+const DEFAULT_CONCURRENT_RUNS: u32 = 10;
+
+/// Whoever gives work or an ask, as far as the `access` of an agent looks at them.
+pub enum Giver {
+	Person(Option<Member>),
+	/// An agent that the workspace owns.
+	Workspace,
+	Runtime(RuntimeId),
+}
+
+impl Giver {
+	pub fn may_start(&self, agent: &Agent) -> bool {
+		match self {
+			Self::Person(None) => false,
+			Self::Person(Some(member)) => match (&agent.access, &agent.owner) {
+				(AgentAccess::Workspace, _) => true,
+				(_, AgentOwner::Member(owner)) => *owner == member.id,
+				(_, AgentOwner::Workspace) => member.role >= Role::Admin,
+			},
+			Self::Workspace => agent.access == AgentAccess::Workspace || agent.owner == AgentOwner::Workspace,
+			Self::Runtime(id) => agent.runtime_id == *id || agent.access == AgentAccess::Workspace,
+		}
+	}
+}
+
+/// What one look over the queue has already read about a department.
+pub struct Team {
+	full: bool,
+	people: Vec<Party>,
+	agents: Vec<TeamAgent>,
+}
+
+struct TeamAgent {
+	agent: Agent,
+	works: bool,
+}
+
+pub type Teams = BTreeMap<DepartmentId, Team>;
+
+/// Who can claim a work item of a department now.
+pub struct Takers {
+	pub candidates: Vec<Party>,
+	/// Someone else could take it as soon as they finish something.
+	pub busy: bool,
+}
+
+impl Cx<'_> {
+	pub async fn department(&mut self, id: &DepartmentId) -> Result<DepartmentDoc, Fault> {
+		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
+	}
+
+	pub async fn project(&mut self, id: &ProjectId) -> Result<ProjectDoc, Fault> {
+		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
+	}
+
+	/// A department that new work can go to.
+	pub async fn open_department(&mut self, id: &DepartmentId, field: &str) -> Result<(), Fault> {
+		let doc: Option<DepartmentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
+		let open = doc.is_some_and(|d| d.department.state == Lifecycle::Active);
+		if open { Ok(()) } else { Err(Fault::field(field, "is not an active department of this workspace")) }
+	}
+
+	pub async fn open_project(&mut self, id: &ProjectId, field: &str) -> Result<(), Fault> {
+		let doc: Option<ProjectDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
+		let open = doc.is_some_and(|d| d.project.state == Lifecycle::Active);
+		if open { Ok(()) } else { Err(Fault::field(field, "is not an active project of this workspace")) }
+	}
+
+	pub fn open_workspace(&self) -> Result<(), Fault> {
+		if self.workspace().workspace.state == Lifecycle::Archived {
+			return Err(refuse(ErrorCode::InvalidState, "The workspace is archived."));
+		}
+		Ok(())
+	}
+
+	async fn active_member(&mut self, id: &MemberId) -> Result<Option<Member>, Fault> {
+		Ok(self.member(id).await?.filter(|m| m.active))
+	}
+
+	pub async fn giver(&mut self, by: &Actor, originator: &MemberId) -> Result<Giver, Fault> {
+		Ok(match by {
+			Actor::Member(id) => Giver::Person(self.active_member(id).await?),
+			Actor::Agent(id) => match self.agent(id).await?.agent.owner {
+				AgentOwner::Member(owner) => Giver::Person(self.active_member(&owner).await?),
+				AgentOwner::Workspace => Giver::Workspace,
+			},
+			Actor::Runtime(id) => Giver::Runtime(id.clone()),
+			Actor::Trigger(_) | Actor::System => Giver::Person(self.active_member(originator).await?),
+		})
+	}
+
+	/// Each work item with an active run is `working`, so this needs no counter that could go wrong.
+	pub async fn active_runs_in(&mut self, id: &DepartmentId) -> Result<usize, Fault> {
+		let working = Query::default().is("department", id.as_str()).is("status", word(Status::Working));
+		Ok(self.tx.find::<ItemDoc>(working).await?.len())
+	}
+
+	async fn team<'t>(&mut self, id: &DepartmentId, teams: &'t mut Teams) -> Result<&'t Team, Fault> {
+		if !teams.contains_key(id) {
+			let department = self.department(id).await?.department;
+			let full = self.active_runs_in(id).await? >= department.max_concurrent_runs as usize;
+			let (mut people, mut agents) = (vec![], vec![]);
+			for party in &department.members {
+				match party {
+					Party::Member(id) => {
+						if self.active_member(id).await?.is_some_and(|m| m.role >= Role::Member) {
+							people.push(party.clone());
+						}
+					}
+					Party::Agent(id) => {
+						let agent = self.agent(id).await?.agent;
+						let works = agent.enabled && agent.state == AgentState::Active && self.can_work(&agent).await?;
+						agents.push(TeamAgent { agent, works });
+					}
+				}
+			}
+			teams.insert(id.clone(), Team { full, people, agents });
+		}
+		Ok(&teams[id])
+	}
+
+	pub async fn is_full(&mut self, id: &DepartmentId, teams: &mut Teams) -> Result<bool, Fault> {
+		Ok(self.team(id, teams).await?.full)
+	}
+
+	/// The people and agents of the department who may work on this one.
+	pub async fn takers(&mut self, doc: &ItemDoc, id: &DepartmentId, teams: &mut Teams) -> Result<Takers, Fault> {
+		let reviewers = self.reviewers(&doc.item.review, doc.item.parent_id.as_ref()).await?;
+		let originator = Giver::Person(self.active_member(&doc.item.originator).await?);
+		let giver = self.giver(doc.given_by.as_ref().unwrap_or(&Actor::System), &doc.item.originator).await?;
+		let team = self.team(id, teams).await?;
+		let mut candidates: Vec<Party> =
+			team.people.iter().filter(|p| !reviewers.contains(party_id(p))).cloned().collect();
+		let mut busy = false;
+		for TeamAgent { agent, works } in &team.agents {
+			let may = giver.may_start(agent) && originator.may_start(agent) && !reviewers.contains(agent.id.as_str());
+			if !may || !works {
+				continue;
+			}
+			if agent.active_runs < agent.max_concurrent_runs {
+				candidates.push(Party::Agent(agent.id.clone()));
+			} else {
+				busy = true;
+			}
+		}
+		Ok(Takers { candidates, busy })
+	}
+
+	/// Looks again at whatever waits for one of the departments that this agent or person is in.
+	pub async fn recheck_teams_of(&mut self, party: &str) -> Result<(), Fault> {
+		for doc in self.tx.find::<DepartmentDoc>(Query::default().is("member", party)).await? {
+			self.recheck_queue_of(doc.department.id.as_str()).await?;
+		}
+		Ok(())
+	}
+
+	/// The people and agents that a department or project names must be there.
+	async fn present(&mut self, party: &Party, field: &str) -> Result<(), Fault> {
+		let here = match party {
+			Party::Member(id) => self.active_member(id).await?.is_some_and(|m| m.role >= Role::Member),
+			Party::Agent(id) => {
+				let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
+				found.is_some_and(|d| d.agent.state != AgentState::Archived)
+			}
+		};
+		if here { Ok(()) } else { Err(Fault::field(field, "is not an active agent or member of this workspace")) }
+	}
+
+	/// The leader is always a member, and nobody is one twice.
+	async fn crew(&mut self, leader: &Party, members: Vec<Party>) -> Result<Vec<Party>, Fault> {
+		self.present(leader, "/leader/id").await?;
+		let (mut seen, mut crew) = (BTreeSet::from([party_id(leader).to_owned()]), vec![leader.clone()]);
+		for (i, member) in members.into_iter().enumerate() {
+			if seen.insert(party_id(&member).to_owned()) {
+				self.present(&member, &format!("/members/{i}/id")).await?;
+				crew.push(member);
+			}
+		}
+		Ok(crew)
+	}
+
+	async fn free_name<D: crate::store::Doc>(&mut self, name: &str, what: &str) -> Result<(), Fault> {
+		let name = within(&self.workspace_id(), name);
+		if self.tx.find::<D>(Query::default().is("name", name).limit(1)).await?.is_empty() {
+			return Ok(());
+		}
+		Err(refuse(ErrorCode::AlreadyExists, format!("The workspace already has a {what} with this name.")))
+	}
+
+	async fn department_changed(&mut self, department: &Department, fields: &[&str]) -> Result<(), Fault> {
+		let change = Changed {
+			id: department.id.clone(),
+			revision: department.revision,
+			fields: fields.iter().map(|f| (*f).to_owned()).collect(),
+		};
+		let change = DepartmentChanged { change, state: department.state };
+		let created = fields.is_empty();
+		let body = if created { EventBody::DepartmentCreated(change) } else { EventBody::DepartmentUpdated(change) };
+		self.emit(department.id.as_str(), BTreeSet::new(), body).await?;
+		Ok(())
+	}
+
+	async fn project_changed(&mut self, project: &Project, fields: &[&str]) -> Result<(), Fault> {
+		let change = Changed {
+			id: project.id.clone(),
+			revision: project.revision,
+			fields: fields.iter().map(|f| (*f).to_owned()).collect(),
+		};
+		let change = ProjectChanged { change, state: project.state };
+		let created = fields.is_empty();
+		let body = if created { EventBody::ProjectCreated(change) } else { EventBody::ProjectUpdated(change) };
+		self.emit(project.id.as_str(), BTreeSet::new(), body).await?;
+		Ok(())
+	}
+
+	/// A person with the role `member`, or a runtime for itself or one of its agents.
+	async fn enter_as_worker(&mut self) -> Result<(), Fault> {
+		match self.enter().await? {
+			Who::Member(member) if member.role < Role::Member => {
+				Err(forbidden("This needs the role `member` or higher."))
+			}
+			_ => Ok(()),
+		}
+	}
+}
+
+/// Without a leader who can route yet, work in such a department would wait for ever.
+fn known(routing: Routing) -> Result<(), Fault> {
+	if routing == Routing::Open { Ok(()) } else { Err(not_built("departments with `leader` routing")) }
+}
+
+fn frozen(state: Lifecycle, wanted: Option<Lifecycle>, what: &str) -> Result<(), Fault> {
+	if state == Lifecycle::Archived && wanted != Some(Lifecycle::Active) {
+		return Err(refuse(ErrorCode::InvalidState, format!("The {what} is archived.")).current(state));
+	}
+	Ok(())
+}
+
+/// Takes each field that the request names and that differs, and gives the names of those.
+macro_rules! take {
+	($wanted:ident into $old:expr, $($field:ident)*) => {{
+		let mut fields: Vec<&str> = vec![];
+		$(if let Some(new) = $wanted.$field && new != $old.$field {
+			$old.$field = new;
+			fields.push(stringify!($field));
+		})*
+		fields
+	}};
+}
+
+pub async fn list_departments(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter().await?;
+	let query: PageQuery = cx.query()?;
+	let all = Query::default().is("workspace", cx.workspace_id().as_str());
+	cx.page(all, query.limit, query.cursor, |doc: DepartmentDoc| Some(doc.department)).await
+}
+
+pub async fn get_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter().await?;
+	let id = cx.path_id("department_id")?;
+	Reply::json(200, &cx.department(&id).await?.department)
+}
+
+pub async fn create_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter_as(Role::Admin).await?;
+	let wanted: CreateDepartment = cx.body()?;
+	cx.open_workspace()?;
+	known(wanted.routing)?;
+	cx.free_name::<DepartmentDoc>(&wanted.name, "department").await?;
+	let members = cx.crew(&wanted.leader, wanted.members).await?;
+	let department = Department {
+		id: cx.id(),
+		revision: Revision(1),
+		name: wanted.name,
+		description: wanted.description,
+		instructions: wanted.instructions,
+		leader: wanted.leader,
+		members,
+		routing: wanted.routing,
+		max_concurrent_runs: wanted.max_concurrent_runs.unwrap_or(DEFAULT_CONCURRENT_RUNS),
+		limits: wanted.limits,
+		state: Lifecycle::Active,
+		extensions: wanted.extensions,
+		created_at: cx.time(),
+		updated_at: cx.time(),
+	};
+	cx.tx.put(&DepartmentDoc { workspace_id: cx.workspace_id(), department: department.clone() }).await?;
+	cx.department_changed(&department, &[]).await?;
+	Reply::json(201, &department)
+}
+
+pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter_as(Role::Admin).await?;
+	let mut wanted: UpdateDepartment = cx.body()?;
+	let mut doc = cx.department(&cx.path_id("department_id")?).await?;
+	let old = &mut doc.department;
+	cx.if_match(old.revision)?;
+	frozen(old.state, wanted.state, "department")?;
+	if let Some(routing) = wanted.routing {
+		known(routing)?;
+	}
+	if let Some(name) = wanted.name.as_ref().filter(|name| **name != old.name) {
+		cx.free_name::<DepartmentDoc>(name, "department").await?;
+	}
+	if wanted.leader.is_some() || wanted.members.is_some() {
+		let leader = wanted.leader.as_ref().unwrap_or(&old.leader);
+		// Someone who left since then does not stop a change of the leader alone.
+		wanted.members = Some(match wanted.members {
+			Some(members) => cx.crew(leader, members).await?,
+			None => {
+				let mut members = cx.crew(leader, vec![]).await?;
+				members.extend(old.members.iter().filter(|m| *m != leader).cloned());
+				members
+			}
+		});
+	}
+	let fields = take!(wanted into old, name description instructions leader members routing max_concurrent_runs limits state extensions);
+	if !fields.is_empty() {
+		old.revision = next(old.revision);
+		old.updated_at = cx.time();
+		let id = old.id.clone();
+		cx.tx.put(&doc).await?;
+		cx.changed_fields.extend(fields.iter().map(|f| (*f).to_owned()));
+		cx.department_changed(&doc.department, &fields).await?;
+		cx.recheck_queue_of(id.as_str()).await?;
+		if fields.contains(&"limits") {
+			// Its limits also hold for whatever is below its work.
+			let filed: Vec<ItemDoc> = cx.tx.find(Query::default().is("department", id.as_str()).is("open", 1)).await?;
+			for root in filed.into_iter().map(|d| d.item.root_id).collect::<BTreeSet<_>>() {
+				cx.recheck_tree(&root).await?;
+			}
+		}
+	}
+	Reply::json(200, &doc.department)
+}
+
+pub async fn list_projects(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter().await?;
+	let query: PageQuery = cx.query()?;
+	let all = Query::default().is("workspace", cx.workspace_id().as_str());
+	cx.page(all, query.limit, query.cursor, |doc: ProjectDoc| Some(doc.project)).await
+}
+
+pub async fn get_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter().await?;
+	let id = cx.path_id("project_id")?;
+	Reply::json(200, &cx.project(&id).await?.project)
+}
+
+fn clean_resources(resources: &[ResourceRef]) -> Result<(), Fault> {
+	for (i, resource) in resources.iter().enumerate() {
+		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
+	}
+	Ok(())
+}
+
+pub async fn create_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter_as_worker().await?;
+	let wanted: CreateProject = cx.body()?;
+	cx.open_workspace()?;
+	cx.free_name::<ProjectDoc>(&wanted.name, "project").await?;
+	if let Some(lead) = &wanted.lead {
+		cx.present(lead, "/lead/id").await?;
+	}
+	clean_resources(&wanted.resources)?;
+	let project = Project {
+		id: cx.id(),
+		revision: Revision(1),
+		name: wanted.name,
+		description: wanted.description,
+		lead: wanted.lead,
+		resources: wanted.resources,
+		state: Lifecycle::Active,
+		extensions: wanted.extensions,
+		created_at: cx.time(),
+		updated_at: cx.time(),
+	};
+	cx.tx.put(&ProjectDoc { workspace_id: cx.workspace_id(), project: project.clone() }).await?;
+	cx.project_changed(&project, &[]).await?;
+	Reply::json(201, &project)
+}
+
+pub async fn update_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter_as_worker().await?;
+	let wanted: UpdateProject = cx.body()?;
+	let mut doc = cx.project(&cx.path_id("project_id")?).await?;
+	let old = &mut doc.project;
+	cx.if_match(old.revision)?;
+	frozen(old.state, wanted.state, "project")?;
+	if let Some(name) = wanted.name.as_ref().filter(|name| **name != old.name) {
+		cx.free_name::<ProjectDoc>(name, "project").await?;
+	}
+	if let Some(Some(lead)) = &wanted.lead {
+		cx.present(lead, "/lead/id").await?;
+	}
+	clean_resources(wanted.resources.as_deref().unwrap_or_default())?;
+	let fields = take!(wanted into old, name description lead resources state extensions);
+	if !fields.is_empty() {
+		old.revision = next(old.revision);
+		old.updated_at = cx.time();
+		cx.tx.put(&doc).await?;
+		cx.project_changed(&doc.project, &fields).await?;
+	}
+	Reply::json(200, &doc.project)
+}
