@@ -361,16 +361,18 @@ async fn only_events_that_nyxid_signed_just_now_clear_anything() -> Outcome {
 	send("signed for another time", "e-1", at, sign(at - 1, &body), &body).await?;
 	send("signed for another body", "e-1", at, sign(at, &body.replace("alice", "bob")), &body).await?;
 	send("no signature", "e-1", at, String::new(), &body).await?;
-	send("301 s old", "e-1", at - 301, sign(at - 301, &body), &body).await?;
-	send("301 s ahead", "e-1", at + 301, sign(at + 301, &body), &body).await?;
+	// Time passes between a signature and its check. These stay 10 s away from the limit of 300 s.
+	let (old, ahead) = (now() - 310, now() + 310);
+	send("310 s old", "e-1", old, sign(old, &body), &body).await?;
+	send("310 s ahead", "e-1", ahead, sign(ahead, &body), &body).await?;
 	send("another delivery id", "e-2", at, sign(at, &body), &body).await?;
 	let unknown = event("e-3", "user.renamed", json!({ "user_id": "alice" }));
 	send("a kind that Guild does not know", "e-3", at, sign(at, &unknown), &unknown).await?;
 	let more = event("e-4", "user.disabled", json!({ "user_id": "alice", "reason": "left" }));
 	send("a known kind with one more field", "e-4", at, sign(at, &more), &more).await?;
 	send("in capital letters", "e-1", at, sign(at, &body).to_uppercase(), &body).await?;
-	send("299 s old", "e-5", at - 299, sign(at - 299, &body.replace("e-1", "e-5")), &body.replace("e-1", "e-5"))
-		.await?;
+	let (recent, other) = (now() - 290, body.replace("e-1", "e-5"));
+	send("290 s old", "e-5", recent, sign(recent, &other), &other).await?;
 	send("the first one once more", "e-1", now(), sign(now(), &body), &body).await?;
 	println!("\nEvents: what, status, clears stored after it");
 	for answer in &answers {
