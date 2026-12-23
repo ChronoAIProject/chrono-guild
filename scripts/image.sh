@@ -42,6 +42,8 @@ docker run -d --name "$name" --platform linux/amd64 --network "container:$valkey
 	-e GUILD_MASTER_KEYS="1:$(head -c 32 /dev/zero | base64)" \
 	-e GUILD_NYXID_URL=https://nyxid.invalid -e GUILD_NYXID_SERVICE_ID=guild \
 	-e GUILD_NYXID_ASSERTION_AUDIENCE=https://guild.invalid \
+	-e GUILD_NYXID_CLIENTS=board -e GUILD_NYXID_PEOPLE_CLIENTS=board \
+	-e GUILD_BOARD_URL=https://guild.invalid -e GUILD_BOARD_CLIENT_ID=board \
 	-e GUILD_NYXID_CLIENT_ID=guild -e GUILD_NYXID_CLIENT_SECRET=none "$image" >/dev/null
 get() {
 	docker exec "$valkey" bash -c \
@@ -55,6 +57,8 @@ done
 contract=$(python3 -c 'import json; print(json.load(open("spec/openapi.json"))["info"]["version"])')
 get 8080 /readyz | grep -iF "x-guild-version: $contract $commit" || fail "unexpected contract or commit"
 get 8080 /v1/me | grep -q "^HTTP/1.1 401" || fail "/v1/me did not require a token"
+get 8080 /index.html | grep -q 'id="root"' || fail "the web board is not there"
+get 8080 /auth/sign-in | grep -qi "^location: https://nyxid.invalid/oauth/authorize?" || fail "the web board has no sign-in"
 get 8080 /healthz | grep -q "^HTTP/1.1 20" || fail "/healthz does not answer"
 get 9090 /metrics | grep -q "^guild_valkey_up" || { get 9090 /metrics >&2; fail "/metrics does not answer"; }
 get 8080 /metrics | grep -q "^HTTP/1.1 404" || fail "/metrics is on the public port"

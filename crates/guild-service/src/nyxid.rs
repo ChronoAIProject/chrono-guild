@@ -161,6 +161,32 @@ impl NyxId {
 		!matches!(self.contact(), Some(Contact::Silent(_)))
 	}
 
+	pub fn url(&self) -> &str {
+		&self.settings.url
+	}
+
+	/// Sends a form for the web board. None if no answer came.
+	pub async fn send_form(&self, path: &str, fields: &[(&str, &str)]) -> Option<(reqwest::StatusCode, Vec<u8>)> {
+		let body = serde_urlencoded::to_string(fields).ok()?;
+		let request = self.http.post(format!("{}{path}", self.settings.url));
+		let request = request.header("content-type", "application/x-www-form-urlencoded").body(body);
+		let response = request.send().await.ok()?;
+		let status = response.status();
+		Some((status, response.bytes().await.ok()?.to_vec()))
+	}
+
+	/// What the person calls themselves, if NyxID says it now.
+	pub async fn name(&self, token: &str, subject: &str) -> Option<String> {
+		#[derive(Deserialize)]
+		struct Profile {
+			sub: String,
+			name: Option<String>,
+		}
+		let request = self.http.get(format!("{}/oauth/userinfo", self.settings.url)).bearer_auth(token);
+		let body = request.send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
+		serde_json::from_slice::<Profile>(&body).ok().filter(|profile| profile.sub == subject)?.name
+	}
+
 	/// None before the first question.
 	pub fn contact(&self) -> Option<Contact> {
 		let heard = self.heard.lock().expect("no holder panics");
@@ -206,7 +232,7 @@ impl NyxId {
 		let Some(authorization) = authorization else {
 			let claims = asserted.ok_or_else(|| refused("No NyxID token was sent."))?;
 			let expires = Some(claims.exp);
-			return Ok(Caller { subject: claims.sub, person_present: false, operator: false, expires });
+			return Ok(Caller { subject: claims.sub, name: None, person_present: false, operator: false, expires });
 		};
 		let token = authorization.strip_prefix("Bearer ").ok_or_else(|| refused("Only bearer tokens count."))?;
 		let mut caller = self.access(token, everything.as_ref(), changes).await?;
@@ -256,7 +282,13 @@ impl NyxId {
 			return Err(refused("NyxID says that the token no longer counts."));
 		};
 		let person_present = person && changes;
-		Ok(Caller { subject: claims.sub, person_present, operator: person && operator, expires: Some(claims.exp) })
+		Ok(Caller {
+			subject: claims.sub,
+			name: None,
+			person_present,
+			operator: person && operator,
+			expires: Some(claims.exp),
+		})
 	}
 
 	async fn claims<C: DeserializeOwned>(

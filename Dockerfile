@@ -22,12 +22,23 @@ ARG GUILD_COMMIT=unknown
 RUN cargo build --release --locked -p guild-service --no-default-features \
 	&& cp target/x86_64-unknown-linux-gnu/release/guild /guild
 
+# The web board. Its files are the same on every platform.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS board
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json web/.npmrc ./
+RUN npm ci --no-audit --no-fund
+COPY spec/openapi.json /src/spec/openapi.json
+COPY web ./
+RUN npm run build
+
 FROM --platform=linux/amd64 gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 LABEL org.opencontainers.image.title="Chrono Guild" \
 	org.opencontainers.image.source="https://github.com/ChronoAIProject/chrono-guild" \
 	org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=build /guild /guild
+COPY --from=board /src/web/dist /board
 COPY LICENSE /LICENSE
+ENV GUILD_BOARD_FILES=/board
 USER 65532:65532
 EXPOSE 8080 9090
 ENTRYPOINT ["/guild"]

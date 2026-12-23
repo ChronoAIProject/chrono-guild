@@ -1,0 +1,65 @@
+# The web board
+
+The web board is how a person uses Guild without the API and without an administrator. This page says what it must do, how it signs people in, and in which order it is built. [Status](../docs/status.md) says how far it is.
+
+## What it must do
+
+- A person who has never seen Guild can sign in, create a workspace and give away a piece of work, with no help.
+- Every screen says what to do next when it is empty. Every error says in plain words what happened, and offers to try again where that can help.
+- It offers only what the person's role allows. Guild still checks every request, so the board is never the one that decides.
+- It is complete in English and Simplified Chinese. It works on a phone, with the keyboard alone, with a screen reader, and in light and dark.
+- It uses the public [API](http.md) and nothing else, so whatever the board can do, a product can do too.
+- Text from people and agents is [untrusted](security.md#untrusted-text). The board never shows it as raw HTML and never loads a remote image by itself.
+
+## Signing in
+
+Guild serves the board from its own address. The browser holds a random cookie, and Guild holds NyxID's tokens. A script on the page can read neither.
+
+```mermaid
+sequenceDiagram
+	participant B as Browser
+	participant G as Guild
+	participant N as NyxID
+	B->>G: GET /auth/sign-in
+	G-->>B: to NyxID, with state and a PKCE challenge
+	B->>N: signs in and agrees
+	N-->>B: to /auth/callback, with a code
+	B->>G: GET /auth/callback
+	G->>N: the code and the PKCE verifier
+	N-->>G: access token and refresh token
+	Note over G: checks the token like any other, then seals both
+	G-->>B: the session cookie, and back to the page
+	B->>G: API request with the cookie
+	Note over G: goes on with the session's access token
+```
+
+1. **Only the browser that began a sign-in can finish it.** Guild derives `state` and the PKCE verifier from a secret in a cookie that lasts 10 minutes.
+2. **The session cookie** is `HttpOnly`, `Secure` and `SameSite=Strict`, and belongs to this one host. The database holds only its hash.
+3. **A request with the cookie passes every check that a token passes.** Guild adds the session's access token to it, and NyxID still confirms the person at that moment for [what needs a person](security.md#what-needs-a-person). An `Authorization` header in the request counts instead of the cookie.
+4. **Another site cannot use the cookie.** A change needs an `Origin` that is exactly the board's address. A request that the browser marks as coming from another site is refused, also for reading.
+5. **Guild renews the access token** 30 seconds before it ends. Only one replica at a time does so for a session, because NyxID takes each refresh token once.
+6. **A session ends** when the person signs out, when NyxID no longer renews it, after 7 days without use, and after 30 days in any case. It also ends when the person is [erased](../docs/decisions/0008-erase-a-person.md) and is active in no other workspace. Signing out also withdraws the refresh token at NyxID. It does not sign the person out of NyxID.
+7. **The page may load only its own files.** Its content policy allows no script or style from elsewhere, none inside the page, no frame around it, and no text that turns into HTML.
+
+| Address | What it does |
+| --- | --- |
+| `GET /auth/sign-in` | Sends the browser to NyxID. A page to return to can follow, if it is one of the board |
+| `GET /auth/callback` | Finishes a sign-in. This is the address to register in NyxID |
+| `GET /auth/session` | Says what NyxID calls the person, or `unauthenticated` |
+| `POST /auth/sign-out` | Ends the session |
+
+These addresses belong to the board. They are not part of the contract and can change.
+
+## The order
+
+Each step is one or more pull requests, and each is useful by itself.
+
+1. **Sign in, and personal workspaces.** Create, open, rename, archive and restore a workspace, and see who is in it.
+2. **Work.** A list and a board, a page for one work item with its history, results and comments, and live updates that go on after a lost connection.
+3. **Decisions.** The inbox, questions, reviews and approvals.
+4. **People and agents.** Invite and remove people, change roles, connect products, and see and pause agents. Workspaces of an organization come here, as soon as Guild can read who belongs to it.
+5. **Structure and rules.** Departments, projects, limits, triggers and the audit record.
+
+## How it is built
+
+`web/` holds a React application in TypeScript. The types of the API are generated from [openapi.json](openapi.json) at each build, so a change to the contract that the board does not follow fails the build. The [image](../docs/deployment.md#the-image) contains the built files, and Guild serves them from memory. The browser tests in `web/e2e` use a real Guild with MongoDB and Valkey. Only NyxID is a stand-in.

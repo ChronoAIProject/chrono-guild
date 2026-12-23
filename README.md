@@ -39,6 +39,15 @@ scripts/check.sh           # what CI runs. It starts MongoDB and Valkey in Docke
 
 A second copy on the same machine needs its own `COMPOSE_PROJECT_NAME`, `GUILD_TEST_MONGODB_PORT`, `GUILD_TEST_VALKEY_PORT` and `GUILD_TEST_CONFORMANCE_PORT`.
 
+The [web board](spec/board.md) is in `web/` and needs Node 22. It runs against a real Guild with a stand-in for NyxID, where any name signs in.
+
+```sh
+scripts/dev-tls.sh && docker compose up -d --wait && cargo build -p guild-service
+cd web && npm ci
+npm run dev                # http://localhost:28405, with every change at once
+npm run check && npm test && npm run build && npm run e2e   # what CI runs
+```
+
 ## Licence
 
 Chrono Guild is available under the [Apache License 2.0](LICENSE).

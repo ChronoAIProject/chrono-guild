@@ -36,6 +36,7 @@ To roll back by hand, pause deployments and wait for active updates to finish. I
 - **MongoDB 8.0 or later** as a replica set, with a user that has `readWrite` on Guild's own database. Guild makes its collections and indexes at the start. Set `transactionLifetimeLimitSeconds` to 10 if you can. After a crash of a replica, MongoDB keeps what that replica was writing locked for about this long. Changes to the same records then get `503` and work when they are repeated. The default is 60.
 - **Valkey 8.0** with TLS, a user name and password, one shard and cluster mode off. The memory policy is `volatile-lru`. It needs no disk.
 - **In NyxID**, a service for Guild, and a confidential client with which Guild asks about tokens. Each program that signs people in, such as a web board, needs a client of its own. [The NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) has the steps.
+- **For the web board**, a NyxID client of its own. It allows the authorization code flow only, the scopes `openid` and `profile`, and the redirect address `https://<board>/auth/callback`. It can be a public client, because Guild uses PKCE.
 - **Outgoing HTTPS** to NyxID and to the addresses that receive pushes.
 
 ## Settings
@@ -50,6 +51,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_VALKEY_PASSWORD` | If Valkey asks for one | |
 | `GUILD_MASTER_KEYS` | With the `local` key provider, and until another one has taken over | `<version>:<32 random bytes in Base64>`. Make the bytes with `openssl rand -base64 32`. Losing them means a new signing secret for every runtime |
 | `GUILD_NYXID_CLIENT_SECRET` | Yes | The secret of the confidential client |
+| `GUILD_BOARD_CLIENT_SECRET` | If the client of the web board is a confidential one | Its secret |
 | `GUILD_NYXID_EVENT_SECRET` | No | Signs the events that NyxID sends. Without it, Guild accepts none and relies on its time limits |
 
 ### Everything else
@@ -75,6 +77,9 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_NYXID_PEOPLE_CLIENTS` | To let people make changes | Those of them that only a person in a browser can use. They must allow the authorization code flow only |
 | `GUILD_NYXID_SERVICE_ACCOUNTS` | For products | Ids of the service accounts whose tokens count, separated by commas |
 | `GUILD_NYXID_OPERATOR_ROLE` | No | The NyxID role of a platform administrator. Without it there is none, and nobody can register a public runtime |
+| `GUILD_BOARD_URL` | For the web board | Where people open it, such as `https://guild.example`. It must lead to this service, with no path. Without it, Guild serves the API only |
+| `GUILD_BOARD_CLIENT_ID` | With `GUILD_BOARD_URL` | The client of the web board. `GUILD_NYXID_CLIENTS` and `GUILD_NYXID_PEOPLE_CLIENTS` must name it too |
+| `GUILD_BOARD_FILES` | No | The folder with the built pages. The image sets it |
 | `GUILD_SEAL_TEXT` | For one step of an update | `true` lets Guild seal work, messages and names in a database from before it could. [Seal the text of work](#seal-the-text-of-work) has the steps |
 | `GUILD_MAX_REPLICAS` | No | The most replicas that ever run. The default is 3. A replica that loses Valkey allows its share of the rate limit |
 | `GUILD_RATE_PER_SECOND`, `GUILD_RATE_BURST` | No | The limit for each caller in each workspace. The defaults are 50 and 200 |
@@ -87,6 +92,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | Port | Path | Use |
 | --- | --- | --- |
 | 8080 | `/v1/…` | The API. Put TLS in front of it |
+| 8080 | `/`, `/auth/…` | The web board, if it is on. Everything that is no other path here is a page of it |
 | 8080 | `/healthz` | Liveness. It answers `204` while the program runs |
 | 8080 | `/readyz` | Readiness. It answers `503` when MongoDB does not answer, and at the start until the data keys are loaded |
 | 9090 | `/metrics` | Prometheus. Keep it off the public network |

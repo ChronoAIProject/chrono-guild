@@ -32,6 +32,7 @@ Guild keeps no private memory and no credentials. It keeps the thread that ties 
 | Know how routing, reviews, limits and triggers behave | [Coordination](coordination.md) |
 | Review security | [Security](security.md) |
 | Know what can change | [Versioning](versioning.md) |
+| Know what the web board does, and how it signs people in | [Web board](board.md) |
 | Map to A2A | [A2A](a2a.md) |
 | Integrate NyxID or CMA | [NyxID guide](integrations/nyxid.md), [CMA guide](integrations/cma.md) |
 | Look something up | [States](reference/state-machine.md), [events](reference/events.md), [errors](reference/errors.md), [limits](reference/limits.md) |

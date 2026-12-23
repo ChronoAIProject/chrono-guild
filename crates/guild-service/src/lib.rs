@@ -4,6 +4,7 @@ pub mod app;
 mod asks;
 pub mod auth;
 pub mod background;
+pub mod board;
 pub mod bodies;
 mod cx;
 mod docs;

@@ -1,7 +1,7 @@
 //! A stand-in for NyxID. It answers the two questions that Guild asks, the way NyxID does.
 
 use std::{
-	collections::BTreeSet,
+	collections::{BTreeMap, BTreeSet},
 	sync::{Arc, Mutex},
 	time::Duration,
 };
@@ -41,6 +41,19 @@ struct Known {
 	revoked_tokens: BTreeSet<String>,
 	/// Every question about a token gets this status and body instead of an answer.
 	instead: Option<(u16, String)>,
+	/// Codes that a browser brings back to the web board.
+	codes: BTreeMap<String, Code>,
+	/// Whose each refresh token is. It counts once.
+	refresh: BTreeMap<String, String>,
+	renewals: usize,
+	/// How many seconds a new access token of the web board lives.
+	lifetime: i64,
+}
+
+struct Code {
+	subject: String,
+	challenge: String,
+	redirect_uri: String,
 }
 
 #[derive(Clone)]
@@ -85,6 +98,10 @@ impl NyxId {
 			slow: Duration::ZERO,
 			revoked_tokens: BTreeSet::new(),
 			instead: None,
+			codes: BTreeMap::new(),
+			refresh: BTreeMap::new(),
+			renewals: 0,
+			lifetime: 900,
 		};
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 		let url = format!("http://{}", listener.local_addr()?);
@@ -92,6 +109,9 @@ impl NyxId {
 		let router = Router::new()
 			.route("/.well-known/jwks.json", routing::get(keys))
 			.route("/oauth/introspect", routing::post(introspect))
+			.route("/oauth/token", routing::post(token))
+			.route("/oauth/revoke", routing::post(revoke))
+			.route("/oauth/userinfo", routing::get(profile))
 			.with_state(nyxid.clone());
 		tokio::spawn(async move { axum::serve(listener, router).await });
 		Ok(nyxid)
@@ -178,6 +198,36 @@ impl NyxId {
 	/// Answers every question about a token with this status and body, until it is given none.
 	pub fn answer_instead(&self, instead: Option<(u16, &str)>) {
 		self.state.lock().unwrap().instead = instead.map(|(status, body)| (status, body.to_owned()));
+	}
+
+	/// The person signs in at the address to which Guild sent them. Returns the code.
+	pub fn approve(&self, authorize: &reqwest::Url, subject: &str) -> String {
+		let field = |name: &str| authorize.query_pairs().find(|(n, _)| n == name).unwrap().1.into_owned();
+		assert_eq!((&*field("response_type"), &*field("code_challenge_method")), ("code", "S256"));
+		assert_eq!(field("client_id"), "board");
+		let (challenge, redirect_uri) = (field("code_challenge"), field("redirect_uri"));
+		let code = random();
+		let known = Code { subject: subject.into(), challenge, redirect_uri };
+		self.state.lock().unwrap().codes.insert(code.clone(), known);
+		code
+	}
+
+	pub fn access_lives(&self, seconds: i64) {
+		self.state.lock().unwrap().lifetime = seconds;
+	}
+
+	/// How often it was asked for new tokens.
+	pub fn renewals(&self) -> usize {
+		self.state.lock().unwrap().renewals
+	}
+
+	/// The refresh tokens that still count.
+	pub fn refresh_tokens(&self) -> Vec<String> {
+		self.state.lock().unwrap().refresh.keys().cloned().collect()
+	}
+
+	pub fn forget_refresh_tokens(&self) {
+		self.state.lock().unwrap().refresh.clear();
 	}
 
 	/// How often it was asked for its keys.
@@ -329,4 +379,53 @@ async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> 
 	};
 	tokio::time::sleep(slow).await;
 	answer
+}
+
+async fn token(
+	State(nyxid): State<NyxId>,
+	Form(asked): Form<BTreeMap<String, String>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+	let refused = |why: &str| Err((StatusCode::BAD_REQUEST, Json(json!({ "error": why }))));
+	let field = |name: &str| asked.get(name).cloned().unwrap_or_default();
+	let (subject, lifetime, slow) = {
+		let mut known = nyxid.state.lock().unwrap();
+		if known.silent {
+			return Err((StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)));
+		}
+		if field("client_id") != "board" || asked.contains_key("client_secret") {
+			return refused("invalid_client");
+		}
+		let subject = if field("grant_type") == "refresh_token" {
+			known.renewals += 1;
+			known.refresh.remove(&field("refresh_token"))
+		} else {
+			let proof = URL_SAFE_NO_PAD.encode(<Sha256 as sha2::Digest>::digest(field("code_verifier")));
+			let code = known.codes.remove(&field("code"));
+			code.filter(|code| code.challenge == proof && code.redirect_uri == field("redirect_uri")).map(|c| c.subject)
+		};
+		let Some(subject) = subject else { return refused("invalid_grant") };
+		(subject, known.lifetime, known.slow)
+	};
+	let mut claims = NyxId::claims(Some("board"), &subject);
+	claims["exp"] = (jiff::Timestamp::now().as_second() + lifetime).into();
+	let (access, refresh) = (nyxid.sign(&claims), format!("refresh-{}", random()));
+	nyxid.state.lock().unwrap().refresh.insert(refresh.clone(), subject);
+	tokio::time::sleep(slow).await;
+	Ok(Json(json!({
+		"access_token": access, "refresh_token": refresh, "expires_in": lifetime, "token_type": "Bearer",
+	})))
+}
+
+async fn revoke(State(nyxid): State<NyxId>, Form(asked): Form<BTreeMap<String, String>>) {
+	nyxid.state.lock().unwrap().refresh.remove(&asked["token"]);
+}
+
+/// Everyone's name is their subject with a capital letter.
+async fn profile(headers: axum::http::HeaderMap) -> Json<Value> {
+	let token = headers["authorization"].to_str().unwrap();
+	let claims = URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap();
+	let claims: Value = serde_json::from_slice(&claims).unwrap();
+	let subject = claims["sub"].as_str().unwrap();
+	let name = format!("{}{}", subject[..1].to_uppercase(), &subject[1..]);
+	Json(json!({ "sub": subject, "name": name, "email": "someone@example.com" }))
 }

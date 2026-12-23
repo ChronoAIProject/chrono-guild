@@ -417,6 +417,8 @@ impl Job<'_> {
 		each!(self, None, records, AT_ONCE, |cx, doc: AuditDoc| self.clean_audit(cx, doc, subject).await?);
 		let answers = Query::default().is("by", by(subject));
 		each!(self, None, answers, AT_ONCE, |cx, doc: ReplayDoc| cx.tx.delete::<ReplayDoc>(&doc.key));
+		let sessions = Query::default().is("subject", subject);
+		each!(self, None, sessions, AT_ONCE, |cx, doc: SessionDoc| cx.tx.delete::<SessionDoc>(&doc.key));
 		let mut waits = false;
 		each!(self, None, Query::default().is("user", subject), AT_ONCE, |cx, doc: ClearDoc| {
 			if doc.done || doc.received_ms < cx.now_ms() - CLEARED_MS {

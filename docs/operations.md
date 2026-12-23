@@ -23,6 +23,7 @@ This page is for people who build, deploy and operate Guild. It describes the de
 | NyxID's answers | Never. NyxID is the authority | Copy for at most 60 seconds |
 | Clears that have not finished | Authority | Never |
 | Signing secrets, idempotency results | Encrypted | Never |
+| Sessions of the web board, with their NyxID tokens | Encrypted. The key is a hash of the cookie | Never |
 | Titles, goals, messages, comments, results and names | Encrypted, as a part of their documents | Never |
 | Data keys | Wrapped | Never |
 | Rate limit counters | Never | Authority. Losing them allows one extra burst |
@@ -52,7 +53,7 @@ Guild encrypts every document that can hold text from people or agents, signing 
 
 **The format.** A value is `v2.<data key>.<nonce>.<body>`. The version, the data key, the collection, the record, the field and the purpose are authenticated with it. Builds from before the data keys sealed with a master key directly, as `<version>.<nonce>.<body>`. Guild still reads that form, and [the deployment page](deployment.md#change-the-key-provider-or-the-key) says how to leave it.
 
-**Whole documents.** A stored document has `_id`, the search fields in `i`, and its body. The body is JSON in `b`, or sealed in `s` with the data key that `k` names. `s` is the nonce of 12 bytes and then the sealed bytes. The words `body v1`, the data key, the collection and `_id` are authenticated with it. So a reader of the database sees ids, states, times and who works with whom, and no text. Four collections stay as they are. `outages`, `data_keys` and `sealing` hold no text, and the only text in `replays` is sealed already.
+**Whole documents.** A stored document has `_id`, the search fields in `i`, and its body. The body is JSON in `b`, or sealed in `s` with the data key that `k` names. `s` is the nonce of 12 bytes and then the sealed bytes. The words `body v1`, the data key, the collection and `_id` are authenticated with it. So a reader of the database sees ids, states, times and who works with whom, and no text. Five collections stay as they are. `outages`, `data_keys` and `sealing` hold no text, and the only text in `replays` and `board_sessions` is sealed already.
 
 **Look at one document.** `guild show --kind work_items --key <_id> --by <who looks>` prints it. It takes the settings of `guild keys`. It first writes an audit record that the admins of the workspace can see. The name in `--by` is not checked, so limit who can run the command.
 
@@ -203,6 +204,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_valkey_fallback_total`, by use | How often a rate limit was checked without Valkey |
 | `guild_cache_requests_total`, by cache and result | Hits and misses of remembered sign-ins |
 | `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer |
+| `guild_board_sign_ins_total`, by result | Sign-ins on the web board. `refused` rises when the settings of its NyxID client are wrong |
 | `guild_identity_events_ignored_total` | Events from NyxID of a kind that this version does not know |
 | `guild_identity_clear_seconds` | How long a clear took from the order to this replica |
 | `guild_key_service_calls_total`, by call and result | Calls to the cloud key service |

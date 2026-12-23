@@ -1,6 +1,7 @@
 api_key
 auth_method
 awaiting_review
+board_sessions
 changes_requested
 client_id
 conversation_output_gap

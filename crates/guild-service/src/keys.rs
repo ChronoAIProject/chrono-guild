@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 use crate::{
 	app::Shared,
 	background::{in_time, report},
-	docs::{DataKeyDoc, ReplayDoc, RuntimeDoc, SEALED, SealingDoc, WorkspaceDoc},
+	docs::{DataKeyDoc, ReplayDoc, RuntimeDoc, SEALED, SealingDoc, SessionDoc, WorkspaceDoc},
 	fault::{Fault, unavailable},
 	kms::{KeyFault, KeyProvider, Local, RawKey},
 	ring::{Bodies, DataKey, Ring, place},
@@ -365,10 +365,16 @@ impl Leftovers {
 		self.old_format + self.values + self.data_keys == 0 && self.documents != Documents::Mixed
 	}
 
+	/// Counts in every kind of document that seals values of its own.
+	async fn sealed_alone(tx: &mut Tx, query: Query) -> Result<u64, Fault> {
+		let known = tx.count::<RuntimeDoc>(query.clone()).await? + tx.count::<ReplayDoc>(query.clone()).await?;
+		Ok(known + tx.count::<SessionDoc>(query).await?)
+	}
+
 	async fn old_format(tx: &mut Tx) -> Result<u64, Fault> {
 		let mut count = 0;
 		for query in [Query::default().without(SEALED), Query::default().is(SEALED, OLD_FORMAT)] {
-			count += tx.count::<RuntimeDoc>(query.clone()).await? + tx.count::<ReplayDoc>(query).await?;
+			count += Self::sealed_alone(tx, query).await?;
 		}
 		Ok(count)
 	}
@@ -379,7 +385,7 @@ impl Leftovers {
 		let values = Query::default().one_of(SEALED, foreign);
 		Ok(Self {
 			old_format: Self::old_format(tx).await?,
-			values: tx.count::<RuntimeDoc>(values.clone()).await? + tx.count::<ReplayDoc>(values).await?,
+			values: Self::sealed_alone(tx, values).await?,
 			data_keys: stored.iter().filter(|doc| doc.by != current).count() as u64,
 			documents: match tx.get::<SealingDoc>(SealingDoc::KEY).await? {
 				None => Documents::Plain,
@@ -444,6 +450,7 @@ async fn seal_again(app: &Shared, clean: &mut bool) -> Result<(), Fault> {
 			app.keys.ring.keys().iter().filter(|(_, key)| key.origin != current).map(|(id, _)| id.clone()).collect();
 		all::<RuntimeDoc>(app, &foreign).await?;
 		all::<ReplayDoc>(app, &foreign).await?;
+		all::<SessionDoc>(app, &foreign).await?;
 		bodies(app).await?;
 	}
 	needed.set(if *clean { 0.0 } else { 1.0 });

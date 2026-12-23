@@ -30,6 +30,8 @@ Guild checks each token's signature against NyxID's published keys, and its issu
 
 Every refusal is `unauthenticated`. The list of clients is a setting and has no default. An empty list accepts no access token of a client.
 
+The web board sends no token. It sends the cookie of a session, and Guild adds the session's access token before any of these checks. [The web board](board.md#signing-in) has the rules.
+
 ### What proves that a person is there
 
 The deployment marks some of the listed clients as being for people. The web board is one. Such a client runs only in a person's browser and gets tokens only by the authorization code flow. The runner is not one, although a person signs it in. Its token lies on the same machine as its agents, so an agent could use it.
@@ -109,7 +111,8 @@ Titles, goals, comments, messages, answers, results, `input` and `extensions` ca
 - Titles, goals, messages, comments, results, names and all other text of people and agents are encrypted at rest with AES-256-GCM. So are signing secrets, and the first answers that Guild keeps for repeated requests. Each value is bound to its record, so it does not open after someone copied it to another one. Ids, states, times and the relations between records stay readable in the database. An installation from before this was built [turns it on](../docs/deployment.md#seal-the-text-of-work).
 - The keys for this are data keys. MongoDB holds them only wrapped by a key from outside, which can stay in a cloud key service. In that case no master key is in Guild's environment. A replica unwraps the data keys when it starts and keeps them in memory.
 - The encryption protects a copy of the database, such as a backup. It does not protect against someone who controls a running replica or who may use the outside key.
-- They are shown only to the request that created them.
+- Signing secrets are shown only to the request that created them.
+- The NyxID tokens of someone who is signed in on the web board are sealed in the same way and never reach the browser. They are deleted when the session ends.
 - Artifact and resource addresses that contain a user name or password are refused.
 - Logs, traces and metrics hold ids, operation names, status codes and durations. They never hold tokens, bodies, titles or text.
 - Guild never stores a provider credential.

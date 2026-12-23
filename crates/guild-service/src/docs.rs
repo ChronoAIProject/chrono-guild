@@ -487,6 +487,22 @@ pub struct ErasureDoc {
 	pub looked: bool,
 }
 
+/// Someone who is signed in on the web board.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SessionDoc {
+	/// A hash of the cookie.
+	pub key: String,
+	pub subject: String,
+	/// NyxID's tokens and the person's name. Encrypted, and empty after the end.
+	pub sealed_tokens: String,
+	pub created_ms: i64,
+	pub access_expires_ms: i64,
+	pub expires_ms: i64,
+	/// Until then, one request is getting new tokens.
+	pub renewing_until_ms: i64,
+	pub ended: bool,
+}
+
 const CLEAR_KEPT_MS: i64 = 7 * 24 * 3_600_000;
 
 impl ConnectionDoc {
@@ -535,6 +551,15 @@ impl Sealed for ReplayDoc {
 
 	fn sealed(&mut self) -> Vec<&mut String> {
 		vec![&mut self.sealed_body]
+	}
+}
+
+impl Sealed for SessionDoc {
+	const FIELD: &'static str = "sealed_tokens";
+	const PURPOSE: &'static str = "board session";
+
+	fn sealed(&mut self) -> Vec<&mut String> {
+		vec![&mut self.sealed_tokens]
 	}
 }
 
@@ -671,6 +696,12 @@ docs! {
 		"expires" => [Scalar::Time(d.created_ms + REPLAY_MS)],
 		"workspace" => d.workspace_id.as_ref().map(|id| id.as_str()),
 		"by" => d.by.as_deref()
+	];
+	// All that is secret in it is sealed on its own.
+	SessionDoc "board_sessions" plain, |d| d.key.clone(), [
+		"sealed" => [data_key(&d.sealed_tokens)],
+		"subject" => [d.subject.as_str()],
+		"expires" => [Scalar::Time(d.expires_ms)]
 	];
 	OutageDoc "outages" plain, |_d| Self::KEY.to_owned(), [];
 	KeptDoc "kept" plain, |d| d.workspace_id.to_string(), [];

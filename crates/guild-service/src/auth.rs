@@ -13,6 +13,8 @@ pub const ASSERTION_HEADER: &str = "x-nyxid-identity-token";
 #[derive(Clone, Debug)]
 pub struct Caller {
 	pub subject: String,
+	/// What NyxID calls the person. Known only for someone who is signed in on the web board.
+	pub name: Option<String>,
 	/// The token came from a client that only people use, and NyxID confirmed it for this request.
 	pub person_present: bool,
 	/// A platform administrator.
@@ -73,7 +75,13 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	};
 	let Some(authorization) = text("authorization") else {
 		let subject = assertion.ok_or_else(|| unauthenticated("No NyxID token was sent."))?;
-		return Ok(Caller { subject: subject.to_owned(), person_present: false, operator: false, expires: None });
+		return Ok(Caller {
+			subject: subject.to_owned(),
+			name: None,
+			person_present: false,
+			operator: false,
+			expires: None,
+		});
 	};
 	let token = authorization.strip_prefix("Bearer ").unwrap_or_default();
 	let (subject, person_present) = match (token.strip_prefix("dev-person-"), token.strip_prefix("dev-service-")) {
@@ -87,5 +95,5 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	if assertion.is_some_and(|other| other != subject) {
 		return Err(unauthenticated("The two tokens name different subjects."));
 	}
-	Ok(Caller { subject: subject.to_owned(), person_present, operator: person_present, expires: None })
+	Ok(Caller { subject: subject.to_owned(), name: None, person_present, operator: person_present, expires: None })
 }

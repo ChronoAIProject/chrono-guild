@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::{
 	auth::Identity,
+	board::Board,
 	docs::RuntimeDoc,
 	fault::Fault,
 	feeds::Feeds,
@@ -24,6 +25,8 @@ use crate::{
 pub struct App {
 	pub store: Store,
 	pub identity: Identity,
+	/// None if this deployment serves no web board.
+	pub board: Option<Board>,
 	pub keys: Keys,
 	/// Shared with NyxID. Without it, no NyxID event is accepted.
 	pub identity_secret: Option<String>,
@@ -81,6 +84,7 @@ impl App {
 		Self {
 			store,
 			identity,
+			board: None,
 			keys,
 			identity_secret: None,
 			push,

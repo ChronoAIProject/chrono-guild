@@ -1,11 +1,12 @@
 //! Every setting of the program. A name here is part of what an operator relies on.
 
-use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use clap::{Args, Subcommand, ValueEnum};
 use guild_service::{
 	app::{App, PushPolicy},
 	auth::Identity,
+	board::{self, Board},
 	erasure,
 	keys::{Documents, Keys},
 	kms::{GcpKms, KeyProvider, Local},
@@ -256,7 +257,43 @@ pub struct Serve {
 	#[arg(long, env = "GUILD_NYXID_EVENT_SECRET", hide_env_values = true)]
 	nyxid_event_secret: Option<String>,
 	#[command(flatten)]
+	board: BoardSettings,
+	#[command(flatten)]
 	shared: Shared,
+}
+
+/// The web board. It is served only if its address is set.
+#[derive(Args)]
+struct BoardSettings {
+	/// Where people open the board, such as `https://guild.example`.
+	#[arg(long, env = "GUILD_BOARD_URL")]
+	board_url: Option<String>,
+	/// The NyxID client of the board. `GUILD_NYXID_PEOPLE_CLIENTS` must name it too.
+	#[arg(long, env = "GUILD_BOARD_CLIENT_ID")]
+	board_client_id: Option<String>,
+	/// Only if that client is a confidential one.
+	#[arg(long, env = "GUILD_BOARD_CLIENT_SECRET", hide_env_values = true)]
+	board_client_secret: Option<String>,
+	/// The folder with the built pages. The image sets it.
+	#[arg(long, env = "GUILD_BOARD_FILES")]
+	board_files: Option<PathBuf>,
+}
+
+impl BoardSettings {
+	fn open(self, people_clients: &BTreeSet<String>) -> Result<Option<Board>, String> {
+		let some = |value: Option<String>| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+		let Some(address) = some(self.board_url) else { return Ok(None) };
+		let url = url::Url::parse(&address).ok().filter(|url| is_safe(&address) && url.path() == "/");
+		let url = url.ok_or("GUILD_BOARD_URL must be an HTTPS address without a path")?;
+		let client_id = some(self.board_client_id).ok_or("GUILD_BOARD_CLIENT_ID is not set")?;
+		if !people_clients.contains(&client_id) {
+			return Err("GUILD_NYXID_PEOPLE_CLIENTS does not name the client in GUILD_BOARD_CLIENT_ID".into());
+		}
+		let folder = self.board_files.ok_or("GUILD_BOARD_FILES is not set")?;
+		let client_secret = some(self.board_client_secret).map(Zeroizing::new);
+		let settings = board::Settings { origin: url.origin().ascii_serialization(), client_id, client_secret };
+		Board::open(settings, &folder).map(Some)
+	}
 }
 
 #[cfg(feature = "mock")]
@@ -303,6 +340,7 @@ impl Serve {
 		if clients.is_empty() {
 			tracing::warn!("GUILD_NYXID_CLIENTS is empty, so no person can sign in");
 		}
+		let board = self.board.open(&people_clients)?;
 		let service_id = filled("GUILD_NYXID_SERVICE_ID", self.nyxid_service_id)?;
 		let assertion_audience = filled("GUILD_NYXID_ASSERTION_AUDIENCE", self.nyxid_assertion_audience)?;
 		if assertion_audience == service_id {
@@ -330,6 +368,7 @@ impl Serve {
 		let identity = Identity::NyxId(NyxId::new(nyxid, Some(valkey.clone()))?.into());
 		let mut app = App::new(store, identity, keys, PushPolicy::Public);
 		app.identity_secret = some(self.nyxid_event_secret);
+		app.board = board;
 		app.share(Some(valkey), self.shared.rate(), self.shared.max_replicas);
 		Ok(app)
 	}

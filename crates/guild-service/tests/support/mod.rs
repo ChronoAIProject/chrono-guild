@@ -699,7 +699,9 @@ async fn proxy(addresses: Addresses) -> Outcome<String> {
 	}
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 	let url = format!("http://{}", listener.local_addr()?);
-	let router = Router::new().fallback(pass).with_state((addresses, reqwest::Client::new()));
+	// A redirect is for the caller to follow.
+	let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;
+	let router = Router::new().fallback(pass).with_state((addresses, http));
 	tokio::spawn(async move { axum::serve(listener, router).await });
 	Ok(url)
 }

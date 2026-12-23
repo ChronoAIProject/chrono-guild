@@ -156,7 +156,14 @@ async fn an_archived_workspace_takes_no_new_work() -> Outcome {
 	let (running, queued) = (office.assign(0).await?, office.assign(0).await?);
 	take(&office, &running).await?;
 	let state = |state| UpdateWorkspace { state: Some(state), ..Default::default() };
+	// An admin changes the rest, but only an owner archives the workspace or uses it again.
+	let bob = client(&guild.url, "dev-person-bob");
+	alice.put_member(id, "bob", &PutMember { role: Role::Admin, display_name: "Bob".into() }).await?;
+	assert_eq!(code(change(&office, &bob, &state(Lifecycle::Archived)).await), Some(ErrorCode::Forbidden));
+	let same = UpdateWorkspace { name: Some("Bob's".into()), ..state(Lifecycle::Active) };
+	assert_eq!(change(&office, &bob, &same).await?.name, "Bob's");
 	assert_eq!(change(&office, alice, &state(Lifecycle::Archived)).await?.state, Lifecycle::Archived);
+	assert_eq!(code(change(&office, &bob, &state(Lifecycle::Active)).await), Some(ErrorCode::Forbidden));
 	let new = alice.create_work_item(id, &office.task(0), &random()).await;
 	assert_eq!(code(new), Some(ErrorCode::InvalidState));
 	assert_eq!(code(change(&office, alice, &limited(runs(9))).await), Some(ErrorCode::InvalidState));

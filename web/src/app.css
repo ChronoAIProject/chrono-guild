@@ -1,0 +1,69 @@
+@import 'tailwindcss';
+
+:root {
+	color-scheme: light dark;
+	--page: light-dark(oklch(0.975 0.004 210), oklch(0.185 0.012 225));
+	--sheet: light-dark(oklch(1 0 0), oklch(0.225 0.014 225));
+	--sunk: light-dark(oklch(0.95 0.006 210), oklch(0.27 0.016 225));
+	--line: light-dark(oklch(0.89 0.008 215), oklch(0.34 0.016 225));
+	--edge: light-dark(oklch(0.6 0.02 220), oklch(0.6 0.02 220));
+	--ink: light-dark(oklch(0.24 0.02 225), oklch(0.94 0.006 210));
+	--soft: light-dark(oklch(0.46 0.02 222), oklch(0.74 0.014 215));
+	--accent: light-dark(oklch(0.44 0.075 205), oklch(0.8 0.09 200));
+	--on-accent: light-dark(oklch(1 0 0), oklch(0.2 0.03 215));
+	--bad: light-dark(oklch(0.48 0.17 27), oklch(0.79 0.12 25));
+	--bad-sheet: light-dark(oklch(0.965 0.016 25), oklch(0.27 0.045 25));
+}
+
+:root[data-theme='light'] {
+	color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+	color-scheme: dark;
+}
+
+@theme inline {
+	--color-page: var(--page);
+	--color-sheet: var(--sheet);
+	--color-sunk: var(--sunk);
+	--color-line: var(--line);
+	--color-edge: var(--edge);
+	--color-ink: var(--ink);
+	--color-soft: var(--soft);
+	--color-accent: var(--accent);
+	--color-on-accent: var(--on-accent);
+	--color-bad: var(--bad);
+	--color-bad-sheet: var(--bad-sheet);
+	--font-sans:
+		ui-sans-serif, system-ui, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+}
+
+@layer base {
+	body {
+		@apply min-h-dvh bg-page font-sans text-base text-ink;
+	}
+
+	h1 {
+		@apply text-2xl font-semibold tracking-tight text-balance;
+	}
+
+	h2 {
+		@apply text-lg font-semibold;
+	}
+
+	a,
+	button,
+	select,
+	summary {
+		@apply cursor-pointer;
+	}
+
+	:focus-visible {
+		@apply outline-2 outline-offset-2 outline-accent;
+	}
+
+	button:disabled {
+		@apply cursor-default opacity-60;
+	}
+}

@@ -188,7 +188,7 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let member = Member {
 		id: cx.id(),
 		revision: first(),
-		display_name: subject.clone(),
+		display_name: cx.call().caller.name.clone().unwrap_or_else(|| subject.clone()),
 		subject,
 		role: Role::Owner,
 		active: true,
@@ -240,9 +240,12 @@ pub async fn workspace_changed(cx: &mut Cx<'_>, fields: &[&str]) -> Result<(), F
 }
 
 pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	cx.enter_as(Role::Admin).await?;
+	let caller = cx.enter_as(Role::Admin).await?;
 	let wanted: UpdateWorkspace = cx.body()?;
 	let old = &cx.workspace().workspace;
+	if caller.role != Role::Owner && wanted.state.is_some_and(|state| state != old.state) {
+		return Err(forbidden("Only an owner may archive a workspace or use it again."));
+	}
 	cx.if_match(old.revision)?;
 	frozen(old.state, wanted.state, "workspace")?;
 	if let Some(contact) = &wanted.escalation_contact {

@@ -18,7 +18,7 @@ This page says how work finds a worker, and when Guild stops it.
 
 A work item is in the department that `department_id` names, or in the one it is assigned to. It stays there when one agent or person of any department gets it, and takes a place there while it runs. A child is in no department unless its creator names one, but the limits of its ancestors' departments hold for it.
 
-An archived workspace takes no new work, department or project. What it has goes on, and the only change it accepts is one that sets `state` to `active`. An archived department takes no new work. What runs there goes on. Work that is queued for it waits for a decision with the reason `assignee_gone`.
+An archived workspace takes no new work, department or project. What it has goes on, and the only change it accepts is one that sets `state` to `active`. Only an owner can archive a workspace or use it again. An archived department takes no new work. What runs there goes on. Work that is queued for it waits for a decision with the reason `assignee_gone`.
 
 A project puts its resources into the briefing of its work items and of everything below them.
 

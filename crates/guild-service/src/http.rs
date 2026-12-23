@@ -11,7 +11,7 @@ use axum::{
 	extract::{RawPathParams, Request, State},
 	http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
 	response::Response,
-	routing::{MethodFilter, on},
+	routing::{MethodFilter, get, on, post},
 };
 use guild_contract::{
 	common::Actor,
@@ -26,6 +26,7 @@ use crate::{
 	app::Shared,
 	asks,
 	auth::Caller,
+	board,
 	cx::{Call, Cx, Reply},
 	docs::*,
 	erasure, events,
@@ -184,12 +185,27 @@ pub fn router(app: Shared) -> Router {
 		};
 		router.route(operation.path, on(method, serve))
 	});
-	router.fallback(unknown).method_not_allowed_fallback(unknown).with_state(app)
+	let router = if app.board.is_some() {
+		let router = router.route("/auth/sign-in", get(board::sign_in)).route("/auth/callback", get(board::callback));
+		let router = router.route("/auth/session", get(board::session)).route("/auth/sign-out", post(board::sign_out));
+		router.fallback(board::page)
+	} else {
+		router.fallback(unknown)
+	};
+	router.method_not_allowed_fallback(unknown).with_state(app)
 }
 
-async fn unknown() -> Response {
+pub(crate) async fn unknown() -> Response {
+	answer(Err(refuse(ErrorCode::NotFound, "This build does not serve this operation.")))
+}
+
+/// The answer to a request that is no operation of the contract.
+pub(crate) fn answer(outcome: Result<Reply, Fault>) -> Response {
 	let id = new_request_id();
-	respond(Err(refuse(ErrorCode::NotFound, "This build does not serve this operation.")), &id)
+	if let Err(Fault::Internal(why)) = &outcome {
+		tracing::error!(request_id = id, why, "a request failed");
+	}
+	respond(outcome, &id)
 }
 
 fn new_request_id() -> String {
@@ -250,18 +266,19 @@ async fn run(
 	operation: &'static Operation,
 	path: BTreeMap<String, String>,
 	query: String,
-	headers: HeaderMap,
+	mut headers: HeaderMap,
 	body: Bytes,
 	request_id: &str,
 ) -> Result<(Reply, Option<Opened>), Fault> {
 	let caller = match operation.access {
 		Access::Public | Access::Signed => {
-			Caller { subject: String::new(), person_present: false, operator: false, expires: None }
+			Caller { subject: String::new(), name: None, person_present: false, operator: false, expires: None }
 		}
 		_ => {
 			// `getMe` says whether a person is signed in, and only a fresh answer from NyxID shows that.
+			let name = board::sign_in_by_cookie(app, &mut headers, operation.method != Method::Get).await?;
 			let fresh = operation.method != Method::Get || operation.person || operation.id == "getMe";
-			app.identity.verify(&headers, fresh).await?
+			Caller { name, ..app.identity.verify(&headers, fresh).await? }
 		}
 	};
 	if !matches!(operation.access, Access::Public | Access::Signed) {
