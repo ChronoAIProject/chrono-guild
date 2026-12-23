@@ -34,7 +34,9 @@ async function start(owner: Person, workspace: string, name: 'assistant' | 'host
 		stdio: 'inherit',
 	})
 	const url = `http://127.0.0.1:${port}`
-	await expect(() => fetch(url)).toPass({ timeout: 20_000 })
+	await expect(async () => {
+		expect((await fetch(`${url}/ready`)).ok).toBe(true)
+	}).toPass({ timeout: 20_000 })
 	const stop = async () => {
 		process_.kill()
 		await rm(folder, { recursive: true, force: true })

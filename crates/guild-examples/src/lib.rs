@@ -108,7 +108,11 @@ pub async fn run<T: Acts>(settings: Settings, own: impl FnOnce(&Shelf) -> Outcom
 	if product.secret.is_none() {
 		tokio::spawn(stream(product.clone()));
 	}
-	let router = Router::new().route("/events", routing::post(pushed::<T>)).merge(T::routes()).with_state(product);
+	let router = Router::new()
+		.route("/ready", routing::get(async || ()))
+		.route("/events", routing::post(pushed::<T>))
+		.merge(T::routes())
+		.with_state(product);
 	axum::serve(tokio::net::TcpListener::bind(settings.listen).await?, router).await?;
 	Ok(())
 }

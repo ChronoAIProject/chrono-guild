@@ -61,7 +61,11 @@ impl Product {
 	}
 
 	async fn answers(&self) -> Outcome {
-		until("the product answers", 20, async || Ok(reqwest::get(&self.url).await.ok().map(drop))).await
+		until("the product answers", 20, async || {
+			let answer = reqwest::get(format!("{}/ready", self.url)).await.ok();
+			Ok(answer.filter(|answer| answer.status().is_success()).map(drop))
+		})
+		.await
 	}
 
 	/// The process dies in the middle of what it does. Another one starts with the same store.
@@ -294,6 +298,11 @@ async fn each_person_has_their_own_agents_and_conversations() -> Outcome {
 	let path = format!("/approvals/{}", approval["ask"].as_str().unwrap());
 	assert!(setup.assistant.ask("bob", &path, Some(json!({ "approve": true }))).await.is_err());
 	assert_eq!(setup.root().await?.status, Status::InReview);
+
+	// The other product says nothing about Alice's agent to Bob, or to someone who is not signed in.
+	assert_eq!(setup.hosted.ask("alice", "/shares", None).await?.as_array().unwrap().len(), 1);
+	assert_eq!(setup.hosted.ask("bob", "/shares", None).await?, json!([]));
+	assert_eq!(reqwest::get(format!("{}/shares", setup.hosted.url)).await?.status(), 401);
 
 	// Alice's builder works for Alice alone.
 	let talk = setup.assistant.ask("bob", "/conversations/other", say("A page for me")).await?;

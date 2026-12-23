@@ -50,8 +50,8 @@ product() {
 }
 product assistant $((port + 1))
 product hosted $((port + 2))
-ready "http://127.0.0.1:$((port + 1))"
-ready "http://127.0.0.1:$((port + 2))/shares"
+ready "http://127.0.0.1:$((port + 1))/ready"
+ready "http://127.0.0.1:$((port + 2))/ready"
 ask POST "http://127.0.0.1:$((port + 2))/shares" "{\"workspace_id\":\"$workspace\"}" >/dev/null
 
 cat <<END

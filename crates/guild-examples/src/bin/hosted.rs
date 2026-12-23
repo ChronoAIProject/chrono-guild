@@ -80,14 +80,16 @@ async fn share(
 	Ok(Json(share))
 }
 
+/// What the caller shared, and nothing about anyone else.
+async fn shares(State(product): State<Arc<Product<Hosted>>>, headers: HeaderMap) -> Result<Json<Vec<Share>>, Refused> {
+	let caller = person(&product, &headers)?.get_me().await?.subject;
+	let shares = product.own.shares.lock().await;
+	Ok(Json(shares.values().filter(|share| share.owner == caller).cloned().collect()))
+}
+
 impl Acts for Hosted {
 	fn routes() -> Router<Arc<Product<Self>>> {
-		Router::new().route(
-			"/shares",
-			routing::post(share).get(async |State(product): State<Arc<Product<Self>>>| {
-				Json(product.own.shares.lock().await.values().cloned().collect::<Vec<_>>())
-			}),
-		)
+		Router::new().route("/shares", routing::post(share).get(shares))
 	}
 
 	async fn act(product: Arc<Product<Self>>, event: Event) -> Outcome {
