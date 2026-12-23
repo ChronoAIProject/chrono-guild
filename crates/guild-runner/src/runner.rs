@@ -1,0 +1,535 @@
+//! Keeps the connection to Guild, and starts what its events ask for.
+
+use std::{
+	collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+	sync::{Arc, Mutex},
+	time::Duration,
+};
+
+use guild_client::{
+	Client, Heard, Held, Kept,
+	contract::{
+		common::*,
+		event::{Event, EventBody},
+		ids::*,
+		lifecycle::Status,
+		request::Received,
+		runtime::Acknowledge,
+		work::*,
+	},
+};
+use tokio::{
+	sync::{Semaphore, mpsc, watch},
+	task::JoinSet,
+	time::Instant,
+};
+
+use crate::{
+	answer,
+	guild::{Guild, random},
+	results::Results,
+	settings::{Agent, Failure, Settings},
+	state::{self, Folder},
+	tools::Tools,
+	work::{Machine, News, stop, work},
+	worktree::{self, Locks, Worktree},
+};
+
+/// A stream that is silent for longer is dead.
+const SILENCE: Duration = Duration::from_secs(45);
+/// A slow look for offers that were lost. Events are the normal way.
+const LOOK_AGAIN: Duration = Duration::from_secs(300);
+const ANSWERS_AT_ONCE: usize = 2;
+
+struct Active {
+	agent: AgentId,
+	work_item: WorkItemId,
+	news: mpsc::UnboundedSender<News>,
+	over: watch::Sender<bool>,
+}
+
+pub struct Runner {
+	machine: Machine,
+	/// By the id in Guild. The value is the place in the settings.
+	agents: Mutex<BTreeMap<AgentId, usize>>,
+	active: Mutex<HashMap<RunId, Active>>,
+	/// Work that an agent has or tries to get.
+	busy: Mutex<HashSet<(AgentId, WorkItemId)>>,
+	asks: Mutex<HashSet<AskId>>,
+	answering: Semaphore,
+	tasks: Mutex<JoinSet<()>>,
+	/// Runs of an earlier process whose agents are not registered yet.
+	earlier: Mutex<Vec<state::Run>>,
+}
+
+pub async fn run(settings: Settings, stopping: watch::Receiver<bool>) -> Result<(), Failure> {
+	let (folder, _lock) = Folder::open(&settings.folder)?;
+	let runs = folder.runs()?;
+	// A program of an earlier process must not go on without its lease.
+	end_all(&folder).await?;
+	folder.drop_looks()?;
+	for repository in settings.agents.iter().filter_map(|agent| agent.repository.as_deref()).collect::<BTreeSet<_>>() {
+		if let Err(error) = worktree::forget_looks(repository, &folder).await {
+			tracing::warn!(%error, repository = %repository.display(), "the repository still names old folders");
+		}
+	}
+	let guild = Arc::new(Guild::new(&settings.url, settings.token_command.clone())?);
+	let results = Results::open(folder.outbox(), guild.clone()).await?;
+	let tools = Tools::serve(guild.clone()).await?;
+	let machine =
+		Machine { settings, guild, folder, tools, results, folders: Locks::new(), stopping: stopping.clone() };
+	let runner = Arc::new(Runner {
+		machine,
+		agents: Mutex::default(),
+		active: Mutex::default(),
+		busy: Mutex::default(),
+		asks: Mutex::default(),
+		answering: Semaphore::new(ANSWERS_AT_ONCE),
+		tasks: Mutex::default(),
+		earlier: Mutex::new(runs),
+	});
+	let sender = runner.clone();
+	let mut waits = stopping.clone();
+	let ended = tokio::select! {
+		ended = runner.clone().connected() => ended,
+		() = async { sender.machine.results.send().await } => unreachable!("it never ends"),
+		() = stop(&mut waits) => Ok(()),
+	};
+	if !*stopping.borrow() {
+		return ended;
+	}
+	tracing::info!("stopping");
+	let mut tasks = std::mem::take(&mut *lock(&runner.tasks));
+	let all = async { while tasks.join_next().await.is_some() {} };
+	if tokio::time::timeout(Duration::from_secs(20), all).await.is_err() {
+		tracing::warn!("some work did not stop in time");
+		tasks.shutdown().await;
+	}
+	end_all(&runner.machine.folder).await?;
+	for _ in 0..5 {
+		match runner.machine.results.once().await {
+			Ok(None) => return Ok(()),
+			Ok(Some(wait)) => tokio::time::sleep(wait.max(Duration::from_secs(1))).await,
+			Err(error) => tracing::warn!(%error, "results wait"),
+		}
+	}
+	tracing::warn!("results stay in the folder until the next start");
+	Ok(())
+}
+
+/// Ends every program that is still on record.
+async fn end_all(folder: &Folder) -> Result<(), Failure> {
+	for mark in folder.processes()? {
+		mark.kill().await?;
+		folder.done_process(&mark)?;
+	}
+	Ok(())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+	mutex.lock().expect("nobody panics while it is held")
+}
+
+impl Runner {
+	async fn connected(self: Arc<Self>) -> Result<(), Failure> {
+		let all = self.machine.settings.agents.len();
+		let mut known = self.register().await;
+		while known == 0 {
+			tokio::time::sleep(Duration::from_secs(10)).await;
+			known = self.register().await;
+		}
+		// An outcome from before must be there before anybody looks whether its run is still active.
+		while !matches!(self.machine.results.once().await, Ok(None)) {
+			tokio::time::sleep(Duration::from_secs(2)).await;
+		}
+		self.go_on_with_known().await?;
+		if known < all {
+			let runner = self.clone();
+			// The others do not wait for them.
+			self.spawn(async move {
+				let mut stopping = runner.machine.stopping.clone();
+				loop {
+					tracing::warn!("some agents are not registered, so this is tried again");
+					tokio::select! {
+						() = stop(&mut stopping) => return,
+						() = tokio::time::sleep(Duration::from_secs(10)) => {}
+					}
+					let known = runner.register().await;
+					if let Err(error) = runner.go_on_with_known().await {
+						tracing::warn!(%error, "an earlier run does not go on");
+					}
+					runner.look();
+					if known == all {
+						return;
+					}
+				}
+			});
+		}
+		for event in self.machine.folder.events()? {
+			self.handle(&event);
+			self.machine.folder.done_event(&event.id)?;
+		}
+		self.tidy().await;
+		let mut wait = Duration::from_secs(1);
+		loop {
+			let begun = Instant::now();
+			if let Err(error) = self.listen().await {
+				tracing::warn!(%error, "the stream ended");
+			}
+			wait = if begun.elapsed() > SILENCE {
+				Duration::from_secs(1)
+			} else {
+				(wait * 2).min(Duration::from_secs(30))
+			};
+			tokio::time::sleep(wait).await;
+		}
+	}
+
+	/// Runs of an earlier process, as soon as Guild knows their agents. The others wait.
+	async fn go_on_with_known(self: &Arc<Self>) -> Result<(), Failure> {
+		let all = lock(&self.agents).len() == self.machine.settings.agents.len();
+		let (now, later) = std::mem::take(&mut *lock(&self.earlier))
+			.into_iter()
+			.partition(|run| all || lock(&self.agents).contains_key(&run.agent));
+		*lock(&self.earlier) = later;
+		for run in now {
+			self.clone().go_on(run).await?;
+		}
+		Ok(())
+	}
+
+	/// How many agents Guild knows now. Rule W16 is kept by the person who wrote the settings.
+	async fn register(&self) -> usize {
+		for (n, agent) in self.machine.settings.agents.iter().enumerate() {
+			let runtime = &self.machine.settings.runtime;
+			let wanted = &agent.registration();
+			let put = |c: Client| async move { c.put_agent(&agent.workspace, runtime, &agent.id, wanted).await };
+			match self.machine.guild.settle(Duration::from_secs(5), put).await {
+				Ok(known) => {
+					tracing::info!(agent = %known.id, name = agent.name, "registered");
+					lock(&self.agents).insert(known.id, n);
+				}
+				Err(error) => tracing::warn!(name = agent.name, %error, "this agent is not registered"),
+			}
+		}
+		lock(&self.agents).len()
+	}
+
+	async fn listen(self: &Arc<Self>) -> Result<(), Failure> {
+		let runtime = &self.machine.settings.runtime;
+		let mut stream = self.machine.guild.client().await?.stream_runtime_events(runtime).await?;
+		let id = stream.stream_id().cloned().ok_or("the stream has no id")?;
+		tracing::info!("connected");
+		// Offers can have been lost while nobody listened.
+		self.look();
+		let mut through = BTreeMap::<WorkspaceId, Sequence>::new();
+		let mut acknowledge = tokio::time::interval(Duration::from_millis(300));
+		let mut look = tokio::time::interval_at(Instant::now() + LOOK_AGAIN, LOOK_AGAIN);
+		loop {
+			let heard = tokio::select! {
+				heard = tokio::time::timeout(SILENCE, stream.next()) => heard.map_err(|_| "the stream is silent")??,
+				_ = acknowledge.tick(), if !through.is_empty() => {
+					let client = self.machine.guild.client().await?;
+					for (workspace_id, through) in std::mem::take(&mut through) {
+						let body = Acknowledge { stream_id: id.clone(), workspace_id, through };
+						client.acknowledge_events(runtime, &body).await?;
+					}
+					continue;
+				}
+				_ = look.tick() => {
+					self.look();
+					continue;
+				}
+			};
+			match heard {
+				None => return Ok(()),
+				Some(Heard::Alive) => {}
+				Some(Heard::ReadAgain { .. }) => self.look(),
+				Some(Heard::Event(Received::Known(event))) => {
+					// On the disk before Guild may forget it. Rule W2.
+					self.machine.folder.put_event(&event)?;
+					self.handle(&event);
+					self.machine.folder.done_event(&event.id)?;
+					through.insert(event.workspaceid.clone(), event.sequence);
+				}
+				Some(Heard::Event(Received::Unknown(event))) => {
+					let position = (
+						event["workspaceid"].as_str().and_then(|id| id.to_owned().try_into().ok()),
+						event["sequence"].as_str().and_then(|sequence| sequence.to_owned().try_into().ok()),
+					);
+					if let (Some(workspace), Some(sequence)) = position {
+						through.insert(workspace, sequence);
+					}
+				}
+			}
+		}
+	}
+
+	/// Starts what the event asks for, and does not wait for it. Doing it twice changes nothing. Rule W3.
+	fn handle(self: &Arc<Self>, event: &Event) {
+		let workspace = &event.workspaceid;
+		match &event.body {
+			EventBody::WorkItemOffered(offered) => {
+				for candidate in &offered.candidates {
+					if let Party::Agent(agent) = candidate {
+						self.start(agent, workspace, &offered.work_item.id);
+					}
+				}
+			}
+			EventBody::AskCreated(ask) => {
+				if let Party::Agent(agent) = &ask.to {
+					self.answer(agent, &ask.id);
+				}
+			}
+			EventBody::AskAnswered(ask) => {
+				let asked = |active: &Active| {
+					ask.from == Actor::Agent(active.agent.clone()) && active.work_item == ask.work_item_id
+				};
+				self.tell(asked, News::Answer(ask.id.clone()));
+			}
+			EventBody::GuidanceSent(message) => {
+				if let Some(run) = &message.run_id
+					&& let Some(active) = lock(&self.active).get(run)
+				{
+					let _ = active.news.send(News::Message(message.work_item_id.clone()));
+				}
+			}
+			EventBody::WorkItemMoved(moved) => {
+				let item = &moved.work_item;
+				if let Some(run) = &moved.run
+					&& matches!(run.state, RunState::Revoked | RunState::Expired)
+					&& let Some(active) = lock(&self.active).get(&run.id)
+				{
+					active.over.send_replace(true);
+				}
+				if item.status.is_terminal() || item.status == Status::Waiting {
+					self.tell(
+						|active| item.parent_id.as_ref() == Some(&active.work_item),
+						News::Moved(item.id.clone()),
+					);
+				}
+				if item.status.is_terminal() {
+					self.spawn({
+						let (runner, item, key) = (self.clone(), item.id.clone(), item.key.clone());
+						async move { runner.close(&item, &key).await }
+					});
+				}
+			}
+			EventBody::ConnectionUpdated(connection) if connection.connected => self.spawn({
+				let runner = self.clone();
+				async move {
+					runner.register().await;
+					runner.look();
+				}
+			}),
+			_ => {}
+		}
+	}
+
+	fn tell(&self, who: impl Fn(&Active) -> bool, news: News) {
+		for active in lock(&self.active).values().filter(|active| who(active)) {
+			let _ = active.news.send(news.clone());
+		}
+	}
+
+	fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+		if !*self.machine.stopping.borrow() {
+			let mut tasks = lock(&self.tasks);
+			while tasks.try_join_next().is_some() {}
+			tasks.spawn(task);
+		}
+	}
+
+	fn settings(&self, agent: &AgentId) -> Option<Agent> {
+		let place = *lock(&self.agents).get(agent)?;
+		Some(self.machine.settings.agents[place].clone())
+	}
+
+	/// Looks for work and questions that wait for the agents.
+	fn look(self: &Arc<Self>) {
+		let agents: Vec<_> = lock(&self.agents).keys().cloned().collect();
+		for agent in agents {
+			let runner = self.clone();
+			self.spawn(async move {
+				if let Err(error) = runner.look_for(&agent).await {
+					tracing::warn!(%agent, %error, "offers could not be listed");
+				}
+			});
+		}
+	}
+
+	async fn look_for(self: &Arc<Self>, agent: &AgentId) -> Result<(), Failure> {
+		let Some(settings) = self.settings(agent) else { return Ok(()) };
+		let (workspace, patience) = (&settings.workspace, Duration::from_secs(60));
+		let query = &WorkItemQuery { claimable: Some(true), limit: Some(50), ..Default::default() };
+		let read = |c: Client| async move { c.as_agent(agent).list_work_items(workspace, query).await };
+		for item in self.machine.guild.settle(patience, read).await?.items {
+			self.start(agent, workspace, &item.id);
+		}
+		let query = &guild_client::contract::ask::AskQuery {
+			state: Some(guild_client::contract::ask::AskState::Open),
+			to_id: Some(agent.to_string()),
+			limit: Some(50),
+			..Default::default()
+		};
+		let read = |c: Client| async move { c.as_agent(agent).list_asks(workspace, query).await };
+		for ask in self.machine.guild.settle(patience, read).await?.items {
+			self.answer(agent, &ask.id);
+		}
+		Ok(())
+	}
+
+	/// Claims the work item if the agent is ours and has room.
+	fn start(self: &Arc<Self>, agent: &AgentId, workspace: &WorkspaceId, item: &WorkItemId) {
+		let Some(settings) = self.settings(agent) else { return };
+		if !self.take_room(&settings, agent, item) {
+			return;
+		}
+		let (runner, agent, workspace, item) = (self.clone(), agent.clone(), workspace.clone(), item.clone());
+		self.spawn(async move {
+			if let Err(error) = runner.claim(&settings, &agent, &workspace, &item).await {
+				tracing::info!(%agent, work_item = %item, %error, "not claimed");
+			}
+			runner.leave(&agent, &item);
+		});
+	}
+
+	fn take_room(&self, settings: &Agent, agent: &AgentId, item: &WorkItemId) -> bool {
+		let mut busy = lock(&self.busy);
+		let many = busy.iter().filter(|(who, _)| who == agent).count();
+		many < settings.at_once as usize && busy.insert((agent.clone(), item.clone()))
+	}
+
+	fn leave(self: &Arc<Self>, agent: &AgentId, item: &WorkItemId) {
+		lock(&self.busy).remove(&(agent.clone(), item.clone()));
+	}
+
+	async fn claim(
+		self: &Arc<Self>,
+		settings: &Agent,
+		agent: &AgentId,
+		workspace: &WorkspaceId,
+		item: &WorkItemId,
+	) -> Result<(), Failure> {
+		let body = &Claim { lease_seconds: Some(self.machine.settings.lease_seconds), accepts_guidance: true };
+		let (key, sent) = (&random(), Instant::now());
+		let claim = |c: Client| async move { c.as_agent(agent).claim_work_item(workspace, item, body, key).await };
+		// Guild may have it although no answer came. A repeat with the same key gets the same run.
+		let patience = Duration::from_secs(self.machine.settings.lease_seconds.into());
+		let briefing = self.machine.guild.settle(patience, claim).await?;
+		let run = state::Run {
+			agent: agent.clone(),
+			held: Held::from(&briefing),
+			work_item: item.clone(),
+			session: None,
+			logged: 0,
+			used: Usage::default(),
+		};
+		self.machine.folder.put_run(&run)?;
+		tracing::info!(%agent, work_item = %item, key = briefing.work_item.key, run = %run.held.run_id, "claimed");
+		self.work(settings, run, Some(briefing), sent).await;
+		Ok(())
+	}
+
+	async fn work(self: &Arc<Self>, settings: &Agent, run: state::Run, briefing: Option<Briefing>, sent: Instant) {
+		let (news, inbox) = mpsc::unbounded_channel();
+		// One can have arrived between the claim and now.
+		let _ = news.send(News::Message(run.work_item.clone()));
+		let over = watch::Sender::new(false);
+		let (id, agent) = (run.held.run_id.clone(), run.agent.clone());
+		let active = Active { agent: agent.clone(), work_item: run.work_item.clone(), news, over: over.clone() };
+		lock(&self.active).insert(id.clone(), active);
+		if let Err(error) = work(&self.machine, settings, run, briefing, sent, over, inbox).await {
+			tracing::error!(run = %id, %error, "the run broke");
+		}
+		lock(&self.active).remove(&id);
+		// Something else can wait for the room that is free now.
+		let runner = self.clone();
+		self.spawn(async move {
+			tokio::time::sleep(Duration::from_millis(200)).await;
+			let _ = runner.look_for(&agent).await;
+		});
+	}
+
+	/// A run that an earlier process of this program held.
+	async fn go_on(self: Arc<Self>, run: state::Run) -> Result<(), Failure> {
+		let sent = Instant::now();
+		let beat = &Heartbeat { lease_seconds: Some(self.machine.settings.lease_seconds), ..Default::default() };
+		let held = &run;
+		let keep = |c: Client| async move { c.as_agent(&held.agent).keep_run(&held.held, beat).await };
+		let kept =
+			self.machine.guild.settle(Duration::from_secs(self.machine.settings.lease_seconds.into()), keep).await;
+		let active = match &kept {
+			Ok(Kept::Stored(stored)) => stored.state == RunState::Active,
+			Ok(Kept::Unstored(_)) => true,
+			Err(_) => false,
+		};
+		let settings =
+			self.settings(&run.agent).filter(|settings| self.take_room(settings, &run.agent, &run.work_item));
+		let (true, Some(settings)) = (active, settings) else {
+			tracing::info!(run = %run.held.run_id, "this run of an earlier process is over");
+			return Ok(self.machine.folder.done_run(&run.held.run_id)?);
+		};
+		tracing::info!(run = %run.held.run_id, "this run of an earlier process goes on");
+		let runner = self.clone();
+		self.spawn(async move {
+			let (agent, item) = (run.agent.clone(), run.work_item.clone());
+			runner.work(&settings, run, None, sent).await;
+			runner.leave(&agent, &item);
+		});
+		Ok(())
+	}
+
+	fn answer(self: &Arc<Self>, agent: &AgentId, ask: &AskId) {
+		let Some(settings) = self.settings(agent) else { return };
+		if !lock(&self.asks).insert(ask.clone()) {
+			return;
+		}
+		let (runner, agent, ask) = (self.clone(), agent.clone(), ask.clone());
+		self.spawn(async move {
+			let _turn = runner.answering.acquire().await;
+			if let Err(error) = answer::answer(&runner.machine, &settings, &agent, &ask).await {
+				tracing::warn!(%agent, %ask, %error, "no answer");
+			}
+			lock(&runner.asks).remove(&ask);
+		});
+	}
+
+	/// Folders of work that ended while this program was not there.
+	async fn tidy(self: &Arc<Self>) {
+		let items = self.machine.folder.works().unwrap_or_default();
+		for item in items {
+			for agent in self.agents_with_folder(&item) {
+				let Some(settings) = self.settings(&agent) else { continue };
+				let (agent, workspace, item) = (&agent, &settings.workspace, &item);
+				let read = |c: Client| async move { c.as_agent(agent).get_work_item(workspace, item.as_str()).await };
+				if let Ok(found) = self.machine.guild.settle(Duration::from_secs(5), read).await
+					&& found.status.is_terminal()
+				{
+					self.close(item, &found.key).await;
+				}
+			}
+		}
+	}
+
+	fn agents_with_folder(&self, item: &WorkItemId) -> Vec<AgentId> {
+		let agents = lock(&self.agents);
+		let has = |place: usize| {
+			self.machine.folder.work(item, self.machine.settings.agents[place].repository.as_deref()).exists()
+		};
+		agents.iter().filter(|(_, place)| has(**place)).map(|(id, _)| id.clone()).collect()
+	}
+
+	async fn close(&self, item: &WorkItemId, key: &str) {
+		let repositories: HashSet<_> =
+			self.machine.settings.agents.iter().map(|agent| agent.repository.clone()).collect();
+		for repository in repositories {
+			let path = self.machine.folder.work(item, repository.as_deref());
+			// A run on it ends first.
+			let _alone = self.machine.folders.lock(&path).await;
+			if let Err(error) = Worktree::new(path, repository.as_deref(), item).close(key).await {
+				tracing::warn!(work_item = %item, %error, "the folder stays");
+			}
+		}
+	}
+}

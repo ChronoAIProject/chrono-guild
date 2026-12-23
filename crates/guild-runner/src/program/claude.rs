@@ -1,0 +1,134 @@
+//! Claude Code without a screen. It reads and writes one JSON message on each line.
+
+use guild_client::contract::{common::Usage, work::LogKind};
+use serde_json::{Value, json};
+use tokio::{
+	io::{AsyncWriteExt, BufReader, Lines},
+	process::{ChildStdin, ChildStdout, Command},
+	sync::mpsc,
+};
+
+use super::{Private, Said, Start, program};
+use crate::settings::{Access, Failure};
+
+pub fn command(start: &Start) -> Result<(Command, Vec<Private>), Failure> {
+	let mut command = program(&start.programs.claude);
+	command.args(["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"]);
+	// It repeats a text when the agent gets it, which can be in the middle of a turn.
+	command.arg("--replay-user-messages");
+	let guild = json!({ "mcpServers": { "guild": {
+		"type": "http",
+		"url": start.tools.url,
+		"headers": { "Authorization": format!("Bearer {}", start.tools.token) },
+	} } });
+	let (guild, instructions) = (Private::new(&guild.to_string())?, Private::new(start.instructions)?);
+	command.arg("--mcp-config").arg(&guild.0).args(["--allowedTools", "mcp__guild"]);
+	// The files in the folder can come from another agent. Its settings could allow more and start programs.
+	command.args(["--setting-sources", "user", "--strict-mcp-config"]);
+	command.args(["--permission-prompts", "none", "--permission-mode"]);
+	command.arg(match start.agent.access {
+		Access::Read => "default",
+		Access::Edit => "acceptEdits",
+		Access::Full => "bypassPermissions",
+	});
+	command.arg("--append-system-prompt-file").arg(&instructions.0);
+	if let Some(model) = &start.agent.model {
+		command.arg("--model").arg(model);
+	}
+	if let Some(session) = &start.session {
+		command.arg("--resume").arg(session);
+	}
+	Ok((command, vec![guild, instructions]))
+}
+
+pub async fn drive(
+	mut input: ChildStdin,
+	mut output: Lines<BufReader<ChildStdout>>,
+	mut texts: mpsc::UnboundedReceiver<String>,
+	say: mpsc::Sender<Said>,
+) {
+	let mut heard = Heard::default();
+	loop {
+		tokio::select! {
+			text = texts.recv() => {
+				let Some(text) = text else { return };
+				let message = json!({
+					"type": "user",
+					"message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+				});
+				if input.write_all(format!("{message}\n").as_bytes()).await.is_err() {
+					return;
+				}
+			}
+			line = output.next_line() => {
+				let Ok(Some(line)) = line else { return };
+				let Ok(message) = serde_json::from_str(&line) else { continue };
+				for said in heard.read(&message) {
+					if say.send(said).await.is_err() {
+						return;
+					}
+				}
+			}
+		}
+	}
+}
+
+#[derive(Default)]
+struct Heard {
+	took: usize,
+	used: Usage,
+}
+
+impl Heard {
+	fn read(&mut self, message: &Value) -> Vec<Said> {
+		match message["type"].as_str() {
+			Some("system") if message["subtype"] == "init" => {
+				message["session_id"].as_str().map(|id| Said::Session(id.into())).into_iter().collect()
+			}
+			Some("user") if message["isReplay"] == true => {
+				self.took += 1;
+				vec![Said::Took(self.took)]
+			}
+			Some("assistant" | "user") => parts(message).filter_map(line).collect(),
+			Some("result") => {
+				let usage = &message["usage"];
+				let count = |names: &[&str]| names.iter().filter_map(|name| usage[name].as_u64()).sum::<u64>();
+				self.used.input_tokens +=
+					count(&["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]);
+				self.used.output_tokens += count(&["output_tokens"]);
+				// This one is already the sum over all turns of the process.
+				let spent = message["total_cost_usd"].as_f64().unwrap_or_default();
+				self.used.spend_micros = (spent * 1e6).round() as u64;
+				let text = message["result"].as_str().unwrap_or_default().to_owned();
+				let ended = if message["is_error"] == true || message["subtype"] != "success" {
+					let kind = message["subtype"].as_str().unwrap_or("error");
+					Err(if text.is_empty() { kind.into() } else { text })
+				} else {
+					Ok(text)
+				};
+				vec![Said::Used(self.used), Said::Turn(ended)]
+			}
+			_ => vec![],
+		}
+	}
+}
+
+fn parts(message: &Value) -> impl Iterator<Item = &Value> {
+	message["message"]["content"].as_array().into_iter().flatten()
+}
+
+fn line(part: &Value) -> Option<Said> {
+	let (kind, text, tool) = match part["type"].as_str()? {
+		"text" => (LogKind::Message, part["text"].as_str()?.to_owned(), None),
+		"tool_use" => (LogKind::ToolCall, part["input"].to_string(), part["name"].as_str().map(Into::into)),
+		"tool_result" => {
+			let content = &part["content"];
+			let texts = content.as_array().into_iter().flatten().filter_map(|part| part["text"].as_str());
+			let text = content.as_str().map_or_else(|| texts.collect::<Vec<_>>().join("\n"), Into::into);
+			let kind = if part["is_error"] == true { LogKind::Error } else { LogKind::ToolResult };
+			(kind, text, None)
+		}
+		_ => return None,
+	};
+	Some(Said::Line { kind, text, tool })
+}

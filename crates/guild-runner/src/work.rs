@@ -1,0 +1,612 @@
+//! One run, from the claim to the result.
+
+use std::{
+	collections::{HashSet, VecDeque},
+	sync::Arc,
+	time::Duration,
+};
+
+use guild_client::{
+	Client, Held,
+	contract::{common::*, error::ErrorCode, ids::*, work::*},
+	outbox::Call,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::{
+	sync::{mpsc, watch},
+	time::{Instant, MissedTickBehavior},
+};
+
+use crate::{
+	guild::{Guild, random},
+	lease::{Lease, over},
+	program::{Program, Said, Start},
+	prompt::Voice,
+	results::{Answered, Results},
+	secrets,
+	settings::{Agent, Failure, Settings},
+	state::{Folder, Run},
+	tools::{Decision, Desk, Task, Tools},
+	worktree::{Branch, Locks, Worktree},
+};
+
+/// How often the agent may try to end its turn in a way that Guild refuses.
+const REFUSALS: usize = 5;
+const LONGEST_TEXT: usize = 8000;
+const LONGEST_SUMMARY: usize = 20_000;
+/// Lines that wait for Guild while it does not answer.
+const MOST_LINES: usize = 5000;
+const LONGEST_BATCH: usize = 200_000;
+
+/// Something for a run that comes from outside.
+#[derive(Clone, Debug)]
+pub enum News {
+	/// Look for messages on this work item.
+	Message(WorkItemId),
+	Answer(AskId),
+	Moved(WorkItemId),
+}
+
+/// What every run and every answer needs.
+pub struct Machine {
+	pub settings: Settings,
+	pub guild: Arc<Guild>,
+	pub folder: Folder,
+	pub tools: Arc<Tools>,
+	pub results: Results,
+	/// One run at a time works in a folder, and nobody removes it meanwhile.
+	pub folders: Locks,
+	/// True once this process must end.
+	pub stopping: watch::Receiver<bool>,
+}
+
+/// Lets another process or another run go on where this one was.
+#[derive(Serialize, Deserialize)]
+struct Continuation {
+	program: String,
+	session: String,
+}
+
+#[derive(Debug, PartialEq)]
+enum End {
+	/// Guild has the outcome.
+	Told,
+	/// The run is not valid any more. Rule W8.
+	Over,
+	/// This process ends. Rule W11.
+	Stopping,
+	/// The program did not work. Another try can help.
+	Broken(String),
+}
+
+pub struct Working<'a> {
+	machine: &'a Machine,
+	agent: &'a Agent,
+	run: Run,
+	item: WorkItem,
+	voice: Voice,
+	desk: Arc<Desk>,
+	worktree: Worktree,
+	/// By the process that runs now.
+	used: Usage,
+	lines: VecDeque<LogEntry>,
+	log_is_full: bool,
+	lease: Lease,
+	/// The outcome is on the disk, and reaches Guild also without this run.
+	kept: bool,
+	/// Messages that the program was sent, with its count of texts at that time.
+	messages: VecDeque<(usize, WorkItemId, GuidanceId)>,
+	shown: HashSet<GuidanceId>,
+	sent: usize,
+	took: usize,
+}
+
+/// Works until the run is over. `claimed` is when the claim was first sent. `ended` says that the run is
+/// not valid any more.
+pub async fn work(
+	machine: &Machine,
+	agent: &Agent,
+	run: Run,
+	briefing: Option<Briefing>,
+	claimed: Instant,
+	ended: watch::Sender<bool>,
+	mut news: mpsc::UnboundedReceiver<News>,
+) -> Result<(), Failure> {
+	let (id, item_id) = (run.held.workspace_id.clone(), run.work_item.clone());
+	let seconds = machine.settings.lease_seconds;
+	let lease =
+		Lease::keep(machine.guild.clone(), run.agent.clone(), run.held.clone(), seconds, claimed, ended.clone());
+	lease.say(|said| said.usage = run.used);
+	let path = machine.folder.work(&item_id, agent.repository.as_deref());
+	let worktree = Worktree::new(path, agent.repository.as_deref(), &item_id);
+	let begin = async {
+		let item = match &briefing {
+			Some(briefing) => briefing.work_item.clone(),
+			None => {
+				let (agent, id, item) = (&run.agent, &id, item_id.as_str());
+				let read = |client: Client| async move { client.as_agent(agent).get_work_item(id, item).await };
+				machine.guild.settle(Duration::from_secs(60), read).await?
+			}
+		};
+		// Another agent of this machine may still be on its way out.
+		let alone = machine.folders.lock(&worktree.path).await;
+		let (opened, base) = (worktree.clone(), agent.base.clone());
+		// Git goes on to its end, also if this run does not.
+		tokio::spawn(async move { opened.open(&base).await }).await??;
+		Ok::<_, Failure>((item, alone))
+	};
+	let mut stopping = machine.stopping.clone();
+	let begun = tokio::select! {
+		biased;
+		() = over(&ended) => return Ok(machine.folder.done_run(&run.held.run_id)?),
+		() = stop(&mut stopping) => {
+			let reason = "The machine was stopped".to_owned();
+			let release = Release { reason, counts: false, continuation: None, usage: None };
+			machine.results.keep(&run, Call::Release(release)).await?;
+			return Ok(machine.folder.done_run(&run.held.run_id)?);
+		}
+		begun = begin => begun,
+	};
+	let (item, _alone) = match begun {
+		Ok(begun) => begun,
+		Err(error) => {
+			let fail = Fail { failure: failure("no_worktree", &error.to_string()), retryable: true, usage: None };
+			machine.results.keep(&run, Call::Fail(fail)).await?;
+			machine.folder.done_run(&run.held.run_id)?;
+			return Err(error);
+		}
+	};
+	let desk = Desk::new(run.agent.clone(), id, item_id, Task::Work(run.held.clone()));
+	let mut working = Working {
+		machine,
+		agent,
+		run,
+		item,
+		voice: Voice::new(),
+		desk,
+		worktree,
+		used: Usage::default(),
+		lines: VecDeque::new(),
+		log_is_full: false,
+		lease,
+		kept: false,
+		messages: VecDeque::new(),
+		shown: HashSet::new(),
+		sent: 0,
+		took: 0,
+	};
+	working.all(briefing, &ended, &mut news).await
+}
+
+impl Working<'_> {
+	async fn all(
+		&mut self,
+		briefing: Option<Briefing>,
+		ended: &watch::Sender<bool>,
+		news: &mut mpsc::UnboundedReceiver<News>,
+	) -> Result<(), Failure> {
+		let same_program = format!("{:?}", self.agent.program).to_lowercase();
+		let earlier = briefing.as_ref().and_then(|briefing| briefing.continuation.as_deref());
+		let earlier = earlier.and_then(|text| serde_json::from_str::<Continuation>(text).ok());
+		// It becomes an argument.
+		let earlier = earlier.filter(|earlier| is_name(&earlier.session));
+		if self.run.session.is_none() {
+			self.run.session = earlier.filter(|earlier| earlier.program == same_program).map(|earlier| earlier.session);
+		}
+		let first = match &briefing {
+			Some(briefing) => self.voice.work(briefing, self.run.session.is_some()),
+			None => {
+				"This machine started again while you worked. Look at what is in your folder, and go on.".to_owned()
+			}
+		};
+		// They are part of the first text.
+		let messages: Vec<_> = briefing.iter().flat_map(|briefing| &briefing.guidance).collect();
+		let with_first = messages.iter().map(|message| (1, message.work_item_id.clone(), message.id.clone()));
+		let with_first: VecDeque<_> = with_first.collect();
+		self.shown.extend(messages.iter().map(|message| message.id.clone()));
+		self.messages.clone_from(&with_first);
+		let mut end = self.session(first.clone(), ended, news).await;
+		// The session may be on another machine or deleted.
+		if self.run.session.is_some() && self.sent == 1 && self.took == 0 && matches!(end, Ok(End::Broken(_))) {
+			tracing::info!(run = %self.run.held.run_id, "the earlier session cannot go on, so a new one starts");
+			self.run.session = None;
+			self.sent = 0;
+			self.messages = with_first;
+			end = self.session(first, ended, news).await;
+		}
+		let end = end.unwrap_or_else(|error| End::Broken(error.to_string()));
+		let run = self.run.held.run_id.clone();
+		tracing::info!(%run, end = ?end, "the run ended");
+		match end {
+			End::Told | End::Over => {}
+			End::Stopping if self.kept => {}
+			End::Stopping => {
+				let reason = "The machine was stopped".to_owned();
+				let release =
+					Release { reason, counts: false, continuation: self.continuation(), usage: Some(self.usage()) };
+				self.save_files().await;
+				self.machine.results.keep(&self.run, Call::Release(release)).await?;
+			}
+			End::Broken(why) => {
+				self.save_files().await;
+				self.line(LogKind::Error, &why, None);
+				let failure = failure("program_failed", &why);
+				let fail = Fail { failure, retryable: true, usage: Some(self.usage()) };
+				self.machine.results.keep(&self.run, Call::Fail(fail)).await?;
+			}
+		}
+		self.send_lines().await;
+		Ok(self.machine.folder.done_run(&run)?)
+	}
+
+	/// Starts the program and stays with it until the run ends in some way. The program is gone after it.
+	async fn session(
+		&mut self,
+		first: String,
+		ended: &watch::Sender<bool>,
+		news: &mut mpsc::UnboundedReceiver<News>,
+	) -> Result<End, Failure> {
+		let instructions = self.voice.instructions(self.agent, false);
+		let tools = self.machine.tools.open(self.desk.clone());
+		let mut program = Program::start(Start {
+			programs: &self.machine.settings.programs,
+			known: &self.machine.folder,
+			agent: self.agent,
+			folder: &self.worktree.path,
+			instructions: &instructions,
+			tools: tools.place.clone(),
+			session: self.run.session.clone(),
+		})
+		.await?;
+		let mut stopping = self.machine.stopping.clone();
+		let standing = self.lease.program(program.mark.clone()).await;
+		let end = match standing {
+			// Nothing that waits for Guild in there may hold these two up.
+			Ok(()) => tokio::select! {
+				biased;
+				() = stop(&mut stopping) => Ok(End::Stopping),
+				() = over(ended) => Ok(End::Over),
+				end = async {
+					self.tell(&program, first);
+					self.stay(&mut program, news).await
+				} => end,
+			},
+			Err(error) => Err(error),
+		};
+		self.lease.no_program().await;
+		program.end().await;
+		self.run.used = self.usage();
+		self.used = Usage::default();
+		end
+	}
+
+	async fn stay(&mut self, program: &mut Program, news: &mut mpsc::UnboundedReceiver<News>) -> Result<End, Failure> {
+		let mut flush = tokio::time::interval(Duration::from_secs(1));
+		flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
+		let mut refusals = 0;
+		loop {
+			let said = tokio::select! {
+				biased;
+				Some(news) = news.recv() => {
+					self.pass_on(news, program).await;
+					continue;
+				}
+				_ = flush.tick(), if !self.lines.is_empty() => {
+					self.send_lines().await;
+					continue;
+				}
+				said = program.said.recv() => said,
+			};
+			match said {
+				None => return Ok(End::Broken("The program ended before its turn did".into())),
+				Some(Said::Session(session)) => {
+					self.run.session = Some(session);
+					self.machine.folder.put_run(&self.run)?;
+					let continuation = self.continuation();
+					self.lease.say(|said| said.continuation = continuation);
+					// If this machine dies, the next run can go on with the session.
+					self.lease.now();
+				}
+				Some(Said::Used(used)) => {
+					self.used = used;
+					let usage = self.usage();
+					self.lease.say(|said| said.usage = usage);
+				}
+				Some(Said::Line { kind, text, tool }) => {
+					if kind == LogKind::Message && !text.trim().is_empty() {
+						let progress = cut(&secrets::remove(text.trim()), 480);
+						self.lease.say(|said| said.progress = Some(progress));
+					}
+					self.line(kind, &text, tool);
+				}
+				Some(Said::Took(took)) => {
+					self.took = took;
+					self.messages_taken().await;
+				}
+				// It has not seen everything yet, so another turn follows.
+				Some(Said::Turn(_)) if self.took < self.sent => {}
+				Some(Said::Turn(Err(why))) => return Ok(End::Broken(why)),
+				Some(Said::Turn(Ok(last))) => match self.finish(last).await? {
+					Finished::Told => return Ok(End::Told),
+					Finished::Over => return Ok(End::Over),
+					Finished::Refused { what, why } => {
+						refusals += 1;
+						if refusals == REFUSALS {
+							return Ok(End::Broken(format!("Guild refused `{what}` again and again: {why}")));
+						}
+						self.tell(program, self.voice.refused(what, &why));
+					}
+				},
+			}
+		}
+	}
+
+	fn tell(&mut self, program: &Program, text: String) {
+		self.sent += 1;
+		let _ = program.tell.send(text);
+	}
+
+	async fn pass_on(&mut self, news: News, program: &Program) {
+		let (id, agent, held) = (&self.run.held.workspace_id, &self.run.agent, &self.run.held);
+		let (guild, patience) = (&self.machine.guild, Duration::from_secs(10));
+		let texts = match &news {
+			News::Message(item) => {
+				let query = &GuidanceQuery { state: Some(GuidanceState::Pending), limit: Some(50), cursor: None };
+				let read =
+					|c: Client| async move { c.as_agent(agent).during(held).list_guidance(id, item, query).await };
+				guild.settle(patience, read).await.map(|page| {
+					let new = page.items.into_iter().filter(|message| self.shown.insert(message.id.clone()));
+					let told =
+						new.map(|message| (self.voice.message(&message), Some((message.work_item_id, message.id))));
+					told.collect()
+				})
+			}
+			News::Answer(ask) => {
+				let read =
+					guild.settle(patience, |c: Client| async move { c.as_agent(agent).get_ask(id, ask).await }).await;
+				read.map(|ask| vec![(self.voice.answered(&ask), None)])
+			}
+			News::Moved(part) => {
+				let read = guild
+					.settle(
+						patience,
+						|c: Client| async move { c.as_agent(agent).get_work_item(id, part.as_str()).await },
+					)
+					.await;
+				read.map(|part| vec![(self.voice.moved(&part), None)])
+			}
+		};
+		// Messages stay in Guild, and the next briefing has them.
+		let texts = texts.unwrap_or_else(|error| {
+			tracing::warn!(%error, ?news, "the news could not be read");
+			vec![]
+		});
+		for (text, message) in texts {
+			self.tell(program, text);
+			self.messages.extend(message.map(|(item, message)| (self.sent, item, message)));
+		}
+	}
+
+	/// Tells the senders, and only once the agent has the message. Rule W17.
+	async fn messages_taken(&mut self) {
+		while self.messages.front().is_some_and(|(at, ..)| *at <= self.took) {
+			let (_, item, message) = self.messages.pop_front().expect("it was just seen");
+			let (id, agent, held) = (&self.run.held.workspace_id, &self.run.agent, &self.run.held);
+			let (item, message) = (&item, &message);
+			let take = |c: Client| async move { c.as_agent(agent).during(held).take_guidance(id, item, message).await };
+			if let Err(error) = self.machine.guild.settle(Duration::from_secs(10), take).await {
+				tracing::warn!(%error, "the sender does not know yet that the agent has the message");
+			}
+		}
+	}
+
+	/// The turn is over, and nothing waits for the agent. Tells Guild what the agent decided.
+	async fn finish(&mut self, last: String) -> Result<Finished, Failure> {
+		let decision = match self.desk.take() {
+			Some(decision) => decision,
+			None if last.trim().is_empty() => {
+				let why = "You ended your turn without a word. Say with `finish` what you did.".into();
+				return Ok(Finished::Refused { what: "nothing", why });
+			}
+			None => Decision::Finish(secrets::remove(last.trim())),
+		};
+		let branch = match self.commit(format!("{}\n\nWork item {}", self.item.title, self.item.key)).await {
+			Ok(branch) => branch,
+			// The agent can put right what it did, such as a repository of its own without a commit.
+			Err(error) => {
+				let why = format!("Your files could not be committed. {error}");
+				return Ok(Finished::Refused { what: "commit", why });
+			}
+		};
+		self.send_lines().await;
+		let (usage, continuation) = (Some(self.usage()), self.continuation());
+		let (what, sent) = match decision {
+			Decision::Finish(summary) => {
+				let output = branch.map(|branch| json!({ "branch": branch.name, "commit": branch.commit }));
+				let result = Submission { summary: cut(&summary, LONGEST_SUMMARY), output };
+				let submit = Submit { result, artifacts: vec![], usage, continuation };
+				("finish", self.call(Call::Submit(submit)).await?)
+			}
+			Decision::Fail { reason, another_try_may_help } => {
+				let fail = Fail { failure: failure("agent_gave_up", &reason), retryable: another_try_may_help, usage };
+				("fail", self.call(Call::Fail(fail)).await?)
+			}
+			Decision::Wait(until) => {
+				("wait", self.directly(&Direct::Pause(Pause { until, continuation, usage })).await)
+			}
+			Decision::HandOff { to, note } => {
+				let hand_off = HandOff { to, note: cut(&note, LONGEST_SUMMARY), usage };
+				("hand_off", self.directly(&Direct::HandOff(hand_off)).await)
+			}
+			Decision::Answer(_) => return Err("an answer does not end a run".into()),
+		};
+		Ok(match sent {
+			Sent::Done => Finished::Told,
+			Sent::Over => Finished::Over,
+			Sent::Refused(why) => Finished::Refused { what, why },
+		})
+	}
+
+	/// Sends an outcome that must arrive even if this process dies now.
+	async fn call(&mut self, call: Call) -> Result<Sent, Failure> {
+		let answer = self.machine.results.keep(&self.run, call).await?;
+		self.kept = true;
+		let answer = answer.await.unwrap_or(Answered::Done);
+		self.kept = false;
+		Ok(match answer {
+			Answered::Done => Sent::Done,
+			Answered::Refused {
+				code: Some(ErrorCode::StaleFence | ErrorCode::Forbidden | ErrorCode::NotFound),
+				..
+			} => Sent::Over,
+			Answered::Refused { detail, .. } => Sent::Refused(detail),
+		})
+	}
+
+	/// Sends an outcome that the agent chooses again if this process dies now.
+	async fn directly(&mut self, call: &Direct) -> Sent {
+		let key = &random();
+		loop {
+			let wait = match self.machine.guild.client().await {
+				Ok(client) => match call.send(&client.as_agent(&self.run.agent), &self.run.held, key).await {
+					Ok(_) => return Sent::Done,
+					Err(error) if error.ends_run() => return Sent::Over,
+					Err(error) => match self.machine.guild.again(&error).await {
+						Some(wait) => wait,
+						None => return Sent::Refused(error.to_string()),
+					},
+				},
+				Err(_) => Duration::from_secs(5),
+			};
+			// If an earlier try worked, the next heartbeat ends all this.
+			tokio::time::sleep(wait.min(Duration::from_secs(20))).await;
+		}
+	}
+
+	/// Git goes on to its end, also if this run does not.
+	async fn commit(&self, message: String) -> Result<Option<Branch>, Failure> {
+		let worktree = self.worktree.clone();
+		tokio::spawn(async move { worktree.commit(&message).await }).await?
+	}
+
+	/// The files of a run that ends without a result stay on the branch too.
+	async fn save_files(&self) {
+		if let Err(error) = self.commit(format!("Unfinished work on {}", self.item.key)).await {
+			tracing::warn!(%error, "the files could not be committed");
+		}
+	}
+
+	fn usage(&self) -> Usage {
+		Usage {
+			input_tokens: self.run.used.input_tokens + self.used.input_tokens,
+			output_tokens: self.run.used.output_tokens + self.used.output_tokens,
+			spend_micros: self.run.used.spend_micros + self.used.spend_micros,
+		}
+	}
+
+	fn continuation(&self) -> Option<String> {
+		let program = format!("{:?}", self.agent.program).to_lowercase();
+		let continuation = Continuation { program, session: self.run.session.clone()? };
+		serde_json::to_string(&continuation).ok()
+	}
+
+	fn line(&mut self, kind: LogKind, text: &str, tool: Option<String>) {
+		if self.log_is_full || text.trim().is_empty() || self.lines.len() >= MOST_LINES {
+			return;
+		}
+		self.run.logged += 1;
+		let (number, at) = (self.run.logged, Timestamp(jiff::Timestamp::now()));
+		let text = cut(&secrets::remove(text), LONGEST_TEXT);
+		self.lines.push_back(LogEntry { number, at, kind, text, tool: tool.map(|tool| cut(&tool, 200)) });
+	}
+
+	async fn send_lines(&mut self) {
+		while !self.lines.is_empty() {
+			let mut size = 0;
+			let fits = |entry: &&LogEntry| {
+				size += entry.text.len();
+				size <= LONGEST_BATCH
+			};
+			let entries: Vec<_> = self.lines.iter().take(100).take_while(fits).cloned().collect();
+			let (Ok(()), Ok(client)) = (self.machine.folder.put_run(&self.run), self.machine.guild.client().await)
+			else {
+				return;
+			};
+			match client.as_agent(&self.run.agent).append_run_log(&self.run.held, &AppendLog { entries }).await {
+				Ok(position) => self.lines.retain(|entry| entry.number > position.stored_through),
+				// They wait for the next time.
+				Err(error) if self.machine.guild.again(&error).await.is_some() => return,
+				Err(error) => {
+					tracing::info!(run = %self.run.held.run_id, %error, "Guild takes no more of the log");
+					self.log_is_full = true;
+					self.lines.clear();
+				}
+			}
+		}
+	}
+}
+
+enum Finished {
+	Told,
+	Over,
+	Refused { what: &'static str, why: String },
+}
+
+enum Direct {
+	Pause(Pause),
+	HandOff(HandOff),
+}
+
+impl Direct {
+	async fn send(&self, client: &Client, run: &Held, key: &str) -> Result<WorkItem, guild_client::Error> {
+		match self {
+			Self::Pause(pause) => client.pause_run(run, pause, key).await,
+			Self::HandOff(hand_off) => client.hand_off_run(run, hand_off, key).await,
+		}
+	}
+}
+
+enum Sent {
+	Done,
+	Over,
+	Refused(String),
+}
+
+fn failure(code: &str, message: &str) -> guild_client::contract::work::Failure {
+	guild_client::contract::work::Failure { code: code.into(), message: cut(&secrets::remove(message), 1900) }
+}
+
+/// Waits until this process must end.
+pub async fn stop(stopping: &mut watch::Receiver<bool>) {
+	let _ = stopping.wait_for(|stopping| *stopping).await;
+}
+
+/// Whether it can be the id of a session and nothing else.
+fn is_name(text: &str) -> bool {
+	!text.starts_with('-') && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The schema counts characters.
+fn cut(text: &str, most: usize) -> String {
+	match text.char_indices().nth(most - 1) {
+		Some((at, _)) if text[at..].chars().nth(1).is_some() => format!("{}…", &text[..at]),
+		_ => text.into(),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_session_cannot_be_an_option() {
+		assert!(is_name("0199a213-81c0-7800-8aa1_x"));
+		assert!(!["--settings=x", "a b", "../x"].into_iter().any(is_name));
+	}
+
+	#[test]
+	fn a_text_is_cut_between_characters() {
+		assert_eq!([cut("grün", 4), cut("grüner", 4), cut("", 4)], ["grün", "grü…", ""]);
+	}
+}

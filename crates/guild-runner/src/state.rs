@@ -1,0 +1,175 @@
+//! What must survive the end of this process, as small files.
+
+use std::{
+	collections::BTreeSet,
+	ffi::OsString,
+	fs, io,
+	io::Write,
+	path::{Path, PathBuf},
+};
+
+use guild_client::{
+	Held,
+	contract::{common::Usage, event::Event, ids::*},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::process::Mark;
+
+/// A run that this machine holds.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Run {
+	pub agent: AgentId,
+	pub held: Held,
+	pub work_item: WorkItemId,
+	/// Of the program, so that it can go on.
+	pub session: Option<String>,
+	/// The last number in the log.
+	pub logged: u64,
+	/// By processes that have ended.
+	pub used: Usage,
+}
+
+#[derive(Clone, Debug)]
+pub struct Folder(PathBuf);
+
+impl Folder {
+	/// Fails if another process uses the folder.
+	pub fn open(path: &Path) -> io::Result<(Self, fs::File)> {
+		for part in ["events", "runs", "outbox", "processes", "work"] {
+			fs::create_dir_all(path.join(part))?;
+		}
+		let lock = fs::File::create(path.join("lock"))?;
+		lock.try_lock().map_err(|_| io::Error::other(format!("another runner uses {}", path.display())))?;
+		Ok((Self(path.into()), lock))
+	}
+
+	pub fn outbox(&self) -> PathBuf {
+		self.0.join("outbox")
+	}
+
+	/// Of one work item in one repository. Agents with other repositories have folders of their own.
+	pub fn work(&self, item: &WorkItemId, repository: Option<&Path>) -> PathBuf {
+		let name = repository.map(|path| path.as_os_str().as_encoded_bytes()).unwrap_or_default();
+		// FNV-1a. It must be the same after an update of this program.
+		let hash = name
+			.iter()
+			.fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
+		self.0.join("work").join(format!("{item}.{hash:016x}"))
+	}
+
+	/// For an agent that only looks at the work.
+	pub fn look(&self, ask: &AskId) -> PathBuf {
+		self.0.join("work").join(ask.as_str())
+	}
+
+	/// Work items that have a folder.
+	pub fn works(&self) -> io::Result<BTreeSet<WorkItemId>> {
+		let id = |name: OsString| name.to_str()?.split('.').next()?.to_owned().try_into().ok();
+		Ok(self.names()?.into_iter().filter_map(id).collect())
+	}
+
+	/// Whether this is the folder of an agent that only looks.
+	pub fn is_look(&self, path: &Path) -> bool {
+		let ours = |parent: &Path| parent.canonicalize().ok() == self.0.join("work").canonicalize().ok();
+		let name = path.file_name().and_then(|name| name.to_str());
+		path.parent().is_some_and(ours) && name.is_some_and(|name| AskId::try_from(name.to_owned()).is_ok())
+	}
+
+	/// Folders of agents that only looked, when an earlier process died.
+	pub fn drop_looks(&self) -> io::Result<()> {
+		for name in self.names()? {
+			if name.to_str().is_some_and(|name| AskId::try_from(name.to_owned()).is_ok()) {
+				fs::remove_dir_all(self.0.join("work").join(name))?;
+			}
+		}
+		Ok(())
+	}
+
+	fn names(&self) -> io::Result<Vec<OsString>> {
+		fs::read_dir(self.0.join("work"))?.map(|entry| Ok(entry?.file_name())).collect()
+	}
+
+	/// A program that this process started, until everything of it has ended.
+	pub fn put_process(&self, mark: &Mark) -> io::Result<()> {
+		self.put(&self.process(mark), mark)
+	}
+
+	pub fn done_process(&self, mark: &Mark) -> io::Result<()> {
+		remove(&self.process(mark))
+	}
+
+	pub fn processes(&self) -> io::Result<Vec<Mark>> {
+		self.all("processes")
+	}
+
+	pub fn put_event(&self, event: &Event) -> io::Result<()> {
+		self.put(&self.event(&event.id), event)
+	}
+
+	pub fn done_event(&self, event: &EventId) -> io::Result<()> {
+		remove(&self.event(event))
+	}
+
+	/// Events that an earlier process stored and did not finish, in their order.
+	pub fn events(&self) -> io::Result<Vec<Event>> {
+		let mut events: Vec<Event> = self.all("events")?;
+		events.sort_by_key(|event| event.sequence.get());
+		Ok(events)
+	}
+
+	pub fn put_run(&self, run: &Run) -> io::Result<()> {
+		self.put(&self.run(&run.held.run_id), run)
+	}
+
+	pub fn done_run(&self, run: &RunId) -> io::Result<()> {
+		remove(&self.run(run))
+	}
+
+	pub fn runs(&self) -> io::Result<Vec<Run>> {
+		self.all("runs")
+	}
+
+	fn process(&self, mark: &Mark) -> PathBuf {
+		self.0.join("processes").join(format!("{}.json", mark.tag))
+	}
+
+	fn event(&self, id: &EventId) -> PathBuf {
+		self.0.join("events").join(format!("{id}.json"))
+	}
+
+	fn run(&self, id: &RunId) -> PathBuf {
+		self.0.join("runs").join(format!("{id}.json"))
+	}
+
+	/// The file is there in full or not at all, also after a power cut.
+	fn put(&self, path: &Path, value: &impl Serialize) -> io::Result<()> {
+		let new = path.with_extension("new");
+		let mut file = fs::File::create(&new)?;
+		file.write_all(&serde_json::to_vec(value)?)?;
+		file.sync_all()?;
+		fs::rename(&new, path)?;
+		fs::File::open(path.parent().expect("it is in a folder"))?.sync_all()
+	}
+
+	fn all<T: DeserializeOwned>(&self, part: &str) -> io::Result<Vec<T>> {
+		let mut found = vec![];
+		for entry in fs::read_dir(self.0.join(part))? {
+			let path = entry?.path();
+			if path.extension().is_some_and(|extension| extension == "json") {
+				match serde_json::from_slice(&fs::read(&path)?) {
+					Ok(value) => found.push(value),
+					Err(error) => tracing::warn!(path = %path.display(), %error, "this file cannot be read"),
+				}
+			}
+		}
+		Ok(found)
+	}
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+	match fs::remove_file(path) {
+		Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+		_ => Ok(()),
+	}
+}

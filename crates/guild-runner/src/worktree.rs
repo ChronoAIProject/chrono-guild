@@ -1,0 +1,610 @@
+//! A Git worktree for each work item, so that agents do not disturb each other.
+
+use std::{
+	collections::HashMap,
+	ffi::OsStr,
+	os::unix::ffi::OsStrExt,
+	path::{Path, PathBuf},
+	process::Stdio,
+	sync::{Arc, LazyLock},
+	time::Duration,
+};
+
+use guild_client::contract::ids::WorkItemId;
+use tokio::{
+	io::AsyncWriteExt,
+	process::Command,
+	sync::{Mutex, OwnedMutexGuard},
+};
+
+use crate::{settings::Failure, state::Folder};
+
+const LONGEST_FETCH: Duration = Duration::from_secs(120);
+
+/// Two changes to the worktrees of one repository at once can fail on Git's lock.
+static REPOSITORIES: Locks = Locks::new();
+static FETCHES: Locks = Locks::new();
+
+/// One lock for each path.
+pub struct Locks(LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>);
+
+impl Locks {
+	pub const fn new() -> Self {
+		Self(LazyLock::new(Default::default))
+	}
+
+	pub async fn lock(&self, path: &Path) -> OwnedMutexGuard<()> {
+		let lock = {
+			let mut all = self.0.lock().expect("nobody panics while it is held");
+			all.retain(|_, lock| Arc::strong_count(lock) > 1);
+			all.entry(path.into()).or_default().clone()
+		};
+		lock.lock_owned().await
+	}
+}
+
+#[derive(Clone)]
+pub struct Worktree {
+	pub path: PathBuf,
+	repository: Option<PathBuf>,
+	branch: String,
+}
+
+/// Where the work is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Branch {
+	pub name: String,
+	pub commit: String,
+}
+
+fn command(folder: &Path, args: &[&str]) -> Command {
+	let mut command = Command::new("git");
+	// An agent could have written a hook, and hooks run with the rights of this program.
+	command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false"]);
+	command.args(["-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false"]);
+	command.arg("-C").arg(folder).args(args).stdin(Stdio::null()).env("GIT_TERMINAL_PROMPT", "0");
+	command
+}
+
+async fn git(folder: &Path, args: &[&str]) -> Result<String, Failure> {
+	Ok(String::from_utf8_lossy(&output(command(folder, args), args[0], &[]).await?).trim().to_owned())
+}
+
+async fn output(mut command: Command, name: &str, input: &[u8]) -> Result<Vec<u8>, Failure> {
+	if !input.is_empty() {
+		command.stdin(Stdio::piped());
+	}
+	let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+	let input_ends = child.stdin.take();
+	let write = async {
+		if let Some(mut to) = input_ends {
+			// If Git ends early, its status says why.
+			let _ = to.write_all(input).await;
+		}
+	};
+	let (output, ()) = tokio::join!(child.wait_with_output(), write);
+	let output = output?;
+	if !output.status.success() {
+		return Err(format!("git {name}: {}", String::from_utf8_lossy(&output.stderr).trim()).into());
+	}
+	Ok(output.stdout)
+}
+
+/// The worktrees of a repository. Each has the place where the repository keeps its index and its `HEAD`,
+/// and its folder, which may be away.
+async fn worktrees(repository: &Path) -> Result<Vec<(PathBuf, PathBuf)>, Failure> {
+	let common = git(repository, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+	let Ok(places) = std::fs::read_dir(Path::new(&common).join("worktrees")) else { return Ok(vec![]) };
+	let folder = |place: PathBuf| {
+		let link = std::fs::read_to_string(place.join("gitdir")).ok()?;
+		let folder = place.join(link.trim()).parent()?.to_owned();
+		Some((place, folder))
+	};
+	Ok(places.filter_map(|entry| folder(entry.ok()?.path())).collect())
+}
+
+/// Takes the folders of agents that only looked out of the repository, after an earlier process died. The
+/// folders themselves are gone already.
+pub async fn forget_looks(repository: &Path, folder: &Folder) -> Result<(), Failure> {
+	let _alone = REPOSITORIES.lock(repository).await;
+	for (_, path) in worktrees(repository).await? {
+		if !path.exists() && folder.is_look(&path) {
+			let path = path.to_str().ok_or("the folder's name is not text")?;
+			git(repository, &["worktree", "remove", "--force", "--force", path]).await?;
+		}
+	}
+	Ok(())
+}
+
+/// The path of a repository inside the folder, and what the index says about it.
+type Inner<'a> = (&'a [u8], &'a [u8]);
+
+/// The index without the repositories that are inside the folder, for a later `git add`. Also what brings
+/// those back that were never checked out.
+fn without_inner(index: &[u8]) -> (Vec<u8>, Vec<Inner<'_>>) {
+	let (mut without, mut inner) = (vec![], vec![]);
+	for line in index.split(|byte| *byte == 0).filter(|line| line.starts_with(b"160000 ")) {
+		let Some(tab) = line.iter().position(|byte| *byte == b'\t') else { continue };
+		let (what, path) = (&line[..tab], &line[tab + 1..]);
+		let Some((known, stage)) = what.split_at_checked(what.len() - 2) else { continue };
+		// Mode 0 takes the path out.
+		without.extend([b"0 ", &known[b"160000 ".len()..], b"\t", path, b"\0"].concat());
+		// Of a conflict, only our side.
+		if stage == b" 0" || stage == b" 2" {
+			inner.push((path, known));
+		}
+	}
+	(without, inner)
+}
+
+/// The newest state of a branch of another repository, for as long as that takes and not longer.
+async fn fetch(repository: &Path, base: &str) {
+	let Some((remote, branch)) = base.split_once('/') else { return };
+	if git(repository, &["remote", "get-url", remote]).await.is_err() {
+		return;
+	}
+	let _alone = FETCHES.lock(repository).await;
+	let mut command = command(repository, &["fetch", "--quiet", remote, branch]);
+	let why = match tokio::time::timeout(LONGEST_FETCH, command.kill_on_drop(true).output()).await {
+		Ok(Ok(output)) if output.status.success() => return,
+		Ok(Ok(output)) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+		Ok(Err(error)) => error.to_string(),
+		Err(_) => "it took too long".into(),
+	};
+	tracing::warn!(why, base, "the newest state could not be fetched, so an older one is used");
+}
+
+impl Worktree {
+	pub fn new(path: PathBuf, repository: Option<&Path>, item: &WorkItemId) -> Self {
+		Self { path, repository: repository.map(Into::into), branch: format!("guild/{item}") }
+	}
+
+	fn reference(&self) -> String {
+		format!("refs/heads/{}", self.branch)
+	}
+
+	fn text(&self) -> Result<&str, Failure> {
+		Ok(self.path.to_str().ok_or("the folder's name is not text")?)
+	}
+
+	/// Goes on in the folder of the work item if there is one.
+	pub async fn open(&self, base: &str) -> Result<(), Failure> {
+		let Some(repository) = &self.repository else { return Ok(tokio::fs::create_dir_all(&self.path).await?) };
+		let known = async || git(repository, &["rev-parse", "--verify", "--quiet", &self.reference()]).await.is_ok();
+		if !self.path.exists() && !known().await {
+			fetch(repository, base).await;
+		}
+		let _alone = REPOSITORIES.lock(repository).await;
+		// Git writes the index last. Without it, an earlier process died before all files were there.
+		if self.place(repository).await?.is_some_and(|place| place.join("index").exists()) {
+			return Ok(());
+		}
+		let path = self.text()?;
+		// Only this one. The person's own worktrees may be on a disk that is away.
+		let _ = self.remove(repository).await;
+		if known().await {
+			git(repository, &["worktree", "add", "--quiet", path, &self.branch]).await.map(drop)
+		} else {
+			git(repository, &["worktree", "add", "--quiet", "-b", &self.branch, path, base]).await.map(drop)
+		}
+	}
+
+	/// The work as it is on its branch, for somebody who only looks at it.
+	pub async fn look(&self, base: &str) -> Result<(), Failure> {
+		let Some(repository) = &self.repository else { return Ok(tokio::fs::create_dir_all(&self.path).await?) };
+		let _alone = REPOSITORIES.lock(repository).await;
+		let (path, name) = (self.text()?, self.reference());
+		let _ = self.remove(repository).await;
+		let known = git(repository, &["rev-parse", "--verify", "--quiet", &name]).await.is_ok();
+		let from = if known { &name } else { base };
+		git(repository, &["worktree", "add", "--quiet", "--detach", path, from]).await.map(drop)
+	}
+
+	/// Removes a folder in which somebody only looked.
+	pub async fn forget(&self) -> Result<(), Failure> {
+		let Some(repository) = &self.repository else { return Ok(tokio::fs::remove_dir_all(&self.path).await?) };
+		let _alone = REPOSITORIES.lock(repository).await;
+		self.remove(repository).await
+	}
+
+	/// Where the repository keeps the index and the `HEAD` of this folder. The folder has a file that says
+	/// it too, but the agent can change that one.
+	async fn place(&self, repository: &Path) -> Result<Option<PathBuf>, Failure> {
+		let Ok(here) = self.path.canonicalize() else { return Ok(None) };
+		let known = worktrees(repository).await?.into_iter();
+		let mut here = known.filter(|(_, folder)| folder.canonicalize().is_ok_and(|folder| folder == here));
+		Ok(here.next().map(|(place, _)| place))
+	}
+
+	/// Puts everything in the folder on the branch of the work item, and on no other one, whatever the agent
+	/// did with Git. None without a repository.
+	pub async fn commit(&self, message: &str) -> Result<Option<Branch>, Failure> {
+		let Some(repository) = &self.repository else { return Ok(None) };
+		let _alone = REPOSITORIES.lock(repository).await;
+		let place = self.place(repository).await?.ok_or("the folder is not a worktree of the repository any more")?;
+		let (dir, tree) = (place.to_str().ok_or("the folder's name is not text")?, self.text()?);
+		let git = async |args: &[&str]| {
+			git(&self.path, &[&["--git-dir", dir, "--work-tree", tree], args].concat())
+				.await
+				.map_err(|error| format!("{}: {error}", args[0]))
+		};
+		let find = async |name: &str| git(&["rev-parse", "--verify", "--quiet", name]).await.ok();
+		let files = self.add_all(&place).await?;
+		let (head, merged) = (find("HEAD^{commit}").await, find("MERGE_HEAD").await);
+		let tip = find(&self.reference()).await;
+		// What was on the branch before stays there, also if the agent went somewhere else.
+		let mut parents: Vec<&str> = head.iter().chain(&merged).map(String::as_str).collect();
+		if let Some(tip) = &tip {
+			let is_in = match &head {
+				Some(head) => git(&["merge-base", "--is-ancestor", tip, head]).await.is_ok(),
+				None => false,
+			};
+			if !is_in {
+				parents.push(tip);
+			}
+		}
+		let commit = match &parents[..] {
+			[only] if find(&format!("{only}^{{tree}}")).await.as_ref() == Some(&files) => (*only).to_owned(),
+			parents => {
+				let known = git(&["config", "user.email"]).await.is_ok();
+				let ours = ["-c", "user.name=guild-runner", "-c", "user.email=guild-runner@localhost"];
+				let mut args = if known { vec![] } else { ours.to_vec() };
+				args.extend(["commit-tree", &files, "-m", message]);
+				args.extend(parents.iter().flat_map(|parent| ["-p", parent]));
+				git(&args).await?
+			}
+		};
+		if tip.as_ref() != Some(&commit) {
+			git(&["update-ref", &self.reference(), &commit, tip.as_deref().unwrap_or_default()]).await?;
+		}
+		git(&["symbolic-ref", "HEAD", &self.reference()]).await?;
+		if merged.is_some() {
+			tokio::fs::remove_file(place.join("MERGE_HEAD")).await?;
+		}
+		Ok(Some(Branch { name: self.branch.clone(), commit }))
+	}
+
+	/// Puts everything in the folder into the index. Returns the id of the tree.
+	///
+	/// A folder that holds another repository is recorded without looking into it. Git looks for changes
+	/// in one that the index has already, so they are taken out first. That happens in a copy, so that
+	/// nothing is lost if this process dies.
+	async fn add_all(&self, place: &Path) -> Result<String, Failure> {
+		let (index, copy) = (place.join("index"), place.join("index.guild-runner"));
+		tokio::fs::copy(&index, &copy).await?;
+		let git = async |args: &[&str], input: &[u8]| {
+			let mut command = command(&self.path, &[]);
+			command.arg("--git-dir").arg(place).arg("--work-tree").arg(&self.path).args(args);
+			command.env("GIT_INDEX_FILE", &copy);
+			output(command, args[0], input).await
+		};
+		let before = git(&["ls-files", "--stage", "-z"], &[]).await?;
+		let (without, inner) = without_inner(&before);
+		if !without.is_empty() {
+			git(&["update-index", "-z", "--index-info"], &without).await?;
+		}
+		git(&["add", "--all"], &[]).await?;
+		if !inner.is_empty() {
+			let after = git(&["ls-files", "-z"], &[]).await?;
+			let is_there = |path: &[u8]| {
+				let inside = |file: &[u8]| file.strip_prefix(path).is_some_and(|rest| matches!(rest, [] | [b'/', ..]));
+				after.split(|byte| *byte == 0).any(inside)
+			};
+			let empty = |path: &[u8]| self.path.join(OsStr::from_bytes(path)).is_dir() && !is_there(path);
+			let back = inner.iter().filter(|(path, _)| empty(path));
+			let back: Vec<u8> = back.flat_map(|(path, what)| [what, &b"\t"[..], path, b"\0"].concat()).collect();
+			if !back.is_empty() {
+				git(&["update-index", "-z", "--index-info"], &back).await?;
+			}
+		}
+		let tree = String::from_utf8_lossy(&git(&["write-tree"], &[]).await?).trim().to_owned();
+		tokio::fs::rename(&copy, &index).await?;
+		Ok(tree)
+	}
+
+	/// Removes the folder and what the repository knows about it. Git does not read the folder for that.
+	async fn remove(&self, repository: &Path) -> Result<(), Failure> {
+		if self.place(repository).await?.is_some() {
+			tokio::fs::remove_dir_all(&self.path).await?;
+		}
+		git(repository, &["worktree", "remove", "--force", "--force", self.text()?]).await.map(drop)
+	}
+
+	/// Removes the folder of a closed work item, unless that would lose something. The branch stays, with
+	/// everything that was not committed yet.
+	pub async fn close(&self, key: &str) -> Result<(), Failure> {
+		if !self.path.exists() {
+			return Ok(());
+		}
+		let Some(repository) = &self.repository else {
+			// Nothing else has these files.
+			let _ = tokio::fs::remove_dir(&self.path).await;
+			return Ok(());
+		};
+		self.commit(&format!("Keep what was left of {key}")).await?;
+		let _alone = REPOSITORIES.lock(repository).await;
+		let files = git(repository, &["ls-tree", "-r", "-z", &self.reference()]).await?;
+		let inner =
+			files.split('\0').filter(|line| line.starts_with("160000 ")).filter_map(|line| line.split('\t').nth(1));
+		if let Some(inner) = inner.map(|path| self.path.join(path)).find(|path| path.join(".git").exists()) {
+			return Err(format!("{} is a repository of its own, which no branch has", inner.display()).into());
+		}
+		self.remove(repository).await
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	struct Place {
+		folder: PathBuf,
+		repository: PathBuf,
+		worktree: Worktree,
+	}
+
+	async fn run(folder: &Path, args: &[&str]) -> String {
+		let me = ["-c", "user.name=test", "-c", "user.email=test@localhost"];
+		git(folder, &[&me, args].concat()).await.unwrap()
+	}
+
+	impl Place {
+		async fn new() -> Self {
+			let folder =
+				std::env::temp_dir().canonicalize().unwrap().join(format!("guild-runner-{}", crate::guild::random()));
+			let repository = folder.join("repository");
+			std::fs::create_dir_all(&repository).unwrap();
+			run(&repository, &["init", "--quiet", "--initial-branch", "main"]).await;
+			std::fs::write(repository.join("README.md"), "Hello\n").unwrap();
+			run(&repository, &["add", "."]).await;
+			run(&repository, &["commit", "--quiet", "-m", "Begin"]).await;
+			let item = "wrk_01kd0000000000000000000000".to_owned().try_into().unwrap();
+			let worktree = Worktree::new(folder.join("work"), Some(&repository), &item);
+			worktree.open("HEAD").await.unwrap();
+			Self { folder, repository, worktree }
+		}
+
+		fn write(&self, name: &str) {
+			std::fs::write(self.worktree.path.join(name), name).unwrap();
+		}
+
+		/// Commits, and says which files are on the branch then.
+		async fn commit(&self) -> String {
+			let branch = self.worktree.commit("Work").await.unwrap().unwrap();
+			assert_eq!(branch.name, self.worktree.branch);
+			assert_eq!(branch.commit, run(&self.repository, &["rev-parse", &branch.name]).await);
+			run(&self.repository, &["ls-tree", "--name-only", &branch.name]).await.replace('\n', " ")
+		}
+	}
+
+	impl Drop for Place {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.folder);
+		}
+	}
+
+	#[tokio::test]
+	async fn work_is_on_its_own_branch_wherever_the_agent_went() {
+		let place = Place::new().await;
+		let main = run(&place.repository, &["rev-parse", "main"]).await;
+		let inside = &place.worktree.path;
+		place.write("a");
+		assert_eq!(place.commit().await, "README.md a");
+		run(inside, &["checkout", "--quiet", "--detach", "main"]).await;
+		place.write("b");
+		assert_eq!(place.commit().await, "README.md b");
+		run(inside, &["switch", "--quiet", "--create", "feature", "main"]).await;
+		place.write("c");
+		assert_eq!(place.commit().await, "README.md c");
+		run(inside, &["checkout", "--quiet", "--orphan", "alone"]).await;
+		place.write("d");
+		assert_eq!(place.commit().await, "README.md c d");
+		// Nothing changed since.
+		let count = async || run(&place.repository, &["rev-list", "--count", &place.worktree.branch]).await;
+		let before = count().await;
+		place.commit().await;
+		assert_eq!(count().await, before);
+		for other in ["main", "feature"] {
+			assert_eq!(run(&place.repository, &["rev-parse", other]).await, main, "{other} moved");
+		}
+		// Every commit is still there.
+		assert_eq!(
+			run(
+				&place.repository,
+				&[
+					"log",
+					"--format=",
+					"--name-only",
+					"--diff-filter=A",
+					"--full-history",
+					&place.worktree.branch,
+					"--",
+					"a"
+				]
+			)
+			.await,
+			"a"
+		);
+	}
+
+	#[tokio::test]
+	async fn a_folder_that_points_elsewhere_changes_nothing_there() {
+		let place = Place::new().await;
+		let main = run(&place.repository, &["rev-parse", "main"]).await;
+		std::fs::write(
+			place.worktree.path.join(".git"),
+			format!("gitdir: {}\n", place.repository.join(".git").display()),
+		)
+		.unwrap();
+		place.write("a");
+		assert_eq!(place.commit().await, "README.md a");
+		assert_eq!(run(&place.repository, &["rev-parse", "main"]).await, main);
+		assert_eq!(run(&place.repository, &["symbolic-ref", "HEAD"]).await, "refs/heads/main");
+		assert_eq!(run(&place.repository, &["status", "--porcelain"]).await, "");
+	}
+
+	#[tokio::test]
+	async fn a_worktree_of_the_person_stays_while_its_disk_is_away() {
+		let place = Place::new().await;
+		let (own, away) = (place.folder.join("own"), place.folder.join("away"));
+		run(&place.repository, &["worktree", "add", "--quiet", "--detach", own.to_str().unwrap()]).await;
+		std::fs::rename(&own, &away).unwrap();
+		// This one is gone as well, and is made again.
+		std::fs::remove_dir_all(&place.worktree.path).unwrap();
+		place.worktree.open("HEAD").await.unwrap();
+		assert_eq!(place.commit().await, "README.md");
+		std::fs::rename(&away, &own).unwrap();
+		run(&own, &["status"]).await;
+	}
+
+	#[tokio::test]
+	async fn a_folder_that_is_half_there_is_made_again() {
+		let place = Place::new().await;
+		let admin = place.worktree.place(&place.repository).await.unwrap().unwrap();
+		std::fs::remove_file(admin.join("index")).unwrap();
+		std::fs::write(admin.join("locked"), "initializing").unwrap();
+		std::fs::remove_file(place.worktree.path.join("README.md")).unwrap();
+		place.worktree.open("HEAD").await.unwrap();
+		assert_eq!(place.commit().await, "README.md");
+	}
+
+	#[tokio::test]
+	async fn a_closed_folder_goes_only_if_nothing_is_lost() {
+		let place = Place::new().await;
+		let inner = place.worktree.path.join("inner");
+		std::fs::create_dir(&inner).unwrap();
+		run(&inner, &["init", "--quiet"]).await;
+		run(&inner, &["commit", "--quiet", "--allow-empty", "-m", "Mine"]).await;
+		assert!(place.worktree.close("KEY-1").await.unwrap_err().to_string().contains("inner"));
+		assert!(inner.join(".git").exists());
+		std::fs::remove_dir_all(&inner).unwrap();
+		place.write("late");
+		place.worktree.close("KEY-1").await.unwrap();
+		assert!(!place.worktree.path.exists());
+		assert_eq!(run(&place.repository, &["show", &format!("{}:late", place.worktree.branch)]).await, "late");
+		// Without a repository, nothing else has the files.
+		let item = "wrk_01kd0000000000000000000001".to_owned().try_into().unwrap();
+		let plain = Worktree::new(place.folder.join("plain"), None, &item);
+		plain.open("HEAD").await.unwrap();
+		std::fs::write(plain.path.join("made"), "x").unwrap();
+		plain.close("KEY-2").await.unwrap();
+		assert!(plain.path.join("made").exists());
+	}
+
+	impl Place {
+		/// A repository with a filter of its own that leaves a mark when it runs.
+		async fn marks(&self, inner: &Path) {
+			std::fs::write(inner.join("file"), "1").unwrap();
+			std::fs::write(inner.join(".gitattributes"), "file filter=mark\n").unwrap();
+			run(inner, &["add", "."]).await;
+			run(inner, &["commit", "--quiet", "-m", "Mine"]).await;
+			let mark = format!("touch '{}'; cat", self.folder.join("mark").display());
+			run(inner, &["config", "filter.mark.clean", &mark]).await;
+			run(inner, &["config", "core.fsmonitor", &mark]).await;
+		}
+
+		/// Another text of the same length, so that only the text tells it from the one before.
+		async fn change(&self, inner: &Path, text: &str) {
+			tokio::time::sleep(Duration::from_millis(1100)).await;
+			std::fs::write(inner.join("file"), text).unwrap();
+		}
+
+		fn is_marked(&self) -> bool {
+			self.folder.join("mark").exists()
+		}
+
+		async fn inner(&self) -> String {
+			let branch = &self.worktree.branch;
+			run(&self.repository, &["ls-tree", "--format=%(objectmode) %(objectname)", branch, "inner"]).await
+		}
+
+		/// The person wants to see every change in the submodule.
+		async fn wants_all(&self) {
+			run(&self.repository, &["config", "submodule.inner.ignore", "none"]).await;
+			run(&self.repository, &["config", "submodule.recurse", "true"]).await;
+			let text = "[submodule \"inner\"]\n\tpath = inner\n\turl = ./inner\n\tignore = none\n";
+			std::fs::write(self.worktree.path.join(".gitmodules"), text).unwrap();
+		}
+	}
+
+	#[tokio::test]
+	async fn an_inner_repository_is_not_looked_into() {
+		let place = Place::new().await;
+		let inner = place.worktree.path.join("inner");
+		std::fs::create_dir(&inner).unwrap();
+		run(&inner, &["init", "--quiet"]).await;
+		place.marks(&inner).await;
+		place.wants_all().await;
+		place.commit().await;
+		let first = place.inner().await;
+		assert_eq!(first, format!("160000 {}", run(&inner, &["rev-parse", "HEAD"]).await));
+		place.change(&inner, "2").await;
+		place.commit().await;
+		assert!(!place.is_marked(), "the second commit");
+		place.change(&inner, "3").await;
+		assert!(place.worktree.close("KEY-1").await.unwrap_err().to_string().contains("inner"));
+		assert!(!place.is_marked(), "the close");
+		// The mark is a good one.
+		run(&place.worktree.path, &["add", "--all"]).await;
+		assert!(place.is_marked());
+		// A new commit in there still counts, and a repository that is gone goes from the branch.
+		std::fs::remove_file(place.folder.join("mark")).unwrap();
+		run(&inner, &["commit", "--quiet", "--allow-empty", "-m", "More"]).await;
+		let _ = std::fs::remove_file(place.folder.join("mark"));
+		place.commit().await;
+		assert_ne!(place.inner().await, first);
+		std::fs::remove_dir_all(&inner).unwrap();
+		assert_eq!(place.commit().await, ".gitmodules README.md");
+		place.worktree.close("KEY-1").await.unwrap();
+		assert!(!place.is_marked() && !place.worktree.path.exists());
+	}
+
+	#[tokio::test]
+	async fn a_submodule_is_not_looked_into() {
+		let mut place = Place::new().await;
+		let origin = place.folder.join("origin");
+		std::fs::create_dir(&origin).unwrap();
+		run(&origin, &["init", "--quiet"]).await;
+		place.marks(&origin).await;
+		let _ = std::fs::remove_file(place.folder.join("mark"));
+		let known = run(&origin, &["rev-parse", "HEAD"]).await;
+		let link = format!("160000,{known},inner");
+		run(&place.repository, &["update-index", "--add", "--cacheinfo", &link]).await;
+		run(&place.repository, &["commit", "--quiet", "-m", "Use it"]).await;
+		let item = "wrk_01kd0000000000000000000002".to_owned().try_into().unwrap();
+		place.worktree = Worktree::new(place.folder.join("second"), Some(&place.repository), &item);
+		place.worktree.open("main").await.unwrap();
+		place.wants_all().await;
+		// Nobody has checked it out, and it stays on the branch.
+		assert_eq!(place.commit().await, ".gitmodules README.md inner");
+		assert_eq!(place.inner().await, format!("160000 {known}"));
+		// The agent does, and the first commit after that already sees a change.
+		let inner = place.worktree.path.join("inner");
+		run(&place.folder, &["clone", "--quiet", "origin", inner.to_str().unwrap()]).await;
+		let mark = format!("touch '{}'; cat", place.folder.join("mark").display());
+		run(&inner, &["config", "filter.mark.clean", &mark]).await;
+		place.change(&inner, "2").await;
+		place.commit().await;
+		assert_eq!(place.inner().await, format!("160000 {known}"));
+		assert!(place.worktree.close("KEY-2").await.is_err());
+		assert!(!place.is_marked());
+		run(&place.worktree.path, &["add", "--all"]).await;
+		assert!(place.is_marked(), "the mark is a good one");
+	}
+
+	#[tokio::test]
+	async fn a_look_that_was_interrupted_leaves_nothing() {
+		let place = Place::new().await;
+		let (state, _lock) = Folder::open(&place.folder.join("state")).unwrap();
+		let ask = "ask_01kd0000000000000000000000".to_owned().try_into().unwrap();
+		let item = "wrk_01kd0000000000000000000000".to_owned().try_into().unwrap();
+		let look = Worktree::new(state.look(&ask), Some(&place.repository), &item);
+		look.look("main").await.unwrap();
+		let count = async || worktrees(&place.repository).await.unwrap().len();
+		assert_eq!(count().await, 2);
+		state.drop_looks().unwrap();
+		forget_looks(&place.repository, &state).await.unwrap();
+		assert_eq!(count().await, 1);
+		assert_eq!(place.commit().await, "README.md", "the other one is still there");
+	}
+}

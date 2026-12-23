@@ -127,6 +127,7 @@ Without this, a worker pauses when its lease ends by its own clock, and goes on 
 1. Deploy a version that knows `GUILD_VALKEY_COPIES` to every replica of Guild.
 2. Set it to the exact number of replicas of the Valkey server. The service must allow `WAIT`, and every replica that could be promoted must count.
 3. **Before you add a replica to Valkey, raise the setting first.** With a number that is too low, a failover of Valkey can let two workers hold the same work. With one that is too high, runs only pause.
+4. **Before you go back to a version that does not know the setting, set it to 0 on every replica first.** A replica of an older version is not on the list of replicas that must agree, and it does not mark the runs that it ends.
 
 ## Google Cloud KMS
 

@@ -1,0 +1,44 @@
+//! The program says what is wrong with its settings.
+
+use std::{fs, process::Command};
+
+fn check(name: &str, settings: &str) -> (bool, String) {
+	let folder = std::env::temp_dir().join(format!("guild-runner-settings-{}-{name}", std::process::id()));
+	fs::create_dir_all(&folder).unwrap();
+	let path = folder.join("guild-runner.toml");
+	fs::write(&path, settings).unwrap();
+	let mut runner = Command::new(env!("CARGO_BIN_EXE_guild-runner"));
+	let output = runner.args(["--check", "--settings"]).arg(path).output().unwrap();
+	fs::remove_dir_all(folder).unwrap();
+	(output.status.success(), String::from_utf8(output.stdout).unwrap() + &String::from_utf8(output.stderr).unwrap())
+}
+
+const GOOD: &str = r#"
+url = "http://127.0.0.1:1"
+runtime = "rtm_01kd0000000000000000000000"
+token_command = ["echo", "a-token-for-the-test"]
+folder = "state"
+
+[[agents]]
+workspace = "wsp_01kd0000000000000000000000"
+id = "one"
+name = "One"
+program = "codex"
+"#;
+
+#[test]
+fn settings_are_checked_before_anything_starts() {
+	let (works, said) = check("good", GOOD);
+	assert!(works && said.contains("1 agents"), "{said}");
+	let twice = "[[agents]]\nworkspace = \"wsp_01kd0000000000000000000000\"\nid = \"one\"\nname = \"Two\"\nprogram = \"claude\"\n[[agents]]";
+	for (name, from, to, why) in [
+		("unknown", "folder =", "foldr =", "foldr"),
+		("program", "\"codex\"", "\"other\"", "other"),
+		("twice", "[[agents]]", twice, "twice"),
+		("repository", "program =", "repository = \"nowhere\"\nprogram =", "not a Git repository"),
+		("token", "[\"echo\", \"a-token-for-the-test\"]", "[\"false\"]", "printed no token"),
+	] {
+		let (works, said) = check(name, &GOOD.replace(from, to));
+		assert!(!works && said.contains(why), "{name}: {said}");
+	}
+}

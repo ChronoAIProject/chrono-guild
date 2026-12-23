@@ -85,6 +85,28 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The program that runs agents on their owner's machine, on both kinds of machine. It builds without the
+  # cache, whose key does not name the architecture. Nothing is published.
+  runner:
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            machine: ubuntu-24.04
+          - arch: arm64
+            machine: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked -p guild-runner && target/release/guild-runner --version
+      - run: cargo test --locked -p guild-runner
+      - run: scripts/dev-tls.sh && docker compose up -d --wait
+      - run: cargo test --locked --workspace --all-features --test runner
+
   # Builds the client as a product would, with the Rust version of each product.
   client:
     runs-on: ubuntu-24.04

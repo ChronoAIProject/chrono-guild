@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Stands in for Claude Code and for the app server of Codex. It does what the goal of the work item says.
+
+The goal is JSON, either a list of steps or {"first": steps, "again": steps, "review": [steps, ...]}. Any other goal
+needs no steps.
+"""
+import json, os, queue, re, subprocess, sys, threading, time, urllib.request
+
+CODEX = "app-server" in sys.argv
+heard, waiting, session = queue.Queue(), queue.Queue(), None
+settings, turn, turns = {}, None, 0
+
+
+def send(message):
+	sys.stdout.write(json.dumps(message) + "\n")
+	sys.stdout.flush()
+
+
+def argument(name):
+	return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
+
+
+def read_claude():
+	for line in sys.stdin:
+		waiting.put(json.loads(line)["message"]["content"][0]["text"])
+	os._exit(0)
+
+
+def read_codex():
+	global session, turn, turns
+	for line in sys.stdin:
+		message = json.loads(line)
+		if "id" not in message:
+			continue
+		method, params, error = message["method"], message.get("params"), None
+		result = {}
+		if method in ("thread/start", "thread/resume"):
+			settings.update(params)
+			session = params.get("threadId") or "thread-" + os.urandom(4).hex()
+			settings["again"] = "threadId" in params
+			if params["config"]["projects"][os.getcwd()]["trust_level"] != "untrusted":
+				sys.exit("it would read settings from its folder")
+			if session == "gone":
+				error, session = {"code": -1, "message": "no such thread"}, None
+			result = {"thread": {"id": session}}
+		elif method == "turn/start":
+			turns += 1
+			turn = "turn-%d" % turns
+			result = {"turn": {"id": turn}}
+		elif method == "turn/steer" and params["expectedTurnId"] != turn:
+			error = {"code": -1, "message": "no active turn to steer"}
+		send({"id": message["id"], "error": error} if error else {"id": message["id"], "result": result})
+		if not error and method in ("turn/start", "turn/steer"):
+			for part in params["input"]:
+				heard.put(part["text"])
+	os._exit(0)
+
+
+def hear(timeout=None):
+	"""The next text, as soon as the agent can take it."""
+	if CODEX:
+		return heard.get(timeout=timeout)
+	text = waiting.get(timeout=timeout)
+	send({"type": "user", "isReplay": True, "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+	return text
+
+
+def say(text):
+	if CODEX:
+		send({"method": "item/completed", "params": {"threadId": session, "item": {"type": "agentMessage", "id": "i", "text": text}}})
+	else:
+		send({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+
+
+def end(last):
+	global turn
+	if CODEX:
+		say(last)
+		total = {"inputTokens": 100 * turns, "outputTokens": 10 * turns}
+		send({"method": "thread/tokenUsage/updated", "params": {"threadId": session, "tokenUsage": {"total": total}}})
+		turn = None
+		send({"method": "turn/completed", "params": {"threadId": session, "turn": {"id": "t", "status": "completed"}}})
+	else:
+		usage = {"input_tokens": 100, "output_tokens": 10}
+		send({"type": "result", "subtype": "success", "is_error": False, "result": last, "usage": usage, "total_cost_usd": 0.25})
+
+
+def server():
+	if CODEX:
+		place = settings["config"]["mcp_servers"]["guild"]
+		return place["url"], place["http_headers"]
+	place = json.load(open(argument("--mcp-config")))["mcpServers"]["guild"]
+	return place["url"], place["headers"]
+
+
+def tool(name, arguments):
+	url, headers = server()
+	body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+	request = urllib.request.Request(url, json.dumps(body).encode(), {**headers, "Content-Type": "application/json"})
+	result = json.load(urllib.request.urlopen(request, timeout=100))["result"]
+	text = result["content"][0]["text"]
+	return ("refused: " if result["isError"] else "") + text
+
+
+def told(text):
+	"""What others wrote, out of the marks that the instructions name."""
+	instructions = settings.get("developerInstructions") if CODEX else open(argument("--append-system-prompt-file")).read()
+	word = re.search(r"<others-([\w-]+)>", instructions).group(1)
+	return json.loads(re.search(f"<others-{word}>\n(.*?)\n</others-{word}>", text, re.S).group(1))
+
+
+def follow(steps):
+	last, results = "Done", {}
+
+	def fill(value):
+		if isinstance(value, dict):
+			return {name: fill(part) for name, part in value.items()}
+		if isinstance(value, list):
+			return [fill(part) for part in value]
+		if isinstance(value, str) and value.startswith("$"):
+			name, _, field = value[1:].partition(".")
+			return json.loads(results[name])[field] if field else results[name]
+		return value
+
+	for step in steps:
+		what, rest = step[0], fill(step[1:])
+		if what == "write":
+			open(rest[0], "a").write(rest[1])
+		elif what == "sleep":
+			time.sleep(rest[0])
+		elif what == "say":
+			say(rest[0])
+		elif what == "last":
+			last = rest[0]
+		elif what == "tool":
+			results[rest[0]] = tool(rest[0], rest[1])
+		elif what == "hear":
+			results["heard"] = json.dumps(told(hear()))
+		elif what == "beat":
+			beat = "import os,sys,time\nos.setsid()\nwhile True:\n\topen(sys.argv[1],'a').write('x'); time.sleep(0.1)"
+			subprocess.Popen([sys.executable, "-c", beat, rest[0]])
+		elif what == "end":
+			end(last)
+			hear()
+			last = "Done"
+		elif what == "die":
+			os._exit(1)
+	return last
+
+
+# Files in the folder must not be able to give it more rights.
+if not CODEX and (argument("--setting-sources") != "user" or "--strict-mcp-config" not in sys.argv):
+	sys.exit("it would read settings from its folder")
+if any(name.startswith("GUILD_") and name != "GUILD_RUNNER_PROGRAM" for name in os.environ):
+	sys.exit("it can see what only the runner needs")
+
+threading.Thread(target=read_codex if CODEX else read_claude, daemon=True).start()
+if not CODEX:
+	session = argument("--resume") or "session-" + os.urandom(4).hex()
+	settings["again"] = "--resume" in sys.argv
+	if session == "gone":
+		sys.exit("No conversation found with session ID: gone")
+	send({"type": "system", "subtype": "init", "session_id": session})
+text = hear()
+if "<others-" in text:
+	found = told(text)
+	goal = found["work_item"]["goal"]
+	if "ask" not in found:
+		with open("goal.json", "w") as file:
+			file.write(goal)
+	elif "round" in found["ask"]["body"]:
+		goal = json.dumps(json.loads(goal)["review"][found["ask"]["body"]["round"] - 1])
+	else:
+		goal = found["ask"]["body"]["text"]
+else:
+	# Only an agent that was started again gets no goal.
+	goal = open("goal.json").read()
+steps = json.loads(goal) if goal[:1] in "[{" else []
+if isinstance(steps, dict):
+	steps = steps["again" if settings["again"] else "first"]
+while True:
+	last = follow(steps)
+	end(last)
+	steps = []
+	hear()
