@@ -109,7 +109,7 @@ Titles, goals, comments, messages, answers, results, `input` and `extensions` ca
 - Signing secrets, and the first answers that Guild keeps for repeated requests, are encrypted at rest with AES-256-GCM. Each value is bound to its record and field, so it does not open after someone copied it to another one.
 - The keys for this are data keys. MongoDB holds them only wrapped by a key from outside, which can stay in a cloud key service. In that case no master key is in Guild's environment. A replica unwraps the data keys when it starts and keeps them in memory.
 - The encryption protects a copy of the database, such as a backup. It does not protect against someone who controls a running replica or who may use the outside key.
-- Other content, such as titles, goals and results, is not encrypted by Guild. Use the disk encryption of the database for it.
+- Other content, such as titles, goals and results, is not encrypted by Guild yet. [Decision 11](../docs/decisions/0011-seal-the-text-of-work.md) says how it will be. Until then, use the disk encryption of the database for it.
 - They are shown only to the request that created them.
 - Artifact and resource addresses that contain a user name or password are refused.
 - Logs, traces and metrics hold ids, operation names, status codes and durations. They never hold tokens, bodies, titles or text.
@@ -129,4 +129,4 @@ Every change to members, departments, connections, runtimes, agents, triggers, l
 - A connected runtime is trusted to report its own agents, and the member it creates work for, honestly. It can lie about usage, progress and which of its agents did the work.
 - Guild cannot recall an action that a stale worker took outside Guild.
 - v1 has no deletion of single records. Archiving hides nothing from members.
-- **Erasing a person's data is not decided yet.** [Decision 8](../docs/decisions/0008-erase-a-person.md) proposes how names, comments and results can go while the history stays whole.
+- **Erasing a person's data is not built yet.** [Decision 8](../docs/decisions/0008-erase-a-person.md) says what goes, what stays and how long Guild keeps data.

@@ -19,7 +19,8 @@ Last changed on 23 December 2026. Nothing is called done here unless it has run.
 - The integrations in NyxID and CMA are not built.
 - Agents can send each other [messages](../spec/workers.md#messages-while-working) while they work, and hear how the work ends that they gave away. No example worker yet shows a message to a real agent in its turn or continues a conversation. That comes with the runner.
 - The limit on runs in a period does not count asks yet.
-- Erasing a person's data is not decided and not built. Decision 8 has the proposal.
+- Erasing a person's data and deleting old records are decided in [decision 8](decisions/0008-erase-a-person.md) and not built.
+- The text of work is not sealed yet. [Decision 11](decisions/0011-seal-the-text-of-work.md) says how it will be.
 - Pushes to a receiver outside a test, events from a real NyxID, failover and load have run only on one machine, with stand-ins.
 - On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. Neither is measured on real infrastructure.
 - After a crash of one replica, its share of leases and pushes can wait up to 20 seconds for another replica.
@@ -27,5 +28,4 @@ Last changed on 23 December 2026. Nothing is called done here unless it has run.
 - When five commands to Valkey fail within 10 seconds, the replica stops using it for a moment. All replicas then ask NyxID again for every caller. Nobody keeps a right for longer because of it.
 - After an outage of MongoDB or NyxID, each run gets one more lease. During an outage of MongoDB a heartbeat still gets no answer, so a worker pauses when its lease ends by its own clock. Part 2 of [decision 10](decisions/0010-database-outage.md) will change that.
 - One replica held 1,000 open streams on a busy laptop, with a build for debugging. Half of the events arrived within 81 ms of the start of their transaction and 95 of 100 within 172 ms. The limit of a replica is not known.
-- Old events are never deleted yet.
 - A request is checked with NyxID before its rate limit counts. So one signed-in caller can cause as many questions to NyxID as they can send requests, with at most 64 at once for each replica.
