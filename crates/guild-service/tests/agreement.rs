@@ -470,6 +470,29 @@ async fn without_every_acknowledgement_nothing_goes_on() -> Outcome {
 	setup.guild.clean().await
 }
 
+/// No replica gets a new list from MongoDB now, so none may give up its connection for a slow answer. The
+/// second replica gets no heartbeats, so it asks Valkey only when it repeats its word.
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_answers_of_valkey_pause_work_only_while_they_last() -> Outcome {
+	let setup = Setup::usual(2).await?;
+	let run = setup.start().await?;
+	let watch = Watch::on(vec![setup.worker(0, 0)], &run);
+	setup.everyone_loses_the_database();
+	setup.away(&watch, &[0]).await?;
+	setup.cache.iter().for_each(|line| line.slow(Duration::from_millis(400)));
+	seconds(1).await;
+	let slow = Instant::now();
+	// Both repeat their word in this time.
+	seconds(7).await;
+	assert_eq!(watch.wrong(slow), 0, "the answers were not slow enough to test anything");
+	setup.cache.iter().for_each(|line| line.slow(Duration::ZERO));
+	// Whatever they said before has ended by then.
+	seconds(18).await;
+	setup.away(&watch, &[0]).await?;
+	setup.the_database_is_back();
+	setup.guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_copy_work_pauses_and_everything_else_works() -> Outcome {
 	let setup = Setup::new(2, Valkeys::start(1, 0).await?, 1).await?;

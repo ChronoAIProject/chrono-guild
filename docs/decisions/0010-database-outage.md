@@ -90,6 +90,8 @@ So two servers must never both be able to support a confirmation.
 
 While a Valkey replica is missing, nothing is confirmed and work pauses. `WAIT` holds up its connection, so it needs one of its own.
 
+A late answer means "not confirmed" too, but the replica keeps its connection. If it gave the connection up, it would need a new list from MongoDB, so one slow moment would pause all work until the end of the outage. Only after 15 seconds in which every answer was late does it take the connection for lost.
+
 Tests prove this with one Valkey replica and with two. A replica of Guild joins through the new server and ends the run, while the others still talk to the old one. Another test tells Guild of one Valkey replica when there are two. Then the old server does confirm a run that has ended, so the tests would notice a broken rule. The managed service that we tried answers `WAIT` with the right number, but we have not seen it fail over.
 
 ### What the fence still guarantees

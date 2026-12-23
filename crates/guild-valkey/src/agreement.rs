@@ -1,4 +1,7 @@
-use std::{sync::LazyLock, time::Duration};
+use std::{
+	sync::{Arc, LazyLock, Mutex},
+	time::Duration,
+};
 
 use redis::{FromRedisValue, aio::MultiplexedConnection};
 
@@ -8,6 +11,10 @@ use crate::Valkey;
 const ACKNOWLEDGED_WITHIN: Duration = Duration::from_millis(200);
 /// How long one command may take with that.
 const LIMIT: Duration = Duration::from_millis(600);
+/// A connection on which every answer was late for this long is of no use any more. One late answer says
+/// nothing about the server, and a replica that gives up its connection needs MongoDB to speak again. It is
+/// longer than two rounds of a replica that only repeats its word.
+const LONGEST_LATE: Duration = Duration::from_secs(15);
 /// A run that arrives later than this is not kept.
 const LATEST: Duration = Duration::from_secs(5);
 /// The list and the runs outlive every outage in which they count.
@@ -106,7 +113,7 @@ static AGREED: LazyLock<String> = LazyLock::new(|| [NOW, ALL_AWAY, "return away 
 static CONFIRMED: LazyLock<String> = LazyLock::new(|| [NOW, ALL_AWAY, CONFIRM].concat());
 
 /// One connection to one server process. It is never made again behind the caller's back, because another
-/// server can have older data. After an error it is of no use any more.
+/// server can have older data. After an error it is of no use any more, unless only the answer was late.
 #[derive(Clone)]
 pub struct Session {
 	valkey: Valkey,
@@ -116,6 +123,8 @@ pub struct Session {
 	replica: String,
 	/// The server's clock at some moment, and when its answer came. So it is never later than the clock.
 	clock: (u64, tokio::time::Instant),
+	/// When the first question was asked whose answer was late, if none came in time since then.
+	late_since: Arc<Mutex<Option<tokio::time::Instant>>>,
 }
 
 /// A list of replicas as one server has it.
@@ -128,7 +137,7 @@ pub struct List {
 /// Why a write does not count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lost {
-	/// The server has it and some of its copies do not, or the server refused it.
+	/// The server has it and some of its copies do not, or the server refused it, or the answer was late.
 	Refused,
 	/// The connection is of no use any more.
 	Session,
@@ -156,7 +165,24 @@ impl Session {
 		let opened = tokio::time::timeout(Duration::from_secs(2), connect).await;
 		let (connection, now) = opened.map_err(|_| Lost::Session)?.map_err(|_| Lost::Session)?;
 		let clock = (now, tokio::time::Instant::now());
-		Ok(Self { valkey: valkey.clone(), connection, copies, replica: replica.to_owned(), clock })
+		let late_since = Default::default();
+		Ok(Self { valkey: valkey.clone(), connection, copies, replica: replica.to_owned(), clock, late_since })
+	}
+
+	/// Waits for an answer, and not for long.
+	async fn hear<T>(&self, asked: impl Future<Output = redis::RedisResult<T>>) -> Result<T, Lost> {
+		let began = tokio::time::Instant::now();
+		let answer = tokio::time::timeout(LIMIT, asked).await;
+		let mut late_since = self.late_since.lock().expect("no holder panics");
+		match answer {
+			Ok(Ok(answer)) => {
+				*late_since = None;
+				Ok(answer)
+			}
+			Ok(Err(error)) if !error.is_timeout() => Err(Lost::Session),
+			_ if late_since.get_or_insert(began).elapsed() > LONGEST_LATE => Err(Lost::Session),
+			_ => Err(Lost::Refused),
+		}
 	}
 
 	fn server_now(&self) -> u64 {
@@ -192,12 +218,8 @@ impl Session {
 			call.cmd("ECHO").arg(self.copies);
 		}
 		let mut connection = self.connection.clone();
-		let asked = call.query_async::<(T, u32)>(&mut connection);
-		match tokio::time::timeout(LIMIT, asked).await {
-			Ok(Ok((answer, have))) if have >= self.copies => Ok(answer),
-			Ok(Ok(_)) => Err(Lost::Refused),
-			_ => Err(Lost::Session),
-		}
+		let (answer, have) = self.hear(call.query_async::<(T, u32)>(&mut connection)).await?;
+		if have >= self.copies { Ok(answer) } else { Err(Lost::Refused) }
 	}
 
 	/// Puts this list in place of any older one, on the server and all its copies.
@@ -213,8 +235,7 @@ impl Session {
 		let mut connection = self.connection.clone();
 		let mut ask = redis::cmd("HGET");
 		ask.arg(self.list()).arg("put");
-		let asked = tokio::time::timeout(LIMIT, ask.query_async::<Option<String>>(&mut connection)).await;
-		let found = asked.map_err(|_| Lost::Session)?.map_err(|_| Lost::Session)?;
+		let found = self.hear(ask.query_async::<Option<String>>(&mut connection)).await?;
 		Ok(found.as_ref() == Some(&list.put))
 	}
 
