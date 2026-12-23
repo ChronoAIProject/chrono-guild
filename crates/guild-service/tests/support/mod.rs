@@ -28,7 +28,10 @@ use guild_client::{
 	contract::{common::*, ids::*, org::*, request::Received, runtime::*, signing::Secret, work::*},
 	receive,
 };
-use mongodb::bson::{Document, doc};
+use mongodb::{
+	bson::{Document, doc},
+	options::ReadConcern,
+};
 use serde_json::Value;
 use tokio::{
 	io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -755,19 +758,18 @@ impl Guild {
 
 	/// Every stored document of one kind, as the service wrote it.
 	pub async fn all(&self, name: &str) -> Outcome<Vec<Value>> {
-		let keys = self.data_keys().await?;
-		let mut found = self.data().await?.collection::<Document>(name).find(doc! {}).sort(doc! { "_id": 1 }).await?;
-		let mut all = vec![];
-		while found.advance().await? {
-			all.push(opened(&keys, name, &found.deserialize_current()?)?);
-		}
+		let [all] = self.snapshot([name]).await?;
 		Ok(all)
 	}
 
 	/// Several kinds at one moment. Separate reads can see a write in one kind and miss it in another.
+	///
+	/// It reads in a transaction, as the service does. While an older commit is on its way, any other read
+	/// already shows a write that a request which comes after it does not see yet.
 	pub async fn snapshot<const N: usize>(&self, names: [&str; N]) -> Outcome<[Vec<Value>; N]> {
 		let (data, keys) = (self.data().await?, self.data_keys().await?);
-		let mut session = data.client().start_session().snapshot(true).await?;
+		let mut session = data.client().start_session().await?;
+		session.start_transaction().read_concern(ReadConcern::snapshot()).await?;
 		let mut kinds = [(); N].map(|()| vec![]);
 		for (name, all) in names.iter().zip(&mut kinds) {
 			let table = data.collection::<Document>(name);
@@ -777,6 +779,7 @@ impl Guild {
 				all.push(opened(&keys, name, &found.deserialize_current()?)?);
 			}
 		}
+		session.commit_transaction().await?;
 		Ok(kinds)
 	}
 
