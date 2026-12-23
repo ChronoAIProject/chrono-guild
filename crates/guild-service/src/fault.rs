@@ -14,6 +14,8 @@ pub enum Fault {
 	Conflict,
 	/// The database did not answer. Another try can reach a new primary.
 	Unreachable,
+	/// NyxID must say this first. Learn it outside the transaction, and run the transaction again.
+	Membership(std::collections::BTreeSet<crate::memberships::Check>),
 	/// Too many requests. This one may come again after the wait.
 	Limited(std::time::Duration),
 	Internal(String),

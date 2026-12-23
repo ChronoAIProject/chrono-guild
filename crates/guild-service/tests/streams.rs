@@ -238,6 +238,7 @@ async fn an_open_stream_follows_every_change_of_rights() -> Outcome {
 
 	// A second workspace is connected while the stream is open.
 	let wanted = CreateWorkspace {
+		organization_access: None,
 		owner: Owner::Person("alice".into()),
 		name: "Second".into(),
 		key_prefix: format!("S{}", &random().to_uppercase()[..8]),

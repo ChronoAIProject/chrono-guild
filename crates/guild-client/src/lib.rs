@@ -24,9 +24,9 @@ use guild_contract::{
 	inbox::{AuditRecord, InboxEntry, InboxQuery, InboxState, Me, Readiness, UpdateInboxEntry},
 	operation::{EventQuery, Method, OPERATIONS},
 	org::{
-		CreateDepartment, CreateInvitation, CreateProject, CreateWorkspace, Department, Invitation, InvitationPreview,
-		InvitationToken, Member, NewInvitation, Project, PutMember, UpdateDepartment, UpdateProject, UpdateWorkspace,
-		Workspace,
+		CreateDepartment, CreateInvitation, CreateProject, CreateWorkspace, Department, FindWorkspaces,
+		FoundWorkspaces, Invitation, InvitationPreview, InvitationToken, Member, MyWorkspaces, NewInvitation, Project,
+		PutMember, UpdateDepartment, UpdateProject, UpdateWorkspace, Workspace,
 	},
 	runtime::{
 		Acknowledge, Agent, Connection, CreateRuntime, PutAgent, PutConnection, Runtime, RuntimeAndSecret,
@@ -313,6 +313,21 @@ impl Client {
 
 	pub async fn get_me(&self) -> Reply<Me> {
 		self.call("getMe", &[]).json().await
+	}
+
+	/// Only for a signed-in person.
+	pub async fn get_my_workspaces(&self) -> Reply<MyWorkspaces> {
+		self.call("getMyWorkspaces", &[]).json().await
+	}
+
+	/// Only for a service account that the deployment lets ask about people.
+	pub async fn find_workspaces(&self, body: &FindWorkspaces) -> Reply<FoundWorkspaces> {
+		self.call("findWorkspaces", &[]).body(body).json().await
+	}
+
+	/// Only for a signed-in admin of the organization that owns it.
+	pub async fn recover_workspace(&self, id: &WorkspaceId) -> Reply<Member> {
+		self.call("recoverWorkspace", &[id.as_str()]).json().await
 	}
 
 	pub async fn get_workspace(&self, id: &WorkspaceId) -> Reply<Workspace> {

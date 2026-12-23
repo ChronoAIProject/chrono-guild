@@ -31,7 +31,9 @@ use crate::{
 	docs::*,
 	erasure, events,
 	fault::{Fault, no_database, refuse, unavailable},
-	identity, inbox, invitations, messages, org, plan,
+	identity, inbox, invitations,
+	memberships::{Missing, learn},
+	messages, org, plan,
 	streams::{self, Opening, Place},
 	talk, teams,
 	vault::{random, sha256},
@@ -70,9 +72,12 @@ operations! {
 	"listAudit" => inbox::list_audit,
 	"listOperatorAudit" => inbox::list_operator_audit,
 	"getMe" => org::get_me,
+	"getMyWorkspaces" => org::get_my_workspaces,
+	"findWorkspaces" => org::find_workspaces,
 	"createWorkspace" => org::create_workspace,
 	"getWorkspace" => org::get_workspace,
 	"updateWorkspace" => org::update_workspace,
+	"recoverWorkspace" => org::recover_workspace,
 	"listMembers" => org::list_members,
 	"putMember" => org::put_member,
 	"removeMember" => org::remove_member,
@@ -190,6 +195,13 @@ pub fn router(app: Shared) -> Router {
 		};
 		router.route(operation.path, on(method, serve))
 	});
+	#[cfg(feature = "mock")]
+	let router = match app.identity {
+		crate::auth::Identity::Development(_) => {
+			router.route("/mock/organization-memberships", axum::routing::put(pretend))
+		}
+		_ => router,
+	};
 	let router = if app.board.is_some() {
 		let router = router.route("/auth/sign-in", get(board::sign_in)).route("/auth/callback", get(board::callback));
 		let router = router.route("/auth/session", get(board::session)).route("/auth/sign-out", post(board::sign_out));
@@ -198,6 +210,24 @@ pub fn router(app: Shared) -> Router {
 		router.fallback(unknown)
 	};
 	router.method_not_allowed_fallback(unknown).with_state(app)
+}
+
+/// Says what the stand-in for NyxID answers about one person.
+#[cfg(feature = "mock")]
+async fn pretend(State(app): State<Shared>, body: Bytes) -> StatusCode {
+	#[derive(serde::Deserialize)]
+	#[serde(deny_unknown_fields)]
+	struct Said {
+		organization_id: String,
+		subject: String,
+		role: Option<guild_contract::org::OrganizationRole>,
+	}
+	let (Some(memberships), Ok(said)) = (app.identity.memberships(), serde_json::from_slice::<Said>(&body)) else {
+		return StatusCode::BAD_REQUEST;
+	};
+	let check = crate::memberships::Check { organization_id: said.organization_id, subject: said.subject };
+	memberships.pretend(check, said.role);
+	StatusCode::NO_CONTENT
 }
 
 pub(crate) async fn unknown() -> Response {
@@ -275,6 +305,7 @@ async fn run(
 	body: Bytes,
 	request_id: &str,
 ) -> Result<(Reply, Option<Opened>), Fault> {
+	let received = Instant::now();
 	let caller = match operation.access {
 		Access::Public | Access::Signed => {
 			Caller { subject: String::new(), name: None, person_present: false, operator: false, expires: None }
@@ -292,12 +323,17 @@ async fn run(
 	}
 	let streams = matches!(operation.output, Output::Stream(_));
 	let place = streams.then(|| Place::take(app, &caller.subject)).transpose()?;
+	let profile = match operation.id {
+		"getMyWorkspaces" if caller.person_present => app.identity.profile(&headers, &caller.subject).await?,
+		_ => None,
+	};
 	let audit_id = crate::vault::new_id(jiff::Timestamp::now());
-	let call = Call { operation, path, query, headers, body, caller, request_id: request_id.to_owned(), audit_id };
+	let request_id = request_id.to_owned();
+	let call = Call { operation, path, query, headers, body, caller, profile, received, request_id, audit_id };
 	let reply = tokio::time::timeout(LONGEST_REQUEST, perform(app, &call)).await;
 	let reply = reply.unwrap_or(Err(Fault::Unreachable));
 	if matches!(reply, Err(Fault::Unreachable)) {
-		tracing::warn!(operation = operation.id, request_id, "the database does not answer");
+		tracing::warn!(operation = operation.id, call.request_id, "the database does not answer");
 		return Err(no_database());
 	}
 	let mut reply = reply?;
@@ -354,6 +390,12 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 				tokio::time::sleep(Duration::from_micros(jitter)).await;
 				wait = (wait * 2).min(LONGEST_WAIT);
 			}
+			Err(Fault::Membership(checks)) if Instant::now() < gives_up => {
+				// Others in this workspace go on meanwhile.
+				turn = None;
+				learn(app, Some(call), &checks).await?;
+			}
+			Err(Fault::Membership(_)) => return Err(Missing::Silent.into()),
 			Err(Fault::Conflict) => return Err(unavailable("Too many changes happened at once. Try again.")),
 			Err(Fault::Unreachable) => return Err(Fault::Unreachable),
 			Err(fault) => {
@@ -502,7 +544,10 @@ async fn repeat(cx: &mut Cx<'_>, replay: &ReplayKey, stored: ReplayDoc) -> Resul
 async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 	let call = cx.call();
 	let manages = call.operation.person
-		|| matches!(call.operation.id, "putAgent" | "resumeConnection" | "seekConnection" | "answerAsk")
+		|| matches!(
+			call.operation.id,
+			"putAgent" | "resumeConnection" | "seekConnection" | "answerAsk" | "findWorkspaces"
+		)
 		|| outcome == AuditOutcome::Denied
 		|| !cx.changed_fields.is_empty();
 	if !manages {
@@ -552,6 +597,7 @@ fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
 		let refusal = match fault {
 			Fault::Refused(refusal) => refusal,
 			Fault::Unreachable => refused(ErrorCode::Unavailable, "The database does not answer."),
+			Fault::Membership(_) => refused(ErrorCode::IdentityUnavailable, "NyxID did not say who belongs here."),
 			Fault::Limited(_) => refused(ErrorCode::RateLimited, "Too many requests from this caller."),
 			Fault::Conflict => refused(ErrorCode::Unavailable, "Too many changes happened at once."),
 			Fault::Internal(_) => refused(ErrorCode::Internal, "Something went wrong here. Quote the request id."),
@@ -636,6 +682,9 @@ mod tests {
 		"getDepartment",
 		"updateDepartment",
 		"updateWorkspace",
+		"recoverWorkspace",
+		"getMyWorkspaces",
+		"findWorkspaces",
 		"listProjects",
 		"createProject",
 		"getProject",

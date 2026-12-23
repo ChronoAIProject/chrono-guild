@@ -23,6 +23,7 @@ fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
 
 fn wanted(owner: Owner) -> CreateWorkspace {
 	CreateWorkspace {
+		organization_access: None,
 		owner,
 		name: "Garden".into(),
 		key_prefix: "GARDEN".into(),
@@ -283,7 +284,7 @@ async fn only_one_of_many_gets_in_and_links_are_few() -> Outcome {
 	setup.guild.clean().await
 }
 
-/// Until Guild can ask who belongs to an organization, nobody joins its workspaces with a link.
+/// While Guild cannot ask who belongs to an organization, nobody joins its workspaces with a link.
 #[tokio::test(flavor = "multi_thread")]
 async fn nobody_joins_a_workspace_of_an_organization_unchecked() -> Outcome {
 	let setup = Setup::new().await?;

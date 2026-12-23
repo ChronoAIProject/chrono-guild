@@ -24,6 +24,33 @@ pub enum Role {
 	Owner,
 }
 
+/// What NyxID says about a person in an organization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OrganizationRole {
+	Viewer,
+	Member,
+	Admin,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// How people of the organization get into its workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OrganizationAccess {
+	/// Only whom an admin adds with `putMember`.
+	InviteOnly,
+	/// Everyone in the organization. A viewer there enters as `viewer`, and anyone else as `member`.
+	Members,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Lifecycle {
@@ -50,6 +77,9 @@ pub struct Workspace {
 	/// The unit that `spend_micros` counts in millionths, for example `usd`. Never changes.
 	pub spend_unit: String,
 	pub limits: WorkspaceLimits,
+	/// Only for a workspace of an organization. If it is missing there, it is `invite_only`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub organization_access: Option<OrganizationAccess>,
 	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
 	pub extensions: Extensions,
 	pub created_at: Timestamp,
@@ -70,6 +100,9 @@ pub struct CreateWorkspace {
 	pub spend_unit: Option<String>,
 	#[serde(default)]
 	pub limits: WorkspaceLimits,
+	/// Only for an organization. The default is `members`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub organization_access: Option<OrganizationAccess>,
 	#[serde(default)]
 	pub extensions: Extensions,
 }
@@ -86,6 +119,9 @@ pub struct UpdateWorkspace {
 	/// Replaces all limits.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub limits: Option<WorkspaceLimits>,
+	/// Only for a workspace of an organization. Nobody who is in the workspace leaves because of it.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub organization_access: Option<OrganizationAccess>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub state: Option<Lifecycle>,
 	/// Replaces all extensions.
@@ -303,4 +339,61 @@ pub struct UpdateProject {
 	pub state: Option<Lifecycle>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub extensions: Option<Extensions>,
+}
+
+/// Where a signed-in person can work.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MyWorkspaces {
+	pub subject: String,
+	/// What the person calls themselves in NyxID.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub name: Option<String>,
+	/// The person's organizations in NyxID. Missing if NyxID does not tell this client.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub organizations: Option<Vec<MyOrganization>>,
+	/// Those that the person is in, and those of their organizations that they can enter.
+	pub workspaces: Vec<WorkspacePlace>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MyOrganization {
+	pub id: String,
+	/// Missing if NyxID does not tell it to this client.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub name: Option<String>,
+	/// An `admin` can create a workspace for it.
+	pub role: OrganizationRole,
+}
+
+/// One workspace, as one person sees it before they enter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspacePlace {
+	pub id: WorkspaceId,
+	pub name: String,
+	pub owner: Owner,
+	pub state: Lifecycle,
+	/// The role that they have there now, or get when they enter.
+	pub role: Role,
+	/// False if they were never there. Any request to the workspace enters it.
+	pub entered: bool,
+}
+
+/// Asks for a person who is not the caller. Guild believes no role in it and checks each organization.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindWorkspaces {
+	/// The person's NyxID subject id.
+	#[schemars(length(min = 1, max = 128))]
+	pub subject: String,
+	#[serde(default)]
+	#[schemars(length(max = 100), inner(length(min = 1, max = 128)))]
+	pub organization_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FoundWorkspaces {
+	/// Those that the person can work in now, or enter.
+	pub workspaces: Vec<WorkspacePlace>,
+	/// The named organizations for which the person can create a workspace when they sign in to Guild.
+	pub can_create_for: Vec<String>,
 }

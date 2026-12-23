@@ -19,6 +19,7 @@ use crate::{
 	events::{Sight, changes_rights, is_about},
 	fault::{Fault, not_found, refuse},
 	feeds::{AT_ONCE, Feed},
+	memberships::Rounds,
 	store::Query,
 	wakes::Wakes,
 };
@@ -161,7 +162,7 @@ async fn expiry(at: Option<i64>) {
 /// Whether it can work a moment later. If not, the stream ends.
 fn passes(fault: &Fault) -> bool {
 	match fault {
-		Fault::Conflict | Fault::Unreachable | Fault::Limited(_) => true,
+		Fault::Conflict | Fault::Unreachable | Fault::Limited(_) | Fault::Membership(_) => true,
 		Fault::Refused(refusal) => matches!(refusal.code, ErrorCode::Unavailable | ErrorCode::IdentityUnavailable),
 		Fault::Internal(_) => false,
 	}
@@ -271,30 +272,37 @@ impl Stream {
 
 	/// What the caller may see now. None if nothing in this workspace is for them any more.
 	async fn look(&self, workspace: &str) -> Result<Option<Look>, Fault> {
+		let mut rounds = Rounds::default();
+		loop {
+			match in_time(self.look_once(workspace)).await {
+				Err(Fault::Membership(checks)) => rounds.learn(&self.app, Some(&self.call), &checks).await?,
+				looked => return looked,
+			}
+		}
+	}
+
+	async fn look_once(&self, workspace: &str) -> Result<Option<Look>, Fault> {
 		let at = Instant::now();
-		in_time(async {
-			let mut cx = Cx::begin(&self.app, Some(&self.call)).await?;
-			let (sight, from, last) = match &self.opening {
-				Opening::Workspace { .. } => {
-					let who = cx.enter().await?;
-					(cx.sight(&who).await?, 0, None)
+		let mut cx = Cx::begin(&self.app, Some(&self.call)).await?;
+		let (sight, from, last) = match &self.opening {
+			Opening::Workspace { .. } => {
+				let who = cx.enter().await?;
+				(cx.sight(&who).await?, 0, None)
+			}
+			Opening::Runtime { id, .. } => {
+				cx.load_workspace(workspace).await?;
+				let doc: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), id)).await?;
+				let doc = doc.ok_or_else(not_found)?;
+				if !doc.connected && doc.closing.is_none() {
+					return Ok(None);
 				}
-				Opening::Runtime { id, .. } => {
-					cx.load_workspace(workspace).await?;
-					let doc: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), id)).await?;
-					let doc = doc.ok_or_else(not_found)?;
-					if !doc.connected && doc.closing.is_none() {
-						return Ok(None);
-					}
-					let sight = cx.sight_of_runtime(&doc.connection).await?;
-					(sight, doc.connection.acknowledged.get(), doc.closing.map(|last| last.get()))
-				}
-			};
-			let newest = cx.workspace().sequence;
-			cx.commit().await?;
-			Ok(Some(Look { sight, at, newest, from, last }))
-		})
-		.await
+				let sight = cx.sight_of_runtime(&doc.connection).await?;
+				(sight, doc.connection.acknowledged.get(), doc.closing.map(|last| last.get()))
+			}
+		};
+		let newest = cx.workspace().sequence;
+		cx.commit().await?;
+		Ok(Some(Look { sight, at, newest, from, last }))
 	}
 
 	/// Sends the next events of one workspace.

@@ -344,6 +344,7 @@ async fn an_erased_person_is_signed_out_when_they_are_active_nowhere_else() -> O
 		owner: Owner::Person(name.into()),
 		name: "Home".into(),
 		key_prefix: "HOME".into(),
+		organization_access: None,
 		spend_unit: None,
 		limits: Default::default(),
 		extensions: Default::default(),

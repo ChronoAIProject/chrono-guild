@@ -11,7 +11,7 @@ use std::{
 };
 
 use axum::http::HeaderMap;
-use guild_contract::error::ErrorCode;
+use guild_contract::{error::ErrorCode, org::OrganizationRole};
 use guild_valkey::{Answers, Everything, Place, Valkey};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -20,6 +20,7 @@ use tokio::sync::{OnceCell, Semaphore};
 use crate::{
 	auth::{ASSERTION_HEADER, Caller},
 	fault::{Fault, refuse},
+	memberships::Memberships,
 	vault::sha256,
 };
 
@@ -58,6 +59,7 @@ pub struct NyxId {
 	settings: Settings,
 	http: reqwest::Client,
 	answers: Option<Answers>,
+	pub memberships: Memberships,
 	keys: Keys,
 	/// One question at a time about one token.
 	asking: Mutex<HashMap<String, Question>>,
@@ -128,6 +130,21 @@ enum Answer {
 	Active { operator: bool },
 }
 
+#[derive(Deserialize)]
+pub struct Profile {
+	pub sub: String,
+	pub name: Option<String>,
+	pub org_memberships: Option<Vec<Belongs>>,
+}
+
+#[derive(Deserialize)]
+pub struct Belongs {
+	pub org_id: String,
+	pub role: OrganizationRole,
+	/// Only for a client that may see all organizations.
+	pub name: Option<String>,
+}
+
 /// NyxID did not answer.
 #[derive(Clone, Copy, Debug)]
 struct Silent;
@@ -145,9 +162,13 @@ impl From<Silent> for Fault {
 impl NyxId {
 	pub fn new(settings: Settings, valkey: Option<Valkey>) -> Result<Self, String> {
 		let http = reqwest::Client::builder().timeout(QUESTION).redirect(reqwest::redirect::Policy::none()).no_proxy();
+		let http = http.build().map_err(|_| "the HTTP client cannot start")?;
+		let client = (settings.client_id.clone(), settings.client_secret.clone());
+		let shared = valkey.clone().map(Answers::new);
 		Ok(Self {
+			memberships: Memberships::new(settings.url.clone(), client, http.clone(), shared),
 			settings,
-			http: http.build().map_err(|_| "the HTTP client cannot start")?,
+			http,
 			answers: valkey.map(Answers::new),
 			keys: Keys::default(),
 			asking: Mutex::default(),
@@ -177,20 +198,13 @@ impl NyxId {
 
 	/// What the person calls themselves, if NyxID says it now.
 	pub async fn name(&self, token: &str, subject: &str) -> Option<String> {
-		#[derive(Deserialize)]
-		struct Profile {
-			sub: String,
-			name: Option<String>,
-		}
-		let request = self.http.get(format!("{}/oauth/userinfo", self.settings.url)).bearer_auth(token);
-		let body = request.send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
-		serde_json::from_slice::<Profile>(&body).ok().filter(|profile| profile.sub == subject)?.name
+		self.profile(token, subject).await.ok()??.name
 	}
 
 	/// None before the first question.
 	pub fn contact(&self) -> Option<Contact> {
 		let heard = self.heard.lock().expect("no holder panics");
-		let silent = heard.silent.iter().flatten().min();
+		let silent = heard.silent.iter().flatten().copied().chain(self.memberships.silent_since()).min();
 		silent.map(|at| Contact::Silent(at.elapsed())).or(heard.answered.map(|at| Contact::Answered(at.elapsed())))
 	}
 
@@ -201,7 +215,12 @@ impl NyxId {
 	/// Asks both kinds of question if NyxID is thought to be away.
 	pub async fn ask_if_silent(&self) {
 		if self.away.load(Ordering::Relaxed) || !self.answers() {
-			let _ = tokio::join!(self.ask("guild-asks-if-nyxid-answers", ""), self.ask_keys());
+			let organizations = async {
+				if self.memberships.silent_since().is_some() {
+					let _ = self.memberships.probe().await;
+				}
+			};
+			let _ = tokio::join!(self.ask("guild-asks-if-nyxid-answers", ""), self.ask_keys(), organizations);
 		}
 	}
 
@@ -467,6 +486,27 @@ impl NyxId {
 
 	pub fn forget_keys(&self) {
 		self.keys.forgotten.fetch_add(1, Ordering::SeqCst);
+	}
+
+	/// What the person calls themselves, and their organizations if NyxID tells this client. `token` is
+	/// the person's own, and may be one that does not show a profile.
+	pub async fn profile(&self, token: &str, subject: &str) -> Result<Option<Profile>, Fault> {
+		let question = async {
+			let request = self.http.get(format!("{}/oauth/userinfo", self.settings.url)).bearer_auth(token);
+			let response = request.send().await.map_err(|_| Silent)?;
+			match response.status() {
+				reqwest::StatusCode::OK => {}
+				reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => return Ok(None),
+				_ => return Err(Silent),
+			}
+			let body = response.bytes().await.map_err(|_| Silent)?;
+			serde_json::from_slice::<Profile>(&body).map(Some).map_err(|_| Silent)
+		};
+		let profile = tokio::time::timeout(QUESTION, question).await.unwrap_or(Err(Silent))?;
+		if profile.as_ref().is_some_and(|profile| profile.sub != subject) {
+			return Err(refused("The profile is of someone else."));
+		}
+		Ok(profile)
 	}
 
 	/// Clears one user, or everything. Returns false if it must be tried again.

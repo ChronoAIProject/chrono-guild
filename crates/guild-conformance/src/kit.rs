@@ -100,6 +100,7 @@ impl Kit {
 
 	pub fn new_workspace(&self) -> CreateWorkspace {
 		CreateWorkspace {
+			organization_access: None,
 			owner: Owner::Person(self.person.0.subject.clone()),
 			name: "Conformance check".into(),
 			key_prefix: format!("C{}", &key().to_uppercase()[..8]),

@@ -32,13 +32,23 @@ pub enum Sight {
 		id: RuntimeId,
 		own: BTreeSet<String>,
 		scopes: Vec<Scope>,
+		/// Agents that it does not speak for now, because their owner has no access. The id of the runtime
+		/// itself stands for `workspace_read`.
+		withheld: BTreeSet<String>,
 	},
 }
 
 impl Sight {
+	pub fn withheld(&self) -> BTreeSet<String> {
+		match self {
+			Self::Everything => BTreeSet::new(),
+			Self::Runtime { withheld, .. } => withheld.clone(),
+		}
+	}
+
 	/// Hides an event that the caller may not see, and other runtimes' agents in an offer.
 	pub fn of(&self, doc: &EventDoc) -> Option<Event> {
-		let Self::Runtime { id, own, scopes } = self else { return Some(doc.event.clone()) };
+		let Self::Runtime { id, own, scopes, .. } = self else { return Some(doc.event.clone()) };
 		if !scopes.contains(&Scope::WorkspaceRead) && doc.visible_to.is_disjoint(own) {
 			return None;
 		}
@@ -114,9 +124,21 @@ impl Cx<'_> {
 	pub async fn sight_of_runtime(&mut self, connection: &Connection) -> Result<Sight, Fault> {
 		let agents = Query::default().is("runtime", within(&connection.workspace_id, &connection.runtime_id));
 		let agents: Vec<AgentDoc> = self.tx.find(agents).await?;
+		let id = connection.runtime_id.clone();
+		let mut withheld = self.without_access(&agents).await?;
 		let mut own: BTreeSet<String> = agents.into_iter().map(|d| d.agent.id.to_string()).collect();
-		own.insert(connection.runtime_id.to_string());
-		Ok(Sight::Runtime { id: connection.runtime_id.clone(), own, scopes: connection.scopes.clone() })
+		own.retain(|agent| !withheld.contains(agent));
+		own.insert(id.to_string());
+		let mut scopes = connection.scopes.clone();
+		let runtime: Option<RuntimeDoc> = self.tx.get(id.as_str()).await?;
+		let owner = self.owner_of(&connection.workspace_id).await?;
+		if let Some(RuntimeDoc { runtime, .. }) = runtime
+			&& !self.may_connect(&owner, &runtime)?
+		{
+			scopes.retain(|scope| *scope != Scope::WorkspaceRead);
+			withheld.insert(id.to_string());
+		}
+		Ok(Sight::Runtime { id, own, scopes, withheld })
 	}
 
 	pub async fn sight(&mut self, who: &Who) -> Result<Sight, Fault> {
@@ -124,7 +146,12 @@ impl Cx<'_> {
 			Who::Member(_) => Ok(Sight::Everything),
 			Who::Agent(agent, connection) => {
 				let own = BTreeSet::from([agent.id.to_string()]);
-				Ok(Sight::Runtime { id: connection.runtime_id.clone(), own, scopes: connection.scopes.clone() })
+				Ok(Sight::Runtime {
+					id: connection.runtime_id.clone(),
+					own,
+					scopes: connection.scopes.clone(),
+					withheld: BTreeSet::new(),
+				})
 			}
 			Who::Runtime(connection) => self.sight_of_runtime(connection).await,
 		}

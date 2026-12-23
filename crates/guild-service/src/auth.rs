@@ -3,9 +3,12 @@
 use axum::http::HeaderMap;
 use guild_contract::error::ErrorCode;
 
+#[cfg(feature = "mock")]
+use crate::nyxid::Belongs;
 use crate::{
 	fault::{Fault, refuse},
-	nyxid::NyxId,
+	memberships::Memberships,
+	nyxid::{NyxId, Profile},
 };
 
 pub const ASSERTION_HEADER: &str = "x-nyxid-identity-token";
@@ -34,7 +37,7 @@ pub enum Identity {
 	/// `Authorization: Bearer dev-service-<subject>` is a service account, and
 	/// `X-NyxID-Identity-Token: dev-<subject>` is what the NyxID proxy would add.
 	#[cfg(feature = "mock")]
-	Development,
+	Development(Box<Memberships>),
 }
 
 impl Identity {
@@ -43,7 +46,7 @@ impl Identity {
 			Self::NyxId(nyxid) => nyxid.verify(headers, changes).await,
 			Self::Nobody => Err(refuse(ErrorCode::Unauthenticated, "This process serves no requests.")),
 			#[cfg(feature = "mock")]
-			Self::Development => development(headers),
+			Self::Development(_) => development(headers),
 		}
 	}
 
@@ -52,7 +55,42 @@ impl Identity {
 			Self::NyxId(nyxid) => Some(nyxid),
 			Self::Nobody => None,
 			#[cfg(feature = "mock")]
-			Self::Development => None,
+			Self::Development(_) => None,
+		}
+	}
+
+	/// None for commands that serve no request.
+	pub fn memberships(&self) -> Option<&Memberships> {
+		match self {
+			Self::NyxId(nyxid) => Some(&nyxid.memberships),
+			Self::Nobody => None,
+			#[cfg(feature = "mock")]
+			Self::Development(memberships) => Some(memberships),
+		}
+	}
+
+	/// Of a signed-in person, by their own token.
+	pub async fn profile(&self, headers: &HeaderMap, subject: &str) -> Result<Option<Profile>, Fault> {
+		match self {
+			Self::NyxId(nyxid) => {
+				let token = headers.get("authorization").and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
+				match token {
+					Some(token) => nyxid.profile(token, subject).await,
+					None => Ok(None),
+				}
+			}
+			Self::Nobody => Ok(None),
+			#[cfg(feature = "mock")]
+			Self::Development(memberships) => {
+				let all = memberships.pretended(subject).into_iter();
+				let all =
+					all.map(|(org_id, role)| Belongs { name: Some(format!("Organization {org_id}")), org_id, role });
+				Ok(Some(Profile {
+					sub: subject.to_owned(),
+					name: Some(subject.to_owned()),
+					org_memberships: Some(all.collect()),
+				}))
+			}
 		}
 	}
 

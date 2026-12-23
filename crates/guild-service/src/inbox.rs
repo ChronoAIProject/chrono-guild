@@ -147,8 +147,9 @@ impl Cx<'_> {
 
 	/// Whether the person is still in the workspace of an entry.
 	async fn still_there(&mut self, subject: &str, workspace: &WorkspaceId) -> Result<bool, Fault> {
-		let member: Option<MemberDoc> = self.tx.get(&within(workspace, subject)).await?;
-		Ok(member.is_some_and(|doc| doc.member.active))
+		let Some(doc) = self.tx.get::<MemberDoc>(&within(workspace, subject)).await? else { return Ok(false) };
+		let owner = self.owner_of(workspace).await?;
+		Ok(self.here(&owner, doc.member)?.is_some())
 	}
 
 	async fn watch(&mut self, active: bool) -> Result<Reply, Fault> {

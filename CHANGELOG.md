@@ -49,6 +49,8 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - Narrower `access`, or another owner, now takes away the agent's work that is not allowed any more. Active runs on it end with `restart`. Before this, they went on, and queued work stayed on offer
 - `access: department` now lets people of the agent's departments start it, as the specification says. Before this, it worked like `owner`
 - The CMA guide uses the id of a share as `external_id`, never a profile id
+- Workspaces of organizations follow NyxID. An admin of the organization can create one, everyone in the organization can enter it unless `organization_access` is `invite_only`, and the role in NyxID limits the one in Guild. [Security](spec/security.md#organizations) has the rules. Until NyxID allows Guild the question, nothing changes. After that, whoever has no role in the organization loses access to its workspaces, also to existing ones
+- `getMyWorkspaces`, `findWorkspaces` and `recoverWorkspace` are new and served. `Workspace`, `CreateWorkspace` and `UpdateWorkspace` have `organization_access`. If you build a `CreateWorkspace` in Rust, add the field
 
 ## 1.0.0-draft.2
 

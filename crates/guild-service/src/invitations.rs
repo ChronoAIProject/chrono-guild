@@ -6,7 +6,7 @@ use guild_contract::{common::*, error::ErrorCode, ids::*, org::*};
 use crate::{
 	cx::{Cx, Reply},
 	docs::*,
-	fault::{Fault, refuse},
+	fault::{Fault, refuse, unavailable},
 	org::{forbidden, seat},
 	store::{Doc, Query},
 	teams::frozen,
@@ -143,37 +143,42 @@ async fn opened(cx: &mut Cx<'_>) -> Result<(InvitationDoc, Option<MemberDoc>), F
 	if link.token_hash != hash(&token) {
 		return Err(gone());
 	}
-	let maker = cx.member(&link.invitation.created_by).await?;
-	let works = maker.is_some_and(|maker| may_offer(&maker, link.invitation.role));
+	let maker = cx.member(&link.invitation.created_by).await?.ok_or_else(gone)?;
+	let (owner, subject) = (cx.workspace().workspace.owner.clone(), &cx.call().caller.subject);
+	cx.need([(&owner, maker.subject.as_str()), (&owner, subject.as_str())])?;
+	let works = cx.here(&owner, maker)?.is_some_and(|maker| may_offer(&maker, link.invitation.role));
 	if !works || cx.workspace().workspace.state != Lifecycle::Active {
 		return Err(gone());
 	}
-	let key = within(&cx.workspace_id(), &cx.call().caller.subject);
+	let key = within(&cx.workspace_id(), subject);
 	Ok((link, cx.tx.get(&key).await?))
 }
 
 pub async fn preview_invitation(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (link, existing) = opened(cx).await?;
+	let here = match existing {
+		Some(doc) => cx.here(&cx.workspace().workspace.owner, doc.member)?,
+		None => None,
+	};
 	let preview = InvitationPreview {
 		workspace_name: cx.workspace().workspace.name.clone(),
 		role: link.invitation.role,
 		expires_at: link.invitation.expires_at,
-		current_role: existing.map(|doc| doc.member).filter(|member| member.active).map(|member| member.role),
+		current_role: here.map(|member| member.role),
 	};
 	Reply::json(200, &preview)
 }
 
 pub async fn accept_invitation(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (link, existing) = opened(cx).await?;
+	let role = link.invitation.role;
+	let (owner, caller) = (&cx.workspace().workspace.owner, &cx.call().caller);
+	if matches!(owner, Owner::Organization(_)) && cx.standing(owner, &caller.subject)?.is_none() {
+		// Nobody gets in unchecked.
+		return Err(unavailable("Guild cannot check yet who belongs to this organization."));
+	}
 	if existing.as_ref().is_some_and(|doc| doc.member.active) {
 		return Err(refuse(ErrorCode::AlreadyExists, "You are in this workspace already."));
-	}
-	let role = link.invitation.role;
-	let caller = &cx.call().caller;
-	let maker = cx.member(&link.invitation.created_by).await?.ok_or_else(gone)?;
-	let maker_role = cx.role_ceiling(&maker.subject)?.map(|most| most.min(maker.role));
-	if !maker_role.is_some_and(|most| may_offer(&Member { role: most, ..maker }, role)) {
-		return Err(gone());
 	}
 	if cx.role_ceiling(&caller.subject)?.is_none_or(|most| most < role) {
 		return Err(forbidden("Your role in the organization does not allow this role here. Ask for another link."));

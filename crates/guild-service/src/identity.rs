@@ -135,8 +135,7 @@ async fn clear_some(app: &Shared, nyxid: &crate::nyxid::NyxId) -> Result<bool, F
 	let mut unfinished = cx.tx.find::<ClearDoc>(Query::default().is("unfinished", 1).limit(AT_ONCE)).await?;
 	let cleared = unfinished.iter().map(async |doc| match &doc.clear {
 		ClearIdentity::User(user) => nyxid.clear(Some(&user.0)).await,
-		// Nothing about organizations is remembered yet.
-		ClearIdentity::Organization(_) => true,
+		ClearIdentity::Organization(id) => nyxid.memberships.clear(&id.0).await,
 		ClearIdentity::Everything => nyxid.clear(None).await,
 	});
 	let cleared = futures_util::future::join_all(cleared).await;

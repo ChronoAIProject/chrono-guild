@@ -117,6 +117,122 @@
         "x-core": true
       }
     },
+    "/v1/me/workspaces": {
+      "get": {
+        "operationId": "getMyWorkspaces",
+        "tags": [
+          "Me"
+        ],
+        "summary": "List where the signed-in person can work",
+        "description": "Shows the workspaces that the person is in, and those of their organizations that they can enter. The names of organizations come from NyxID, which tells them only to clients that it approved. Any verified caller. Must be signed in as a person.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyWorkspaces"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/people/workspaces": {
+      "post": {
+        "operationId": "findWorkspaces",
+        "tags": [
+          "Me"
+        ],
+        "summary": "List where a named person can work",
+        "description": "For a product in which a person chooses a workspace, such as NyxID. It only reads. Guild checks every organization with NyxID and leaves out what the person cannot enter. Each call is counted in the audit records of platform administrators. A service account that this deployment lets ask about people.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoundWorkspaces"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindWorkspaces"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/me/inbox": {
       "get": {
         "operationId": "listInbox",
@@ -278,7 +394,7 @@
           "Workspaces"
         ],
         "summary": "Create a workspace",
-        "description": "For an organization, the caller must be a platform administrator, or an administrator of it where Guild can check that with NyxID. Any verified caller. Must be signed in as a person.",
+        "description": "For an organization, the caller must be an admin of it in NyxID, or a platform administrator. Any verified caller. Must be signed in as a person.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -531,6 +647,68 @@
                 "$ref": "#/components/schemas/UpdateWorkspace"
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/recover": {
+      "post": {
+        "operationId": "recoverWorkspace",
+        "tags": [
+          "Workspaces"
+        ],
+        "summary": "Take over a workspace of one's organization",
+        "description": "For when nobody who can answer for the workspace is left. The caller must be an admin of the organization in NyxID. They become an owner, also if they were removed before. If the escalation contact can no longer work here, the caller takes its place and gets its open asks. An admin of the organization in NyxID. Must be signed in as a person.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Member"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
           }
         }
       }
@@ -9758,6 +9936,218 @@
         "description": "Identifies a runtime: a product or machine that runs agents.",
         "pattern": "^rtm_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
+      "MyWorkspaces": {
+        "type": "object",
+        "properties": {
+          "subject": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the person calls themselves in NyxID."
+          },
+          "organizations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/MyOrganization"
+            },
+            "description": "The person's organizations in NyxID. Missing if NyxID does not tell this client."
+          },
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspacePlace"
+            },
+            "description": "Those that the person is in, and those of their organizations that they can enter."
+          }
+        },
+        "required": [
+          "subject",
+          "workspaces"
+        ],
+        "description": "Where a signed-in person can work."
+      },
+      "MyOrganization": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Missing if NyxID does not tell it to this client."
+          },
+          "role": {
+            "$ref": "#/components/schemas/OrganizationRole",
+            "description": "An `admin` can create a workspace for it."
+          }
+        },
+        "required": [
+          "id",
+          "role"
+        ]
+      },
+      "OrganizationRole": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "viewer",
+              "member",
+              "admin"
+            ]
+          }
+        ],
+        "description": "What NyxID says about a person in an organization."
+      },
+      "WorkspacePlace": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/Owner"
+          },
+          "state": {
+            "$ref": "#/components/schemas/Lifecycle"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "The role that they have there now, or get when they enter."
+          },
+          "entered": {
+            "type": "boolean",
+            "description": "False if they were never there. Any request to the workspace enters it."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "owner",
+          "state",
+          "role",
+          "entered"
+        ],
+        "description": "One workspace, as one person sees it before they enter."
+      },
+      "Owner": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "organization"
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "person"
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          }
+        ],
+        "description": "The organization or person that a workspace belongs to, by NyxID subject id."
+      },
+      "Lifecycle": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "active"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "archived",
+            "description": "Read-only. No new work starts."
+          }
+        ]
+      },
+      "FoundWorkspaces": {
+        "type": "object",
+        "properties": {
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspacePlace"
+            },
+            "description": "Those that the person can work in now, or enter."
+          },
+          "can_create_for": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The named organizations for which the person can create a workspace when they sign in to Guild."
+          }
+        },
+        "required": [
+          "workspaces",
+          "can_create_for"
+        ]
+      },
+      "FindWorkspaces": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "The person's NyxID subject id.",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "organization_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "maxItems": 100,
+            "default": []
+          }
+        },
+        "required": [
+          "subject"
+        ],
+        "description": "Asks for a person who is not the caller. Guild believes no role in it and checks each organization."
+      },
       "InboxState": {
         "type": "string",
         "enum": [
@@ -9968,6 +10358,17 @@
           "limits": {
             "$ref": "#/components/schemas/WorkspaceLimits"
           },
+          "organization_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrganizationAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for a workspace of an organization. If it is missing there, it is `invite_only`."
+          },
           "extensions": {
             "$ref": "#/components/schemas/Extensions"
           },
@@ -9998,62 +10399,6 @@
         "minimum": 1,
         "maximum": 9007199254740991,
         "description": "Rises by one on every change to a resource. Sent back in `If-Match`."
-      },
-      "Owner": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "const": "organization"
-              },
-              "id": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
-              }
-            },
-            "required": [
-              "type",
-              "id"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "const": "person"
-              },
-              "id": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
-              }
-            },
-            "required": [
-              "type",
-              "id"
-            ]
-          }
-        ],
-        "description": "The organization or person that a workspace belongs to, by NyxID subject id."
-      },
-      "Lifecycle": {
-        "oneOf": [
-          {
-            "type": "string",
-            "enum": [
-              "active"
-            ]
-          },
-          {
-            "type": "string",
-            "const": "archived",
-            "description": "Read-only. No new work starts."
-          }
-        ]
       },
       "WorkspaceLimits": {
         "type": "object",
@@ -10208,6 +10553,21 @@
         },
         "description": "The workspace's ceilings, and the window that its period limits use."
       },
+      "OrganizationAccess": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "invite_only",
+            "description": "Only whom an admin adds with `putMember`."
+          },
+          {
+            "type": "string",
+            "const": "members",
+            "description": "Everyone in the organization. A viewer there enters as `viewer`, and anyone else as `member`."
+          }
+        ],
+        "description": "How people of the organization get into its workspace."
+      },
       "Extensions": {
         "type": "object",
         "description": "Data that belongs to one product. Guild stores and returns it and never acts on it. Keys look like `example.com/name`. At most 16 KiB in total.",
@@ -10245,6 +10605,17 @@
             "$ref": "#/components/schemas/WorkspaceLimits",
             "default": {}
           },
+          "organization_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrganizationAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for an organization. The default is `members`."
+          },
           "extensions": {
             "$ref": "#/components/schemas/Extensions",
             "default": {}
@@ -10273,6 +10644,10 @@
             "description": "Replaces all limits.",
             "$ref": "#/components/schemas/WorkspaceLimits"
           },
+          "organization_access": {
+            "description": "Only for a workspace of an organization. Nobody who is in the workspace leaves because of it.",
+            "$ref": "#/components/schemas/OrganizationAccess"
+          },
           "state": {
             "$ref": "#/components/schemas/Lifecycle"
           },
@@ -10281,38 +10656,6 @@
             "$ref": "#/components/schemas/Extensions"
           }
         }
-      },
-      "MemberPage": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Member"
-            }
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
-          },
-          "as_of": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Sequence"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The workspace position read before this page. Stream events after it to miss nothing."
-          }
-        },
-        "required": [
-          "items"
-        ]
       },
       "Member": {
         "type": "object",
@@ -10349,6 +10692,38 @@
           "role",
           "active",
           "created_at"
+        ]
+      },
+      "MemberPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Member"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace position read before this page. Stream events after it to miss nothing."
+          }
+        },
+        "required": [
+          "items"
         ]
       },
       "PutMember": {

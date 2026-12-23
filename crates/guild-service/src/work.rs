@@ -733,8 +733,7 @@ impl Cx<'_> {
 		let id = match assignee {
 			Assignee::Department(id) => return self.open_department(id, field).await,
 			Assignee::Member(id) => {
-				let member = self.member(id).await?.filter(|m| m.active && m.role >= Role::Member);
-				return member.map(|_| ()).ok_or_else(missing);
+				return if self.able(id).await? { Ok(()) } else { Err(missing()) };
 			}
 			Assignee::Agent(id) => id,
 		};

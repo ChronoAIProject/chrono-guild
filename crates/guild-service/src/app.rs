@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+	collections::{BTreeSet, HashMap},
+	sync::Arc,
+};
 
 use guild_contract::{openapi, operation::OPERATIONS, runtime::Delivery, signing::Secret};
 use guild_valkey::{Limiter, Rate, Shards, Valkey};
@@ -28,6 +31,8 @@ pub struct App {
 	/// None if this deployment serves no web board.
 	pub board: Option<Board>,
 	pub keys: Keys,
+	/// Service accounts that may ask where a person can work.
+	pub directory_accounts: BTreeSet<String>,
 	/// Shared with NyxID. Without it, no NyxID event is accepted.
 	pub identity_secret: Option<String>,
 	pub push: PushPolicy,
@@ -86,6 +91,7 @@ impl App {
 			identity,
 			board: None,
 			keys,
+			directory_accounts: BTreeSet::new(),
 			identity_secret: None,
 			push,
 			fixed_signing_secret: None,

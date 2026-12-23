@@ -254,6 +254,7 @@ fn operations_for_a_person_never_act_for_an_agent() {
 		"updateRuntime",
 		"updateDepartment",
 		"updateWorkspace",
+		"recoverWorkspace",
 		"updateAgent",
 		"moveAgent",
 		"putAgentKey",

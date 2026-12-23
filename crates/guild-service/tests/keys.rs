@@ -50,6 +50,7 @@ fn with_master(mut settings: Vec<(&'static str, String)>) -> Vec<(&'static str, 
 
 fn workspace(key: &str) -> CreateWorkspace {
 	CreateWorkspace {
+		organization_access: None,
 		owner: Owner::Person("alice".into()),
 		name: "Test".into(),
 		key_prefix: format!("T{}", &key.to_uppercase()[..8]),

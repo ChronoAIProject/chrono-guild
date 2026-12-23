@@ -19,6 +19,7 @@ mod invitations;
 pub mod keys;
 pub mod kms;
 mod leaders;
+pub mod memberships;
 mod messages;
 mod meters;
 pub mod nyxid;

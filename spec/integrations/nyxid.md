@@ -11,7 +11,7 @@ NyxID has two roles. It is the identity provider for every Guild caller, and it 
 | NyxID | Guild | Notes |
 | --- | --- | --- |
 | Organization | Workspace owner | One organization can have several workspaces |
-| Organization member | Member | Guild keeps its own list. NyxID's role is a ceiling once Guild can read it. **Q2** |
+| Organization member | Member | Guild keeps its own list, and NyxID's role is a ceiling. See [Organization membership](#organization-membership) |
 | NyxBot, specialist | Agent, with `external_id` set to the lasting NyxID agent id, never a thread, turn or key | `owner` is the NyxID subject id of its person, or `workspace` if it belongs to the organization |
 | Assistant group | Department | A group is a conversation. A department is a standing team. Link them, do not merge them |
 | `GroupTask` | Work item | **Q6** |
@@ -52,8 +52,31 @@ Steps marked **core** make the first integration. A NyxBot can then take work, f
 14. **Register Guild as a service (core)** with its own audience, and as an OAuth client for the web board and the runner. **Q8**
 15. **Register Guild as a confidential OAuth client (core)** so that it can call `POST /oauth/introspect`. The endpoint exists. Guild uses it to check tokens, and asks again without any cache for each operation that needs a person.
 16. **Send an event when access is withdrawn (core).** See the next section.
-17. **Let Guild read organization membership.** **Q2**
+17. **Let Guild read organization membership.** See [Organization membership](#organization-membership).
 18. **Say who made a request, down to the agent (core for lasting identity).** **Q1**
+
+### Organization membership
+
+[Security](../security.md#organizations) says what Guild does with these answers. A setting on Guild's OAuth client, which only a platform administrator of NyxID can change, allows both.
+
+**The check.** `POST /oauth/organization-memberships` with the client's id and secret as HTTP Basic, and a JSON body.
+
+```json
+{"checks":[{"organization_id":"org_1","subject":"user_1"}]}
+```
+
+```json
+{"memberships":[{"organization_id":"org_1","subject":"user_1","role":"member"}]}
+```
+
+- One call has 1 to 100 checks. The answer has the same order and length
+- `role` is `admin`, `member`, `viewer` or `null`. `null` stands for every kind of absence and does not say which
+- The answer comes from the live record, not from a cache
+- `401 invalid_client` and `403` say that this client may not ask. `429` has `Retry-After`, and `503` says that the record cannot be read now. An error never means that someone has no role. Guild takes each of them for no answer
+
+**The person's own organizations.** With the scope `org_memberships:read`, UserInfo for an allowed client returns `org_memberships` with `org_id`, `role` and `name` of all active organizations. Guild shows them to the person and takes no right from them.
+
+**Choose a workspace in NyxID.** NyxID calls `findWorkspaces` with a service account that the deployment lists for it. It sends the person's subject id and up to 100 organization ids. It gets the workspaces that the person can work in, and the organizations for which they can create one. NyxID adds the names of the organizations. A person creates a workspace themselves on Guild's web board, so the dialog in NyxID links there.
 
 ### How a turn starts
 
@@ -138,7 +161,7 @@ NyxID has its own limits on hand-offs, event turns and turns at once. Keep them 
 
 | | Question | If nobody answers |
 | --- | --- | --- |
-| **Q2, membership** | Can a service account read one person's role in an organization? We propose the NyxID role as a ceiling: an admin can have any Guild role, a member at most `member`, a viewer at most `viewer` | Guild uses its own list alone. Only a platform administrator can create a workspace for an organization. Someone who leaves the organization must also be removed in Guild |
+| **Q2, membership** | Answered. NyxID builds the check and the setting that [Organization membership](#organization-membership) describes | Until the setting is on, Guild uses its own list alone, and only a platform administrator can create a workspace for an organization. Someone who leaves the organization must also be removed in Guild |
 | **Q4** | Should the Guild tools be built into the assistant, or come from Guild's OpenAPI document through a NyxID service? We prefer built in, because NyxID must add the headers that name the agent and the run | Guild publishes the document and builds no tools. Agents use core only |
 | **Q5** | Do assistant schedules stay in NyxID or move to Guild? We prefer personal reminders to stay and team work to move | Both exist. Guild imports nothing and never fires a NyxID schedule |
 | **Q6** | Will work items replace `GroupTask` in groups that use Guild? The same task must never run in both. We prefer one switch for each group | Guild does not read or copy group tasks. A task exists where it was created |

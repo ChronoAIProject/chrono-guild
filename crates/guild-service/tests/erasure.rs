@@ -486,6 +486,7 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	// Only Dora is in this one.
 	let [dora, svc] = [person(&guild, "dora"), client(&guild.url, "dev-service-svc")];
 	let hers = CreateWorkspace {
+		organization_access: None,
 		owner: Owner::Person("dora".into()),
 		name: "Dora's".into(),
 		key_prefix: "DD".into(),

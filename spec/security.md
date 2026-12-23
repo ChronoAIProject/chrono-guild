@@ -98,9 +98,48 @@ A platform administrator can make Guild forget one user, one organization or eve
 
 ## Organizations
 
-Guild keeps its own member list and roles. For a workspace that an organization owns, NyxID's membership is a second condition. The NyxID role is a ceiling. A NyxID admin can have any Guild role, a member at most `member`, and a viewer at most `viewer`. Someone who left the organization has no access, whatever Guild's list says.
+A workspace belongs to a person or to an organization in NyxID. For an organization, NyxID has a say beside Guild's own member list.
 
-The ceiling applies where Guild can read the membership, which is **Q2** in the NyxID guide. Without it, Guild uses its own list alone, an admin must also remove the person in Guild, and only a platform administrator can create a workspace for an organization.
+**The role in NyxID is a ceiling.** Guild takes the lower of the two roles.
+
+| Role in the organization | The most in Guild |
+| --- | --- |
+| `admin` | Any role |
+| `member` | `member` |
+| `viewer` | `viewer` |
+| None | No access |
+
+The ceiling holds for each request, open stream, list and inbox. It also holds for the person who owns an agent. If that person cannot be a `member`, the agent can do nothing in the workspace and hears nothing. Its calls get `403`, so its runtime stops the work. The same holds for a `private` runtime whose owner has no access. The member record stays, so everything works again when the role comes back. Events that passed in between are not sent later. A runtime finds the work that waits for its agents with `listWorkItems`, as after a restart.
+
+Guild moves nothing to someone else because of a lowered role. Work and questions that wait for this person stay with them until an admin gives them to someone else or removes the member.
+
+**Who creates a workspace.** An admin of the organization, or a platform administrator. A platform administrator who has no role in the organization cannot enter the workspace afterwards.
+
+**Who enters.** `organization_access` decides.
+
+| Value | Who can enter |
+| --- | --- |
+| `members`, the default for a new workspace | Everyone in the organization, with any request. They are stored as `member`, and the ceiling makes a viewer a `viewer`. A higher role needs an admin of the workspace |
+| `invite_only` | Whom an admin adds with `putMember`. A workspace without the field is `invite_only` |
+
+`putMember` refuses someone who has no role in the organization, and a role above their ceiling. Whoever an admin removed stays out until an admin adds them again.
+
+**When nobody can answer for it.** With `recoverWorkspace`, an admin of the organization becomes an owner at any time, also after an admin of the workspace removed them. If the escalation contact can no longer work there, the caller takes its place and gets its open questions. It writes an audit record.
+
+**How long an answer counts.** Guild asks NyxID with one call for up to 100 people, remembers each answer for less than 60 seconds, and forgets it when NyxID [says so](#when-access-is-withdrawn). A change to members, owners, connections, agents, keys or the workspace always asks again. If NyxID does not answer and nothing is remembered, Guild refuses with `identity_unavailable`. It never lets someone in without the answer, and never takes the silence for a removal. A workspace of a person needs none of this.
+
+**Before NyxID allows the question,** Guild's own list counts alone, and only a platform administrator creates workspaces for organizations. Guild asks once a minute whether this changed. After the first answer it never goes back to its own list, whatever happens to the permission.
+
+### Find a person's workspaces
+
+`getMyWorkspaces` shows a signed-in person their organizations and every workspace that they are in or can enter. It proves the person by their own access token.
+
+`findWorkspaces` answers the same question for a product that lets a person choose a workspace, such as NyxID. The product names the person, and nothing in the call proves them. So these rules apply.
+
+- Only the service accounts that the deployment lists for this may call it. Each call writes an audit record with the account and the person
+- It only reads. Nobody enters a workspace because of it, and it creates nothing
+- The product sends the organizations that it knows of. Guild asks NyxID about each one and leaves out those in which the person has no role
+- Whoever then uses a workspace is checked again, as on any request
 
 ## Untrusted text
 

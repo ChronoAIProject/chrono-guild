@@ -21,10 +21,14 @@ use crate::{
 	erasure::ERASED,
 	fault::{Fault, not_found, refuse},
 	invitations::{end_all, end_beyond},
+	memberships::{can_work, highest},
 	store::Query,
 	teams::{frozen, take},
 	work::clean_address,
 };
+
+/// More than any person looks through.
+const MOST_PLACES: usize = 1000;
 
 fn first() -> Revision {
 	Revision(1)
@@ -161,17 +165,88 @@ impl Cx<'_> {
 pub async fn get_me(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let caller = &cx.call().caller;
 	let members: Vec<MemberDoc> = cx.tx.find(Query::default().is("subject", caller.subject.as_str())).await?;
-	let mut memberships = Vec::new();
+	let mut all = Vec::new();
 	for MemberDoc { workspace_id, member } in members {
 		let workspace: Option<WorkspaceDoc> = cx.tx.get(workspace_id.as_str()).await?;
 		let workspace = workspace.ok_or_else(|| Fault::Internal("a member has no workspace".into()))?;
-		let workspace_name = workspace.workspace.name;
-		memberships.push(Membership { workspace_id, workspace_name, member_id: member.id, role: member.role });
+		all.push((workspace.workspace, member));
+	}
+	cx.need(all.iter().map(|(workspace, member)| (&workspace.owner, member.subject.as_str())))?;
+	let mut memberships = Vec::new();
+	for (workspace, member) in all {
+		if let Some(member) = cx.here(&workspace.owner, member)? {
+			let (workspace_id, workspace_name) = (workspace.id, workspace.name);
+			memberships.push(Membership { workspace_id, workspace_name, member_id: member.id, role: member.role });
+		}
 	}
 	let runtimes: Vec<RuntimeDoc> = cx.tx.find(Query::default().is("for", subject_key(&caller.subject))).await?;
 	let runtimes = runtimes.into_iter().map(|d| d.runtime.id).collect();
 	let (subject, person_present) = (caller.subject.clone(), caller.person_present);
 	Reply::json(200, &Me { subject, person_present, memberships, runtimes })
+}
+
+/// Where the person is a member, and what their organizations open to them.
+async fn places(cx: &mut Cx<'_>, subject: &str, organizations: &[String]) -> Result<Vec<WorkspacePlace>, Fault> {
+	let mut all: Vec<(Workspace, Option<Member>)> = Vec::new();
+	for MemberDoc { workspace_id, member } in cx.tx.find(Query::default().is("subject", subject)).await? {
+		let doc: Option<WorkspaceDoc> = cx.tx.get(workspace_id.as_str()).await?;
+		all.extend(doc.map(|doc| (doc.workspace, Some(member))));
+	}
+	if !organizations.is_empty() {
+		let theirs = Query::default().one_of("organization", organizations.iter().map(String::as_str));
+		for WorkspaceDoc { workspace, .. } in cx.tx.find(theirs.limit(MOST_PLACES)).await? {
+			// Whoever has a record is listed above, or was removed.
+			let open = workspace.organization_access == Some(OrganizationAccess::Members);
+			if open && cx.tx.get::<MemberDoc>(&within(&workspace.id, subject)).await?.is_none() {
+				all.push((workspace, None));
+			}
+		}
+	}
+	cx.need(all.iter().map(|(workspace, _)| (&workspace.owner, subject)))?;
+	let mut places = Vec::new();
+	for (workspace, member) in all {
+		let entered = member.is_some();
+		let role = match member {
+			Some(member) => cx.here(&workspace.owner, member)?.map(|member| member.role),
+			None => cx.standing(&workspace.owner, subject)?.and_then(highest).map(|most| most.min(Role::Member)),
+		};
+		let Workspace { id, name, owner, state, .. } = workspace;
+		places.extend(role.map(|role| WorkspacePlace { id, name, owner, state, role, entered }));
+	}
+	Ok(places)
+}
+
+pub async fn get_my_workspaces(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let call = cx.call();
+	let subject = call.caller.subject.clone();
+	let said = call.profile.as_ref().and_then(|profile| profile.org_memberships.as_ref());
+	let organizations = said.map(|all| {
+		let known = all.iter().filter(|one| one.role != OrganizationRole::Unknown);
+		known.map(|one| MyOrganization { id: one.org_id.clone(), name: one.name.clone(), role: one.role }).collect()
+	});
+	let organizations: Option<Vec<MyOrganization>> = organizations;
+	let ids: Vec<String> = organizations.iter().flatten().map(|one| one.id.clone()).collect();
+	let workspaces = places(cx, &subject, &ids).await?;
+	let name = call.profile.as_ref().and_then(|profile| profile.name.clone());
+	Reply::json(200, &MyWorkspaces { subject, name, organizations, workspaces })
+}
+
+pub async fn find_workspaces(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	if !cx.app.directory_accounts.contains(&cx.call().caller.subject) {
+		return Err(forbidden("This service account may not ask where people can work."));
+	}
+	let wanted: FindWorkspaces = cx.body()?;
+	cx.target = Some(wanted.subject.clone());
+	let owners: Vec<Owner> = wanted.organization_ids.iter().cloned().map(Owner::Organization).collect();
+	cx.need(owners.iter().map(|owner| (owner, wanted.subject.as_str())))?;
+	let mut can_create_for = Vec::new();
+	for (owner, id) in owners.iter().zip(&wanted.organization_ids) {
+		if cx.standing(owner, &wanted.subject)? == Some(Some(OrganizationRole::Admin)) && !can_create_for.contains(id) {
+			can_create_for.push(id.clone());
+		}
+	}
+	let workspaces = places(cx, &wanted.subject, &wanted.organization_ids).await?;
+	Reply::json(200, &FoundWorkspaces { workspaces, can_create_for })
 }
 
 pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -181,10 +256,17 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Owner::Person(id) if *id == subject => {}
 		Owner::Person(_) => return Err(forbidden("A person can create a workspace only for themselves.")),
 		Owner::Organization(_) if cx.call().caller.operator => {}
+		Owner::Organization(_) if cx.standing(&wanted.owner, &subject)? == Some(Some(OrganizationRole::Admin)) => {}
 		Owner::Organization(_) => {
-			return Err(forbidden("Only a platform administrator can create a workspace for an organization."));
+			let why = "Only an admin of the organization or a platform administrator can create a workspace for it.";
+			return Err(forbidden(why));
 		}
 	}
+	let organization_access = access_of(&wanted.owner, wanted.organization_access)?;
+	let organization_access = match &wanted.owner {
+		Owner::Organization(_) => Some(organization_access.unwrap_or(OrganizationAccess::Members)),
+		Owner::Person(_) => None,
+	};
 	let workspace_id: WorkspaceId = cx.id();
 	let member = Member {
 		id: cx.id(),
@@ -205,6 +287,7 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		escalation_contact: member.id.clone(),
 		spend_unit: wanted.spend_unit.unwrap_or_else(|| "usd".into()),
 		limits: wanted.limits,
+		organization_access,
 		extensions: wanted.extensions,
 		created_at: cx.time(),
 		updated_at: cx.time(),
@@ -221,6 +304,43 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let body = EventBody::WorkspaceCreated(WorkspaceChanged { change, state: Lifecycle::Active });
 	cx.emit(workspace_id.as_str(), nobody(), body).await?;
 	Reply::json(201, &workspace)
+}
+
+/// Only the workspace of an organization has this setting.
+fn access_of(owner: &Owner, wanted: Option<OrganizationAccess>) -> Result<Option<OrganizationAccess>, Fault> {
+	if wanted.is_some() && !matches!(owner, Owner::Organization(_)) {
+		return Err(Fault::field("/organization_access", "is only for a workspace of an organization"));
+	}
+	Ok(wanted)
+}
+
+/// Someone who answers for the organization becomes an owner, whatever happened to the others.
+pub async fn recover_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.load_workspace(cx.segment("workspace_id")).await?;
+	let subject = cx.call().caller.subject.clone();
+	let workspace = cx.workspace().workspace.clone();
+	match cx.standing(&workspace.owner, &subject)?.flatten() {
+		Some(OrganizationRole::Admin) => {}
+		Some(_) => return Err(forbidden("Only an admin of the organization can do this.")),
+		None => return Err(not_found()),
+	}
+	let doc: Option<MemberDoc> = cx.tx.get(&within(&workspace.id, &subject)).await?;
+	let member = match doc {
+		Some(doc) if doc.member.active && doc.member.role == Role::Owner => doc.member,
+		had => {
+			let known = had.as_ref().map(|doc| doc.member.display_name.clone());
+			let name = known.or_else(|| cx.call().caller.name.clone()).unwrap_or_else(|| subject.clone());
+			seat(cx, had, subject, PutMember { display_name: name, role: Role::Owner }).await?
+		}
+	};
+	cx.actor = Actor::Member(member.id.clone());
+	let contact = workspace.escalation_contact;
+	if !cx.able(&contact).await? {
+		cx.change_workspace().workspace.escalation_contact = member.id.clone();
+		workspace_changed(cx, &["escalation_contact"]).await?;
+		cx.pass_on_asks(contact.as_str()).await?;
+	}
+	Reply::json(200, &member)
 }
 
 pub async fn get_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -249,11 +369,19 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	cx.if_match(old.revision)?;
 	frozen(old.state, wanted.state, "workspace")?;
-	if let Some(contact) = &wanted.escalation_contact {
-		cx.present(&Party::Member(contact.clone()), "/escalation_contact").await?;
+	if let Some(contact) = &wanted.escalation_contact
+		&& !cx.able(contact).await?
+	{
+		return Err(Fault::field("/escalation_contact", "is not an active agent or member of this workspace"));
 	}
+	access_of(&cx.workspace().workspace.owner, wanted.organization_access)?;
 	let mut changed = cx.workspace().workspace.clone();
-	let fields = take!(wanted into changed, name escalation_contact limits state extensions);
+	let access = wanted.organization_access.filter(|new| Some(*new) != changed.organization_access);
+	let mut fields = take!(wanted into changed, name escalation_contact limits state extensions);
+	if access.is_some() {
+		changed.organization_access = access;
+		fields.push("organization_access");
+	}
 	if !fields.is_empty() {
 		cx.change_workspace().workspace = changed;
 		cx.changed_fields.extend(fields.iter().map(|f| (*f).to_owned()));
@@ -299,6 +427,9 @@ pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let key = within(&cx.workspace_id(), &subject);
 	let existing: Option<MemberDoc> = cx.tx.get(&key).await?;
 	let held = existing.as_ref().filter(|d| d.member.active).map(|d| d.member.role);
+	if held.is_none_or(|held| wanted.role > held) {
+		cx.may_get(&subject, wanted.role)?;
+	}
 	if caller.role != Role::Owner && (wanted.role == Role::Owner || held == Some(Role::Owner)) {
 		return Err(forbidden("Only an owner may grant or remove `owner`."));
 	}
@@ -423,9 +554,12 @@ pub async fn get_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 async fn shares_workspace(cx: &mut Cx<'_>, runtime: &RuntimeId, subject: &str) -> Result<bool, Fault> {
 	let connections: Vec<ConnectionDoc> = cx.tx.find(Query::default().is("runtime", runtime.as_str())).await?;
 	for doc in connections {
-		let member: Option<MemberDoc> = cx.tx.get(&within(&doc.connection.workspace_id, subject)).await?;
-		if member.is_some_and(|d| d.member.active) {
-			return Ok(true);
+		let workspace = doc.connection.workspace_id;
+		if let Some(member) = cx.tx.get::<MemberDoc>(&within(&workspace, subject)).await? {
+			let owner = cx.owner_of(&workspace).await?;
+			if cx.here(&owner, member.member)?.is_some() {
+				return Ok(true);
+			}
 		}
 	}
 	Ok(false)
@@ -486,6 +620,9 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if runtime.visibility == RuntimeVisibility::Private {
 		let owner: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), &runtime.owner_subject)).await?;
 		owner.filter(|d| d.member.active).ok_or_else(not_found)?;
+		if !cx.may_connect(&cx.workspace().workspace.owner, &runtime)? {
+			return Err(not_found());
+		}
 	}
 	let old: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), &runtime_id)).await?;
 	if let Some(old) = old.as_ref().filter(|d| d.connected && d.connection.scopes == wanted.scopes) {
@@ -661,8 +798,15 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		NewAgentOwner::Person(subject) => {
 			let member: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), &subject)).await?;
 			let member = member.filter(|d| d.member.active);
-			let member = member.ok_or_else(|| Fault::field("/owner/id", "is not an active member"))?;
-			AgentOwner::Member(member.member.id)
+			let member = member.ok_or_else(|| Fault::field("/owner/id", "is not an active member"))?.member;
+			// An agent can be withdrawn, whatever happened to its owner.
+			if wanted.state != Some(AgentState::Archived)
+				&& let Some(held) = cx.standing(&cx.workspace().workspace.owner, &subject)?
+				&& !can_work(held)
+			{
+				return Err(Fault::field("/owner/id", "may not work here, by their role in the organization"));
+			}
+			AgentOwner::Member(member.id)
 		}
 	};
 	let external_id = cx.segment("external_id").to_owned();

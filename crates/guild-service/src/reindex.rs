@@ -26,6 +26,7 @@ pub async fn watch_old_documents(app: Shared) {
 			tick.reset_after(std::time::Duration::from_secs(1));
 			continue;
 		}
+		report("search fields of workspaces", all::<WorkspaceDoc>(&app, WORKSPACES_VERSION).await);
 		report("search fields of members", all::<MemberDoc>(&app, MEMBERS_VERSION).await);
 		report("search fields of work items", all::<ItemDoc>(&app, ITEMS_VERSION).await);
 		report("search fields of asks", all::<AskDoc>(&app, ASKS_VERSION).await);

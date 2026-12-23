@@ -787,6 +787,7 @@ impl Office {
 		limits: WorkspaceLimits,
 	) -> Outcome<Self> {
 		let wanted = CreateWorkspace {
+			organization_access: None,
 			owner: Owner::Person("alice".into()),
 			name: "Test".into(),
 			key_prefix: format!("T{}", &random().to_uppercase()[..8]),
@@ -933,7 +934,9 @@ pub async fn check_records(guild: &Guild) -> Outcome {
 	let [workspaces, agents, items, runs, events] =
 		guild.snapshot(["workspaces", "agents", "work_items", "runs", "events"]).await?;
 	let now = jiff::Timestamp::now().as_millisecond();
-	check_order(guild, &workspaces[0], &events).await?;
+	for workspace in &workspaces {
+		check_order(guild, workspace, &events).await?;
+	}
 	let by_id = |docs: &[Value], part: &str| -> BTreeMap<String, Value> {
 		docs.iter().map(|d| (d[part]["id"].as_str().unwrap().to_owned(), d.clone())).collect()
 	};
@@ -970,7 +973,9 @@ pub async fn check_records(guild: &Guild) -> Outcome {
 		// The service looks for due starts every 250 ms, so one that is due now may still be held.
 		let due = (now - 1000..=now).contains(&starts);
 		let early = starts > now || (due && holds.contains(&"not_before"));
-		let agent = &by_agent[item["assignee"]["id"].as_str().unwrap()]["agent"];
+		// Only an agent has a capacity.
+		let Some(agent) = item["assignee"]["id"].as_str().and_then(|id| by_agent.get(id)) else { continue };
+		let agent = &agent["agent"];
 		let full = agent["active_runs"].as_u64() >= agent["max_concurrent_runs"].as_u64();
 		let expected: Vec<&str> = [(blocked, "blocked"), (early, "not_before"), (full, "capacity")]
 			.into_iter()
@@ -986,12 +991,16 @@ pub async fn check_records(guild: &Guild) -> Outcome {
 pub async fn check_order(guild: &Guild, workspace: &Value, events: &[Value]) -> Outcome {
 	let sequence = |event: &Value| event["event"]["sequence"].as_str().unwrap().parse::<u64>().unwrap();
 	let counter = workspace["sequence"].as_u64().unwrap();
-	if events.iter().map(sequence).eq(1..=counter) {
+	let events: Vec<&Value> =
+		events.iter().filter(|event| event["event"]["workspaceid"] == workspace["workspace"]["id"]).collect();
+	if events.iter().copied().map(sequence).eq(1..=counter) {
 		return Ok(());
 	}
-	let had: BTreeSet<u64> = events.iter().map(sequence).collect();
+	let had: BTreeSet<u64> = events.iter().copied().map(sequence).collect();
 	tokio::time::sleep(Duration::from_secs(5)).await;
-	let later: BTreeSet<u64> = guild.all("events").await?.iter().map(sequence).collect();
+	let later = guild.all("events").await?;
+	let later = later.iter().filter(|event| event["event"]["workspaceid"] == workspace["workspace"]["id"]);
+	let later: BTreeSet<u64> = later.map(sequence).collect();
 	let missing: Vec<_> = (1..=counter).filter(|n| !had.contains(n)).map(|n| (n, later.contains(&n))).collect();
 	let beyond: Vec<_> = had.range(counter + 1..).collect();
 	Err(format!("the order has a gap. Counter {counter}, missing (and there 5 s later) {missing:?}, beyond {beyond:?}")

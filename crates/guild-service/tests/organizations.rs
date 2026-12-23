@@ -1,0 +1,611 @@
+//! Workspaces that belong to an organization in NyxID. Its roles there limit what people can do here.
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use guild_client::{
+	Client,
+	contract::{common::*, error::ErrorCode, inbox::InboxQuery, operation::EventQuery, org::*, runtime::*, work::*},
+};
+use serde_json::json;
+use support::{nyxid::NyxId, *};
+
+const ORG: &str = "org-north";
+
+fn code<T: std::fmt::Debug>(outcome: Result<T, guild_client::Error>) -> Option<ErrorCode> {
+	outcome.unwrap_err().code()
+}
+
+fn wanted(owner: Owner) -> CreateWorkspace {
+	CreateWorkspace {
+		organization_access: None,
+		owner,
+		name: "North".into(),
+		key_prefix: format!("T{}", &random().to_uppercase()[..8]),
+		spend_unit: None,
+		limits: WorkspaceLimits::default(),
+		extensions: Default::default(),
+	}
+}
+
+fn member(role: Role) -> PutMember {
+	PutMember { display_name: "someone".into(), role }
+}
+
+struct Setup {
+	nyxid: NyxId,
+	guild: Guild,
+	/// Ann made it, as an admin of the organization.
+	workspace: Workspace,
+}
+
+impl Setup {
+	/// Ann is an admin, Bob a member and Vic a viewer. Eve is not in the organization.
+	async fn new(replicas: usize) -> Outcome<Self> {
+		let nyxid = NyxId::start().await?;
+		nyxid.allow_roles(true);
+		for (who, role) in [("ann", "admin"), ("bob", "member"), ("vic", "viewer")] {
+			nyxid.set_role(ORG, who, Some(role));
+		}
+		let mut guild = Guild::serve(&nyxid).await?;
+		guild.settings.push(("GUILD_NYXID_SERVICE_ACCOUNTS", "robot,directory".into()));
+		guild.settings.push(("GUILD_NYXID_DIRECTORY_ACCOUNTS", "directory".into()));
+		for _ in 0..replicas {
+			guild.add().await?;
+		}
+		let ann = client(&guild.url, &nyxid.person("ann"));
+		let owner = Owner::Organization(ORG.into());
+		// A replica finds out soon after its start that NyxID answers.
+		let workspace = until("an admin of the organization can create a workspace", 30, async || {
+			match ann.create_workspace(&wanted(owner.clone()), &random()).await {
+				Ok(made) => Ok(Some(made)),
+				Err(error) if matches!(error.code(), Some(ErrorCode::Forbidden | ErrorCode::IdentityUnavailable)) => {
+					Ok(None)
+				}
+				Err(error) => Err(error.into()),
+			}
+		})
+		.await?;
+		for replica in &guild.replicas {
+			let bob = client(&replica.url, &nyxid.person("bob"));
+			let id = &workspace.id;
+			until("every replica follows NyxID", 30, async || Ok(bob.get_workspace(id).await.ok())).await?;
+		}
+		Ok(Self { nyxid, guild, workspace })
+	}
+
+	fn person(&self, name: &str) -> Client {
+		client(&self.guild.url, &self.nyxid.person(name))
+	}
+
+	/// The role changes, and NyxID says so.
+	async fn change(&self, who: &str, role: Option<&str>) -> Outcome {
+		self.nyxid.set_role(ORG, who, role);
+		let what = if role.is_some() { "role_changed" } else { "removed" };
+		let (kind, data) = (format!("organization_member.{what}"), json!({ "organization_id": ORG, "user_id": who }));
+		let status = self.nyxid.tell(&self.guild.url, &kind, data).await?;
+		assert_eq!(status, 204);
+		Ok(())
+	}
+
+	async fn role_of(&self, name: &str) -> Outcome<Option<Role>> {
+		self.role_at(&self.person(name)).await
+	}
+
+	async fn role_at(&self, person: &Client) -> Outcome<Option<Role>> {
+		let me = person.get_me().await?;
+		Ok(me.memberships.into_iter().find(|one| one.workspace_id == self.workspace.id).map(|one| one.role))
+	}
+
+	/// Each replica may keep an answer in memory for 2 seconds, so all of them have to say it.
+	async fn has_role(&self, name: &str, role: Option<Role>) -> Outcome {
+		for replica in &self.guild.replicas {
+			let person = client(&replica.url, &self.nyxid.person(name));
+			let look = async || Ok((self.role_at(&person).await? == role).then_some(()));
+			until(&format!("{name} has the role {role:?}"), 10, look).await?;
+		}
+		Ok(())
+	}
+
+	/// A runtime of the organization with one agent of Bob, to which everyone may give work.
+	async fn robot(&self) -> Outcome<(Client, Runtime, Agent)> {
+		let (ann, robot) = (self.person("ann"), client(&self.guild.url, &self.nyxid.service("robot")));
+		self.nyxid.make_operator("root");
+		let runtime = CreateRuntime {
+			name: "Robots".into(),
+			principal: Some("robot".into()),
+			visibility: Some(RuntimeVisibility::Public),
+			delivery: Delivery::Stream,
+		};
+		let runtime = self.person("root").create_runtime(&runtime, &random()).await?.runtime;
+		let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+		ann.put_connection(&self.workspace.id, &runtime.id, &scopes).await?;
+		let agent = robot.put_agent(&self.workspace.id, &runtime.id, "helper", &agent_of("bob")).await?;
+		Ok((robot, runtime, agent))
+	}
+
+	async fn clean(self) -> Outcome {
+		self.guild.clean().await
+	}
+}
+
+fn agent_of(person: &str) -> PutAgent {
+	PutAgent {
+		name: "helper".into(),
+		description: String::new(),
+		owner: NewAgentOwner::Person(person.into()),
+		access: Some(AgentAccess::Workspace),
+		state: None,
+		max_concurrent_runs: Some(9),
+		capabilities: vec![],
+		skills: vec![],
+		resources: vec![],
+		extensions: Default::default(),
+	}
+}
+
+fn task(assignee: Option<Assignee>) -> CreateWorkItem {
+	let mut task = serde_json::from_value::<CreateWorkItem>(json!({ "title": "Test", "goal": "Hold", "start": true }));
+	task.as_mut().expect("the fields that a work item needs").assignee = assignee;
+	task.expect("it was just read")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn people_enter_and_act_by_their_role_in_the_organization() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, guild) = (&setup.workspace.id, &setup.guild);
+	let [ann, bob, vic, eve] = ["ann", "bob", "vic", "eve"].map(|name| setup.person(name));
+	assert_eq!(setup.workspace.organization_access, Some(OrganizationAccess::Members));
+
+	let place =
+		|mine: &MyWorkspaces| mine.workspaces.iter().find(|one| one.id == *id).map(|one| (one.role, one.entered));
+	let before = vic.get_my_workspaces().await?;
+	assert_eq!((place(&before), before.name.as_deref()), (Some((Role::Viewer, false)), Some("Vic")));
+	let theirs = before.organizations.expect("NyxID tells this client");
+	let north = MyOrganization { id: ORG.into(), name: Some("The org-north".into()), role: OrganizationRole::Viewer };
+	assert_eq!(theirs, [north]);
+
+	vic.get_workspace(id).await?;
+	assert_eq!(place(&vic.get_my_workspaces().await?), Some((Role::Viewer, true)));
+	assert_eq!(code(vic.create_work_item(id, &task(None), &random()).await), Some(ErrorCode::Forbidden));
+	bob.create_work_item(id, &task(None), &random()).await?;
+	let new = PutMember { display_name: "Zed".into(), role: Role::Viewer };
+	assert_eq!(code(bob.put_member(id, "zed", &new).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(eve.get_workspace(id).await), Some(ErrorCode::NotFound));
+	assert_eq!(place(&eve.get_my_workspaces().await?), None);
+
+	// A role in Guild never goes above the one in the organization.
+	assert_eq!(code(ann.put_member(id, "bob", &member(Role::Admin)).await), Some(ErrorCode::InvalidRequest));
+	assert_eq!(code(ann.put_member(id, "eve", &member(Role::Viewer)).await), Some(ErrorCode::InvalidRequest));
+	setup.nyxid.set_role(ORG, "van", Some("viewer"));
+	assert_eq!(code(ann.put_member(id, "van", &member(Role::Member)).await), Some(ErrorCode::InvalidRequest));
+	assert_eq!(code(ann.put_member(id, "vic", &member(Role::Admin)).await), Some(ErrorCode::InvalidRequest));
+	ann.put_member(id, "bob", &member(Role::Viewer)).await?;
+	assert_eq!(setup.role_of("bob").await?, Some(Role::Viewer), "a lower role in Guild counts");
+
+	for person in [&bob, &vic, &eve] {
+		let own = person.create_workspace(&wanted(Owner::Organization(ORG.into())), &random()).await;
+		assert_eq!(code(own), Some(ErrorCode::Forbidden));
+	}
+	setup.nyxid.make_operator("root");
+	setup.person("root").create_workspace(&wanted(Owner::Organization("org-south".into())), &random()).await?;
+
+	// Nobody asks about a workspace of a person, and it has no such setting.
+	let asked = setup.nyxid.checks().len();
+	let own = eve.create_workspace(&wanted(Owner::Person("eve".into())), &random()).await?;
+	eve.get_workspace(&own.id).await?;
+	eve.put_member(&own.id, "bob", &member(Role::Admin)).await?;
+	assert_eq!((setup.nyxid.checks().len(), own.organization_access), (asked, None));
+	let open = OrganizationAccess::Members;
+	let odd = CreateWorkspace { organization_access: Some(open), ..wanted(Owner::Person("eve".into())) };
+	assert_eq!(code(eve.create_workspace(&odd, &random()).await), Some(ErrorCode::InvalidRequest));
+	let odd = UpdateWorkspace { organization_access: Some(open), ..Default::default() };
+	let refused = eve.update_workspace(&own.id, own.revision, &odd, &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::InvalidRequest));
+	check_records(guild).await?;
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_role_counts_at_once_with_an_event_and_within_a_minute_without() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let id = &setup.workspace.id;
+	let bob = setup.person("bob");
+	let first = bob.get_me().await?.memberships.remove(0).member_id;
+	setup.change("bob", Some("viewer")).await?;
+	setup.has_role("bob", Some(Role::Viewer)).await?;
+	assert_eq!(code(bob.create_work_item(id, &task(None), &random()).await), Some(ErrorCode::Forbidden));
+	setup.change("bob", None).await?;
+	setup.has_role("bob", None).await?;
+	assert_eq!(code(bob.get_workspace(id).await), Some(ErrorCode::NotFound));
+	let listed = setup.person("ann").list_members(id, &PageQuery::default()).await?;
+	assert!(listed.items.iter().any(|one| one.id == first && one.active), "the record stays");
+	setup.change("bob", Some("member")).await?;
+	setup.has_role("bob", Some(Role::Member)).await?;
+	assert_eq!(bob.get_me().await?.memberships.remove(0).member_id, first);
+
+	// NyxID's event got lost.
+	setup.nyxid.set_role(ORG, "bob", None);
+	let changed = Instant::now();
+	until("the role counts without an event", 70, async || {
+		let answers = futures_util::future::join_all(
+			setup
+				.guild
+				.replicas
+				.iter()
+				.map(async |replica| client(&replica.url, &setup.nyxid.person("bob")).get_workspace(id).await),
+		);
+		Ok(answers.await.iter().all(Result::is_err).then_some(()))
+	})
+	.await?;
+	assert!(changed.elapsed() < Duration::from_secs(60), "it took {:?}", changed.elapsed());
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_streams_follow_the_role() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	let [ann, bob] = ["ann", "bob"].map(|name| setup.person(name));
+	let (robot, runtime, agent) = setup.robot().await?;
+	let mut watching = bob.stream_events(id, &EventQuery::default()).await?;
+	let mut working = robot.stream_runtime_events(&runtime.id).await?;
+	let to_agent = task(Some(Assignee::Agent(agent.id.clone())));
+	let seen = ann.create_work_item(id, &to_agent, &random()).await?;
+	for stream in [&mut watching, &mut working] {
+		while next(stream, 20).await?.ok_or("it ended")?.subject != seen.id.as_str() {}
+	}
+
+	setup.change("bob", None).await?;
+	setup.has_role("bob", None).await?;
+	// A stream looks again after 4 seconds.
+	tokio::time::sleep(Duration::from_secs(5)).await;
+	let hidden = ann.create_work_item(id, &to_agent, &random()).await?;
+	while let Some(event) = next(&mut watching, 40).await? {
+		assert_ne!(event.subject, hidden.id.as_str(), "someone who left still reads");
+	}
+	let worker = robot.as_agent(&agent.id);
+	let refused = worker.claim_work_item(id, &hidden.id, &claim(None), &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::Forbidden));
+
+	setup.change("bob", Some("member")).await?;
+	setup.has_role("bob", Some(Role::Member)).await?;
+	tokio::time::sleep(Duration::from_secs(5)).await;
+	let later = ann.create_work_item(id, &to_agent, &random()).await?;
+	loop {
+		let event = next(&mut working, 40).await?.ok_or("the stream of the runtime ended")?;
+		assert_ne!(event.subject, hidden.id.as_str(), "the agent of someone who left still hears of work");
+		if event.subject == later.id.as_str() {
+			break;
+		}
+	}
+	worker.claim_work_item(id, &hidden.id, &claim(None), &random()).await?;
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silence_of_nyxid_lets_nobody_in_and_takes_nothing_away() -> Outcome {
+	let mut setup = Setup::new(1).await?;
+	let id = setup.workspace.id.clone();
+	let [ann, bob, eve] = ["ann", "bob", "eve"].map(|name| setup.person(name));
+	let own = eve.create_workspace(&wanted(Owner::Person("eve".into())), &random()).await?;
+	let mut watching = bob.stream_events(&id, &EventQuery::default()).await?;
+	bob.get_workspace(&id).await?;
+	setup.nyxid.silence_organizations(true);
+	// What it said a moment ago still counts for reading, but nobody gets new rights on it.
+	bob.get_workspace(&id).await?;
+	let refused = ann.put_member(&id, "bob", &member(Role::Viewer)).await;
+	assert_eq!(code(refused), Some(ErrorCode::IdentityUnavailable));
+	setup.change("bob", Some("member")).await?;
+	let silent = async || match bob.get_workspace(&id).await {
+		Ok(_) => Ok(None),
+		Err(error) => Ok(Some(error.code())),
+	};
+	assert_eq!(until("the old answer is cleared", 10, silent).await?, Some(ErrorCode::IdentityUnavailable));
+	eve.get_workspace(&own.id).await?;
+	assert_eq!(code(bob.get_me().await), Some(ErrorCode::IdentityUnavailable));
+
+	// A replica that starts now also knows that NyxID has a say.
+	setup.guild.add().await?;
+	let newest = client(&setup.guild.replicas[1].url, &setup.nyxid.person("bob"));
+	for _ in 0..20 {
+		assert_eq!(code(newest.get_workspace(&id).await), Some(ErrorCode::IdentityUnavailable));
+		tokio::time::sleep(Duration::from_millis(300)).await;
+	}
+
+	setup.nyxid.silence_organizations(false);
+	bob.get_workspace(&id).await?;
+	let made = bob.create_work_item(&id, &task(None), &random()).await?;
+	while next(&mut watching, 40).await?.ok_or("the stream ended with NyxID's silence")?.subject != made.id.as_str() {}
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_nyxids_approval_the_old_rule_holds() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	nyxid.set_role(ORG, "ann", Some("admin"));
+	nyxid.make_operator("root");
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.add().await?;
+	let [ann, root] = ["ann", "root"].map(|name| client(&guild.url, &nyxid.person(name)));
+	let north = || wanted(Owner::Organization(ORG.into()));
+	until("the replica says that nobody is asked", 20, async || {
+		Ok((guild.logged("does not tell this client who belongs to an organization") > 0).then_some(()))
+	})
+	.await?;
+	assert_eq!(code(ann.create_workspace(&north(), &random()).await), Some(ErrorCode::Forbidden));
+	let made = root.create_workspace(&north(), &random()).await?;
+	assert_eq!(code(ann.get_workspace(&made.id).await), Some(ErrorCode::NotFound));
+	root.put_member(&made.id, "ann", &member(Role::Admin)).await?;
+	ann.get_workspace(&made.id).await?;
+	assert!(ann.get_my_workspaces().await?.organizations.is_none());
+
+	nyxid.allow_roles(true);
+	until("Guild notices the approval", 100, async || Ok(ann.create_workspace(&north(), &random()).await.ok())).await?;
+	assert_eq!(code(root.get_workspace(&made.id).await), Some(ErrorCode::NotFound), "Guild's list counts alone");
+	// It never goes back. Whoever took the approval away did not say that everyone may come in.
+	nyxid.allow_roles(false);
+	until("the last answers end", 70, async || match ann.get_workspace(&made.id).await {
+		Ok(_) => Ok(None),
+		Err(error) if error.code() == Some(ErrorCode::IdentityUnavailable) => Ok(Some(())),
+		Err(error) => Err(error.into()),
+	})
+	.await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_an_admin_removed_stays_out() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	let [ann, bob, cat] = ["ann", "bob", "cat"].map(|name| setup.person(name));
+	let first = bob.get_me().await?.memberships.remove(0).member_id;
+	ann.remove_member(id, "bob").await?;
+	assert_eq!(code(bob.get_workspace(id).await), Some(ErrorCode::NotFound));
+	assert!(bob.get_my_workspaces().await?.workspaces.is_empty());
+	let back = ann.put_member(id, "bob", &member(Role::Member)).await?;
+	assert_eq!(back.id, first);
+	bob.get_workspace(id).await?;
+
+	let closed = UpdateWorkspace { organization_access: Some(OrganizationAccess::InviteOnly), ..Default::default() };
+	let now = ann.get_workspace(id).await?.revision;
+	ann.update_workspace(id, now, &closed, &random()).await?;
+	setup.nyxid.set_role(ORG, "cat", Some("member"));
+	assert_eq!(code(cat.get_workspace(id).await), Some(ErrorCode::NotFound));
+	bob.get_workspace(id).await?;
+	ann.put_member(id, "cat", &member(Role::Member)).await?;
+	cat.get_workspace(id).await?;
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_of_the_organization_can_always_take_over() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	let [ann, bob, dora, eve] = ["ann", "bob", "dora", "eve"].map(|name| setup.person(name));
+	// Something waits for Ann, and then she is gone.
+	let made = ann.create_work_item(id, &task(None), &random()).await?;
+	let to = json!({ "type": "member", "id": setup.workspace.escalation_contact });
+	let ask = serde_json::from_value(json!({ "to": to, "text": "Which one?" }))?;
+	let ask = bob.create_ask(id, &made.id, &ask, &random()).await?;
+	assert_eq!(ann.list_inbox(&InboxQuery::default()).await?.items.len(), 1);
+	setup.change("ann", None).await?;
+	setup.has_role("ann", None).await?;
+	assert_eq!(ann.list_inbox(&InboxQuery::default()).await?.items, [], "an inbox does not outlast the access");
+	setup.nyxid.set_role(ORG, "dora", Some("admin"));
+	assert_eq!(code(bob.recover_workspace(id).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(eve.recover_workspace(id).await), Some(ErrorCode::NotFound));
+	dora.get_workspace(id).await?;
+	assert_eq!(setup.role_of("dora").await?, Some(Role::Member), "nobody becomes an owner by entering");
+
+	let owner = dora.recover_workspace(id).await?;
+	assert_eq!((owner.role, owner.active), (Role::Owner, true));
+	assert_eq!(dora.recover_workspace(id).await?, owner, "it can be repeated");
+	assert_eq!(dora.get_workspace(id).await?.escalation_contact, owner.id);
+	let moved = dora.get_ask(id, &ask.id).await?;
+	assert_eq!(moved.to, Party::Member(owner.id.clone()));
+	dora.put_member(id, "bob", &member(Role::Viewer)).await?;
+
+	// Also after an admin of Guild removed them.
+	setup.change("ann", Some("admin")).await?;
+	setup.has_role("ann", Some(Role::Owner)).await?;
+	ann.remove_member(id, "dora").await?;
+	assert_eq!(code(dora.get_workspace(id).await), Some(ErrorCode::NotFound));
+	assert_eq!(dora.recover_workspace(id).await?.id, owner.id);
+	let own = eve.create_workspace(&wanted(Owner::Person("eve".into())), &random()).await?;
+	assert_eq!(code(ann.recover_workspace(&own.id).await), Some(ErrorCode::NotFound));
+	check_records(&setup.guild).await?;
+	setup.clean().await
+}
+
+/// The role in the organization limits a link, for its maker and for whoever accepts it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_gives_no_more_than_the_organization_allows() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let (id, ann) = (&setup.workspace.id, setup.person("ann"));
+	let link = async |maker: &Client, role| {
+		Outcome::Ok(maker.create_invitation(id, &CreateInvitation { role }, &random()).await?)
+	};
+	let token = |link: &NewInvitation| InvitationToken { token: link.token.clone() };
+	let accept = async |who: &str, link: &NewInvitation| {
+		setup.person(who).accept_invitation(id, &link.invitation.id, &token(link), &random()).await
+	};
+	for (who, role) in [("max", "admin"), ("moe", "member"), ("vera", "viewer")] {
+		setup.nyxid.set_role(ORG, who, Some(role));
+	}
+	let for_admin = link(&ann, Role::Admin).await?;
+	assert_eq!(code(accept("eve", &for_admin).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(accept("moe", &for_admin).await), Some(ErrorCode::Forbidden));
+	assert_eq!(accept("max", &for_admin).await?.role, Role::Admin);
+	let for_member = link(&ann, Role::Member).await?;
+	assert_eq!(code(accept("vera", &for_member).await), Some(ErrorCode::Forbidden));
+	assert_eq!(accept("moe", &for_member).await?.role, Role::Member);
+
+	// Nobody tells Guild that Max is no admin any more. His link waits for him, and works once he is again.
+	let (max, for_viewer) = (setup.person("max"), link(&setup.person("max"), Role::Viewer).await?);
+	setup.nyxid.set_role(ORG, "max", Some("member"));
+	assert_eq!(code(accept("vera", &for_viewer).await), Some(ErrorCode::NotFound));
+	assert_eq!(
+		code(max.create_invitation(id, &CreateInvitation { role: Role::Viewer }, &random()).await),
+		Some(ErrorCode::Forbidden)
+	);
+	setup.nyxid.set_role(ORG, "max", Some("admin"));
+	setup.nyxid.silence_organizations(true);
+	assert_eq!(code(accept("vera", &for_viewer).await), Some(ErrorCode::IdentityUnavailable));
+	setup.nyxid.silence_organizations(false);
+	until("the link works", 20, async || Ok(accept("vera", &for_viewer).await.ok())).await?;
+	assert_eq!(setup.role_of("vera").await?, Some(Role::Viewer));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_organization_closes_its_workspaces() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let id = &setup.workspace.id;
+	for who in ["ann", "bob", "vic"] {
+		setup.person(who).get_workspace(id).await?;
+		setup.nyxid.set_role(ORG, who, None);
+	}
+	let gone = json!({ "organization_id": ORG });
+	assert_eq!(setup.nyxid.tell(&setup.guild.url, "organization.deleted", gone).await?, 204);
+	for (who, replica) in
+		["ann", "bob", "vic"].into_iter().flat_map(|who| setup.guild.replicas.iter().map(move |r| (who, r)))
+	{
+		let person = client(&replica.url, &setup.nyxid.person(who));
+		let shut = async || {
+			let refused = person.get_workspace(id).await.err();
+			Ok(refused.filter(|error| error.code() == Some(ErrorCode::NotFound)))
+		};
+		until(&format!("the workspace is closed to {who}"), 10, shut).await?;
+	}
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_needs_an_owner_who_may_work() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	setup.person("vic").get_workspace(id).await?;
+	let (robot, runtime, _) = setup.robot().await?;
+	let put = async |external: &str, agent: PutAgent| robot.put_agent(id, &runtime.id, external, &agent).await;
+	assert_eq!(code(put("of-vic", agent_of("vic")).await), Some(ErrorCode::InvalidRequest));
+	setup.nyxid.set_role(ORG, "bob", None);
+	assert_eq!(code(put("helper", agent_of("bob")).await), Some(ErrorCode::InvalidRequest), "it asks at that moment");
+	let withdrawn = PutAgent { state: Some(AgentState::Archived), ..agent_of("bob") };
+	assert_eq!(put("helper", withdrawn).await?.state, AgentState::Archived);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picker_learns_where_a_person_can_work() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	let [picker, robot] = ["directory", "robot"].map(|name| client(&setup.guild.url, &setup.nyxid.service(name)));
+	let about = |subject: &str, ids: &[&str]| FindWorkspaces {
+		subject: subject.into(),
+		organization_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+	};
+	for other in [&robot, &setup.person("ann")] {
+		assert_eq!(code(other.find_workspaces(&about("bob", &[ORG])).await), Some(ErrorCode::Forbidden));
+	}
+	let found = picker.find_workspaces(&about("ann", &[ORG, "org-south", ORG])).await?;
+	assert_eq!((found.can_create_for, found.workspaces.len()), (vec![ORG.to_owned()], 1));
+	setup.nyxid.set_role(ORG, "cat", Some("viewer"));
+	let found = picker.find_workspaces(&about("cat", &[ORG])).await?;
+	let one = &found.workspaces[0];
+	assert_eq!((&one.id, one.role, one.entered, found.can_create_for.len()), (id, Role::Viewer, false, 0));
+	// NyxID's own answer counts, not what the caller says.
+	assert_eq!(picker.find_workspaces(&about("eve", &[ORG])).await?.workspaces, []);
+	let members = setup.person("ann").list_members(id, &PageQuery::default()).await?.items;
+	assert!(members.iter().all(|one| one.subject != "cat"), "asking about a person changes nothing");
+	setup.nyxid.make_operator("root");
+	let records = setup.person("root").list_operator_audit(&PageQuery::default()).await?.items;
+	let about: Vec<_> = records.iter().filter(|one| one.operation == "findWorkspaces").collect();
+	assert!(about.iter().any(|one| one.target == "cat" && one.subject == "directory"));
+
+	// Many organizations go into one question, and many who ask for the same share it.
+	let before = setup.nyxid.checks().len();
+	let many: Vec<String> = (0..100).map(|n| format!("org-{n}")).collect();
+	let many: Vec<&str> = many.iter().map(String::as_str).collect();
+	picker.find_workspaces(&about_many("dan", &many)).await?;
+	assert_eq!(setup.nyxid.checks()[before..], [100]);
+	setup.clean().await
+}
+
+fn about_many(subject: &str, ids: &[&str]) -> FindWorkspaces {
+	FindWorkspaces { subject: subject.into(), organization_ids: ids.iter().map(|id| (*id).to_owned()).collect() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_requests_share_one_question() -> Outcome {
+	let setup = Setup::new(1).await?;
+	setup.nyxid.set_role(ORG, "cat", Some("member"));
+	let cat = setup.person("cat");
+	let before = setup.nyxid.checks().len();
+	let read = (0..50).map(|_| cat.get_workspace(&setup.workspace.id));
+	for answer in futures_util::future::join_all(read).await {
+		answer?;
+	}
+	let asked = setup.nyxid.checks().len() - before;
+	assert!((1..=5).contains(&asked), "{asked} questions for one person in one organization");
+	let members = setup.person("ann").list_members(&setup.workspace.id, &PageQuery::default()).await?.items;
+	assert_eq!(members.iter().filter(|one| one.subject == "cat").count(), 1);
+	setup.clean().await
+}
+
+/// Pushes go only to addresses on this machine in the mock, whose stand-in for NyxID believes a test.
+#[tokio::test(flavor = "multi_thread")]
+async fn pushes_leave_out_the_agent_of_someone_who_left() -> Outcome {
+	let (guild, receiver) = (Guild::start(1).await?, Receiver::start().await?);
+	let http = reqwest::Client::new();
+	let say = async |subject: &str, role: Option<&str>| -> Outcome {
+		let said = json!({ "organization_id": ORG, "subject": subject, "role": role });
+		let request = http.put(format!("{}/mock/organization-memberships", guild.url));
+		let answer = request.header("content-type", "application/json").body(said.to_string()).send().await?;
+		assert_eq!(answer.status(), 204);
+		Ok(())
+	};
+	say("ann", Some("admin")).await?;
+	say("bob", Some("member")).await?;
+	let [ann, bob] = ["ann", "bob"].map(|name| client(&guild.url, &format!("dev-person-{name}")));
+	let workspace = ann.create_workspace(&wanted(Owner::Organization(ORG.into())), &random()).await?;
+	let id = &workspace.id;
+	bob.get_workspace(id).await?;
+	let runtime = CreateRuntime {
+		name: "Robots".into(),
+		principal: Some("robot".into()),
+		visibility: Some(RuntimeVisibility::Public),
+		delivery: Delivery::Push { url: receiver.url.clone(), max_batch: None },
+	};
+	let made = ann.create_runtime(&runtime, &random()).await?;
+	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+	ann.put_connection(id, &made.runtime.id, &scopes).await?;
+	let robot = client(&guild.url, "dev-service-robot");
+	let agent = robot.put_agent(id, &made.runtime.id, "helper", &agent_of("bob")).await?;
+	let to_agent = task(Some(Assignee::Agent(agent.id.clone())));
+	let secret = made.signing_secret.ok_or("a push has a secret")?.secret;
+	let heard = |item: &WorkItem| -> Outcome<Option<()>> {
+		let all = receiver.attempts(&secret)?;
+		Ok(delivered(&all).iter().any(|(_, subject)| subject == item.id.as_str()).then_some(()))
+	};
+	let first = ann.create_work_item(id, &to_agent, &random()).await?;
+	until("the first arrives", 20, async || heard(&first)).await?;
+
+	// One batch waits for its next attempt when the role goes.
+	receiver.accepts.store(false, std::sync::atomic::Ordering::Relaxed);
+	let hidden = ann.create_work_item(id, &to_agent, &random()).await?;
+	until("one attempt fails", 20, async || {
+		Ok(receiver.attempts(&secret)?.iter().any(|(_, _, accepted)| !accepted).then_some(()))
+	})
+	.await?;
+	say("bob", None).await?;
+	receiver.accepts.store(true, std::sync::atomic::Ordering::Relaxed);
+	tokio::time::sleep(Duration::from_secs(5)).await;
+	assert_eq!(heard(&hidden)?, None);
+	say("bob", Some("member")).await?;
+	let later = ann.create_work_item(id, &to_agent, &random()).await?;
+	until("the last arrives", 30, async || heard(&later)).await?;
+	assert_eq!(heard(&hidden)?, None, "it was skipped, and is found in the list of waiting work");
+	guild.clean().await
+}

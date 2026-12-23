@@ -250,6 +250,9 @@ pub struct Serve {
 	/// Service accounts whose tokens count, separated by commas.
 	#[arg(long, env = "GUILD_NYXID_SERVICE_ACCOUNTS", value_delimiter = ',')]
 	nyxid_service_accounts: Vec<String>,
+	/// Those of the service accounts that may ask where a person can work, such as NyxID's own.
+	#[arg(long, env = "GUILD_NYXID_DIRECTORY_ACCOUNTS", value_delimiter = ',')]
+	nyxid_directory_accounts: Vec<String>,
 	/// The NyxID role of a platform administrator. Without it there is none.
 	#[arg(long, env = "GUILD_NYXID_OPERATOR_ROLE")]
 	nyxid_operator_role: Option<String>,
@@ -341,6 +344,13 @@ impl Serve {
 			tracing::warn!("GUILD_NYXID_CLIENTS is empty, so no person can sign in");
 		}
 		let board = self.board.open(&people_clients)?;
+		let service_accounts = list(self.nyxid_service_accounts);
+		let directory_accounts = list(self.nyxid_directory_accounts);
+		if !directory_accounts.is_subset(&service_accounts) {
+			return Err(
+				"GUILD_NYXID_DIRECTORY_ACCOUNTS names an account that GUILD_NYXID_SERVICE_ACCOUNTS does not".into()
+			);
+		}
 		let service_id = filled("GUILD_NYXID_SERVICE_ID", self.nyxid_service_id)?;
 		let assertion_audience = filled("GUILD_NYXID_ASSERTION_AUDIENCE", self.nyxid_assertion_audience)?;
 		if assertion_audience == service_id {
@@ -356,7 +366,7 @@ impl Serve {
 			client_secret: filled("GUILD_NYXID_CLIENT_SECRET", self.nyxid_client_secret)?,
 			clients,
 			people_clients,
-			service_accounts: list(self.nyxid_service_accounts),
+			service_accounts,
 			operator_role: some(self.nyxid_operator_role),
 		};
 		let ring = Arc::default();
@@ -369,6 +379,7 @@ impl Serve {
 		let mut app = App::new(store, identity, keys, PushPolicy::Public);
 		app.identity_secret = some(self.nyxid_event_secret);
 		app.board = board;
+		app.directory_accounts = directory_accounts;
 		app.share(Some(valkey), self.shared.rate(), self.shared.max_replicas);
 		Ok(app)
 	}

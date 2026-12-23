@@ -30,6 +30,15 @@ Three tokens work, for any name you like.
 | `Authorization: Bearer dev-service-<name>` | A service account |
 | `X-NyxID-Identity-Token: dev-<name>` | Someone who came through the NyxID proxy, with no proof that a person is there |
 
+Any person can create a workspace for any organization, and nobody asks about roles in it until you name the first one.
+
+```sh
+curl -X PUT http://127.0.0.1:28280/mock/organization-memberships -H 'Content-Type: application/json' \
+	-d '{"organization_id":"north","subject":"ann","role":"admin"}'
+```
+
+`role` is `admin`, `member`, `viewer` or `null`. From then on, all workspaces of organizations follow these roles, as [Security](../spec/security.md#organizations) says. The service account `directory` may call `findWorkspaces`.
+
 The mock never belongs on a network that others can reach. It accepts pushes only to your own machine over HTTP, or to a public HTTPS address.
 
 ## What is the same as the real service

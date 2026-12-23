@@ -28,6 +28,7 @@ use crate::{
 /// Counts the changes to the search fields of one kind of document. When a field is added, raise the
 /// number of that kind, and the service writes the older documents again.
 pub const INDEX_VERSION: &str = "v";
+pub const WORKSPACES_VERSION: i64 = 1;
 pub const MEMBERS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 1;
 pub const ITEMS_VERSION: i64 = 3;
@@ -161,6 +162,9 @@ pub struct Batch {
 	pub id: DeliveryId,
 	pub through: Sequence,
 	pub scopes: Vec<Scope>,
+	/// What was left out of the events because its owner had no access. See `Sight`.
+	#[serde(default)]
+	pub withheld: BTreeSet<String>,
 	pub body: String,
 }
 
@@ -429,6 +433,16 @@ impl OutageDoc {
 	pub const KEY: &str = "all";
 }
 
+/// NyxID has answered who belongs to an organization. From then on, Guild never does without that answer.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DirectoryDoc {
+	pub confirmed_ms: i64,
+}
+
+impl DirectoryDoc {
+	pub const KEY: &str = "all";
+}
+
 /// Up to where a workspace's events are deleted. It is not in the workspace itself, because a replica of an
 /// older version would drop the field there.
 #[derive(Clone, Serialize, Deserialize)]
@@ -595,7 +609,9 @@ pub fn party_id(party: &Party) -> &str {
 
 docs! {
 	WorkspaceDoc "workspaces", |d| d.workspace.id.to_string(), [
-		"prefix" => [format!("{}/{}", owner_key(&d.workspace.owner), d.workspace.key_prefix)]
+		"prefix" => [format!("{}/{}", owner_key(&d.workspace.owner), d.workspace.key_prefix)],
+		"organization" => match &d.workspace.owner { Owner::Organization(id) => Some(id.as_str()), _ => None },
+		"v" => [WORKSPACES_VERSION]
 	];
 	MemberDoc "members" together, |d| within(&d.workspace_id, &d.member.subject), [
 		"workspace" => [d.workspace_id.as_str()],
@@ -716,6 +732,7 @@ docs! {
 		"subject" => [d.subject.as_str()],
 		"expires" => [Scalar::Time(d.expires_ms)]
 	];
+	DirectoryDoc "directory" plain, |_d| Self::KEY.to_owned(), [];
 	OutageDoc "outages" plain, |_d| Self::KEY.to_owned(), [];
 	KeptDoc "kept" plain, |d| d.workspace_id.to_string(), [];
 	StreamDoc "streams", |d| d.runtime_id.to_string(), [];

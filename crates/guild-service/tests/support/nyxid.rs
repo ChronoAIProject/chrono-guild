@@ -48,6 +48,14 @@ struct Known {
 	renewals: usize,
 	/// How many seconds a new access token of the web board lives.
 	lifetime: i64,
+	/// Whether Guild may ask who belongs to an organization.
+	approved: bool,
+	/// Questions about organizations get no answer, and all others do.
+	organizations_silent: bool,
+	/// By organization and person.
+	roles: BTreeMap<(String, String), String>,
+	/// How many checks each question had.
+	checks: Vec<usize>,
 }
 
 struct Code {
@@ -102,6 +110,10 @@ impl NyxId {
 			refresh: BTreeMap::new(),
 			renewals: 0,
 			lifetime: 900,
+			approved: false,
+			organizations_silent: false,
+			roles: BTreeMap::new(),
+			checks: vec![],
 		};
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 		let url = format!("http://{}", listener.local_addr()?);
@@ -111,6 +123,7 @@ impl NyxId {
 			.route("/oauth/introspect", routing::post(introspect))
 			.route("/oauth/token", routing::post(token))
 			.route("/oauth/revoke", routing::post(revoke))
+			.route("/oauth/organization-memberships", routing::post(memberships))
 			.route("/oauth/userinfo", routing::get(profile))
 			.with_state(nyxid.clone());
 		tokio::spawn(async move { axum::serve(listener, router).await });
@@ -295,6 +308,35 @@ impl NyxId {
 		self.state.lock().unwrap().operators.insert(subject.into());
 	}
 
+	/// Lets Guild ask who belongs to an organization, or not.
+	pub fn allow_roles(&self, approved: bool) {
+		self.state.lock().unwrap().approved = approved;
+	}
+
+	pub fn silence_organizations(&self, silent: bool) {
+		self.state.lock().unwrap().organizations_silent = silent;
+	}
+
+	/// The person's role in the organization from now on. None takes them out.
+	pub fn set_role(&self, organization: &str, subject: &str, role: Option<&str>) {
+		let (roles, key) = (&mut self.state.lock().unwrap().roles, (organization.to_owned(), subject.to_owned()));
+		match role {
+			Some(role) => drop(roles.insert(key, role.to_owned())),
+			None => drop(roles.remove(&key)),
+		}
+	}
+
+	/// How many checks each question about organizations had.
+	pub fn checks(&self) -> Vec<usize> {
+		self.state.lock().unwrap().checks.clone()
+	}
+
+	pub fn service(&self, account: &str) -> String {
+		let mut claims = Self::claims(None, account);
+		claims["sa"] = true.into();
+		self.sign(&claims)
+	}
+
 	pub fn silence(&self, silent: bool) {
 		self.state.lock().unwrap().silent = silent;
 	}
@@ -420,12 +462,54 @@ async fn revoke(State(nyxid): State<NyxId>, Form(asked): Form<BTreeMap<String, S
 	nyxid.state.lock().unwrap().refresh.remove(&asked["token"]);
 }
 
-/// Everyone's name is their subject with a capital letter.
-async fn profile(headers: axum::http::HeaderMap) -> Json<Value> {
-	let token = headers["authorization"].to_str().unwrap();
-	let claims = URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap();
-	let claims: Value = serde_json::from_slice(&claims).unwrap();
-	let subject = claims["sub"].as_str().unwrap();
-	let name = format!("{}{}", subject[..1].to_uppercase(), &subject[1..]);
-	Json(json!({ "sub": subject, "name": name, "email": "someone@example.com" }))
+async fn memberships(
+	State(nyxid): State<NyxId>,
+	headers: axum::http::HeaderMap,
+	Json(asked): Json<Value>,
+) -> axum::response::Response {
+	let mut known = nyxid.state.lock().unwrap();
+	let basic = base64::engine::general_purpose::STANDARD.encode("guild:guild-secret");
+	if headers.get("authorization").is_none_or(|sent| sent != format!("Basic {basic}").as_str()) {
+		return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid_client" }))).into_response();
+	}
+	if !known.approved {
+		return StatusCode::FORBIDDEN.into_response();
+	}
+	let checks = asked["checks"].as_array().cloned().unwrap_or_default();
+	let whole = checks.iter().all(|check| ["organization_id", "subject"].iter().all(|name| check[*name] != ""));
+	if !(1..=100).contains(&checks.len()) || !whole {
+		return StatusCode::BAD_REQUEST.into_response();
+	}
+	known.checks.push(checks.len());
+	if known.silent || known.organizations_silent {
+		return StatusCode::SERVICE_UNAVAILABLE.into_response();
+	}
+	let answer = checks.into_iter().map(|mut check| {
+		let text = |name: &str| check[name].as_str().unwrap_or_default().to_owned();
+		let role = known.roles.get(&(text("organization_id"), text("subject"))).cloned();
+		check["role"] = role.into();
+		check
+	});
+	Json(json!({ "memberships": answer.collect::<Vec<_>>() })).into_response()
+}
+
+async fn profile(State(nyxid): State<NyxId>, headers: axum::http::HeaderMap) -> axum::response::Response {
+	let known = nyxid.state.lock().unwrap();
+	if known.silent {
+		return StatusCode::SERVICE_UNAVAILABLE.into_response();
+	}
+	let token = headers.get("authorization").and_then(|sent| sent.to_str().ok()?.strip_prefix("Bearer "));
+	let payload = token.and_then(|token| URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok());
+	let claims: Value = payload.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+	let subject = claims["sub"].as_str().unwrap_or_default();
+	// Everyone's name is their subject with a capital letter.
+	let name =
+		format!("{}{}", subject.get(..1).unwrap_or_default().to_uppercase(), subject.get(1..).unwrap_or_default());
+	let mut answer = json!({ "sub": subject, "name": name, "email": "someone@example.com" });
+	if known.approved {
+		let theirs = known.roles.iter().filter(|((_, person), _)| person == subject);
+		let theirs = theirs.map(|((id, _), role)| json!({ "org_id": id, "role": role, "name": format!("The {id}") }));
+		answer["org_memberships"] = theirs.collect();
+	}
+	Json(answer).into_response()
 }

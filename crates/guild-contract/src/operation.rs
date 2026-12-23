@@ -55,6 +55,10 @@ pub enum Access {
 	Messenger,
 	Receiver,
 	AgentOwner,
+	/// An admin of the organization in NyxID.
+	OrganizationAdmin,
+	/// A service account that the deployment lets ask about people.
+	Picker,
 }
 
 pub enum Output {
@@ -256,6 +260,14 @@ pub const CORE_OPERATIONS: &[&str] = &[
 
 pub const OPERATIONS: &[Operation] = &[
 	op("getMe", Get, "/v1/me", PEOPLE, A::Subject, R::Safe, "Show who the caller is").ok(of::<Me>),
+	op("getMyWorkspaces", Get, "/v1/me/workspaces", PEOPLE, A::Subject, R::Safe, "List where the signed-in person can work")
+		.person()
+		.notes("Shows the workspaces that the person is in, and those of their organizations that they can enter. The names of organizations come from NyxID, which tells them only to clients that it approved.")
+		.ok(of::<MyWorkspaces>),
+	op("findWorkspaces", Post, "/v1/people/workspaces", PEOPLE, A::Picker, R::Natural, "List where a named person can work")
+		.notes("For a product in which a person chooses a workspace, such as NyxID. It only reads. Guild checks every organization with NyxID and leaves out what the person cannot enter. Each call is counted in the audit records of platform administrators.")
+		.body(of::<FindWorkspaces>)
+		.ok(of::<FoundWorkspaces>),
 	op("listInbox", Get, "/v1/me/inbox", PEOPLE, A::Subject, R::Safe, "List the caller's inbox across workspaces")
 		.query(of::<InboxQuery>)
 		.ok(of::<Page<InboxEntry>>),
@@ -263,7 +275,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.body(of::<UpdateInboxEntry>)
 		.ok(of::<InboxEntry>),
 	op("createWorkspace", Post, "/v1/workspaces", WORKSPACES, A::Subject, R::Key, "Create a workspace")
-		.notes("For an organization, the caller must be a platform administrator, or an administrator of it where Guild can check that with NyxID.")
+		.notes("For an organization, the caller must be an admin of it in NyxID, or a platform administrator.")
 		.person()
 		.body(of::<CreateWorkspace>)
 		.created(of::<Workspace>)
@@ -282,6 +294,18 @@ pub const OPERATIONS: &[Operation] = &[
 
 	.body(of::<UpdateWorkspace>)
 	.ok(of::<Workspace>),
+	op(
+		"recoverWorkspace",
+		Post,
+		"/v1/workspaces/{workspace_id}/recover",
+		WORKSPACES,
+		A::OrganizationAdmin,
+		R::Natural,
+		"Take over a workspace of one's organization",
+	)
+	.person()
+	.notes("For when nobody who can answer for the workspace is left. The caller must be an admin of the organization in NyxID. They become an owner, also if they were removed before. If the escalation contact can no longer work here, the caller takes its place and gets its open asks.")
+	.ok(of::<Member>),
 	op("listMembers", Get, "/v1/workspaces/{workspace_id}/members", WORKSPACES, A::Directory, R::Safe, "List members")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Member>>),

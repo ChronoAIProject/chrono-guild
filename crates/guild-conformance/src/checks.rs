@@ -45,6 +45,7 @@ macro_rules! checks {
 checks! {
 	sign_in
 	workspaces_and_members
+	where_a_person_can_work
 	idempotency_keys
 	requests_are_checked
 	connecting_and_signed_events
@@ -125,6 +126,31 @@ async fn sign_in(kit: Arc<Kit>) -> Outcome {
 	let wanted = kit.new_workspace();
 	refused("no token", kit.anonymous.create_workspace(&wanted, &key()).await, E::Unauthenticated)?;
 	refused("a service account", kit.runtime.1.create_workspace(&wanted, &key()).await, E::PersonRequired)
+}
+
+async fn where_a_person_can_work(kit: Arc<Kit>) -> Outcome {
+	let (alice, bob) = (&kit.person, &kit.other_person);
+	let workspace = alice.1.create_workspace(&kit.new_workspace(), &key()).await?;
+	let id = &workspace.id;
+	let mine = alice.1.get_my_workspaces().await?;
+	let place = mine.workspaces.iter().find(|one| one.id == *id).context("`getMyWorkspaces` misses the new one")?;
+	ensure!(place.role == Role::Owner && place.entered && place.owner == workspace.owner, "it shows {place:?}");
+	let theirs = bob.1.get_my_workspaces().await?.workspaces;
+	ensure!(theirs.iter().all(|one| one.id != *id), "`getMyWorkspaces` shows a stranger's workspace");
+	refused("a service account", kit.runtime.1.get_my_workspaces().await, E::PersonRequired)?;
+
+	let about = FindWorkspaces { subject: alice.0.subject.clone(), organization_ids: vec![] };
+	refused("asking about someone else", bob.1.find_workspaces(&about).await, E::Forbidden)?;
+	refused("a service account that is not listed", kit.runtime.1.find_workspaces(&about).await, E::Forbidden)?;
+
+	// No organization has a say in the workspace of a person.
+	refused("taking it over", bob.1.recover_workspace(id).await, E::NotFound)?;
+	let open = Some(OrganizationAccess::Members);
+	let wanted = CreateWorkspace { organization_access: open, ..kit.new_workspace() };
+	refused("opening it to an organization", alice.1.create_workspace(&wanted, &key()).await, E::InvalidRequest)?;
+	let wanted = UpdateWorkspace { organization_access: open, ..Default::default() };
+	let changed = alice.1.update_workspace(id, workspace.revision, &wanted, &key()).await;
+	refused("opening it later", changed, E::InvalidRequest)
 }
 
 async fn workspaces_and_members(kit: Arc<Kit>) -> Outcome {

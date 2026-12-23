@@ -1,6 +1,9 @@
 //! One request or one background step, inside one transaction.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	time::Instant,
+};
 
 use axum::{body::Bytes, http::HeaderMap};
 use guild_contract::{
@@ -12,8 +15,10 @@ use crate::{
 	app::Shared,
 	auth::Caller,
 	docs::*,
-	fault::{Fault, not_found, refuse, unavailable},
+	fault::{Fault, not_found, refuse},
+	memberships::{self, Check, Held, Missing, Source, can_work, highest},
 	meters::MeterDoc,
+	nyxid::Profile,
 	store::{Query, Tx},
 	streams::Opening,
 	vault::new_id,
@@ -66,6 +71,9 @@ pub struct Call {
 	pub headers: HeaderMap,
 	pub body: Bytes,
 	pub caller: Caller,
+	/// Only for the operation that shows it.
+	pub profile: Option<Profile>,
+	pub received: Instant,
 	pub request_id: String,
 	pub audit_id: AuditId,
 }
@@ -262,7 +270,11 @@ impl<'a> Cx<'a> {
 		let subject = &self.call().caller.subject;
 		let Some(acting_as) = self.header("acting-as") else {
 			let member: Option<MemberDoc> = self.tx.get(&within(&workspace, subject)).await?;
-			return member.filter(|d| d.member.active).map(|d| Who::Member(d.member)).ok_or_else(not_found);
+			let member = match member {
+				Some(doc) => self.here(&self.workspace().workspace.owner, doc.member)?,
+				None => self.admit(subject).await?,
+			};
+			return member.map(Who::Member).ok_or_else(not_found);
 		};
 		if let Ok(id) = RuntimeId::try_from(acting_as.to_owned()) {
 			return Ok(Who::Runtime(Box::new(self.connection_of_caller(&id).await?)));
@@ -274,14 +286,159 @@ impl<'a> Cx<'a> {
 		if !connection.scopes.contains(&Scope::WorkPerform) {
 			return Err(refuse(ErrorCode::Forbidden, "The connection has no `work_perform` scope."));
 		}
+		if !self.without_access(std::slice::from_ref(&agent)).await?.is_empty() {
+			let why = "The agent's owner may not work here, by their role in the organization.";
+			return Err(refuse(ErrorCode::Forbidden, why));
+		}
 		Ok(Who::Agent(Box::new(agent.agent), Box::new(connection)))
 	}
 
 	async fn connection_of_caller(&mut self, runtime: &RuntimeId) -> Result<Connection, Fault> {
-		self.own_runtime(runtime).await?;
+		let runtime_doc = self.own_runtime(runtime).await?;
+		if !self.may_connect(&self.workspace().workspace.owner, &runtime_doc)? {
+			let why = "The runtime's owner has no access, by their role in the organization.";
+			return Err(refuse(ErrorCode::Forbidden, why));
+		}
 		let key = within(&self.workspace_id(), runtime);
 		let doc: Option<ConnectionDoc> = self.tx.get(&key).await?;
 		doc.filter(|d| d.connected).map(|d| d.connection).ok_or_else(not_found)
+	}
+
+	/// What NyxID says about this person. None if it has no say in a workspace of this owner.
+	pub fn standing(&self, owner: &Owner, subject: &str) -> Result<Option<Held>, Fault> {
+		let Owner::Organization(id) = owner else { return Ok(None) };
+		let Some(memberships) = self.app.identity.memberships() else { return Ok(None) };
+		match memberships.source() {
+			Source::Never => Ok(None),
+			Source::Unread => Err(Missing::Silent.into()),
+			Source::Confirmed => {
+				let check = Check { organization_id: id.clone(), subject: subject.to_owned() };
+				let held = memberships.carried(&check, self.call.and_then(memberships::since));
+				held.map(Some).ok_or_else(|| Fault::Membership(BTreeSet::from([check])))
+			}
+		}
+	}
+
+	/// Asks for all of them together, so that the transaction starts again only once.
+	pub fn need<'b>(&self, all: impl IntoIterator<Item = (&'b Owner, &'b str)>) -> Result<(), Fault> {
+		let mut missing = BTreeSet::new();
+		for (owner, subject) in all {
+			match self.standing(owner, subject) {
+				Err(Fault::Membership(checks)) => missing.extend(checks),
+				other => drop(other?),
+			}
+		}
+		if missing.is_empty() { Ok(()) } else { Err(Fault::Membership(missing)) }
+	}
+
+	/// The member with the role that counts now. None if they have no access.
+	pub fn here(&self, owner: &Owner, mut member: Member) -> Result<Option<Member>, Fault> {
+		if !member.active {
+			return Ok(None);
+		}
+		if let Some(held) = self.standing(owner, &member.subject)? {
+			let Some(most) = highest(held) else { return Ok(None) };
+			member.role = member.role.min(most);
+		}
+		Ok(Some(member))
+	}
+
+	/// The highest role that this person can have in the loaded workspace. None is no access. The transaction
+	/// starts again if NyxID has to be asked, so pass every error on. An operation that gives a role belongs
+	/// into `memberships::CHANGES_ACCESS`, so that the answer is from that moment.
+	pub fn role_ceiling(&self, subject: &str) -> Result<Option<Role>, Fault> {
+		Ok(self.standing(&self.workspace().workspace.owner, subject)?.map_or(Some(Role::Owner), highest))
+	}
+
+	/// Refuses to give someone a role in the loaded workspace above their ceiling.
+	pub fn may_get(&self, subject: &str, role: Role) -> Result<(), Fault> {
+		let most = self.role_ceiling(subject)?;
+		let most = most.ok_or_else(|| Fault::field("subject", "has no role in the organization"))?;
+		if role > most {
+			let why = format!("is above `{}`, the most that the role in the organization allows", word(most));
+			return Err(Fault::field("/role", why));
+		}
+		Ok(())
+	}
+
+	/// Someone new enters, if the workspace is open to everyone in its organization. They are stored as
+	/// `member`, so that a viewer who becomes a member of the organization can work here at once.
+	async fn admit(&mut self, subject: &str) -> Result<Option<Member>, Fault> {
+		let workspace = self.workspace().workspace.clone();
+		if workspace.organization_access != Some(OrganizationAccess::Members) {
+			return Ok(None);
+		}
+		if self.standing(&workspace.owner, subject)?.and_then(highest).is_none() {
+			return Ok(None);
+		}
+		let member = Member {
+			id: self.id(),
+			revision: Revision(1),
+			subject: subject.to_owned(),
+			display_name: self.call().caller.name.clone().unwrap_or_else(|| subject.to_owned()),
+			role: Role::Member,
+			active: true,
+			created_at: self.time(),
+		};
+		self.actor = Actor::Member(member.id.clone());
+		self.tx.put(&MemberDoc { workspace_id: workspace.id, member: member.clone() }).await?;
+		crate::org::member_changed(self, &member, &[]).await?;
+		self.changed_fields.push("members".into());
+		self.here(&workspace.owner, member)
+	}
+
+	/// Whether a runtime may be connected. A `private` one needs its owner's access.
+	pub fn may_connect(&self, owner: &Owner, runtime: &Runtime) -> Result<bool, Fault> {
+		if runtime.visibility != RuntimeVisibility::Private {
+			return Ok(true);
+		}
+		Ok(self.standing(owner, &runtime.owner_subject)?.is_none_or(|held| highest(held).is_some()))
+	}
+
+	/// The ids of those agents whose owner is not even a `member` by their role in the organization.
+	pub async fn without_access(&mut self, agents: &[AgentDoc]) -> Result<BTreeSet<String>, Fault> {
+		let Some(first) = agents.first() else { return Ok(BTreeSet::new()) };
+		let owner = self.owner_of(&first.workspace_id).await?;
+		if self.standing(&owner, "").is_ok_and(|held| held.is_none()) {
+			return Ok(BTreeSet::new());
+		}
+		let mut owners: BTreeMap<&MemberId, Option<String>> = BTreeMap::new();
+		for doc in agents {
+			if let AgentOwner::Member(id) = &doc.agent.owner
+				&& !owners.contains_key(id)
+			{
+				let found: Vec<MemberDoc> = self.tx.find(Query::default().is("id", id.as_str())).await?;
+				let member = found.into_iter().find(|d| d.workspace_id == doc.workspace_id);
+				owners.insert(id, member.map(|d| d.member.subject));
+			}
+		}
+		self.need(owners.values().flatten().map(|subject| (&owner, subject.as_str())))?;
+		let mut without = BTreeSet::new();
+		for doc in agents {
+			if let AgentOwner::Member(id) = &doc.agent.owner
+				&& !match &owners[id] {
+					Some(subject) => self.standing(&owner, subject)?.is_none_or(can_work),
+					None => false,
+				} {
+				without.insert(doc.agent.id.to_string());
+			}
+		}
+		Ok(without)
+	}
+
+	/// Whose workspace it is, also in a step that loads none.
+	pub async fn owner_of(&mut self, id: &WorkspaceId) -> Result<Owner, Fault> {
+		if let Some(loaded) = self.workspace.as_ref().filter(|d| d.workspace.id == *id) {
+			return Ok(loaded.workspace.owner.clone());
+		}
+		let doc: Option<WorkspaceDoc> = self.tx.get(id.as_str()).await?;
+		doc.map(|d| d.workspace.owner).ok_or_else(not_found)
+	}
+
+	/// A member who can do work, as far as anyone knows at this moment.
+	pub async fn able(&mut self, id: &MemberId) -> Result<bool, Fault> {
+		let Some(member) = self.member(id).await? else { return Ok(false) };
+		Ok(self.here(&self.workspace().workspace.owner, member)?.is_some_and(|m| m.role >= Role::Member))
 	}
 
 	/// The caller must be this runtime's principal.
@@ -289,15 +446,6 @@ impl<'a> Cx<'a> {
 		let runtime: Option<RuntimeDoc> = self.tx.get(id.as_str()).await?;
 		let runtime = runtime.map(|d| d.runtime).filter(|r| r.principal == self.call().caller.subject);
 		runtime.filter(|r| r.state == Lifecycle::Active).ok_or_else(not_found)
-	}
-
-	/// The highest role that this person may have in the loaded workspace. None means no access.
-	pub fn role_ceiling(&self, _subject: &str) -> Result<Option<Role>, Fault> {
-		match self.workspace().workspace.owner {
-			Owner::Person(_) => Ok(Some(Role::Owner)),
-			// Nobody gets in unchecked.
-			Owner::Organization(_) => Err(unavailable("Guild cannot check yet who belongs to this organization.")),
-		}
 	}
 
 	pub async fn member(&mut self, id: &MemberId) -> Result<Option<Member>, Fault> {

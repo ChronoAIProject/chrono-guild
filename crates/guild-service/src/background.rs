@@ -31,6 +31,7 @@ use crate::{
 	cx::Cx,
 	docs::*,
 	fault::Fault,
+	memberships::Rounds,
 	meters::MeterDoc,
 	org::next,
 	store::{Doc, Query},
@@ -70,6 +71,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	tokio::spawn(crate::identity::watch_clears(app.clone()));
 	tokio::spawn(crate::outage::watch(app.clone()));
 	tokio::spawn(crate::outage::ask_nyxid(app.clone()));
+	tokio::spawn(crate::memberships::watch(app.clone()));
 	tokio::spawn(crate::keys::watch(app.clone()));
 	tokio::spawn(crate::reindex::watch_old_documents(app.clone()));
 	tokio::spawn(crate::retention::watch(app.clone()));
@@ -206,6 +208,9 @@ pub(crate) fn report(step: &str, outcome: Result<(), Fault>) {
 		// It was erased a moment ago.
 		Err(Fault::Refused(refusal)) if refusal.code == ErrorCode::NotFound => {
 			tracing::debug!(step, "the workspace is gone");
+		}
+		Err(Fault::Refused(refusal)) if refusal.code == ErrorCode::IdentityUnavailable => {
+			tracing::warn!(step, "NyxID does not answer");
 		}
 		Err(Fault::Unreachable) => tracing::warn!(step, "the database does not answer"),
 		Err(fault) => tracing::error!(step, ?fault, "background work failed"),
@@ -412,7 +417,14 @@ struct Ready {
 
 /// Sends one batch. Returns whether there may be more to send now.
 async fn deliver(app: &Shared, client: &Client, key: &str) -> Result<bool, Fault> {
-	let ready = match in_time(prepare(app, key)).await? {
+	let mut rounds = Rounds::default();
+	let next = loop {
+		match in_time(prepare(app, key)).await {
+			Err(Fault::Membership(checks)) => rounds.learn(app, None, &checks).await?,
+			other => break other?,
+		}
+	};
+	let ready = match next {
 		Next::Nothing => return Ok(false),
 		Next::Skipped => return Ok(true),
 		Next::Send(ready) => ready,
@@ -482,7 +494,10 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	let now = cx.now_ms();
 	let secrets =
 		runtime.secrets.into_iter().filter(|s| s.expires_ms.is_none_or(|at| at > now)).map(|s| s.sealed).collect();
-	if let Some(batch) = doc.batch.clone().filter(|b| b.scopes == doc.connection.scopes) {
+	let sight = cx.sight_of_runtime(&doc.connection).await?;
+	let withheld = sight.withheld();
+	let stored = doc.batch.clone().filter(|b| b.scopes == doc.connection.scopes && b.withheld == withheld);
+	if let Some(batch) = stored {
 		doc.next_attempt_ms = now + ATTEMPT_MS;
 		cx.tx.put(&doc).await?;
 		cx.commit().await?;
@@ -492,7 +507,6 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	let position = String::from(doc.connection.acknowledged);
 	let after = Query::default().is("workspace", workspace.as_str()).after(Some(within(workspace, position)));
 	let events: Vec<EventDoc> = cx.tx.find(after.limit(AT_ONCE)).await?;
-	let sight = cx.sight_of_runtime(&doc.connection).await?;
 	let most = max_batch.map_or(AT_ONCE, |n| n as usize);
 	let (mut bodies, mut size, mut through) = (Vec::new(), 2, None);
 	let mut oldest = None;
@@ -529,7 +543,8 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 		return Ok(Next::Skipped);
 	}
 	let id: DeliveryId = cx.id();
-	let batch = Batch { id, through, scopes: doc.connection.scopes.clone(), body: format!("[{}]", bodies.join(",")) };
+	let (scopes, body) = (doc.connection.scopes.clone(), format!("[{}]", bodies.join(",")));
+	let batch = Batch { id, through, scopes, withheld, body };
 	if let Some(oldest) = oldest.filter(|_| doc.failures == 0) {
 		let waited = Duration::from_millis(now.abs_diff(oldest.as_millisecond()));
 		metrics::histogram!("guild_commit_to_send_seconds").record(waited);

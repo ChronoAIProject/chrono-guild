@@ -2,12 +2,12 @@
 
 # Core set
 
-The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 35 of 98 operations and 3 of 27 event types. In `openapi.json` each core operation has `x-core` set to true.
+The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 35 of 101 operations and 3 of 27 event types. In `openapi.json` each core operation has `x-core` set to true.
 
 | Operation | Does | Rules and who may call |
 | --- | --- | --- |
 | `getMe` | Show who the caller is | Any verified caller. |
-| `createWorkspace` | Create a workspace | For an organization, the caller must be a platform administrator, or an administrator of it where Guild can check that with NyxID. Any verified caller. Must be signed in as a person. |
+| `createWorkspace` | Create a workspace | For an organization, the caller must be an admin of it in NyxID, or a platform administrator. Any verified caller. Must be signed in as a person. |
 | `getWorkspace` | Read a workspace | Workspace viewers and above, and every connected runtime. |
 | `listMembers` | List members | Workspace viewers and above, and every connected runtime. |
 | `putMember` | Add a person or change their role | `subject` is the person's NyxID subject id. Only an owner may grant or remove `owner`. Workspace admins and above. Must be signed in as a person. |
