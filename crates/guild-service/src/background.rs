@@ -78,7 +78,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	// It cannot sign a push before.
 	tokio::select! {
 		() = app.keys.ready() => {}
-		_ = &mut served => return,
+		_ = &mut served => return app.shards.leave().await,
 	}
 	loop {
 		tokio::select! {
@@ -115,6 +115,10 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 			}
 			_ = &mut served => break,
 		}
+	}
+	// Without an open request, both ends come at the same moment, and the loop may see this one first.
+	if !leaving {
+		app.shards.leave().await;
 	}
 	announce(&app, &sender, app.wakes.now()).await;
 	let _ = clock.await;

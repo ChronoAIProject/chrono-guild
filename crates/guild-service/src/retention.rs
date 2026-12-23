@@ -1,17 +1,21 @@
 //! Deletes events and audit records when they are a year old. An event stays longer while a connected
 //! runtime still has to receive it.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	time::Duration,
+};
 
 use guild_contract::{
 	common::Sequence,
 	ids::{AuditId, RuntimeId},
 	inbox::InboxReason,
 };
+use guild_valkey::{SHARDS, shard_of};
 
 use crate::{
 	app::Shared,
-	background::{drained, elsewhere, in_time, interval, report},
+	background::{drained, in_time, interval, report},
 	cx::Cx,
 	docs::*,
 	fault::Fault,
@@ -21,11 +25,16 @@ use crate::{
 
 const KEPT_MS: i64 = 365 * 86_400_000;
 const LOOK: Duration = Duration::from_secs(3600);
+/// How soon it sees that another replica's share became its own, and tries again what did not work.
+const AGAIN: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 200;
 /// Requests go first.
 const BREATH: Duration = Duration::from_millis(20);
 /// The deletion of old audit records belongs to no workspace, so it goes with this shard.
 const AUDIT_SHARD: u8 = 0;
+
+/// For each shard that was looked at in this hour, how many connections keep old events there.
+type Looked = BTreeMap<u8, usize>;
 
 pub async fn watch(app: Shared) {
 	let mut draining = app.draining.subscribe();
@@ -34,22 +43,40 @@ pub async fn watch(app: Shared) {
 		() = drained(&mut draining) => return,
 	}
 	let mut look = interval(LOOK);
+	let mut again = interval(AGAIN);
+	let mut looked = Looked::new();
 	loop {
 		tokio::select! {
-			_ = look.tick() => {}
+			biased;
 			() = drained(&mut draining) => return,
+			_ = look.tick() => looked.clear(),
+			_ = again.tick() => {}
+		}
+		let held = app.shards.held().unwrap_or_else(|| (0..SHARDS).collect());
+		let due: BTreeSet<u8> = held.iter().copied().filter(|shard| !looked.contains_key(shard)).collect();
+		if due.is_empty() {
+			continue;
 		}
 		// What one step does is done, so it may stop anywhere.
 		tokio::select! {
-			() = look_at_all(&app) => {}
+			found = look_at(&app, &due) => looked.extend(found),
 			() = drained(&mut draining) => return,
 		}
+		let holding: usize = held.iter().filter_map(|shard| looked.get(shard)).sum();
+		metrics::gauge!("guild_connections_holding_events").set(holding as f64);
 	}
 }
 
-async fn look_at_all(app: &Shared) {
-	report("old audit records", audit(app).await);
-	let mut holding = 0;
+/// Returns the shards that need no other look in this hour.
+async fn look_at(app: &Shared, due: &BTreeSet<u8>) -> Looked {
+	let mut looked: Looked = due.iter().map(|shard| (*shard, 0)).collect();
+	let mut failed = BTreeSet::new();
+	if due.contains(&AUDIT_SHARD)
+		&& let Err(fault) = audit(app).await
+	{
+		failed.extend(passes(&fault).then_some(AUDIT_SHARD));
+		report("old audit records", Err(fault));
+	}
 	let mut last: Option<String> = None;
 	loop {
 		let next = async {
@@ -58,12 +85,20 @@ async fn look_at_all(app: &Shared) {
 		};
 		let workspaces = match in_time(next).await {
 			Ok(workspaces) => workspaces,
-			Err(fault) => return report("old events", Err(fault)),
+			Err(fault) => {
+				report("old events", Err(fault));
+				return Looked::new();
+			}
 		};
-		for id in workspaces.iter().map(Doc::key).filter(|id| !elsewhere(app, id)) {
+		for id in workspaces.iter().map(Doc::key) {
+			let shard = shard_of(&id);
+			let Some(holding) = looked.get_mut(&shard) else { continue };
 			match events(app, &id).await {
-				Ok(held) => holding += held,
-				Err(fault) => report("old events", Err(fault)),
+				Ok(held) => *holding += held,
+				Err(fault) => {
+					failed.extend(passes(&fault).then_some(shard));
+					report("old events", Err(fault));
+				}
 			}
 		}
 		last = workspaces.last().map(Doc::key);
@@ -71,7 +106,13 @@ async fn look_at_all(app: &Shared) {
 			break;
 		}
 	}
-	metrics::gauge!("guild_connections_holding_events").set(holding as f64);
+	looked.retain(|shard, _| !failed.contains(shard));
+	looked
+}
+
+/// Whether it can work a moment later. Someone else may just write the same records.
+fn passes(fault: &Fault) -> bool {
+	matches!(fault, Fault::Conflict | Fault::Unreachable)
 }
 
 /// Returns how many connections keep old events here.
@@ -158,9 +199,6 @@ impl Cx<'_> {
 }
 
 async fn audit(app: &Shared) -> Result<(), Fault> {
-	if app.shards.held().is_some_and(|held| !held.contains(&AUDIT_SHARD)) {
-		return Ok(());
-	}
 	while in_time(some_audit(app)).await? == AT_ONCE {
 		tokio::time::sleep(BREATH).await;
 	}

@@ -191,6 +191,43 @@ async fn a_disconnected_stream_goes_on_with_what_is_left() -> Outcome {
 	guild.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_does_not_put_off_the_deletion() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let last = newest(&guild).await?;
+	guild.age_events(&office.workspace.id, 1..=last, YEAR + 1).await?;
+	office.person.remove_connection(&office.workspace.id, &office.runtime_id).await?;
+	let data = guild.data().await?;
+	let mut other = data.client().start_session().await?;
+	other.start_transaction().await?;
+	let first = doc! { "_id": format!("{}/{:019}", office.workspace.id, 1) };
+	let change = doc! { "$set": { "other": 1 } };
+	let changed = data.collection::<Document>("events").update_one(first, change).session(&mut other).await?;
+	assert_eq!(changed.modified_count, 1);
+	restart(&mut guild).await?;
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	assert_eq!(stored(&guild).await?[0], 1, "it cannot be deleted yet");
+	other.abort_transaction().await?;
+	first_is(&guild, last + 1).await?;
+	guild.clean().await
+}
+
+/// The share of a replica that crashed is still its own for 15 seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crashed_replica_does_not_put_off_the_deletion() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let last = newest(&guild).await?;
+	guild.age_events(&office.workspace.id, 1..=last, YEAR + 1).await?;
+	office.person.remove_connection(&office.workspace.id, &office.runtime_id).await?;
+	guild.replicas.remove(0).kill().await;
+	guild.add().await?;
+	let deleted = async || Ok((stored(&guild).await?.first() == Some(&(last + 1))).then_some(()));
+	until("the new replica takes over and deletes", 60, deleted).await?;
+	guild.clean().await
+}
+
 /// Moves the position back and forth over the first event until the event is gone, and says whether it is.
 async fn go_back_and_forth(
 	guild: &Guild,

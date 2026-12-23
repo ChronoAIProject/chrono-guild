@@ -141,7 +141,7 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 ## What is deleted by age
 
-Each replica looks at its start and then once an hour. It deletes these in steps of 200, so it can stop at any moment.
+Each replica looks through its share at its start and then once an hour. When it takes over a part from another replica, or a look failed, it looks there again within seconds. It deletes in steps of 200, so it can stop at any moment.
 
 | Data | Deleted |
 | --- | --- |
