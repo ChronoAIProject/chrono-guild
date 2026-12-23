@@ -106,6 +106,21 @@ Guild refuses a request that goes over one of these limits, with `429`, the name
 - **The total never stops a running worker.** Reports about a run, such as `heartbeatRun` and `submitRun`, do not count toward it. Otherwise a rush of others could end good runs.
 - **Set the total by what your database can take.** The default was not measured on real infrastructure. `guild_limited_total` shows which limit refuses how often.
 
+The next limits are on what people keep and use. A refusal is `409 limit_reached` and names the limit.
+
+| Limit | Name | Default |
+| --- | --- | --- |
+| Active workspaces that one person owns | `GUILD_MAX_WORKSPACES_PER_PERSON` | 20 |
+| Active workspaces that one organization owns | `GUILD_MAX_WORKSPACES_PER_ORGANIZATION` | 100 |
+| Active private runtimes that one person owns | `GUILD_MAX_RUNTIMES_PER_PERSON` | 50 |
+| Runs of one workspace in 24 hours | `GUILD_MAX_RUNS_PER_DAY` | 5000 |
+| Reported spend of one workspace in 24 hours, in whole units of its `spend_unit` | `GUILD_MAX_SPEND_PER_DAY` | 1000 |
+
+- **What is there already stays.** An owner who has more than the limit keeps everything and can only add nothing new. Archiving one makes room for another.
+- **The two limits for a day stand above the workspace's own.** Nobody in the workspace can raise them or go on past them. [Coordination](../spec/coordination.md#limits) says what happens when one is used up.
+- **After you raise a limit for a day**, work that is held goes on when its first hold ends, which can be up to 24 hours later. A change to the limits of the workspace makes Guild look at once.
+- **`guild mock` has no limit on workspaces and runtimes** unless you set one, because one test person often stands for many.
+
 ## Ports and health
 
 | Port | Path | Use |

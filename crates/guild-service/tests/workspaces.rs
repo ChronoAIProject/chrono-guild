@@ -5,8 +5,8 @@ mod support;
 use guild_client::{
 	Client, Error, Held,
 	contract::{
-		common::*, error::ErrorCode, event::*, lifecycle::Status, operation::EventQuery, org::*, runtime::Delivery,
-		work::*,
+		ask::StopReason, common::*, error::ErrorCode, event::*, lifecycle::Status, operation::EventQuery, org::*,
+		runtime::*, work::*,
 	},
 };
 use support::*;
@@ -173,5 +173,100 @@ async fn an_archived_workspace_takes_no_new_work() -> Outcome {
 
 	change(&office, alice, &state(Lifecycle::Active)).await?;
 	office.assign(0).await?;
+	guild.clean().await
+}
+
+/// Asks for this many at once through both replicas. Returns those that were made, and checks what refused
+/// the others.
+#[allow(clippy::redundant_closure)]
+async fn at_once<T: Send + 'static>(
+	guild: &Guild,
+	count: usize,
+	limit: StopReason,
+	make: impl AsyncFn(Client) -> Result<T, Error>,
+) -> Outcome<Vec<T>> {
+	let people = (0..count).map(|n| client(&guild.replicas[n % 2].url, "dev-person-alice"));
+	let mut made = vec![];
+	for outcome in futures_util::future::join_all(people.map(|person| make(person))).await {
+		match outcome {
+			Ok(one) => made.push(one),
+			Err(Error::Refused(refusal)) => {
+				assert_eq!((refusal.problem.code, refusal.problem.limit), (ErrorCode::LimitReached, Some(limit)));
+			}
+			Err(error) => return Err(error.into()),
+		}
+	}
+	Ok(made)
+}
+
+fn owned_by(owner: Owner) -> CreateWorkspace {
+	CreateWorkspace {
+		organization_access: None,
+		owner,
+		name: "Test".into(),
+		key_prefix: format!("T{}", &random().to_uppercase()[..8]),
+		spend_unit: None,
+		limits: Default::default(),
+		extensions: Default::default(),
+	}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_has_only_so_many_active_workspaces() -> Outcome {
+	let settings =
+		vec![("GUILD_MAX_WORKSPACES_PER_PERSON", "3".into()), ("GUILD_MAX_WORKSPACES_PER_ORGANIZATION", "2".into())];
+	let guild = Guild::with(2, settings).await?;
+	let limit = StopReason::WorkspacesPerOwner;
+	let create = async |owner: Owner, person: Client| person.create_workspace(&owned_by(owner), &random()).await;
+	let alice = client(&guild.url, "dev-person-alice");
+	let hers = Owner::Person("alice".into());
+	let own = at_once(&guild, 8, limit, async |person| create(hers.clone(), person).await).await?;
+	assert_eq!(own.len(), 3);
+	// Another person and an organization each have their own room.
+	create(Owner::Person("bob".into()), client(&guild.url, "dev-person-bob")).await?;
+	let acme = Owner::Organization("acme".into());
+	assert_eq!(at_once(&guild, 6, limit, async |person| create(acme.clone(), person).await).await?.len(), 2);
+
+	let state = |state| UpdateWorkspace { state: Some(state), ..Default::default() };
+	let archived = alice.update_workspace(&own[0].id, own[0].revision, &state(Lifecycle::Archived), &random()).await?;
+	assert_eq!(at_once(&guild, 6, limit, async |person| create(hers.clone(), person).await).await?.len(), 1);
+	let back = alice.update_workspace(&archived.id, archived.revision, &state(Lifecycle::Active), &random()).await;
+	assert_eq!(code(back), Some(ErrorCode::LimitReached));
+	// Other changes go on, also at the limit.
+	let named = UpdateWorkspace { name: Some("New".into()), ..Default::default() };
+	alice.update_workspace(&own[1].id, own[1].revision, &named, &random()).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_has_only_so_many_active_private_runtimes() -> Outcome {
+	let guild = Guild::with(2, vec![("GUILD_MAX_RUNTIMES_PER_PERSON", "3".into())]).await?;
+	let limit = StopReason::RuntimesPerPerson;
+	let create = async |visibility, person: Client| {
+		let wanted = CreateRuntime {
+			name: "Test".into(),
+			principal: Some("svc".into()),
+			visibility: Some(visibility),
+			delivery: Delivery::Stream,
+		};
+		person.create_runtime(&wanted, &random()).await.map(|made| made.runtime)
+	};
+	let private = async |person| create(RuntimeVisibility::Private, person).await;
+	let own = at_once(&guild, 8, limit, private).await?;
+	assert_eq!(own.len(), 3);
+	let alice = client(&guild.url, "dev-person-alice");
+	let public = create(RuntimeVisibility::Public, alice.clone()).await?;
+	create(RuntimeVisibility::Private, client(&guild.url, "dev-person-bob")).await?;
+
+	let update = async |runtime: &Runtime, change: UpdateRuntime| {
+		let revision = alice.get_runtime(&runtime.id).await?.revision;
+		alice.update_runtime(&runtime.id, revision, &change, &random()).await
+	};
+	let hidden = || UpdateRuntime { visibility: Some(RuntimeVisibility::Private), ..Default::default() };
+	let state = |state| UpdateRuntime { state: Some(state), ..Default::default() };
+	assert_eq!(code(update(&public, hidden()).await), Some(ErrorCode::LimitReached));
+	update(&own[0], state(Lifecycle::Archived)).await?;
+	update(&public, hidden()).await?;
+	assert_eq!(code(update(&own[0], state(Lifecycle::Active)).await), Some(ErrorCode::LimitReached));
 	guild.clean().await
 }

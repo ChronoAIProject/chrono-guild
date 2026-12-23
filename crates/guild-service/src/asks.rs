@@ -202,7 +202,8 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let starts_agent = matches!(wanted.to, Party::Agent(_));
 	if starts_agent && let Some(used) = cx.used_up(&doc).await? {
 		// People heard of it when the limit was reached.
-		return Err(Fault::Refused(at_limit("No more agents can start in this period.", used.reason)));
+		let refusal = Fault::Refused(at_limit("No more agents can start in this period.", used.reason));
+		return Err(refusal.current(serde_json::json!({ "resets_at": used.resets_at() })));
 	}
 	let mut line = None;
 	if matches!(who, Who::Agent(..)) {

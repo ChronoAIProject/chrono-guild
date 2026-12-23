@@ -381,6 +381,26 @@
         },
         {
           "type": "string",
+          "const": "workspaces_per_owner",
+          "description": "A person or an organization owns as many active workspaces as the deployment allows. Like the next\none, it refuses a new one until another is archived, and stops no work."
+        },
+        {
+          "type": "string",
+          "const": "runtimes_per_person",
+          "description": "A person owns as many active private runtimes as the deployment allows."
+        },
+        {
+          "type": "string",
+          "const": "runs_per_day",
+          "description": "The workspace started as many runs in 24 hours as the deployment allows any workspace. Nobody in the\nworkspace can raise it."
+        },
+        {
+          "type": "string",
+          "const": "spend_per_day",
+          "description": "The same for reported spend."
+        },
+        {
+          "type": "string",
           "const": "declined",
           "description": "The worker declined and nobody else can route the work item."
         },

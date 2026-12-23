@@ -108,7 +108,7 @@ Two answers need care. If `Error::ends_run` is true, stop the agent at once. Aft
 scripts/conformance.sh
 ```
 
-It starts a mock and runs every check against it, in about a minute. To check another Guild, run `cargo run -p guild-conformance -- --help` and set its address and tokens. It creates workspaces and leaves them there, so never point it at production.
+It starts a mock and runs every check against it, in about a minute. To check another Guild, run `cargo run -p guild-conformance -- --help` and set its address and tokens. It creates workspaces and leaves them there, so never point it at production. That Guild needs room for them, so raise [`GUILD_MAX_WORKSPACES_PER_PERSON` and `GUILD_MAX_RUNTIMES_PER_PERSON`](deployment.md#limits) there first.
 
 One check starts a real worker process, kills it and starts another for the same agent. The agent keeps its id, gets the work back with its saved continuation, and can read its own past. Another agent cannot.
 

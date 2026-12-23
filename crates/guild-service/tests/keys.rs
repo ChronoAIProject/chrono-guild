@@ -39,6 +39,8 @@ async fn serve(nyxid: &NyxId, settings: Vec<(&'static str, String)>) -> Outcome<
 	let mut guild = Guild::serve(nyxid).await?;
 	guild.settings.retain(|(name, _)| *name != "GUILD_MASTER_KEYS");
 	guild.settings.push(("GUILD_LOG", "info".into()));
+	// One person creates workspaces here until every replica has a new key, and that takes some machines longer.
+	guild.settings.push(("GUILD_MAX_WORKSPACES_PER_PERSON", "1000".into()));
 	guild.settings.extend(settings);
 	Ok(guild)
 }

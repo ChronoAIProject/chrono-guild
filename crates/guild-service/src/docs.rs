@@ -31,9 +31,9 @@ use crate::{
 /// Counts the changes to the search fields of one kind of document. When a field is added, raise the
 /// number of that kind, and the service writes the older documents again.
 pub const INDEX_VERSION: &str = "v";
-pub const WORKSPACES_VERSION: i64 = 1;
+pub const WORKSPACES_VERSION: i64 = 2;
 pub const MEMBERS_VERSION: i64 = 2;
-pub const RUNTIMES_VERSION: i64 = 1;
+pub const RUNTIMES_VERSION: i64 = 2;
 pub const ITEMS_VERSION: i64 = 3;
 pub const ASKS_VERSION: i64 = 2;
 
@@ -150,6 +150,21 @@ pub struct TriggerDoc {
 
 /// How long the id of a message to a webhook is remembered.
 const FIRING_MS: i64 = 7 * 24 * 3_600_000;
+
+/// Every transaction that adds something of which an owner may have only so many writes this. So two of
+/// them never both succeed on the same old count. It names nobody and ends soon after.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct OwnerDoc {
+	/// A digest of what is counted and whose it is.
+	pub key: String,
+	pub writes: u64,
+	pub expires_ms: i64,
+}
+
+/// Whether the runtime counts toward what its owner may have.
+pub fn is_counted(runtime: &Runtime) -> bool {
+	runtime.visibility == RuntimeVisibility::Private && runtime.state == Lifecycle::Active
+}
 
 /// The first answer to a message that arrived at a webhook.
 #[derive(Clone, Serialize, Deserialize)]
@@ -673,7 +688,7 @@ impl Sealed for SessionDoc {
 	}
 }
 
-fn owner_key(owner: &Owner) -> String {
+pub fn owner_key(owner: &Owner) -> String {
 	match owner {
 		Owner::Organization(id) => format!("organization/{id}"),
 		Owner::Person(id) => format!("person/{id}"),
@@ -699,6 +714,7 @@ docs! {
 	WorkspaceDoc "workspaces", |d| d.workspace.id.to_string(), [
 		"prefix" => [format!("{}/{}", owner_key(&d.workspace.owner), d.workspace.key_prefix)],
 		"organization" => match &d.workspace.owner { Owner::Organization(id) => Some(id.as_str()), _ => None },
+		"owner" => (d.workspace.state == Lifecycle::Active).then(|| owner_key(&d.workspace.owner)),
 		"v" => [WORKSPACES_VERSION]
 	];
 	MemberDoc "members" together, |d| within(&d.workspace_id, &d.member.subject), [
@@ -716,6 +732,7 @@ docs! {
 	RuntimeDoc "runtimes", |d| d.runtime.id.to_string(), [
 		"for" => d.listed_for(),
 		"sealed" => d.data_keys(),
+		"owner" => is_counted(&d.runtime).then_some(d.runtime.owner_subject.as_str()),
 		"v" => [RUNTIMES_VERSION]
 	];
 	ConnectionDoc "connections", |d| within(&d.connection.workspace_id, &d.connection.runtime_id), [
@@ -749,6 +766,9 @@ docs! {
 		"fire" => d.trigger.next_fire_at.map(|at| at.0.as_millisecond()),
 		"sealed" => used_keys(&d.secrets),
 		"shard" => [shard(&d.workspace_id)]
+	];
+	OwnerDoc "owners" plain, |d| d.key.clone(), [
+		"expires" => [Scalar::Time(d.expires_ms)]
 	];
 	FiringDoc "firings" plain, |d| d.key.clone(), [
 		"expires" => [Scalar::Time(d.received_ms + FIRING_MS)]

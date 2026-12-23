@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use guild_contract::{common::*, error::ErrorCode, event::*, ids::*, org::*, runtime::*, work::*};
+use guild_contract::{ask::StopReason, common::*, error::ErrorCode, event::*, ids::*, org::*, runtime::*, work::*};
 
 use crate::{
 	background::ATTEMPT_MS,
@@ -87,6 +87,10 @@ pub async fn update_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let fields = take!(wanted into runtime, name principal visibility delivery state);
 	if fields.is_empty() {
 		return Reply::json(200, &RuntimeAndSecret { runtime: old, signing_secret: None });
+	}
+	if is_counted(runtime) && !is_counted(&old) {
+		let most = cx.app.limits.runtimes_per_person;
+		cx.room_for_another::<RuntimeDoc>(&runtime.owner_subject, most, StopReason::RuntimesPerPerson).await?;
 	}
 	runtime.revision = next(runtime.revision);
 	runtime.updated_at = cx.time();

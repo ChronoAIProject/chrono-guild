@@ -64,6 +64,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - A person can start failed work again in one step. `startWorkItem` now also moves `failed` to `queued` for a signed-in person, with the cause `start`. So `failed` can be followed by another state of the same work item. No type or field changed
 - `findPersonRecords` is new and served. It tells a platform administrator which workspaces still hold a record of a person, so that each can be erased
 - A person has a limit on requests over all workspaces, and so has a product's service account and the whole deployment. `rate_limited` now names the limit in `limit`. [Sizes and rates](spec/http.md#sizes-and-rates) has the list
+- The deployment limits how many active workspaces an owner has, how many active private runtimes a person has, and the runs and spend of any workspace in a day. The first two answer `limit_reached` from `createWorkspace`, `updateWorkspace`, `createRuntime` and `updateRuntime`. A claim that a limit on a period refuses now names it in `limit`, with `resets_at` in `current`
 
 ## 1.0.0-draft.2
 

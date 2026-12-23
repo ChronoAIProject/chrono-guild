@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use guild_contract::{
+	ask::StopReason,
 	common::*,
 	error::ErrorCode,
 	event::*,
@@ -249,6 +250,13 @@ pub async fn find_workspaces(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Reply::json(200, &FoundWorkspaces { workspaces, can_create_for })
 }
 
+fn most_workspaces(cx: &Cx<'_>, owner: &Owner) -> u32 {
+	match owner {
+		Owner::Person(_) => cx.app.limits.workspaces_per_person,
+		Owner::Organization(_) => cx.app.limits.workspaces_per_organization,
+	}
+}
+
 pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: CreateWorkspace = cx.body()?;
 	let subject = cx.call().caller.subject.clone();
@@ -267,6 +275,10 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Owner::Organization(_) => Some(organization_access.unwrap_or(OrganizationAccess::Members)),
 		Owner::Person(_) => None,
 	};
+	let owner = owner_key(&wanted.owner);
+	cx.room_for_another::<WorkspaceDoc>(&owner, most_workspaces(cx, &wanted.owner), StopReason::WorkspacesPerOwner)
+		.await?;
+	cx.app.limits.check(&wanted.limits)?;
 	let workspace_id: WorkspaceId = cx.id();
 	let member = Member {
 		id: cx.id(),
@@ -381,6 +393,14 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if access.is_some() {
 		changed.organization_access = access;
 		fields.push("organization_access");
+	}
+	if fields.contains(&"limits") {
+		cx.app.limits.check(&changed.limits)?;
+	}
+	if fields.contains(&"state") && changed.state == Lifecycle::Active {
+		let most = most_workspaces(cx, &changed.owner);
+		let owner = owner_key(&changed.owner);
+		cx.room_for_another::<WorkspaceDoc>(&owner, most, StopReason::WorkspacesPerOwner).await?;
 	}
 	if !fields.is_empty() {
 		cx.change_workspace().workspace = changed;
@@ -581,6 +601,10 @@ pub async fn create_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	cx.app.push.check(&wanted.delivery)?;
 	let subject = cx.call().caller.subject.clone();
+	if visibility == RuntimeVisibility::Private {
+		let most = cx.app.limits.runtimes_per_person;
+		cx.room_for_another::<RuntimeDoc>(&subject, most, StopReason::RuntimesPerPerson).await?;
+	}
 	let runtime = Runtime {
 		id: cx.id(),
 		revision: first(),

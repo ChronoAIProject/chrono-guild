@@ -938,8 +938,7 @@ impl Cx<'_> {
 			return Ok(Some(StopReason::SpendPerRoot));
 		}
 		// Another run may go on until it reports more spend itself.
-		let over = spend > 0 && self.period_spent(doc).await?;
-		Ok(over.then_some(StopReason::SpendPerPeriod))
+		if spend == 0 { Ok(None) } else { self.period_spent(doc).await }
 	}
 
 	/// Stores the last report of a run that is about to end.
@@ -1558,7 +1557,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let refusal = refuse(ErrorCode::NotClaimable, "This work item is not on offer to you.");
 		return Err(refusal.current(serde_json::json!({ "status": doc.item.status, "holds": doc.item.holds })));
 	}
-	if cx.used_up(&doc).await?.is_some() {
+	if let Some(used) = cx.used_up(&doc).await? {
 		// The sweep has not held it yet. This stores the hold.
 		cx.recheck.insert(crate::store::Doc::key(&doc));
 		cx.settle_all().await?;
@@ -1567,8 +1566,10 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			code: ErrorCode::NotClaimable,
 			detail: "No more runs can start in this period.".into(),
 			errors: vec![],
-			current: Some(serde_json::json!({ "status": item.status, "holds": item.holds })),
-			limit: None,
+			current: Some(serde_json::json!({
+				"status": item.status, "holds": item.holds, "resets_at": used.resets_at(),
+			})),
+			limit: Some(used.reason),
 			run_ended: false,
 		};
 		return Reply::json(409, &refusal.problem(&cx.call().request_id));

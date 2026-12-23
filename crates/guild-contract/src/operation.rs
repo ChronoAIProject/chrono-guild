@@ -287,7 +287,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.person()
 		.body(of::<CreateWorkspace>)
 		.created(of::<Workspace>)
-		.errors(&[E::AlreadyExists]),
+		.errors(&[E::LimitReached, E::AlreadyExists]),
 	op("getWorkspace", Get, "/v1/workspaces/{workspace_id}", WORKSPACES, A::Directory, R::Safe, "Read a workspace")
 		.ok(of::<Workspace>),
 	op(
@@ -301,7 +301,8 @@ pub const OPERATIONS: &[Operation] = &[
 	)	.person()
 
 	.body(of::<UpdateWorkspace>)
-	.ok(of::<Workspace>),
+	.ok(of::<Workspace>)
+		.errors(&[E::LimitReached]),
 	op(
 		"recoverWorkspace",
 		Post,
@@ -469,7 +470,8 @@ pub const OPERATIONS: &[Operation] = &[
 		.person()
 		.notes("For `push`, the response holds the signing secret. It is not shown again. Only a platform administrator can create a `public` runtime.")
 		.body(of::<CreateRuntime>)
-		.created(of::<RuntimeAndSecret>),
+		.created(of::<RuntimeAndSecret>)
+		.errors(&[E::LimitReached]),
 	op("getRuntime", Get, "/v1/runtimes/{runtime_id}", RUNTIMES, A::Subject, R::Safe, "Read a runtime")
 		.notes("A runtime that the caller may not see looks like one that does not exist.")
 		.ok(of::<Runtime>),
@@ -478,7 +480,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.notes("Changing from `stream` to `push` creates a signing secret, and the response holds it.")
 		.body(of::<UpdateRuntime>)
 		.ok(of::<RuntimeAndSecret>)
-		.errors(&[E::InvalidState]),
+		.errors(&[E::LimitReached, E::InvalidState]),
 	op(
 		"rotateRuntimeSecret",
 		Post,

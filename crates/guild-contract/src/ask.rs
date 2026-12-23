@@ -38,6 +38,16 @@ pub enum StopReason {
 	RequestsPerTrigger,
 	/// One caller has too many open streams.
 	OpenStreams,
+	/// A person or an organization owns as many active workspaces as the deployment allows. Like the next
+	/// one, it refuses a new one until another is archived, and stops no work.
+	WorkspacesPerOwner,
+	/// A person owns as many active private runtimes as the deployment allows.
+	RuntimesPerPerson,
+	/// The workspace started as many runs in 24 hours as the deployment allows any workspace. Nobody in the
+	/// workspace can raise it.
+	RunsPerDay,
+	/// The same for reported spend.
+	SpendPerDay,
 	BlockerFailed,
 	/// The worker declined and nobody else can route the work item.
 	Declined,

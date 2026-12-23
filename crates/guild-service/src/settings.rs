@@ -80,17 +80,40 @@ struct LimitSettings {
 	total_rate_per_second: u32,
 	#[arg(long, env = "GUILD_TOTAL_RATE_BURST", default_value_t = DEFAULTS.deployment.burst)]
 	total_rate_burst: u32,
+	/// Active workspaces that one person owns. The mock has no such limit unless this is set, and none on
+	/// runtimes.
+	#[arg(long, env = "GUILD_MAX_WORKSPACES_PER_PERSON")]
+	max_workspaces_per_person: Option<u32>,
+	#[arg(long, env = "GUILD_MAX_WORKSPACES_PER_ORGANIZATION")]
+	max_workspaces_per_organization: Option<u32>,
+	/// Active private runtimes that one person owns.
+	#[arg(long, env = "GUILD_MAX_RUNTIMES_PER_PERSON")]
+	max_runtimes_per_person: Option<u32>,
+	/// Runs that any one workspace may start in 24 hours, whatever its own limits say.
+	#[arg(long, env = "GUILD_MAX_RUNS_PER_DAY", default_value_t = DEFAULTS.runs_per_day)]
+	max_runs_per_day: u32,
+	/// The same for reported spend, in whole units of the workspace's `spend_unit`.
+	#[arg(long, env = "GUILD_MAX_SPEND_PER_DAY", default_value_t = DEFAULTS.spend_per_day)]
+	max_spend_per_day: u32,
 }
 
 impl LimitSettings {
-	fn limits(&self) -> Limits {
+	/// `usual` counts where nothing is set.
+	fn limits(&self, usual: &Limits) -> Limits {
 		let rate = |per_second, burst| Rate { per_second, burst };
 		Limits {
 			in_workspace: rate(self.rate_per_second, self.rate_burst),
 			person: rate(self.person_rate_per_second, self.person_rate_burst),
 			product: rate(self.product_rate_per_second, self.product_rate_burst),
 			deployment: rate(self.total_rate_per_second, self.total_rate_burst),
-			webhook: DEFAULTS.webhook,
+			webhook: usual.webhook,
+			workspaces_per_person: self.max_workspaces_per_person.unwrap_or(usual.workspaces_per_person),
+			workspaces_per_organization: self
+				.max_workspaces_per_organization
+				.unwrap_or(usual.workspaces_per_organization),
+			runtimes_per_person: self.max_runtimes_per_person.unwrap_or(usual.runtimes_per_person),
+			runs_per_day: self.max_runs_per_day,
+			spend_per_day: self.max_spend_per_day,
 		}
 	}
 }
@@ -423,7 +446,7 @@ impl Serve {
 		app.identity_secret = some(self.nyxid_event_secret);
 		app.board = board;
 		app.directory_accounts = directory_accounts;
-		app.limits = self.shared.limits.limits();
+		app.limits = self.shared.limits.limits(&DEFAULTS);
 		app.share(Some(valkey), self.shared.max_replicas, self.shared.valkey_copies);
 		Ok(app)
 	}
@@ -469,7 +492,14 @@ impl Shared {
 		let keys = Keys::local(&key, self.seal_text, ring);
 		keys.load(&store).await?;
 		let mut app = App::new(store, identity, keys, PushPolicy::Local);
-		app.limits = self.limits.limits();
+		// One person often stands for everybody in the tests of a product.
+		let endless = Limits {
+			workspaces_per_person: u32::MAX,
+			workspaces_per_organization: u32::MAX,
+			runtimes_per_person: u32::MAX,
+			..DEFAULTS
+		};
+		app.limits = self.limits.limits(&endless);
 		app.share(valkey, self.max_replicas, self.valkey_copies);
 		Ok(app)
 	}

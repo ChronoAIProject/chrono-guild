@@ -41,9 +41,10 @@ pub struct MongoTx {
 
 /// The fields that each collection is searched by. Terms that only narrow a search need no index.
 const INDEXES: &[(&str, &[&str])] = &[
+	("workspaces", &["owner", INDEX_VERSION]),
 	("members", &["workspace", "id", "subject", "person", INDEX_VERSION]),
 	("invitations", &["workspace", "by"]),
-	("runtimes", &["for", INDEX_VERSION, SEALED]),
+	("runtimes", &["for", "owner", INDEX_VERSION, SEALED]),
 	("replays", &[SEALED, "workspace", "by"]),
 	("board_sessions", &[SEALED, "subject"]),
 	("connections", &["runtime", "deliver", "open", "retry", "stream"]),
@@ -121,7 +122,7 @@ impl Mongo {
 		self.data.collection::<Document>("workspaces").create_index(prefix).await?;
 		let expires = IndexOptions::builder().expire_after(Duration::ZERO).build();
 		let expires = IndexModel::builder().keys(doc! { "i.expires": 1 }).options(expires).build();
-		for name in ["replays", "identity_clears", "board_sessions", "invitations", "firings"] {
+		for name in ["replays", "identity_clears", "board_sessions", "invitations", "firings", "owners"] {
 			self.data.collection::<Document>(name).create_index(expires.clone()).await?;
 		}
 		Ok(())

@@ -52,7 +52,7 @@ errors! {
 	OpenChildren "open_children" 409 "After they close" "A work item cannot be submitted while a child is open.";
 	NotIndependent "not_independent" 409 "With another reviewer" "The same agent or person would do the work, or part of it, and review it.";
 	AlreadyAnswered "already_answered" 409 "No" "Another answer was accepted first. `current` holds it.";
-	LimitReached "limit_reached" 409 "After a person decides" "A coordination limit refused this. `limit` names it.";
+	LimitReached "limit_reached" 409 "After a person decides" "A limit refused this. `limit` names it.";
 	AlreadyExists "already_exists" 409 "No" "A unique value, such as a workspace key prefix, is taken.";
 	EventsGone "events_gone" 410 "From `current.newest`" "Events after this position were deleted because of their age. Read the current state, then go on from `current.newest`. `current.oldest` is the earliest position that still works.";
 	RevisionMismatch "revision_mismatch" 412 "After reading again" "The resource changed since the revision in `If-Match`.";

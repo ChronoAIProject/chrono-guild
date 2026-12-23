@@ -375,3 +375,110 @@ async fn departments_and_work_items_have_limits_of_their_own() -> Outcome {
 	take(&office, &below).await?;
 	guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_in_a_workspace_gets_past_the_day_of_the_deployment() -> Outcome {
+	let settings = vec![("GUILD_MAX_RUNS_PER_DAY", "4".into()), ("GUILD_MAX_SPEND_PER_DAY", "1".into())];
+	let guild = Guild::with(2, settings).await?;
+	// It allows more by its own limit, which is the default.
+	let office = open(&guild, 1, Limits::default(), None).await?;
+	let id = &office.workspace.id;
+	let mut items = vec![];
+	for _ in 0..12 {
+		items.push(office.assign(0).await?);
+	}
+	let claims = join_all(items.iter().map(|item| take(&office, item))).await;
+	let (mut won, mut lost) = (vec![], vec![]);
+	for (item, claim) in items.iter().zip(claims) {
+		match claim {
+			Ok(briefing) => won.push((item, Held::from(&briefing))),
+			Err(Error::Refused(refusal)) => lost.push((item, refusal.problem)),
+			Err(error) => return Err(error.into()),
+		}
+	}
+	assert_eq!((won.len(), lost.len()), (4, 8));
+	let in_a_day = |said: Option<&str>| -> Outcome {
+		let at: jiff::Timestamp = said.ok_or("no time")?.parse()?;
+		let seconds = at.duration_since(jiff::Timestamp::now()).as_secs();
+		assert!((86_000..=87_900).contains(&seconds), "{seconds}");
+		Ok(())
+	};
+	for (item, problem) in &lost {
+		// One that was held before its claim arrived is not on offer any more.
+		if let Some(limit) = problem.limit {
+			assert_eq!((problem.code, limit), (ErrorCode::NotClaimable, StopReason::RunsPerDay));
+			in_a_day(problem.current.as_ref().and_then(|current| current["resets_at"].as_str()))?;
+		}
+		held(&office, item).await?;
+	}
+	assert!(lost.iter().any(|(_, problem)| problem.limit.is_some()), "no refusal named the limit");
+	let heard = told(&office).await?;
+	assert_eq!(heard.iter().map(|limit| limit.reason).collect::<Vec<_>>(), [StopReason::RunsPerDay]);
+	let question = CreateAsk {
+		to: Party::Agent(office.agents[0].id.clone()),
+		text: "Ready?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+	};
+	let Err(Error::Refused(refusal)) = office.person.create_ask(id, &won[0].0.id, &question, &random()).await else {
+		return Err("an agent started".into());
+	};
+	assert_eq!((refusal.problem.code, refusal.problem.limit), (ErrorCode::LimitReached, Some(StopReason::RunsPerDay)));
+	in_a_day(refusal.problem.current.as_ref().and_then(|current| current["resets_at"].as_str()))?;
+
+	// The owner cannot raise it. A shorter period does not help either.
+	let raise = async |runs, spend, period_seconds| {
+		let limits = WorkspaceLimits { ceilings: most(runs, spend), period_seconds };
+		let revision = office.person.get_workspace(id).await?.revision;
+		let change = UpdateWorkspace { limits: Some(limits), ..Default::default() };
+		office.person.update_workspace(id, revision, &change, &random()).await
+	};
+	for (runs, spend, period, field) in [
+		(Some(5), None, None, "/limits/max_runs_per_period"),
+		(Some(5), None, Some(60), "/limits/max_runs_per_period"),
+		(None, Some(1_000_001), None, "/limits/max_spend_micros_per_period"),
+		(Some(9), None, Some(2 * 86_400), "/limits/max_runs_per_period"),
+	] {
+		let Err(Error::Refused(refusal)) = raise(runs, spend, period).await else {
+			return Err(format!("{runs:?} and {spend:?} in {period:?} were taken").into());
+		};
+		assert_eq!(
+			(refusal.problem.code, refusal.problem.errors[0].field.as_str()),
+			(ErrorCode::InvalidRequest, field)
+		);
+	}
+	let promising = CreateWorkspace {
+		organization_access: None,
+		owner: Owner::Person("ann".into()),
+		name: "Test".into(),
+		key_prefix: "MORE".into(),
+		spend_unit: None,
+		limits: WorkspaceLimits { ceilings: most(Some(5), None), period_seconds: None },
+		extensions: Default::default(),
+	};
+	let refused = client(&guild.url, "dev-person-ann").create_workspace(&promising, &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::InvalidRequest));
+	raise(Some(8), None, Some(2 * 86_400)).await?;
+	raise(Some(4), None, Some(60)).await?;
+	held(&office, lost[0].0).await?;
+	guild.clean().await
+}
+
+/// Runs are left, so only the spend can hold the work item.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_who_lets_work_go_on_does_not_get_past_the_day() -> Outcome {
+	let guild = Guild::with(1, vec![("GUILD_MAX_SPEND_PER_DAY", "1".into())]).await?;
+	let office = open(&guild, 1, Limits::default(), None).await?;
+	let item = office.assign(0).await?;
+	let run = Held::from(&take(&office, &item).await?);
+	assert_eq!(spends(&office, &run, 1_000_000).await?.state, RunState::Revoked);
+	let (ask, reason) = stopped(&office, &item).await?;
+	assert_eq!(reason, StopReason::SpendPerDay);
+	let answer = AnswerAsk {
+		answer: Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() },
+		usage: None,
+	};
+	office.person.answer_ask(&office.workspace.id, &ask, &answer, &random()).await?;
+	held(&office, &item).await?;
+	guild.clean().await
+}

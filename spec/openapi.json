@@ -436,7 +436,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -612,7 +612,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `limit_reached`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -2374,7 +2374,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -2540,7 +2540,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -9932,6 +9932,26 @@
             "type": "string",
             "const": "open_streams",
             "description": "One caller has too many open streams."
+          },
+          {
+            "type": "string",
+            "const": "workspaces_per_owner",
+            "description": "A person or an organization owns as many active workspaces as the deployment allows. Like the next\none, it refuses a new one until another is archived, and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "runtimes_per_person",
+            "description": "A person owns as many active private runtimes as the deployment allows."
+          },
+          {
+            "type": "string",
+            "const": "runs_per_day",
+            "description": "The workspace started as many runs in 24 hours as the deployment allows any workspace. Nobody in the\nworkspace can raise it."
+          },
+          {
+            "type": "string",
+            "const": "spend_per_day",
+            "description": "The same for reported spend."
           },
           {
             "type": "string",

@@ -14,6 +14,7 @@ use crate::{cx::Cx, docs::*, fault::Fault, work::passes};
 /// `period_seconds` ever has more than the limit. Room can come back late by one part.
 const PARTS: i64 = 60;
 const SHORTEST_PART_MS: i64 = 1000;
+const DAY_MS: i64 = 86_400_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Part {
@@ -50,10 +51,12 @@ enum Kind {
 impl Kind {
 	const ALL: [Self; 2] = [Self::Runs, Self::Spend];
 
-	fn reason(self) -> StopReason {
-		match self {
-			Self::Runs => StopReason::RunsPerPeriod,
-			Self::Spend => StopReason::SpendPerPeriod,
+	fn reason(self, daily: bool) -> StopReason {
+		match (self, daily) {
+			(Self::Runs, false) => StopReason::RunsPerPeriod,
+			(Self::Spend, false) => StopReason::SpendPerPeriod,
+			(Self::Runs, true) => StopReason::RunsPerDay,
+			(Self::Spend, true) => StopReason::SpendPerDay,
 		}
 	}
 
@@ -100,6 +103,9 @@ impl MeterDoc {
 /// Something whose use of a period is limited on its own.
 struct Scope {
 	key: String,
+	period_ms: i64,
+	/// What the deployment allows every workspace in a day. No person in the workspace can go past it.
+	daily: bool,
 	runs: Option<u64>,
 	spend: Option<u64>,
 	department_id: Option<DepartmentId>,
@@ -108,9 +114,11 @@ struct Scope {
 }
 
 impl Scope {
-	fn new(key: &str, limits: &Limits) -> Self {
+	fn new(key: &str, limits: &Limits, period_ms: i64) -> Self {
 		Self {
 			key: key.to_owned(),
+			period_ms,
+			daily: false,
 			runs: limits.max_runs_per_period.map(u64::from),
 			spend: limits.max_spend_micros_per_period,
 			department_id: None,
@@ -124,12 +132,25 @@ impl Scope {
 			Kind::Spend => self.spend,
 		}
 	}
+
+	/// Twice as much if a person let this work item go on past the stop.
+	fn most_for(&self, kind: Kind, doc: &ItemDoc) -> Option<u64> {
+		let past = if self.daily { 0 } else { passes(doc, kind.reason(false)) };
+		self.most(kind).map(|most| most.saturating_mul(1 + u64::from(past)))
+	}
 }
 
 /// The limit that stops new runs of a work item, and when there is room again.
 pub struct UsedUp {
 	pub reason: StopReason,
 	pub until_ms: Option<i64>,
+}
+
+impl UsedUp {
+	/// Missing if waiting alone never makes room.
+	pub fn resets_at(&self) -> Option<Timestamp> {
+		self.until_ms.and_then(|at| jiff::Timestamp::from_millisecond(at).ok()).map(Timestamp)
+	}
 }
 
 impl Cx<'_> {
@@ -144,7 +165,18 @@ impl Cx<'_> {
 		let defaults = WorkspaceLimits::DEFAULTS.ceilings;
 		own.max_runs_per_period = own.max_runs_per_period.or(defaults.max_runs_per_period);
 		own.max_spend_micros_per_period = own.max_spend_micros_per_period.or(defaults.max_spend_micros_per_period);
-		let mut scopes = vec![Scope::new("workspace", &own)];
+		let period = self.period_ms();
+		let allowed = &self.app.limits;
+		let daily = Scope {
+			key: "day".into(),
+			period_ms: DAY_MS,
+			daily: true,
+			runs: Some(allowed.runs_per_day.into()),
+			spend: Some(allowed.spend_micros_per_day()),
+			department_id: None,
+			item: None,
+		};
+		let mut scopes = vec![Scope::new("workspace", &own, period), daily];
 		let mut at = Some(item.clone());
 		while let Some(item) = at {
 			if let Some(id) =
@@ -152,9 +184,9 @@ impl Cx<'_> {
 			{
 				let limits = self.department(&id).await?.department.limits;
 				let key = id.to_string();
-				scopes.push(Scope { department_id: Some(id), ..Scope::new(&key, &limits) });
+				scopes.push(Scope { department_id: Some(id), ..Scope::new(&key, &limits, period) });
 			}
-			let scope = Scope::new(item.id.as_str(), &item.limits);
+			let scope = Scope::new(item.id.as_str(), &item.limits, period);
 			let parent = item.parent_id.clone();
 			if scope.runs.is_some() || scope.spend.is_some() {
 				scopes.push(Scope { item: Some(item), ..scope });
@@ -193,8 +225,9 @@ impl Cx<'_> {
 		if runs == 0 && spend == 0 {
 			return Ok(());
 		}
-		let (now, period) = (self.now_ms(), self.period_ms());
+		let now = self.now_ms();
 		for scope in self.scopes(item).await? {
+			let period = scope.period_ms;
 			let mut meter = self.meter(&scope.key).await?.clone();
 			let before = Kind::ALL.map(|kind| meter.used(kind, now, period));
 			meter.add(runs, spend, now, period);
@@ -204,7 +237,7 @@ impl Cx<'_> {
 					continue;
 				}
 				meter.sweep = Some(String::new());
-				let name = word(kind.reason());
+				let name = word(kind.reason(scope.daily));
 				// Room comes back in parts, and people hear of it once for each period.
 				if meter.told.get(&name).is_some_and(|told| told.most == most && told.at_ms + period > now) {
 					continue;
@@ -212,7 +245,7 @@ impl Cx<'_> {
 				meter.told.insert(name, Told { most, at_ms: now });
 				let resets_at = meter.room_at(kind, most, now, period).map(|at| self.after_ms(at - now));
 				let body = LimitUsedUp {
-					reason: kind.reason(),
+					reason: kind.reason(scope.daily),
 					department_id: scope.department_id.clone(),
 					root_id: scope.item.as_ref().map(|item| item.root_id.clone()),
 					resets_at,
@@ -240,14 +273,13 @@ impl Cx<'_> {
 
 	/// Whether a limit on the period keeps the work item from starting now.
 	pub async fn used_up(&mut self, doc: &ItemDoc) -> Result<Option<UsedUp>, Fault> {
-		let (now, period) = (self.now_ms(), self.period_ms());
+		let now = self.now_ms();
 		let mut found: Option<UsedUp> = None;
 		for scope in self.scopes(&doc.item).await? {
 			let meter = self.meter(&scope.key).await?;
+			let period = scope.period_ms;
 			for kind in Kind::ALL {
-				let Some(most) = scope.most(kind) else { continue };
-				// A person let this one go on past the stop.
-				let most = most.saturating_mul(1 + u64::from(passes(doc, kind.reason())));
+				let Some(most) = scope.most_for(kind, doc) else { continue };
 				if meter.used(kind, now, period) < most {
 					continue;
 				}
@@ -255,24 +287,23 @@ impl Cx<'_> {
 				// The last one to have room decides. None is never.
 				let later = |old: &UsedUp| old.until_ms.is_some() && until_ms.is_none_or(|at| Some(at) > old.until_ms);
 				if found.as_ref().is_none_or(later) {
-					found = Some(UsedUp { reason: kind.reason(), until_ms });
+					found = Some(UsedUp { reason: kind.reason(scope.daily), until_ms });
 				}
 			}
 		}
 		Ok(found)
 	}
 
-	/// Whether the spend of the period is used up for this work item.
-	pub async fn period_spent(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
-		let (now, period) = (self.now_ms(), self.period_ms());
+	/// The limit, if the spend of the period or the day is used up for this work item.
+	pub async fn period_spent(&mut self, doc: &ItemDoc) -> Result<Option<StopReason>, Fault> {
+		let now = self.now_ms();
 		for scope in self.scopes(&doc.item).await? {
-			let Some(most) = scope.spend else { continue };
-			let most = most.saturating_mul(1 + u64::from(passes(doc, StopReason::SpendPerPeriod)));
-			if self.meter(&scope.key).await?.used(Kind::Spend, now, period) >= most {
-				return Ok(true);
+			let Some(most) = scope.most_for(Kind::Spend, doc) else { continue };
+			if self.meter(&scope.key).await?.used(Kind::Spend, now, scope.period_ms) >= most {
+				return Ok(Some(Kind::Spend.reason(scope.daily)));
 			}
 		}
-		Ok(false)
+		Ok(None)
 	}
 }
 

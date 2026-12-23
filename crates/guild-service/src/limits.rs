@@ -1,9 +1,21 @@
 //! How much one caller and the whole deployment may use. The defaults are here and nowhere else.
 
-use guild_contract::{ask::StopReason, operation::Access};
+use guild_contract::{ask::StopReason, common::WorkspaceLimits, operation::Access};
 use guild_valkey::{Count, Rate};
 
-use crate::{app::App, auth::Caller, fault::Fault};
+use crate::{
+	app::App,
+	auth::Caller,
+	cx::Cx,
+	docs::OwnerDoc,
+	fault::Fault,
+	store::{Doc, Query},
+	work::at_limit,
+};
+
+const DAY_SECONDS: u32 = 86_400;
+/// Longer than any transaction.
+const OWNER_MS: i64 = 3_600_000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -17,6 +29,15 @@ pub struct Limits {
 	pub deployment: Rate,
 	/// The sender of one webhook.
 	pub webhook: Rate,
+	/// Active workspaces that a person owns.
+	pub workspaces_per_person: u32,
+	pub workspaces_per_organization: u32,
+	/// Active private runtimes that a person owns.
+	pub runtimes_per_person: u32,
+	/// What any workspace may do in 24 hours, whatever its own limits say.
+	pub runs_per_day: u32,
+	/// In whole units of the workspace's `spend_unit`.
+	pub spend_per_day: u32,
 }
 
 pub const DEFAULTS: Limits = Limits {
@@ -25,7 +46,52 @@ pub const DEFAULTS: Limits = Limits {
 	product: Rate { per_second: 1_000, burst: 2_000 },
 	deployment: Rate { per_second: 2_000, burst: 4_000 },
 	webhook: Rate { per_second: 1, burst: 60 },
+	workspaces_per_person: 20,
+	workspaces_per_organization: 100,
+	runtimes_per_person: 50,
+	runs_per_day: 5_000,
+	spend_per_day: 1_000,
 };
+
+impl Limits {
+	pub fn spend_micros_per_day(&self) -> u64 {
+		u64::from(self.spend_per_day) * 1_000_000
+	}
+
+	/// Refuses limits of a workspace that promise more than the deployment gives in that period.
+	pub fn check(&self, wanted: &WorkspaceLimits) -> Result<(), Fault> {
+		let period = wanted.period_seconds.or(WorkspaceLimits::DEFAULTS.period_seconds).unwrap_or(DAY_SECONDS);
+		let ceilings = &wanted.ceilings;
+		for (field, value, daily) in [
+			("max_runs_per_period", ceilings.max_runs_per_period.map(u64::from), u64::from(self.runs_per_day)),
+			("max_spend_micros_per_period", ceilings.max_spend_micros_per_period, self.spend_micros_per_day()),
+		] {
+			let most = u128::from(daily) * u128::from(period.max(DAY_SECONDS)) / u128::from(DAY_SECONDS);
+			if value.is_some_and(|value| u128::from(value) > most) {
+				let why = format!("is over what this deployment allows a workspace in this period, which is {most}");
+				return Err(Fault::field(format!("/limits/{field}"), why));
+			}
+		}
+		Ok(())
+	}
+}
+
+impl Cx<'_> {
+	/// Refuses one more if this owner has as many as they may.
+	pub async fn room_for_another<D: Doc>(&mut self, owner: &str, most: u32, limit: StopReason) -> Result<(), Fault> {
+		let key = crate::erasure::by(&format!("{}/{owner}", D::NAME));
+		let writes = self.tx.get::<OwnerDoc>(&key).await?.map_or(0, |doc| doc.writes);
+		self.tx.put(&OwnerDoc { key, writes: writes + 1, expires_ms: self.now_ms() + OWNER_MS }).await?;
+		if self.tx.count::<D>(Query::default().is("owner", owner)).await? < u64::from(most) {
+			return Ok(());
+		}
+		let why = match limit {
+			StopReason::WorkspacesPerOwner => "active workspaces that this owner may have",
+			_ => "active private runtimes that this person may have",
+		};
+		Err(Fault::Refused(at_limit(&format!("These are all {most} {why}. Archive one first."), limit)))
+	}
+}
 
 /// What a refused caller reads.
 fn said(limit: StopReason) -> &'static str {
@@ -98,5 +164,33 @@ mod tests {
 			let row = format!("| `{name}_PER_SECOND`, `{name}_BURST` | {} and {} |", rate.per_second, rate.burst);
 			assert!(page.contains(&row), "{row}");
 		}
+		for (name, most) in [
+			("WORKSPACES_PER_PERSON", DEFAULTS.workspaces_per_person),
+			("WORKSPACES_PER_ORGANIZATION", DEFAULTS.workspaces_per_organization),
+			("RUNTIMES_PER_PERSON", DEFAULTS.runtimes_per_person),
+			("RUNS_PER_DAY", DEFAULTS.runs_per_day),
+			("SPEND_PER_DAY", DEFAULTS.spend_per_day),
+		] {
+			let row = format!("| `GUILD_MAX_{name}` | {most} |");
+			assert!(page.contains(&row), "{row}");
+		}
+	}
+
+	#[test]
+	fn a_workspace_may_ask_for_as_much_as_the_days_of_its_period_give() {
+		let limits = Limits { runs_per_day: 10, spend_per_day: u32::MAX, ..DEFAULTS };
+		let refused = |runs, spend, period_seconds| {
+			let ceilings = guild_contract::common::Limits {
+				max_runs_per_period: runs,
+				max_spend_micros_per_period: spend,
+				..Default::default()
+			};
+			limits.check(&WorkspaceLimits { ceilings, period_seconds }).is_err()
+		};
+		assert!(!refused(None, None, None));
+		assert!(!refused(Some(10), None, None) && refused(Some(11), None, None));
+		assert!(!refused(Some(10), None, Some(60)) && refused(Some(11), None, Some(60)));
+		assert!(!refused(Some(20), None, Some(2 * DAY_SECONDS)) && refused(Some(21), None, Some(2 * DAY_SECONDS)));
+		assert!(!refused(None, Some(u64::MAX), Some(u32::MAX)));
 	}
 }

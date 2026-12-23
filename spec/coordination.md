@@ -126,7 +126,11 @@ A report is never refused because of a limit. A finished result that goes over a
 - **Where it counts.** In the workspace, in the department of the work item and those of its ancestors, and in each of these work items that has a period limit of its own.
 - **No window has more.** Guild counts in 60 parts of the period, of at least one second each, and a part counts until all of it is over. So room can come back later than expected, by one part at most.
 - **When a limit changes.** A new limit acts for the next claim. Held work goes on, or queued work is held, within seconds. Nobody gets an event because a limit was lowered below what is already used. A longer `period_seconds` counts only what the old period still held. Work that already waits for a decision keeps waiting for it.
-- **A claim at the limit** gets `409 not_claimable`, and `current` shows the hold.
+- **A claim at the limit** gets `409 not_claimable`. `limit` names the limit, `current` shows the hold, and `resets_at` in it says when there is room again.
+
+**A limit of the deployment.** Whoever runs Guild sets how many runs and how much spend any workspace may have in 24 hours. The limits are named `runs_per_day` and `spend_per_day`, and they act like a limit on a period of the workspace. Two things differ. Nobody in the workspace can raise them, and `continue` does not go past them. `createWorkspace` and `updateWorkspace` refuse a period limit that is higher than this allows, with `invalid_request` and the highest value. For a period of several days, that is as many times the limit of a day.
+
+The deployment also limits how many active workspaces an owner has and how many active private runtimes a person has. One more gets `409 limit_reached` with `workspaces_per_owner` or `runtimes_per_person`. The same is true for making one active again. Archive another first, then send the request with a new key.
 
 Spend is what runtimes report. Guild does not measure it and cannot stop a model call. A runtime that reports late can go over by what it had not reported. NyxID's own credit limits remain the protection against real cost.
 
