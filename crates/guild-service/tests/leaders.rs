@@ -356,13 +356,14 @@ async fn a_leader_plans_and_steers_the_work_of_the_department() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn decisions_go_to_a_leader_who_is_a_person() -> Outcome {
+async fn decisions_go_to_a_person_who_leads_an_old_department() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 2, Limits { max_attempts: Some(1), ..Default::default() }).await?;
 	let (id, alice, bob) = (&office.workspace.id, &office.person, client(&guild.url, "dev-person-bob"));
 	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
 	let bob_id = Party::Member(alice.put_member(id, "bob", &member).await?.id);
-	let research = led_by(&office, &bob_id, Routing::Open).await?;
+	let research = led_by(&office, &agent(&office, 0), Routing::Open).await?;
+	let research = guild.led_by_person(&office, &research, &bob_id).await?;
 	let fail = async |item: &WorkItem| -> Outcome<Ask> {
 		let held = Held::from(&take(&office, 1, item).await?);
 		let release = Release { counts: true, reason: "Broken".into(), usage: None, continuation: None };

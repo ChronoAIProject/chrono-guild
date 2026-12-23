@@ -271,6 +271,7 @@ pub struct Department {
 	pub description: String,
 	/// Guidance given to every worker in the department.
 	pub instructions: String,
+	/// An agent. Only a department from before this rule can still have a person here.
 	pub leader: Party,
 	pub members: Vec<Party>,
 	pub routing: Routing,
@@ -295,6 +296,7 @@ pub struct CreateDepartment {
 	#[serde(default)]
 	#[schemars(length(max = 20000))]
 	pub instructions: String,
+	/// An agent. People can be members.
 	pub leader: Party,
 	/// The leader is always a member and need not be listed.
 	#[serde(default)]
@@ -323,6 +325,7 @@ pub struct UpdateDepartment {
 	#[schemars(length(max = 20000))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub instructions: Option<String>,
+	/// An agent. A person who leads the department already can stay.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub leader: Option<Party>,
 	/// Replaces the member list.

@@ -54,7 +54,8 @@ async fn the_team_shows_departments_agents_and_what_they_do() -> Outcome {
 	let (id, person) = (&office.workspace.id, &office.person);
 	let contact = Party::Member(office.workspace.escalation_contact.clone());
 	let research = founded(&office, "Research", agent(&office, 0), vec![agent(&office, 1)]).await?;
-	let law = founded(&office, "Law", contact, vec![agent(&office, 1), agent(&office, 0)]).await?;
+	let law = founded(&office, "Law", agent(&office, 1), vec![agent(&office, 0)]).await?;
+	let law = guild.led_by_person(&office, &law, &contact).await?;
 	let old = founded(&office, "Old", agent(&office, 0), vec![agent(&office, 1)]).await?;
 	let archived = UpdateDepartment { state: Some(Lifecycle::Archived), ..Default::default() };
 	person.update_department(id, &old.id, old.revision, &archived, &random()).await?;

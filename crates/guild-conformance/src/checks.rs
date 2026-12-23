@@ -1481,7 +1481,13 @@ async fn a_leader_routes(kit: Arc<Kit>) -> Outcome {
 		limits: Limits::default(),
 		extensions: Default::default(),
 	};
+	let contact = Party::Member(office.workspace.escalation_contact.clone());
+	let by_person = CreateDepartment { leader: contact.clone(), ..wanted.clone() };
+	refused("a person as the leader", person.create_department(id, &by_person, &key()).await, E::InvalidRequest)?;
 	let department = person.create_department(id, &wanted, &key()).await?;
+	let to_person = UpdateDepartment { leader: Some(contact), ..Default::default() };
+	let changed = person.update_department(id, &department.id, department.revision, &to_person, &key()).await;
+	refused("a person as the new leader", changed, E::InvalidRequest)?;
 	let task = CreateWorkItem {
 		assignee: Some(Assignee::Department(department.id.clone())),
 		review: ReviewPolicy::Leader,

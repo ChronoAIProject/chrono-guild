@@ -30,7 +30,7 @@ fn team(name: &str, members: Vec<Party>) -> CreateDepartment {
 		name: name.into(),
 		description: String::new(),
 		instructions: "Cite every source".into(),
-		leader: members[0].clone(),
+		leader: members.iter().find(|m| matches!(m, Party::Agent(_))).unwrap_or(&members[0]).clone(),
 		members,
 		routing: Routing::Open,
 		max_concurrent_runs: None,
@@ -162,8 +162,10 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	let sales = team("Sales", vec![agent(&office, 0)]);
 	assert_eq!(code(bob.create_department(id, &sales, &random()).await), Some(ErrorCode::Forbidden));
 	assert_eq!(code(office.worker(0).create_department(id, &sales, &random()).await), Some(ErrorCode::PersonRequired));
-	let watched = team("Watched", vec![vera_id]);
+	let watched = team("Watched", vec![agent(&office, 0), vera_id]);
 	assert_eq!(code(alice.create_department(id, &watched, &random()).await), Some(ErrorCode::InvalidRequest));
+	let by_bob = CreateDepartment { leader: bob_id.clone(), ..sales.clone() };
+	assert_eq!(code(alice.create_department(id, &by_bob, &random()).await), Some(ErrorCode::InvalidRequest));
 	let sales = founded(&office, &sales).await?;
 
 	let change = |change: UpdateDepartment, revision: Revision| {
@@ -172,9 +174,11 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	};
 	let taken = UpdateDepartment { name: Some("Sales".into()), ..Default::default() };
 	assert_eq!(code(change(taken, research.revision).await), Some(ErrorCode::AlreadyExists));
-	let leader = UpdateDepartment { leader: Some(bob_id.clone()), ..Default::default() };
+	let leads = |who: &Party| UpdateDepartment { leader: Some(who.clone()), ..Default::default() };
+	assert_eq!(code(change(leads(&bob_id), research.revision).await), Some(ErrorCode::InvalidRequest));
+	let leader = leads(&agent(&office, 0));
 	let led = change(leader.clone(), research.revision).await?;
-	assert_eq!(led.members, [bob_id.clone(), agent(&office, 1), agent(&office, 0)]);
+	assert_eq!(led.members, [agent(&office, 0), agent(&office, 1), bob_id.clone()]);
 	assert_eq!(code(change(leader.clone(), research.revision).await), Some(ErrorCode::RevisionMismatch));
 	assert_eq!(change(leader, led.revision).await?.revision, led.revision);
 	let state = |state| UpdateDepartment { state: Some(state), ..Default::default() };
@@ -195,6 +199,20 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	let audit = alice.list_audit(id, &PageQuery::default()).await?.items;
 	let changed = audit.iter().find(|r| r.fields == ["leader", "members"]).ok_or("the change is not on record")?;
 	assert_eq!((changed.target.as_str(), changed.outcome), (research.id.as_str(), AuditOutcome::Allowed));
+
+	// A person who leads since before the rule can stay, also through other changes, and cannot come back.
+	let old = guild.led_by_person(&office, &sales, &bob_id).await?;
+	let sale = |change: UpdateDepartment, revision: Revision| {
+		let (alice, sales) = (alice.clone(), sales.id.clone());
+		async move { alice.update_department(id, &sales, revision, &change, &random()).await }
+	};
+	let members = Some(vec![agent(&office, 1)]);
+	let old = sale(UpdateDepartment { members, ..leads(&bob_id) }, old.revision).await?;
+	assert_eq!((&old.leader, &old.members[..]), (&bob_id, &[bob_id.clone(), agent(&office, 1)][..]));
+	let quiet = UpdateDepartment { description: Some("Quiet".into()), ..Default::default() };
+	let old = sale(quiet, old.revision).await?;
+	let new = sale(leads(&agent(&office, 1)), old.revision).await?;
+	assert_eq!(code(sale(leads(&bob_id), new.revision).await), Some(ErrorCode::InvalidRequest));
 
 	// Projects belong to everyone who works.
 	let launch = bob.create_project(id, &plan("Launch", "https://example.com/a"), &random()).await?;
@@ -221,7 +239,7 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	let events = alice.list_events(id, &query).await?.items;
 	let count = |kind: fn(&EventBody) -> bool| events.iter().filter(|event| kind(&event.body)).count();
 	assert_eq!(count(|body| matches!(body, EventBody::DepartmentCreated(_))), 2);
-	assert_eq!(count(|body| matches!(body, EventBody::DepartmentUpdated(_))), 3);
+	assert_eq!(count(|body| matches!(body, EventBody::DepartmentUpdated(_))), 7);
 	assert_eq!(count(|body| matches!(body, EventBody::ProjectCreated(_))), 1);
 	assert_eq!(count(|body| matches!(body, EventBody::ProjectUpdated(_))), 2);
 	guild.clean().await
@@ -432,7 +450,8 @@ async fn a_department_offers_work_only_to_those_who_may_do_it() -> Outcome {
 	assert_eq!(code(take(&office, 0, &part).await), Some(ErrorCode::NotClaimable));
 
 	// A person in the department can take work too, until they may only look on.
-	let people = founded(&office, &team("People", vec![bob_id.clone()])).await?;
+	office.runtime.put_agent(id, &runtime.id, "private", &private).await?;
+	let people = founded(&office, &team("People", vec![bob_id.clone(), his_id.clone()])).await?;
 	let open = work_for(&office, &people).await?;
 	assert_eq!(offers(&office, &open).await?, [[bob_id.clone()]]);
 	let viewer = PutMember { role: Role::Viewer, display_name: "Bob".into() };

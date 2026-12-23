@@ -700,6 +700,17 @@ impl Guild {
 		Ok(())
 	}
 
+	/// Lets this person lead the department, as only one from before `leader` had to be an agent can have it.
+	pub async fn led_by_person(&self, office: &Office, department: &Department, person: &Party) -> Outcome<Department> {
+		let (workspace, id) = (&office.workspace.id, &department.id);
+		let members = department.members.iter().chain([person]).cloned().collect();
+		let change = UpdateDepartment { members: Some(members), ..Default::default() };
+		office.person.update_department(workspace, id, department.revision, &change, &random()).await?;
+		let leader = serde_json::to_value(person)?;
+		self.edit("departments", &format!("{workspace}/{id}"), |doc| doc["department"]["leader"] = leader).await?;
+		Ok(office.person.get_department(workspace, id).await?)
+	}
+
 	/// Makes these events of a workspace, counted from 1, this many days older.
 	pub async fn age_events(
 		&self,

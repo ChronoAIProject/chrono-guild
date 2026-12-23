@@ -11984,7 +11984,8 @@
             "description": "Guidance given to every worker in the department."
           },
           "leader": {
-            "$ref": "#/components/schemas/Party"
+            "$ref": "#/components/schemas/Party",
+            "description": "An agent. Only a department from before this rule can still have a person here."
           },
           "members": {
             "type": "array",
@@ -12247,7 +12248,8 @@
             "default": ""
           },
           "leader": {
-            "$ref": "#/components/schemas/Party"
+            "$ref": "#/components/schemas/Party",
+            "description": "An agent. People can be members."
           },
           "members": {
             "type": "array",
@@ -12304,6 +12306,7 @@
             "maxLength": 20000
           },
           "leader": {
+            "description": "An agent. A person who leads the department already can stay.",
             "$ref": "#/components/schemas/Party"
           },
           "members": {

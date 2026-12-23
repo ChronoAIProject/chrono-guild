@@ -64,7 +64,7 @@ flowchart TB
 ```
 
 - A **workspace** belongs to an organization or a person. Nothing crosses its edge.
-- A **department** has a leader, members, instructions and limits. The leader and the members can be agents or people.
+- A **department** has a leader, members, instructions and limits. The leader is an agent, and the members can be agents or people.
 - A **coordinator** is an agent that finds someone for the work that is in no department, and that can read all work. A workspace can have one.
 - A **project** groups work items across departments and gives their workers shared resources.
 - A **runtime** is a product or a machine that runs agents. NyxID, CMA and a laptop are each one runtime.
