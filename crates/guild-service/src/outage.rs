@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+	agreement,
 	app::Shared,
 	background::{drained, in_time, interval, report},
 	cx::Cx,
@@ -120,9 +121,10 @@ impl Seen {
 
 	/// How much longer this run may go on because of the latest outage, and which one that is. A run gets
 	/// this for one outage only, until its next heartbeat.
-	pub fn extra_lease(&self, run: &RunDoc) -> Option<(i64, String)> {
+	/// `confirmed` says that there may have been one without the database.
+	pub fn extra_lease(&self, run: &RunDoc, confirmed: bool) -> Option<(i64, String)> {
 		let latest = self.outages.latest.as_ref()?;
-		if run.extra_lease_for.as_ref().is_some_and(|id| *id != latest.id) {
+		if !confirmed && run.extra_lease_for.as_ref().is_some_and(|id| *id != latest.id) {
 			return None;
 		}
 		let left = latest.to_ms? + i64::from(run.lease_seconds?) * 1000 - self.now;
@@ -160,6 +162,12 @@ async fn renew(app: &Shared) -> Result<(), Fault> {
 		cx.tx.put(&OutageDoc { outages: Outages::default() }).await?;
 		return cx.commit().await;
 	};
+	// Every confirmation without the database lies before the end of an outage, so that one more lease from
+	// that end covers what the worker believes.
+	drop(cx.app.agreement.reached().await);
+	if !agreement::may_end(&mut cx).await? || !app.agreement.take_back().await {
+		return Ok(());
+	}
 	let mut new = old.clone();
 	new.learn(now, nyxid.and_then(|n| n.contact()));
 	if let Some(nyxid) = nyxid {

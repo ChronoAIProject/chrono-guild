@@ -43,7 +43,7 @@ const CHECKS_AT_ONCE: usize = 100;
 const NOBODY: &str = "00000000-0000-0000-0000-000000000000";
 const QUESTIONS_AT_ONCE: usize = 4;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize)]
 pub struct Check {
 	pub organization_id: String,
 	pub subject: String,

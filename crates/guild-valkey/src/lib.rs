@@ -3,6 +3,7 @@
 //! Losing all of it loses no work and no event. Each use says what the service does without it. Every
 //! key has a time limit, because the server may drop only such keys when its memory is full.
 
+mod agreement;
 mod answers;
 mod breaker;
 mod rate;
@@ -26,6 +27,7 @@ use redis::{
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
+pub use agreement::{Kept, List, Lost, Session};
 pub use answers::{Answers, Everything, Place};
 pub use rate::{Limiter, Rate};
 pub use shards::{SHARDS, Shards, shard_of};

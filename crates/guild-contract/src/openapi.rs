@@ -184,6 +184,14 @@ fn header_parameters(operation: &Operation) -> Vec<Value> {
 			json!({ "type": "integer", "minimum": 1, "maximum": 9_007_199_254_740_991_u64 }),
 		));
 	}
+	if operation.unstored.is_some() {
+		headers.push(header(
+			"Prefer",
+			false,
+			"`respond-async` accepts an answer with `202`, which means that nothing was stored.",
+			json!({ "type": "string", "maxLength": 256 }),
+		));
+	}
 	if operation.acting_run {
 		headers.push(header(
 			"Acting-Run",
@@ -254,6 +262,11 @@ fn responses(operation: &Operation, generator: &mut SchemaGenerator) -> Value {
 		}),
 	};
 	responses.insert(operation.success().to_string(), success);
+	if let Some(schema) = operation.unstored {
+		let content = json!({ "application/json": { "schema": schema(generator) } });
+		responses
+			.insert("202".into(), json!({ "description": "Confirmed, and nothing was stored.", "content": content }));
+	}
 	if operation.id == "streamRuntimeEvents" {
 		responses["200"]["headers"] = json!({ "Stream-Id": {
 			"required": true,

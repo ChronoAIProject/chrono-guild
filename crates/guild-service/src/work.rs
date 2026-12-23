@@ -339,6 +339,7 @@ impl Cx<'_> {
 		change(&mut run.run);
 		self.tx.put(&run).await?;
 		self.told.insert(run.run.id.to_string());
+		self.ended.push(run.run.id.to_string());
 		if let Party::Agent(id) = &run.run.holder {
 			self.count_run(id, |active| active.saturating_sub(1)).await?;
 		}
@@ -1563,16 +1564,16 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		started_at: cx.time(),
 		ended_at: None,
 	};
-	cx.tx
-		.put(&RunDoc {
-			workspace_id: cx.workspace_id(),
-			run: run.clone(),
-			lease_seconds: lease,
-			extra_lease_for: None,
-			resumed: None,
-			progress_sent_ms: 0,
-		})
-		.await?;
+	let stored = RunDoc {
+		workspace_id: cx.workspace_id(),
+		run: run.clone(),
+		lease_seconds: lease,
+		extra_lease_for: None,
+		resumed: None,
+		progress_sent_ms: 0,
+	};
+	cx.tx.put(&stored).await?;
+	cx.keep(&stored);
 	let mut own: Option<Agent> = None;
 	if let Party::Agent(id) = &party {
 		own = Some(cx.count_run(id, |active| active + 1).await?);
@@ -1704,6 +1705,7 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
 		return Reply::json(200, &ended);
 	}
+	cx.keep(&run);
 	Reply::json(200, &run.run)
 }
 

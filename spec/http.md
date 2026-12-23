@@ -27,6 +27,7 @@ Some operations need a person, and answer `person_required` without the second k
 | `Fencing-Token` | Required on every call about a run. The run's `fence` |
 | `Acting-Run` | Required when an agent does something else because it holds a work item, such as creating a child. The run's id |
 | `Acting-As` | The agent or runtime a call is for |
+| `Prefer` | `respond-async` on `heartbeatRun` accepts [`202`](workers.md#hold-the-lease), which stores nothing |
 | `Last-Event-ID` | Where to continue a stream |
 | `Stream-Id` | Returned when a runtime opens its event stream. Sent back in `acknowledgeEvents` |
 | `X-Request-Id` | Returned on every response. Quote it in a problem report |

@@ -104,7 +104,7 @@ A briefing does not grow without end. It has the latest 50 asks and the latest 5
 
 If Guild answers `identity_unavailable`, NyxID is down. If it answers `unavailable`, its database is down. The same rule applies to outside effects. Guild does not end leases during an [outage](../docs/operations.md#when-nyxid-or-valkey-is-down) of either that lasts more than 10 seconds. When it ends, each run gets one more full lease from that moment. A run gets this once, and again only after its next heartbeat succeeds, so a dead worker still expires. So keep the run, keep trying, and continue when a heartbeat succeeds.
 
-**Accepted, not built yet.** While the database is away ([decision 10](../docs/decisions/0010-database-outage.md)), a heartbeat can get `202` instead of `200`. The run goes on, and your lease starts again from when you sent the call. But nothing was stored, so send the progress, usage and `continuation` again with the next heartbeat.
+**A heartbeat without the database.** If you send `Prefer: respond-async` with `heartbeatRun`, you can get `202` instead of `200` while the database is away. The run goes on, and your lease starts again from when you sent the call. In Rust, use `keep_run`. But nothing was stored, so send the progress, usage and `continuation` again with the next heartbeat.
 
 A heartbeat that arrives after `lease_expires_at` still counts if Guild has not ended the run yet. The answer tells you.
 

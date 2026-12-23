@@ -1,5 +1,6 @@
 //! The coordination service.
 
+pub mod agreement;
 pub mod app;
 mod asks;
 pub mod auth;

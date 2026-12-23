@@ -49,7 +49,8 @@ async fn plain(guild: &Guild) -> Outcome<usize> {
 	let data = guild.data().await?;
 	let mut count = 0;
 	for name in data.list_collection_names().await? {
-		if !["replays", "outages", "data_keys", "sealing", "board_sessions"].contains(&&*name) {
+		if !["replays", "outages", "agreement", "replicas", "data_keys", "sealing", "board_sessions"].contains(&&*name)
+		{
 			count += data.collection::<Document>(&name).count_documents(doc! { "b": { "$exists": true } }).await?;
 		}
 	}

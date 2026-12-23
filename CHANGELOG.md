@@ -56,6 +56,8 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - Workers can send what the agent does, line by line, and people can read and follow it. `appendRunLog`, `listRunLog` and `streamRunLog` are served. [The worker protocol](spec/workers.md#run-log) has the limits, and `appendRunLog` can now answer `invalid_state`
 - Schedules and signed webhooks create work. `createTrigger`, `listTriggers`, `getTrigger`, `updateTrigger`, `rotateTriggerSecret` and `receiveHook` are served. [Coordination](spec/coordination.md#schedules) says when a schedule fires and whose rights count. `createTrigger` can now answer `invalid_state` and `not_independent`, and `updateTrigger` also `not_independent`
 - An agent can sign in with its own NyxID agent key. `putAgentKey` and `removeAgentKey` are served, and [the worker protocol](spec/workers.md#connect) has the rules
+- A run can go on while MongoDB is away. A heartbeat with `Prefer: respond-async` can get `202` with a `Confirmation`, which stores nothing. In Rust this is `keep_run`. It is off until [`GUILD_VALKEY_COPIES`](docs/deployment.md#let-runs-go-on-while-mongodb-is-away) is set
+- An event from NyxID takes effect at once, also while MongoDB is away
 
 ## 1.0.0-draft.2
 

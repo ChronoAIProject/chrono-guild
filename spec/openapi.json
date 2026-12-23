@@ -5805,7 +5805,7 @@
           "Runs"
         ],
         "summary": "Renew the lease and report progress and usage",
-        "description": "Usage is stored even if it uses up a limit. Then the run ends, and `state` in the response says so. The run's holder, with the run's fence.",
+        "description": "Usage is stored even if it uses up a limit. Then the run ends, and `state` in the response says so. While its database is away, Guild can say that the run goes on and store nothing. It answers `202` then, and only to a caller that sends `Prefer: respond-async`. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5839,6 +5839,16 @@
             }
           },
           {
+            "name": "Prefer",
+            "in": "header",
+            "required": false,
+            "description": "`respond-async` accepts an answer with `202`, which means that nothing was stored.",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          {
             "name": "Acting-As",
             "in": "header",
             "required": false,
@@ -5856,6 +5866,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Confirmed, and nothing was stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Confirmation"
                 }
               }
             }
@@ -14600,6 +14620,33 @@
           "items"
         ]
       },
+      "Confirmation": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "fence": {
+            "$ref": "#/components/schemas/Fence"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState",
+            "description": "Always `active`."
+          },
+          "lease_seconds": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "run_id",
+          "fence",
+          "state",
+          "lease_seconds"
+        ],
+        "description": "The run goes on, and nothing else of the heartbeat was stored. The lease counts from when the heartbeat\nwas sent."
+      },
       "Heartbeat": {
         "type": "object",
         "additionalProperties": false,
@@ -18812,7 +18859,7 @@
           {
             "type": "string",
             "const": "degraded",
-            "description": "Every operation works. The shared cache is down, so rate limits can be lower and events a little later."
+            "description": "The shared cache is down, so rate limits can be lower and events a little later. Or the database is away\nfor every replica, and only heartbeats that accept `202` still work."
           }
         ]
       }

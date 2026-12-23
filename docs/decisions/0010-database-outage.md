@@ -1,6 +1,6 @@
 # 10. Keep held work going while MongoDB is away
 
-**State.** Parts 1 and 2 and the outbox of part 3 are accepted. Part 4 waits for streams. Part 1 is built. The order of the work is at the end, and one question must be answered before part 2 is built.
+**State.** Parts 1 and 2 and the outbox of part 3 are built. Part 4 is not. Part 2 is off until `GUILD_VALKEY_COPIES` says how many replicas the Valkey server has.
 
 **Decision.** MongoDB stays the only authority. When it does not answer, Guild ends no run, starts no run and confirms no result. It can still tell a worker that its run goes on, from a copy in Valkey, and only while every replica agrees that MongoDB is away. Workers keep their results on their own side and send them again. Events reach readers through a short stream in Valkey that MongoDB can always fill again.
 
@@ -46,9 +46,9 @@ Here a replica counts MongoDB as away after 10 seconds without a successful call
 
 ### The copy
 
-After a claim or a heartbeat commits, the replica writes a copy of the run to Valkey. It holds the ids of the run, the agent and the runtime, the fence, the length of the lease, and the NyxID subject that may act for it. It holds no text. Only these two commits write a copy, because both write the run in MongoDB. So a copy always comes from a run that was active at that commit.
+After a claim or a heartbeat commits, the replica writes a copy of the run to Valkey. It holds the fence, the length of the lease, a hash of who may act for the run, and the roles in an organization that their right depends on. It holds no text. Only these two commits write a copy, because both write the run in MongoDB. So a copy always comes from a run that was active at that commit.
 
-Each script carries the last moment at which it may act, on Valkey's clock. A command that was held up on the way does nothing.
+What was held up on its way does no harm. A copy says until when it may be stored, on Valkey's clock. A statement ends at a time that counts from when it was written, so a late one has already ended.
 
 ### Three rules
 
@@ -71,28 +71,26 @@ A commit can also succeed without B hearing of it, just as MongoDB goes away. Th
 
 So no heartbeat is confirmed from Valkey after MongoDB has ended the run. The price is availability. If a replica crashes during an outage, its statement ends and confirmations stop until MongoDB is back. Work is then paused and not lost.
 
-### Open before part 2 is built
+### When Valkey fails over
 
-When Valkey fails over, the old server can stay alive for a while, cut off from the new one. Replicas that also lost MongoDB may still talk to it. The wait above covers members that said `away` on the old server, because their statements end there within 15 seconds. It does not cover a replica that joined through the new server. The others do not have it in their list, and they could confirm a run that it ends.
+The old server can stay alive for a while, cut off from the new one. Replicas that also lost MongoDB may still talk to it. The wait above covers members that said `away` on the old server, because their statements end there within 15 seconds. It does not cover a replica that joined through the new server. The others do not have it in their list, and they could confirm a run that it ends.
 
-So two servers must never both be able to support a confirmation. We have two candidates, in this order.
+So two servers must never both be able to support a confirmation.
 
-**1. Every Valkey replica acknowledges the write.** The script that confirms a heartbeat also writes. The replica of Guild then sends `WAIT` on the same connection and reads how many Valkey replicas have the write. It answers `202` only if all of them do. Fewer, a timeout or an error means "not confirmed", and the worker gets `503`. A mark counts only with the same acknowledgement. Otherwise it is a mark that failed.
+**Every Valkey replica acknowledges the write.** The script that confirms a heartbeat also writes. The replica of Guild then sends `WAIT` on the same connection and reads how many Valkey replicas have the write. It answers `202` only if all of them do. Fewer, a timeout or an error means "not confirmed", and the worker gets `503`. A mark counts only with the same acknowledgement. Otherwise it is a mark that failed.
 
 `WAIT` does not make Valkey strongly consistent. With two replicas, one can acknowledge and the other can be promoted. That is why the rule asks for all of them. A server that was promoted no longer acknowledges writes of the old one, so the old one can confirm nothing.
 
 | Setup | Confirmations |
 | --- | --- |
-| One primary, and every replica that can be promoted acknowledges. Guild's setting names their exact number | Allowed, if the test passes |
+| One primary, and every replica that can be promoted acknowledges. Guild's setting names their exact number | Allowed |
 | Some of the replicas acknowledge | Never |
 | More replicas exist than the setting says | Not safe. The operator must change the setting before adding one |
-| No replica, or the service does not allow `WAIT` | Off with this candidate |
+| No replica, or the service does not allow `WAIT` | Off. This is the default |
 
 While a Valkey replica is missing, nothing is confirmed and work pauses. `WAIT` holds up its connection, so it needs one of its own.
 
-**2. Joining and removing wait.** A new replica ends no run of others, and a crashed one is not removed, until every other member has confirmed the new list or has passed the limit of one hour and the longest lease.
-
-A test with a primary and one replica, and one with two replicas, must prove candidate 1. If it fails, or a managed service does not allow the command, we test candidate 2. If neither can be proven, part 2 is not built. The rule against two holders is not relaxed.
+Tests prove this with one Valkey replica and with two. A replica of Guild joins through the new server and ends the run, while the others still talk to the old one. Another test tells Guild of one Valkey replica when there are two. Then the old server does confirm a run that has ended, so the tests would notice a broken rule. The managed service that we tried answers `WAIT` with the right number, but we have not seen it fail over.
 
 ### What the fence still guarantees
 
@@ -102,11 +100,18 @@ The fence cannot undo what a stale worker did outside Guild, such as a commit th
 
 ### The list of members
 
-The list is in MongoDB, with a copy in Valkey. A new replica ends no run until Valkey has it in the list. Without Valkey, it leaves this to the others. A replica leaves the list when it stops. One that crashed is removed after 60 seconds, first in Valkey and then in MongoDB. The script refuses a replica that is not in the list, so a removed one that still runs confirms nothing. If Valkey is away too, a crashed member stays in the list until it has been silent for 80 minutes. By then its confirmations have ended by the limit below, and so has the longest lease.
+The list is in MongoDB, with a copy in Valkey. Each change gives it a higher number. A replica joins when it starts, leaves when it stops, and is removed when it was silent for 60 seconds.
+
+A confirmation counts for one list and needs everyone on it. So a list is dead as soon as one of its members never speaks for it again. A replica takes back its word before it changes the list, and from then on it speaks only for the new one. MongoDB holds the number below which all lists are dead.
+
+- **A replica ends a run only when every list without it is dead.** This is so when a member that is allowed to end runs has adopted the new list, or when Valkey and all its copies have it. Until then, the new replica answers `503` to a call that would end a run.
+- **If neither happens, it waits.** Without Valkey, a new replica waits until a member returns, or until it has been on the list for 80 minutes. By then every confirmation has ended by the limit below, and so has the longest lease.
+- **Without this part, nobody waits.** A replica whose setting is 0 is on the list too and never says `away`. A list with such a member can confirm nothing.
+- **Valkey marks each copy of the list with the moment at which it got it.** After Valkey was emptied, the same list has another mark. So nothing that was on its way before counts any more, and the replicas start a new list.
 
 ### What the worker gets
 
-`heartbeatRun` answers `202` with the run's id, its fence, `state` and the length of the lease. It means that the run goes on and that nothing was stored. Progress, usage and `continuation` have to be sent again. A `200` still means stored. The worker measures its lease from when it sent the call, as after any heartbeat.
+A worker says with `Prefer: respond-async` that it knows this answer. Then `heartbeatRun` answers `202` with the run's id, its fence, `state` and the length of the lease. It means that the run goes on and that nothing was stored. Progress, usage and `continuation` have to be sent again. A `200` still means stored. The worker measures its lease from when it sent the call, as after any heartbeat.
 
 Everything else gets `503 unavailable`. A claim needs a commit in MongoDB, and an item is free there only after the old run has ended. So there are never two holders.
 
@@ -121,9 +126,9 @@ If every replica answered `503`, a load balancer would send heartbeats to nobody
 ## Whose rights count during the outage
 
 - **Sign-in.** Nothing changes. NyxID does not need our database, so Guild checks each token as always and remembers a yes for at most 30 seconds. If NyxID is away too, those 30 seconds are the end, and heartbeats get `identity_unavailable`.
-- **Withdrawn in NyxID.** Guild cannot store the event. It clears Valkey at once and answers `503`, so that NyxID sends the event again. If the clear fails, the limit of 30 seconds holds. NyxID has to repeat for longer than the outage. Whether it does is a question for its guide.
+- **Withdrawn in NyxID.** Guild clears Valkey before it stores an event, so also when it cannot store it. Then it answers `503`, so that NyxID sends the event again. If the clear fails, the limit of 30 seconds holds. NyxID has to repeat for longer than the outage. Whether it does is a question for its guide.
 - **Rights in Guild.** The copy says which subject held the run when MongoDB last knew it. Withdrawing a connection or a scope ends its runs, and that marks the copies. During the outage nobody can change rights in Guild, so there is no withdrawal that a replica could miss. Whoever must stop a runtime at that time does it in NyxID.
-- **Limit.** Confirmations stop one hour after the outage began, by Valkey's clock. After that work pauses. Leases still do not end.
+- **Limit.** Confirmations stop one hour after the outage began. No replica says `away` for longer. After that work pauses. Leases still do not end.
 
 ## Part 3. Results, new work and comments
 

@@ -34,9 +34,9 @@ use guild_contract::{
 	},
 	trigger::{CreateTrigger, CreatedTrigger, Trigger, UpdateTrigger},
 	work::{
-		AppendLog, Artifact, Assign, Briefing, Claim, Close, Comment, CreateComment, CreateWorkItem, Decline, Fail,
-		Guidance, GuidanceQuery, HandOff, Heartbeat, HistoryEntry, LogPosition, LogQuery, LogSlice, Pause, Release,
-		Resume, Run, SendGuidance, Submit, UpdateWorkItem, WorkItem, WorkItemQuery,
+		AppendLog, Artifact, Assign, Briefing, Claim, Close, Comment, Confirmation, CreateComment, CreateWorkItem,
+		Decline, Fail, Guidance, GuidanceQuery, HandOff, Heartbeat, HistoryEntry, LogPosition, LogQuery, LogSlice,
+		Pause, Release, Resume, Run, SendGuidance, Submit, UpdateWorkItem, WorkItem, WorkItemQuery,
 	},
 };
 pub use push::{Push, PushError, receive};
@@ -251,7 +251,7 @@ impl Client {
 		if let Some(id) = &self.acting_run {
 			request = request.header("acting-run", id.as_str());
 		}
-		Call { request, bad, about_run: false, success: operation.success() }
+		Call { request, bad, about_run: false, success: operation.success(), unstored: false }
 	}
 
 	fn run(&self, operation: &'static str, run: &Held) -> Call {
@@ -726,6 +726,22 @@ impl Client {
 		self.run("heartbeatRun", run).body(body).json().await
 	}
 
+	/// A heartbeat that Guild may answer while its database is away. The lease counts from when you sent it.
+	pub async fn keep_run(&self, run: &Held, body: &Heartbeat) -> Reply<Kept> {
+		let mut call = self.run("heartbeatRun", run).body(body);
+		call.request = call.request.header("prefer", "respond-async");
+		call.unstored = true;
+		let response = call.answer().await?;
+		let (stored, request_id) = (response.status() != StatusCode::ACCEPTED, request_id(&response));
+		let body = response.bytes().await.map_err(Error::NoAnswer)?;
+		let read = if stored {
+			serde_json::from_slice(&body).map(|run| Kept::Stored(Box::new(run)))
+		} else {
+			serde_json::from_slice(&body).map(Kept::Unstored)
+		};
+		read.map_err(|source| Error::Unreadable { source, request_id })
+	}
+
 	/// Number the entries from 1 without a gap. After an unclear answer, send the same ones again. Go on after
 	/// `stored_through`.
 	pub async fn append_run_log(&self, run: &Held, body: &AppendLog) -> Reply<LogPosition> {
@@ -862,11 +878,21 @@ impl Client {
 	}
 }
 
+/// The answer to [`Client::keep_run`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kept {
+	Stored(Box<Run>),
+	/// The run goes on. Send progress, usage and `continuation` again later.
+	Unstored(Confirmation),
+}
+
 struct Call {
 	request: RequestBuilder,
 	bad: Option<Error>,
 	about_run: bool,
 	success: u16,
+	/// Whether an answer that says that nothing was stored will do.
+	unstored: bool,
 }
 
 impl Call {
@@ -902,7 +928,7 @@ impl Call {
 		let response =
 			sent.map_err(|e| if e.is_builder() { Error::Request(e.to_string()) } else { Error::NoAnswer(e) })?;
 		let status = response.status();
-		if status.as_u16() == self.success {
+		if status.as_u16() == self.success || self.unstored && status == StatusCode::ACCEPTED {
 			return Ok(response);
 		}
 		let after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse().ok());

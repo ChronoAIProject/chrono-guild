@@ -12,6 +12,7 @@ use url::{Host, Url};
 use zeroize::Zeroizing;
 
 use crate::{
+	agreement::Agreement,
 	auth::Identity,
 	board::Board,
 	fault::Fault,
@@ -46,6 +47,7 @@ pub struct App {
 	/// For each webhook trigger.
 	pub hooks: Limiter,
 	pub shards: Shards,
+	pub agreement: Agreement,
 	pub wakes: Wakes,
 	pub feeds: Feeds,
 	pub places: Places,
@@ -104,6 +106,7 @@ impl App {
 			limiter: Limiter::new(None, Rate { per_second: 50, burst: 200 }, 1),
 			hooks: Limiter::new(None, HOOKS, 1),
 			shards: Shards::new(None, String::new()),
+			agreement: Agreement::new(None, 0, replica_id()),
 			wakes: Wakes::default(),
 			feeds: Feeds::default(),
 			places: Places::default(),
@@ -112,9 +115,11 @@ impl App {
 		}
 	}
 
-	/// `replicas` is the most that this deployment ever runs.
-	pub fn share(&mut self, valkey: Option<Valkey>, rate: Rate, replicas: u32) {
-		let replica = random::<8>().iter().map(|byte| format!("{byte:02x}")).collect();
+	/// `replicas` is the most that this deployment ever runs. `copies` is how many copies the Valkey server
+	/// has.
+	pub fn share(&mut self, valkey: Option<Valkey>, rate: Rate, replicas: u32, copies: u32) {
+		let replica = replica_id();
+		self.agreement = Agreement::new(valkey.clone(), copies, replica.clone());
 		self.limiter = Limiter::new(valkey.clone(), rate, replicas);
 		self.hooks = Limiter::new(valkey.clone(), HOOKS, replicas);
 		self.shards = Shards::new(valkey.clone(), replica);
@@ -129,6 +134,10 @@ impl App {
 		let text = Zeroizing::new(self.keys.open::<D>(&self.store, record, sealed).await?);
 		Secret::parse(&text).map_err(Fault::internal)
 	}
+}
+
+fn replica_id() -> String {
+	random::<8>().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The published schemas, ready to check requests. A bound that the document states is a bound that

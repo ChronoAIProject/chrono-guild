@@ -54,7 +54,7 @@ Guild encrypts every document that can hold text from people or agents, signing 
 
 **The format.** A value is `v2.<data key>.<nonce>.<body>`. The version, the data key, the collection, the record, the field and the purpose are authenticated with it. Builds from before the data keys sealed with a master key directly, as `<version>.<nonce>.<body>`. Guild still reads that form, and [the deployment page](deployment.md#change-the-key-provider-or-the-key) says how to leave it.
 
-**Whole documents.** A stored document has `_id`, the search fields in `i`, and its body. The body is JSON in `b`, or sealed in `s` with the data key that `k` names. `s` is the nonce of 12 bytes and then the sealed bytes. The words `body v1`, the data key, the collection and `_id` are authenticated with it. So a reader of the database sees ids, states, times and who works with whom, and no text. Collections without text stay as they are, such as `outages`, `directory` and `data_keys`. The only text in `replays` and `board_sessions` is sealed already.
+**Whole documents.** A stored document has `_id`, the search fields in `i`, and its body. The body is JSON in `b`, or sealed in `s` with the data key that `k` names. `s` is the nonce of 12 bytes and then the sealed bytes. The words `body v1`, the data key, the collection and `_id` are authenticated with it. So a reader of the database sees ids, states, times and who works with whom, and no text. Collections without text stay as they are, such as `outages`, `agreement` and `data_keys`. The only text in `replays` and `board_sessions` is sealed already.
 
 **Look at one document.** `guild show --kind work_items --key <_id> --by <who looks>` prints it. It takes the settings of `guild keys`. It first writes an audit record that the admins of the workspace can see. The name in `--by` is not checked, so limit who can run the command.
 
@@ -93,7 +93,7 @@ Token entries use the SHA-256 of the token as the key. A user's entries and gene
 
 ### Where clears come from
 
-- **NyxID.** `receiveIdentityEvent` checks the signature, stores the clear in MongoDB and answers. Every replica looks for unfinished clears in MongoDB once a second and does them in Valkey, 100 at a time. This is not split by shards and needs no lock in Valkey. So a replica that lost only its own way to Valkey cannot hold up a clear. A late event only clears again, and a repeated one changes nothing. An event of an unknown kind is answered with `204` and counted, and unknown fields are ignored. Guild never reads a role or status from it.
+- **NyxID.** `receiveIdentityEvent` checks the signature, clears Valkey, stores the clear in MongoDB and answers. Every replica looks for unfinished clears in MongoDB once a second and does them in Valkey, 100 at a time. This is not split by shards and needs no lock in Valkey. So a replica that lost only its own way to Valkey cannot hold up a clear. A late event only clears again, and a repeated one changes nothing. An event of an unknown kind is answered with `204` and counted, and unknown fields are ignored. Guild never reads a role or status from it.
 - **An operator.** `clearIdentity` takes the same path and writes an audit record.
 
 ### When NyxID or Valkey is down
@@ -107,10 +107,10 @@ Operations that need a signed-in person never use these caches.
 
 ### When MongoDB is down
 
-Every request gets `unavailable`. The rest of this section is [decision 10](decisions/0010-database-outage.md). The first point is built. The answer `202` to a heartbeat is accepted and not built.
+Every request gets `unavailable`, except a heartbeat while [`GUILD_VALKEY_COPIES`](deployment.md#let-runs-go-on-while-mongodb-is-away) is set. The rest of this section is [decision 10](decisions/0010-database-outage.md).
 
 - **Leases, offers and asks.** The outage goes into the same record as one of NyxID, with the same rules. MongoDB holds the time at which any replica last reached it. If that is more than 10 seconds old, the next replica records the outage. Outages that overlap, or lie less than 10 seconds apart, become one. No replica ends a lease or an offer before it has read the record in the same transaction. The log says `an outage was recorded`. If no replica runs for more than 10 seconds, that counts as an outage too.
-- **Heartbeats.** While every replica says that MongoDB is away, a heartbeat gets `202` from a copy of the run in Valkey. This ends one hour after the outage began. Valkey only keeps a run going that already has a lease. It never confirms a claim, a result or the end of a lease.
+- **Heartbeats.** This is off by default. While every replica says that MongoDB is away, a heartbeat gets `202` from a copy of the run in Valkey. This ends one hour after the outage began. Valkey only keeps a run going that already has a lease. It never confirms a claim, a result or the end of a lease.
 - **Claims, results, comments and every other change.** They get `unavailable`. The outcome of a call that was running when the outage began is unknown. The caller keeps each call and sends it again with the same key, which is safe either way.
 - **Rights.** Sign-ins are checked with NyxID as always. An event from NyxID clears Valkey at once and gets `503`, so that NyxID repeats it. Rights in Guild cannot change during the outage. To stop a runtime at that time, disable its subject in NyxID.
 - **One replica alone has lost MongoDB.** It confirms nothing and answers `503` at `/readyz`, so the others take its traffic.
@@ -190,6 +190,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 - MongoDB does not answer, or the replica is draining: `503`. Decision 10 changes this to `200` with `degraded` while no replica reaches MongoDB, because `503` everywhere would also stop the heartbeats.
 - The data keys are not loaded: `503`. This happens only at the start. The log has one plain reason, such as `the sign-in to the key service failed`. It never has the name of a key or the words of the provider. The replica tries again every second.
 - NyxID does not answer: `200` with `degraded`.
+- No replica reaches MongoDB, and all agree on that: `200` with `degraded`, so that heartbeats still arrive.
 - Valkey does not answer: `200` with `degraded`. Every replica loses Valkey at the same moment, so `503` would turn a slow service into none.
 - At start, a replica waits up to 30 seconds for Valkey and then becomes ready as `degraded`. Wrong settings, such as a missing address, stop it at once.
 
@@ -200,6 +201,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | Metric | Shows |
 | --- | --- |
 | `guild_requests_total`, by operation and status, and `guild_request_seconds`, by operation | Traffic, failures and speed. Status 429 counts the refusals of the rate limit |
+| `guild_unstored_heartbeats_total` | Heartbeats that were confirmed while MongoDB was away |
 | `guild_valkey_up` | Whether this replica is using Valkey |
 | `guild_valkey_errors_total` | Calls to Valkey that failed |
 | `guild_valkey_fallback_total`, by use | How often a rate limit was checked without Valkey |

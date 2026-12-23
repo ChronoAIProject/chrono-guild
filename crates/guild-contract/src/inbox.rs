@@ -125,7 +125,8 @@ pub enum AuditOutcome {
 #[serde(rename_all = "snake_case")]
 pub enum ReadinessStatus {
 	Ready,
-	/// Every operation works. The shared cache is down, so rate limits can be lower and events a little later.
+	/// The shared cache is down, so rate limits can be lower and events a little later. Or the database is away
+	/// for every replica, and only heartbeats that accept `202` still work.
 	Degraded,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]

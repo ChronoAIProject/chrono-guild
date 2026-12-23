@@ -31,7 +31,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 | `claimWorkItem` | Claim a work item and receive its briefing | Exactly one claim succeeds for each offer. A person needs no `Acting-As` header. A repeat with the same key returns the briefing only while that run is active, and `stale_fence` after. Workspace members and above, and connected runtimes for an agent or for themselves. |
 | `listRuns` | List a work item's runs | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `getRun` | Read a run | Workspace viewers and above. A connected runtime sees what its scopes allow. |
-| `heartbeatRun` | Renew the lease and report progress and usage | Usage is stored even if it uses up a limit. Then the run ends, and `state` in the response says so. The run's holder, with the run's fence. |
+| `heartbeatRun` | Renew the lease and report progress and usage | Usage is stored even if it uses up a limit. Then the run ends, and `state` in the response says so. While its database is away, Guild can say that the run goes on and store nothing. It answers `202` then, and only to a caller that sends `Prefer: respond-async`. The run's holder, with the run's fence. |
 | `submitRun` | Submit the result | Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. The run's holder, with the run's fence. |
 | `releaseRun` | Give the work back to the queue | The run's holder, with the run's fence. |
 | `failRun` | Report a failure | The run's holder, with the run's fence. |

@@ -63,6 +63,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | --- | --- | --- |
 | `GUILD_VALKEY_URL` | Yes | `rediss://<host>:<port>` |
 | `GUILD_VALKEY_USER` | No | The user name |
+| `GUILD_VALKEY_COPIES` | No | How many replicas the Valkey server has, not counting itself. With it, runs go on while MongoDB is away, and the [rules](#let-runs-go-on-while-mongodb-is-away) below hold. The default is 0, which means off |
 | `GUILD_VALKEY_CA` | With a private certificate authority | Its certificate, as PEM text or as the path of a file |
 | `GUILD_ENVIRONMENT` | Yes, in practice | A short name that is part of every key in Valkey. The default is `development` |
 | `GUILD_KEY_PROVIDER` | No | `local`, which is the default, or `gcp-kms`. [Encryption at rest](operations.md#encryption-at-rest) explains both |
@@ -118,6 +119,14 @@ One replica used about 115 MiB, both idle and with 64 callers at once. At 100 wr
 - **Update.** Replace one replica at a time.
 - **New master key.** Put the new key first and keep the old one, as in `2:<new>,1:<old>`. Then follow the steps below.
 - **New password for MongoDB or Valkey.** Change the setting and restart one replica at a time, while the old one still works.
+
+### Let runs go on while MongoDB is away
+
+Without this, a worker pauses when its lease ends by its own clock, and goes on when MongoDB is back. No work is lost either way. [Decision 10](decisions/0010-database-outage.md) says how it works.
+
+1. Deploy a version that knows `GUILD_VALKEY_COPIES` to every replica of Guild.
+2. Set it to the exact number of replicas of the Valkey server. The service must allow `WAIT`, and every replica that could be promoted must count.
+3. **Before you add a replica to Valkey, raise the setting first.** With a number that is too low, a failover of Valkey can let two workers hold the same work. With one that is too high, runs only pause.
 
 ## Google Cloud KMS
 

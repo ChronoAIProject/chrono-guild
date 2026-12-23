@@ -14,12 +14,12 @@ use axum::{
 	routing::{MethodFilter, get, on, post},
 };
 use guild_contract::{
-	common::Actor,
+	common::{Actor, Fence},
 	error::ErrorCode,
 	ids::{RunId, WorkspaceId},
 	inbox::{AuditOutcome, AuditRecord, Readiness, ReadinessStatus},
 	operation::{Access, Method, OPERATIONS, Operation, Output, Repeat},
-	work::RunState,
+	work::{Confirmation, RunState},
 };
 
 use crate::{
@@ -30,9 +30,9 @@ use crate::{
 	cx::{Call, Cx, Reply},
 	docs::*,
 	erasure, events,
-	fault::{Fault, no_database, refuse, unavailable},
+	fault::{Fault, no_database, not_found, refuse, unavailable},
 	identity, inbox, invitations, logs,
-	memberships::{Missing, learn},
+	memberships::{Check, Held, Missing, learn},
 	messages, org, plan, runtimes,
 	streams::{self, Opening, Place},
 	talk, teams, triggers,
@@ -180,6 +180,10 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let check = tokio::time::timeout(LONGEST_CHECK, cx.tx.get::<WorkspaceDoc>("")).await;
 	if !matches!(check, Ok(Ok(_))) {
 		tracing::warn!("the database does not answer");
+		// If no replica can reach it, each of them can still say that a run goes on.
+		if cx.app.agreement.all_away().await {
+			return Reply::json(200, &Readiness { status: ReadinessStatus::Degraded });
+		}
 		return Err(no_database());
 	}
 	if cx.app.keys.waits_for().is_some() {
@@ -341,6 +345,8 @@ async fn run(
 		let workspace = path.get("workspace_id").map_or("", String::as_str);
 		app.limiter.take(&[&caller.subject, workspace]).await.map_err(Fault::Limited)?;
 	}
+	let sees = |value: &HeaderValue| value.to_str().is_ok_and(|text| text.contains("respond-async"));
+	let accepts_unstored = operation.unstored.is_some() && headers.get("prefer").is_some_and(sees);
 	let streams = matches!(operation.output, Output::Stream(_));
 	let place = streams.then(|| Place::take(app, &caller.subject)).transpose()?;
 	let profile = match operation.id {
@@ -362,6 +368,9 @@ async fn run(
 		request_id,
 		audit_id,
 	};
+	if accepts_unstored && app.agreement.is_away() {
+		return go_on(app, &call).await.map(|reply| (reply, None));
+	}
 	let reply = tokio::time::timeout(LONGEST_REQUEST, perform(app, &call)).await;
 	let reply = reply.unwrap_or(Err(Fault::Unreachable));
 	if matches!(reply, Err(Fault::Unreachable)) {
@@ -377,6 +386,27 @@ async fn run(
 		body: streams::start(app.clone(), call, opening, place),
 	});
 	Ok((reply, opened))
+}
+
+/// A heartbeat while the database is away. It says that the run goes on, or nothing.
+async fn go_on(app: &Shared, call: &Call) -> Result<Reply, Fault> {
+	let body = serde_json::from_slice(&call.body).map_err(|error| Fault::field("", error.to_string()))?;
+	app.checks.body(call.operation.id, &body)?;
+	let id = RunId::try_from(call.path.get("run_id").cloned().unwrap_or_default()).map_err(|_| not_found())?;
+	let fence = call.headers.get("fencing-token").and_then(|value| value.to_str().ok()?.parse().ok());
+	let fence = fence.ok_or_else(|| Fault::field("Fencing-Token", "is required, as a number"))?;
+	let kept = app.agreement.confirm(id.as_str(), &call.who(), fence).await;
+	let (lease_seconds, note) = kept.ok_or_else(no_database)?;
+	let relied_on: Vec<(Check, Held)> = serde_json::from_str(&note).map_err(Fault::internal)?;
+	if let Some(memberships) = app.identity.memberships().filter(|_| !relied_on.is_empty()) {
+		learn(app, Some(call), &relied_on.iter().map(|(check, _)| check.clone()).collect()).await?;
+		// Whoever has another role now needs the database for what it means.
+		if relied_on.iter().any(|(check, held)| memberships.carried(check, None).as_ref() != Some(held)) {
+			return Err(no_database());
+		}
+	}
+	metrics::counter!("guild_unstored_heartbeats_total").increment(1);
+	Reply::json(202, &Confirmation { run_id: id, fence: Fence(fence), state: RunState::Active, lease_seconds })
 }
 
 struct Opened {

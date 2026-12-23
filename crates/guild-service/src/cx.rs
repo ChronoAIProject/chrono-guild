@@ -12,6 +12,7 @@ use guild_contract::{
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
+	agreement::{self, Ended},
 	app::Shared,
 	auth::{AgentKey, Caller},
 	docs::*,
@@ -21,7 +22,7 @@ use crate::{
 	nyxid::Profile,
 	store::{Query, Tx},
 	streams::Opening,
-	vault::new_id,
+	vault::{new_id, sha256},
 };
 
 pub const PAGE: usize = 50;
@@ -80,6 +81,16 @@ pub struct Call {
 	pub audit_id: AuditId,
 }
 
+impl Call {
+	/// Names the caller together with what they act as, without holding either.
+	pub fn who(&self) -> String {
+		let acting_as = self.headers.get("acting-as").map_or(&b""[..], |value| value.as_bytes());
+		let key = self.caller.agent_key.as_ref().map_or("", |key| &key.id);
+		let workspace = self.path.get("workspace_id").map_or("", String::as_str);
+		sha256(&[workspace.as_bytes(), self.caller.subject.as_bytes(), key.as_bytes(), acting_as])
+	}
+}
+
 pub struct Cx<'a> {
 	pub app: &'a Shared,
 	pub call: Option<&'a Call>,
@@ -93,6 +104,13 @@ pub struct Cx<'a> {
 	pub(crate) recheck: BTreeSet<String>,
 	/// The counts of the period that this transaction has read.
 	pub(crate) meters: BTreeMap<String, MeterDoc>,
+	/// Runs that end with this transaction.
+	pub(crate) ended: Vec<String>,
+	/// A run that this transaction shows to be active, and the list that was known before it began.
+	pub(crate) kept: Option<(guild_valkey::List, guild_valkey::Kept)>,
+	list: Option<guild_valkey::List>,
+	/// What NyxID said about the people that this request depends on.
+	standings: std::sync::Mutex<BTreeMap<Check, Held>>,
 	/// Runtimes whose streams must look at this change.
 	pub(crate) told: BTreeSet<String>,
 	/// What the audit record names, if it is not what the path names.
@@ -131,19 +149,18 @@ impl Reply {
 
 impl<'a> Cx<'a> {
 	pub async fn begin(app: &'a Shared, call: Option<&'a Call>) -> Result<Self, Fault> {
-		Self::on(app, call, app.store.begin().await?)
+		Self::begin_holding(app, call, None).await
 	}
 
 	/// The first to commit wins, so small writes on other replicas can win over a large one every time.
 	/// With `held`, nobody else can write this workspace until the end.
 	pub async fn begin_holding(app: &'a Shared, call: Option<&'a Call>, held: Option<&str>) -> Result<Self, Fault> {
-		match held {
-			Some(workspace) => Self::on(app, call, app.store.begin_holding::<WorkspaceDoc>(workspace).await?),
-			None => Self::begin(app, call).await,
-		}
-	}
-
-	fn on(app: &'a Shared, call: Option<&'a Call>, tx: Tx) -> Result<Self, Fault> {
+		// Before the transaction sees anything.
+		let list = app.agreement.list();
+		let tx = match held {
+			Some(workspace) => app.store.begin_holding::<WorkspaceDoc>(workspace).await?,
+			None => app.store.begin().await?,
+		};
 		Ok(Self {
 			app,
 			call,
@@ -155,6 +172,10 @@ impl<'a> Cx<'a> {
 			deleted: false,
 			recheck: BTreeSet::new(),
 			meters: BTreeMap::new(),
+			ended: vec![],
+			kept: None,
+			list,
+			standings: Default::default(),
 			told: BTreeSet::new(),
 			target: None,
 			changed_fields: vec![],
@@ -168,13 +189,35 @@ impl<'a> Cx<'a> {
 			workspace.writes += 1;
 			self.tx.put(self.workspace.as_ref().expect("it was just changed")).await?;
 		}
+		if self.deleted || !self.ended.is_empty() {
+			let runs = std::mem::take(&mut self.ended);
+			let ended = if self.deleted { Ended::Unnamed } else { Ended::These(runs) };
+			let seen = agreement::read(&mut self).await?;
+			self.app.agreement.before_end(seen, self.now_ms(), &ended).await?;
+		}
 		let wrote = self.tx.wrote();
 		self.tx.commit().await?;
 		if let Some(workspace) = self.workspace.filter(|_| wrote) {
 			self.app.wakes.add(workspace.workspace.id.as_str());
 		}
 		self.told.iter().for_each(|runtime| self.app.wakes.add(runtime));
+		if let Some((list, kept)) = self.kept {
+			let app = self.app.clone();
+			tokio::spawn(async move { app.agreement.keep(list, kept).await });
+		}
 		Ok(())
+	}
+
+	/// This run is active with the commit of this transaction. So it can go on while the database is away.
+	pub fn keep(&mut self, run: &RunDoc) {
+		let (Some(list), Some(lease_seconds)) = (self.list.clone(), run.lease_seconds) else { return };
+		let caller = self.call.map(Call::who);
+		let standings = self.standings.lock().expect("no holder panics");
+		let note = caller.as_ref().and_then(|_| serde_json::to_string(&standings.iter().collect::<Vec<_>>()).ok());
+		drop(standings);
+		let (run, fence) = (run.run.id.to_string(), run.run.fence.0);
+		let kept = guild_valkey::Kept { run, fence, lease_seconds, caller, note: note.unwrap_or_default() };
+		self.kept = Some((list, kept));
 	}
 
 	pub fn call(&self) -> &'a Call {
@@ -373,6 +416,9 @@ impl<'a> Cx<'a> {
 			Source::Confirmed => {
 				let check = Check { organization_id: id.clone(), subject: subject.to_owned() };
 				let held = memberships.carried(&check, self.call.and_then(memberships::since));
+				if let Some(held) = held {
+					self.standings.lock().expect("no holder panics").insert(check.clone(), held);
+				}
 				held.map(Some).ok_or_else(|| Fault::Membership(BTreeSet::from([check])))
 			}
 		}

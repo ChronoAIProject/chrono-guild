@@ -10,7 +10,7 @@ use std::{
 	process::Stdio,
 	sync::{
 		Arc, Mutex, OnceLock,
-		atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+		atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering},
 	},
 	time::Duration,
 };
@@ -102,6 +102,18 @@ impl Replica {
 		self.gone.store(true, Ordering::Relaxed);
 	}
 
+	/// Like `kill`, for a test that shares the replicas between tasks.
+	pub async fn crash(&self) -> Outcome {
+		self.gone.store(true, Ordering::Relaxed);
+		let id = self.process.id().ok_or("it has ended")?.to_string();
+		Command::new("kill").args(["-KILL", &id]).status().await?;
+		Ok(())
+	}
+
+	pub fn crashed(&self) -> bool {
+		self.gone.load(Ordering::Relaxed)
+	}
+
 	/// Asks the process to finish, as a platform does.
 	pub async fn stop(&self) -> Outcome {
 		let id = self.process.id().ok_or("it has ended")?.to_string();
@@ -158,6 +170,7 @@ impl Stall {
 #[derive(Clone)]
 pub struct Line {
 	pub port: u16,
+	server: Arc<AtomicU16>,
 	open: tokio::sync::watch::Sender<bool>,
 	held: tokio::sync::watch::Sender<Stall>,
 	opened: Arc<AtomicUsize>,
@@ -169,16 +182,18 @@ impl Line {
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 		let line = Self {
 			port: listener.local_addr()?.port(),
+			server: Arc::new(AtomicU16::new(server)),
 			open: tokio::sync::watch::Sender::new(true),
 			held: tokio::sync::watch::Sender::new(Stall::Nothing),
 			opened: Arc::default(),
 			late_ms: Arc::default(),
 		};
-		let Self { open, held, opened, late_ms, .. } = line.clone();
+		let Self { server, open, held, opened, late_ms, .. } = line.clone();
 		tokio::spawn(async move {
 			while let Ok((here, _)) = listener.accept().await {
 				let this = opened.fetch_add(1, Ordering::Relaxed);
 				let (mut open, held, late_ms) = (open.subscribe(), held.clone(), late_ms.clone());
+				let server = server.load(Ordering::Relaxed);
 				tokio::spawn(async move {
 					if !*open.borrow() {
 						return;
@@ -194,6 +209,11 @@ impl Line {
 			}
 		});
 		Ok(line)
+	}
+
+	/// New connections go to this server. The open ones stay where they are.
+	pub fn aim(&self, server: u16) {
+		self.server.store(server, Ordering::Relaxed);
 	}
 
 	/// Whether connections work at all. Without it, the open ones end and new ones too.
@@ -380,6 +400,98 @@ impl Drop for OwnValkey {
 	}
 }
 
+/// Several Valkey servers in one container, which copy each other as a test says. The first one starts with
+/// `copies` copies, and the others are empty.
+pub struct Valkeys {
+	name: String,
+	/// On this machine.
+	pub ports: Vec<u16>,
+}
+
+impl Valkeys {
+	pub async fn start(servers: usize, copies: usize) -> Outcome<Self> {
+		let own =
+			Self { name: format!("chrono-guild-test-{}", random()), ports: (0..servers).map(|_| port()).collect() };
+		let tls = format!("{TLS}:/tls:ro");
+		let published: Vec<String> =
+			own.ports.iter().enumerate().map(|(n, port)| format!("127.0.0.1:{port}:{}", 7000 + n)).collect();
+		let server = |n: usize| {
+			format!(
+				"mkdir /data/{n}; echo \"valkey-server --dir /data/{n} --pidfile /data/{n}/pid --daemonize yes --port 0 \
+				--tls-port {} --tls-cert-file /tls/server.crt --tls-key-file /tls/server.key \
+				--tls-ca-cert-file /tls/ca.crt --tls-auth-clients no --tls-replication yes --save '' --appendonly no \
+				--repl-diskless-sync-delay 0 --requirepass development --primaryauth development \
+				--user guild on '>development' '~guild:*' '&guild:*' +@all -@admin -@dangerous\" > /data/{n}/start; \
+				bash /data/{n}/start;",
+				7000 + n
+			)
+		};
+		let script = format!("{} exec sleep infinity", (0..servers).map(server).collect::<String>());
+		let mut run = vec!["run", "-d", "--memory", "256m", "--name", &own.name, "-v", &tls];
+		run.extend(published.iter().flat_map(|port| ["-p", port]));
+		run.extend(["valkey/valkey:8.0", "bash", "-c", &script]);
+		docker(&run).await?;
+		for n in 1..=copies {
+			own.follow(n, 0).await?;
+		}
+		own.wait_for_copies(0, copies).await?;
+		Ok(own)
+	}
+
+	pub async fn cli(&self, server: usize, command: &[&str]) -> Outcome<String> {
+		let port = (7000 + server).to_string();
+		let cli = ["exec", &self.name, "valkey-cli", "-e", "--tls", "--cacert", "/tls/ca.crt", "-p", &port];
+		let login = ["-a", "development", "--no-auth-warning"];
+		let all = [&cli[..], &login, command].concat();
+		until("Valkey answers", 20, async || Ok(docker(&all).await.ok())).await
+	}
+
+	/// This server copies the other one from now on. It drops what it had only once they have met.
+	pub async fn follow(&self, server: usize, other: usize) -> Outcome {
+		self.cli(server, &["replicaof", "localhost", &(7000 + other).to_string()]).await.map(drop)
+	}
+
+	/// A copy hears nothing more and keeps what it has.
+	pub async fn hold_back(&self, server: usize) -> Outcome {
+		self.cli(server, &["replicaof", "localhost", "1"]).await.map(drop)
+	}
+
+	/// A copy becomes a server of its own. The one that it copied goes on too.
+	pub async fn promote(&self, server: usize) -> Outcome {
+		self.cli(server, &["replicaof", "no", "one"]).await.map(drop)
+	}
+
+	pub async fn wait_for_copies(&self, server: usize, copies: usize) -> Outcome {
+		until("the copies follow", 20, async || {
+			let told = self.cli(server, &["info", "replication"]).await?;
+			Ok((told.matches("state=online").count() == copies).then_some(()))
+		})
+		.await
+	}
+
+	/// The process stands still, and its connections stay open.
+	pub async fn freeze(&self, server: usize, frozen: bool) -> Outcome {
+		let signal = format!("kill -{} $(cat /data/{server}/pid)", if frozen { "STOP" } else { "CONT" });
+		docker(&["exec", &self.name, "bash", "-c", &signal]).await.map(drop)
+	}
+
+	/// Ends the process without a word and starts it with what its last `SAVE` wrote.
+	pub async fn crash(&self, server: usize) -> Outcome {
+		let again = format!("kill -9 $(cat /data/{server}/pid); sleep 0.2; bash /data/{server}/start");
+		docker(&["exec", &self.name, "bash", "-c", &again]).await.map(drop)
+	}
+
+	pub fn url(line: &Line) -> String {
+		format!("rediss://localhost:{}", line.port)
+	}
+}
+
+impl Drop for Valkeys {
+	fn drop(&mut self) {
+		let _ = std::process::Command::new("docker").args(["rm", "-f", &self.name]).output();
+	}
+}
+
 async fn docker(arguments: &[&str]) -> Outcome<String> {
 	let output = Command::new("docker").args(arguments).output().await?;
 	if !output.status.success() {
@@ -528,7 +640,8 @@ impl Guild {
 			replica.url = format!("http://{listen}");
 			return Ok(replica);
 		}
-		let said = until("guild says where it listens", 20, async || {
+		// Without Valkey it waits 30 seconds first.
+		let said = until("guild says where it listens", 45, async || {
 			let ended = replica.ended();
 			let said = replica.log.lock().unwrap().iter().find(|line| line.contains("guild::listens")).cloned();
 			if ended && said.is_none() {

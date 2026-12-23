@@ -475,6 +475,17 @@ pub struct Heartbeat {
 	pub continuation: Option<String>,
 }
 
+/// The run goes on, and nothing else of the heartbeat was stored. The lease counts from when the heartbeat
+/// was sent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Confirmation {
+	pub run_id: RunId,
+	pub fence: Fence,
+	/// Always `active`.
+	pub state: RunState,
+	pub lease_seconds: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Submission {
 	/// Markdown.

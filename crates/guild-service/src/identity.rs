@@ -67,6 +67,10 @@ pub async fn receive_identity_event(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		IdentityChange::OrganizationDeleted { organization_id } => ClearIdentity::Organization(organization_id),
 		IdentityChange::SigningKeysChanged {} => ClearIdentity::Everything,
 	};
+	// Also when the database is away. Then NyxID hears of an error and sends the event again.
+	if let Some(nyxid) = cx.app.identity.nyxid() {
+		forget(nyxid, &clear).await;
+	}
 	order(cx, format!("event/{}", event.event_id), clear).await
 }
 
@@ -129,15 +133,20 @@ async fn clears(
 	Ok(())
 }
 
+/// Clears Valkey. Returns false if it must be tried again.
+async fn forget(nyxid: &crate::nyxid::NyxId, clear: &ClearIdentity) -> bool {
+	match clear {
+		ClearIdentity::User(user) => nyxid.clear(Some(&user.0)).await,
+		ClearIdentity::Organization(id) => nyxid.memberships.clear(&id.0).await,
+		ClearIdentity::Everything => nyxid.clear(None).await,
+	}
+}
+
 /// Many at once, so that one behind a burst does not wait for the others. Returns whether there may be more.
 async fn clear_some(app: &Shared, nyxid: &crate::nyxid::NyxId) -> Result<bool, Fault> {
 	let mut cx = Cx::begin(app, None).await?;
 	let mut unfinished = cx.tx.find::<ClearDoc>(Query::default().is("unfinished", 1).limit(AT_ONCE)).await?;
-	let cleared = unfinished.iter().map(async |doc| match &doc.clear {
-		ClearIdentity::User(user) => nyxid.clear(Some(&user.0)).await,
-		ClearIdentity::Organization(id) => nyxid.memberships.clear(&id.0).await,
-		ClearIdentity::Everything => nyxid.clear(None).await,
-	});
+	let cleared = unfinished.iter().map(|doc| forget(nyxid, &doc.clear));
 	let cleared = futures_util::future::join_all(cleared).await;
 	let more = unfinished.len() == AT_ONCE && cleared.iter().all(|done| *done);
 	for (doc, _) in unfinished.iter_mut().zip(cleared).filter(|(_, done)| *done) {

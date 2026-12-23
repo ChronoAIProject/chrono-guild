@@ -69,6 +69,9 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	app.shards.renew().await;
 	let clock = tokio::spawn(watch_clock(app.clone()));
 	tokio::spawn(crate::identity::watch_clears(app.clone()));
+	// The record of outages needs it, also in the first second.
+	crate::agreement::join(&app).await;
+	let agreement = tokio::spawn(crate::agreement::watch(app.clone()));
 	tokio::spawn(crate::outage::watch(app.clone()));
 	tokio::spawn(crate::outage::ask_nyxid(app.clone()));
 	tokio::spawn(crate::memberships::watch(app.clone()));
@@ -124,6 +127,8 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	}
 	announce(&app, &sender, app.wakes.now()).await;
 	let _ = clock.await;
+	let _ = agreement.await;
+	crate::agreement::leave(&app).await;
 	while !sender.busy.lock().expect("no holder panics").is_empty() {
 		tokio::time::sleep(Duration::from_millis(20)).await;
 	}
@@ -256,10 +261,12 @@ async fn end_lease(app: &Shared, seen: &RunDoc) -> Result<(), Fault> {
 	if !outages.steady() {
 		return Ok(());
 	}
-	if let Some((left, outage)) = outages.extra_lease(&run) {
+	let confirmed = run.extra_lease_for.is_some() && app.agreement.may_be_confirmed(run.run.id.as_str()).await;
+	if let Some((left, outage)) = outages.extra_lease(&run, confirmed) {
 		run.run.lease_expires_at = Some(cx.after_ms(left));
 		run.extra_lease_for = Some(outage);
 		cx.tx.put(&run).await?;
+		cx.keep(&run);
 		return cx.commit().await;
 	}
 	cx.expire(&run).await?;

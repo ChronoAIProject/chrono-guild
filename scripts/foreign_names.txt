@@ -8,6 +8,7 @@ conversation_output_gap
 data_keys
 in_progress
 introspection_client_ids
+keep_run
 nyx_service_id
 org_id
 org_memberships
