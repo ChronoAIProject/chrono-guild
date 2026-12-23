@@ -15,6 +15,7 @@ mod inbox;
 pub mod keys;
 pub mod kms;
 mod messages;
+mod meters;
 pub mod nyxid;
 mod org;
 mod outage;

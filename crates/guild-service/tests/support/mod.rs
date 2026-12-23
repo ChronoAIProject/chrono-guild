@@ -664,18 +664,23 @@ impl Office {
 	}
 
 	/// The callers are Alice and the subject `svc`.
-	pub async fn open_as(
+	pub async fn open_as(callers: [Client; 2], delivery: Delivery, agents: usize, at_once: u32) -> Outcome<Self> {
+		Self::limited(callers, delivery, agents, at_once, WorkspaceLimits::default()).await
+	}
+
+	pub async fn limited(
 		[person, runtime]: [Client; 2],
 		delivery: Delivery,
 		agents: usize,
 		at_once: u32,
+		limits: WorkspaceLimits,
 	) -> Outcome<Self> {
 		let wanted = CreateWorkspace {
 			owner: Owner::Person("alice".into()),
 			name: "Test".into(),
 			key_prefix: format!("T{}", &random().to_uppercase()[..8]),
 			spend_unit: None,
-			limits: WorkspaceLimits::default(),
+			limits,
 			extensions: Default::default(),
 		};
 		let workspace = person.create_workspace(&wanted, &random()).await?;

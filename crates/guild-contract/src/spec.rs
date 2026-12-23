@@ -73,7 +73,7 @@ The first releases serve core alone. They behave as the full service does, with 
 
 - `createRuntime` refuses `stream` with `invalid_request`. Core delivers by push.
 - `createWorkItem` refuses `department_id`, `project_id`, any `review` other than `none`, and a department as assignee, with `invalid_request`.
-- The limits on a period are stored and do not act yet. All other limits, attempts, returns and waits work as [Coordination](../coordination.md) says. When Guild stops, the work item is `waiting` for a `decision`, and `waiting_for` holds the ask's id. Read it with `getAsk` and answer it with `answerAsk`.
+- Limits, attempts, returns and waits work as [Coordination](../coordination.md) says. When Guild stops, the work item is `waiting` for a `decision`, and `waiting_for` holds the ask's id. Read it with `getAsk` and answer it with `answerAsk`.
 - There is no inbox. `work_item.moved` with `waiting_for` set to `decision` is the signal that a person is needed.
 
 ## Core events

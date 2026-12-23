@@ -1,0 +1,377 @@
+//! The limits on runs and spend in a period.
+
+mod support;
+
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use guild_client::{
+	Client, Error, Held,
+	contract::{
+		ask::*, common::*, error::ErrorCode, event::*, ids::*, inbox::*, lifecycle::Status, operation::EventQuery,
+		org::*, runtime::Delivery, work::*,
+	},
+};
+use support::*;
+use tokio::time::Instant;
+
+fn most(runs: Option<u32>, spend: Option<u64>) -> Limits {
+	Limits { max_runs_per_period: runs, max_spend_micros_per_period: spend, ..Default::default() }
+}
+
+async fn open(guild: &Guild, agents: usize, ceilings: Limits, period_seconds: Option<u32>) -> Outcome<Office> {
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let limits = WorkspaceLimits { ceilings, period_seconds };
+	Office::limited(callers, Delivery::Stream, agents, 100, limits).await
+}
+
+fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
+	outcome.expect_err("it must be refused").code()
+}
+
+async fn create(office: &Office, change: impl FnOnce(&mut CreateWorkItem)) -> Outcome<WorkItem> {
+	let mut task = office.task(0);
+	change(&mut task);
+	Ok(office.person.create_work_item(&office.workspace.id, &task, &random()).await?)
+}
+
+async fn take(office: &Office, item: &WorkItem) -> Result<Briefing, Error> {
+	let (worker, key) = (office.worker(0), random());
+	loop {
+		match worker.claim_work_item(&office.workspace.id, &item.id, &claim(None), &key).await {
+			Err(error) if error.repeat().is_some() => tokio::time::sleep(error.repeat().unwrap()).await,
+			done => return done,
+		}
+	}
+}
+
+async fn read(office: &Office, item: &WorkItem) -> Outcome<WorkItem> {
+	Ok(office.person.get_work_item(&office.workspace.id, item.id.as_str()).await?)
+}
+
+async fn holds(office: &Office, item: &WorkItem) -> Outcome<Vec<Hold>> {
+	Ok(read(office, item).await?.holds)
+}
+
+/// The hold comes with the claim or, for the rest of a long queue, soon after it.
+async fn held(office: &Office, item: &WorkItem) -> Outcome {
+	until("it is held", 30, async || Ok((holds(office, item).await? == [Hold::Limit]).then_some(()))).await
+}
+
+async fn spends(office: &Office, held: &Held, spend_micros: u64) -> Result<Run, Error> {
+	let usage = Some(Usage { spend_micros, ..Default::default() });
+	office.worker(0).heartbeat_run(held, &Heartbeat { usage, ..Default::default() }).await
+}
+
+/// Every `limit.reached`, in order.
+async fn told(office: &Office) -> Outcome<Vec<LimitUsedUp>> {
+	let (mut found, mut after) = (vec![], None);
+	loop {
+		let query = EventQuery { limit: Some(200), after, ..Default::default() };
+		let page = office.person.list_events(&office.workspace.id, &query).await?.items;
+		let Some(last) = page.last() else { return Ok(found) };
+		after = Some(last.sequence);
+		found.extend(page.into_iter().filter_map(|event| match event.body {
+			EventBody::LimitReached(limit) => Some(limit),
+			_ => None,
+		}));
+	}
+}
+
+async fn notices(person: &Client) -> Outcome<usize> {
+	let query = InboxQuery { limit: Some(200), ..Default::default() };
+	let entries = person.list_inbox(&query).await?.items;
+	Ok(entries.iter().filter(|entry| entry.reason == InboxReason::LimitReached).count())
+}
+
+async fn stopped(office: &Office, item: &WorkItem) -> Outcome<(AskId, StopReason)> {
+	let item = read(office, item).await?;
+	let Some(WaitFor::Decision { ask_id }) = item.waiting_for else { return Err(format!("{item:?}").into()) };
+	match office.person.get_ask(&office.workspace.id, &ask_id).await?.body {
+		AskBody::Decision { reason, .. } => Ok((ask_id, reason)),
+		other => Err(format!("{other:?}").into()),
+	}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_replicas_together_start_exactly_as_many_runs() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, most(Some(5), None), None).await?;
+	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
+	office.person.put_member(&office.workspace.id, "bob", &member).await?;
+	let bob = client(&guild.url, "dev-person-bob");
+	let mut items = vec![];
+	for _ in 0..20 {
+		items.push(office.assign(0).await?);
+	}
+	let claims = join_all(items.iter().map(|item| take(&office, item))).await;
+	let (won, lost): (Vec<_>, Vec<_>) = claims.into_iter().partition(Result::is_ok);
+	assert_eq!((won.len(), lost.len()), (5, 15));
+	assert!(lost.into_iter().all(|outcome| code(outcome) == Some(ErrorCode::NotClaimable)));
+	for item in &items {
+		if read(&office, item).await?.status == Status::Queued {
+			held(&office, item).await?;
+		}
+	}
+	// A new root is no way around it.
+	let new = office.assign(0).await?;
+	assert_eq!((new.status, &new.holds[..]), (Status::Queued, &[Hold::Limit][..]));
+	assert_eq!(code(take(&office, &new).await), Some(ErrorCode::NotClaimable));
+
+	let told = told(&office).await?;
+	assert_eq!(told.len(), 1, "{told:?}");
+	assert_eq!((told[0].reason, &told[0].department_id, &told[0].root_id), (StopReason::RunsPerPeriod, &None, &None));
+	let resets_in = told[0].resets_at.ok_or("no time")?.0.duration_since(jiff::Timestamp::now()).as_secs();
+	assert!((86_000..=87_900).contains(&resets_in), "{resets_in}");
+	assert_eq!((notices(&office.person).await?, notices(&bob).await?), (1, 0));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_replicas_and_an_empty_valkey_know_the_count() -> Outcome {
+	let valkey = OwnValkey::start().await?;
+	let mut guild = Guild::with(2, vec![("GUILD_VALKEY_URL", valkey.url.clone())]).await?;
+	let office = open(&guild, 1, most(Some(4), None), None).await?;
+	let mut items = vec![];
+	for _ in 0..8 {
+		items.push(office.assign(0).await?);
+	}
+	take(&office, &items[0]).await?;
+	take(&office, &items[1]).await?;
+	valkey.stop().await?;
+	take(&office, &items[2]).await?;
+	for replica in &mut guild.replicas {
+		replica.kill().await;
+	}
+	valkey.start_again().await?;
+	guild.add().await?;
+	guild.add().await?;
+	let claims = join_all(items[3..].iter().map(|item| take(&office, item))).await;
+	assert_eq!(claims.iter().filter(|claim| claim.is_ok()).count(), 1);
+	assert!(claims.into_iter().filter(Result::is_err).all(|c| code(c) == Some(ErrorCode::NotClaimable)));
+	valkey.cli(&["flushall"]).await?;
+	assert_eq!(code(take(&office, &office.assign(0).await?).await), Some(ErrorCode::NotClaimable));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_goes_on_by_itself_when_the_period_has_room() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, most(Some(2), None), Some(60)).await?;
+	let items = [office.assign(0).await?, office.assign(0).await?, office.assign(0).await?];
+	let first = Instant::now();
+	take(&office, &items[0]).await?;
+	tokio::time::sleep(Duration::from_secs(20)).await;
+	take(&office, &items[1]).await?;
+	held(&office, &items[2]).await?;
+	until("it is on offer", 120, async || Ok(holds(&office, &items[2]).await?.is_empty().then_some(()))).await?;
+	assert!(first.elapsed() >= Duration::from_secs(59), "it was on offer after {:?}", first.elapsed());
+	take(&office, &items[2]).await?;
+	// The limit is reached again within a period of the last time, and nobody hears of it twice.
+	held(&office, &office.assign(0).await?).await?;
+	assert_eq!(told(&office).await?.len(), 1);
+	guild.clean().await
+}
+
+/// The answer says why, also when the background worker has not held the work yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_claim_stores_the_hold() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, most(Some(1), None), None).await?;
+	let (one, two) = (office.assign(0).await?, office.assign(0).await?);
+	take(&office, &one).await?;
+	held(&office, &two).await?;
+	guild
+		.edit("work_items", &format!("{}/{}", office.workspace.id, two.id), |doc| {
+			doc["item"]["holds"] = serde_json::json!([]);
+			doc["candidates"] = serde_json::json!([{ "type": "agent", "id": office.agents[0].id }]);
+		})
+		.await?;
+	let refused = take(&office, &two).await.expect_err("one too many");
+	assert_eq!(refused.code(), Some(ErrorCode::NotClaimable));
+	assert!(format!("{refused:?}").contains("limit"), "{refused:?}");
+	assert_eq!(holds(&office, &two).await?, [Hold::Limit]);
+	guild.clean().await
+}
+
+/// One look holds 100 of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_queue_is_held_too() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, most(Some(1), None), None).await?;
+	let mut items = vec![];
+	while items.len() < 230 {
+		items.extend(join_all((0..10).map(|_| office.assign(0))).await.into_iter().collect::<Result<Vec<_>, _>>()?);
+	}
+	take(&office, &items[0]).await?;
+	until("all are held", 60, async || {
+		let docs = guild.all("work_items").await?;
+		let held = docs.iter().filter(|doc| doc["item"]["holds"][0] == "limit").count();
+		Ok((held == items.len() - 1).then_some(()))
+	})
+	.await?;
+	assert_eq!(told(&office).await?.len(), 1);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_run_that_reports_too_much_spend_stops() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, most(None, Some(100)), None).await?;
+	let (one, two, three) = (office.assign(0).await?, office.assign(0).await?, office.assign(0).await?);
+	let first = Held::from(&take(&office, &one).await?);
+	let second = Held::from(&take(&office, &two).await?);
+	assert_eq!(spends(&office, &first, 60).await?.state, RunState::Active);
+	assert_eq!(spends(&office, &second, 39).await?.state, RunState::Active);
+	assert_eq!(holds(&office, &three).await?, []);
+	assert_eq!(spends(&office, &second, 41).await?.state, RunState::Revoked);
+	let (ask, reason) = stopped(&office, &two).await?;
+	assert_eq!(reason, StopReason::SpendPerPeriod);
+	held(&office, &three).await?;
+
+	// The other run goes on until it reports more itself. The same report again is not more.
+	assert_eq!(spends(&office, &first, 60).await?.state, RunState::Active);
+	assert_eq!(spends(&office, &first, 61).await?.state, RunState::Revoked);
+	assert_eq!(stopped(&office, &one).await?.1, StopReason::SpendPerPeriod);
+	assert_eq!(told(&office).await?.len(), 1);
+
+	// A person lets one piece of work go on, and that frees no other.
+	let go = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
+	let go = AnswerAsk { answer: go, usage: None };
+	office.person.answer_ask(&office.workspace.id, &ask, &go, &random()).await?;
+	assert_eq!(holds(&office, &two).await?, []);
+	let again = Held::from(&take(&office, &two).await?);
+	assert_eq!(spends(&office, &again, 50).await?.state, RunState::Active);
+	assert_eq!(holds(&office, &three).await?, [Hold::Limit]);
+	assert_eq!(code(take(&office, &three).await), Some(ErrorCode::NotClaimable));
+	assert_eq!(spends(&office, &again, 100).await?.state, RunState::Revoked);
+	guild.clean().await
+}
+
+/// Each way to end a run can carry the report that goes over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_last_report_counts_and_is_kept() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, most(None, Some(100)), None).await?;
+	let (one, two) = (office.assign(0).await?, office.assign(0).await?);
+	let run = Held::from(&take(&office, &one).await?);
+	let result = Submission { summary: "Done".into(), output: None };
+	let usage = Some(Usage { spend_micros: 120, ..Default::default() });
+	let submit = Submit { result: result.clone(), artifacts: vec![], usage, continuation: None };
+	let item = office.worker(0).submit_run(&run, &submit, &random()).await?;
+	assert_eq!((item.status, item.result, item.usage.spend_micros), (Status::Waiting, Some(result), 120));
+	let (ask, reason) = stopped(&office, &one).await?;
+	assert_eq!(reason, StopReason::SpendPerPeriod);
+	held(&office, &two).await?;
+	let accept = Answer::Decision { choice: Choice::Accept, assignee: None, note: String::new() };
+	let accept = AnswerAsk { answer: accept, usage: None };
+	office.person.answer_ask(&office.workspace.id, &ask, &accept, &random()).await?;
+	assert_eq!(read(&office, &one).await?.status, Status::Completed);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_to_an_agent_counts_like_a_run() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2, most(Some(2), Some(100)), None).await?;
+	let id = &office.workspace.id;
+	let me = office.person.get_me().await?.memberships[0].member_id.clone();
+	let ask = |to: Party| CreateAsk { to, text: "Why?".into(), choices: vec![], escalate_after_seconds: None };
+	let expert = Party::Agent(office.agents[1].id.clone());
+	let item = office.assign(0).await?;
+	let run = Held::from(&take(&office, &item).await?);
+	let worker = office.worker(0).during(&run);
+	let asked = worker.create_ask(id, &item.id, &ask(expert.clone()), &random()).await?;
+	let over = worker.create_ask(id, &item.id, &ask(expert), &random()).await.expect_err("one too many");
+	assert_eq!(over.code(), Some(ErrorCode::LimitReached));
+	assert!(format!("{over:?}").contains("RunsPerPeriod"), "{over:?}");
+	// The run goes on, and a person can be asked.
+	worker.create_ask(id, &item.id, &ask(Party::Member(me)), &random()).await?;
+	assert_eq!(read(&office, &item).await?.status, Status::Working);
+
+	// What the answer cost counts too, and stops nobody by itself.
+	let usage = Some(Usage { spend_micros: 100, ..Default::default() });
+	let answer = AnswerAsk { answer: Answer::Question { text: "So".into() }, usage };
+	office.worker(1).answer_ask(id, &asked.id, &answer, &random()).await?;
+	assert_eq!(read(&office, &item).await?.status, Status::Working);
+	let reasons: Vec<_> = told(&office).await?.into_iter().map(|limit| limit.reason).collect();
+	assert_eq!(reasons, [StopReason::RunsPerPeriod, StopReason::SpendPerPeriod]);
+	assert_eq!(spends(&office, &run, 1).await?.state, RunState::Revoked);
+	guild.clean().await
+}
+
+/// Finished work does not wait for the period, but the reviewer's start counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_by_an_agent_counts_and_is_never_refused() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2, most(Some(2), None), None).await?;
+	let reviewer = Party::Agent(office.agents[1].id.clone());
+	let reviewed = create(&office, |task| task.review = ReviewPolicy::Reviewer { reviewer: reviewer.clone() }).await?;
+	let (other, last) = (office.assign(0).await?, office.assign(0).await?);
+	let submit = || Submit {
+		result: Submission { summary: "Done".into(), output: None },
+		artifacts: vec![],
+		usage: None,
+		continuation: None,
+	};
+	let run = Held::from(&take(&office, &reviewed).await?);
+	assert_eq!(office.worker(0).submit_run(&run, &submit(), &random()).await?.status, Status::InReview);
+	held(&office, &other).await?;
+	assert_eq!(code(take(&office, &last).await), Some(ErrorCode::NotClaimable));
+	assert_eq!(told(&office).await?.len(), 1);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn departments_and_work_items_have_limits_of_their_own() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, Limits::default(), None).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let agent = Party::Agent(office.agents[0].id.clone());
+	let wanted = CreateDepartment {
+		name: "Research".into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: agent.clone(),
+		members: vec![],
+		routing: Routing::Open,
+		max_concurrent_runs: None,
+		limits: most(Some(2), None),
+		extensions: Default::default(),
+	};
+	let research = alice.create_department(id, &wanted, &random()).await?;
+	let inside = |task: &mut CreateWorkItem| task.department_id = Some(research.id.clone());
+	let root = create(&office, inside).await?;
+	let part = create(&office, |task| task.parent_id = Some(root.id.clone())).await?;
+	let next = create(&office, inside).await?;
+	assert_eq!(part.department_id, None);
+	take(&office, &root).await?;
+	take(&office, &part).await?;
+	held(&office, &next).await?;
+	take(&office, &office.assign(0).await?).await?;
+	let limits = told(&office).await?;
+	assert_eq!(limits.len(), 1);
+	assert_eq!((&limits[0].department_id, &limits[0].root_id), (&Some(research.id.clone()), &None));
+
+	// More room counts at once, and the new limit is told of when it is reached.
+	let more = UpdateDepartment { limits: Some(most(Some(3), None)), ..Default::default() };
+	alice.update_department(id, &research.id, research.revision, &more, &random()).await?;
+	assert_eq!(holds(&office, &next).await?, []);
+	take(&office, &next).await?;
+	assert_eq!(told(&office).await?.len(), 2);
+
+	// The limit of one work item holds for it and all below it.
+	let whole = create(&office, |task| task.limits = most(Some(1), None)).await?;
+	let below = create(&office, |task| task.parent_id = Some(whole.id.clone())).await?;
+	take(&office, &whole).await?;
+	held(&office, &below).await?;
+	take(&office, &office.assign(0).await?).await?;
+	let limits = told(&office).await?;
+	assert_eq!((limits.len(), &limits[2].department_id, &limits[2].root_id), (3, &None, &Some(whole.id.clone())));
+	let more = UpdateWorkItem { limits: Some(most(Some(2), None)), ..Default::default() };
+	let now = read(&office, &whole).await?.revision;
+	alice.update_work_item(id, &whole.id, now, &more, &random()).await?;
+	assert_eq!(holds(&office, &below).await?, []);
+	take(&office, &below).await?;
+	guild.clean().await
+}

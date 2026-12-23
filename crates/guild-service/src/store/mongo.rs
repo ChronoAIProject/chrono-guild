@@ -45,11 +45,13 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("agents", &["workspace", "runtime", "external", "owner"]),
 	("departments", &["workspace", "name", "member"]),
 	("projects", &["workspace", "name"]),
+	("meters", &["sweep"]),
 	(
 		"work_items",
 		&[
 			"workspace",
 			"key",
+			"queued",
 			"queued_for",
 			"department",
 			"assignee",

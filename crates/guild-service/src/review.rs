@@ -144,6 +144,10 @@ impl Cx<'_> {
 		let outages_before_ms = crate::outage::read(self).await?.total_ms();
 		let stored = AskDoc { workspace_id: self.workspace_id(), ask: ask.clone(), line: None, outages_before_ms };
 		self.tx.put(&stored).await?;
+		if matches!(ask.to, Party::Agent(_)) {
+			// It counts and is not refused, so that finished work never waits for the period.
+			self.charge(&doc.item, 1, 0).await?;
+		}
 		self.emit_about(doc, EventBody::AskCreated(ask_changed(&ask))).await?;
 		Ok(())
 	}

@@ -108,7 +108,12 @@ The limits and their defaults are in [Coordination limits](reference/limits.md).
 
 A report is never refused because of a limit. A finished result that goes over a spend limit is kept, so a person can accept it instead of paying for the work again.
 
-**A limit on a period.** These are runs and spend in each `period_seconds`. When one is used up, every work item under it is held with `limit`. A root's spend limit holds the queued work under that root in the same way. Guild sends one `limit.reached` event and one inbox entry, not one for each work item. Work continues when the period has room or someone raises the limit. If the limit is spend, the run that reported the excess also ends and waits for a decision.
+**A limit on a period.** These are runs and spend in each `period_seconds`. When one is used up, every work item under it is held with `limit`. A root's spend limit holds the queued work under that root in the same way. Guild sends one `limit.reached` event and one inbox entry, not one for each work item. Work continues when the period has room or someone raises the limit. If the limit is spend, the run that reported the excess also ends and waits for a decision. When a person chooses `continue`, that work item may go on to twice the limit. All others stay held.
+
+- **What counts.** Each run that starts, by an agent or a person, and each ask to an agent count as one. So does an ask to review a result, but Guild never refuses that one, so that finished work does not wait for the period. Spend counts when it is reported.
+- **Where it counts.** In the workspace, in the department of the work item and those of its ancestors, and in each of these work items that has a period limit of its own.
+- **No window has more.** Guild counts in 60 parts of the period, of at least one second each, and a part counts until all of it is over. So room can come back later than expected, by one part at most.
+- **A claim at the limit** gets `409 not_claimable`, and `current` shows the hold.
 
 Spend is what runtimes report. Guild does not measure it and cannot stop a model call. A runtime that reports late can go over by what it had not reported. NyxID's own credit limits remain the protection against real cost.
 

@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::{
 	keys::{Sealed, data_key},
+	meters::MeterDoc,
 	outage::Outages,
 	store::{Doc, Scalar},
 };
@@ -28,7 +29,7 @@ use crate::{
 pub const INDEX_VERSION: &str = "v";
 pub const MEMBERS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 1;
-pub const ITEMS_VERSION: i64 = 2;
+pub const ITEMS_VERSION: i64 = 3;
 pub const ASKS_VERSION: i64 = 2;
 
 /// The data keys of the sealed values in a document.
@@ -525,6 +526,10 @@ docs! {
 		"name" => [within(&d.workspace_id, &d.department.name)],
 		"member" => d.department.members.iter().map(party_id).collect::<Vec<_>>()
 	];
+	MeterDoc "meters" together, |d| within(&d.workspace_id, &d.of), [
+		"sweep" => d.sweep.is_some().then_some(1),
+		"shard" => [shard(&d.workspace_id)]
+	];
 	ProjectDoc "projects" together, |d| within(&d.workspace_id, &d.project.id), [
 		"workspace" => [d.workspace_id.as_str()],
 		"name" => [within(&d.workspace_id, &d.project.name)]
@@ -534,6 +539,7 @@ docs! {
 		"key" => [within(&d.item.workspace_id, &d.item.key)],
 		"status" => [word(d.item.status)],
 		"open" => (!d.item.status.is_terminal()).then_some(1),
+		"queued" => (d.item.status == Status::Queued).then(|| d.item.workspace_id.as_str()),
 		"queued_for" => d.queued_for(),
 		"assignee" => d.item.assignee.as_ref().map(assignee_id),
 		"candidate" => d.candidates.iter().map(party_id).collect::<Vec<_>>(),

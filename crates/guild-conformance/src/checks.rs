@@ -80,6 +80,7 @@ checks! {
 	inbox_and_audit
 	reviews
 	departments_and_projects
+	a_limit_on_a_period
 	nyxid_events
 }
 
@@ -1421,6 +1422,46 @@ async fn departments_and_projects(kit: Arc<Kit>) -> Outcome {
 		"nobody is asked: {:?}",
 		stopped.waiting_for
 	);
+	Ok(())
+}
+
+async fn a_limit_on_a_period(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person, worker) = (&office.workspace.id, office.person(), office.worker());
+	let limits = Limits { max_runs_per_period: Some(2), ..Default::default() };
+	let whole = office.assign(&CreateWorkItem { limits, ..office.task() }).await?;
+	let part = CreateWorkItem { parent_id: Some(whole.id.clone()), ..office.task() };
+	let parts = [office.assign(&part).await?, office.assign(&part).await?];
+	// The agent holds one run at a time, so it gives each one back.
+	for item in [&whole, &parts[0]] {
+		let run = Held::from(&worker.claim_work_item(id, &item.id, &claim(), &key()).await?);
+		worker.release_run(&run, &release(None), &key()).await?;
+	}
+	refused("one run too many", worker.claim_work_item(id, &parts[1].id, &claim(), &key()).await, E::NotClaimable)?;
+	let held = person.get_work_item(id, parts[1].id.as_str()).await?;
+	ensure!(held.holds == [Hold::Limit], "the holds are {:?}", held.holds);
+	let question = CreateAsk {
+		to: Party::Agent(office.agent.id.clone()),
+		text: "Why?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+	};
+	refused("an agent to ask", person.create_ask(id, &parts[0].id, &question, &key()).await, E::LimitReached)?;
+	let events = person.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
+	let told: Vec<_> = events
+		.iter()
+		.filter_map(|event| match &event.body {
+			EventBody::LimitReached(limit) => Some(limit),
+			_ => None,
+		})
+		.collect();
+	ensure!(told.len() == 1, "people must be told once: {told:?}");
+	ensure!(told[0].reason == StopReason::RunsPerPeriod, "the reason is {:?}", told[0].reason);
+	ensure!(told[0].root_id.as_ref() == Some(&whole.id), "the event names {:?}", told[0].root_id);
+	ensure!(told[0].resets_at.is_some(), "nobody knows when there is room again");
+	// Work outside it is not affected.
+	let other = office.assign(&office.task()).await?;
+	worker.claim_work_item(id, &other.id, &claim(), &key()).await?;
 	Ok(())
 }
 

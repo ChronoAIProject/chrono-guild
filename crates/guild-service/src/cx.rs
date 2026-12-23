@@ -13,6 +13,7 @@ use crate::{
 	auth::Caller,
 	docs::*,
 	fault::{Fault, not_found, refuse},
+	meters::MeterDoc,
 	store::{Query, Tx},
 	streams::Opening,
 	vault::new_id,
@@ -79,6 +80,8 @@ pub struct Cx<'a> {
 	workspace_changed: bool,
 	/// Queued work items whose holds may have changed.
 	pub(crate) recheck: BTreeSet<String>,
+	/// The counts of the period that this transaction has read.
+	pub(crate) meters: BTreeMap<String, MeterDoc>,
 	/// Runtimes whose streams must look at this change.
 	pub(crate) told: BTreeSet<String>,
 	/// What the audit record names as changed.
@@ -124,6 +127,7 @@ impl<'a> Cx<'a> {
 			workspace: None,
 			workspace_changed: false,
 			recheck: BTreeSet::new(),
+			meters: BTreeMap::new(),
 			told: BTreeSet::new(),
 			changed_fields: vec![],
 		})

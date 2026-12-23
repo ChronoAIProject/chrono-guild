@@ -420,7 +420,8 @@ impl Cx<'_> {
 		if not_before > self.now_ms() {
 			holds.push(Hold::NotBefore);
 		}
-		if self.spent(doc).await? {
+		let used_up = self.used_up(doc).await?;
+		if used_up.is_some() || self.spent(doc).await? {
 			holds.push(Hold::Limit);
 		}
 		let mut switched_off = false;
@@ -477,6 +478,8 @@ impl Cx<'_> {
 		let changed = offer || doc.item.holds != holds || doc.candidates != candidates;
 		let wake = if holds.contains(&Hold::NotBefore) {
 			Some(not_before)
+		} else if let Some(used_up) = used_up {
+			used_up.until_ms
 		} else if candidates.is_empty() {
 			runs_out.then_some(if unclaimed_until > now { unclaimed_until } else { look_again })
 		} else if agents == 0 {
@@ -742,8 +745,17 @@ impl Cx<'_> {
 	}
 
 	/// Adds what the holder reported. Totals never go down, so a late report changes nothing.
-	fn count(item: &mut WorkItem, run: &mut Run, usage: Option<Usage>) {
-		let Some(new) = usage else { return };
+	///
+	/// The reason to stop the run, if it is at a limit on spend.
+	async fn count(
+		&mut self,
+		doc: &mut ItemDoc,
+		run: &mut Run,
+		usage: Option<Usage>,
+	) -> Result<Option<StopReason>, Fault> {
+		let Some(new) = usage else { return Ok(None) };
+		let before = doc.item.usage.spend_micros;
+		let item = &mut doc.item;
 		let add = |total: &mut u64, old: &mut u64, new: u64| {
 			*total = total.saturating_add(new.saturating_sub(*old));
 			*old = new.max(*old);
@@ -751,12 +763,26 @@ impl Cx<'_> {
 		add(&mut item.usage.input_tokens, &mut run.usage.input_tokens, new.input_tokens);
 		add(&mut item.usage.output_tokens, &mut run.usage.output_tokens, new.output_tokens);
 		add(&mut item.usage.spend_micros, &mut run.usage.spend_micros, new.spend_micros);
+		let spend = item.usage.spend_micros - before;
+		self.charge(&doc.item, 0, spend).await?;
+		if self.spent(doc).await? {
+			return Ok(Some(StopReason::SpendPerRoot));
+		}
+		// Another run may go on until it reports more spend itself.
+		let over = spend > 0 && self.period_spent(doc).await?;
+		Ok(over.then_some(StopReason::SpendPerPeriod))
 	}
 
 	/// Stores the last report of a run that is about to end.
-	pub async fn report(&mut self, doc: &mut ItemDoc, mut run: RunDoc, usage: Option<Usage>) -> Result<(), Fault> {
-		Self::count(&mut doc.item, &mut run.run, usage);
-		self.tx.put(&run).await
+	pub async fn report(
+		&mut self,
+		doc: &mut ItemDoc,
+		mut run: RunDoc,
+		usage: Option<Usage>,
+	) -> Result<Option<StopReason>, Fault> {
+		let over = self.count(doc, &mut run.run, usage).await?;
+		self.tx.put(&run).await?;
+		Ok(over)
 	}
 
 	pub async fn spent(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
@@ -1447,6 +1473,22 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let refusal = refuse(ErrorCode::NotClaimable, "This work item is not on offer to you.");
 		return Err(refusal.current(serde_json::json!({ "status": doc.item.status, "holds": doc.item.holds })));
 	}
+	if cx.used_up(&doc).await?.is_some() {
+		// The sweep has not held it yet. This stores the hold.
+		cx.recheck.insert(crate::store::Doc::key(&doc));
+		cx.settle_all().await?;
+		let item = cx.item(&doc.item.id).await?.item;
+		let refusal = Refusal {
+			code: ErrorCode::NotClaimable,
+			detail: "No more runs can start in this period.".into(),
+			errors: vec![],
+			current: Some(serde_json::json!({ "status": item.status, "holds": item.holds })),
+			limit: None,
+			run_ended: false,
+		};
+		return Reply::json(409, &refusal.problem(&cx.call().request_id));
+	}
+	cx.charge(&doc.item, 1, 0).await?;
 	let lease = matches!(party, Party::Agent(_)).then(|| wanted.lease_seconds.unwrap_or(DEFAULT_LEASE_SECONDS));
 	let run = Run {
 		id: cx.id(),
@@ -1582,10 +1624,8 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
 		store_item = true;
 	}
-	if beat.usage.is_some() {
-		Cx::count(&mut doc.item, &mut run.run, beat.usage);
-		store_item = true;
-	}
+	let over = cx.count(&mut doc, &mut run.run, beat.usage).await?;
+	store_item |= beat.usage.is_some();
 	let old = run.run.progress.clone();
 	let message = beat.progress.or_else(|| old.as_ref().map(|p| p.message.clone()));
 	let percent = beat.percent.or_else(|| old.as_ref().and_then(|p| p.percent));
@@ -1603,9 +1643,9 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if store_item {
 		cx.tx.put(&doc).await?;
 	}
-	if beat.usage.is_some() && cx.spent(&doc).await? {
+	if let Some(reason) = over {
 		let ended = cx.end_run(&mut doc, RunState::Revoked, |_| {}).await?;
-		cx.stop(&mut doc, Cause::LimitReached, StopReason::SpendPerRoot, None).await?;
+		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
 		return Reply::json(200, &ended);
 	}
 	Reply::json(200, &run.run)
@@ -1626,16 +1666,15 @@ pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(continuation) = wanted.continuation {
 		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
 	}
-	cx.report(&mut doc, run, wanted.usage).await?;
+	let over = cx.report(&mut doc, run, wanted.usage).await?;
 	doc.item.result = Some(wanted.result.clone());
 	cx.tx.put(&doc).await?;
 	for artifact in wanted.artifacts {
 		cx.add_artifact(&doc, Some(run_id.clone()), who.actor(), artifact).await?;
 	}
-	let over = wanted.usage.is_some() && cx.spent(&doc).await?;
 	cx.end_run(&mut doc, RunState::Submitted, |run| run.result = Some(wanted.result)).await?;
-	if over {
-		cx.stop(&mut doc, Cause::LimitReached, StopReason::SpendPerRoot, None).await?;
+	if let Some(reason) = over {
+		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
 	} else if doc.item.review == ReviewPolicy::None {
 		cx.go(&mut doc, Cause::Submit, None).await?;
 	} else {
@@ -1651,12 +1690,11 @@ pub async fn release_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(continuation) = wanted.continuation {
 		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
 	}
-	cx.report(&mut doc, run, wanted.usage).await?;
-	let over = wanted.usage.is_some() && cx.spent(&doc).await?;
+	let over = cx.report(&mut doc, run, wanted.usage).await?;
 	let note = Some(wanted.reason).filter(|r| !r.is_empty());
 	cx.end_run(&mut doc, RunState::Released, |run| run.note = note.clone()).await?;
-	if over {
-		cx.stop(&mut doc, Cause::LimitReached, StopReason::SpendPerRoot, note).await?;
+	if let Some(reason) = over {
+		cx.stop(&mut doc, Cause::LimitReached, reason, note).await?;
 	} else {
 		cx.again(&mut doc, Cause::Release, wanted.counts, note).await?;
 	}
@@ -1666,15 +1704,14 @@ pub async fn release_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn fail_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (who, run, mut doc) = cx.held().await?;
 	let wanted: Fail = cx.body()?;
-	cx.report(&mut doc, run, wanted.usage).await?;
-	let over = wanted.usage.is_some() && cx.spent(&doc).await?;
+	let over = cx.report(&mut doc, run, wanted.usage).await?;
 	let failure = wanted.failure.clone();
 	cx.end_run(&mut doc, RunState::Failed, |run| run.failure = Some(failure)).await?;
 	if !wanted.retryable {
 		doc.item.failure = Some(wanted.failure);
 		cx.go(&mut doc, Cause::PermanentFailure, None).await?;
-	} else if over {
-		cx.stop(&mut doc, Cause::LimitReached, StopReason::SpendPerRoot, None).await?;
+	} else if let Some(reason) = over {
+		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
 	} else {
 		cx.again(&mut doc, Cause::RetryableFailure, true, None).await?;
 	}

@@ -177,8 +177,7 @@ pub async fn hand_off_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	{
 		return Err(Fault::Refused(refusal));
 	}
-	cx.report(&mut doc, run, wanted.usage).await?;
-	let over = wanted.usage.is_some() && cx.spent(&doc).await?;
+	let over = cx.report(&mut doc, run, wanted.usage).await?;
 	let note = Some(wanted.note);
 	let state = if refusal.is_some() { RunState::Revoked } else { RunState::HandedOff };
 	cx.end_run(&mut doc, state, |run| run.note = note.clone()).await?;
@@ -191,8 +190,8 @@ pub async fn hand_off_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Reply::json(409, &refusal.problem(&cx.call().request_id));
 	}
 	doc.item.handoffs += 1;
-	if over {
-		cx.stop(&mut doc, Cause::LimitReached, StopReason::SpendPerRoot, note).await?;
+	if let Some(reason) = over {
+		cx.stop(&mut doc, Cause::LimitReached, reason, note).await?;
 	} else {
 		cx.go(&mut doc, Cause::HandOff, note).await?;
 	}

@@ -3,9 +3,13 @@
 
 mod support;
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+	collections::HashMap,
+	sync::{Arc, Mutex},
+	time::Duration,
+};
 
-use guild_client::contract::request::Received;
+use guild_client::contract::{common::*, request::Received, runtime::Delivery};
 use support::*;
 use tokio::{task::JoinSet, time::Instant};
 
@@ -51,6 +55,59 @@ async fn writes_in_one_workspace() -> Outcome {
 		);
 		let (memory, time) = guild.replicas[0].usage().await?;
 		println!("              one replica: {memory} MiB, {time} of processor time");
+		guild.clean().await?;
+	}
+	Ok(())
+}
+
+/// Many workers claim different work in one workspace, through two replicas, as fast as they can.
+#[ignore = "a measurement"]
+#[tokio::test(flavor = "multi_thread")]
+async fn claims_in_one_workspace() -> Outcome {
+	const AGENTS: usize = 16;
+	for callers in [1, 16, 64] {
+		let guild = Guild::start(2).await?;
+		let people = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+		let ceilings = Limits { max_runs_per_period: Some(100_000), ..Default::default() };
+		let limits = WorkspaceLimits { ceilings, period_seconds: None };
+		let office = Arc::new(Office::limited(people, Delivery::Stream, AGENTS, 100, limits).await?);
+		let mut queue = vec![];
+		while queue.len() < 640 {
+			let more = futures_util::future::join_all((0..AGENTS).map(|agent| office.assign(agent))).await;
+			queue.extend(more.into_iter().enumerate().map(|(agent, item)| item.map(|item| (agent, item))));
+		}
+		let queue = Arc::new(Mutex::new(queue.into_iter().collect::<Result<Vec<_>, _>>()?));
+		let started = Instant::now();
+		let mut workers = JoinSet::new();
+		for _ in 0..callers {
+			let (office, queue) = (office.clone(), queue.clone());
+			workers.spawn(async move {
+				let (mut took, mut repeats) = (vec![], 0);
+				loop {
+					let Some((agent, item)) = queue.lock().unwrap().pop() else { return (took, repeats) };
+					let (began, key) = (Instant::now(), random());
+					let worker = office.worker(agent);
+					while let Err(error) =
+						worker.claim_work_item(&office.workspace.id, &item.id, &claim(None), &key).await
+					{
+						tokio::time::sleep(error.repeat().expect("only a conflict")).await;
+						repeats += 1;
+					}
+					took.push(began.elapsed().as_secs_f64() * 1000.0);
+				}
+			});
+		}
+		let done = workers.join_all().await;
+		let seconds = started.elapsed().as_secs_f64();
+		let repeats: usize = done.iter().map(|(_, repeats)| repeats).sum();
+		let mut took: Vec<f64> = done.into_iter().flat_map(|(took, _)| took).collect();
+		took.sort_by(f64::total_cmp);
+		println!(
+			"{callers:>3} workers: {:>4.0} claims a second, p50 {:.0} ms, p95 {:.0} ms, {repeats} repeats",
+			took.len() as f64 / seconds,
+			at(&took, 0.5),
+			at(&took, 0.95)
+		);
 		guild.clean().await?;
 	}
 	Ok(())

@@ -103,11 +103,10 @@ pub async fn pause_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
 	}
 	let (run_id, resumed) = (run.run.id.clone(), run.resumed.clone());
-	cx.report(&mut doc, run, wanted.usage).await?;
-	let over = wanted.usage.is_some() && cx.spent(&doc).await?;
+	let over = cx.report(&mut doc, run, wanted.usage).await?;
 	cx.end_run(&mut doc, RunState::Paused, |_| {}).await?;
-	if over {
-		cx.stop(&mut doc, Cause::LimitReached, StopReason::SpendPerRoot, None).await?;
+	if let Some(reason) = over {
+		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
 		return cx.item_reply(200, &who, &doc.item.id).await;
 	}
 	let second_look = cx.now_ms() + SECOND_LOOK_MS;

@@ -1,0 +1,318 @@
+//! How many runs and how much spend there were in the last `period_seconds`.
+//!
+//! The counts are in MongoDB and change in the transaction that starts the run or stores the report.
+//! That transaction writes the workspace document anyway, so counting adds no conflict of its own.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use guild_contract::{ask::StopReason, common::*, event::*, ids::*, work::*};
+use serde::{Deserialize, Serialize};
+
+use crate::{cx::Cx, docs::*, fault::Fault, work::passes};
+
+/// A period is counted in so many parts. One counts until all of it is over, so that no window of
+/// `period_seconds` ever has more than the limit. Room can come back late by one part.
+const PARTS: i64 = 60;
+const SHORTEST_PART_MS: i64 = 1000;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Part {
+	end_ms: i64,
+	runs: u64,
+	spend: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Told {
+	most: u64,
+	at_ms: i64,
+}
+
+/// What a workspace, a department or a work item with a limit of its own used lately.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MeterDoc {
+	pub workspace_id: WorkspaceId,
+	pub of: String,
+	parts: Vec<Part>,
+	/// When people were last told, by the limit.
+	told: BTreeMap<String, Told>,
+	/// Set while queued work still has to be looked at because a limit was reached. It is the key of the
+	/// last one that was.
+	pub sweep: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+	Runs,
+	Spend,
+}
+
+impl Kind {
+	const ALL: [Self; 2] = [Self::Runs, Self::Spend];
+
+	fn reason(self) -> StopReason {
+		match self {
+			Self::Runs => StopReason::RunsPerPeriod,
+			Self::Spend => StopReason::SpendPerPeriod,
+		}
+	}
+
+	fn of(self, part: &Part) -> u64 {
+		match self {
+			Self::Runs => part.runs,
+			Self::Spend => part.spend,
+		}
+	}
+}
+
+impl MeterDoc {
+	fn used(&self, kind: Kind, now: i64, period: i64) -> u64 {
+		let recent = self.parts.iter().filter(|part| part.end_ms + period > now);
+		recent.map(|part| kind.of(part)).fold(0, u64::saturating_add)
+	}
+
+	/// When less than `most` is left, if that ever happens by waiting.
+	fn room_at(&self, kind: Kind, most: u64, now: i64, period: i64) -> Option<i64> {
+		let mut left = self.used(kind, now, period);
+		for part in self.parts.iter().filter(|part| part.end_ms + period > now) {
+			left = left.saturating_sub(kind.of(part));
+			if left < most {
+				return Some(part.end_ms + period);
+			}
+		}
+		None
+	}
+
+	/// The clocks of replicas differ a little, so a part can begin in the future. It counts all the same.
+	fn add(&mut self, runs: u64, spend: u64, now: i64, period: i64) {
+		self.parts.retain(|part| part.end_ms + period > now);
+		if self.parts.last().is_none_or(|part| part.end_ms <= now) {
+			let end_ms = now + (period / PARTS).max(SHORTEST_PART_MS);
+			self.parts.push(Part { end_ms, runs: 0, spend: 0 });
+		}
+		if let Some(part) = self.parts.last_mut() {
+			part.runs = part.runs.saturating_add(runs);
+			part.spend = part.spend.saturating_add(spend);
+		}
+	}
+}
+
+/// Something whose use of a period is limited on its own.
+struct Scope {
+	key: String,
+	runs: Option<u64>,
+	spend: Option<u64>,
+	department_id: Option<DepartmentId>,
+	/// The work item that has the limit.
+	item: Option<WorkItem>,
+}
+
+impl Scope {
+	fn new(key: &str, limits: &Limits) -> Self {
+		Self {
+			key: key.to_owned(),
+			runs: limits.max_runs_per_period.map(u64::from),
+			spend: limits.max_spend_micros_per_period,
+			department_id: None,
+			item: None,
+		}
+	}
+
+	fn most(&self, kind: Kind) -> Option<u64> {
+		match kind {
+			Kind::Runs => self.runs,
+			Kind::Spend => self.spend,
+		}
+	}
+}
+
+/// The limit that stops new runs of a work item, and when there is room again.
+pub struct UsedUp {
+	pub reason: StopReason,
+	pub until_ms: Option<i64>,
+}
+
+impl Cx<'_> {
+	fn period_ms(&self) -> i64 {
+		let own = self.workspace().workspace.limits.period_seconds;
+		i64::from(own.or(WorkspaceLimits::DEFAULTS.period_seconds).unwrap_or(86_400)) * 1000
+	}
+
+	/// The workspace, and the departments and limited work items that this one is in or below.
+	async fn scopes(&mut self, item: &WorkItem) -> Result<Vec<Scope>, Fault> {
+		let mut own = self.workspace().workspace.limits.ceilings.clone();
+		let defaults = WorkspaceLimits::DEFAULTS.ceilings;
+		own.max_runs_per_period = own.max_runs_per_period.or(defaults.max_runs_per_period);
+		own.max_spend_micros_per_period = own.max_spend_micros_per_period.or(defaults.max_spend_micros_per_period);
+		let mut scopes = vec![Scope::new("workspace", &own)];
+		let mut at = Some(item.clone());
+		while let Some(item) = at {
+			if let Some(id) =
+				item.department_id.clone().filter(|id| scopes.iter().all(|scope| scope.key != id.as_str()))
+			{
+				let limits = self.department(&id).await?.department.limits;
+				let key = id.to_string();
+				scopes.push(Scope { department_id: Some(id), ..Scope::new(&key, &limits) });
+			}
+			let scope = Scope::new(item.id.as_str(), &item.limits);
+			let parent = item.parent_id.clone();
+			if scope.runs.is_some() || scope.spend.is_some() {
+				scopes.push(Scope { item: Some(item), ..scope });
+			}
+			at = match &parent {
+				Some(parent) => Some(self.item(parent).await?.item),
+				None => None,
+			};
+		}
+		Ok(scopes)
+	}
+
+	/// Read once in each transaction, which is the only one that can change it.
+	async fn meter(&mut self, of: &str) -> Result<&MeterDoc, Fault> {
+		if !self.meters.contains_key(of) {
+			let workspace_id = self.workspace_id();
+			let stored = self.tx.get(&within(&workspace_id, of)).await?;
+			let new =
+				|| MeterDoc { workspace_id, of: of.to_owned(), parts: vec![], told: BTreeMap::new(), sweep: None };
+			self.meters.insert(of.to_owned(), stored.unwrap_or_else(new));
+		}
+		Ok(&self.meters[of])
+	}
+
+	/// Counts a new run, an ask that starts an agent, or reported spend.
+	pub async fn charge(&mut self, item: &WorkItem, runs: u64, spend: u64) -> Result<(), Fault> {
+		if runs == 0 && spend == 0 {
+			return Ok(());
+		}
+		let (now, period) = (self.now_ms(), self.period_ms());
+		for scope in self.scopes(item).await? {
+			let mut meter = self.meter(&scope.key).await?.clone();
+			let before = Kind::ALL.map(|kind| meter.used(kind, now, period));
+			meter.add(runs, spend, now, period);
+			for (kind, before) in Kind::ALL.into_iter().zip(before) {
+				let Some(most) = scope.most(kind) else { continue };
+				if before >= most || meter.used(kind, now, period) < most {
+					continue;
+				}
+				meter.sweep = Some(String::new());
+				let name = word(kind.reason());
+				// Room comes back in parts, and people hear of it once for each period.
+				if meter.told.get(&name).is_some_and(|told| told.most == most && told.at_ms + period > now) {
+					continue;
+				}
+				meter.told.insert(name, Told { most, at_ms: now });
+				let resets_at = meter.room_at(kind, most, now, period).map(|at| self.after_ms(at - now));
+				let body = LimitUsedUp {
+					reason: kind.reason(),
+					department_id: scope.department_id.clone(),
+					root_id: scope.item.as_ref().map(|item| item.root_id.clone()),
+					resets_at,
+				};
+				let body = EventBody::LimitReached(body);
+				match &scope.item {
+					Some(item) => {
+						let about = self.item(&item.id).await?;
+						self.emit_about(&about, body).await?;
+					}
+					None => {
+						let about = scope
+							.department_id
+							.as_ref()
+							.map_or_else(|| self.workspace_id().to_string(), ToString::to_string);
+						self.emit(&about, BTreeSet::new(), body).await?;
+					}
+				}
+			}
+			self.tx.put(&meter).await?;
+			self.meters.insert(scope.key, meter);
+		}
+		Ok(())
+	}
+
+	/// Whether a limit on the period keeps the work item from starting now.
+	pub async fn used_up(&mut self, doc: &ItemDoc) -> Result<Option<UsedUp>, Fault> {
+		let (now, period) = (self.now_ms(), self.period_ms());
+		let mut found: Option<UsedUp> = None;
+		for scope in self.scopes(&doc.item).await? {
+			let meter = self.meter(&scope.key).await?;
+			for kind in Kind::ALL {
+				let Some(most) = scope.most(kind) else { continue };
+				// A person let this one go on past the stop.
+				let most = most.saturating_mul(1 + u64::from(passes(doc, kind.reason())));
+				if meter.used(kind, now, period) < most {
+					continue;
+				}
+				let until_ms = meter.room_at(kind, most, now, period);
+				// The last one to have room decides. None is never.
+				let later = |old: &UsedUp| old.until_ms.is_some() && until_ms.is_none_or(|at| Some(at) > old.until_ms);
+				if found.as_ref().is_none_or(later) {
+					found = Some(UsedUp { reason: kind.reason(), until_ms });
+				}
+			}
+		}
+		Ok(found)
+	}
+
+	/// Whether the spend of the period is used up for this work item.
+	pub async fn period_spent(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
+		let (now, period) = (self.now_ms(), self.period_ms());
+		for scope in self.scopes(&doc.item).await? {
+			let Some(most) = scope.spend else { continue };
+			let most = most.saturating_mul(1 + u64::from(passes(doc, StopReason::SpendPerPeriod)));
+			if self.meter(&scope.key).await?.used(Kind::Spend, now, period) >= most {
+				return Ok(true);
+			}
+		}
+		Ok(false)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn meter() -> MeterDoc {
+		let workspace_id = crate::vault::new_id(jiff::Timestamp::now());
+		MeterDoc { workspace_id, of: "workspace".into(), parts: vec![], told: BTreeMap::new(), sweep: None }
+	}
+
+	/// One run whenever there is room, and never more than the limit in any window.
+	#[test]
+	fn no_window_has_more_than_the_limit() {
+		let (period, most) = (600_000, 7);
+		let (mut meter, mut starts) = (meter(), Vec::new());
+		let mut now = 0;
+		while now < 5 * period {
+			if meter.used(Kind::Runs, now, period) < most {
+				meter.add(1, 0, now, period);
+				starts.push(now);
+			} else {
+				let room = meter.room_at(Kind::Runs, most, now, period).unwrap();
+				assert!(meter.used(Kind::Runs, room - 1, period) >= most, "there was room before {room}");
+				assert!(meter.used(Kind::Runs, room, period) < most, "there is no room at {room}");
+			}
+			now += 1_700;
+		}
+		for start in &starts {
+			let window = starts.iter().filter(|at| (*start..start + period).contains(at)).count();
+			assert!(window <= most as usize, "{window} runs from {start} on");
+		}
+		assert!(starts.len() >= 4 * most as usize, "room does not come back: {}", starts.len());
+		assert!(meter.parts.len() <= PARTS as usize + 1, "{} parts", meter.parts.len());
+	}
+
+	#[test]
+	fn a_limit_of_nothing_never_has_room() {
+		let meter = meter();
+		assert_eq!(meter.used(Kind::Spend, 5, 60_000), 0);
+		assert_eq!(meter.room_at(Kind::Spend, 0, 5, 60_000), None);
+	}
+
+	#[test]
+	fn a_clock_that_is_behind_loses_nothing() {
+		let mut meter = meter();
+		meter.add(1, 10, 50_000, 60_000);
+		meter.add(1, 10, 48_000, 60_000);
+		assert_eq!((meter.used(Kind::Runs, 48_000, 60_000), meter.used(Kind::Spend, 50_000, 60_000)), (2, 20));
+	}
+}

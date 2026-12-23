@@ -76,6 +76,7 @@ impl Cx<'_> {
 		total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
 		total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
 		total.spend_micros = total.spend_micros.saturating_add(usage.spend_micros);
+		self.charge(&doc.item, 0, usage.spend_micros).await?;
 		// A run on this work item goes on. Queued work under the root waits.
 		if self.spent(doc).await? {
 			self.hold_tree(doc).await?;
@@ -148,6 +149,11 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			return Err(Fault::field("/escalate_after_seconds", "is for asks that are put to an agent"));
 		}
 	};
+	let starts_agent = matches!(wanted.to, Party::Agent(_));
+	if starts_agent && let Some(used) = cx.used_up(&doc).await? {
+		// People heard of it when the limit was reached.
+		return Err(Fault::Refused(at_limit("No more agents can start in this period.", used.reason)));
+	}
 	let mut line = None;
 	if matches!(who, Who::Agent(..)) {
 		let open = cx.tx.count::<AskDoc>(Query::default().is("open_on", doc.item.id.as_str())).await?;
@@ -185,6 +191,9 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	let outages_before_ms = crate::outage::read(cx).await?.total_ms();
 	cx.tx.put(&AskDoc { workspace_id: cx.workspace_id(), ask: ask.clone(), line, outages_before_ms }).await?;
+	if starts_agent {
+		cx.charge(&doc.item, 1, 0).await?;
+	}
 	cx.emit_about(&doc, EventBody::AskCreated(ask_changed(&ask))).await?;
 	Reply::json(201, &ask)
 }

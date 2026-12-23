@@ -30,6 +30,7 @@ use crate::{
 	cx::Cx,
 	docs::*,
 	fault::Fault,
+	meters::MeterDoc,
 	org::next,
 	store::{Doc, Query},
 	vault::random,
@@ -154,11 +155,13 @@ async fn watch_clock(app: Shared) {
 			_ = tick.tick() => {}
 			() = drained(&mut draining) => return,
 		}
-		let (leases, wakes, asks, overdue) = tokio::join!(leases(&app), wakes(&app), late_asks(&app), overdue(&app));
+		let (leases, wakes, asks, overdue, sweeps) =
+			tokio::join!(leases(&app), wakes(&app), late_asks(&app), overdue(&app), sweeps(&app));
 		report("leases", leases);
 		report("wakes", wakes);
 		report("asks", asks);
 		report("overdue", overdue);
+		report("sweeps", sweeps);
 	}
 }
 
@@ -255,6 +258,35 @@ async fn wake(app: &Shared, doc: &ItemDoc) -> Result<(), Fault> {
 	let mut cx = Cx::begin(app, None).await?;
 	cx.load_workspace(doc.item.workspace_id.as_str()).await?;
 	cx.recheck.insert(doc.key());
+	cx.commit().await
+}
+
+/// A limit on a period was reached. The claim already refuses more, so holding the queue can take
+/// several steps, however long it is.
+async fn sweeps(app: &Shared) -> Result<(), Fault> {
+	let mut look = Cx::begin(app, None).await?;
+	let due = own(app, Query::default().is("sweep", 1)).limit(AT_ONCE);
+	let due: Vec<MeterDoc> = in_time(look.tx.find(due)).await?;
+	drop(look);
+	for meter in due {
+		report("sweep", in_time(sweep(app, &meter)).await);
+	}
+	Ok(())
+}
+
+async fn sweep(app: &Shared, seen: &MeterDoc) -> Result<(), Fault> {
+	let _turn = app.turns.take(seen.workspace_id.as_str()).await;
+	let mut cx = Cx::begin(app, None).await?;
+	cx.load_workspace(seen.workspace_id.as_str()).await?;
+	let Some(mut meter) = cx.tx.get::<MeterDoc>(&seen.key()).await? else { return Ok(()) };
+	let Some(last) = meter.sweep.take() else { return Ok(()) };
+	let queued = Query::default().is("queued", seen.workspace_id.as_str()).after(Some(last)).limit(AT_ONCE);
+	let queued: Vec<ItemDoc> = cx.tx.find(queued).await?;
+	if queued.len() == AT_ONCE {
+		meter.sweep = queued.last().map(Doc::key);
+	}
+	cx.tx.put(&meter).await?;
+	cx.recheck.extend(queued.iter().map(Doc::key));
 	cx.commit().await
 }
 
