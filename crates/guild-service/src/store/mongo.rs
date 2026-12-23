@@ -142,6 +142,20 @@ impl Mongo {
 			.map_err(fault)?;
 		Ok(MongoTx { client: self.client.clone(), session, data: self.data.clone(), ring: self.ring.clone() })
 	}
+
+	/// The driver gives up a transaction that is dropped, but not while its first statement is on the way.
+	/// This one locks a document, so it runs to its end even when nobody waits for it any more.
+	pub async fn begin_holding(&self, name: &'static str, key: &str) -> Result<MongoTx, Fault> {
+		let (store, key) = (self.clone(), key.to_owned());
+		let begun = tokio::spawn(async move {
+			let mut tx = store.begin().await?;
+			let table = tx.table(name);
+			let held = table.update_one(doc! { "_id": key }, doc! { "$inc": { "held": 1_i64 } });
+			held.session(&mut tx.session).await.map_err(fault)?;
+			Ok(tx)
+		});
+		begun.await.map_err(Fault::internal)?
+	}
 }
 
 impl MongoTx {
@@ -227,12 +241,6 @@ impl MongoTx {
 	}
 
 	/// The next commit that writes the document removes the field again.
-	pub async fn hold(&mut self, name: &str, key: &str) -> Result<(), Fault> {
-		let table = self.table(name);
-		let held = table.update_one(doc! { "_id": key }, doc! { "$inc": { "held": 1_i64 } });
-		held.session(&mut self.session).await.map(|_| ()).map_err(fault)
-	}
-
 	/// When the answer to a commit is lost, the commit is asked for again, which cannot do it twice. If
 	/// that also fails, the caller runs the whole transaction again and finds what the first one left.
 	pub(super) async fn commit(mut self, written: Tables) -> Result<(), Fault> {

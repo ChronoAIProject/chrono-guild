@@ -131,10 +131,23 @@ impl Reply {
 
 impl<'a> Cx<'a> {
 	pub async fn begin(app: &'a Shared, call: Option<&'a Call>) -> Result<Self, Fault> {
+		Self::on(app, call, app.store.begin().await?)
+	}
+
+	/// The first to commit wins, so small writes on other replicas can win over a large one every time.
+	/// With `held`, nobody else can write this workspace until the end.
+	pub async fn begin_holding(app: &'a Shared, call: Option<&'a Call>, held: Option<&str>) -> Result<Self, Fault> {
+		match held {
+			Some(workspace) => Self::on(app, call, app.store.begin_holding::<WorkspaceDoc>(workspace).await?),
+			None => Self::begin(app, call).await,
+		}
+	}
+
+	fn on(app: &'a Shared, call: Option<&'a Call>, tx: Tx) -> Result<Self, Fault> {
 		Ok(Self {
 			app,
 			call,
-			tx: app.store.begin().await?,
+			tx,
 			now: jiff::Timestamp::now().round(jiff::Unit::Millisecond).map_err(Fault::internal)?,
 			actor: Actor::System,
 			workspace: None,

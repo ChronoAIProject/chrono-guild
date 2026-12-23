@@ -480,11 +480,8 @@ fn replay_key(call: &Call) -> Result<Option<ReplayKey>, Fault> {
 }
 
 async fn attempt(app: &Shared, call: &Call, replay: Option<&ReplayKey>, lost_before: bool) -> Result<Reply, Fault> {
-	let mut cx = Cx::begin(app, Some(call)).await?;
-	// The first to commit wins. Small writes on other replicas would win over a large one every time.
-	if let Some(workspace) = call.path.get("workspace_id").filter(|_| lost_before) {
-		cx.tx.hold::<WorkspaceDoc>(workspace).await?;
-	}
+	let held = call.path.get("workspace_id").filter(|_| lost_before);
+	let mut cx = Cx::begin_holding(app, Some(call), held.map(String::as_str)).await?;
 	if let Some(replay) = replay
 		&& let Some(stored) = cx.tx.get::<ReplayDoc>(&replay.key).await?
 		&& cx.now_ms() - stored.created_ms < REPLAY_MS

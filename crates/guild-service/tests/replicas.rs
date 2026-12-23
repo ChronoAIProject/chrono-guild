@@ -8,6 +8,7 @@ use guild_client::{
 	Error, Held,
 	contract::{ask::*, common::*, error::ErrorCode, ids::WorkItemId, lifecycle::Status, work::*},
 };
+use guild_service::store::{Doc, Scalar, Store};
 use support::*;
 use tokio::task::JoinSet;
 
@@ -427,5 +428,42 @@ async fn a_receiver_that_answers_late_gets_the_same_batch_again() -> Outcome {
 	let attempts = receiver.attempts(&office.secret)?;
 	let [first, second, ..] = &attempts[before..] else { return Err("too few attempts".into()) };
 	assert_eq!((&first.0.delivery_id, &first.1), (&second.0.delivery_id, &second.1));
+	guild.clean().await
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Workspace;
+
+impl Doc for Workspace {
+	const NAME: &'static str = "workspaces";
+	const TOGETHER: bool = false;
+	const PLAIN: bool = true;
+
+	fn key(&self) -> String {
+		String::new()
+	}
+
+	fn index(&self) -> Vec<(&'static str, Scalar)> {
+		vec![]
+	}
+}
+
+/// A caller can go away at any moment, also while its request takes the workspace for itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_goes_away_leaves_the_workspace_free() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
+	let id = office.workspace.id.as_str();
+	let line = Line::to(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let store = Store::mongodb(&url, Some(&guild.database), Default::default()).await?;
+	assert!(store.begin_holding::<Workspace>(id).await.is_ok());
+	// The connection is free again once MongoDB has given that up.
+	tokio::time::sleep(Duration::from_millis(500)).await;
+	line.slow(Duration::from_millis(200));
+	let gone = tokio::time::timeout(Duration::from_millis(300), store.begin_holding::<Workspace>(id)).await;
+	assert!(gone.is_err(), "it was too fast to go away in the middle");
+	tokio::time::sleep(Duration::from_secs(2)).await;
+	tokio::time::timeout(Duration::from_secs(5), office.assign(0)).await.map_err(|_| "the workspace is locked")??;
 	guild.clean().await
 }

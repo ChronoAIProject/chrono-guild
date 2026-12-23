@@ -196,15 +196,27 @@ impl Store {
 	}
 
 	pub async fn begin(&self) -> Result<Tx, Fault> {
-		let backend = match self {
+		Ok(Tx::on(match self {
 			Self::Memory(store) => Backend::Memory(store.begin().await),
 			Self::Mongo(store) => Backend::Mongo(Box::new(store.begin().await?)),
-		};
-		Ok(Tx { backend, written: Tables::new(), wrote_together: false })
+		}))
+	}
+
+	/// Takes a stored document before anything else. Everyone who writes it then has to wait, so a
+	/// transaction that lost once can go first.
+	pub async fn begin_holding<D: Doc>(&self, key: &str) -> Result<Tx, Fault> {
+		Ok(Tx::on(match self {
+			Self::Memory(store) => Backend::Memory(store.begin().await),
+			Self::Mongo(store) => Backend::Mongo(Box::new(store.begin_holding(D::NAME, key).await?)),
+		}))
 	}
 }
 
 impl Tx {
+	fn on(backend: Backend) -> Self {
+		Self { backend, written: Tables::new(), wrote_together: false }
+	}
+
 	pub async fn get<D: Doc>(&mut self, key: &str) -> Result<Option<D>, Fault> {
 		if let Some(row) = self.written.get(D::NAME).and_then(|table| table.get(key)) {
 			return row.as_ref().map(|row| decode(&row.body)).transpose();
@@ -259,15 +271,6 @@ impl Tx {
 		match &mut self.backend {
 			Backend::Memory(tx) => Ok(tx.find(D::NAME, &query).len() as u64),
 			Backend::Mongo(tx) => tx.count(D::NAME, &query).await,
-		}
-	}
-
-	/// Takes a stored document before anything else. Everyone who writes it then has to wait, so a
-	/// transaction that lost once can go first.
-	pub async fn hold<D: Doc>(&mut self, key: &str) -> Result<(), Fault> {
-		match &mut self.backend {
-			Backend::Memory(_) => Ok(()),
-			Backend::Mongo(tx) => tx.hold(D::NAME, key).await,
 		}
 	}
 

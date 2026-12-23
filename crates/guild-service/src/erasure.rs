@@ -297,13 +297,10 @@ async fn go_through(app: &Shared, id: &str) -> Result<bool, Fault> {
 }
 
 async fn begin_step<'a>(app: &'a Shared, workspace: Option<&WorkspaceId>, again: bool) -> Result<Cx<'a>, Fault> {
-	let mut cx = Cx::begin(app, None).await?;
+	let held = workspace.filter(|_| again).map(WorkspaceId::as_str);
+	let mut cx = Cx::begin_holding(app, None, held).await?;
 	match workspace {
 		Some(id) => {
-			// Small changes of others would win every time.
-			if again {
-				cx.tx.hold::<WorkspaceDoc>(id.as_str()).await?;
-			}
 			cx.load_workspace(id.as_str()).await?;
 		}
 		None => cx.has_no_workspace(),
