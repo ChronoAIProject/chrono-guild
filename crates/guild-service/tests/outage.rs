@@ -100,6 +100,7 @@ async fn an_outage_is_recorded_when_every_replica_was_replaced() -> Outcome {
 	let mut guild = Guild::start(2).await?;
 	let office = Office::open(&guild, &Receiver::start().await?, 2, 1).await?;
 	let (live, dead) = (start(&office, 0).await?, start(&office, 1).await?);
+	let away = Instant::now();
 	for replica in &mut guild.replicas {
 		replica.kill().await;
 	}
@@ -114,9 +115,14 @@ async fn an_outage_is_recorded_when_every_replica_was_replaced() -> Outcome {
 	guild.add().await?;
 	let back = Instant::now();
 	assert_eq!(beat(&office, 0, &live).await?.state, RunState::Active);
-	let record = outages(&guild).await?;
+	// It is recorded when no promise of a dead replica counts any more, and no run ends before that. A
+	// heartbeat does not wait for it.
+	let recorded = async || Ok(Some(outages(&guild).await?).filter(|record| !record["latest"].is_null()));
+	let record = until("the outage is recorded", 20, recorded).await?;
+	// The last sign of life can be 2 seconds older than the end of the replicas.
+	let longest = away.elapsed().as_millis() as i64 + 3_000;
 	let length = record["latest"]["to_ms"].as_i64().unwrap() - record["latest"]["from_ms"].as_i64().unwrap();
-	assert!((33_000..50_000).contains(&length), "{record}");
+	assert!((33_000..longest).contains(&length), "{record}");
 	assert_eq!(record["earlier_ms"], 0, "one outage was recorded as two: {record}");
 	tokio::time::sleep(Duration::from_secs(20).saturating_sub(back.elapsed())).await;
 	assert_eq!(stored(&guild, &dead).await?["run"]["state"], "active");
