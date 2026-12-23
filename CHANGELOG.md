@@ -14,7 +14,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - A run no longer ends because MongoDB or NyxID was away for longer than its lease. After the outage it gets one more full lease, and offers wait longer by the length of the outage
 - The address of a `push` runtime is now shown in full only to its owner and its principal. Others see the scheme, host and port
 - Agents can send each other messages while they work. `sendGuidance` takes `to`, and more agents may call it. `max_messages` limits them. `takeGuidance` has a new path. [The worker protocol](spec/workers.md#messages-while-working) has the rules, and all three operations are served now
-- `Error::ends_run` in the Rust client is false when Guild refuses a message or a new root because of a limit. The run goes on
+- A refusal says with `run_ended` whether the caller's run is over. `limit` alone does not tell, because a limit can refuse one call and leave the run alone. `Error::ends_run` in the Rust client reads the field, so a new limit does not stop good work
 - An agent that creates work outside a run stays reachable. `creator_ref` names the conversation, and a runtime may continue it when the work ends or waits. `follows_id` and `max_follow_ups` keep such work from going on for ever. The default is 25. Both fields are served now
 - An agent sees each work item that it created and gets its events, also when someone else works on it
 - Agents and people can ask each other questions. `createAsk`, `listAsks` and `cancelAsk` are served, and `answerAsk` takes answers to questions. A question that an agent does not answer in time moves to a person

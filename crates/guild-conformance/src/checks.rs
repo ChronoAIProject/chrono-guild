@@ -707,8 +707,15 @@ async fn a_limit_on_children_ends_the_run(kit: Arc<Kit>) -> Outcome {
 	let child = CreateWorkItem { parent_id: Some(parent.id.clone()), ..office.task() };
 	let holding = worker.during(&held);
 	holding.create_work_item(id, &child, &key()).await?;
-	refused("one child too many", holding.create_work_item(id, &child, &key()).await, E::LimitReached)?;
-	refused("going on", worker.heartbeat_run(&held, &Heartbeat::default()).await, E::StaleFence)?;
+	let person = office.person().create_work_item(id, &child, &key()).await;
+	ensure!(person.as_ref().is_err_and(|e| !e.ends_run()), "a person's child too many ended a run");
+	refused("a person's child too many", person, E::LimitReached)?;
+	let over = holding.create_work_item(id, &child, &key()).await;
+	ensure!(over.as_ref().is_err_and(guild_client::Error::ends_run), "`run_ended` is missing");
+	refused("one child too many", over, E::LimitReached)?;
+	let late = worker.heartbeat_run(&held, &Heartbeat::default()).await;
+	ensure!(late.as_ref().is_err_and(guild_client::Error::ends_run), "`run_ended` is missing");
+	refused("going on", late, E::StaleFence)?;
 	let stopped = office.person().get_work_item(id, parent.id.as_str()).await?;
 	ensure!(stopped.status == Status::Waiting, "the parent is {:?}", stopped.status);
 	Ok(())
@@ -1014,7 +1021,9 @@ async fn messages_while_working(kit: Arc<Kit>) -> Outcome {
 	ensure!(listed == std::slice::from_ref(&answer), "the creator reads {listed:?}");
 	creator.take_guidance(id, &item.id, &answer.id).await?;
 
-	refused("one message too many", worker.send_guidance(id, &item.id, &up, &key()).await, E::LimitReached)?;
+	let over = worker.send_guidance(id, &item.id, &up, &key()).await;
+	ensure!(over.as_ref().is_err_and(|e| !e.ends_run()), "one message too many ended the run");
+	refused("one message too many", over, E::LimitReached)?;
 	let colleague = office.desk.hire("colleague", &kit.person.0).await?;
 	let stranger = office.desk.client.as_agent(&colleague.id);
 	refused("a stranger's message", stranger.send_guidance(id, &item.id, &down, &key()).await, E::NotFound)?;
@@ -1095,7 +1104,9 @@ async fn questions_end(kit: Arc<Kit>) -> Outcome {
 		last = Some(holding.create_ask(id, &item.id, &wanted, &key()).await?);
 	}
 	for _ in 0..2 {
-		refused("open question 21", holding.create_ask(id, &item.id, &wanted, &key()).await, E::LimitReached)?;
+		let over = holding.create_ask(id, &item.id, &wanted, &key()).await;
+		ensure!(over.as_ref().is_err_and(|e| !e.ends_run()), "open question 21 ended the run");
+		refused("open question 21", over, E::LimitReached)?;
 	}
 	for _ in 0..2 {
 		let ask = last.take().context("no question is open")?;

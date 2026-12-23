@@ -88,7 +88,7 @@ The limits and their defaults are in [Coordination limits](reference/limits.md).
 
 | Call | At the limit |
 | --- | --- |
-| An agent asks for more, with `createWorkItem` or `handOffRun` | `409 limit_reached`. Guild ends its run, and the work item waits for a decision. The note and usage of a hand-off are kept on the run |
+| An agent asks for more, with `createWorkItem` or `handOffRun` | `409 limit_reached` with `run_ended`. Guild ends its run, and the work item waits for a decision. The note and usage of a hand-off are kept on the run |
 | An agent sends a message with `sendGuidance`, or creates a root with `follows_id` | `409 limit_reached`. No run ends and no work stops |
 | An agent asks a question with `createAsk` | `409 limit_reached`. The run goes on, and the agent can work without the answer. `limit` in the answer says which limit it is. With `open_asks`, 20 questions from agents are open on this work item, and one must be answered or withdrawn first. With `asks`, `max_asks` is used up. A period limit can also cause it |
 | A person asks for more | `409 limit_reached`, and nothing else changes |

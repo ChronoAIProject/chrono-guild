@@ -919,11 +919,12 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			return Err(refuse(ErrorCode::InvalidState, "The parent is closed.").current(parent.item.status));
 		}
 		if let Some(reason) = over_tree_limit(cx, parent).await? {
-			let refusal = at_limit("The work tree is at a limit.", reason);
+			let mut refusal = at_limit("The work tree is at a limit.", reason);
 			let Some(mut held) = holder else { return Err(Fault::Refused(refusal)) };
 			// An agent that asks for more than it may have stops, and a person decides.
 			cx.end_run(&mut held, RunState::Revoked, |_| {}).await?;
 			cx.stop(&mut held, Cause::LimitReached, reason, None).await?;
+			refusal.run_ended = true;
 			return Reply::json(409, &refusal.problem(&cx.call().request_id));
 		}
 	}
@@ -1045,6 +1046,7 @@ pub fn at_limit(detail: &str, limit: StopReason) -> Box<Refusal> {
 		errors: vec![],
 		current: None,
 		limit: Some(limit),
+		run_ended: false,
 	})
 }
 

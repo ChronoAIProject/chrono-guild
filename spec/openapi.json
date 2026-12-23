@@ -8889,6 +8889,10 @@
               }
             ],
             "description": "Which limit refused this."
+          },
+          "run_ended": {
+            "type": "boolean",
+            "description": "True only when the run that the caller named is over, because this refusal ended it or because it had\nended before. The agent must stop at once. Without the field the run goes on, whatever `limit` says."
           }
         },
         "required": [

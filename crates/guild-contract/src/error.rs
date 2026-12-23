@@ -94,6 +94,10 @@ pub struct Problem {
 	/// Which limit refused this.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub limit: Option<StopReason>,
+	/// True only when the run that the caller named is over, because this refusal ended it or because it had
+	/// ended before. The agent must stop at once. Without the field the run goes on, whatever `limit` says.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub run_ended: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

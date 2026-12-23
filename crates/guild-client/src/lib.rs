@@ -12,7 +12,7 @@ use std::time::Duration;
 
 pub use guild_contract as contract;
 use guild_contract::{
-	ask::{AnswerAsk, Ask, AskQuery, CreateAsk, StopReason},
+	ask::{AnswerAsk, Ask, AskQuery, CreateAsk},
 	common::{Fence, NewArtifact, Page, PageQuery},
 	error::{ErrorCode, Problem},
 	event::EventSlice,
@@ -50,7 +50,7 @@ pub enum Error {
 	/// Not from Guild, a code that is newer than this crate, or a success other than the one that the
 	/// contract declares for the call. Even with a 2xx status, do not treat the call as done.
 	#[error("answered {status}, request {}", .request_id.as_deref().unwrap_or("unknown"))]
-	Status { status: StatusCode, retry_after: Option<Duration>, request_id: Option<String> },
+	Status { status: StatusCode, retry_after: Option<Duration>, request_id: Option<String>, run_ended: bool },
 	/// No answer. The call may have worked.
 	#[error("no answer: {0}")]
 	NoAnswer(#[source] reqwest::Error),
@@ -99,15 +99,12 @@ impl Error {
 	/// Whether the agent must stop at once, because its run can never be valid again. Rule W8. A
 	/// heartbeat can also succeed with a run that is no longer `active`.
 	pub fn ends_run(&self) -> bool {
-		let Self::Refused(refusal) = self else { return false };
-		match refusal.problem.code {
-			ErrorCode::StaleFence => true,
-			// These refuse a message, a question or a new root. The run goes on.
-			ErrorCode::LimitReached => !matches!(
-				refusal.problem.limit,
-				Some(StopReason::Messages | StopReason::Asks | StopReason::OpenAsks | StopReason::FollowUps)
-			),
-			ErrorCode::Forbidden | ErrorCode::NotFound => refusal.about_run,
+		match self {
+			Self::Refused(refusal) => {
+				let withdrawn = matches!(refusal.problem.code, ErrorCode::Forbidden | ErrorCode::NotFound);
+				refusal.problem.run_ended || (withdrawn && refusal.about_run)
+			}
+			Self::Status { run_ended, .. } => *run_ended,
 			_ => false,
 		}
 	}
@@ -577,7 +574,10 @@ impl Call {
 		let body = response.bytes().await.map_err(Error::NoAnswer)?;
 		Err(match serde_json::from_slice(&body) {
 			Ok(problem) => Error::Refused(Box::new(Refusal { problem, retry_after, about_run: self.about_run })),
-			Err(_) => Error::Status { status, retry_after, request_id },
+			Err(_) => {
+				let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+				Error::Status { status, retry_after, request_id, run_ended: body["run_ended"] == true }
+			}
 		})
 	}
 
@@ -663,6 +663,38 @@ mod tests {
 					Err(other) => panic!("{operation} {status}: {other}"),
 				}
 			}
+		}
+	}
+
+	/// A reason or a code that is newer than this crate says nothing about the run. The field does.
+	#[tokio::test]
+	async fn the_refusal_says_whether_the_run_ended() {
+		let problem = |code: &str, more: &str| {
+			format!(r#"{{"type":"x","title":"x","status":409,"detail":"x","code":"{code}","request_id":"r"{more}}}"#)
+		};
+		for (body, ended) in [
+			(problem("limit_reached", r#","limit":"a_new_reason""#), false),
+			(problem("limit_reached", r#","limit":"a_new_reason","run_ended":true"#), true),
+			(problem("limit_reached", r#","limit":"children""#), false),
+			(problem("a_new_code", ""), false),
+			(problem("a_new_code", r#","run_ended":true"#), true),
+			(problem("stale_fence", r#","run_ended":true"#), true),
+			("no JSON".to_owned(), false),
+		] {
+			let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+			let url = format!("http://{}", listener.local_addr().unwrap());
+			let answer = body.clone();
+			let server = std::thread::spawn(move || {
+				let (mut stream, _) = listener.accept().unwrap();
+				assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+				let length = answer.len();
+				write!(stream, "HTTP/1.1 409 X\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{answer}")
+					.unwrap();
+			});
+			let client = Client::new(reqwest::Client::new(), &url, None);
+			let error = client.call("createWorkItem", &["w"]).empty().await.unwrap_err();
+			server.join().unwrap();
+			assert_eq!(error.ends_run(), ended, "{body}");
 		}
 	}
 

@@ -95,8 +95,7 @@ A briefing does not grow without end. It has the latest 50 asks and the latest 5
 
 **W8.** A runtime must stop the agent on any of these. The run can never become valid again.
 
-- `409 stale_fence`, except from `appendRunLog`
-- `409 limit_reached` on `createWorkItem` or `handOffRun`
+- Any refusal in which `run_ended` is `true`, except from `appendRunLog`. That is every `409 stale_fence`, and `409 limit_reached` when `createWorkItem` or `handOffRun` ended the run. Read the field and not `limit`, because new limits can come that end no run
 - `403 forbidden` or `404 not_found` on a call about the run. The workspace withdrew your connection or a scope
 - A response to `heartbeatRun` with a `state` other than `active`
 - `work_item.moved` for its run with a run state of `revoked` or `expired`

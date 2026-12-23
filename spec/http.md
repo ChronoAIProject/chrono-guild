@@ -89,6 +89,9 @@ Errors are RFC 9457 problem documents. Branch on `code`. The list is in [Errors]
 	"status": 409,
 	"detail": "Fence 1 was replaced by fence 2.",
 	"code": "stale_fence",
-	"request_id": "0b9d6c0e-6a51-4a0e-9a39-0d5a1a7f2f3c"
+	"request_id": "0b9d6c0e-6a51-4a0e-9a39-0d5a1a7f2f3c",
+	"run_ended": true
 }
 ```
+
+`run_ended` is `true` only when the run that the caller named is over. Without it, the run goes on. A client can act on it even when it does not know the `code` or the `limit`.

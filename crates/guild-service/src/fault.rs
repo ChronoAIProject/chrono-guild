@@ -26,6 +26,7 @@ pub struct Refusal {
 	pub errors: Vec<FieldError>,
 	pub current: Option<Value>,
 	pub limit: Option<StopReason>,
+	pub run_ended: bool,
 }
 
 impl Fault {
@@ -52,12 +53,21 @@ impl Fault {
 			errors: vec![error],
 			current: None,
 			limit: None,
+			run_ended: false,
 		}))
 	}
 }
 
 pub fn refuse(code: ErrorCode, detail: impl Into<String>) -> Fault {
-	Fault::Refused(Box::new(Refusal { code, detail: detail.into(), errors: vec![], current: None, limit: None }))
+	let run_ended = code == ErrorCode::StaleFence;
+	Fault::Refused(Box::new(Refusal {
+		code,
+		detail: detail.into(),
+		errors: vec![],
+		current: None,
+		limit: None,
+		run_ended,
+	}))
 }
 
 /// The caller may send the same request again.
@@ -87,6 +97,7 @@ impl Refusal {
 			errors: self.errors,
 			current: self.current,
 			limit: self.limit,
+			run_ended: self.run_ended,
 		}
 	}
 }
