@@ -5,6 +5,7 @@ awaiting_review
 board_sessions
 changes_requested
 client_id
+connected_slaves
 conversation_output_gap
 data_keys
 developer_app_ids

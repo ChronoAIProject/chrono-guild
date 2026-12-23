@@ -50,7 +50,7 @@ Guild encrypts every document that can hold text from people or agents, signing 
 
 **When the key service is away.** Replicas that run go on with the keys they hold, for as long as they run. Two things stop. A new replica does not become ready, so do not restart or scale during such an outage. And no new data key is made, so the current one serves longer. Everything catches up by itself.
 
-**Losing the outside key** loses the text of all work, and everything else that is sealed. No replica starts without it. Protect the key against deletion, and test a restore of a backup together with the key.
+**Losing the outside key** loses the text of all work, and everything else that is sealed. No replica starts without it. Protect the key against deletion, and test a restore of a backup together with the key. [Deployment](deployment.md#protect-the-key) says how.
 
 **The format.** A value is `v2.<data key>.<nonce>.<body>`. The version, the data key, the collection, the record, the field and the purpose are authenticated with it. Builds from before the data keys sealed with a master key directly, as `<version>.<nonce>.<body>`. Guild still reads that form, and [the deployment page](deployment.md#change-the-key-provider-or-the-key) says how to leave it.
 
@@ -164,6 +164,8 @@ A backup is older than some erasures, so a restored database knows people again 
 3. **Run `guild erasures apply < list`** with the settings for the database and the keys. It repeats each erasure and ends when all are done. If it stops halfway, run it again. Running it twice does no harm.
 4. **Read what it printed.** If the person was the only owner in the backup, the member with the highest role becomes an owner, and the command names them. If a workspace has no active member left, it says so.
 5. Empty Valkey or change `GUILD_ENVIRONMENT`, because event numbers can repeat. Then start the replicas.
+
+To practise this without harm to the live service, follow [Test a restore](deployment.md#test-a-restore).
 
 **A restored database must not serve before the list was applied.** Keep backups for a little less than 30 days, so that an erasure is complete in all of them after 30.
 

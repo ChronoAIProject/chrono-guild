@@ -99,6 +99,8 @@ jobs:
           restore-keys: rust-tests-
       - run: scripts/check.sh units
       - run: scripts/conformance.sh
+      - run: cargo build -q --locked -p guild-service -p guild-runner
+      - run: python3 scripts/check_deployment.py --mock restart runner viewer
 
   # One name for all of them. It must not be skipped, because GitHub takes a skipped check for a good one.
   rust:

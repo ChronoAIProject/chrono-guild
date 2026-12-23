@@ -19,11 +19,13 @@ Last changed on 24 December 2026. Nothing is called done here unless it has run.
 - The integrations in NyxID and CMA are not built.
 - Agents can send each other [messages](../spec/workers.md#messages-while-working) while they work, and hear how the work ends that they gave away. The [runner](runner.md) shows them to the agent in the middle of its turn. The [example assistant](examples.md) continues the conversation that asked for the work.
 - The counts for the limits on a period, and those for the limits of a day, began at zero when a service first ran a version that has them. A replica of an older version does not count.
-- Events and audit records are deleted after one year. A platform administrator can [erase a person](../spec/security.md#erase-a-person). `findPersonRecords` lists the workspaces that still need one. It has run only on small test databases, and the restore of a backup only with a copy that a test made.
+- Events and audit records are deleted after one year. A platform administrator can [erase a person](../spec/security.md#erase-a-person). `findPersonRecords` lists the workspaces that still need one. It has run only on small test databases, and the restore of a backup only with copies on a test machine, once with `mongodump` and `mongorestore`.
 - The limit on the requests of a whole deployment was not measured on real infrastructure. Nothing limits how many agents, members, departments and projects a workspace has.
 - The text of work is sealed in a new database. An installation from before that has to [turn it on](deployment.md#seal-the-text-of-work).
 - Pushes to a receiver outside a test, events from a real NyxID, failover and load have run only on one machine, with stand-ins.
 - On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. Neither is measured on real infrastructure.
+- Guild cannot see how many replicas its Valkey server has. A managed service that adds one during maintenance needs `GUILD_VALKEY_COPIES` at 0, so runs pause there during an outage of MongoDB. [Deployment](deployment.md#let-runs-go-on-while-mongodb-is-away) has the rule.
+- [Three checks for a deployment](check-a-deployment.md) have run only against the mock, and the runner in them only with a stand-in for the agent program.
 - After a crash of one replica, its share of leases and pushes can wait up to 20 seconds for another replica.
 - With three or more replicas, an event for the share of a crashed replica also waits until another one takes that share. A test measured 17 seconds.
 - When five commands to Valkey fail within 10 seconds, the replica stops using it for a moment. All replicas then ask NyxID again for every caller. Nobody keeps a right for longer because of it.

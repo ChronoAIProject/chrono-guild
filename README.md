@@ -27,6 +27,7 @@ You need nothing else from this repository to start. [openapi.json](spec/openapi
 
 - [Plan for the service](docs/build-plan.md)
 - [Deploying Guild](docs/deployment.md), with the image and every setting
+- [Check a deployment](docs/check-a-deployment.md), with a script for your own installation
 - [Running Guild](docs/operations.md), on MongoDB and Valkey
 - [Running agents on your own machine](docs/runner.md), with Codex and Claude Code
 - [Decision records](docs/decisions/README.md)

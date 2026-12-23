@@ -154,9 +154,10 @@ One replica used about 115 MiB, both idle and with 64 callers at once. At 100 wr
 Without this, a worker pauses when its lease ends by its own clock, and goes on when MongoDB is back. No work is lost either way. [Decision 10](decisions/0010-database-outage.md) says how it works.
 
 1. Deploy a version that knows `GUILD_VALKEY_COPIES` to every replica of Guild.
-2. Set it to the exact number of replicas of the Valkey server. The service must allow `WAIT`, and every replica that could be promoted must count.
+2. Set it to the exact number of replicas of the Valkey server. The service must allow `WAIT`, and every replica that could be promoted must count. `INFO replication` shows the number as `connected_slaves`.
 3. **Before you add a replica to Valkey, raise the setting first.** With a number that is too low, a failover of Valkey can let two workers hold the same work. With one that is too high, runs only pause.
-4. **Before you go back to a version that does not know the setting, set it to 0 on every replica first.** A replica of an older version is not on the list of replicas that must agree, and it does not mark the runs that it ends.
+4. **Leave it at 0 if the service adds replicas by itself.** Guild cannot see an extra one. Google Memorystore [adds one for a time during maintenance](https://docs.cloud.google.com/memorystore/docs/valkey/ha-and-replicas), and it could be promoted without a write that Guild took as safe. For such a service, 0 is the only safe value today.
+5. **Before you go back to a version that does not know the setting, set it to 0 on every replica first.** A replica of an older version is not on the list of replicas that must agree, and it does not mark the runs that it ends.
 
 ## Google Cloud KMS
 
@@ -187,6 +188,56 @@ A new database is sealed from its first document. One from an earlier version is
 4. **Remove** the setting. The database remembers.
 
 After step 2 no replica of a version before step 1 can run on this database, and there is no way back to plain text. Backups from before still hold plain text until they end.
+
+## Before the first production use
+
+Go through this list once, and again after a change of the database, the key or the Valkey service.
+
+### Backups
+
+- **Keep no backup for 30 days or more.** An erasure must be complete within 30 days, also in the backups. 28 days leaves room for a late deletion. This holds for every kind of backup, also for copies outside the database service.
+- **Check each schedule.** In MongoDB Atlas, each frequency has a retention of its own. [By default](https://www.mongodb.com/docs/atlas/backup/cloud-backup/configure-backup-policy/), monthly and yearly snapshots live for a year, so remove those two. A shorter retention does not change older snapshots unless you select that. The window for restores to a point in time is a separate setting.
+- **A rule that forbids shorter retention also keeps mistakes.** Set the numbers first, and then turn on such a protection.
+- **Store the list of erasures every day,** apart from the database and for longer than the oldest backup. `guild erasures export` prints it.
+
+### Test a restore
+
+Do this before the first use and then every few months. [Restore a backup](operations.md#restore-a-backup) has the steps for a real one.
+
+1. Restore the newest backup into an **empty, separate** database or cluster.
+2. **Start no replica on it.** `guild serve` would send pushes to real products, fire schedules and end leases a second time. The commands below start nothing.
+3. Give a shell the settings for the restored database and for the key. These are `GUILD_MONGODB_URL`, `GUILD_KEY_PROVIDER`, and `GUILD_KMS_KEY` or `GUILD_MASTER_KEYS`. **Check that the address is not the one of the live database.**
+4. Run `guild erasures apply < list`. It opens every data key first, so it fails if the key does not fit the backup. It ends with `erasures repeated:` and the length of the list. An empty list tests the key alone.
+5. Run `guild keys`. It must say `sealed with the current key`.
+6. Take the `_id` of a work item from the restored database and run `guild show --kind work_items --key <_id> --by <your name>`. It must print the title as readable text.
+7. Note how old the newest document was and how long all this took. That is what you lose and how long you are away in a real restore. Then delete the copy.
+
+With the image, the commands look like this. `restore.env` holds the settings.
+
+```sh
+docker run --rm -i --env-file restore.env <image> erasures apply < list
+docker run --rm --env-file restore.env <image> keys
+```
+
+### Protect the key
+
+Whoever destroys the key destroys the text of all work, also in every backup.
+
+- **Set how long a destroyed version can still be saved when you create the key.** The [default is 30 days, the most is 120, and it cannot change later](https://docs.cloud.google.com/kms/docs/create-key). Take 120.
+- **Guild's identity can only encrypt and decrypt.** Nobody who runs Guild every day needs `roles/cloudkms.admin` or the role of a project owner. Those can destroy a version.
+- **Let the organization guard it.** The policy [`constraints/cloudkms.disableBeforeDestroy`](https://docs.cloud.google.com/kms/docs/control-key-destruction) allows only a disabled version to be destroyed. Guild notices a disabled version at its next start, so the mistake shows while it can be undone.
+- **Never disable or destroy an older version.** Rotation makes a new version and does not wrap the older data keys again. So Guild and its backups still need every version that ever wrapped one.
+- **Protect the project too.** When a project is deleted, its keys go with it. A lien on the project stops that.
+- **Alert** on each call that disables or destroys a version, and on `guild_key_service_calls_total` with a failure.
+- **With master keys,** keep a second copy of `GUILD_MASTER_KEYS` apart from the database and its backups. Keep each older key until the last backup that needs it has ended.
+
+### Valkey
+
+Keep [`GUILD_VALKEY_COPIES`](#let-runs-go-on-while-mongodb-is-away) at 0 unless you know the exact number of replicas at every moment. At 0, runs pause during an outage of MongoDB and no work is lost.
+
+### Try it
+
+[Check a deployment](check-a-deployment.md) tests failed work, the runner and the view of a viewer against your own installation.
 
 ## After the first start
 
