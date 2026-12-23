@@ -166,6 +166,9 @@ pub struct ItemDoc {
 	pub paused_run: Option<RunId>,
 	#[serde(default)]
 	pub paused_ms: i64,
+	/// How many pauses in a row were short and counted as returns.
+	#[serde(default)]
+	pub short_waits: u32,
 	/// Its assignee went away. Someone must be told instead of letting it wait.
 	pub assignee_gone: bool,
 	/// Extra full allowances that people granted, by the reason that stopped it.

@@ -122,7 +122,7 @@ async fn a_pause_ends_with_the_last_answer() -> Outcome {
 	assert_eq!(run.continuation.as_deref(), Some("session 7"));
 	assert_eq!((run.asks.len(), run.run.fence.0), (2, 2));
 
-	// An agent ends it, so it counts and the next offer waits. A withdrawn ask ends a pause too.
+	// An agent ends it, so it counts, and the work is on offer at once. A withdrawn ask ends a pause too.
 	let asker = office.worker(0).during(&held);
 	let wanted = CreateAsk { to: expert, text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
 	let third = asker.create_ask(id, &item.id, &wanted, &random()).await?;
@@ -133,7 +133,7 @@ async fn a_pause_ends_with_the_last_answer() -> Outcome {
 	assert_eq!(read(&office, &item).await?.status, Status::Waiting);
 	office.worker(1).answer_ask(id, &fourth.id, &text("green"), &random()).await?;
 	let back = read(&office, &item).await?;
-	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 1, vec![Hold::NotBefore]));
+	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 1, vec![]));
 	assert_eq!(resumes(&office, &item).await?.len(), 2);
 
 	// The last ask can also be withdrawn.
@@ -206,7 +206,21 @@ async fn a_pause_ends_when_the_last_child_closes() -> Outcome {
 	// With no open child there is nothing to wait for. That counts, or the work would go round for ever.
 	let (_, held) = until("the next offer", 15, async || Ok(take(&office, 0, &item).await.ok())).await?;
 	let back = worker.pause_run(&held, &pause(WaitFor::Children), &random()).await?;
-	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 1, vec![Hold::NotBefore]));
+	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 1, vec![]));
+
+	// Work that was slowed down for such pauses still comes back at once after its children.
+	for holds in [vec![], vec![Hold::NotBefore]] {
+		let (_, held) = take(&office, 0, &item).await?;
+		let back = worker.pause_run(&held, &pause(WaitFor::Children), &random()).await?;
+		assert_eq!((back.status, back.holds), (Status::Queued, holds));
+	}
+	let (_, held) = until("the next offer", 15, async || Ok(take(&office, 0, &item).await.ok())).await?;
+	let last = worker.during(&held).create_work_item(id, &task, &random()).await?;
+	let below = take(&office, 0, &last).await?.1;
+	worker.pause_run(&held, &pause(WaitFor::Children), &random()).await?;
+	done(&below).await?;
+	let back = read(&office, &item).await?;
+	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 3, vec![]));
 	guild.clean().await
 }
 
@@ -234,7 +248,7 @@ async fn a_product_ends_its_own_authorization() -> Outcome {
 	assert_eq!(code(resumed(&runtime, Some(&elsewhere)).await), Some(ErrorCode::Forbidden));
 	assert_eq!(read(&office, &item).await?.status, Status::Waiting);
 	let back = resumed(&runtime, Some(&first)).await?;
-	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 1, vec![Hold::NotBefore]));
+	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 1, vec![]));
 	assert_eq!(code(resumed(&runtime, Some(&first)).await), Some(ErrorCode::StaleFence));
 	assert_eq!(code(resumed(&office.person, None).await), Some(ErrorCode::InvalidState));
 
@@ -315,14 +329,20 @@ async fn work_that_goes_in_circles_stops() -> Outcome {
 	let id = &office.workspace.id;
 	let worker = office.worker(0);
 	let mut task = office.task(0);
-	task.limits = Limits { max_returns: Some(3), ..Default::default() };
+	task.limits = Limits { max_returns: Some(5), ..Default::default() };
 	let item = office.person.create_work_item(id, &task, &random()).await?;
 	let calm = office.person.create_work_item(id, &task, &random()).await?;
 
-	// One short pause, one long one, and one that ends before it starts.
+	// The first two short pauses bring it back at once, and the third does not. A long one starts anew.
 	let (_, oldest) = take(&office, 0, &item).await?;
 	let short = worker.pause_run(&oldest, &pause(after(-1)), &random()).await?;
-	assert_eq!((short.returns, short.holds), (1, vec![Hold::NotBefore]));
+	assert_eq!((short.returns, short.holds), (1, vec![]));
+	let (_, held) = take(&office, 0, &item).await?;
+	let short = worker.pause_run(&held, &pause(after(-1)), &random()).await?;
+	assert_eq!((short.returns, short.holds), (2, vec![]));
+	let (_, held) = take(&office, 0, &item).await?;
+	let short = worker.pause_run(&held, &pause(after(-1)), &random()).await?;
+	assert_eq!((short.returns, short.holds), (3, vec![Hold::NotBefore]));
 	let began = std::time::Instant::now();
 	let (_, held) = until("the next offer", 15, async || Ok(take(&office, 0, &item).await.ok())).await?;
 	assert!(began.elapsed() > Duration::from_secs(8), "it was on offer after {:?}", began.elapsed());
@@ -331,7 +351,7 @@ async fn work_that_goes_in_circles_stops() -> Outcome {
 	worker.resume_work_item(id, &item.id, &resume(Some(&held)), &random()).await?;
 	let (_, held) = take(&office, 0, &item).await?;
 	let stopped = worker.pause_run(&held, &pause(after(-1)), &random()).await?;
-	assert_eq!((stopped.status, stopped.returns), (Status::Waiting, 3));
+	assert_eq!((stopped.status, stopped.returns), (Status::Waiting, 5));
 	let Some(WaitFor::Decision { ask_id }) = stopped.waiting_for else { return Err("nobody was asked".into()) };
 	for (who, run) in [(&worker, &held), (&office.person, &held), (&worker, &oldest)] {
 		let refused = who.resume_work_item(id, &item.id, &resume(Some(run)), &random()).await;
@@ -344,7 +364,15 @@ async fn work_that_goes_in_circles_stops() -> Outcome {
 	office.person.answer_ask(id, &ask_id, &AnswerAsk { answer, usage: None }, &random()).await?;
 	let (_, held) = take(&office, 0, &item).await?;
 	let back = worker.pause_run(&held, &pause(after(-1)), &random()).await?;
-	assert_eq!((back.status, back.returns), (Status::Queued, 4));
+	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 6, vec![]));
+
+	// The next short pause would be the third in a row, but a person ends the one before it.
+	let (_, held) = take(&office, 0, &item).await?;
+	worker.pause_run(&held, &pause(sign_in()), &random()).await?;
+	office.person.resume_work_item(id, &item.id, &resume(None), &random()).await?;
+	let (_, held) = take(&office, 0, &item).await?;
+	let back = worker.pause_run(&held, &pause(after(-1)), &random()).await?;
+	assert_eq!((back.returns, back.holds), (7, vec![]));
 	guild.clean().await
 }
 

@@ -149,6 +149,8 @@ A pause does not have to stop your agent's process. A runtime may keep a session
 
 Use `authorization` when your product waits for an approval or a sign-in that it owns. Put a link in `url`. Call `resumeWorkItem` with the `run_id` that paused when the approval arrives. If someone else has the work item by then, Guild refuses the call and their wait is not touched. If the approval arrives before your pause does, Guild remembers it and the pause ends at once. Resume and claim before you start the agent again. An approval alone does not give the work back to you. Guild shows the wait and decides nothing.
 
+When the pause ends, Guild offers the work again at once. Only from the third short pause in a row does the offer [wait 10 seconds](coordination.md#failures).
+
 A wait shorter than the lease does not need a pause. Keep sending heartbeats and say so in `progress`.
 
 ## Ask, answer and review

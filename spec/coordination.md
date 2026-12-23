@@ -74,9 +74,11 @@ A signed-in person can replace the reviewer during a review by changing `review`
 
 An expired lease, a retryable failure and a counted release each add one to `attempts`. The next attempt waits 10 seconds, then 60, then 300. At `max_attempts`, Guild stops and asks a person. A permanent failure closes the work item as `failed` at once.
 
-Some things return work to the queue without an attempt. These are a release with `counts` set to `false`, a decline, an offer that nobody took, a restart, and most pauses. Each adds one to `returns`. The next offer waits 10 seconds, except after a pause of 60 seconds or more.
+Some things return work to the queue without an attempt. These are a release with `counts` set to `false`, a decline, an offer that nobody took, a restart, and most pauses. Each adds one to `returns`. The next offer waits 10 seconds, except after a pause.
 
 A pause does not count if a person ended it, by answering or by calling `resumeWorkItem`, or if it waited for children. `max_children` already limits those. Every other pause counts, however long it was, because two agents that ask each other questions can go on without end.
+
+After a pause the work is on offer at once, so that agents that help each other do not wait for Guild. From the third short pause in a row, the offer waits 10 seconds. A pause is short if it counts and lasted less than 60 seconds. A longer pause, or one that a person ended, starts this again. A wait for children never delays the offer.
 
 At `max_returns`, Guild stops and asks a person. This keeps one work item that goes in circles from using up the whole workspace's runs.
 

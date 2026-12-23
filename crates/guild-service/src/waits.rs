@@ -20,6 +20,9 @@ use crate::{
 
 /// After a pause this long, the work is on offer at once.
 const LONG_PAUSE_MS: i64 = 60_000;
+/// So many short pauses in a row bring the work back at once. Agents that help each other should not wait
+/// for Guild, and those that go in circles should not go fast.
+const QUICK_RETURNS: u32 = 2;
 /// While a new version rolls out, a replica of one that knows no pauses can close the child that a pause
 /// waits for. So Guild looks once more.
 const SECOND_LOOK_MS: i64 = 300_000;
@@ -64,7 +67,9 @@ impl Cx<'_> {
 		note: Option<String>,
 	) -> Result<(), Fault> {
 		let long = self.now_ms() - doc.paused_ms >= LONG_PAUSE_MS;
-		doc.ready_ms = if by_person || long { 0 } else { self.now_ms() + RETURN_DELAY_SECONDS * 1000 };
+		doc.short_waits = if by_person || long { 0 } else { doc.short_waits + u32::from(counts) };
+		let slow = counts && doc.short_waits > QUICK_RETURNS;
+		doc.ready_ms = if slow { self.now_ms() + RETURN_DELAY_SECONDS * 1000 } else { 0 };
 		doc.item.returns += u32::from(counts);
 		Box::pin(self.go(doc, Cause::Resume, note)).await?;
 		let most = self.limits(&doc.item).await?.max_returns;

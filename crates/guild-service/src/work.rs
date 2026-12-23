@@ -1076,6 +1076,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		outages_before_ms: 0,
 		paused_run: None,
 		paused_ms: 0,
+		short_waits: 0,
 		assignee_gone: false,
 		passes: Default::default(),
 		spend_notices: 0,

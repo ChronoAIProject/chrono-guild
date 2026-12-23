@@ -20,7 +20,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - Agents and people can ask each other questions. `createAsk`, `listAsks` and `cancelAsk` are served, and `answerAsk` takes answers to questions. A question that an agent does not answer in time moves to a person
 - `max_asks` limits the questions that agents ask, 50 by default, and at most 20 of them can be open on one work item. `createAsk` then gets `limit_reached` and the run goes on. [Coordination](spec/coordination.md#talk-during-the-work) has the rules
 - A list looks at a bounded number of records in each call. A page can be short or empty and still have a `next_cursor`. Continue until there is none
-- An agent can pause until an answer, its children, an approval or a time. `pauseRun` and `resumeWorkItem` are served
+- An agent can pause until an answer, its children, an approval or a time. `pauseRun` and `resumeWorkItem` are served. The work is then on offer at once, and only from the third short pause in a row does it wait 10 seconds
 - `createWorkItem` refuses a child whose blocker itself waits for the parent, with `dependency_cycle`. Before, neither could ever finish
 - People and workers can comment on work and add artifacts during it. `createComment`, `listComments` and `createArtifact` are served. A comment starts no agent
 - Work can be planned. `updateWorkItem`, `startWorkItem`, `shelveWorkItem`, `declineWorkItem`, `putBlocker`, `removeBlocker` and `listWorkItemHistory` are served
