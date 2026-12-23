@@ -33,7 +33,7 @@ To roll back by hand, pause deployments and wait for active updates to finish. I
 
 ## What must exist first
 
-- **MongoDB 8.0 or later** as a replica set, with a user that has `readWrite` on Guild's own database. Guild makes its collections and indexes at the start. Set `transactionLifetimeLimitSeconds` to 10 if you can.
+- **MongoDB 8.0 or later** as a replica set, with a user that has `readWrite` on Guild's own database. Guild makes its collections and indexes at the start. Set `transactionLifetimeLimitSeconds` to 10 if you can. After a crash of a replica, MongoDB keeps what that replica was writing locked for about this long. Changes to the same records then get `503` and work when they are repeated. The default is 60.
 - **Valkey 8.0** with TLS, a user name and password, one shard and cluster mode off. The memory policy is `volatile-lru`. It needs no disk.
 - **In NyxID**, a service for Guild, and a confidential client with which Guild asks about tokens. Each program that signs people in, such as a web board, needs a client of its own. [The NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) has the steps.
 - **Outgoing HTTPS** to NyxID and to the addresses that receive pushes.

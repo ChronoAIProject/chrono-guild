@@ -297,7 +297,9 @@ async fn a_seek_and_a_deletion_never_pass_each_other() -> Outcome {
 		let all = races.iter().map(|(office, first, last)| go_back_and_forth(&guild, office, *first, *last, &looked));
 		let (other, gone) = tokio::join!(look, futures_util::future::join_all(all));
 		let mut other: Replica = other?;
-		other.kill().await;
+		// After a crash, what an open transaction wrote is locked until MongoDB ends it. Nobody could seek then.
+		other.stop().await?;
+		until("the replica ends", 20, async || Ok(other.ended().then_some(()))).await?;
 		for ((office, first, _), gone) in races.iter_mut().zip(gone) {
 			if gone? {
 				deleted += 1;

@@ -306,7 +306,9 @@ async fn while_nyxid_is_silent_nothing_new_is_believed() -> Outcome {
 	assert_eq!(read.code(), Some(ErrorCode::IdentityUnavailable));
 	setup.nyxid.silence(false);
 	setup.alice[0].create_workspace(&wanted(), &random()).await?;
-	assert_eq!(setup.alice[0].get_readiness().await?.status, ReadinessStatus::Ready);
+	// During the silence it may also have asked for the signing keys. It asks for them again each second.
+	let ready = async || Ok((setup.alice[0].get_readiness().await?.status == ReadinessStatus::Ready).then_some(()));
+	until("Guild is ready again", 20, ready).await?;
 	setup.guild.clean().await
 }
 
