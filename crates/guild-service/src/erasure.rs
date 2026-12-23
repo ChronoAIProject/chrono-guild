@@ -489,6 +489,10 @@ impl Job<'_> {
 		let own = Own(agents.chain(runtimes.iter().map(ToString::to_string)).chain([id.to_string()]).collect());
 		let items = Query::default().is("workspace", here.as_str());
 		each!(self, Some(here), items, ITEMS_AT_ONCE, |cx, doc: ItemDoc| own.forget_item(cx, doc).await?);
+		let questions = Query::default().is("item", here.as_str());
+		each!(self, Some(here), questions, AT_ONCE, |cx, doc: AskDoc| {
+			own.forget_ask(cx, doc, &BTreeSet::new()).await?;
+		});
 		for id in &own.0 {
 			let logs = Query::default().is("holder", id.as_str()).starting(format!("{here}/"));
 			each!(self, None, logs, LOGS_AT_ONCE, |cx, doc: LogDoc| {
@@ -579,12 +583,34 @@ impl Own {
 	}
 
 	fn did(&self, actor: &Actor) -> bool {
-		match actor {
-			Actor::Agent(id) => self.has(id.as_str()),
-			Actor::Member(id) => self.has(id.as_str()),
-			Actor::Runtime(id) => self.has(id.as_str()),
-			Actor::Trigger(_) | Actor::System => false,
-		}
+		actor_id(actor).is_some_and(|id| self.has(id))
+	}
+
+	/// `said` is their text that the ask can repeat.
+	async fn forget_ask(&self, cx: &mut Cx<'_>, ask: AskDoc, said: &BTreeSet<String>) -> Result<(), Fault> {
+		let (asked, answered) =
+			(self.did(&ask.ask.from), ask.ask.answered_by.as_ref().is_some_and(|by| self.has(party_id(by))));
+		change(cx, ask, |doc| {
+			match &mut doc.ask.body {
+				AskBody::Question { text, choices } if asked => {
+					*text = GONE.into();
+					choices.clear();
+				}
+				AskBody::Routing { declined_reason: said_before, .. }
+				| AskBody::Decision { detail: said_before, .. } => forget_if_said(said_before, said),
+				_ => {}
+			}
+			if let Some(answer) = doc.ask.answer.as_mut().filter(|_| answered) {
+				match answer {
+					Answer::Question { text } => *text = GONE.into(),
+					Answer::Review { feedback: text, .. }
+					| Answer::Routing { note: text, .. }
+					| Answer::Decision { note: text, .. } => text.clear(),
+					Answer::Unknown => {}
+				}
+			}
+		})
+		.await
 	}
 
 	/// Removes their text from a work item and all its records. Text of others stays, also in a record
@@ -644,29 +670,7 @@ impl Own {
 		}
 
 		for ask in cx.tx.find::<AskDoc>(about()).await? {
-			let (asked, answered) =
-				(self.did(&ask.ask.from), ask.ask.answered_by.as_ref().is_some_and(|by| self.has(party_id(by))));
-			change(cx, ask, |doc| {
-				match &mut doc.ask.body {
-					AskBody::Question { text, choices } if asked => {
-						*text = GONE.into();
-						choices.clear();
-					}
-					AskBody::Routing { declined_reason: said_before, .. }
-					| AskBody::Decision { detail: said_before, .. } => forget_if_said(said_before, &said),
-					_ => {}
-				}
-				if let Some(answer) = doc.ask.answer.as_mut().filter(|_| answered) {
-					match answer {
-						Answer::Question { text } => *text = GONE.into(),
-						Answer::Review { feedback: text, .. }
-						| Answer::Routing { note: text, .. }
-						| Answer::Decision { note: text, .. } => text.clear(),
-						Answer::Unknown => {}
-					}
-				}
-			})
-			.await?;
+			self.forget_ask(cx, ask, &said).await?;
 		}
 		for comment in cx.tx.find::<CommentDoc>(about()).await? {
 			if self.did(&comment.comment.author) {

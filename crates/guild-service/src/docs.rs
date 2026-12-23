@@ -322,13 +322,7 @@ impl ItemDoc {
 
 	/// Whoever created it or was ever part of it.
 	pub fn parties(&self) -> BTreeSet<&str> {
-		let creator = match &self.item.created_by {
-			Actor::Agent(id) => Some(id.as_str()),
-			Actor::Member(id) => Some(id.as_str()),
-			Actor::Runtime(id) => Some(id.as_str()),
-			Actor::Trigger(_) | Actor::System => None,
-		};
-		self.involved.iter().map(String::as_str).chain(creator).collect()
+		self.involved.iter().map(String::as_str).chain(actor_id(&self.item.created_by)).collect()
 	}
 
 	pub fn concerns(&self, own: &BTreeSet<String>) -> bool {
@@ -395,10 +389,19 @@ pub struct GuidanceDoc {
 }
 
 impl AskDoc {
-	/// An agent waits for the answer.
-	fn is_open_question(&self) -> bool {
-		self.ask.state == AskState::Open
-			&& matches!((&self.ask.body, &self.ask.from), (AskBody::Question { .. }, Actor::Agent(_)))
+	/// The work item. A question to the coordinator is filed under the workspace.
+	pub fn place(&self) -> &str {
+		self.ask.work_item_id.as_ref().map_or(self.workspace_id.as_str(), |id| id.as_str())
+	}
+
+	/// Where it counts as one of the open questions that an agent waits for, or that wait for the coordinator.
+	fn open_on(&self) -> Option<&str> {
+		let asked = match (&self.ask.body, &self.ask.from) {
+			(AskBody::Question { .. }, Actor::Agent(_)) => true,
+			(AskBody::Question { .. }, _) => self.ask.work_item_id.is_none(),
+			_ => false,
+		};
+		(asked && self.ask.state == AskState::Open).then(|| self.place())
 	}
 }
 
@@ -719,6 +722,15 @@ pub fn assignee_id(assignee: &Assignee) -> &str {
 	}
 }
 
+pub fn actor_id(actor: &Actor) -> Option<&str> {
+	match actor {
+		Actor::Agent(id) => Some(id.as_str()),
+		Actor::Member(id) => Some(id.as_str()),
+		Actor::Runtime(id) => Some(id.as_str()),
+		Actor::Trigger(_) | Actor::System => None,
+	}
+}
+
 pub fn party_id(party: &Party) -> &str {
 	match party {
 		Party::Agent(id) => id.as_str(),
@@ -823,11 +835,11 @@ docs! {
 	];
 	AskDoc "asks" together, |d| within(&d.workspace_id, &d.ask.id), [
 		"workspace" => [d.workspace_id.as_str()],
-		"item" => [d.ask.work_item_id.as_str()],
+		"item" => [d.place()],
 		"state" => [word(d.ask.state)],
 		"to" => [party_id(&d.ask.to)],
 		"line" => d.line.as_ref().map(|id| id.as_str()),
-		"open_on" => d.is_open_question().then(|| d.ask.work_item_id.as_str()),
+		"open_on" => d.open_on(),
 		"open_to" => (d.ask.state == AskState::Open).then(|| party_id(&d.ask.to)),
 		"late" => (d.ask.state == AskState::Open).then(|| d.ask.escalates_at.map(|t| t.0.as_millisecond())).flatten(),
 		"shard" => [shard(&d.workspace_id)],

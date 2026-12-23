@@ -7559,6 +7559,14 @@
             "description": "The agent or member the ask is put to."
           },
           {
+            "name": "to_coordinator",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "True for the questions to the coordinator, which belong to no work item. They are left out otherwise."
+          },
+          {
             "name": "limit",
             "in": "query",
             "schema": {
@@ -7838,6 +7846,111 @@
         }
       }
     },
+    "/v1/workspaces/{workspace_id}/coordinator/asks": {
+      "post": {
+        "operationId": "askCoordinator",
+        "tags": [
+          "Asks"
+        ],
+        "summary": "Ask the coordinator about the workspace",
+        "description": "For questions such as how things are. The ask belongs to no work item, and `answerAsk` answers it. An agent needs `workspace_read`, because the answer can tell about all work. The coordinator itself cannot ask. Each caller can have one such question open, and a workspace 20. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Makes a repeat safe. The same key and request return the first response for 7 days.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ask"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "428": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`precondition_required`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "x-people": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskCoordinator"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/workspaces/{workspace_id}/asks/{ask_id}/answer": {
       "post": {
         "operationId": "answerAsk",
@@ -7960,7 +8073,7 @@
           "Asks"
         ],
         "summary": "Withdraw a question",
-        "description": "An agent that asked may also call this while it holds the work item. Only a `question` can be withdrawn. The work item's originator, its department leader, or an admin.",
+        "description": "An agent that asked may also call this while it holds the work item. Whoever asked the coordinator may withdraw that question. Only a `question` can be withdrawn. The work item's originator, its department leader, or an admin.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -15149,7 +15262,15 @@
             "$ref": "#/components/schemas/Revision"
           },
           "work_item_id": {
-            "$ref": "#/components/schemas/WorkItemId"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent for a question to the coordinator, which is about the workspace as a whole."
           },
           "from": {
             "$ref": "#/components/schemas/Actor"
@@ -15222,7 +15343,6 @@
         "required": [
           "id",
           "revision",
-          "work_item_id",
           "from",
           "to",
           "body",
@@ -16241,6 +16361,21 @@
           "text"
         ],
         "description": "Puts a question to an agent or person. The other kinds are created by Guild."
+      },
+      "AskCoordinator": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "description": "A question to the coordinator about the workspace as a whole, for example how things are."
       },
       "AnswerAsk": {
         "type": "object",
@@ -19162,7 +19297,15 @@
             "$ref": "#/components/schemas/Revision"
           },
           "work_item_id": {
-            "$ref": "#/components/schemas/WorkItemId"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent for a question to the coordinator."
           },
           "kind": {
             "$ref": "#/components/schemas/AskKind"
@@ -19212,7 +19355,6 @@
         "required": [
           "id",
           "revision",
-          "work_item_id",
           "kind",
           "state",
           "from",

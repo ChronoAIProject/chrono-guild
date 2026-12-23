@@ -1,0 +1,235 @@
+//! Questions to the coordinator about the workspace as a whole.
+
+mod support;
+
+use guild_client::{
+	Client, Error,
+	contract::{
+		ask::*, common::*, error::ErrorCode, event::*, ids::*, inbox::InboxQuery, operation::EventQuery, org::*,
+		runtime::*,
+	},
+};
+use support::*;
+
+async fn open(guild: &Guild, agents: usize) -> Outcome<Office> {
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, agents, 9).await?;
+	for n in 0..agents {
+		share(&office, n, AgentAccess::Workspace).await?;
+	}
+	Ok(office)
+}
+
+/// Says who may ask the agent.
+async fn share(office: &Office, n: usize, access: AgentAccess) -> Outcome {
+	let wanted = PutAgent {
+		name: format!("worker {n}"),
+		description: String::new(),
+		owner: NewAgentOwner::Person("alice".into()),
+		access: Some(access),
+		state: None,
+		max_concurrent_runs: Some(9),
+		capabilities: vec![],
+		skills: vec![],
+		resources: vec![],
+		extensions: Default::default(),
+	};
+	office.runtime.put_agent(&office.workspace.id, &office.runtime_id, &format!("w{n}"), &wanted).await?;
+	Ok(())
+}
+
+fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
+	outcome.expect_err("it must be refused").code()
+}
+
+fn agent(office: &Office, n: usize) -> Party {
+	Party::Agent(office.agents[n].id.clone())
+}
+
+async fn change(office: &Office, wanted: UpdateWorkspace) -> Result<Workspace, Error> {
+	let id = &office.workspace.id;
+	let now = office.person.get_workspace(id).await?.revision;
+	office.person.update_workspace(id, now, &wanted, &random()).await
+}
+
+async fn appoint(office: &Office, n: Option<usize>) -> Result<Workspace, Error> {
+	let coordinator = Some(n.map(|n| office.agents[n].id.clone()));
+	change(office, UpdateWorkspace { coordinator, coordinator_reads_all: n.is_some(), ..Default::default() }).await
+}
+
+async fn ask(office: &Office, who: &Client) -> Result<Ask, Error> {
+	who.ask_coordinator(&office.workspace.id, &AskCoordinator { text: "How is it going?".into() }, &random()).await
+}
+
+async fn answer(office: &Office, who: &Client, ask: &Ask) -> Result<Ask, Error> {
+	let answer = AnswerAsk { answer: Answer::Question { text: "All is well".into() }, usage: None };
+	who.answer_ask(&office.workspace.id, &ask.id, &answer, &random()).await
+}
+
+async fn add(office: &Office, subject: &str, role: Role) -> Outcome<Member> {
+	let wanted = PutMember { display_name: subject.into(), role };
+	Ok(office.person.put_member(&office.workspace.id, subject, &wanted).await?)
+}
+
+async fn state(office: &Office, id: &AskId) -> Outcome<Ask> {
+	Ok(office.person.get_ask(&office.workspace.id, id).await?)
+}
+
+fn all() -> AskQuery {
+	AskQuery { to_coordinator: true, ..Default::default() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_needs_no_work_and_shows_in_no_list_of_today() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 3).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	assert_eq!(code(ask(&office, person).await), Some(ErrorCode::InvalidState), "there is no coordinator");
+	appoint(&office, Some(0)).await?;
+	let runs = async || -> Outcome<Vec<Option<u64>>> {
+		let limits = person.get_period_use(id, &PeriodUseQuery::default()).await?.limits;
+		let of_runs = |limit: &PeriodLimit| matches!(limit.reason, StopReason::RunsPerPeriod | StopReason::RunsPerDay);
+		Ok(limits.into_iter().filter(of_runs).map(|limit| limit.used).collect())
+	};
+	assert_eq!(runs().await?, [Some(0), Some(0)]);
+	let asked = ask(&office, person).await?;
+	assert_eq!((&asked.work_item_id, &asked.to, asked.state), (&None, &agent(&office, 0), AskState::Open));
+	assert!(asked.escalates_at.is_some());
+	assert_eq!(runs().await?, [Some(1), Some(1)], "it starts an agent and counts as a run");
+	assert_eq!(code(ask(&office, person).await), Some(ErrorCode::LimitReached), "one question at a time");
+
+	assert_eq!(person.list_asks(id, &AskQuery::default()).await?.items, []);
+	let to_them = AskQuery { to_id: Some(office.agents[0].id.to_string()), ..Default::default() };
+	assert_eq!(office.worker(0).list_asks(id, &to_them).await?.items, []);
+	assert_eq!(person.list_asks(id, &all()).await?.items, std::slice::from_ref(&asked));
+	assert_eq!(office.worker(0).list_asks(id, &all()).await?.items, std::slice::from_ref(&asked));
+	// Another agent sees neither the question nor its event.
+	assert_eq!(office.worker(1).list_asks(id, &all()).await?.items, []);
+	assert_eq!(code(office.worker(1).get_ask(id, &asked.id).await), Some(ErrorCode::NotFound));
+	assert_eq!(code(answer(&office, &office.worker(1), &asked).await), Some(ErrorCode::NotFound));
+	assert_eq!(code(answer(&office, person, &asked).await), Some(ErrorCode::Forbidden));
+
+	let done = answer(&office, &office.worker(0), &asked).await?;
+	assert_eq!((done.state, &done.answered_by), (AskState::Answered, &Some(agent(&office, 0))));
+	assert_eq!(code(answer(&office, &office.worker(0), &asked).await), Some(ErrorCode::AlreadyAnswered));
+	let told = |events: EventSlice| -> Vec<(String, AskKind)> {
+		let asks = events.items.into_iter().filter_map(|event| match event.body {
+			EventBody::AskCreated(ask) => Some(("created".into(), ask)),
+			EventBody::AskAnswered(ask) => Some(("answered".into(), ask)),
+			_ => None,
+		});
+		asks.map(|(what, ask)| (what, ask.kind)).collect()
+	};
+	let both = [("created".to_owned(), AskKind::Question), ("answered".to_owned(), AskKind::Question)];
+	let events = EventQuery { limit: Some(200), ..Default::default() };
+	assert_eq!(told(person.list_events(id, &events).await?), both);
+	assert_eq!(
+		told(office.runtime.as_runtime(&office.runtime_id).list_events(id, &events).await?),
+		both,
+		"the coordinator's runtime hears of it"
+	);
+	assert_eq!(told(office.worker(1).list_events(id, &events).await?), []);
+	ask(&office, person).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_those_ask_who_may_hear_the_answer() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 2).await?;
+	let id = &office.workspace.id;
+	appoint(&office, Some(0)).await?;
+	add(&office, "vic", Role::Viewer).await?;
+	assert_eq!(code(ask(&office, &client(&guild.url, "dev-person-vic")).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(ask(&office, &client(&guild.url, "dev-person-eve")).await), Some(ErrorCode::NotFound));
+	assert_eq!(code(ask(&office, &office.runtime.as_runtime(&office.runtime_id)).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(ask(&office, &office.worker(0)).await), Some(ErrorCode::Forbidden), "it asks itself");
+	assert_eq!(code(ask(&office, &office.worker(1)).await), Some(ErrorCode::Forbidden), "it may not read all work");
+	let scopes = vec![Scope::WorkPerform, Scope::WorkCreate, Scope::WorkspaceRead];
+	office.person.put_connection(id, &office.runtime_id, &PutConnection { scopes }).await?;
+	let asked = ask(&office, &office.worker(1)).await?;
+	assert_eq!(asked.from, Actor::Agent(office.agents[1].id.clone()));
+
+	// 20 may be open in all.
+	for n in 1..20 {
+		let name = format!("m{n}");
+		add(&office, &name, Role::Member).await?;
+		ask(&office, &client(&guild.url, &format!("dev-person-{name}"))).await?;
+	}
+	assert_eq!(code(ask(&office, &office.person).await), Some(ErrorCode::LimitReached));
+	let m1 = client(&guild.url, "dev-person-m1");
+	assert_eq!(code(m1.cancel_ask(id, &asked.id, &random()).await), Some(ErrorCode::Forbidden));
+	assert_eq!(office.worker(1).cancel_ask(id, &asked.id, &random()).await?.state, AskState::Canceled);
+	ask(&office, &office.person).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_ends_with_whoever_can_answer_or_asked() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 3).await?;
+	let id = &office.workspace.id;
+	let bob = add(&office, "bob", Role::Member).await?;
+	let bobs = client(&guild.url, "dev-person-bob");
+	let alice = Party::Member(office.workspace.escalation_contact.clone());
+	appoint(&office, Some(0)).await?;
+
+	// Another coordinator gets it with the same id.
+	let asked = ask(&office, &bobs).await?;
+	appoint(&office, Some(1)).await?;
+	let moved = state(&office, &asked.id).await?;
+	assert_eq!((&moved.to, moved.state), (&agent(&office, 1), AskState::Open));
+	assert_eq!(code(answer(&office, &office.worker(0), &asked).await), Some(ErrorCode::NotFound));
+	answer(&office, &office.worker(1), &asked).await?;
+
+	// Nobody answers in time, so a person does. The one who asks cannot answer themselves.
+	let (late, own) = (ask(&office, &bobs).await?, ask(&office, &office.person).await?);
+	let past = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(5);
+	for ask in [&late, &own] {
+		let key = format!("{id}/{}", ask.id);
+		guild.edit("asks", &key, |doc| doc["ask"]["escalates_at"] = past.to_string().into()).await?;
+		let field = mongodb::bson::doc! { "$set": { "i.late": past.as_millisecond() } };
+		let asks = guild.data().await?.collection::<mongodb::bson::Document>("asks");
+		asks.update_one(mongodb::bson::doc! { "_id": key }, field).await?;
+	}
+	let over = async || Ok(Some(state(&office, &late.id).await?).filter(|ask| ask.to == alice));
+	assert_eq!(until("it goes to a person", 30, over).await?.escalated_from, Some(agent(&office, 1)));
+	let over = async || Ok(Some(state(&office, &own.id).await?).filter(|ask| ask.state != AskState::Open));
+	assert_eq!(until("it ends", 30, over).await?.state, AskState::Canceled);
+	let entries = office.person.list_inbox(&InboxQuery::default()).await?.items;
+	assert!(entries.iter().any(|entry| entry.ask_id == Some(late.id.clone()) && entry.work_item_id.is_none()));
+	answer(&office, &office.person, &late).await?;
+
+	// A private coordinator answers its owner only.
+	share(&office, 1, AgentAccess::Owner).await?;
+	let asked = ask(&office, &bobs).await?;
+	assert_eq!((&asked.to, &asked.escalated_from), (&alice, &Some(agent(&office, 1))));
+	answer(&office, &office.person, &asked).await?;
+	share(&office, 1, AgentAccess::Workspace).await?;
+
+	// While it is switched off, a person stands in, but not for a question of their own.
+	let switch = async |enabled| {
+		let now = office.person.get_agent(id, &office.agents[1].id).await?.revision;
+		office.person.update_agent(id, &office.agents[1].id, now, &UpdateAgent { enabled }, &random()).await
+	};
+	switch(false).await?;
+	assert_eq!(code(ask(&office, &office.person).await), Some(ErrorCode::InvalidState));
+	let asked = ask(&office, &bobs).await?;
+	assert_eq!(asked.to, alice);
+	answer(&office, &office.person, &asked).await?;
+	switch(true).await?;
+
+	// Without a coordinator the open ones go to a person too.
+	let asked = ask(&office, &bobs).await?;
+	appoint(&office, None).await?;
+	assert_eq!(state(&office, &asked.id).await?.to, alice);
+	office.person.remove_member(id, &bob.subject).await?;
+	assert_eq!(state(&office, &asked.id).await?.state, AskState::Canceled, "whoever asked is gone");
+
+	appoint(&office, Some(1)).await?;
+	let asked = ask(&office, &office.person).await?;
+	change(&office, UpdateWorkspace { state: Some(Lifecycle::Archived), ..Default::default() }).await?;
+	assert_eq!(state(&office, &asked.id).await?.state, AskState::Canceled);
+	assert_eq!(code(ask(&office, &office.person).await), Some(ErrorCode::InvalidState));
+	guild.clean().await
+}

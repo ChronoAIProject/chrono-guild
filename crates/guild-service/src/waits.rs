@@ -88,7 +88,7 @@ pub async fn pause_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		WaitFor::Asks { ask_ids } => {
 			for (i, id) in ask_ids.iter().enumerate() {
 				let ask: Option<AskDoc> = cx.tx.get(&within(&cx.workspace_id(), id)).await?;
-				if ask.is_none_or(|d| d.ask.work_item_id != doc.item.id) {
+				if ask.is_none_or(|d| d.ask.work_item_id.as_ref() != Some(&doc.item.id)) {
 					return Err(Fault::field(format!("/until/ask_ids/{i}"), "is not an ask about this work item"));
 				}
 			}

@@ -29,17 +29,23 @@ pub async fn answer(machine: &Machine, agent: &Agent, id: &AgentId, ask: &AskId)
 		_ if asked.state != AskState::Open || asked.to != guild_client::contract::common::Party::Agent(id.clone()) => {
 			return Ok(());
 		}
+		AskBody::Question { .. } if asked.work_item_id.is_none() => AskKind::Overview,
 		AskBody::Question { .. } => AskKind::Question,
 		AskBody::Review { .. } => AskKind::Review,
 		AskBody::Routing { .. } => AskKind::Routing,
 		_ => return Ok(()),
 	};
-	let on = asked.work_item_id.as_str();
-	let read = |c: Client| async move { c.as_agent(id).get_work_item(workspace, on).await };
-	let item = machine.guild.settle(patience, read).await?;
-	let worktree = Worktree::new(machine.folder.look(ask), agent.repository.as_deref(), &item.id);
+	let item = match &asked.work_item_id {
+		Some(on) => {
+			let read = |c: Client| async move { c.as_agent(id).get_work_item(workspace, on.as_str()).await };
+			Some(machine.guild.settle(patience, read).await?)
+		}
+		None => None,
+	};
+	let name = asked.work_item_id.as_ref().map_or(ask.as_str(), |on| on.as_str());
+	let worktree = Worktree::new(machine.folder.look(ask), agent.repository.as_deref(), name);
 	worktree.look(&agent.base).await?;
-	let desk = Desk::new(id.clone(), workspace.clone(), item.id.clone(), Task::Answer(kind));
+	let desk = Desk::new(id.clone(), workspace.clone(), asked.work_item_id.clone(), Task::Answer(kind));
 	let voice = Voice::new();
 	let tools = machine.tools.open(desk.clone());
 	let looks = Agent { access: Access::Read, ..agent.clone() };
@@ -57,7 +63,7 @@ pub async fn answer(machine: &Machine, agent: &Agent, id: &AgentId, ask: &AskId)
 		Ok(mut program) => {
 			let mut stopping = machine.stopping.clone();
 			let decided = tokio::select! {
-				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, &item))) => {
+				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, item.as_ref()))) => {
 					decided.unwrap_or_else(|_| Err("the agent took too long".into()))
 				}
 				// The question stays open, and the next process finds it.
@@ -88,7 +94,7 @@ async fn decide(
 		let last = ended?;
 		match desk.take() {
 			Some(Decision::Answer(answer)) => return Ok(answer),
-			_ if kind == AskKind::Question && !last.trim().is_empty() => {
+			_ if matches!(kind, AskKind::Question | AskKind::Overview) && !last.trim().is_empty() => {
 				return Ok(Answer::Question { text: secrets::remove(last.trim()).chars().take(8000).collect() });
 			}
 			_ if reminded => return Err("the agent gave no answer".into()),

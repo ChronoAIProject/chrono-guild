@@ -146,12 +146,13 @@ impl Cx<'_> {
 	/// The reviewer is gone or too late. `false` if the escalation contact worked on it too, and a person
 	/// must decide.
 	pub async fn contact_reviews(&mut self, ask: &mut AskDoc) -> Result<bool, Fault> {
-		let mut doc = self.item(&ask.ask.work_item_id).await?;
+		let Some(on) = &ask.ask.work_item_id else { return Ok(true) };
+		let mut doc = self.item(on).await?;
 		let contact = Party::Member(self.workspace().workspace.escalation_contact.clone());
 		if self.may_review(&doc, &contact).await? {
 			return Ok(true);
 		}
-		self.cancel(&doc, ask).await?;
+		self.cancel(Some(&doc), ask).await?;
 		self.stop(&mut doc, Cause::NoReviewer, StopReason::NoReviewer, None).await?;
 		Ok(false)
 	}
@@ -161,7 +162,7 @@ impl Cx<'_> {
 		let asks: Vec<AskDoc> = self.tx.find(Query::default().is("item", doc.item.id.as_str())).await?;
 		for mut ask in asks.into_iter().filter(|ask| ask.ask.state == AskState::Open) {
 			if let AskBody::Review { run_id, .. } = ask.ask.body.clone() {
-				self.cancel(doc, &mut ask).await?;
+				self.cancel(Some(doc), &mut ask).await?;
 				return self.ask_reviewer(doc, run_id).await;
 			}
 		}
@@ -186,7 +187,7 @@ impl Cx<'_> {
 		}
 		self.add_usage(doc, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
-		self.answered(doc, &mut ask, answer).await?;
+		self.answered(Some(doc), &mut ask, answer).await?;
 		match verdict {
 			Verdict::Approve => self.go(doc, Cause::Approve, None).await?,
 			Verdict::RequestChanges => {

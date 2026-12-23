@@ -238,7 +238,9 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	for AskDoc { ask, .. } in cx.related(asked, &mut partial).await? {
 		debug_assert_eq!(ask.state, AskState::Open);
 		let row = TreeAsk { kind: ask_changed(&ask).kind, id: ask.id, to: ask.to };
-		asks.entry(ask.work_item_id).or_default().push(row);
+		if let Some(id) = ask.work_item_id {
+			asks.entry(id).or_default().push(row);
+		}
 	}
 	let mut runs: BTreeMap<WorkItemId, TreeRun> = BTreeMap::new();
 	let claimed: Vec<&str> = items.iter().filter(|item| item.fence.is_some()).map(|item| item.id.as_str()).collect();

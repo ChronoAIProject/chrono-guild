@@ -10,7 +10,6 @@ use std::{
 	time::Duration,
 };
 
-use guild_client::contract::ids::WorkItemId;
 use tokio::{
 	io::AsyncWriteExt,
 	process::Command,
@@ -155,7 +154,7 @@ async fn fetch(repository: &Path, base: &str) {
 }
 
 impl Worktree {
-	pub fn new(path: PathBuf, repository: Option<&Path>, item: &WorkItemId) -> Self {
+	pub fn new(path: PathBuf, repository: Option<&Path>, item: &str) -> Self {
 		Self { path, repository: repository.map(Into::into), branch: format!("guild/{item}") }
 	}
 
@@ -358,8 +357,8 @@ mod tests {
 			std::fs::write(repository.join("README.md"), "Hello\n").unwrap();
 			run(&repository, &["add", "."]).await;
 			run(&repository, &["commit", "--quiet", "-m", "Begin"]).await;
-			let item = "wrk_01kd0000000000000000000000".to_owned().try_into().unwrap();
-			let worktree = Worktree::new(folder.join("work"), Some(&repository), &item);
+			let item = "wrk_01kd0000000000000000000000";
+			let worktree = Worktree::new(folder.join("work"), Some(&repository), item);
 			worktree.open("HEAD").await.unwrap();
 			Self { folder, repository, worktree }
 		}
@@ -483,8 +482,8 @@ mod tests {
 		assert!(!place.worktree.path.exists());
 		assert_eq!(run(&place.repository, &["show", &format!("{}:late", place.worktree.branch)]).await, "late");
 		// Without a repository, nothing else has the files.
-		let item = "wrk_01kd0000000000000000000001".to_owned().try_into().unwrap();
-		let plain = Worktree::new(place.folder.join("plain"), None, &item);
+		let item = "wrk_01kd0000000000000000000001";
+		let plain = Worktree::new(place.folder.join("plain"), None, item);
 		plain.open("HEAD").await.unwrap();
 		std::fs::write(plain.path.join("made"), "x").unwrap();
 		plain.close("KEY-2").await.unwrap();
@@ -571,8 +570,8 @@ mod tests {
 		let link = format!("160000,{known},inner");
 		run(&place.repository, &["update-index", "--add", "--cacheinfo", &link]).await;
 		run(&place.repository, &["commit", "--quiet", "-m", "Use it"]).await;
-		let item = "wrk_01kd0000000000000000000002".to_owned().try_into().unwrap();
-		place.worktree = Worktree::new(place.folder.join("second"), Some(&place.repository), &item);
+		let item = "wrk_01kd0000000000000000000002";
+		place.worktree = Worktree::new(place.folder.join("second"), Some(&place.repository), item);
 		place.worktree.open("main").await.unwrap();
 		place.wants_all().await;
 		// Nobody has checked it out, and it stays on the branch.
@@ -597,8 +596,8 @@ mod tests {
 		let place = Place::new().await;
 		let (state, _lock) = Folder::open(&place.folder.join("state")).unwrap();
 		let ask = "ask_01kd0000000000000000000000".to_owned().try_into().unwrap();
-		let item = "wrk_01kd0000000000000000000000".to_owned().try_into().unwrap();
-		let look = Worktree::new(state.look(&ask), Some(&place.repository), &item);
+		let item = "wrk_01kd0000000000000000000000";
+		let look = Worktree::new(state.look(&ask), Some(&place.repository), item);
 		look.look("main").await.unwrap();
 		let count = async || worktrees(&place.repository).await.unwrap().len();
 		assert_eq!(count().await, 2);

@@ -105,12 +105,15 @@ impl Voice {
 		)
 	}
 
-	pub fn ask(&self, ask: &Ask, item: &WorkItem) -> String {
+	pub fn ask(&self, ask: &Ask, item: Option<&WorkItem>) -> String {
 		let what = match &ask.body {
 			AskBody::Review { .. } => {
 				"Review the result of this work item. Check it against the acceptance criteria. Then call `review`."
 			}
 			AskBody::Routing { .. } => "Choose who does this work item. Then call `route`.",
+			_ if item.is_none() => {
+				"You are the coordinator of this workspace. Answer this question about the workspace. Find out how things are with `overview`, `list_work` and `look`. Then call `answer`."
+			}
 			_ => "Answer this question. Then call `answer`.",
 		};
 		let from = match &ask.from {

@@ -78,7 +78,15 @@
           "$ref": "#/$defs/Revision"
         },
         "work_item_id": {
-          "$ref": "#/$defs/WorkItemId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkItemId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent for a question to the coordinator."
         },
         "kind": {
           "$ref": "#/$defs/AskKind"
@@ -128,7 +136,6 @@
       "required": [
         "id",
         "revision",
-        "work_item_id",
         "kind",
         "state",
         "from",

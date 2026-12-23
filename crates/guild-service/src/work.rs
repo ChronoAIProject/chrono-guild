@@ -324,7 +324,7 @@ impl Cx<'_> {
 	async fn close_rest(&mut self, doc: &ItemDoc, note: Option<String>) -> Result<(), Fault> {
 		let asks: Vec<AskDoc> = self.tx.find(Query::default().is("item", doc.item.id.as_str())).await?;
 		for mut ask in asks.into_iter().filter(|a| a.ask.state == AskState::Open) {
-			self.cancel(doc, &mut ask).await?;
+			self.cancel(Some(doc), &mut ask).await?;
 		}
 		let children = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
 		for child in self.tx.find::<ItemDoc>(children).await? {
@@ -443,7 +443,7 @@ impl Cx<'_> {
 		if not_before > self.now_ms() {
 			holds.push(Hold::NotBefore);
 		}
-		let used_up = self.used_up(doc).await?;
+		let used_up = self.used_up(Some(doc)).await?;
 		let spent = round.spent.get(&doc.item.root_id).copied().unwrap_or_default();
 		if used_up.is_some() || self.is_spent(doc, spent).await? {
 			holds.push(Hold::Limit);
@@ -942,7 +942,7 @@ impl Cx<'_> {
 		add(&mut item.usage.output_tokens, &mut run.usage.output_tokens, new.output_tokens);
 		add(&mut item.usage.spend_micros, &mut run.usage.spend_micros, new.spend_micros);
 		let spend = item.usage.spend_micros - before;
-		self.charge(&doc.item, 0, spend).await?;
+		self.charge(Some(&doc.item), 0, spend).await?;
 		if self.spent(doc).await? {
 			return Ok(Some(StopReason::SpendPerRoot));
 		}
@@ -1454,18 +1454,17 @@ impl Cx<'_> {
 			}
 		}
 		ask.ask.answered_by = Some(Party::Member(by.id.clone()));
-		self.answered(doc, &mut ask, answer).await?;
+		self.answered(Some(doc), &mut ask, answer).await?;
 		Ok(ask.ask)
 	}
 
-	pub async fn answered(&mut self, doc: &ItemDoc, ask: &mut AskDoc, answer: Answer) -> Result<(), Fault> {
+	pub async fn answered(&mut self, doc: Option<&ItemDoc>, ask: &mut AskDoc, answer: Answer) -> Result<(), Fault> {
 		ask.ask.state = AskState::Answered;
 		ask.ask.revision = next(ask.ask.revision);
 		ask.ask.answer = Some(answer);
 		ask.ask.answered_at = Some(self.time());
 		self.tx.put(ask).await?;
-		self.emit_about(doc, EventBody::AskAnswered(ask_changed(&ask.ask))).await?;
-		Ok(())
+		self.emit_ask(doc, &ask.ask, EventBody::AskAnswered).await
 	}
 
 	pub async fn ask(&mut self, id: &AskId) -> Result<AskDoc, Fault> {
@@ -1503,8 +1502,7 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: AnswerAsk = cx.body()?;
 	let ask = cx.ask(&cx.path_id("ask_id")?).await?;
-	let mut doc = cx.item(&ask.ask.work_item_id).await?;
-	if !cx.may_see(&who, &doc).await? {
+	if !cx.may_see_ask(&who, &ask.ask).await? {
 		return Err(not_found());
 	}
 	if who.party().as_ref() != Some(&ask.ask.to) {
@@ -1521,6 +1519,11 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			refuse(ErrorCode::AlreadyAnswered, "Someone was faster, or the work item closed.").current(&ask.ask.answer)
 		);
 	}
+	let Some(on) = &ask.ask.work_item_id else {
+		let ask = cx.answer_for_all(ask, wanted.answer, wanted.usage).await?;
+		return Reply::json(200, &ask);
+	};
+	let mut doc = cx.item(on).await?;
 	let options = match &ask.ask.body {
 		AskBody::Question { .. } => {
 			let ask = cx.answer_question(&mut doc, ask, wanted.answer, wanted.usage).await?;
@@ -1576,7 +1579,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let refusal = refuse(ErrorCode::NotClaimable, "This work item is not on offer to you.");
 		return Err(refusal.current(serde_json::json!({ "status": doc.item.status, "holds": doc.item.holds })));
 	}
-	if let Some(used) = cx.used_up(&doc).await? {
+	if let Some(used) = cx.used_up(Some(&doc)).await? {
 		// The sweep has not held it yet. This stores the hold.
 		cx.recheck.insert(crate::store::Doc::key(&doc));
 		cx.settle_all().await?;
@@ -1593,7 +1596,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		};
 		return Reply::json(409, &refusal.problem(&cx.call().request_id));
 	}
-	cx.charge(&doc.item, 1, 0).await?;
+	cx.charge(Some(&doc.item), 1, 0).await?;
 	let lease = matches!(party, Party::Agent(_)).then(|| wanted.lease_seconds.unwrap_or(DEFAULT_LEASE_SECONDS));
 	let run = Run {
 		id: cx.id(),

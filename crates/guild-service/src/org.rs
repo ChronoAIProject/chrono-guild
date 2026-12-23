@@ -425,6 +425,7 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		workspace_changed(cx, &fields).await?;
 		if wanted.state == Some(Lifecycle::Archived) {
 			end_all(cx).await?;
+			cx.withdraw_questions(None).await?;
 		}
 		if fields.contains(&"coordinator")
 			&& let Some(old) = had

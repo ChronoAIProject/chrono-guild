@@ -185,8 +185,8 @@ async fn approvals(State(product): Here, headers: HeaderMap) -> Result<Json<Vec<
 	let open = AskQuery { state: Some(AskState::Open), to_id: Some(shared.member.to_string()), ..Default::default() };
 	let mut found = vec![];
 	for ask in guild.list_asks(&shared.workspace, &open).await?.items {
-		if matches!(ask.body, AskBody::Review { .. }) {
-			let item = guild.get_work_item(&shared.workspace, ask.work_item_id.as_str()).await?;
+		if let (AskBody::Review { .. }, Some(on)) = (&ask.body, &ask.work_item_id) {
+			let item = guild.get_work_item(&shared.workspace, on.as_str()).await?;
 			let result = item.result.map(|result| result.summary).unwrap_or_default();
 			found.push(Approval { ask: ask.id, work: item.key, title: item.title, result });
 		}

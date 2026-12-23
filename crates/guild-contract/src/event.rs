@@ -164,7 +164,9 @@ pub struct BlockersChanged {
 pub struct AskChanged {
 	pub id: AskId,
 	pub revision: Revision,
-	pub work_item_id: WorkItemId,
+	/// Absent for a question to the coordinator.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub work_item_id: Option<WorkItemId>,
 	pub kind: AskKind,
 	pub state: AskState,
 	pub from: Actor,

@@ -9,7 +9,9 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use guild_client::contract::{ask::CreateAsk, common::*, ids::*, lifecycle::Status, runtime::Delivery, work::*};
+use guild_client::contract::{
+	ask::*, common::*, ids::*, lifecycle::Status, org::UpdateWorkspace, runtime::Delivery, work::*,
+};
 use serde_json::{Value, json};
 use support::*;
 use tokio::process::{Child, Command};
@@ -683,6 +685,41 @@ async fn a_stop_before_a_result_is_kept_does_not_lose_it() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_before_the_end_of_a_turn_is_read_does_not_lose_the_result() -> Outcome {
 	stop_after(&[json!(["sleep", 2]), json!(["say", "Nearly there"])], false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_coordinator_reads_the_team_and_all_work_before_it_answers() -> Outcome {
+	let setup = Setup::new().await?;
+	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
+	// The other agent works on it, so only a coordinator can read it.
+	let item = setup.give(1, json!([["sleep", 600]])).await?;
+	setup.reach(&item.id, Status::Working, 30).await?;
+	let appointed = UpdateWorkspace {
+		coordinator: Some(Some(setup.office.agents[0].id.clone())),
+		coordinator_reads_all: true,
+		..Default::default()
+	};
+	person.update_workspace(me, setup.office.workspace.revision, &appointed, &random()).await?;
+	let ask = async |tool: &str| -> Outcome<Value> {
+		let steps = json!([["tool", tool, {}], ["tool", "answer", { "text": format!("${tool}") }]]);
+		let ask = person.ask_coordinator(me, &AskCoordinator { text: steps.to_string() }, &random()).await?;
+		let done = until("the coordinator answers", 30, async || {
+			Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.state == AskState::Answered))
+		});
+		let Some(Answer::Question { text }) = done.await?.answer else { return Err("no answer".into()) };
+		Ok(serde_json::from_str(&text)?)
+	};
+	let team = ask("overview").await?;
+	assert_eq!(team["agents"][1]["works_on"][0]["work_item_id"], json!(item.id), "{team}");
+	let work = ask("list_work").await?;
+	assert_eq!(
+		(&work["work_items"][0]["work_item"], &work["work_items"][0]["status"]),
+		(&json!(item.id), &json!("working"))
+	);
+	person
+		.close_work_item(me, &item.id, &Close { outcome: CloseAs::Canceled, reason: "Done".into() }, &random())
+		.await?;
+	setup.clean().await
 }
 
 /// A crash while an agent answers a question.

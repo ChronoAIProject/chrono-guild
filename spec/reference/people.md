@@ -2,7 +2,7 @@
 
 # Set for people
 
-What a product needs that shows Guild to people, beyond the [core set](core.md). It has 30 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
+What a product needs that shows Guild to people, beyond the [core set](core.md). It has 31 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
 
 | Operation | Does | Rules and who may call |
 | --- | --- | --- |
@@ -28,6 +28,7 @@ What a product needs that shows Guild to people, beyond the [core set](core.md).
 | `listRunLog` | Read a run's log | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `streamRunLog` | Follow a run's log | The SSE `id` is the entry number. Its `event` is `log`. Reconnect with `Last-Event-ID`. The stream ends when the run does. `listRunLog` has the entries that come after that. Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `listAsks` | List asks | Workspace viewers and above. A connected runtime sees what its scopes allow. |
+| `askCoordinator` | Ask the coordinator about the workspace | For questions such as how things are. The ask belongs to no work item, and `answerAsk` answers it. An agent needs `workspace_read`, because the answer can tell about all work. The coordinator itself cannot ask. Each caller can have one such question open, and a workspace 20. Workspace members and above, and connected runtimes for an agent or for themselves. |
 | `listComments` | List comments, oldest first | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `createComment` | Add a comment | An agent may comment on work that it holds, that its department received while it leads it, or that has an ask for it. Workspace members and above, and connected runtimes for an agent or for themselves. |
 | `listTriggers` | List triggers | Workspace viewers and above. A connected runtime sees what its scopes allow. |

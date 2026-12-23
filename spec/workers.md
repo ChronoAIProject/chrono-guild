@@ -159,7 +159,7 @@ An agent that holds a work item can ask an agent or a person with `createAsk`. I
 
 At most 20 questions from agents can be open on one work item, and `max_asks` limits them over the whole tree. Beyond that, `createAsk` gets `409 limit_reached` and the run goes on. [Coordination](coordination.md#limits) says what to do then.
 
-When `ask.created` names one of your agents, read the ask with `getAsk` and answer with `answerAsk`.
+When `ask.created` names one of your agents, read the ask with `getAsk` and answer with `answerAsk`. If it has no `work_item_id`, it is a question to the [coordinator](coordination.md#the-coordinator) about the workspace. Then read what you need with `getTeam`, `listWorkItems` and `getWorkTree`.
 
 | `kind` | The agent should answer |
 | --- | --- |

@@ -31,7 +31,7 @@ impl Cx<'_> {
 		let ask = Ask {
 			id: self.id(),
 			revision: Revision(1),
-			work_item_id: doc.item.id.clone(),
+			work_item_id: Some(doc.item.id.clone()),
 			from: Actor::System,
 			to,
 			body,
@@ -47,18 +47,17 @@ impl Cx<'_> {
 		let stored = AskDoc { workspace_id: self.workspace_id(), ask: ask.clone(), line: None, outages_before_ms };
 		self.tx.put(&stored).await?;
 		if starts_agent {
-			self.charge(&doc.item, 1, 0).await?;
+			self.charge(Some(&doc.item), 1, 0).await?;
 		}
 		self.emit_about(doc, EventBody::AskCreated(ask_changed(&ask))).await?;
 		Ok(ask)
 	}
 
-	pub async fn cancel(&mut self, doc: &ItemDoc, ask: &mut AskDoc) -> Result<(), Fault> {
+	pub async fn cancel(&mut self, doc: Option<&ItemDoc>, ask: &mut AskDoc) -> Result<(), Fault> {
 		ask.ask.state = AskState::Canceled;
 		ask.ask.revision = next(ask.ask.revision);
 		self.tx.put(ask).await?;
-		self.emit_about(doc, EventBody::AskCanceled(ask_changed(&ask.ask))).await?;
-		Ok(())
+		self.emit_ask(doc, &ask.ask, EventBody::AskCanceled).await
 	}
 
 	/// Puts the ask to the person whom the workspace names for that.
@@ -66,14 +65,21 @@ impl Cx<'_> {
 		if matches!(ask.ask.body, AskBody::Review { .. }) && !self.contact_reviews(&mut ask).await? {
 			return Ok(());
 		}
-		let contact = Party::Member(self.workspace().workspace.escalation_contact.clone());
+		let contact = self.workspace().workspace.escalation_contact.clone();
+		if ask.ask.work_item_id.is_none() && ask.ask.from == Actor::Member(contact.clone()) {
+			// Nobody is left who could tell them.
+			return self.cancel(None, &mut ask).await;
+		}
+		let contact = Party::Member(contact);
 		ask.ask.escalated_from = Some(std::mem::replace(&mut ask.ask.to, contact));
 		ask.ask.escalates_at = None;
 		ask.ask.revision = next(ask.ask.revision);
 		self.tx.put(&ask).await?;
-		let doc = self.item(&ask.ask.work_item_id).await?;
-		self.emit_about(&doc, EventBody::AskEscalated(ask_changed(&ask.ask))).await?;
-		Ok(())
+		let doc = match &ask.ask.work_item_id {
+			Some(id) => Some(self.item(id).await?),
+			None => None,
+		};
+		self.emit_ask(doc.as_ref(), &ask.ask, EventBody::AskEscalated).await
 	}
 
 	/// The agent or person is gone and cannot answer any more.
@@ -81,16 +87,20 @@ impl Cx<'_> {
 		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", gone)).await? {
 			self.escalate(ask).await?;
 		}
-		Ok(())
+		self.withdraw_questions(Some(gone)).await
 	}
 
 	/// The agent's `access` changed, and does not allow some who wait for its answer.
 	pub async fn pass_on_asks_without_access(&mut self, agent: &Agent) -> Result<(), Fault> {
 		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", agent.id.as_str())).await? {
-			let doc = self.item(&ask.ask.work_item_id).await?;
-			let allowed = match &ask.ask.from {
-				Actor::System => self.may_do(agent, &doc).await?,
-				from => self.may_start(agent, from, &doc.item.originator).await?,
+			let doc = match &ask.ask.work_item_id {
+				Some(id) => Some(self.item(id).await?),
+				None => None,
+			};
+			let allowed = match (&ask.ask.from, &doc) {
+				(from, None) => self.may_ask(agent, from).await?,
+				(Actor::System, Some(doc)) => self.may_do(agent, doc).await?,
+				(from, Some(doc)) => self.may_start(agent, from, &doc.item.originator).await?,
 			};
 			if !allowed {
 				self.escalate(ask).await?;
@@ -126,7 +136,7 @@ impl Cx<'_> {
 		total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
 		total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
 		total.spend_micros = total.spend_micros.saturating_add(usage.spend_micros);
-		self.charge(&doc.item, 0, usage.spend_micros).await?;
+		self.charge(Some(&doc.item), 0, usage.spend_micros).await?;
 		// A run on this work item goes on. Queued work under the root waits.
 		if self.spent(doc).await? {
 			self.hold_tree(doc).await?;
@@ -146,7 +156,7 @@ impl Cx<'_> {
 		}
 		self.add_usage(doc, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
-		self.answered(doc, &mut ask, answer).await?;
+		self.answered(Some(doc), &mut ask, answer).await?;
 		self.look_at_wait(doc).await?;
 		Ok(ask.ask)
 	}
@@ -200,7 +210,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 	};
 	let starts_agent = matches!(wanted.to, Party::Agent(_));
-	if starts_agent && let Some(used) = cx.used_up(&doc).await? {
+	if starts_agent && let Some(used) = cx.used_up(Some(&doc)).await? {
 		// People heard of it when the limit was reached.
 		let refusal = Fault::Refused(at_limit("No more agents can start in this period.", used.reason));
 		return Err(refusal.current(serde_json::json!({ "resets_at": used.resets_at() })));
@@ -228,7 +238,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let ask = Ask {
 		id: cx.id(),
 		revision: Revision(1),
-		work_item_id: doc.item.id.clone(),
+		work_item_id: Some(doc.item.id.clone()),
 		from: who.actor(),
 		to: wanted.to,
 		body: AskBody::Question { text: wanted.text, choices: wanted.choices },
@@ -243,7 +253,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let outages_before_ms = crate::outage::read(cx).await?.total_ms();
 	cx.tx.put(&AskDoc { workspace_id: cx.workspace_id(), ask: ask.clone(), line, outages_before_ms }).await?;
 	if starts_agent {
-		cx.charge(&doc.item, 1, 0).await?;
+		cx.charge(Some(&doc.item), 1, 0).await?;
 	}
 	cx.emit_about(&doc, EventBody::AskCreated(ask_changed(&ask))).await?;
 	Reply::json(201, &ask)
@@ -252,7 +262,8 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let mut ask = cx.ask(&cx.path_id("ask_id")?).await?;
-	let mut doc = cx.item(&ask.ask.work_item_id).await?;
+	let Some(on) = &ask.ask.work_item_id else { return cx.withdraw_question(&who, ask).await };
+	let mut doc = cx.item(on).await?;
 	if !cx.may_see(&who, &doc).await? {
 		return Err(not_found());
 	}
@@ -273,7 +284,7 @@ pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !matches!(ask.ask.body, AskBody::Question { .. }) || ask.ask.state != AskState::Open {
 		return Err(refuse(ErrorCode::InvalidState, "Only an open question can be withdrawn.").current(ask.ask.state));
 	}
-	cx.cancel(&doc, &mut ask).await?;
+	cx.cancel(Some(&doc), &mut ask).await?;
 	cx.look_at_wait(&mut doc).await?;
 	Reply::json(200, &ask.ask)
 }
@@ -281,16 +292,19 @@ pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn get_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let ask = cx.ask(&cx.path_id("ask_id")?).await?.ask;
-	let item = cx.item(&ask.work_item_id).await?;
-	if cx.may_see(&who, &item).await? { Reply::json(200, &ask) } else { Err(not_found()) }
+	if cx.may_see_ask(&who, &ask).await? { Reply::json(200, &ask) } else { Err(not_found()) }
 }
 
 pub async fn list_asks(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let query: AskQuery = cx.query()?;
-	let mut find = Query::default().is("workspace", cx.workspace_id().as_str());
-	let filters =
-		[("state", query.state.map(word)), ("item", query.work_item_id.map(String::from)), ("to", query.to_id)];
+	let workspace = cx.workspace_id().to_string();
+	if query.to_coordinator && query.work_item_id.is_some() {
+		return Err(Fault::field("work_item_id", "does not go with `to_coordinator`"));
+	}
+	let about = if query.to_coordinator { Some(workspace.clone()) } else { query.work_item_id.map(String::from) };
+	let mut find = Query::default().is("workspace", workspace);
+	let filters = [("state", query.state.map(word)), ("item", about), ("to", query.to_id)];
 	for (field, value) in filters {
 		if let Some(value) = value {
 			find = find.is(field, value);
@@ -299,12 +313,12 @@ pub async fn list_asks(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut pages = Pages::new(find, query.limit, query.cursor)?;
 	let mut seen = BTreeMap::new();
 	while let Some(AskDoc { ask, .. }) = pages.next(cx).await? {
-		let may_see = match seen.get(ask.work_item_id.as_str()) {
-			Some(known) => *known,
-			None => {
-				let item = cx.item(&ask.work_item_id).await?;
-				let may_see = cx.may_see(&who, &item).await?;
-				seen.insert(ask.work_item_id.to_string(), may_see);
+		let may_see = match ask.work_item_id.as_ref().map(|id| (id, seen.get(id).copied())) {
+			None => query.to_coordinator && cx.may_see_ask(&who, &ask).await?,
+			Some((_, Some(known))) => known,
+			Some((id, None)) => {
+				let may_see = cx.may_see_ask(&who, &ask).await?;
+				seen.insert(id.clone(), may_see);
 				may_see
 			}
 		};

@@ -1565,6 +1565,18 @@ async fn a_coordinator_routes_and_reads(kit: Arc<Kit>) -> Outcome {
 	ensure!(item.department_id == Some(department.id), "the work is in {:?}", item.department_id);
 	office.desk.client.as_agent(&second.id).claim_work_item(id, &item.id, &claim(), &key()).await?;
 
+	let ask = person.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &key()).await?;
+	ensure!(ask.to == Party::Agent(office.agent.id.clone()), "someone else was asked: {ask:?}");
+	ensure!(ask.work_item_id.is_none(), "a question about everything names a work item: {ask:?}");
+	let old = AskQuery { state: Some(AskState::Open), ..Default::default() };
+	let listed = person.list_asks(id, &old).await?.items;
+	ensure!(listed.iter().all(|found| found.id != ask.id), "a list without `to_coordinator` has the question");
+	let listed = coordinator.list_asks(id, &AskQuery { to_coordinator: true, ..old }).await?.items;
+	ensure!(listed.iter().any(|found| found.id == ask.id), "the coordinator cannot find the question");
+	let answer = AnswerAsk { answer: Answer::Question { text: "All is well".into() }, usage: None };
+	let done = coordinator.answer_ask(id, &ask.id, &answer, &key()).await?;
+	ensure!(done.state == AskState::Answered, "after the answer it is {:?}", done.state);
+
 	person.update_workspace(id, now.revision, &appoint(None, false), &key()).await?;
 	let after = coordinator.get_work_item(id, foreign.id.as_str()).await;
 	refused("a read by a former coordinator", after, E::NotFound)

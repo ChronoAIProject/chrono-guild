@@ -84,8 +84,7 @@ impl Cx<'_> {
 
 	async fn tell_of_ask(&mut self, ask: &AskChanged) -> Result<(), Fault> {
 		let Party::Member(id) = &ask.to else { return Ok(()) };
-		let about =
-			About { work_item_id: Some(ask.work_item_id.clone()), ask_id: Some(ask.id.clone()), runtime_id: None };
+		let about = About { work_item_id: ask.work_item_id.clone(), ask_id: Some(ask.id.clone()), runtime_id: None };
 		self.tell(id, InboxReason::Ask, about).await
 	}
 

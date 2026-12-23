@@ -283,7 +283,8 @@ impl Runner {
 			}
 			EventBody::AskAnswered(ask) => {
 				let asked = |active: &Active| {
-					ask.from == Actor::Agent(active.agent.clone()) && active.work_item == ask.work_item_id
+					ask.from == Actor::Agent(active.agent.clone())
+						&& Some(&active.work_item) == ask.work_item_id.as_ref()
 				};
 				self.tell(asked, News::Answer(ask.id.clone()));
 			}
@@ -372,6 +373,12 @@ impl Runner {
 			limit: Some(50),
 			..Default::default()
 		};
+		let read = |c: Client| async move { c.as_agent(agent).list_asks(workspace, query).await };
+		for ask in self.machine.guild.settle(patience, read).await?.items {
+			self.answer(agent, &ask.id);
+		}
+		// A list leaves out what the coordinator is asked, unless it is wanted.
+		let query = &guild_client::contract::ask::AskQuery { to_coordinator: true, ..query.clone() };
 		let read = |c: Client| async move { c.as_agent(agent).list_asks(workspace, query).await };
 		for ask in self.machine.guild.settle(patience, read).await?.items {
 			self.answer(agent, &ask.id);
@@ -529,7 +536,7 @@ impl Runner {
 			let path = self.machine.folder.work(item, repository.as_deref());
 			// A run on it ends first.
 			let _alone = self.machine.folders.lock(&path).await;
-			if let Err(error) = Worktree::new(path, repository.as_deref(), item).close(key).await {
+			if let Err(error) = Worktree::new(path, repository.as_deref(), item.as_str()).close(key).await {
 				tracing::warn!(work_item = %item, %error, "the folder stays");
 			}
 		}

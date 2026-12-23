@@ -138,6 +138,21 @@ impl Cx<'_> {
 		Ok(giver.may_start(agent, &departments) && originator.may_start(agent, &departments))
 	}
 
+	/// Whether the agent's `access` allows this person or agent to ask it something for themselves.
+	pub async fn may_ask(&mut self, agent: &Agent, by: &Actor) -> Result<bool, Fault> {
+		let person = match by {
+			Actor::Member(id) => id.clone(),
+			Actor::Agent(id) => match self.agent(id).await?.agent.owner {
+				AgentOwner::Member(id) => id,
+				AgentOwner::Workspace => {
+					return Ok(Giver::Workspace.may_start(agent, &[]));
+				}
+			},
+			Actor::Runtime(_) | Actor::Trigger(_) | Actor::System => return Ok(false),
+		};
+		self.may_start(agent, by, &person).await
+	}
+
 	/// The same for work that was given already.
 	pub async fn may_do(&mut self, agent: &Agent, doc: &ItemDoc) -> Result<bool, Fault> {
 		let by = doc.given_by.clone().unwrap_or(Actor::System);

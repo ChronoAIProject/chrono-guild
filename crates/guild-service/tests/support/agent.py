@@ -174,7 +174,7 @@ if not CODEX:
 	send({"type": "system", "subtype": "init", "session_id": session})
 # Without the work it could only guess, so a text that does not say it ends the program here.
 found = told(hear())
-goal = found["work_item"]["goal"]
+goal = found.get("work_item", {}).get("goal", "")
 if "ask" in found:
 	body = found["ask"]["body"]
 	goal = json.dumps(json.loads(goal)["review"][body["round"] - 1]) if "round" in body else body["text"]

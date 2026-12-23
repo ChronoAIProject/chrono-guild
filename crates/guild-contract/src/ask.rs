@@ -173,7 +173,9 @@ pub enum AskState {
 pub struct Ask {
 	pub id: AskId,
 	pub revision: Revision,
-	pub work_item_id: WorkItemId,
+	/// Absent for a question to the coordinator, which is about the workspace as a whole.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub work_item_id: Option<WorkItemId>,
 	pub from: Actor,
 	pub to: Party,
 	pub body: AskBody,
@@ -209,6 +211,14 @@ pub struct CreateAsk {
 	pub escalate_after_seconds: Option<u32>,
 }
 
+/// A question to the coordinator about the workspace as a whole, for example how things are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskCoordinator {
+	#[schemars(length(min = 1, max = 20000))]
+	pub text: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AnswerAsk {
@@ -225,6 +235,9 @@ pub struct AskQuery {
 	pub work_item_id: Option<WorkItemId>,
 	/// The agent or member the ask is put to.
 	pub to_id: Option<String>,
+	/// True for the questions to the coordinator, which belong to no work item. They are left out otherwise.
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	pub to_coordinator: bool,
 	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
 	pub limit: Option<u32>,
 	#[schemars(length(max = 512))]

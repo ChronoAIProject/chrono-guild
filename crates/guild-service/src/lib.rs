@@ -30,6 +30,7 @@ pub mod nyxid;
 mod org;
 mod outage;
 mod plan;
+mod questions;
 mod reindex;
 mod retention;
 mod review;

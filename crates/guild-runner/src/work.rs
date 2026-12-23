@@ -124,7 +124,7 @@ pub async fn work(
 		Lease::keep(machine.guild.clone(), run.agent.clone(), run.held.clone(), seconds, claimed, ended.clone());
 	lease.say(|said| said.usage = run.used);
 	let path = machine.folder.work(&item_id, agent.repository.as_deref());
-	let worktree = Worktree::new(path, agent.repository.as_deref(), &item_id);
+	let worktree = Worktree::new(path, agent.repository.as_deref(), item_id.as_str());
 	let begin = async {
 		let item = match &run.briefing {
 			Some(briefing) if !again => briefing.work_item.clone(),
@@ -162,7 +162,7 @@ pub async fn work(
 			return Err(error);
 		}
 	};
-	let desk = Desk::new(run.agent.clone(), id, item_id, Task::Work(run.held.clone()));
+	let desk = Desk::new(run.agent.clone(), id, Some(item_id), Task::Work(run.held.clone()));
 	let mut working = Working {
 		machine,
 		agent,

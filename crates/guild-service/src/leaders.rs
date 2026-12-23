@@ -55,10 +55,12 @@ impl Cx<'_> {
 			Party::Agent(id) => id,
 		};
 		let agent = self.agent(id).await?.agent;
-		if !agent.enabled || agent.state != AgentState::Active || !self.can_work(&agent).await? {
-			return Ok(false);
-		}
-		self.may_do(&agent, doc).await
+		Ok(self.is_there(&agent).await? && self.may_do(&agent, doc).await?)
+	}
+
+	/// Whether the agent can hear of something now.
+	pub async fn is_there(&mut self, agent: &Agent) -> Result<bool, Fault> {
+		Ok(agent.enabled && agent.state == AgentState::Active && self.can_work(agent).await?)
 	}
 
 	/// Asks who should do the work. Settling calls this when nothing else holds it.
@@ -90,7 +92,7 @@ impl Cx<'_> {
 		let Some(id) = doc.route_ask.take() else { return Ok(()) };
 		let mut ask = self.ask(&id).await?;
 		if ask.ask.state == AskState::Open {
-			self.cancel(doc, &mut ask).await?;
+			self.cancel(Some(doc), &mut ask).await?;
 		}
 		Ok(())
 	}
@@ -160,7 +162,7 @@ impl Cx<'_> {
 		self.may_give_as(who, doc, &assignee, "/answer/assignee/id").await?;
 		self.add_usage(doc, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
-		self.answered(doc, &mut ask, answer).await?;
+		self.answered(Some(doc), &mut ask, answer).await?;
 		doc.route_ask = None;
 		self.give(doc, Some(assignee), note).await?;
 		Ok(ask.ask)
@@ -171,7 +173,11 @@ impl Cx<'_> {
 	pub async fn new_coordinator(&mut self, old: &AgentId) -> Result<(), Fault> {
 		let another = self.workspace().workspace.coordinator.is_some();
 		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", old.as_str())).await? {
-			let mut doc = self.item(&ask.ask.work_item_id).await?;
+			let Some(on) = &ask.ask.work_item_id else {
+				self.ask_new_coordinator(ask).await?;
+				continue;
+			};
+			let mut doc = self.item(on).await?;
 			match ask.ask.body {
 				AskBody::Routing { .. } if doc.item.assignee.is_none() => {}
 				// It stood in for a leader.

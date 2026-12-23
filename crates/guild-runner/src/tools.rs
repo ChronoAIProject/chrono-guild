@@ -16,7 +16,7 @@ use axum::{
 };
 use guild_client::{
 	Client, Held,
-	contract::{ask::*, common::*, ids::*, work::*},
+	contract::{ask::*, common::*, ids::*, lifecycle::Status, work::*},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -55,6 +55,8 @@ pub enum Task {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AskKind {
 	Question,
+	/// About the workspace as a whole.
+	Overview,
 	Review,
 	Routing,
 }
@@ -63,7 +65,8 @@ pub enum AskKind {
 pub struct Desk {
 	pub agent: AgentId,
 	pub workspace: WorkspaceId,
-	pub work_item: WorkItemId,
+	/// None for a question about the workspace as a whole.
+	pub work_item: Option<WorkItemId>,
 	pub task: Task,
 	decision: Mutex<Option<Decision>>,
 	/// The keys of calls that nobody knows the outcome of, by what they said.
@@ -71,7 +74,7 @@ pub struct Desk {
 }
 
 impl Desk {
-	pub fn new(agent: AgentId, workspace: WorkspaceId, work_item: WorkItemId, task: Task) -> Arc<Self> {
+	pub fn new(agent: AgentId, workspace: WorkspaceId, work_item: Option<WorkItemId>, task: Task) -> Arc<Self> {
 		Arc::new(Self { agent, workspace, work_item, task, decision: Mutex::default(), open: Mutex::default() })
 	}
 
@@ -172,6 +175,10 @@ fn text(description: &str) -> Value {
 	json!({ "type": "string", "description": description })
 }
 
+fn answer() -> Value {
+	tool("answer", "Answer the question.", json!({ "text": text("The answer") }), &["text"])
+}
+
 fn offered(task: &Task) -> Vec<Value> {
 	let who = "An id that begins with `agt_`, `mem_` or `dep_`. `directory` lists them";
 	let mut tools = vec![
@@ -254,12 +261,28 @@ fn offered(task: &Task) -> Vec<Value> {
 				&["name", "uri"],
 			),
 		]),
-		Task::Answer(AskKind::Question) => tools.push(tool(
-			"answer",
-			"Answer the question.",
-			json!({ "text": text("The answer") }),
-			&["text"],
-		)),
+		Task::Answer(AskKind::Question) => tools.push(answer()),
+		Task::Answer(AskKind::Overview) => tools.extend([
+			answer(),
+			tool(
+				"overview",
+				"List the departments and agents with what they work on now and what they are asked.",
+				json!({ "next": text("`next_cursor` of the last call, if there was one") }),
+				&[],
+			),
+			tool(
+				"list_work",
+				"List the work items of the workspace with their status.",
+				json!({
+					"status": {
+						"enum": ["backlog", "queued", "working", "waiting", "in_review", "completed", "failed", "canceled"],
+						"description": "Leave it out for all",
+					},
+					"next": text("`next` of the last call, if there was one"),
+				}),
+				&[],
+			),
+		]),
 		Task::Answer(AskKind::Review) => tools.push(tool(
 			"review",
 			"Accept the result, or send it back.",
@@ -305,6 +328,8 @@ struct Fields {
 	#[serde(default)]
 	approve: bool,
 	feedback: Option<String>,
+	status: Option<Status>,
+	next: Option<String>,
 }
 
 fn given(value: Option<String>, name: &str) -> Result<String, Failure> {
@@ -362,7 +387,8 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 		return Err(format!("there is no tool `{name}` here").into());
 	}
 	let f = given_fields;
-	let (id, item) = (&desk.workspace, &desk.work_item);
+	let id = &desk.workspace;
+	let own = || desk.work_item.as_ref().ok_or("`work_item` is missing");
 	// The program waits for the answer, so not for long.
 	let patience = Duration::from_secs(60);
 	match name {
@@ -397,6 +423,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 				choices: clean(f.choices),
 				escalate_after_seconds: None,
 			};
+			let item = own()?;
 			let ask = guild
 				.settle(patience, |c: Client| async move { desk.client(c).create_ask(id, item, body, key).await })
 				.await?;
@@ -404,7 +431,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 		}
 		"give_work" => {
 			let body = &part(
-				item,
+				own()?,
 				given(f.title, "title")?,
 				given(f.goal, "goal")?,
 				clean(f.acceptance_criteria),
@@ -417,7 +444,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 		}
 		"send_message" => {
 			let to = if f.work_item.is_some() { Recipient::Worker } else { Recipient::Requester };
-			let at = f.work_item.as_ref().unwrap_or(item);
+			let at = f.work_item.as_ref().map_or_else(own, Ok)?;
 			let body = &SendGuidance { text: given(f.text, "text")?, to, restart: false };
 			guild
 				.settle(patience, |c: Client| async move { desk.client(c).send_guidance(id, at, body, key).await })
@@ -425,6 +452,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			Ok("Sent.".into())
 		}
 		"comment" => {
+			let item = own()?;
 			let body = &CreateComment { text: given(f.text, "text")?, reply_to: None, mentions: vec![] };
 			guild
 				.settle(patience, |c: Client| async move { desk.client(c).create_comment(id, item, body, key).await })
@@ -432,6 +460,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			Ok("Added.".into())
 		}
 		"add_artifact" => {
+			let item = own()?;
 			let body = &NewArtifact {
 				name: given(f.name, "name")?,
 				uri: given(f.uri, "uri")?,
@@ -446,7 +475,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			Ok("Added.".into())
 		}
 		"look" => {
-			let at = f.work_item.as_ref().unwrap_or(item);
+			let at = f.work_item.as_ref().map_or_else(own, Ok)?;
 			let found = guild
 				.settle(patience, |c: Client| async move { desk.client(c).get_work_item(id, at.as_str()).await })
 				.await?;
@@ -455,6 +484,23 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 				.settle(patience, |c: Client| async move { desk.client(c).list_comments(id, at, query).await })
 				.await?;
 			Ok(json!({ "work_item": found, "comments": comments.items }))
+		}
+		"overview" => {
+			let query = &PageQuery { limit: Some(100), cursor: f.next };
+			Ok(json!(
+				guild.settle(patience, |c: Client| async move { desk.client(c).get_team(id, query).await }).await?
+			))
+		}
+		"list_work" => {
+			let query = &WorkItemQuery { status: f.status, cursor: f.next, limit: Some(50), ..Default::default() };
+			let found = guild
+				.settle(patience, |c: Client| async move { desk.client(c).list_work_items(id, query).await })
+				.await?;
+			let short = found.items.iter().map(|item| {
+				json!({ "work_item": item.id, "key": item.key, "title": item.title, "status": item.status, "holds": item.holds,
+					"parent": item.parent_id, "assignee": item.assignee, "due_at": item.due_at, "updated_at": item.updated_at })
+			});
+			Ok(json!({ "work_items": short.collect::<Vec<_>>(), "next": found.next_cursor }))
 		}
 		"directory" => directory(guild, desk).await,
 		_ => unreachable!("only offered tools come here"),

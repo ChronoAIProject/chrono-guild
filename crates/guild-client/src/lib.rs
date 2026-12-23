@@ -849,6 +849,16 @@ impl Client {
 		self.call("createAsk", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
 	}
 
+	/// Its answer comes with `ask.answered`, or read it with [`Client::get_ask`].
+	pub async fn ask_coordinator(
+		&self,
+		id: &WorkspaceId,
+		body: &guild_contract::ask::AskCoordinator,
+		key: &str,
+	) -> Reply<Ask> {
+		self.call("askCoordinator", &[id.as_str()]).body(body).key(key).json().await
+	}
+
 	pub async fn list_asks(&self, id: &WorkspaceId, query: &AskQuery) -> Reply<Page<Ask>> {
 		self.call("listAsks", &[id.as_str()]).query(query).json().await
 	}

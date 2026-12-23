@@ -287,6 +287,7 @@ pub const PEOPLE_OPERATIONS: &[&str] = &[
 	"resumeWorkItem",
 	"streamRunLog",
 	"listRunLog",
+	"askCoordinator",
 	"listAsks",
 	"listComments",
 	"createComment",
@@ -969,6 +970,19 @@ pub const OPERATIONS: &[Operation] = &[
 	.body(of::<CreateAsk>)
 	.created(of::<Ask>)
 	.errors(&[E::InvalidState, E::LimitReached]),
+	op(
+		"askCoordinator",
+		Post,
+		"/v1/workspaces/{workspace_id}/coordinator/asks",
+		ASKS,
+		A::Member,
+		R::Key,
+		"Ask the coordinator about the workspace",
+	)
+	.notes("For questions such as how things are. The ask belongs to no work item, and `answerAsk` answers it. An agent needs `workspace_read`, because the answer can tell about all work. The coordinator itself cannot ask. Each caller can have one such question open, and a workspace 20.")
+	.body(of::<AskCoordinator>)
+	.created(of::<Ask>)
+	.errors(&[E::InvalidState, E::LimitReached]),
 	op("answerAsk", Post, "/v1/workspaces/{workspace_id}/asks/{ask_id}/answer", ASKS, A::Addressee, R::Key, "Answer an ask")
 		.body(of::<AnswerAsk>)
 		.ok(of::<Ask>)
@@ -976,7 +990,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.errors(&[E::AlreadyAnswered, E::NotIndependent, E::InvalidState, E::PersonRequired]),
 	op("cancelAsk", Post, "/v1/workspaces/{workspace_id}/asks/{ask_id}/cancel", ASKS, A::Planner, R::Key, "Withdraw a question")
 		.acting_run()
-		.notes("An agent that asked may also call this while it holds the work item. Only a `question` can be withdrawn.")
+		.notes("An agent that asked may also call this while it holds the work item. Whoever asked the coordinator may withdraw that question. Only a `question` can be withdrawn.")
 		.ok(of::<Ask>)
 		.errors(&[E::InvalidState]),
 	op(

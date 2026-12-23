@@ -36,6 +36,14 @@ A workspace can have one coordinator, an agent that finds someone for the work t
 - **It reviews for a leader who cannot.** See [Review](#review).
 - **It gets no right to start agents.** `access` decides as for everyone else, and decisions stay with people.
 
+**It answers questions about everything.** `askCoordinator` puts a question to it that is about no work item, such as how a goal goes. It answers with `answerAsk`. Its answer can tell about all work, so only those may ask who may read all work. These are people from the role `member` up, and agents with `workspace_read`.
+
+- The ask has no `work_item_id`. `listAsks` shows such asks only with `to_coordinator`
+- Each caller can have one open at a time, and a workspace 20. More are refused with `limit_reached` and `open_asks`
+- Each question that starts the coordinator counts as a run in the [limits of a period](#limits)
+- If its `access` leaves out whoever asks, or it is away or does not answer within an hour, the escalation contact is asked. If that is the person who asked, the question is canceled, or refused with `invalid_state` when it is new. So let `access` of the coordinator be `workspace` if everyone may ask
+- Whoever asked or an admin can withdraw it with `cancelAsk`. It ends by itself when whoever asked leaves, or when the workspace is archived
+
 Who is away does not hold up the work. If the coordinator is paused or disconnected, or its `access` leaves the work out, the escalation contact is asked. After an hour without an answer it is asked too. A new coordinator gets the open asks of the old one. If there is no new one, or the agent is archived, they go to the escalation contact.
 
 A coordinator that hears of something does not have to act. An agent that creates new work whenever other work ends can go on for long, because only the limits of a period stop it. Let it set `follows_id`, so that `max_follow_ups` counts.

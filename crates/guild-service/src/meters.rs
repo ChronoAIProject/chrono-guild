@@ -254,10 +254,10 @@ impl Cx<'_> {
 	}
 
 	/// The workspace, and the departments and limited work items that this one is in or below.
-	async fn scopes(&mut self, item: &WorkItem) -> Result<Vec<Scope>, Fault> {
+	async fn scopes(&mut self, item: Option<&WorkItem>) -> Result<Vec<Scope>, Fault> {
 		let period = self.period_ms();
 		let mut scopes = self.common_scopes();
-		let mut at = Some(item.clone());
+		let mut at = item.cloned();
 		while let Some(item) = at {
 			if let Some(id) =
 				item.department_id.clone().filter(|id| scopes.iter().all(|scope| scope.key != id.as_str()))
@@ -298,8 +298,9 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	/// Counts a new run, an ask that starts an agent, or reported spend.
-	pub async fn charge(&mut self, item: &WorkItem, runs: u64, spend: u64) -> Result<(), Fault> {
+	/// Counts a new run, an ask that starts an agent, or reported spend. A question to the coordinator is for
+	/// no work item.
+	pub async fn charge(&mut self, item: Option<&WorkItem>, runs: u64, spend: u64) -> Result<(), Fault> {
 		if runs == 0 && spend == 0 {
 			return Ok(());
 		}
@@ -349,15 +350,17 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	/// Whether a limit on the period keeps the work item from starting now.
-	pub async fn used_up(&mut self, doc: &ItemDoc) -> Result<Option<UsedUp>, Fault> {
+	/// Whether a limit on the period keeps the work item from starting now, or a question to the coordinator.
+	pub async fn used_up(&mut self, doc: Option<&ItemDoc>) -> Result<Option<UsedUp>, Fault> {
 		let now = self.now_ms();
 		let mut found: Option<UsedUp> = None;
-		for scope in self.scopes(&doc.item).await? {
+		for scope in self.scopes(doc.map(|doc| &doc.item)).await? {
 			let meter = self.meter(&scope.key).await?;
 			let period = scope.period_ms;
 			for kind in Kind::ALL {
-				let Some(most) = scope.most_for(kind, doc) else { continue };
+				let Some(most) = doc.map_or_else(|| scope.most(kind), |doc| scope.most_for(kind, doc)) else {
+					continue;
+				};
 				if meter.used(kind, now, period) < most {
 					continue;
 				}
@@ -374,7 +377,7 @@ impl Cx<'_> {
 	/// The limit, if the spend of the period or the day is used up for this work item.
 	pub async fn period_spent(&mut self, doc: &ItemDoc) -> Result<Option<StopReason>, Fault> {
 		let now = self.now_ms();
-		for scope in self.scopes(&doc.item).await? {
+		for scope in self.scopes(Some(&doc.item)).await? {
 			let Some(most) = scope.most_for(Kind::Spend, doc) else { continue };
 			if self.meter(&scope.key).await?.used(Kind::Spend, now, scope.period_ms) >= most {
 				return Ok(Some(Kind::Spend.reason(scope.daily)));

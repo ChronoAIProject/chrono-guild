@@ -99,7 +99,9 @@ pub fn is_about(body: &EventBody, item: &WorkItemId) -> bool {
 		B::WorkItemMoved(e) => &e.work_item.id,
 		B::WorkItemBlockersChanged(e) => &e.work_item.id,
 		B::RunProgressedEvent(e) => &e.work_item_id,
-		B::AskCreated(e) | B::AskAnswered(e) | B::AskCanceled(e) | B::AskEscalated(e) => &e.work_item_id,
+		B::AskCreated(e) | B::AskAnswered(e) | B::AskCanceled(e) | B::AskEscalated(e) => {
+			return e.work_item_id.as_ref() == Some(item);
+		}
 		B::GuidanceSent(e) | B::GuidanceTaken(e) => &e.work_item_id,
 		B::CommentCreated(e) => &e.work_item_id,
 		B::ArtifactCreated(e) => &e.work_item_id,
