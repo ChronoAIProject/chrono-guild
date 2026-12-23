@@ -1,8 +1,8 @@
 # 10. Keep held work going while MongoDB is away
 
-**State.** Parts 1 and 2 and the outbox of part 3 are built. Part 4 is not. Part 2 is off until `GUILD_VALKEY_COPIES` says how many replicas the Valkey server has.
+**State.** Parts 1 and 2 and the outbox of part 3 are built. Part 4 was measured and decided against. Part 2 is off until `GUILD_VALKEY_COPIES` says how many replicas the Valkey server has.
 
-**Decision.** MongoDB stays the only authority. When it does not answer, Guild ends no run, starts no run and confirms no result. It can still tell a worker that its run goes on, from a copy in Valkey, and only while every replica agrees that MongoDB is away. Workers keep their results on their own side and send them again. Events reach readers through a short stream in Valkey that MongoDB can always fill again.
+**Decision.** MongoDB stays the only authority. When it does not answer, Guild ends no run, starts no run and confirms no result. It can still tell a worker that its run goes on, from a copy in Valkey, and only while every replica agrees that MongoDB is away. Workers keep their results on their own side and send them again. Events come from MongoDB and are never copied to Valkey.
 
 ## What happens today
 
@@ -153,22 +153,27 @@ A result that arrives after the outage finds its run still active, because of th
 
 **On the web board.** A comment stays in the browser as "not sent" until Guild has stored it.
 
-## Part 4. The event feed
+## Part 4. No event feed in Valkey
 
-After a commit, the replica adds the new events to a stream for that workspace in Valkey. Readers take them from there.
+The plan was that a replica adds each new event to a short stream in Valkey after the commit, and that readers take events from there. We built a trial of it, compared it with what Guild does today, and decided against it.
 
-- **The entry's id is the event's `sequence`.** Valkey refuses an id that is not higher than the last. So an event is never there twice, and an append that comes too late is refused and leaves a gap.
-- **Gaps are visible.** The numbers in a workspace have no gaps in MongoDB. A reader that misses a number reads from MongoDB from there on. The same happens when the stream is empty, trimmed or behind. The check every 15 seconds stays.
-- **Only committed events enter.** The append comes after the commit. If the replica does not know whether the commit worked, it appends nothing, and the gap brings the reader to MongoDB.
-- **It is bounded.** A stream keeps about 1,000 events and ends after an hour without a new one.
-- **No text.** `run.progressed` holds a short text of the worker. Its entry has only the number and the type, and a reader takes the rest from MongoDB.
-- **Rights are not in it.** Each entry has the ids that may see the event, as in MongoDB. A reader still checks its rights as today.
+**Why not.** Events reach readers no faster. The feed saves about a quarter of MongoDB's work for each write. For that, every event has a second copy, with rules of its own for gaps, for its length, for the text it may hold and for a restored database. It would not carry Guild through an outage either, because no new events arise while MongoDB is away.
 
-**What it does not do.** Push still stores each batch in MongoDB before it sends it, because a repeat must have the same bytes. It also checks the connection's scopes there before each attempt. So push waits during an outage. Open streams can still send the last events from before it, for 5 seconds, which is the time within which a withdrawn right must count. No new events can arise while MongoDB is away.
+**What we do instead.** Each replica already keeps the last events of the workspaces that its streams follow in memory, and all streams of a workspace share them. A message through Valkey says that something is new. Two reads for each event were useless. A replica read back what it had just stored, and it read again when its own message came back. Both are gone.
 
-So the feed saves reads and does not carry Guild through an outage. Today an event reaches a receiver within 7 ms in 95 of 100 cases on a laptop. The feed has to be compared with that before it replaces the reads, once streams exist.
+- **MongoDB stays the only source.** A replica keeps an event in memory only after its commit, and only if the event has the next number. After a gap, a lost message or a restart, it reads from MongoDB.
+- **Every 5 seconds** each followed workspace is looked at again, as before. That is the longest time for which a lost message can hold an event back. While a replica does not hear Valkey, it looks every second.
 
-After MongoDB was restored from a backup, numbers can repeat. The operator must then empty Valkey or change `GUILD_ENVIRONMENT`.
+| 50 workspaces, 100 writes a second, one stream for each workspace on each replica | Before | Feed in Valkey | In memory only |
+| --- | --- | --- | --- |
+| Start of the write to the reader, 95 of 100 cases | 33 and 37 ms | 33 and 33 ms | 35 ms |
+| The same with 1 ms more each way to MongoDB and Valkey | 67 ms | 64 ms | 62 ms |
+| Reads in MongoDB for each write | 11.3 | 8.2 | 9.3 |
+| MongoDB's processor time for each write | 4.6 and 4.7 ms | 3.4 and 3.4 ms | 4.3 ms |
+
+**What these numbers are worth.** They come from one laptop that did other work too, with two replicas, one MongoDB server and one Valkey server in containers. Most runs took 12 seconds. A cell with two numbers had two runs, and all others had one. The last column comes from the trial, not from the version that was built after it. A difference of a few milliseconds is noise. They are not from real infrastructure, and the 1 ms was added by a program between the servers. With 400 streams on each replica the runs differed too much to compare.
+
+**What would reopen this.** Measurements in production that show that reads of events are a large part of MongoDB's load, and that this load limits Guild. A feed must then be compared with a larger database and with a read from a secondary. Slow delivery alone is no reason, because a feed does not make it faster.
 
 ## How each claim is tested
 
@@ -191,8 +196,8 @@ All tests run real replicas. Each replica reaches MongoDB and Valkey through a l
 | Valkey is lost too | Valkey stopped, emptied, and started with old data during the outage of MongoDB | No wrong `202`. Workers get `503`, stop on time and go on afterwards |
 | Withdrawn access | A user is disabled in NyxID during the outage, with and without the event | `202` stops within 5 seconds with the event, and within 30 without it |
 | No acknowledged result is lost | Workers finish during the outage, one result is stored but its answer is lost, and one kit process is killed and started again | Each result is stored exactly once. No call got a success before its commit |
-| The feed is complete | Valkey emptied, streams trimmed, appends delayed and out of order, a replica killed between commit and append | Each reader gets every number once and in order |
-| Only committed events | Commits that fail or whose outcome is unknown | The feed never has an event that MongoDB lacks |
+| Streams are complete | Two replicas write to one workspace at once, in turn with and without Valkey on one of them. One replica is killed and a new one starts | Each stream gets every event once and in order, and the events are those in MongoDB |
+| No useless reads | One replica writes and streams | It reads no event back |
 | Readiness | One replica cut off, then all | `503` for the one, `200` with `degraded` for all |
 
 Each rule of part 2 is also switched off once, and its test must then fail.
@@ -203,7 +208,6 @@ Not covered by tests on one machine: a failover of a managed Valkey service, and
 
 1. **Part 1 and the outbox of part 3.** They close the gap of today. They add no way for a wrong answer, because MongoDB alone decides.
 2. **Part 2.** It helps when an outage is longer than what is left of a lease, 120 seconds by default. Without it, work pauses and goes on later. It adds one call to Valkey before each end of a run and most of the difficulty in this record.
-3. **Part 4,** together with streams.
 
 Each is a pull request of its own. Part 2 builds on part 1 and is merged only when all its tests in the table above pass.
 
