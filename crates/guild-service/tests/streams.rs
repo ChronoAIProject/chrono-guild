@@ -10,6 +10,7 @@ use std::{
 use guild_client::{
 	Client, Events,
 	contract::{
+		common::Sequence,
 		error::ErrorCode,
 		event::{Event, EventBody},
 		operation::EventQuery,
@@ -383,6 +384,106 @@ async fn streams_go_on_without_valkey() -> Outcome {
 	guild.clean().await
 }
 
+/// Both keep what they store themselves in memory, and take the rest from the database. So no order of
+/// commits and signals, no lost signal and no new replica may lose, repeat or swap an event.
+#[tokio::test(flavor = "multi_thread")]
+async fn replicas_that_write_at_once_give_every_stream_all_events_in_order() -> Outcome {
+	let mut guild = Guild::start(0).await?;
+	let mut cache = vec![];
+	for _ in 0..2 {
+		let line = Line::to(valkey_port()).await?;
+		guild.settings = vec![("GUILD_VALKEY_URL", format!("rediss://localhost:{}", line.port))];
+		guild.add().await?;
+		cache.push(line);
+	}
+	let office = Office::open_as(
+		[client(&guild.replicas[0].url, "dev-person-alice"), client(&guild.replicas[1].url, "dev-service-svc")],
+		Delivery::Stream,
+		1,
+		5,
+	)
+	.await?;
+	let id = &office.workspace.id;
+	let open = async |replica: usize, after: u64| {
+		let query = EventQuery { after: Sequence::new(after), ..Default::default() };
+		Outcome::Ok((person(&guild, replica).stream_events(id, &query).await?, after))
+	};
+	let mut streams = vec![open(0, 0).await?, open(0, 0).await?, open(1, 0).await?, open(1, 0).await?];
+	for phase in ["both hear", "one hears nothing", "it hears again"] {
+		cache[1].hold(if phase == "one hears nothing" { Stall::Everything } else { Stall::Nothing });
+		let mut writers = tokio::task::JoinSet::new();
+		for writer in 0..8 {
+			let (person, id, task) = (person(&guild, writer % 2), id.clone(), office.task(0));
+			writers.spawn(async move {
+				for _ in 0..10 {
+					person.create_work_item(&id, &task, &random()).await.map_err(|e| e.to_string())?;
+				}
+				Ok::<_, String>(())
+			});
+		}
+		while let Some(done) = writers.join_next().await {
+			done??;
+		}
+		// Someone who comes later, and starts where the first ones are.
+		streams.push(open(0, streams[0].1).await?);
+		streams.push(open(1, 0).await?);
+		let last = newest(&guild).await?;
+		let mut stored = guild.all("events").await?;
+		stored.sort_by_key(|doc| doc["event"]["sequence"].as_str().map(str::to_owned));
+		assert_eq!(stored.len() as u64, last);
+		for (n, (stream, from)) in streams.iter_mut().enumerate() {
+			let events = read_to(stream, last).await?;
+			let sequences: Vec<_> = events.iter().map(|event| event.sequence.get()).collect();
+			assert_eq!(sequences, (*from + 1..=last).collect::<Vec<_>>(), "stream {n} while {phase}");
+			let same = |(event, doc): (&Event, &serde_json::Value)| doc["event"]["id"] == event.id.as_str();
+			assert!(events.iter().zip(&stored[*from as usize..]).all(same), "stream {n} while {phase}");
+			*from = last;
+		}
+	}
+	drop(streams);
+
+	guild.replicas[1].crash().await?;
+	guild.add().await?;
+	let last = newest(&guild).await?;
+	let query = EventQuery { after: Sequence::new(last - 10), ..Default::default() };
+	let mut stream = person(&guild, 2).stream_events(id, &query).await?;
+	for n in 0..10 {
+		person(&guild, n % 2 * 2).create_work_item(id, &office.task(0), &random()).await?;
+	}
+	let now = newest(&guild).await?;
+	let sequences: Vec<_> = read_to(&mut stream, now).await?.iter().map(|event| event.sequence.get()).collect();
+	assert_eq!(sequences, (last - 9..=now).collect::<Vec<_>>(), "on a replica that has just started");
+	guild.clean().await
+}
+
+/// How often the database was asked for events.
+async fn reads_of_events(guild: &Guild) -> Outcome<i64> {
+	let top = guild.data().await?.client().database("admin").run_command(mongodb::bson::doc! { "top": 1 }).await?;
+	let events = top.get_document("totals")?.get_document(format!("{}.events", guild.database))?;
+	let count = |kind| events.get_document(kind).and_then(|k| k.get_i32("count").map(i64::from));
+	Ok(count("queries")? + count("getmore")?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_does_not_read_what_it_has_just_stored() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let mut stream = person(&guild, 0).stream_events(&office.workspace.id, &EventQuery::default()).await?;
+	// It reads from the database once, and then it follows.
+	let first = office.assign(0).await?;
+	while next(&mut stream, 5).await?.ok_or("the stream closed")?.subject != first.id.to_string() {}
+	let before = reads_of_events(&guild).await?;
+	for _ in 0..60 {
+		let item = office.assign(0).await?;
+		while next(&mut stream, 5).await?.ok_or("the stream closed")?.subject != item.id.to_string() {}
+	}
+	let reads = reads_of_events(&guild).await? - before;
+	// It looks by itself every 5 seconds. With one read for each event it would be 60, and 120 with its signal.
+	println!("{reads} reads for 60 changes");
+	assert!(reads < 30, "{reads} reads for 60 changes");
+	guild.clean().await
+}
+
 /// Only the replica that stores the event has lost Valkey. The one with the stream cannot know that a
 /// signal is missing. The same happens for a moment when Valkey comes back. It looks by itself every 5
 /// seconds, and without that the event would never come. The rest of the time is for a slow machine.
@@ -536,13 +637,7 @@ async fn many_streams_on_one_replica() -> Outcome {
 			});
 		}
 	}
-	let reads = async || {
-		let top = guild.data().await?.client().database("admin").run_command(mongodb::bson::doc! { "top": 1 }).await?;
-		let events = top.get_document("totals")?.get_document(format!("{}.events", guild.database))?;
-		let count = |kind| events.get_document(kind).and_then(|k| k.get_i32("count").map(i64::from));
-		Outcome::Ok(count("queries")? + count("getmore")?)
-	};
-	let before = reads().await?;
+	let before = reads_of_events(&guild).await?;
 	let mut pace = tokio::time::interval(Duration::from_millis(100));
 	for n in 0..ITEMS {
 		pace.tick().await;
@@ -565,7 +660,7 @@ async fn many_streams_on_one_replica() -> Outcome {
 		at(95),
 		at(99),
 		at(100),
-		reads().await? - before
+		reads_of_events(&guild).await? - before
 	);
 	guild.clean().await
 }

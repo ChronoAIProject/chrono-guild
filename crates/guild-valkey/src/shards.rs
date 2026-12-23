@@ -7,7 +7,7 @@ use std::{
 use redis::Script;
 use sha2::{Digest, Sha256};
 
-use crate::Valkey;
+use crate::{Down, Valkey};
 
 pub const SHARDS: u8 = 64;
 const HELD_FOR: Duration = Duration::from_secs(15);
@@ -126,21 +126,23 @@ impl Shards {
 	}
 
 	/// Tells the replica that holds the workspace's shard. False means that nobody may do the work. While
-	/// shards change hands, each replica can believe that another one has them.
-	pub async fn tell(&self, workspace: &str) -> bool {
-		let Some(valkey) = &self.valkey else { return false };
+	/// shards change hands, each replica can believe that another one has them. A fault means that nobody
+	/// knows whether the signal was sent.
+	pub async fn tell(&self, workspace: &str) -> Result<bool, Down> {
+		let valkey = self.valkey.as_ref().ok_or(Down)?;
 		let mut call = TELL.key(valkey.key("shards", "shards", &shard_of(workspace).to_string()));
 		call.arg(&self.replica).arg(valkey.channel()).arg(workspace);
 		// This replica hears itself too.
-		valkey.ask(crate::LIMIT, async |c| call.invoke_async::<usize>(c).await).await.is_ok_and(|heard| heard > 1)
+		Ok(valkey.ask(crate::LIMIT, async |c| call.invoke_async::<usize>(c).await).await? > 1)
 	}
 
-	/// Tells the open streams on every replica. A lost signal delays them until they look by themselves.
-	pub async fn tell_streams(&self, name: &str) {
-		let Some(valkey) = &self.valkey else { return };
+	/// Tells the open streams on every replica, also on this one. A lost signal delays them until they look
+	/// by themselves. Returns whether it was sent for certain.
+	pub async fn tell_streams(&self, name: &str) -> bool {
+		let Some(valkey) = &self.valkey else { return false };
 		let channel = valkey.streams_channel();
 		let publish = async |c: &mut _| redis::cmd("PUBLISH").arg(channel).arg(name).query_async::<i64>(c).await;
-		let _ = valkey.ask(crate::LIMIT, publish).await;
+		valkey.ask(crate::LIMIT, publish).await.is_ok()
 	}
 
 	/// Lets the others take over at once instead of after the time limit. Do not renew after this.

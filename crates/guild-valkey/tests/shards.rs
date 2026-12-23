@@ -43,10 +43,10 @@ async fn replicas_split_the_shards_and_take_over() {
 	let kept = a.held().unwrap();
 	let workspaces = (0..1000).map(|n| format!("wsp_{n}"));
 	let (of_a, of_none): (Vec<_>, Vec<_>) = workspaces.partition(|w| kept.contains(&shard_of(w)));
-	assert!(!a.tell(&of_none[0]).await && !b.tell(&of_none[0]).await, "nobody would do this work");
-	assert!(b.tell(&of_a[0]).await && !a.tell(&of_a[0]).await);
+	assert!(!a.tell(&of_none[0]).await.unwrap() && !b.tell(&of_none[0]).await.unwrap(), "nobody would do this work");
+	assert!(b.tell(&of_a[0]).await.unwrap() && !a.tell(&of_a[0]).await.unwrap());
 	assert!(b.renew().await);
-	assert!(a.tell(&of_none[0]).await);
+	assert!(a.tell(&of_none[0]).await.unwrap());
 	assert_eq!((count(&a), count(&b)), (all / 2, all / 2));
 	assert!(a.held().unwrap().is_disjoint(&b.held().unwrap()));
 

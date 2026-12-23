@@ -106,6 +106,8 @@ pub struct Cx<'a> {
 	pub(crate) meters: BTreeMap<String, MeterDoc>,
 	/// Runs that end with this transaction.
 	pub(crate) ended: Vec<String>,
+	/// Events that this transaction stores, in their order.
+	events: Vec<EventDoc>,
 	/// A run that this transaction shows to be active, and the list that was known before it began.
 	pub(crate) kept: Option<(guild_valkey::List, guild_valkey::Kept)>,
 	list: Option<guild_valkey::List>,
@@ -173,6 +175,7 @@ impl<'a> Cx<'a> {
 			recheck: BTreeSet::new(),
 			meters: BTreeMap::new(),
 			ended: vec![],
+			events: vec![],
 			kept: None,
 			list,
 			standings: Default::default(),
@@ -197,6 +200,7 @@ impl<'a> Cx<'a> {
 		}
 		let wrote = self.tx.wrote();
 		self.tx.commit().await?;
+		self.app.feeds.stored(self.events);
 		if let Some(workspace) = self.workspace.filter(|_| wrote) {
 			self.app.wakes.add(workspace.workspace.id.as_str());
 		}
@@ -605,7 +609,9 @@ impl<'a> Cx<'a> {
 			traceparent: self.call.and_then(|c| c.headers.get("traceparent")?.to_str().ok().map(str::to_owned)),
 			body,
 		};
-		self.tx.put(&EventDoc { event, visible_to, place }).await?;
+		let doc = EventDoc { event, visible_to, place };
+		self.tx.put(&doc).await?;
+		self.events.push(doc);
 		Ok(sequence)
 	}
 

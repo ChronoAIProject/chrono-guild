@@ -90,12 +90,12 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 			workspaces = app.wakes.take() => announce(&app, &sender, workspaces).await,
 			signal = next_signal(&mut signals), if !leaving => match signal {
 				Signal::Workspace(workspace) => {
-					app.feeds.tell(&workspace);
+					app.feeds.heard(&workspace);
 					if !elsewhere(&app, &workspace) {
 						report("push", push(&app, &sender, Due::In(&workspace)).await);
 					}
 				}
-				Signal::Streams(name) => app.feeds.tell(&name),
+				Signal::Streams(name) => app.feeds.heard(&name),
 				Signal::Shards => if app.shards.renew().await { sweep.reset_immediately() },
 				// It may have missed that another replica gave shards back.
 				Signal::Connected => {
@@ -137,15 +137,24 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 /// Gets new events of these workspaces on their way.
 async fn announce(app: &Shared, sender: &Sender, workspaces: BTreeSet<String>) {
 	for name in workspaces {
-		app.feeds.tell(&name);
-		if name.starts_with(RuntimeId::PREFIX) || name.starts_with(RunId::PREFIX) {
-			app.shards.tell_streams(&name).await;
+		app.feeds.wake(&name);
+		let sent = if name.starts_with(RuntimeId::PREFIX) || name.starts_with(RunId::PREFIX) {
+			app.shards.tell_streams(&name).await
 		} else if !elsewhere(app, &name) {
-			let ((), pushed) = tokio::join!(app.shards.tell_streams(&name), push(app, sender, Due::In(&name)));
+			let (sent, pushed) = tokio::join!(app.shards.tell_streams(&name), push(app, sender, Due::In(&name)));
 			report("push", pushed);
-		// If nobody may have heard it, this one does the work itself.
-		} else if !app.shards.tell(&name).await {
-			report("push", push(app, sender, Due::In(&name)).await);
+			sent
+		} else {
+			let told = app.shards.tell(&name).await;
+			// If nobody may have heard it, this one does the work itself.
+			if !told.unwrap_or(false) {
+				report("push", push(app, sender, Due::In(&name)).await);
+			}
+			told.is_ok()
+		};
+		// The signal waits until this step is over, so this comes before it.
+		if sent && app.valkey.as_ref().is_some_and(guild_valkey::Valkey::hears) {
+			app.feeds.expect(&name);
 		}
 	}
 }

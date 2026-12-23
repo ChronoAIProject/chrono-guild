@@ -1,5 +1,6 @@
 //! New events of a workspace, read once for all streams of this process that follow it. The database
-//! decides what exists. This only saves reads: whoever finds a gap here reads from there.
+//! decides what exists. This only saves reads: whoever finds a gap here reads from there. What this process
+//! has stored itself is not read again.
 
 use std::{
 	collections::{HashMap, VecDeque},
@@ -23,6 +24,8 @@ pub struct Feeds(Mutex<HashMap<String, Followed>>);
 struct Followed {
 	feed: Arc<Feed>,
 	streams: Vec<Weak<Wakes>>,
+	/// Signals of this process that have not come back from Valkey. They say nothing new.
+	expected: usize,
 }
 
 #[derive(Default)]
@@ -52,9 +55,37 @@ impl Feeds {
 		followed.feed.clone()
 	}
 
-	pub fn tell(&self, name: &str) {
+	/// Takes the events of one transaction right after its commit.
+	pub fn stored(&self, docs: Vec<EventDoc>) {
+		let Some(first) = docs.first() else { return };
+		let feed =
+			self.0.lock().expect("no holder panics").get(first.event.workspaceid.as_str()).map(|f| f.feed.clone());
+		if let Some(feed) = feed {
+			feed.stored(docs);
+		}
+	}
+
+	/// This process has committed something, and [`Self::stored`] has its events.
+	pub fn wake(&self, name: &str) {
 		if let Some(followed) = self.0.lock().expect("no holder panics").get(name) {
-			followed.ring(name);
+			followed.wake(name);
+		}
+	}
+
+	/// The next signal with this name is the one that this process has just sent. If one of another replica
+	/// comes before it, the streams look when this one comes.
+	pub fn expect(&self, name: &str) {
+		if let Some(followed) = self.0.lock().expect("no holder panics").get_mut(name) {
+			followed.expected += 1;
+		}
+	}
+
+	pub fn heard(&self, name: &str) {
+		if let Some(followed) = self.0.lock().expect("no holder panics").get_mut(name) {
+			match followed.expected {
+				0 => followed.ring(name),
+				_ => followed.expected -= 1,
+			}
 		}
 	}
 
@@ -62,6 +93,8 @@ impl Feeds {
 	pub fn tell_all(&self) {
 		self.0.lock().expect("no holder panics").retain(|name, followed| {
 			followed.streams.retain(|bell| bell.strong_count() > 0);
+			// One that is still on its way costs a read. One that was lost must not hide another one.
+			followed.expected = 0;
 			followed.ring(name);
 			!followed.streams.is_empty()
 		});
@@ -71,11 +104,32 @@ impl Feeds {
 impl Followed {
 	fn ring(&self, name: &str) {
 		self.feed.signals.fetch_add(1, Ordering::SeqCst);
+		self.wake(name);
+	}
+
+	fn wake(&self, name: &str) {
 		self.streams.iter().filter_map(Weak::upgrade).for_each(|bell| bell.add(name));
 	}
 }
 
+impl Tail {
+	fn add(&mut self, docs: impl IntoIterator<Item = EventDoc>) {
+		self.events.extend(docs.into_iter().map(Arc::new));
+		self.end = self.events.back().map_or(self.end, |doc| doc.event.sequence.get());
+		let surplus = self.events.len().saturating_sub(KEPT);
+		self.events.drain(..surplus);
+	}
+}
+
 impl Feed {
+	/// If they do not follow the last one here, or someone is reading, the next reader asks the database.
+	fn stored(&self, docs: Vec<EventDoc>) {
+		match self.tail.try_lock() {
+			Ok(mut tail) if docs[0].event.sequence.get() == tail.end + 1 => tail.add(docs),
+			_ => drop(self.signals.fetch_add(1, Ordering::SeqCst)),
+		}
+	}
+
 	/// The next events after this position, at most [`AT_ONCE`]. If there are fewer, there were no more.
 	pub async fn after(&self, app: &Shared, workspace: &str, position: u64) -> Result<Vec<Arc<EventDoc>>, Fault> {
 		let mut tail = self.tail.lock().await;
@@ -85,23 +139,20 @@ impl Feed {
 		let first = tail.events.front().map_or(tail.end + 1, |doc| doc.event.sequence.get());
 		if first > position + 1 {
 			drop(tail);
-			return read(app, workspace, position).await;
+			return Ok(read(app, workspace, position).await?.into_iter().map(Arc::new).collect());
 		}
 		let signal = self.signals.load(Ordering::SeqCst);
 		if tail.complete_at != Some(signal) && tail.end - position < AT_ONCE as u64 {
 			let found = read(app, workspace, tail.end).await?;
-			tail.end = found.last().map_or(tail.end, |doc| doc.event.sequence.get());
 			tail.complete_at = (found.len() < AT_ONCE).then_some(signal);
-			tail.events.extend(found);
-			let surplus = tail.events.len().saturating_sub(KEPT);
-			tail.events.drain(..surplus);
+			tail.add(found);
 		}
 		let next = tail.events.iter().skip_while(|doc| doc.event.sequence.get() <= position);
 		Ok(next.take(AT_ONCE).cloned().collect())
 	}
 }
 
-async fn read(app: &Shared, workspace: &str, position: u64) -> Result<Vec<Arc<EventDoc>>, Fault> {
+async fn read(app: &Shared, workspace: &str, position: u64) -> Result<Vec<EventDoc>, Fault> {
 	crate::background::in_time(async {
 		let mut tx = app.store.begin().await?;
 		let after = Some(format!("{workspace}/{position:019}"));
@@ -114,7 +165,62 @@ async fn read(app: &Shared, workspace: &str, position: u64) -> Result<Vec<Arc<Ev
 		if found.first().is_some_and(|doc| doc.event.sequence.get() != position + 1) {
 			return Err(events_gone());
 		}
-		Ok(found.into_iter().map(Arc::new).collect())
+		Ok(found)
 	})
 	.await
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn only_the_own_signal_is_passed_over() {
+		let (feeds, bell) = (Feeds::default(), Arc::default());
+		let _feed = feeds.follow("w", &bell);
+		let rung = |what: &dyn Fn()| {
+			what();
+			!bell.now().is_empty()
+		};
+		assert!(rung(&|| feeds.wake("w")));
+		feeds.expect("w");
+		assert!(!rung(&|| feeds.heard("w")));
+		assert!(rung(&|| feeds.heard("w")));
+		// The own signal was lost.
+		feeds.expect("w");
+		assert!(rung(&|| feeds.tell_all()));
+		assert!(rung(&|| feeds.heard("w")));
+	}
+	fn doc(sequence: u64) -> EventDoc {
+		let event = serde_json::json!({
+			"specversion": "1.0", "id": "evt_01kd2yq6v8w3x5z7a9b1c2d3e5", "source": "/", "subject": "w",
+			"time": "2026-12-23T00:00:00Z", "datacontenttype": "application/json", "dataschema": "/",
+			"workspaceid": "wsp_01kd2yq6v8w3x5z7a9b1c2d3e4", "sequence": format!("{sequence:019}"),
+			"actortype": "system", "type": "workspace.updated",
+			"data": { "id": "wsp_01kd2yq6v8w3x5z7a9b1c2d3e4", "revision": 1, "fields": [], "state": "active" },
+		});
+		serde_json::from_value(serde_json::json!({ "event": event, "visible_to": [] })).unwrap()
+	}
+
+	#[test]
+	fn own_events_stay_in_memory_only_if_nothing_is_missing_before_them() {
+		let feed = Feed::default();
+		// What a reader leaves that has just seen everything.
+		*feed.tail.try_lock().unwrap() = Tail { end: 2, complete_at: Some(0), ..Default::default() };
+		let state = || {
+			let tail = feed.tail.try_lock().unwrap();
+			(tail.end, tail.complete_at == Some(feed.signals.load(Ordering::SeqCst)))
+		};
+		feed.stored(vec![doc(3), doc(4)]);
+		assert_eq!(state(), (4, true));
+		// Another replica stored the fifth one.
+		feed.stored(vec![doc(6)]);
+		assert_eq!(state(), (4, false), "the next reader asks the database");
+
+		let feed = Feed::default();
+		let reading = feed.tail.try_lock().unwrap();
+		feed.stored(vec![doc(1)]);
+		assert_ne!(feed.signals.load(Ordering::SeqCst), 0, "a reader may have asked before the commit");
+		drop(reading);
+	}
 }
