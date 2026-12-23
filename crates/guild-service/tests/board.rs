@@ -133,7 +133,15 @@ impl Browser<'_> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_signs_in_works_and_signs_out() -> Outcome {
 	let setup = Setup::new(2).await?;
+	let (address, _) = setup.leave("/").await?;
+	let scope = address.query_pairs().find(|(name, _)| name == "scope").map(|(_, scope)| scope.into_owned());
+	assert_eq!(scope.as_deref(), Some("openid profile org_memberships:read"));
+	setup.nyxid.allow_roles(true);
+	setup.nyxid.set_role("org-north", "alice", Some("admin"));
 	let alice = setup.sign_in("alice").await?;
+	let mine = alice.send(Method::GET, "/v1/me/workspaces", &[]).await?;
+	let north = json!([{ "id": "org-north", "name": "The org-north", "role": "admin" }]);
+	assert_eq!((mine.0, &mine.1["organizations"]), (StatusCode::OK, &north));
 	for _ in 0..2 {
 		let (status, me) = alice.me().await?;
 		assert_eq!((status, &me["subject"], &me["person_present"]), (StatusCode::OK, &json!("alice"), &json!(true)));

@@ -48,6 +48,39 @@ export class Person {
 	}
 }
 
+/** An organization in NyxID that no other test knows. */
+export class Organization {
+	readonly name: string
+	readonly id: string
+
+	constructor(first: string) {
+		this.name = `${first} ${randomBytes(4).toString('hex')}`
+		this.id = `org-${randomBytes(8).toString('hex')}`
+	}
+
+	/** Who is in it from now on, and as what. */
+	async has(...people: [Person, 'admin' | 'member' | 'viewer'][]) {
+		await (following ??= guildFollows())
+		await this.tell(...people)
+	}
+
+	async tell(...people: [Person, 'admin' | 'member' | 'viewer'][]) {
+		const roles = Object.fromEntries(people.map(([{ subject }, role]) => [subject, role]))
+		const body = JSON.stringify({ id: this.id, name: this.name, roles })
+		await fetch(`${NYXID}/test/organization`, { method: 'POST', body })
+	}
+}
+
+let following: Promise<void> | undefined
+
+/** Guild hears only a moment after its start that NyxID answers about organizations. Before, no admin counts. */
+async function guildFollows() {
+	const [ada, first] = [new Person('Ada'), new Organization('First')]
+	await first.tell([ada, 'admin'])
+	const body = { owner: { type: 'organization', id: first.id }, name: 'First', key_prefix: 'FIRST' }
+	await expect(() => ada.call('POST', '/v1/workspaces', body)).toPass({ timeout: 20_000 })
+}
+
 export const test = base.extend<{ quiet: undefined }>({
 	// The browser reports a blocked script or style, and a fault of the board, only on its console.
 	quiet: [

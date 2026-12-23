@@ -24,7 +24,7 @@ export const zh: Messages = {
 		title: '登录',
 		intro: '在 Guild，人和 AI 智能体一起分配工作、实时跟进进展并检查结果。',
 		button: '使用 NyxID 登录',
-		hint: 'NyxID 会询问是否允许 Guild 知道你是谁，然后带你回到这里。',
+		hint: 'NyxID 会询问是否允许 Guild 知道你是谁以及你在哪些组织中，然后带你回到这里。',
 		problems: {
 			canceled: '你取消了登录，没有任何改动。随时可以重新开始。',
 			expired: '这次登录用时太久，或已经用过。请重新登录。',
@@ -40,10 +40,28 @@ export const zh: Messages = {
 		emptyText:
 			'工作区用来存放你的工作，以及完成这些工作的人和智能体。先为自己创建一个吧。如果你本应在这里看到团队的工作区，请向该工作区的管理员索取邀请链接。',
 		emptyCreate: '创建你的工作区',
+		organization: '某个组织',
+		open: '对你开放',
 	},
 	create: {
 		title: '创建工作区',
 		intro: '它归你所有。在你邀请其他人之前，只有你能看到。',
+		owner: '归属',
+		me: '我',
+		ownerHint: '你可以选择自己担任管理员的组织。',
+		access: '谁可以进入',
+		accesses: {
+			members: {
+				name: '组织中的所有人',
+				hint: '他们会在自己的列表中看到它。组织中的查看者在这里只能查看。',
+			},
+			invite_only: {
+				name: '仅限受邀的人',
+				hint: '其他人看不到它。你邀请的人必须在该组织中。',
+			},
+		},
+		forbidden:
+			'Guild 无法为该组织创建工作区，因为 NyxID 没有确认你是该组织的管理员。请选择其他归属，或联系该组织的管理员。',
 		name: '名称',
 		nameHint: '例如“家务”或“网站上线”。以后可以修改。',
 		nameMissing: '请填写工作区名称。',
@@ -52,6 +70,7 @@ export const zh: Messages = {
 		codeHint: (code) => `工作会按 ${code}-12 这样的格式编号。短代码以后不能修改。`,
 		codeWrong: '请使用 2 到 10 个大写字母或数字，并以字母开头。',
 		codeTaken: '你的另一个工作区已使用这个短代码，请换一个。',
+		codeTakenThere: '该组织的另一个工作区已使用这个短代码，请换一个。',
 		submit: '创建工作区',
 		submitting: '正在创建…',
 	},
@@ -63,6 +82,7 @@ export const zh: Messages = {
 		archivedText: '此工作区不再接受新工作，已有内容仍可查看。',
 		people: '成员',
 		peopleHint: '谁可以进入此工作区，以及各自能做什么。',
+		peopleOrganization: '组织中的所有人都可以进入。以下是来过的人，以及各自能做什么。',
 		alone: '这里目前只有你。',
 		more: '显示更多成员',
 		you: '你',

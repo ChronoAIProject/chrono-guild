@@ -28,10 +28,22 @@ export const sessionQuery = queryOptions({
 	staleTime: Infinity,
 })
 
-export const meQuery = queryOptions({
-	queryKey: ['me'],
-	queryFn: ({ signal }) => take(api.GET('/v1/me', { signal })),
+/** Everything about where the person can work. */
+export const ME = ['me']
+
+/** Always asked again, because opening a workspace can enter it. */
+export const placesQuery = queryOptions({
+	queryKey: [...ME, 'places'],
+	queryFn: ({ signal }) => take(api.GET('/v1/me/workspaces', { signal })),
+	staleTime: 0,
 })
+
+/** Who the person is in one workspace. Ask only after the workspace was read, because that can enter it. */
+export const meInQuery = (id: string) =>
+	queryOptions({
+		queryKey: [...ME, 'in', id],
+		queryFn: ({ signal }) => take(api.GET('/v1/me', { signal })),
+	})
 
 const at = (id: string) => ({ params: { path: { workspace_id: id } } })
 
@@ -83,7 +95,7 @@ export function useShowWorkspace() {
 	const client = useQueryClient()
 	return async (workspace: Workspace) => {
 		client.setQueryData(workspaceQuery(workspace.id).queryKey, workspace)
-		await client.invalidateQueries({ queryKey: meQuery.queryKey })
+		await client.invalidateQueries({ queryKey: ME })
 	}
 }
 

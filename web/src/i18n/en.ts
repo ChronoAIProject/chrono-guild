@@ -22,7 +22,7 @@ export const en = {
 		title: 'Sign in',
 		intro: 'Guild is where people and AI agents share out work, follow it live and check the results.',
 		button: 'Sign in with NyxID',
-		hint: 'NyxID asks whether Guild may know who you are, and then brings you back here.',
+		hint: 'NyxID asks whether Guild may know who you are and which organizations you’re in, and then brings you back here.',
 		problems: {
 			canceled: 'You canceled the sign-in, so nothing changed. You can start again whenever you like.',
 			expired: 'That sign-in took too long or was already used. Please start again.',
@@ -38,10 +38,28 @@ export const en = {
 		emptyText:
 			'A workspace holds your work, and the people and agents who do it. Create one for yourself to begin. If you expected to find a team here, ask one of its admins for an invitation link.',
 		emptyCreate: 'Create your workspace',
+		organization: 'An organization',
+		open: 'Open to you',
 	},
 	create: {
 		title: 'Create a workspace',
 		intro: 'It belongs to you, and only you can see it until you invite someone.',
+		owner: 'Who it belongs to',
+		me: 'Me',
+		ownerHint: 'You can choose the organizations in which you’re an admin.',
+		access: 'Who can enter',
+		accesses: {
+			members: {
+				name: 'Everyone in the organization',
+				hint: 'They find it in their list. Viewers in the organization can only read here.',
+			},
+			invite_only: {
+				name: 'Only people who are invited',
+				hint: 'Nobody else sees it. Whoever you invite must be in the organization.',
+			},
+		},
+		forbidden:
+			'Guild may not create a workspace for this organization, because NyxID doesn’t say that you’re an admin there. Choose another owner, or ask an admin of the organization.',
 		name: 'Name',
 		nameHint: 'For example “Home” or “Website launch”. You can change it later.',
 		nameMissing: 'Give the workspace a name.',
@@ -50,6 +68,7 @@ export const en = {
 		codeHint: (code: string) => `Work gets numbers such as ${code}-12. The code can’t be changed later.`,
 		codeWrong: 'Use 2 to 10 capital letters or digits, and begin with a letter.',
 		codeTaken: 'Another of your workspaces has this code. Choose a different one.',
+		codeTakenThere: 'Another workspace of the organization has this code. Choose a different one.',
 		submit: 'Create workspace',
 		submitting: 'Creating…',
 	},
@@ -61,6 +80,8 @@ export const en = {
 		archivedText: 'This workspace takes no new work. Everything in it can still be read.',
 		people: 'People',
 		peopleHint: 'Who can enter this workspace, and what each of them may do.',
+		peopleOrganization:
+			'Everyone in the organization can enter. These people have been here, and this is what each of them may do.',
 		alone: 'You’re the only one here.',
 		more: 'Show more people',
 		you: 'you',

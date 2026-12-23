@@ -5,7 +5,7 @@ The web board is for administration, and for checking that a workspace is health
 ## What it does
 
 - **Sign-in.** People sign in and out with NyxID.
-- **Workspaces.** A person creates a personal workspace and opens the workspaces they are in. Admins and owners rename a workspace. Owners archive it and use it again.
+- **Workspaces.** A person creates a workspace for themselves, or for an organization in which they are an admin, and chooses [who of the organization can enter it](security.md#organizations). They open the workspaces they are in, and those that their organizations open to them. Admins and owners rename a workspace. Owners archive it and use it again.
 - **People and roles.** Everyone in a workspace sees who is in it, and what each role may do.
 - **Invitation links.** Admins and owners [invite people](#inviting-people), and see and revoke the open links.
 
@@ -20,7 +20,7 @@ The web board is for administration, and for checking that a workspace is health
 
 ## Signing in
 
-Guild serves the board from its own address. The browser holds a random cookie, and Guild holds NyxID's tokens. A script on the page can read neither.
+Guild serves the board from its own address. The browser holds a random cookie, and Guild holds NyxID's tokens. A script on the page can read neither. Guild asks NyxID for the person's name and, with `org_memberships:read`, for their organizations. While NyxID does not tell them, the board offers only workspaces of one's own.
 
 ```mermaid
 sequenceDiagram

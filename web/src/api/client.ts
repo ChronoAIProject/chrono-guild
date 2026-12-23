@@ -3,7 +3,9 @@ import type { components, paths } from './schema.gen.ts'
 
 type Schemas = components['schemas']
 export type Me = Schemas['Me']
-export type Membership = Schemas['Membership']
+export type MyOrganization = Schemas['MyOrganization']
+export type OrganizationAccess = Schemas['OrganizationAccess']
+export type WorkspacePlace = Schemas['WorkspacePlace']
 export type Member = Schemas['Member']
 export type Role = Schemas['Role']
 export type Workspace = Schemas['Workspace']

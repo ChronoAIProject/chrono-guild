@@ -420,6 +420,10 @@ fn go_to(address: &str) -> Response {
 	response
 }
 
+/// What Guild asks to know about the person. NyxID refuses the whole sign-in if the client may not have one of
+/// these.
+const SCOPES: &str = "openid profile org_memberships:read";
+
 /// Sends the browser to NyxID.
 pub async fn sign_in(State(app): State<Shared>, uri: Uri) -> Response {
 	#[derive(Deserialize, Default)]
@@ -434,7 +438,7 @@ pub async fn sign_in(State(app): State<Shared>, uri: Uri) -> Response {
 		("response_type", "code"),
 		("client_id", &board.settings.client_id),
 		("redirect_uri", &board.return_address()),
-		("scope", "openid profile"),
+		("scope", SCOPES),
 		("state", &derive("state", &secret)),
 		("code_challenge", &challenge),
 		("code_challenge_method", "S256"),

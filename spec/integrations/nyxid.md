@@ -74,7 +74,7 @@ Steps marked **core** make the first integration. A NyxBot can then take work, f
 - The answer comes from the live record, not from a cache
 - `401 invalid_client` and `403` say that this client may not ask. `429` has `Retry-After`, and `503` says that the record cannot be read now. An error never means that someone has no role. Guild takes each of them for no answer
 
-**The person's own organizations.** With the scope `org_memberships:read`, UserInfo for an allowed client returns `org_memberships` with `org_id`, `role` and `name` of all active organizations. Guild shows them to the person and takes no right from them.
+**The person's own organizations.** With the scope `org_memberships:read`, UserInfo for an allowed client returns `org_memberships` with `org_id`, `role` and `name` of all active organizations. Guild shows them to the person and takes no right from them. The token is one of the web board, so the setting must be on for the board's client too.
 
 **Choose a workspace in NyxID.** NyxID calls `findWorkspaces` with a service account that the deployment lists for it. It sends the person's subject id and up to 100 organization ids. It gets the workspaces that the person can work in, and the organizations for which they can create one. NyxID adds the names of the organizations. A person creates a workspace themselves on Guild's web board, so the dialog in NyxID links there.
 

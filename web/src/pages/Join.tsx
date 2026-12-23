@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useState, type ReactElement } from 'react'
 import { api, ApiError, RepeatKey, take, type InvitationPreview } from '../api/client.ts'
-import { meQuery, previewQuery, sessionQuery, workspaceQuery } from '../api/queries.ts'
+import { ME, previewQuery, sessionQuery, workspaceQuery } from '../api/queries.ts'
 import { useText, useTitle } from '../i18n/index.ts'
 import { opened, readLink, type InvitationLink } from '../lib/invitation.ts'
 import { Button, mainLink } from '../ui/Button.tsx'
@@ -66,7 +66,7 @@ function Confirm({ link, preview }: { link: InvitationLink; preview: InvitationP
 		onSuccess: async () => {
 			opened.forget()
 			// What was known before this is about someone who was not in the workspace.
-			client.removeQueries({ queryKey: meQuery.queryKey })
+			client.removeQueries({ queryKey: ME })
 			client.removeQueries({ queryKey: workspaceQuery(link.workspace).queryKey })
 			await navigate({ to: '/w/$workspaceId', params: { workspaceId: link.workspace }, replace: true })
 		},

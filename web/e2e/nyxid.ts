@@ -5,10 +5,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 
 export const CLIENT = 'board'
 export const GUILD = { id: 'guild', secret: 'guild-secret' }
+const SCOPES = 'openid profile org_memberships:read'
 const LIFETIME = 900
 
 interface Code {
 	name: string
+	scope: string
 	challenge: string
 	back: string
 }
@@ -22,26 +24,36 @@ function subjectOf(token: string): string {
 	return (JSON.parse(claims) as { sub?: string }).sub ?? ''
 }
 
-async function form(request: IncomingMessage): Promise<URLSearchParams> {
+async function text(request: IncomingMessage): Promise<string> {
 	const parts: Buffer[] = []
 	for await (const part of request) parts.push(part as Buffer)
-	return new URLSearchParams(Buffer.concat(parts).toString())
+	return Buffer.concat(parts).toString()
+}
+
+const form = async (request: IncomingMessage) => new URLSearchParams(await text(request))
+const body = async (request: IncomingMessage): Promise<unknown> => JSON.parse(await text(request))
+
+interface Organization {
+	name: string
+	/** By subject. */
+	roles: Map<string, string>
 }
 
 export function startNyxId(url: string, issuer: string) {
 	const keys = generateKeyPairSync('rsa', { modulusLength: 2048 })
 	const codes = new Map<string, Code>()
-	const refreshTokens = new Map<string, string>()
+	const refreshTokens = new Map<string, { name: string; scope: string }>()
+	const organizations = new Map<string, Organization>()
 	/** Subjects about whom it does not answer, and those whom it has signed out everywhere. */
 	const silent = new Set<string>()
 	const revoked = new Set<string>()
 
-	const access = (name: string) => {
+	const access = (name: string, scope: string) => {
 		const now = Math.floor(Date.now() / 1000)
 		const claims = { sub: name.toLowerCase(), name, iss: issuer, aud: issuer, iat: now, exp: now + LIFETIME }
-		const rest = { jti: randomUUID(), scope: 'openid profile', token_type: 'access', client_id: CLIENT }
-		const text = `${encode({ alg: 'RS256', kid: 'one', typ: 'JWT' })}.${encode({ ...claims, ...rest })}`
-		return `${text}.${sign('RSA-SHA256', Buffer.from(text), keys.privateKey).toString('base64url')}`
+		const rest = { jti: randomUUID(), scope, token_type: 'access', client_id: CLIENT }
+		const signed = `${encode({ alg: 'RS256', kid: 'one', typ: 'JWT' })}.${encode({ ...claims, ...rest })}`
+		return `${signed}.${sign('RSA-SHA256', Buffer.from(signed), keys.privateKey).toString('base64url')}`
 	}
 
 	const token = (asked: URLSearchParams): [number, object] => {
@@ -51,21 +63,27 @@ export function startNyxId(url: string, issuer: string) {
 			from.delete(key)
 			return value
 		}
-		let name: string | undefined
+		let known: { name: string; scope: string } | undefined
 		if (field('grant_type') === 'refresh_token') {
-			name = take(refreshTokens, field('refresh_token'))
+			known = take(refreshTokens, field('refresh_token'))
 		} else {
 			const proof = createHash('sha256').update(field('code_verifier')).digest('base64url')
 			const code = take(codes, field('code'))
-			if (code?.challenge === proof && code.back === field('redirect_uri')) name = code.name
+			if (code?.challenge === proof && code.back === field('redirect_uri')) known = code
 		}
-		if (name === undefined || revoked.has(name.toLowerCase())) return [400, { error: 'invalid_grant' }]
+		if (!known || revoked.has(known.name.toLowerCase())) return [400, { error: 'invalid_grant' }]
+		const { name, scope } = known
 		if (silent.has(name.toLowerCase())) return [503, {}]
 		const refresh = randomUUID()
-		refreshTokens.set(refresh, name)
+		refreshTokens.set(refresh, { name, scope })
 		return [
 			200,
-			{ access_token: access(name), refresh_token: refresh, expires_in: LIFETIME, token_type: 'Bearer' },
+			{
+				access_token: access(name, scope),
+				refresh_token: refresh,
+				expires_in: LIFETIME,
+				token_type: 'Bearer',
+			},
 		]
 	}
 
@@ -93,7 +111,9 @@ export function startNyxId(url: string, issuer: string) {
 				if (query.get('do') === 'allow') {
 					const code = randomUUID()
 					const challenge = query.get('code_challenge') ?? ''
-					codes.set(code, { name: query.get('name') ?? '', challenge, back: query.get('redirect_uri') ?? '' })
+					const field = (name: string) => query.get(name) ?? ''
+					const known = { name: field('name'), scope: field('scope'), back: field('redirect_uri') }
+					codes.set(code, { ...known, challenge })
 					back.searchParams.set('code', code)
 				} else back.searchParams.set('error', 'access_denied')
 				return response.writeHead(303, { location: back.href }).end()
@@ -105,7 +125,23 @@ export function startNyxId(url: string, issuer: string) {
 				return json(200, {})
 			case '/oauth/userinfo': {
 				const claims = (request.headers.authorization ?? '').split('.')[1] ?? ''
-				return json(200, JSON.parse(Buffer.from(claims, 'base64url').toString()) as object)
+				const said = JSON.parse(Buffer.from(claims, 'base64url').toString()) as { sub: string; scope: string }
+				if (!said.scope.split(' ').includes('org_memberships:read')) return json(200, said)
+				const theirs = [...organizations].flatMap(([org_id, { name, roles }]) => {
+					const role = roles.get(said.sub)
+					return role ? [{ org_id, role, name }] : []
+				})
+				return json(200, { ...said, org_memberships: theirs })
+			}
+			case '/oauth/organization-memberships': {
+				const basic = Buffer.from(`${GUILD.id}:${GUILD.secret}`).toString('base64')
+				if (request.headers.authorization !== `Basic ${basic}`) return json(401, { error: 'invalid_client' })
+				const { checks } = (await body(request)) as { checks: { organization_id: string; subject: string }[] }
+				const memberships = checks.map((check) => ({
+					...check,
+					role: organizations.get(check.organization_id)?.roles.get(check.subject) ?? null,
+				}))
+				return json(200, { memberships })
 			}
 			case '/oauth/introspect': {
 				const asked = await form(request)
@@ -116,7 +152,16 @@ export function startNyxId(url: string, issuer: string) {
 				return json(200, { active: true, sub: subject, token_type: 'access', roles: [] })
 			}
 			case '/test/token':
-				return json(200, { token: access(query.get('name') ?? '') })
+				return json(200, { token: access(query.get('name') ?? '', SCOPES) })
+			case '/test/organization': {
+				const { id, name, roles } = (await body(request)) as {
+					id: string
+					name: string
+					roles: Record<string, string>
+				}
+				organizations.set(id, { name, roles: new Map(Object.entries(roles)) })
+				return json(200, {})
+			}
 			case '/test/person': {
 				const subject = (query.get('name') ?? '').toLowerCase()
 				for (const [set, name] of [

@@ -14,7 +14,7 @@ import {
 import {
 	invitationsQuery,
 	membersQuery,
-	meQuery,
+	meInQuery,
 	sessionQuery,
 	useShowWorkspace,
 	workspaceQuery,
@@ -60,7 +60,13 @@ function People({ workspace, me, role }: { workspace: Shape; me: Me; role: Role 
 		<section className={section} aria-labelledby="people">
 			<div className="grid gap-1">
 				<h2 id="people">{text.workspace.people}</h2>
-				<p className="text-soft">{alone ? text.workspace.alone : text.workspace.peopleHint}</p>
+				<p className="text-soft">
+					{workspace.organization_access === 'members'
+						? text.workspace.peopleOrganization
+						: alone
+							? text.workspace.alone
+							: text.workspace.peopleHint}
+				</p>
 			</div>
 			{members.isPending && <Loading />}
 			{shown.length > 0 && (
@@ -296,10 +302,10 @@ function Open({ workspace, me }: { workspace: Shape; me: Me }) {
 export function Workspace(): ReactElement {
 	const { workspaceId } = route.useParams()
 	const workspace = useQuery(workspaceQuery(workspaceId))
-	const me = useQuery(meQuery)
+	const me = useQuery({ ...meInQuery(workspaceId), enabled: workspace.isSuccess })
 	if (workspace.error instanceof ApiError && workspace.error.code === 'not_found') return <Missing />
 	if (workspace.data && me.data) return <Open key={workspaceId} workspace={workspace.data} me={me.data} />
 	const failed = [workspace, me].find((query) => query.error)
 	if (!failed) return <Loading />
-	return <Problem error={failed.error} retry={() => Promise.all([workspace.refetch(), me.refetch()])} />
+	return <Problem error={failed.error} retry={failed.refetch} />
 }
