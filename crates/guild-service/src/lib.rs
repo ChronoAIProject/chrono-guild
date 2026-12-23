@@ -11,6 +11,7 @@ mod fault;
 mod feeds;
 pub mod http;
 mod identity;
+mod inbox;
 pub mod keys;
 pub mod kms;
 mod messages;

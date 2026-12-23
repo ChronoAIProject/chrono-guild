@@ -65,7 +65,7 @@ pub struct Query {
 	pub terms: Vec<Term>,
 	pub after_key: Option<String>,
 	pub limit: Option<usize>,
-	/// The limit keeps the last keys instead of the first ones.
+	/// Goes from the last key down. The limit keeps the last keys, and `after_key` is the one above them.
 	pub newest: bool,
 }
 
@@ -102,6 +102,11 @@ impl Query {
 
 	pub fn limit(mut self, limit: usize) -> Self {
 		self.limit = Some(limit);
+		self
+	}
+
+	pub fn newest_first(mut self) -> Self {
+		self.newest = true;
 		self
 	}
 
@@ -155,7 +160,8 @@ impl Row {
 
 impl Query {
 	fn fits(&self, key: &str, row: &Row) -> bool {
-		self.after_key.as_deref().is_none_or(|after| key > after) && self.terms.iter().all(|term| row.matches(term))
+		self.after_key.as_deref().is_none_or(|after| if self.newest { key < after } else { key > after })
+			&& self.terms.iter().all(|term| row.matches(term))
 	}
 }
 
@@ -304,6 +310,7 @@ mod tests {
 		assert_eq!(tx.find::<Note>(first.after(Some("c".into()))).await.unwrap(), [note("d", 1)]);
 		assert_eq!(tx.get::<Note>("a").await.unwrap(), Some(note("a", 2)));
 		let last = Query::default().is("rank", 1).newest(2);
-		assert_eq!(tx.find::<Note>(last).await.unwrap(), [note("c", 1), note("d", 1)]);
+		assert_eq!(tx.find::<Note>(last.clone()).await.unwrap(), [note("c", 1), note("d", 1)]);
+		assert_eq!(tx.find::<Note>(last.after(Some("d".into()))).await.unwrap(), [note("b", 1), note("c", 1)]);
 	}
 }

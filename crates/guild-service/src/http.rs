@@ -30,7 +30,7 @@ use crate::{
 	docs::*,
 	events,
 	fault::{Fault, no_database, refuse, unavailable},
-	identity, messages, org, plan,
+	identity, inbox, messages, org, plan,
 	streams::{self, Opening, Place},
 	talk,
 	vault::{random, sha256},
@@ -62,6 +62,12 @@ macro_rules! operations {
 }
 
 operations! {
+	"listInbox" => inbox::list_inbox,
+	"updateInboxEntry" => inbox::update_inbox_entry,
+	"watchWorkItem" => inbox::watch_work_item,
+	"unwatchWorkItem" => inbox::unwatch_work_item,
+	"listAudit" => inbox::list_audit,
+	"listOperatorAudit" => inbox::list_operator_audit,
 	"getMe" => org::get_me,
 	"createWorkspace" => org::create_workspace,
 	"getWorkspace" => org::get_workspace,
@@ -393,6 +399,7 @@ async fn attempt(app: &Shared, call: &Call, replay: Option<&ReplayKey>, lost_bef
 		}
 		Err(Fault::Refused(refusal)) if refusal.code.status() < 429 => {
 			drop(cx);
+			let needs_person = refusal.code == ErrorCode::PersonRequired;
 			let problem = refusal.problem(&call.request_id);
 			let body = serde_json::to_string(&problem).map_err(Fault::internal)?;
 			let mut cx = Cx::begin(app, Some(call)).await?;
@@ -402,7 +409,7 @@ async fn attempt(app: &Shared, call: &Call, replay: Option<&ReplayKey>, lost_bef
 			}
 			remember(&mut cx, replay, problem.status, Some(&body), None).await?;
 			cx.commit().await?;
-			if call.operation.person {
+			if call.operation.person || needs_person {
 				record_denial(app, call).await?;
 			}
 			Ok(Reply { status: problem.status, body: Some(body), run_id: None, stream: None })
@@ -447,12 +454,14 @@ async fn repeat(cx: &mut Cx<'_>, replay: &ReplayKey, stored: ReplayDoc) -> Resul
 async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 	let call = cx.call();
 	let manages = call.operation.person
-		|| matches!(call.operation.id, "putAgent" | "resumeConnection" | "seekConnection" | "answerAsk");
+		|| matches!(call.operation.id, "putAgent" | "resumeConnection" | "seekConnection" | "answerAsk")
+		|| outcome == AuditOutcome::Denied
+		|| !cx.changed_fields.is_empty();
 	if !manages {
 		return Ok(());
 	}
 	let workspace_id = call.path.get("workspace_id").and_then(|id| WorkspaceId::try_from(id.clone()).ok());
-	let names = ["subject", "external_id", "agent_id", "runtime_id", "ask_id", "workspace_id"];
+	let names = ["subject", "external_id", "agent_id", "runtime_id", "ask_id", "work_item_id", "workspace_id"];
 	let target = names.iter().find_map(|name| call.path.get(*name)).cloned().unwrap_or_default();
 	let record = AuditRecord {
 		// A second run of the same request replaces the record of the first.
@@ -464,7 +473,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		target,
 		request_id: call.request_id.clone(),
 		outcome,
-		fields: vec![],
+		fields: cx.changed_fields.clone(),
 	};
 	cx.tx.put(&AuditDoc { workspace_id, record }).await
 }
@@ -549,6 +558,12 @@ mod tests {
 		"removeBlocker",
 		"listWorkItemHistory",
 		"handOffRun",
+		"listInbox",
+		"updateInboxEntry",
+		"watchWorkItem",
+		"unwatchWorkItem",
+		"listAudit",
+		"listOperatorAudit",
 	];
 
 	#[test]

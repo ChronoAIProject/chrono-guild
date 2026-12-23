@@ -154,10 +154,11 @@ async fn watch_clock(app: Shared) {
 			_ = tick.tick() => {}
 			() = drained(&mut draining) => return,
 		}
-		let (leases, wakes, asks) = tokio::join!(leases(&app), wakes(&app), late_asks(&app));
+		let (leases, wakes, asks, overdue) = tokio::join!(leases(&app), wakes(&app), late_asks(&app), overdue(&app));
 		report("leases", leases);
 		report("wakes", wakes);
 		report("asks", asks);
+		report("overdue", overdue);
 	}
 }
 
@@ -254,6 +255,25 @@ async fn wake(app: &Shared, doc: &ItemDoc) -> Result<(), Fault> {
 	let mut cx = Cx::begin(app, None).await?;
 	cx.load_workspace(doc.item.workspace_id.as_str()).await?;
 	cx.recheck.insert(doc.key());
+	cx.commit().await
+}
+
+async fn overdue(app: &Shared) -> Result<(), Fault> {
+	let mut look = Cx::begin(app, None).await?;
+	let due = own(app, Query::default().at_most("due", look.now_ms())).limit(AT_ONCE);
+	let due: Vec<ItemDoc> = in_time(look.tx.find(due)).await?;
+	drop(look);
+	for doc in due {
+		report("overdue", in_time(one_overdue(app, &doc)).await);
+	}
+	Ok(())
+}
+
+async fn one_overdue(app: &Shared, doc: &ItemDoc) -> Result<(), Fault> {
+	let _turn = app.turns.take(doc.item.workspace_id.as_str()).await;
+	let mut cx = Cx::begin(app, None).await?;
+	cx.load_workspace(doc.item.workspace_id.as_str()).await?;
+	cx.is_overdue(&doc.key()).await?;
 	cx.commit().await
 }
 

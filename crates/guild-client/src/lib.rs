@@ -16,8 +16,8 @@ use guild_contract::{
 	common::{Fence, NewArtifact, Page, PageQuery, Revision},
 	error::{ErrorCode, Problem},
 	event::EventSlice,
-	ids::{AgentId, AskId, GuidanceId, RunId, RuntimeId, WorkItemId, WorkspaceId},
-	inbox::{Me, Readiness},
+	ids::{AgentId, AskId, GuidanceId, InboxEntryId, RunId, RuntimeId, WorkItemId, WorkspaceId},
+	inbox::{AuditRecord, InboxEntry, InboxQuery, InboxState, Me, Readiness, UpdateInboxEntry},
 	operation::{EventQuery, Method, OPERATIONS},
 	org::{CreateWorkspace, Member, PutMember, Workspace},
 	runtime::{
@@ -245,6 +245,32 @@ impl Client {
 
 	pub async fn get_readiness(&self) -> Reply<Readiness> {
 		self.call("getReadiness", &[]).json().await
+	}
+
+	/// The newest entries first, from every workspace of the signed-in person.
+	pub async fn list_inbox(&self, query: &InboxQuery) -> Reply<Page<InboxEntry>> {
+		self.call("listInbox", &[]).query(query).json().await
+	}
+
+	pub async fn update_inbox_entry(&self, id: &InboxEntryId, state: InboxState) -> Reply<InboxEntry> {
+		self.call("updateInboxEntry", &[id.as_str()]).body(&UpdateInboxEntry { state }).json().await
+	}
+
+	pub async fn watch_work_item(&self, id: &WorkspaceId, item: &WorkItemId) -> Reply<()> {
+		self.call("watchWorkItem", &[id.as_str(), item.as_str()]).empty().await
+	}
+
+	pub async fn unwatch_work_item(&self, id: &WorkspaceId, item: &WorkItemId) -> Reply<()> {
+		self.call("unwatchWorkItem", &[id.as_str(), item.as_str()]).empty().await
+	}
+
+	/// The newest records first.
+	pub async fn list_audit(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<AuditRecord>> {
+		self.call("listAudit", &[id.as_str()]).query(query).json().await
+	}
+
+	pub async fn list_operator_audit(&self, query: &PageQuery) -> Reply<Page<AuditRecord>> {
+		self.call("listOperatorAudit", &[]).query(query).json().await
 	}
 
 	pub async fn create_workspace(&self, body: &CreateWorkspace, key: &str) -> Reply<Workspace> {

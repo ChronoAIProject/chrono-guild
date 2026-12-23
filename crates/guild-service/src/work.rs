@@ -126,7 +126,7 @@ impl Cx<'_> {
 		Ok(Some(party_id(&self.run(&run).await?.run.holder).to_owned()))
 	}
 
-	fn state_of(item: &WorkItem) -> WorkState {
+	pub fn state_of(item: &WorkItem) -> WorkState {
 		WorkState {
 			id: item.id.clone(),
 			key: item.key.clone(),
@@ -1082,6 +1082,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		involved,
 		place,
 		first_id,
+		overdue: None,
 		told: Default::default(),
 		agent_blockers,
 		continuations: Default::default(),

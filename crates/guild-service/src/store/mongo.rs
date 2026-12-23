@@ -57,6 +57,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 			"involved",
 			"first",
 			"wake",
+			"due",
 			INDEX_VERSION,
 		],
 	),
@@ -64,10 +65,12 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("asks", &["workspace", "item", "to", "line", "open_on", "open_to", "late", INDEX_VERSION]),
 	("guidance", &["item", "line", "for_item", "for_agent"]),
 	("comments", &["item"]),
+	("inbox", &["for", "for_state", "ask"]),
+	("watches", &["item"]),
 	("artifacts", &["item"]),
 	("history", &["item"]),
 	("events", &["workspace"]),
-	("audit", &["workspace"]),
+	("audit", &["workspace", "outside"]),
 	("identity_clears", &["unfinished", "recent"]),
 ];
 
@@ -215,7 +218,7 @@ fn filter(query: &Query) -> Document {
 		});
 	}
 	if let Some(after) = &query.after_key {
-		every.push(doc! { "_id": { "$gt": after } });
+		every.push(doc! { "_id": { (if query.newest { "$lt" } else { "$gt" }): after } });
 	}
 	if every.is_empty() {
 		doc! {}

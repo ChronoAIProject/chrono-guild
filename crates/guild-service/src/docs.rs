@@ -8,7 +8,7 @@ use guild_contract::{
 	event::Event,
 	identity::ClearIdentity,
 	ids::*,
-	inbox::AuditRecord,
+	inbox::{AuditRecord, InboxEntry},
 	lifecycle::Status,
 	org::*,
 	runtime::*,
@@ -28,7 +28,7 @@ use crate::{
 pub const INDEX_VERSION: &str = "v";
 pub const MEMBERS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 1;
-pub const ITEMS_VERSION: i64 = 1;
+pub const ITEMS_VERSION: i64 = 2;
 pub const ASKS_VERSION: i64 = 2;
 
 /// The data keys of the sealed values in a document.
@@ -181,6 +181,9 @@ pub struct ItemDoc {
 	/// On a root with `follows_id`, the first root of the line.
 	#[serde(default)]
 	pub first_id: Option<WorkItemId>,
+	/// The `due_at` that people were told has passed.
+	#[serde(default)]
+	pub overdue: Option<Timestamp>,
 	/// The limits that people were told are used up, and how high they were. Those of a line are on its first
 	/// root.
 	#[serde(default)]
@@ -193,6 +196,11 @@ pub struct ItemDoc {
 }
 
 impl ItemDoc {
+	/// When people must be told that it is late.
+	pub fn due(&self) -> Option<Timestamp> {
+		self.item.due_at.filter(|due| !self.item.status.is_terminal() && self.overdue != Some(*due))
+	}
+
 	/// Whoever created it or was ever part of it.
 	pub fn parties(&self) -> BTreeSet<&str> {
 		let creator = match &self.item.created_by {
@@ -279,6 +287,22 @@ impl GuidanceDoc {
 	fn waits(&self) -> bool {
 		self.guidance.state == GuidanceState::Pending
 	}
+}
+
+/// An entry in the inbox of one person.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct InboxDoc {
+	pub subject: String,
+	pub entry: InboxEntry,
+}
+
+/// A member who wants to know how the work ends.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WatchDoc {
+	pub workspace_id: WorkspaceId,
+	pub work_item_id: WorkItemId,
+	pub member_id: MemberId,
+	pub active: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -487,6 +511,7 @@ docs! {
 		"involved" => d.parties(),
 		"first" => d.first_id.as_ref().map(|id| id.as_str()),
 		"wake" => d.wake_ms,
+		"due" => d.due().map(|t| t.0.as_millisecond()),
 		"shard" => [shard(&d.item.workspace_id)],
 		"v" => [ITEMS_VERSION]
 	];
@@ -515,13 +540,24 @@ docs! {
 		"for_item" => (d.waits() && d.guidance.to.is_none()).then(|| d.guidance.work_item_id.as_str()),
 		"for_agent" => d.guidance.to.as_ref().filter(|_| d.waits()).map(|id| id.as_str())
 	];
+	InboxDoc "inbox", |d| d.entry.id.to_string(), [
+		"for" => [subject_key(&d.subject)],
+		"for_state" => [format!("{}/{}", subject_key(&d.subject), word(d.entry.state))],
+		"ask" => d.entry.ask_id.as_ref().map(|id| id.as_str())
+	];
+	WatchDoc "watches", |d| within(&d.workspace_id, format_args!("{}/{}", d.work_item_id, d.member_id)), [
+		"item" => d.active.then_some(d.work_item_id.as_str())
+	];
 	CommentDoc "comments", |d| within(&d.workspace_id, &d.comment.id), ["item" => [d.comment.work_item_id.as_str()]];
 	ArtifactDoc "artifacts", |d| within(&d.workspace_id, &d.artifact.id), ["item" => [d.artifact.work_item_id.as_str()]];
 	HistoryDoc "history", |d| within(&d.workspace_id, format_args!("{}/{}/{:04}", d.work_item_id, String::from(d.entry.sequence), d.part)), [
 		"item" => [d.work_item_id.as_str()]
 	];
 	EventDoc "events", |d| within(&d.event.workspaceid, String::from(d.event.sequence)), ["workspace" => [d.event.workspaceid.as_str()]];
-	AuditDoc "audit", |d| d.record.id.to_string(), ["workspace" => d.workspace_id.as_ref().map(|id| id.as_str())];
+	AuditDoc "audit", |d| d.record.id.to_string(), [
+		"workspace" => d.workspace_id.as_ref().map(|id| id.as_str()),
+		"outside" => d.workspace_id.is_none().then_some(1)
+	];
 	ReplayDoc "replays", |d| d.key.clone(), [
 		"sealed" => [data_key(&d.sealed_body)],
 		"expires" => [Scalar::Time(d.created_ms + REPLAY_MS)]

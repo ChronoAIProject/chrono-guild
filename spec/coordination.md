@@ -119,7 +119,23 @@ While a decision is open, `waiting_for` is `decision` and names the ask. No time
 
 ## Deadlines
 
-When `due_at` passes and the work item is open, Guild sends `work_item.overdue` once and adds an inbox entry for the originator and an assigned person. Work continues.
+When `due_at` passes and the work item is open, Guild sends `work_item.overdue` once for each `due_at` and adds an inbox entry for the originator and an assigned person. Work continues.
+
+## Inbox
+
+The inbox holds what one person should look at, from all their workspaces, newest first. `listInbox` reads it and `updateInboxEntry` marks an entry as read or archived.
+
+| Reason | Who gets it |
+| --- | --- |
+| `ask` | Whoever must answer. The entry archives itself when the ask is answered, withdrawn or put to someone else |
+| `assigned` | The person who got the work |
+| `mentioned` | Each person whom a comment mentions |
+| `finished` | Everyone who called `watchWorkItem`, when the work item completes, fails or is closed |
+| `overdue` | The originator and an assigned person |
+| `limit_reached` | The originator, or the escalation contact if the originator left. For a limit on a period, the admins |
+| `delivery_suspended` | The admins |
+
+Nobody gets an entry for something they did themselves, except for an ask. An entry holds ids and no text. Whoever leaves a workspace no longer sees its entries. Agents have no inbox. They get [events](workers.md).
 
 ## History
 

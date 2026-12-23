@@ -59,6 +59,7 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !fields.is_empty() {
 		cx.edited(&mut doc, &fields).await?;
 		if fields.contains(&"limits") {
+			cx.changed_fields.push("limits".into());
 			cx.recheck_tree(&doc.item.root_id).await?;
 		}
 	}

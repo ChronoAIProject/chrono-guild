@@ -81,6 +81,8 @@ pub struct Cx<'a> {
 	pub(crate) recheck: BTreeSet<String>,
 	/// Runtimes whose streams must look at this change.
 	pub(crate) told: BTreeSet<String>,
+	/// What the audit record names as changed.
+	pub(crate) changed_fields: Vec<String>,
 }
 
 pub struct Reply {
@@ -123,6 +125,7 @@ impl<'a> Cx<'a> {
 			workspace_changed: false,
 			recheck: BTreeSet::new(),
 			told: BTreeSet::new(),
+			changed_fields: vec![],
 		})
 	}
 
@@ -289,6 +292,7 @@ impl<'a> Cx<'a> {
 		place: Option<Place>,
 		body: EventBody,
 	) -> Result<Sequence, Fault> {
+		self.tell_people(&body).await?;
 		let doc = self.change_workspace();
 		doc.sequence += 1;
 		let workspaceid = doc.workspace.id.clone();
@@ -387,6 +391,10 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 			let most = if self.looked == 0 { self.limit + 1 } else { SCAN_BATCH };
 			let docs = cx.tx.find(self.query.clone().after(self.last.clone()).limit(most)).await?;
 			self.more = docs.len() == most;
+			let mut docs = docs;
+			if self.query.newest {
+				docs.reverse();
+			}
 			self.read = docs.into_iter();
 		}
 		if self.looked >= SCAN && self.read.len() > 0 {

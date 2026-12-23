@@ -11,6 +11,7 @@ use guild_client::{
 		error::ErrorCode as E,
 		event::*,
 		ids::{AgentId, AskId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
+		inbox::{InboxQuery, InboxReason, InboxState},
 		lifecycle::{Cause, Status},
 		operation::EventQuery,
 		org::*,
@@ -76,6 +77,7 @@ checks! {
 	comments_and_artifacts
 	plans_change
 	hand_offs
+	inbox_and_audit
 	nyxid_events
 }
 
@@ -1268,6 +1270,53 @@ async fn hand_offs(kit: Arc<Kit>) -> Outcome {
 	refused("one too many", over, E::LimitReached)?;
 	let stopped = office.person().get_work_item(id, item.id.as_str()).await?;
 	ensure!(matches!(stopped.waiting_for, Some(WaitFor::Decision { .. })), "it waits for {:?}", stopped.waiting_for);
+	Ok(())
+}
+
+async fn inbox_and_audit(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker, person) = (&office.workspace.id, office.worker(), office.person());
+	let (item, held) = office.start(&office.task()).await?;
+	// The person can be in many workspaces.
+	let entries = async || {
+		let mut query = InboxQuery { limit: Some(200), ..Default::default() };
+		let mut here = vec![];
+		loop {
+			let page = person.list_inbox(&query).await?;
+			here.extend(page.items.into_iter().filter(|entry| entry.workspace_id == *id));
+			query.cursor = page.next_cursor;
+			if query.cursor.is_none() {
+				return anyhow::Ok(here);
+			}
+		}
+	};
+	let me = person.get_me().await?.memberships.into_iter().find(|there| there.workspace_id == *id);
+	let me = me.context("the person is not a member")?.member_id;
+	let wanted =
+		CreateAsk { to: Party::Member(me), text: "Red or blue?".into(), choices: vec![], escalate_after_seconds: None };
+	let ask = worker.during(&held).create_ask(id, &item.id, &wanted, &key()).await?;
+	let [entry] = &entries().await?[..] else { bail!("the question is not once in the inbox") };
+	ensure!(
+		(entry.reason, entry.state, entry.ask_id.as_ref()) == (InboxReason::Ask, InboxState::Unread, Some(&ask.id)),
+		"the entry is {entry:?}"
+	);
+	let read = person.update_inbox_entry(&entry.id, InboxState::Read).await?;
+	ensure!(read.state == InboxState::Read, "the entry is {read:?}");
+	let theirs = kit.other_person.1.update_inbox_entry(&entry.id, InboxState::Archived).await;
+	refused("another person's entry", theirs, E::NotFound)?;
+	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into() }, usage: None };
+	person.answer_ask(id, &ask.id, &answer, &key()).await?;
+	person.watch_work_item(id, &item.id).await?;
+	refused("an agent that watches", worker.watch_work_item(id, &item.id).await, E::Forbidden)?;
+	worker.submit_run(&held, &submit("Done"), &key()).await?;
+	let now: Vec<_> = entries().await?.into_iter().map(|entry| (entry.reason, entry.state)).collect();
+	let expected = [(InboxReason::Finished, InboxState::Unread), (InboxReason::Ask, InboxState::Archived)];
+	ensure!(now == expected, "the inbox is {now:?}");
+
+	refused("an agent that reads the audit", worker.list_audit(id, &first_page()).await, E::Forbidden)?;
+	let records = person.list_audit(id, &first_page()).await?.items;
+	ensure!(!records.is_empty(), "there is no audit record");
+	ensure!(records.is_sorted_by(|a, b| a.at >= b.at), "the newest record is not first");
 	Ok(())
 }
 
