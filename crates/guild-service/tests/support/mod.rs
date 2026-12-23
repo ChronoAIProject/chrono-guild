@@ -6,7 +6,7 @@ pub mod kms;
 pub mod nyxid;
 
 use std::{
-	collections::{BTreeMap, BTreeSet},
+	collections::{BTreeMap, BTreeSet, HashMap},
 	process::Stdio,
 	sync::{
 		Arc, Mutex, OnceLock,
@@ -22,6 +22,7 @@ use axum::{
 	http::{HeaderMap, StatusCode},
 	response::Response,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use guild_client::{
 	Client, Credential, Push,
 	contract::{common::*, ids::*, org::*, request::Received, runtime::*, signing::Secret, work::*},
@@ -264,7 +265,7 @@ pub const TLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/dev-tls
 
 /// A Valkey for one test, which may stop it. Compose runs the one that the other tests share.
 pub struct OwnValkey {
-	name: String,
+	pub name: String,
 	pub url: String,
 }
 
@@ -373,6 +374,10 @@ pub struct Guild {
 	command: &'static str,
 	/// Another build to run instead of this one.
 	pub program: Option<String>,
+	/// Opens the data keys for a test that looks into the database.
+	pub kms: Option<kms::Kms>,
+	/// By address. A client of its own for each look would use up the ports of the machine.
+	clients: tokio::sync::Mutex<HashMap<String, mongodb::Client>>,
 }
 
 impl Guild {
@@ -392,6 +397,8 @@ impl Guild {
 			settings,
 			command: "mock",
 			program: std::env::var("GUILD_TEST_PROGRAM").ok(),
+			kms: None,
+			clients: Default::default(),
 		};
 		for _ in 0..replicas {
 			guild.add().await?;
@@ -427,9 +434,14 @@ impl Guild {
 
 	/// Runs `guild keys` with the settings of the replicas. Returns whether older keys can go, and its text.
 	pub async fn check_keys(&self) -> Outcome<(bool, String)> {
-		let mut check = Command::new(env!("CARGO_BIN_EXE_guild"));
-		check.args(["keys", "--mongodb-database", &self.database]).env("GUILD_MONGODB_URL", mongodb_url());
-		let output = check.envs(self.settings.iter().map(|(name, value)| (name, value))).output().await?;
+		self.command(&["keys"]).await
+	}
+
+	/// Runs a command that ends, with the settings of the replicas. Returns whether it went well, and its text.
+	pub async fn command(&self, words: &[&str]) -> Outcome<(bool, String)> {
+		let mut command = Command::new(env!("CARGO_BIN_EXE_guild"));
+		command.args(words).args(["--mongodb-database", &self.database]).env("GUILD_MONGODB_URL", mongodb_url());
+		let output = command.envs(self.settings.iter().map(|(name, value)| (name, value))).output().await?;
 		Ok((output.status.success(), String::from_utf8(output.stdout)?))
 	}
 
@@ -500,16 +512,58 @@ impl Guild {
 	pub async fn data(&self) -> Outcome<mongodb::Database> {
 		let own = self.settings.iter().find(|(name, _)| *name == "GUILD_MONGODB_URL");
 		let url = own.map_or_else(mongodb_url, |(_, url)| url.clone());
-		Ok(mongodb::Client::with_uri_str(url).await?.database(&self.database))
+		let mut clients = self.clients.lock().await;
+		if !clients.contains_key(&url) {
+			clients.insert(url.clone(), mongodb::Client::with_uri_str(&url).await?);
+		}
+		Ok(clients[&url].database(&self.database))
 	}
 
-	/// Changes one stored document, as time would.
+	/// The data keys, unwrapped without the service.
+	async fn data_keys(&self) -> Outcome<HashMap<String, [u8; 32]>> {
+		let data = self.data().await?;
+		let mut found = data.collection::<Document>("data_keys").find(doc! {}).await?;
+		let mut keys = HashMap::new();
+		while found.advance().await? {
+			let row: Value = serde_json::from_str(found.deserialize_current()?.get_str("b")?)?;
+			let (id, wrapped) = (row["id"].as_str().unwrap(), STANDARD.decode(row["wrapped"].as_str().unwrap())?);
+			let masters = self.settings.iter().filter(|(name, _)| *name == "GUILD_MASTER_KEYS");
+			let masters = masters.flat_map(|(_, keys)| keys.split(',')).filter_map(|key| key.split_once(':'));
+			let masters = masters.map(|(_, key)| STANDARD.decode(key).unwrap().try_into().unwrap());
+			let bound = format!("guild data key {id}");
+			let local = masters.chain([guild_service::vault::mock_key("test")]);
+			let mut opened = local.filter_map(|key| kms::open(&key, &wrapped, bound.as_bytes()));
+			let opened = opened.next().or_else(|| self.kms.as_ref()?.unwrap_any(&wrapped, &bound));
+			if let Some(opened) = opened {
+				keys.insert(id.to_owned(), opened.try_into().map_err(|_| "a data key is not 32 bytes")?);
+			}
+		}
+		Ok(keys)
+	}
+
+	/// Changes one stored document, as time would. It is stored as it is then, which every replica can read.
 	pub async fn edit(&self, name: &str, key: &str, change: impl FnOnce(&mut Value)) -> Outcome {
 		let table = self.data().await?.collection::<Document>(name);
 		let found = table.find_one(doc! { "_id": key }).await?.ok_or("there is no such document")?;
-		let mut body = serde_json::from_str(found.get_str("b")?)?;
+		let mut body = opened(&self.data_keys().await?, name, &found)?;
 		change(&mut body);
-		table.update_one(doc! { "_id": key }, doc! { "$set": { "b": body.to_string() } }).await?;
+		let plain = doc! { "$set": { "b": body.to_string() }, "$unset": { "k": "", "s": "" } };
+		table.update_one(doc! { "_id": key }, plain).await?;
+		Ok(())
+	}
+
+	/// Stores everything as a version did that sealed no whole documents.
+	pub async fn make_old(&self) -> Outcome {
+		let data = self.data().await?;
+		for name in data.list_collection_names().await? {
+			let sealed = doc! { "s": { "$exists": true } };
+			let mut found = data.collection::<Document>(&name).find(sealed).sort(doc! { "_id": 1 }).await?;
+			while found.advance().await? {
+				let key = found.deserialize_current()?.get_str("_id")?.to_owned();
+				self.edit(&name, &key, |_| {}).await?;
+			}
+		}
+		data.collection::<Document>("sealing").delete_many(doc! {}).await?;
 		Ok(())
 	}
 
@@ -524,17 +578,18 @@ impl Guild {
 
 	/// Every stored document of one kind, as the service wrote it.
 	pub async fn all(&self, name: &str) -> Outcome<Vec<Value>> {
+		let keys = self.data_keys().await?;
 		let mut found = self.data().await?.collection::<Document>(name).find(doc! {}).sort(doc! { "_id": 1 }).await?;
 		let mut all = vec![];
 		while found.advance().await? {
-			all.push(serde_json::from_str(found.deserialize_current()?.get_str("b")?)?);
+			all.push(opened(&keys, name, &found.deserialize_current()?)?);
 		}
 		Ok(all)
 	}
 
 	/// Several kinds at one moment. Separate reads can see a write in one kind and miss it in another.
 	pub async fn snapshot<const N: usize>(&self, names: [&str; N]) -> Outcome<[Vec<Value>; N]> {
-		let data = self.data().await?;
+		let (data, keys) = (self.data().await?, self.data_keys().await?);
 		let mut session = data.client().start_session().snapshot(true).await?;
 		let mut kinds = [(); N].map(|()| vec![]);
 		for (name, all) in names.iter().zip(&mut kinds) {
@@ -542,7 +597,7 @@ impl Guild {
 			let found = table.find(doc! {}).sort(doc! { "_id": 1 });
 			let mut found = found.session(&mut session).await?;
 			while found.advance(&mut session).await? {
-				all.push(serde_json::from_str(found.deserialize_current()?.get_str("b")?)?);
+				all.push(opened(&keys, name, &found.deserialize_current()?)?);
 			}
 		}
 		Ok(kinds)
@@ -552,6 +607,18 @@ impl Guild {
 	pub async fn clean(self) -> Outcome {
 		Ok(self.data().await?.drop().await?)
 	}
+}
+
+/// Opens a stored document as the pages describe it, without the service's own code.
+fn opened(keys: &HashMap<String, [u8; 32]>, kind: &str, row: &Document) -> Outcome<Value> {
+	let Ok(sealed) = row.get_binary_generic("s") else { return Ok(serde_json::from_str(row.get_str("b")?)?) };
+	let (id, mut bound) = (row.get_str("k")?, vec![]);
+	for part in ["body v1", id, kind, row.get_str("_id")?] {
+		bound.extend((part.len() as u64).to_be_bytes());
+		bound.extend(part.as_bytes());
+	}
+	let key = keys.get(id).ok_or("no data key")?;
+	Ok(serde_json::from_slice(&kms::open(key, sealed, &bound).ok_or("the document does not open")?)?)
 }
 
 type Addresses = Arc<Mutex<Vec<(String, Arc<AtomicBool>)>>>;

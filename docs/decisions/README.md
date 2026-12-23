@@ -1,6 +1,6 @@
 # Decision records
 
-Each record says what was decided, why, and what would change it. All are accepted. Numbers 8 and 11 are not built yet. Of number 10, part 1 and the outbox are built.
+Each record says what was decided, why, and what would change it. All are accepted. Number 8 is not built yet. Of number 10, part 1 and the outbox are built.
 
 1. [Generate the contract from Rust types with schemars](0001-contract-source.md)
 2. [Keep claims and leases in Guild's own database](0002-own-claims.md)

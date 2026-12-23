@@ -104,6 +104,9 @@ pub async fn watch_clears(app: Shared) {
 			_ = tick.tick() => {}
 			() = async { let _ = draining.wait_for(|on| *on).await; } => return,
 		}
+		if app.keys.waits_for().is_some() {
+			continue;
+		}
 		report("clear sign-in data", in_time(clears(&app, nyxid, &mut seen)).await);
 	}
 }

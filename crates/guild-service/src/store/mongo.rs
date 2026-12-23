@@ -1,10 +1,10 @@
 //! The authority. Every transaction reads one snapshot and commits to a majority.
 
-use std::{fmt::Display, time::Duration};
+use std::{fmt::Display, sync::Arc, time::Duration};
 
 use mongodb::{
 	Client, ClientSession, Collection, Database, IndexModel,
-	bson::{Bson, DateTime, Document, doc},
+	bson::{Binary, Bson, DateTime, Document, doc, spec::BinarySubtype},
 	error::{Error, ErrorKind, TRANSIENT_TRANSACTION_ERROR, UNKNOWN_TRANSACTION_COMMIT_RESULT, WriteFailure},
 	options::{
 		Acknowledgment, ClientOptions, IndexOptions, ReadConcern, ReadPreference, ReplaceOneModel, SelectionCriteria,
@@ -16,6 +16,7 @@ use super::{Query, Row, Scalar, Tables, Term};
 use crate::{
 	docs::{INDEX_VERSION, SEALED},
 	fault::Fault,
+	ring::Ring,
 };
 
 const DUPLICATE_KEY: i32 = 11_000;
@@ -28,12 +29,14 @@ const COMMIT_TRIES: u32 = 5;
 pub struct Mongo {
 	client: Client,
 	data: Database,
+	ring: Arc<Ring>,
 }
 
 pub struct MongoTx {
 	client: Client,
 	session: ClientSession,
 	data: Database,
+	ring: Arc<Ring>,
 }
 
 /// The fields that each collection is searched by. Terms that only narrow a search need no index.
@@ -43,8 +46,8 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("replays", &[SEALED]),
 	("connections", &["runtime", "deliver", "open", "retry", "stream"]),
 	("agents", &["workspace", "runtime", "external", "owner"]),
-	("departments", &["workspace", "name", "member"]),
-	("projects", &["workspace", "name"]),
+	("departments", &["workspace", "member"]),
+	("projects", &["workspace"]),
 	("meters", &["sweep"]),
 	(
 		"work_items",
@@ -80,7 +83,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 ];
 
 impl Mongo {
-	pub async fn connect(url: &str, database: Option<&str>) -> Result<Self, String> {
+	pub async fn connect(url: &str, database: Option<&str>, ring: Arc<Ring>) -> Result<Self, String> {
 		// The driver's own message can repeat parts of the address, and the address holds a password.
 		let mut options = ClientOptions::parse(url).await.map_err(|_| "the MongoDB address is not valid")?;
 		options.app_name.get_or_insert_with(|| "guild".into());
@@ -88,7 +91,7 @@ impl Mongo {
 		let client = Client::with_options(options).map_err(|_| "the MongoDB options are not valid")?;
 		let named = database.map(|name| client.database(name)).or_else(|| client.default_database());
 		let data = named.ok_or("the MongoDB address names no database, and no setting does")?;
-		let store = Self { client, data };
+		let store = Self { client, data, ring };
 		let hello = store.data.run_command(doc! { "hello": 1 }).await;
 		let hello = hello.map_err(|error| format!("MongoDB: {}", kind(&error)))?;
 		if hello.get_i32("maxWireVersion").unwrap_or(0) < MONGODB_8 || !hello.contains_key("setName") {
@@ -128,7 +131,7 @@ impl Mongo {
 			.selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
 			.await
 			.map_err(fault)?;
-		Ok(MongoTx { client: self.client.clone(), session, data: self.data.clone() })
+		Ok(MongoTx { client: self.client.clone(), session, data: self.data.clone(), ring: self.ring.clone() })
 	}
 }
 
@@ -139,16 +142,16 @@ impl MongoTx {
 
 	pub async fn get(&mut self, name: &str, key: &str) -> Result<Option<String>, Fault> {
 		let table = self.table(name);
-		let found = table.find_one(doc! { "_id": key }).projection(doc! { "b": 1 }).session(&mut self.session).await;
-		Ok(found.map_err(fault)?.map(read).transpose()?.map(|(_, body)| body))
+		let found = table.find_one(doc! { "_id": key }).projection(body()).session(&mut self.session).await;
+		Ok(found.map_err(fault)?.map(|row| self.read(name, row)).transpose()?.map(|(_, body)| body))
 	}
 
 	pub async fn get_dated(&mut self, name: &str, key: &str) -> Result<Option<(String, i64)>, Fault> {
 		let table = self.table(name);
-		let found = table.find_one(doc! { "_id": key }).projection(doc! { "b": 1, "now": "$$NOW" });
+		let found = table.find_one(doc! { "_id": key }).projection(doc! { "b": 1, "k": 1, "s": 1, "now": "$$NOW" });
 		let Some(row) = found.session(&mut self.session).await.map_err(fault)? else { return Ok(None) };
 		let now = row.get_datetime("now").map_err(Fault::internal)?.timestamp_millis();
-		Ok(Some((read(row)?.1, now)))
+		Ok(Some((self.read(name, row)?.1, now)))
 	}
 
 	pub async fn count(&mut self, name: &str, query: &Query) -> Result<u64, Fault> {
@@ -159,17 +162,47 @@ impl MongoTx {
 		let filter = filter(query);
 		let limit = query.limit.map_or(0, |n| n as i64);
 		let table = self.table(name);
-		let find = table
-			.find(filter)
-			.projection(doc! { "b": 1 })
-			.sort(doc! { "_id": if query.newest { -1 } else { 1 } })
-			.limit(limit);
+		let find =
+			table.find(filter).projection(body()).sort(doc! { "_id": if query.newest { -1 } else { 1 } }).limit(limit);
 		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
 		let mut rows = Vec::new();
 		while let Some(found) = cursor.next(&mut self.session).await {
-			rows.push(read(found.map_err(fault)?)?);
+			rows.push(self.read(name, found.map_err(fault)?)?);
 		}
 		Ok(rows)
+	}
+
+	fn read(&self, name: &str, row: Document) -> Result<(String, String), Fault> {
+		let key = row.get_str("_id").map_err(Fault::internal)?.to_owned();
+		let body = match row.get_binary_generic("s") {
+			Ok(sealed) => self.ring.open_body(name, &key, row.get_str("k").map_err(Fault::internal)?, sealed)?,
+			Err(_) => row.get_str("b").map_err(Fault::internal)?.to_owned(),
+		};
+		Ok((key, body))
+	}
+
+	/// The database looks at `limit` documents at most, however few there are to name.
+	pub async fn sealed_otherwise(
+		&mut self,
+		name: &str,
+		keys: &[String],
+		after: Option<&str>,
+		limit: usize,
+	) -> Result<(Vec<String>, Option<String>), Fault> {
+		let filter = after.map_or_else(|| doc! {}, |after| doc! { "_id": { "$gt": after } });
+		let table = self.table(name);
+		let find = table.find(filter).projection(doc! { "k": 1 }).sort(doc! { "_id": 1 }).limit(limit as i64);
+		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
+		let (mut others, mut last, mut seen) = (vec![], None, 0);
+		while let Some(found) = cursor.next(&mut self.session).await {
+			let row = found.map_err(fault)?;
+			let key = row.get_str("_id").map_err(Fault::internal)?.to_owned();
+			if row.get_str("k").map_or(true, |id| !keys.iter().any(|key| key == id)) {
+				others.push(key.clone());
+			}
+			(last, seen) = (Some(key), seen + 1);
+		}
+		Ok((others, last.filter(|_| seen == limit)))
 	}
 
 	/// The next commit that writes the document removes the field again.
@@ -185,10 +218,12 @@ impl MongoTx {
 		let mut writes = Vec::new();
 		for (name, table) in &written {
 			let namespace = self.table(name).namespace();
-			writes.extend(table.iter().map(|(key, row)| {
+			for (key, row) in table {
+				let sealed = if row.plain { None } else { self.ring.seal_body(name, key, &row.body)? };
 				let write = ReplaceOneModel::builder().namespace(namespace.clone());
-				write.filter(doc! { "_id": key }).replacement(stored(key, row)).upsert(true).build()
-			}));
+				let write = write.filter(doc! { "_id": key }).replacement(stored(key, row, sealed)).upsert(true);
+				writes.push(write.build());
+			}
 		}
 		if !writes.is_empty() {
 			self.client.bulk_write(writes).session(&mut self.session).await.map_err(fault)?;
@@ -240,7 +275,7 @@ fn bson(value: &Scalar) -> Bson {
 	}
 }
 
-fn stored(key: &str, row: &Row) -> Document {
+fn stored(key: &str, row: &Row, sealed: Option<(String, Vec<u8>)>) -> Document {
 	let mut fields = Document::new();
 	for (field, value) in &row.index {
 		match fields.get_mut(field) {
@@ -251,12 +286,17 @@ fn stored(key: &str, row: &Row) -> Document {
 			}
 		}
 	}
-	doc! { "_id": key, "i": fields, "b": &row.body }
+	match sealed {
+		Some((id, bytes)) => {
+			doc! { "_id": key, "i": fields, "k": id, "s": Binary { subtype: BinarySubtype::Generic, bytes } }
+		}
+		None => doc! { "_id": key, "i": fields, "b": &row.body },
+	}
 }
 
-fn read(row: Document) -> Result<(String, String), Fault> {
-	let text = |field| row.get_str(field).map(str::to_owned).map_err(Fault::internal);
-	Ok((text("_id")?, text("b")?))
+/// The body, as it is or as the data key `k` sealed it.
+fn body() -> Document {
+	doc! { "b": 1, "k": 1, "s": 1 }
 }
 
 fn fault(error: Error) -> Fault {

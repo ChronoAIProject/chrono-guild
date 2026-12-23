@@ -23,6 +23,7 @@ This page is for people who build, deploy and operate Guild. It describes the de
 | NyxID's answers | Never. NyxID is the authority | Copy for at most 60 seconds |
 | Clears that have not finished | Authority | Never |
 | Signing secrets, idempotency results | Encrypted | Never |
+| Titles, goals, messages, comments, results and names | Encrypted, as a part of their documents | Never |
 | Data keys | Wrapped | Never |
 | Rate limit counters | Never | Authority. Losing them allows one extra burst |
 
@@ -34,7 +35,7 @@ Keys and values never hold tokens, secrets, titles, goals, comments or results. 
 
 ## Encryption at rest
 
-Guild encrypts signing secrets, and the answers that it keeps for repeated requests. It does this with a data key. The key provider wraps the data key, and MongoDB holds it only in that form.
+Guild encrypts every document that can hold text from people or agents, signing secrets, and the answers that it keeps for repeated requests. It does this with a data key. The key provider wraps the data key, and MongoDB holds it only in that form.
 
 | Provider | Where the outside key is |
 | --- | --- |
@@ -47,11 +48,15 @@ Guild encrypts signing secrets, and the answers that it keeps for repeated reque
 
 **When the key service is away.** Replicas that run go on with the keys they hold, for as long as they run. Two things stop. A new replica does not become ready, so do not restart or scale during such an outage. And no new data key is made, so the current one serves longer. Everything catches up by itself.
 
-**Losing the outside key.** Nothing that it protects can be opened again. Every runtime then needs a new signing secret, and a repeated request no longer gets its first answer. Work items, runs and events are not affected. Protect the key against deletion.
+**Losing the outside key** loses the text of all work, and everything else that is sealed. No replica starts without it. Protect the key against deletion, and test a restore of a backup together with the key.
 
 **The format.** A value is `v2.<data key>.<nonce>.<body>`. The version, the data key, the collection, the record, the field and the purpose are authenticated with it. Builds from before the data keys sealed with a master key directly, as `<version>.<nonce>.<body>`. Guild still reads that form, and [the deployment page](deployment.md#change-the-key-provider-or-the-key) says how to leave it.
 
-**Sealing again.** After a change of provider, key or format, a background job seals the older values again. It takes 25 at a time in one transaction, so it can stop at any moment. It also wraps the older data keys again. `guild_older_keys_needed` is 0 when nothing needs an older key, and the log says `no stored value needs an older key`. If a value cannot be opened, the log names its record and the metric stays at 1.
+**Whole documents.** A stored document has `_id`, the search fields in `i`, and its body. The body is JSON in `b`, or sealed in `s` with the data key that `k` names. `s` is the nonce of 12 bytes and then the sealed bytes. The words `body v1`, the data key, the collection and `_id` are authenticated with it. So a reader of the database sees ids, states, times and who works with whom, and no text. Four collections stay as they are. `outages`, `data_keys` and `sealing` hold no text, and the only text in `replays` is sealed already.
+
+**Look at one document.** `guild show --kind work_items --key <_id> --by <who looks>` prints it. It takes the settings of `guild keys`. It first writes an audit record that the admins of the workspace can see. The name in `--by` is not checked, so limit who can run the command.
+
+**Sealing again.** After a change of provider, key or format, a background job seals the older values again. It takes 25 at a time in one transaction, so it can stop at any moment. For whole documents it reads each collection once from end to end, in steps of 1,000, and then notes in `sealing` that it is done. It also wraps the older data keys again. `guild_older_keys_needed` is 0 when nothing needs an older key, and the log says `no stored value needs an older key`. If a value cannot be opened, the log names its record and the metric stays at 1.
 
 ## Rate limits
 

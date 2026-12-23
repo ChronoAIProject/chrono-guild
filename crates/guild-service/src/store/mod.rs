@@ -4,17 +4,19 @@
 mod memory;
 mod mongo;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::fault::Fault;
+use crate::{fault::Fault, ring::Ring};
 
-pub trait Doc: Serialize + DeserializeOwned {
+pub trait Doc: Serialize + DeserializeOwned + Send + Sync {
 	const NAME: &'static str;
 	/// Rules about one document of this kind depend on others in the same workspace. A transaction that
 	/// writes one must also write the workspace document, or two could each miss what the other did.
 	const TOGETHER: bool;
+	/// It holds no text of people or agents, or only sealed text. Its body stays readable in the database.
+	const PLAIN: bool;
 
 	fn key(&self) -> String;
 
@@ -138,6 +140,7 @@ enum Backend {
 }
 
 struct Row {
+	plain: bool,
 	index: Vec<(&'static str, Scalar)>,
 	body: String,
 }
@@ -170,8 +173,9 @@ impl Store {
 		Self::Memory(memory::Memory::default())
 	}
 
-	pub async fn mongodb(url: &str, database: Option<&str>) -> Result<Self, String> {
-		Ok(Self::Mongo(mongo::Mongo::connect(url, database).await?))
+	/// It seals and opens with the keys in the ring. A store in memory does neither.
+	pub async fn mongodb(url: &str, database: Option<&str>, ring: Arc<Ring>) -> Result<Self, String> {
+		Ok(Self::Mongo(mongo::Mongo::connect(url, database, ring).await?))
 	}
 
 	pub async fn begin(&self) -> Result<Tx, Fault> {
@@ -246,8 +250,31 @@ impl Tx {
 	pub async fn put<D: Doc>(&mut self, doc: &D) -> Result<(), Fault> {
 		let body = serde_json::to_string(doc).map_err(Fault::internal)?;
 		self.wrote_together |= D::TOGETHER;
-		self.written.entry(D::NAME).or_default().insert(doc.key(), Row { index: doc.index(), body });
+		self.written.entry(D::NAME).or_default().insert(doc.key(), Row { plain: D::PLAIN, index: doc.index(), body });
 		Ok(())
+	}
+
+	/// The JSON of any document, for a person who has to look at one.
+	pub async fn text(&mut self, kind: &str, key: &str) -> Result<Option<String>, Fault> {
+		match &mut self.backend {
+			Backend::Memory(tx) => Ok(tx.get(kind, key)),
+			Backend::Mongo(tx) => tx.get(kind, key).await,
+		}
+	}
+
+	/// Looks at the next `limit` documents and names those that none of these data keys sealed. Also
+	/// returns the last one it looked at, if there can be more.
+	pub async fn sealed_otherwise(
+		&mut self,
+		kind: &str,
+		keys: &[String],
+		after: Option<&str>,
+		limit: usize,
+	) -> Result<(Vec<String>, Option<String>), Fault> {
+		match &mut self.backend {
+			Backend::Memory(_) => Ok((vec![], None)),
+			Backend::Mongo(tx) => tx.sealed_otherwise(kind, keys, after, limit).await,
+		}
 	}
 
 	pub fn wrote(&self) -> bool {
@@ -280,6 +307,7 @@ mod tests {
 	impl Doc for Note {
 		const NAME: &'static str = "notes";
 		const TOGETHER: bool = false;
+		const PLAIN: bool = false;
 
 		fn key(&self) -> String {
 			self.0.clone()

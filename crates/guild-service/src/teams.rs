@@ -59,6 +59,22 @@ pub struct Takers {
 	pub busy: bool,
 }
 
+trait Named: crate::store::Doc {
+	fn name(&self) -> &str;
+}
+
+impl Named for DepartmentDoc {
+	fn name(&self) -> &str {
+		&self.department.name
+	}
+}
+
+impl Named for ProjectDoc {
+	fn name(&self) -> &str {
+		&self.project.name
+	}
+}
+
 impl Cx<'_> {
 	pub async fn department(&mut self, id: &DepartmentId) -> Result<DepartmentDoc, Fault> {
 		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
@@ -194,9 +210,10 @@ impl Cx<'_> {
 		Ok(crew)
 	}
 
-	async fn free_name<D: crate::store::Doc>(&mut self, name: &str, what: &str) -> Result<(), Fault> {
-		let name = within(&self.workspace_id(), name);
-		if self.tx.find::<D>(Query::default().is("name", name).limit(1)).await?.is_empty() {
+	/// Names are not search fields, because those stay readable in the database. A workspace has few of them.
+	async fn free_name<D: Named>(&mut self, name: &str, what: &str) -> Result<(), Fault> {
+		let all: Vec<D> = self.tx.find(Query::default().is("workspace", self.workspace_id().as_str())).await?;
+		if all.iter().all(|doc| doc.name() != name) {
 			return Ok(());
 		}
 		Err(refuse(ErrorCode::AlreadyExists, format!("The workspace already has a {what} with this name.")))

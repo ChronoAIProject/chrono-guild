@@ -75,6 +75,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_NYXID_PEOPLE_CLIENTS` | To let people make changes | Those of them that only a person in a browser can use. They must allow the authorization code flow only |
 | `GUILD_NYXID_SERVICE_ACCOUNTS` | For products | Ids of the service accounts whose tokens count, separated by commas |
 | `GUILD_NYXID_OPERATOR_ROLE` | No | The NyxID role of a platform administrator. Without it there is none, and nobody can register a public runtime |
+| `GUILD_SEAL_TEXT` | For one step of an update | `true` lets Guild seal work, messages and names in a database from before it could. [Seal the text of work](#seal-the-text-of-work) has the steps |
 | `GUILD_MAX_REPLICAS` | No | The most replicas that ever run. The default is 3. A replica that loses Valkey allows its share of the rate limit |
 | `GUILD_RATE_PER_SECOND`, `GUILD_RATE_BURST` | No | The limit for each caller in each workspace. The defaults are 50 and 200 |
 | `GUILD_MONGODB_DATABASE` | No | The database, if the connection string does not name it |
@@ -126,6 +127,17 @@ These steps move Guild from master keys to KMS, from one KMS key to another, or 
 After step 2 you can go back to the settings of step 1, but not to earlier ones. A new installation needs none of this.
 
 An installation with master keys from before data keys existed goes on with the older format until step 2. For it, step 1 is the update of the image alone if you want to stay with master keys.
+
+## Seal the text of work
+
+A new database is sealed from its first document. One from an earlier version is not, until you say so. The log then has the line `work, messages and names are stored as plain text`. These steps need no downtime.
+
+1. **Update** every replica to a version that has `GUILD_SEAL_TEXT`, and leave it unset. The new version reads both forms and writes plain text, so that older replicas can read it.
+2. **Turn it on.** Set `GUILD_SEAL_TEXT` to `true` and restart all replicas. Sealing starts 10 minutes later. Then a background job seals what is stored. An installation with master keys from before data keys existed must first finish the steps above.
+3. **Check.** Run `guild keys`. It says `sealed with the current key` when every document is. The log has the line `every stored document is sealed with the current key`.
+4. **Remove** the setting. The database remembers.
+
+After step 2 no replica of a version before step 1 can run on this database, and there is no way back to plain text. Backups from before still hold plain text until they end.
 
 ## After the first start
 

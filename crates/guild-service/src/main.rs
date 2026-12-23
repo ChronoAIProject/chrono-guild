@@ -29,7 +29,9 @@ enum Command {
 	/// Run the service. Every setting can come from the environment.
 	Serve(Box<settings::Serve>),
 	/// Tell whether older encryption keys are still needed. It ends with 0 if they can be removed.
-	Keys(Box<settings::Check>),
+	Keys(Box<settings::Stored>),
+	/// Open one stored document and print it. This writes an audit record first.
+	Show(Box<settings::Show>),
 	/// Serve the core operations with development sign-in, for one machine. Without a database,
 	/// everything is lost on exit.
 	#[cfg(feature = "mock")]
@@ -41,7 +43,7 @@ async fn main() -> ExitCode {
 	let command = Args::parse().command;
 	let output = match &command {
 		Command::Serve(_) => BoxMakeWriter::new(std::io::stdout),
-		Command::Keys(_) => BoxMakeWriter::new(std::io::stderr),
+		Command::Keys(_) | Command::Show(_) => BoxMakeWriter::new(std::io::stderr),
 		// The mock prints its address and the sample's settings for scripts to read.
 		#[cfg(feature = "mock")]
 		Command::Mock(_) => BoxMakeWriter::new(std::io::stderr),
@@ -51,7 +53,8 @@ async fn main() -> ExitCode {
 	tracing_subscriber::fmt().json().flatten_event(true).with_env_filter(filter).with_writer(output).init();
 	let ended = match command {
 		Command::Serve(settings) => serve(*settings).await,
-		Command::Keys(settings) => match settings.run().await {
+		Command::Show(settings) => settings.run().await.map_err(Into::into),
+		Command::Keys(settings) => match settings.check().await {
 			Ok(true) => Ok(()),
 			Ok(false) => return ExitCode::FAILURE,
 			Err(why) => Err(why.into()),

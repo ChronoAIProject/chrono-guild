@@ -1,14 +1,15 @@
 //! Every setting of the program. A name here is part of what an operator relies on.
 
-use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
+use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
 
 use clap::{Args, ValueEnum};
 use guild_service::{
 	app::{App, PushPolicy},
 	auth::Identity,
-	keys::Keys,
+	keys::{Documents, Keys},
 	kms::{GcpKms, KeyProvider, Local},
 	nyxid::{self, NyxId},
+	ring::Ring,
 	store::Store,
 	vault::{self, Vault},
 };
@@ -45,6 +46,10 @@ pub struct Shared {
 	/// The most replicas that ever run. One that loses Valkey allows its share of the limit.
 	#[arg(long, env = "GUILD_MAX_REPLICAS", default_value_t = 3)]
 	max_replicas: u32,
+	/// Set this when every replica can open sealed documents. All of them then store work, messages and
+	/// names sealed, for good. A new database does so from the start.
+	#[arg(long, env = "GUILD_SEAL_TEXT")]
+	seal_text: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -76,9 +81,9 @@ struct KeySettings {
 	key_take_over: bool,
 }
 
-/// Tells whether older keys are still needed.
+/// Where the stored documents are, and what opens them.
 #[derive(Args)]
-pub struct Check {
+pub struct Stored {
 	#[command(flatten)]
 	keys: KeySettings,
 	#[arg(long, env = "GUILD_MONGODB_URL", hide_env_values = true)]
@@ -87,23 +92,57 @@ pub struct Check {
 	mongodb_database: Option<String>,
 }
 
-impl Check {
-	/// Returns whether only the current key is needed.
-	pub async fn run(self) -> Result<bool, String> {
-		let keys = self.keys.open()?;
-		let store = Store::mongodb(&self.mongodb_url, self.mongodb_database.as_deref()).await?;
+#[derive(Args)]
+pub struct Show {
+	/// The collection, such as `work_items`.
+	#[arg(long)]
+	kind: String,
+	/// The `_id` of the document.
+	#[arg(long)]
+	key: String,
+	/// Who looks at it. The audit record names them.
+	#[arg(long)]
+	by: String,
+	#[command(flatten)]
+	stored: Stored,
+}
+
+impl Show {
+	pub async fn run(self) -> Result<(), String> {
+		let (keys, store) = self.stored.open().await?;
+		println!("{}", guild_service::bodies::show(&store, &keys, &self.kind, &self.key, &self.by).await?);
+		Ok(())
+	}
+}
+
+impl Stored {
+	async fn open(self) -> Result<(Keys, Store), String> {
+		let ring = Arc::default();
+		let store = Store::mongodb(&self.mongodb_url, self.mongodb_database.as_deref(), Arc::clone(&ring)).await?;
+		Ok((self.keys.open(false, ring)?, store))
+	}
+
+	/// Tells whether older keys are still needed. Returns whether only the current one is.
+	pub async fn check(self) -> Result<bool, String> {
+		let (keys, store) = self.open().await?;
 		let left = keys.leftovers(&store).await?;
 		println!("values that a master key sealed itself: {}", left.old_format);
 		println!("values under data keys that another key made: {}", left.values);
 		println!("data keys that another key wrapped: {}", left.data_keys);
-		let clean = left == Default::default();
+		let documents = match left.documents {
+			Documents::Plain => "stored as plain text",
+			Documents::Mixed => "not all are sealed with the current key yet",
+			Documents::Sealed => "sealed with the current key",
+		};
+		println!("work, messages and names: {documents}");
+		let clean = left.is_clean();
 		println!("{}", if clean { "Older keys can be removed." } else { "Keep the older keys." });
 		Ok(clean)
 	}
 }
 
 impl KeySettings {
-	fn open(self) -> Result<Keys, String> {
+	fn open(self, seal_text: bool, ring: Arc<Ring>) -> Result<Keys, String> {
 		let some = |value: Option<String>| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
 		let endpoint = some(self.kms_endpoint);
 		if endpoint.as_deref().is_some_and(|url| !is_safe(url)) {
@@ -126,7 +165,7 @@ impl KeySettings {
 			Provider::GcpKms => kms("GUILD_KMS_KEY", self.kms_key)?.ok_or("GUILD_KMS_KEY is not set")?,
 		};
 		others.extend(kms("GUILD_KMS_KEY_PREVIOUS", self.kms_key_previous)?);
-		Ok(Keys::new(current, others, vault, self.key_take_over))
+		Ok(Keys::new(current, others, vault, self.key_take_over, seal_text, ring))
 	}
 }
 
@@ -240,10 +279,11 @@ impl Serve {
 			service_accounts: list(self.nyxid_service_accounts),
 			operator_role: some(self.nyxid_operator_role),
 		};
-		let keys = self.keys.open()?;
+		let ring = Arc::default();
+		let keys = self.keys.open(self.shared.seal_text, Arc::clone(&ring))?;
 		let url = self.shared.mongodb_url.as_deref().ok_or("GUILD_MONGODB_URL is not set")?;
 		let valkey = self.shared.valkey()?.ok_or("GUILD_VALKEY_URL is not set")?;
-		let store = Store::mongodb(url, self.shared.mongodb_database.as_deref()).await?;
+		let store = Store::mongodb(url, self.shared.mongodb_database.as_deref(), ring).await?;
 		connect(&valkey).await;
 		let identity = Identity::NyxId(NyxId::new(nyxid, Some(valkey.clone()))?.into());
 		let mut app = App::new(store, identity, keys, PushPolicy::Public);
@@ -281,15 +321,16 @@ impl Shared {
 			(None, None) => guild_service::vault::random(),
 			(None, Some(_)) => return Err("--mongodb-url needs --mock-key".into()),
 		};
+		let ring = Arc::default();
 		let store = match &self.mongodb_url {
-			Some(url) => Store::mongodb(url, self.mongodb_database.as_deref()).await?,
+			Some(url) => Store::mongodb(url, self.mongodb_database.as_deref(), Arc::clone(&ring)).await?,
 			None => Store::memory(),
 		};
 		let valkey = self.valkey()?;
 		if let Some(valkey) = &valkey {
 			connect(valkey).await;
 		}
-		let keys = Keys::local(&key);
+		let keys = Keys::local(&key, self.seal_text, ring);
 		keys.load(&store).await?;
 		let mut app = App::new(store, identity, keys, PushPolicy::Local);
 		app.share(valkey, self.rate(), self.max_replicas);

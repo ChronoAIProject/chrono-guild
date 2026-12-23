@@ -83,6 +83,9 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | NyxID down | Entries end at their limit, person-only operations are refused, no run is lost, and no offer or ask times out. A dead worker still expires when NyxID fails again and again |
 | Withdrawn permission * | The next request is refused, on both replicas |
 | Lost replica * | A replica dies while it holds background work, and the other continues it |
+| A known text in every field * | It is in no collection, in nothing that was sent to Valkey and in no log. The same search finds it in a database that is not sealed |
+| Sealing a database that has data * | Work goes on, a replica crashes in the middle, and at the end nothing is stored as plain text |
+| Copy of the database with another key | No replica starts. With the right key everything can be read |
 | Valkey stopped, emptied and restarted during work * | No work and no event is lost or doubled, and limits still apply |
 | Time from commit to send * | The target in [Event delivery](../spec/delivery.md#how-fast) is measured |
 | Write rate of one workspace * | The number is measured and written into [decision 4](decisions/0004-workspace-order.md) |

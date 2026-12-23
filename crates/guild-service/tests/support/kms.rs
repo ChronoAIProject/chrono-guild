@@ -109,6 +109,11 @@ impl Kms {
 		self.state.lock().unwrap().calls.iter().filter(|call| *call == what).count()
 	}
 
+	/// The same with whichever key did it.
+	pub fn unwrap_any(&self, wrapped: &[u8], bound: &str) -> Option<Vec<u8>> {
+		self.state.lock().unwrap().keys.values().find_map(|key| open(key, wrapped, bound.as_bytes()))
+	}
+
 	/// Opens what a key wrapped, without the service.
 	pub fn unwrap(&self, key: &str, wrapped: &[u8], bound: &str) -> Option<Vec<u8>> {
 		open(self.state.lock().unwrap().keys.get(&key_name(key))?, wrapped, bound.as_bytes())

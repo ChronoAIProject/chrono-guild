@@ -22,6 +22,10 @@ pub async fn watch_old_documents(app: Shared) {
 			_ = tick.tick() => {}
 			() = async { let _ = draining.wait_for(|on| *on).await; } => return,
 		}
+		if app.keys.waits_for().is_some() {
+			tick.reset_after(std::time::Duration::from_secs(1));
+			continue;
+		}
 		report("search fields of members", all::<MemberDoc>(&app, MEMBERS_VERSION).await);
 		report("search fields of work items", all::<ItemDoc>(&app, ITEMS_VERSION).await);
 		report("search fields of asks", all::<AskDoc>(&app, ASKS_VERSION).await);

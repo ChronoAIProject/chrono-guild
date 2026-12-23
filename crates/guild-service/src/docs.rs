@@ -62,12 +62,15 @@ pub fn word(value: impl Serialize) -> String {
 }
 
 macro_rules! docs {
-	(@together) => { true };
-	(@) => { false };
-	($($doc:ident $name:literal $($together:ident)?, |$d:ident| $key:expr, [$($field:literal => $value:expr),*];)*) => {$(
+	(@together together) => { true };
+	(@together $($other:ident)?) => { false };
+	(@plain plain) => { true };
+	(@plain $($other:ident)?) => { false };
+	($($doc:ident $name:literal $($word:ident)?, |$d:ident| $key:expr, [$($field:literal => $value:expr),*];)*) => {$(
 		impl Doc for $doc {
 			const NAME: &'static str = $name;
-			const TOGETHER: bool = docs!(@$($together)?);
+			const TOGETHER: bool = docs!(@together $($word)?);
+			const PLAIN: bool = docs!(@plain $($word)?);
 
 			fn key(&self) -> String {
 				let $d = self;
@@ -83,7 +86,15 @@ macro_rules! docs {
 				fields
 			}
 		}
-	)*};
+	)*
+		/// Does this for every kind that is stored sealed, so that a new kind is never forgotten.
+		pub async fn each_sealed_kind(work: &impl crate::bodies::EachKind) -> Result<(), crate::fault::Fault> {
+			$(if !$doc::PLAIN {
+				work.kind::<$doc>().await?;
+			})*
+			Ok(())
+		}
+	};
 }
 
 /// Holds the counter that orders the workspace's events. Every transaction that emits one writes this
@@ -407,6 +418,19 @@ pub struct DataKeyDoc {
 	pub wrapped: String,
 }
 
+/// Every replica that has read this seals whole documents from `starts_ms` on. It is there from the start
+/// in a new database.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SealingDoc {
+	pub starts_ms: i64,
+	/// The provider whose data keys sealed every document, once a look at all of them has found so.
+	pub complete_for: Option<String>,
+}
+
+impl SealingDoc {
+	pub const KEY: &str = "all";
+}
+
 /// An order to forget something that NyxID said. The answer to whoever gave it comes after this is stored.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ClearDoc {
@@ -523,7 +547,6 @@ docs! {
 	];
 	DepartmentDoc "departments" together, |d| within(&d.workspace_id, &d.department.id), [
 		"workspace" => [d.workspace_id.as_str()],
-		"name" => [within(&d.workspace_id, &d.department.name)],
 		"member" => d.department.members.iter().map(party_id).collect::<Vec<_>>()
 	];
 	MeterDoc "meters" together, |d| within(&d.workspace_id, &d.of), [
@@ -531,8 +554,7 @@ docs! {
 		"shard" => [shard(&d.workspace_id)]
 	];
 	ProjectDoc "projects" together, |d| within(&d.workspace_id, &d.project.id), [
-		"workspace" => [d.workspace_id.as_str()],
-		"name" => [within(&d.workspace_id, &d.project.name)]
+		"workspace" => [d.workspace_id.as_str()]
 	];
 	ItemDoc "work_items" together, |d| within(&d.item.workspace_id, &d.item.id), [
 		"workspace" => [d.item.workspace_id.as_str()],
@@ -598,13 +620,15 @@ docs! {
 		"workspace" => d.workspace_id.as_ref().map(|id| id.as_str()),
 		"outside" => d.workspace_id.is_none().then_some(1)
 	];
-	ReplayDoc "replays", |d| d.key.clone(), [
+	// Its only text is sealed on its own.
+	ReplayDoc "replays" plain, |d| d.key.clone(), [
 		"sealed" => [data_key(&d.sealed_body)],
 		"expires" => [Scalar::Time(d.created_ms + REPLAY_MS)]
 	];
-	OutageDoc "outages", |_d| Self::KEY.to_owned(), [];
+	OutageDoc "outages" plain, |_d| Self::KEY.to_owned(), [];
 	StreamDoc "streams", |d| d.runtime_id.to_string(), [];
-	DataKeyDoc "data_keys", |d| d.id.clone(), [];
+	DataKeyDoc "data_keys" plain, |d| d.id.clone(), [];
+	SealingDoc "sealing" plain, |_d| Self::KEY.to_owned(), [];
 	ClearDoc "identity_clears", |d| d.key.clone(), [
 		"unfinished" => (!d.done).then_some(1),
 		// Negative, so that `at_most` finds the newest.

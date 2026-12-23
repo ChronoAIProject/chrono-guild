@@ -1,6 +1,6 @@
 # 11. Seal the text of work
 
-**State.** Accepted. Not built yet. It must be built, and everything stored before must be sealed, before the first production use.
+**State.** Accepted and built. Everything stored before must be sealed before the first production use.
 
 **Decision.** Guild seals the whole JSON body of every document that can hold text from people or agents. It uses the data keys that [already seal secrets](../operations.md#encryption-at-rest). The search fields stay readable. Titles can still be searched, by keyed hashes of their words.
 
@@ -42,7 +42,14 @@ We chose C. [Record 9](0009-stored-documents.md) already keeps the body apart fr
 
 A need to search inside goals or messages. Or a rule that each customer brings a key of their own, which would need one data key for each workspace. That is possible later, because each body names its data key. It would also make the text of a deleted workspace unreadable at once.
 
+## As built
+
+- **No hashes of words are stored.** `q` compares titles after Guild has read and opened them, as it did before. So a reader of the database cannot count equal words either. If lists of many work items get slow, the hashes described above can come later.
+- **Names of departments and projects are no search fields any more.** Guild reads those of the workspace to find a name that is taken.
+- **The background job looks at every document once,** and again only after the outside key changed. So no search field is needed for it.
+- **A new database seals from the start.** An existing one needs a setting, because an older replica cannot open a sealed document.
+
 ## What follows for titles and the outside key
 
-- Titles stay searchable through keyed hashes of their words. A reader of the database can count equal words within a workspace. We accept that.
+- Titles may become searchable through keyed hashes of their words. A reader of the database could then count equal words within a workspace. We accept that.
 - One outside key wraps the data keys. Losing it means losing the text of all work, so an operator must protect it against deletion and test a restore together with it. A second key in another place can wrap the same data keys later without sealing anything again.

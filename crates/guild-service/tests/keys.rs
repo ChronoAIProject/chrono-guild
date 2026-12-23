@@ -158,6 +158,7 @@ fn assert_quiet(log: &[String]) {
 async fn replicas_that_start_and_rotate_together_agree_on_one_key() -> Outcome {
 	let (nyxid, kms) = (NyxId::start().await?, Kms::start().await?);
 	let mut guild = serve(&nyxid, kms.settings("one")).await?;
+	guild.kms = Some(kms.clone());
 	// Right after a container starts, its sign-in is not there yet.
 	kms.sign_in_after(Duration::from_secs(3));
 	start_together(&mut guild, 3).await?;
@@ -210,6 +211,7 @@ async fn replicas_that_start_and_rotate_together_agree_on_one_key() -> Outcome {
 async fn a_replica_with_its_keys_goes_on_and_a_new_one_says_why_it_waits() -> Outcome {
 	let (nyxid, kms) = (NyxId::start().await?, Kms::start().await?);
 	let mut guild = serve(&nyxid, kms.settings("one")).await?;
+	guild.kms = Some(kms.clone());
 	guild.add().await?;
 	let (person, key) = (client(&guild.url, &nyxid.person("alice")), random());
 	let first = create(&person, &key).await?;
@@ -327,6 +329,7 @@ async fn values_move_to_the_key_service_without_a_pause_and_through_a_crash() ->
 async fn another_key_of_the_service_takes_over_the_same_way() -> Outcome {
 	let (nyxid, kms) = (NyxId::start().await?, Kms::start().await?);
 	let mut guild = serve(&nyxid, kms.settings("one")).await?;
+	guild.kms = Some(kms.clone());
 	guild.add().await?;
 	let (person, key) = (client(&guild.url, &nyxid.person("alice")), random());
 	let first = create(&person, &key).await?;
@@ -343,6 +346,8 @@ async fn another_key_of_the_service_takes_over_the_same_way() -> Outcome {
 	data_keys(&guild, 2).await?;
 	begin(&guild, "000002").await?;
 	until("the old key is not needed", 40, async || Ok(guild.check_keys().await?.0.then_some(()))).await?;
+	let table = guild.data().await?.collection::<Document>("workspaces");
+	assert_eq!(table.count_documents(doc! { "k": "000002" }).await?, table.count_documents(doc! {}).await?);
 	assert!(values(&guild).await?.iter().all(|value| value.starts_with("v2.000002.")));
 	for replica in &mut guild.replicas {
 		replica.kill().await;
@@ -358,6 +363,7 @@ async fn another_key_of_the_service_takes_over_the_same_way() -> Outcome {
 async fn a_value_does_not_open_in_another_record() -> Outcome {
 	let (nyxid, kms) = (NyxId::start().await?, Kms::start().await?);
 	let mut guild = serve(&nyxid, kms.settings("one")).await?;
+	guild.kms = Some(kms.clone());
 	guild.add().await?;
 	let person = client(&guild.url, &nyxid.person("alice"));
 	let (one, other) = (random(), random());
@@ -392,6 +398,7 @@ async fn a_new_version_with_the_old_settings_writes_the_old_format() -> Outcome 
 	create(&person, &random()).await?;
 	guild.replicas[0].kill().await;
 	// Now it is the database of an old version whose stored answers have all expired.
+	guild.make_old().await?;
 	for name in ["replays", "data_keys"] {
 		guild.data().await?.collection::<Document>(name).delete_many(doc! {}).await?;
 	}
@@ -414,6 +421,7 @@ async fn an_older_build_and_this_one_read_what_the_other_wrote() -> Outcome {
 	let old = std::env::var("GUILD_TEST_OLD")?;
 	let (nyxid, kms) = (NyxId::start().await?, Kms::start().await?);
 	let mut guild = serve(&nyxid, with_master(vec![])).await?;
+	guild.kms = Some(kms.clone());
 	guild.program = Some(old);
 	guild.add().await?;
 	let before = client(&guild.replicas[0].url, &nyxid.person("alice"));
@@ -444,6 +452,7 @@ async fn an_older_build_and_this_one_read_what_the_other_wrote() -> Outcome {
 async fn the_key_service_is_not_asked_under_load() -> Outcome {
 	let (nyxid, kms) = (NyxId::start().await?, Kms::start().await?);
 	let mut guild = serve(&nyxid, kms.settings("one")).await?;
+	guild.kms = Some(kms.clone());
 	start_together(&mut guild, 2).await?;
 	let asked = || (kms.calls("encrypt"), kms.calls("decrypt"));
 	let before = asked();

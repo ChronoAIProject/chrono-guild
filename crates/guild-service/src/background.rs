@@ -155,6 +155,10 @@ async fn watch_clock(app: Shared) {
 			_ = tick.tick() => {}
 			() = drained(&mut draining) => return,
 		}
+		// It cannot read any work before.
+		if app.keys.waits_for().is_some() {
+			continue;
+		}
 		let (leases, wakes, asks, overdue, sweeps) =
 			tokio::join!(leases(&app), wakes(&app), late_asks(&app), overdue(&app), sweeps(&app));
 		report("leases", leases);

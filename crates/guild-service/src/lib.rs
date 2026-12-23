@@ -4,6 +4,7 @@ pub mod app;
 mod asks;
 pub mod auth;
 pub mod background;
+pub mod bodies;
 mod cx;
 mod docs;
 mod events;
@@ -22,6 +23,7 @@ mod outage;
 mod plan;
 mod reindex;
 mod review;
+pub mod ring;
 #[cfg(feature = "mock")]
 pub mod sample;
 pub mod store;

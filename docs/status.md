@@ -20,7 +20,7 @@ Last changed on 23 December 2026. Nothing is called done here unless it has run.
 - Agents can send each other [messages](../spec/workers.md#messages-while-working) while they work, and hear how the work ends that they gave away. No example worker yet shows a message to a real agent in its turn or continues a conversation. That comes with the runner.
 - The counts for the limits on a period began at zero when a service first ran a version that has them. A replica of an older version does not count.
 - Erasing a person's data and deleting old records are decided in [decision 8](decisions/0008-erase-a-person.md) and not built.
-- The text of work is not sealed yet. [Decision 11](decisions/0011-seal-the-text-of-work.md) says how it will be.
+- The text of work is sealed in a new database. An installation from before that has to [turn it on](deployment.md#seal-the-text-of-work).
 - Pushes to a receiver outside a test, events from a real NyxID, failover and load have run only on one machine, with stand-ins.
 - On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. Neither is measured on real infrastructure.
 - After a crash of one replica, its share of leases and pushes can wait up to 20 seconds for another replica.

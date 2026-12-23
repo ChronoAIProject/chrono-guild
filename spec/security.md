@@ -106,10 +106,9 @@ Titles, goals, comments, messages, answers, results, `input` and `extensions` ca
 
 ## Secrets
 
-- Signing secrets, and the first answers that Guild keeps for repeated requests, are encrypted at rest with AES-256-GCM. Each value is bound to its record and field, so it does not open after someone copied it to another one.
+- Titles, goals, messages, comments, results, names and all other text of people and agents are encrypted at rest with AES-256-GCM. So are signing secrets, and the first answers that Guild keeps for repeated requests. Each value is bound to its record, so it does not open after someone copied it to another one. Ids, states, times and the relations between records stay readable in the database. An installation from before this was built [turns it on](../docs/deployment.md#seal-the-text-of-work).
 - The keys for this are data keys. MongoDB holds them only wrapped by a key from outside, which can stay in a cloud key service. In that case no master key is in Guild's environment. A replica unwraps the data keys when it starts and keeps them in memory.
 - The encryption protects a copy of the database, such as a backup. It does not protect against someone who controls a running replica or who may use the outside key.
-- Other content, such as titles, goals and results, is not encrypted by Guild yet. [Decision 11](../docs/decisions/0011-seal-the-text-of-work.md) says how it will be. Until then, use the disk encryption of the database for it.
 - They are shown only to the request that created them.
 - Artifact and resource addresses that contain a user name or password are refused.
 - Logs, traces and metrics hold ids, operation names, status codes and durations. They never hold tokens, bodies, titles or text.

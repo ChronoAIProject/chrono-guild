@@ -4,11 +4,7 @@
 //! A sealed value is `v2.<data key>.<nonce>.<body>`. It opens only in the record and field for which it
 //! was sealed. Older versions sealed with a master key itself, as `<version>.<nonce>.<body>`.
 
-use std::{
-	collections::{BTreeMap, BTreeSet},
-	sync::{Arc, RwLock},
-	time::Duration,
-};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use aes_gcm::{
 	Aes256Gcm, KeyInit,
@@ -21,9 +17,10 @@ use zeroize::Zeroizing;
 use crate::{
 	app::Shared,
 	background::{in_time, report},
-	docs::{DataKeyDoc, ReplayDoc, RuntimeDoc, SEALED, WorkspaceDoc},
+	docs::{DataKeyDoc, ReplayDoc, RuntimeDoc, SEALED, SealingDoc, WorkspaceDoc},
 	fault::{Fault, unavailable},
 	kms::{KeyFault, KeyProvider, Local, RawKey},
+	ring::{Bodies, DataKey, Ring, place},
 	store::{Doc, Query, Store, Tx},
 	vault::{Vault, random},
 };
@@ -57,19 +54,9 @@ pub fn data_key(sealed: &str) -> &str {
 	}
 }
 
-fn place<D: Sealed>(id: &str, record: &str) -> Vec<u8> {
-	let parts = [FORMAT, id, D::NAME, record, D::FIELD, D::PURPOSE];
-	parts.iter().flat_map(|part| [&(part.len() as u64).to_be_bytes(), part.as_bytes()].concat()).collect()
+fn value<D: Sealed>(id: &str, record: &str) -> Vec<u8> {
+	place(&[FORMAT, id, D::NAME, record, D::FIELD, D::PURPOSE])
 }
-
-struct DataKey {
-	cipher: Aes256Gcm,
-	created_ms: i64,
-	starts_ms: i64,
-	origin: String,
-}
-
-type Ring = BTreeMap<String, Arc<DataKey>>;
 
 pub struct Keys {
 	/// Wraps new data keys.
@@ -80,7 +67,9 @@ pub struct Keys {
 	master: Option<Vault>,
 	/// Whether every replica can use the current provider, so that it may take over.
 	take_over: bool,
-	ring: RwLock<Ring>,
+	/// Whether every replica can open sealed documents, so that they may be written.
+	seal_bodies: bool,
+	ring: Arc<Ring>,
 	/// Why this replica cannot seal yet.
 	waits_for: watch::Sender<Option<&'static str>>,
 	loading: Mutex<()>,
@@ -153,14 +142,16 @@ impl Keys {
 		others: Vec<Box<dyn KeyProvider>>,
 		master: Option<Vault>,
 		take_over: bool,
+		seal_bodies: bool,
+		ring: Arc<Ring>,
 	) -> Self {
 		let waits_for = watch::Sender::new(Some("the data keys are not loaded yet"));
-		Self { current, others, master, take_over, ring: RwLock::default(), waits_for, loading: Mutex::default() }
+		Self { current, others, master, take_over, seal_bodies, ring, waits_for, loading: Mutex::default() }
 	}
 
 	/// One key from the settings, for a mock.
-	pub fn local(key: &[u8; 32]) -> Self {
-		Self::new(Box::new(Local::new(key)), vec![], Some(Vault::new("mock", key)), true)
+	pub fn local(key: &[u8; 32], seal_bodies: bool, ring: Arc<Ring>) -> Self {
+		Self::new(Box::new(Local::new(key)), vec![], Some(Vault::new("mock", key)), true, seal_bodies, ring)
 	}
 
 	pub fn waits_for(&self) -> Option<&'static str> {
@@ -171,24 +162,13 @@ impl Keys {
 		let _ = self.waits_for.subscribe().wait_for(Option::is_none).await;
 	}
 
-	fn ring(&self) -> std::sync::RwLockReadGuard<'_, Ring> {
-		self.ring.read().expect("no holder panics")
-	}
-
-	/// The newest key that has started.
-	fn sealing(&self) -> Option<(String, Arc<DataKey>)> {
-		let now = now_ms();
-		let ring = self.ring();
-		ring.iter().rev().find(|(_, key)| key.starts_ms <= now).map(|(id, key)| (id.clone(), key.clone()))
-	}
-
 	pub fn seal<D: Sealed>(&self, record: &str, text: &str) -> Result<String, Fault> {
-		let Some((id, key)) = self.sealing() else {
+		let Some((id, key)) = self.ring.sealing() else {
 			let master = self.master.as_ref().filter(|_| self.waits_for().is_none());
 			return master.ok_or_else(|| unavailable("The encryption keys are not loaded."))?.seal(text);
 		};
 		let nonce = Nonce::<Aes256Gcm>::generate();
-		let payload = Payload { msg: text.as_bytes(), aad: &place::<D>(&id, record) };
+		let payload = Payload { msg: text.as_bytes(), aad: &value::<D>(&id, record) };
 		let sealed = key.cipher.encrypt(&nonce, payload).map_err(Fault::internal)?;
 		Ok(format!("{FORMAT}.{id}.{}.{}", STANDARD.encode(nonce), STANDARD.encode(sealed)))
 	}
@@ -199,13 +179,13 @@ impl Keys {
 		if id == OLD_FORMAT {
 			return self.master.as_ref().ok_or_else(broken)?.open(sealed);
 		}
-		let known = self.ring().get(id).cloned();
+		let known = self.ring.keys().get(id).cloned();
 		let key = match known {
 			Some(key) => key,
 			None => {
 				let loaded = self.load(store).await;
 				loaded.map_err(|_| unavailable("The key of a stored value cannot be loaded now."))?;
-				self.ring().get(id).cloned().ok_or_else(broken)?
+				self.ring.keys().get(id).cloned().ok_or_else(broken)?
 			}
 		};
 		let mut parts = sealed.split('.').skip(2).map(|part| STANDARD.decode(part).ok());
@@ -213,7 +193,7 @@ impl Keys {
 			return Err(broken());
 		};
 		let nonce: [u8; 12] = nonce.try_into().map_err(|_| broken())?;
-		let payload = Payload { msg: &body, aad: &place::<D>(id, record) };
+		let payload = Payload { msg: &body, aad: &value::<D>(id, record) };
 		let text = key.cipher.decrypt(&nonce.into(), payload).map_err(|_| broken())?;
 		String::from_utf8(text).map_err(|_| broken())
 	}
@@ -255,17 +235,19 @@ impl Keys {
 	async fn try_load(&self, store: &Store) -> Result<bool, Trouble> {
 		let mut tx = store.begin().await?;
 		let stored: Vec<DataKeyDoc> = tx.find(Query::default()).await?;
+		let sealing: Option<SealingDoc> = tx.get(SealingDoc::KEY).await?;
 		let starting = self.waits_for().is_some();
 		let old = if stored.is_empty() || starting { Leftovers::old_format(&mut tx).await? } else { 0 };
 		// Replicas of an older version may run on a database that is not new, and they read the older format only.
-		let at_once = stored.is_empty() && old == 0 && (self.master.is_none() || is_new(&mut tx).await?);
+		let new = stored.is_empty() && is_new(&mut tx).await?;
+		let at_once = stored.is_empty() && old == 0 && (self.master.is_none() || new);
 		drop(tx);
 		if starting && old > 0 && self.master.is_none() {
 			return Err(Trouble::NoMasterKey);
 		}
 		for doc in &stored {
 			let same = |key: &Arc<DataKey>| key.created_ms == doc.created_ms;
-			let known = self.ring().get(&doc.id).filter(|key| same(key)).cloned();
+			let known = self.ring.keys().get(&doc.id).filter(|key| same(key)).cloned();
 			let cipher = match known {
 				Some(key) if key.starts_ms == doc.starts_ms => continue,
 				Some(key) => key.cipher.clone(),
@@ -276,11 +258,10 @@ impl Keys {
 				}
 			};
 			let (created_ms, starts_ms, origin) = (doc.created_ms, doc.starts_ms, doc.origin.clone());
-			let key = Arc::new(DataKey { cipher, created_ms, starts_ms, origin });
-			self.ring.write().expect("no holder panics").insert(doc.id.clone(), key);
+			self.ring.insert(doc.id.clone(), DataKey { cipher, created_ms, starts_ms, origin });
 		}
-		let ids: BTreeSet<&String> = stored.iter().map(|doc| &doc.id).collect();
-		self.ring.write().expect("no holder panics").retain(|id, _| ids.contains(id));
+		self.ring.retain(|id| stored.iter().any(|doc| doc.id == id));
+		self.ring.set_bodies(sealing.as_ref().map_or(Bodies::Plain, |doc| Bodies::SealedFrom(doc.starts_ms)));
 
 		let now = now_ms();
 		match next(&stored, self.current.id(), self.take_over, at_once, now) {
@@ -294,6 +275,10 @@ impl Keys {
 					return Ok(false);
 				}
 				tx.put(&doc).await?;
+				if new {
+					let complete_for = Some(self.current.id().to_owned());
+					tx.put(&SealingDoc { starts_ms, complete_for }).await?;
+				}
 				tx.commit().await?;
 				tracing::info!(data_key = doc.id, "made a data key");
 				return Ok(false);
@@ -309,9 +294,16 @@ impl Keys {
 			}
 			Next::Wait | Next::Nothing => {}
 		}
-		let took_over = self.sealing().is_some_and(|(_, key)| key.origin == self.current.id());
+		let took_over = self.ring.sealing().is_some_and(|(_, key)| key.origin == self.current.id());
 		if took_over {
 			self.wrap_again(store, &stored).await?;
+		}
+		if self.seal_bodies && sealing.is_none() && self.ring.sealing().is_some() {
+			let mut tx = store.begin().await?;
+			tx.put(&SealingDoc { starts_ms: now + NOTICE_MS, complete_for: None }).await?;
+			tx.commit().await?;
+			tracing::info!("whole documents will be sealed in 10 minutes");
+			return Ok(false);
 		}
 		Ok(true)
 	}
@@ -347,7 +339,7 @@ async fn is_new(tx: &mut Tx) -> Result<bool, Fault> {
 }
 
 /// What still needs a key other than the current one.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Leftovers {
 	/// Values that a master key sealed itself.
 	pub old_format: u64,
@@ -355,9 +347,24 @@ pub struct Leftovers {
 	pub values: u64,
 	/// Data keys that another provider wrapped.
 	pub data_keys: u64,
+	pub documents: Documents,
+}
+
+/// How the documents that can hold text are stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Documents {
+	Plain,
+	/// Some may be as they are, or under data keys that another provider made.
+	Mixed,
+	Sealed,
 }
 
 impl Leftovers {
+	/// Only the current key is needed.
+	pub fn is_clean(&self) -> bool {
+		self.old_format + self.values + self.data_keys == 0 && self.documents != Documents::Mixed
+	}
+
 	async fn old_format(tx: &mut Tx) -> Result<u64, Fault> {
 		let mut count = 0;
 		for query in [Query::default().without(SEALED), Query::default().is(SEALED, OLD_FORMAT)] {
@@ -374,6 +381,11 @@ impl Leftovers {
 			old_format: Self::old_format(tx).await?,
 			values: tx.count::<RuntimeDoc>(values.clone()).await? + tx.count::<ReplayDoc>(values).await?,
 			data_keys: stored.iter().filter(|doc| doc.by != current).count() as u64,
+			documents: match tx.get::<SealingDoc>(SealingDoc::KEY).await? {
+				None => Documents::Plain,
+				Some(doc) if doc.complete_for.as_deref() == Some(current) => Documents::Sealed,
+				Some(_) => Documents::Mixed,
+			},
 		})
 	}
 }
@@ -390,6 +402,7 @@ pub async fn watch(app: Shared) {
 	let mut draining = app.draining.subscribe();
 	let mut said = None;
 	let mut clean = false;
+	let mut warned = false;
 	loop {
 		let loaded = app.keys.load(&app.store).await;
 		if said != loaded.err() {
@@ -400,6 +413,9 @@ pub async fn watch(app: Shared) {
 			said = loaded.err();
 		}
 		if loaded.is_ok() {
+			if app.keys.ring.bodies() == Bodies::Plain && !std::mem::replace(&mut warned, true) {
+				tracing::warn!("work, messages and names are stored as plain text. GUILD_SEAL_TEXT changes that");
+			}
 			report("sealing again", seal_again(&app, &mut clean).await);
 		}
 		let wait = if app.keys.waits_for().is_some() { LOOK_AT_START } else { LOOK };
@@ -413,23 +429,41 @@ pub async fn watch(app: Shared) {
 async fn seal_again(app: &Shared, clean: &mut bool) -> Result<(), Fault> {
 	let current = app.keys.current.id();
 	let needed = metrics::gauge!("guild_older_keys_needed");
-	if app.keys.sealing().is_none_or(|(_, key)| key.origin != current) {
+	if app.keys.ring.sealing().is_none_or(|(_, key)| key.origin != current) {
 		needed.set(1.0);
 		return Ok(());
 	}
 	let left = in_time(async { Leftovers::read(&mut app.store.begin().await?, current).await }).await?;
-	if left == Leftovers::default() {
+	if left.is_clean() {
 		if !std::mem::replace(clean, true) {
 			tracing::info!("no stored value needs an older key");
 		}
 	} else {
 		*clean = false;
 		let foreign =
-			app.keys.ring().iter().filter(|(_, key)| key.origin != current).map(|(id, _)| id.clone()).collect();
+			app.keys.ring.keys().iter().filter(|(_, key)| key.origin != current).map(|(id, _)| id.clone()).collect();
 		all::<RuntimeDoc>(app, &foreign).await?;
 		all::<ReplayDoc>(app, &foreign).await?;
+		bodies(app).await?;
 	}
 	needed.set(if *clean { 0.0 } else { 1.0 });
+	Ok(())
+}
+
+async fn bodies(app: &Shared) -> Result<(), Fault> {
+	let current = app.keys.current.id();
+	if !matches!(app.keys.ring.bodies(), Bodies::SealedFrom(start) if start <= now_ms()) {
+		return Ok(());
+	}
+	let (own, since) = {
+		let keys = app.keys.ring.keys();
+		let own = keys.iter().filter(|(_, key)| key.origin == current).map(|(id, _)| id.clone()).collect::<Vec<_>>();
+		// Another provider can have come and gone between two keys of this one.
+		let since = keys.values().rev().take_while(|key| key.origin == current).map(|key| key.starts_ms).min();
+		(own, since)
+	};
+	let Some(since) = since else { return Ok(()) };
+	crate::bodies::seal_all(app, current, own, since).await?;
 	Ok(())
 }
 
@@ -511,7 +545,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_value_opens_only_where_it_was_sealed() {
 		let (master, store) = (random(), Store::memory());
-		let keys = Keys::local(&master);
+		let keys = Keys::local(&master, false, Arc::default());
 		assert!(keys.seal::<ReplayDoc>("a", "text").is_err(), "it sealed before the keys were loaded");
 		keys.load(&store).await.unwrap();
 		let sealed = keys.seal::<ReplayDoc>("a", "text").unwrap();
@@ -523,9 +557,9 @@ mod tests {
 		assert!(keys.open::<ReplayDoc>(&store, "a", &format!("{sealed}.")).await.is_err());
 
 		// Another replica finds the same key. One with another key does not start.
-		let other = Keys::local(&master);
+		let other = Keys::local(&master, false, Arc::default());
 		assert_eq!(other.open::<ReplayDoc>(&store, "a", &sealed).await.unwrap(), "text");
-		let stranger = Keys::local(&random());
+		let stranger = Keys::local(&random(), false, Arc::default());
 		assert_eq!(stranger.load(&store).await, Err(KeyFault::Unknown.reason()));
 		assert_eq!(stranger.waits_for(), Some(KeyFault::Unknown.reason()));
 	}
