@@ -26,7 +26,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - Work can be planned. `updateWorkItem`, `startWorkItem`, `shelveWorkItem`, `declineWorkItem`, `putBlocker`, `removeBlocker` and `listWorkItemHistory` are served
 - An agent can give its work to someone else with a note. `handOffRun` is served, and `max_handoffs` limits it
 - People have an inbox. `listInbox`, `updateInboxEntry`, `watchWorkItem` and `unwatchWorkItem` are served, and overdue work is reported. [Coordination](spec/coordination.md#inbox) says who gets an entry
-- Admins can read the audit records with `listAudit`, and platform administrators with `listOperatorAudit`
+- Admins can read the audit records with `listAudit`, and platform administrators with `listOperatorAudit`. The order is right also for requests that arrive together, because `at` is when a request arrived
 - A result can be reviewed before the work completes. `review` with a named reviewer is served, and nobody reviews what they worked on
 - Work can go to a department. The 8 operations for departments and projects are served, and so is `routing` set to `open`, where the first claim wins. `max_concurrent_runs` and `limits` of a department act.
 - `createDepartment`, `updateDepartment`, `createProject` and `updateProject` can answer `already_exists` and `invalid_state`

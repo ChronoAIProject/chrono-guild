@@ -14,7 +14,7 @@ use axum::{
 	routing::{MethodFilter, get, on, post},
 };
 use guild_contract::{
-	common::{Actor, Fence},
+	common::{Actor, Fence, Timestamp},
 	error::ErrorCode,
 	ids::{RunId, WorkspaceId},
 	inbox::{AuditOutcome, AuditRecord, Readiness, ReadinessStatus},
@@ -358,7 +358,7 @@ async fn run(
 		"getMyWorkspaces" if caller.person_present => app.identity.profile(&headers, &caller.subject).await?,
 		_ => None,
 	};
-	let audit_id = crate::vault::new_id(jiff::Timestamp::now());
+	let arrived = jiff::Timestamp::now().round(jiff::Unit::Millisecond).map_err(Fault::internal)?;
 	let request_id = request_id.to_owned();
 	let call = Call {
 		operation,
@@ -371,7 +371,8 @@ async fn run(
 		received,
 		counted: Default::default(),
 		request_id,
-		audit_id,
+		arrived,
+		audit_id: crate::vault::new_id(arrived),
 	};
 	if accepts_unstored && app.agreement.is_away() {
 		return go_on(app, &call).await.map(|reply| (reply, None));
@@ -690,7 +691,8 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 	let record = AuditRecord {
 		// A second run of the same request replaces the record of the first.
 		id: call.audit_id.clone(),
-		at: cx.time(),
+		// The list is in the order of the ids, so both have to name the same moment.
+		at: Timestamp(call.arrived),
 		actor: Some(cx.actor.clone()).filter(|actor| *actor != Actor::System),
 		subject: call.caller.subject.clone(),
 		operation: call.operation.id.to_owned(),

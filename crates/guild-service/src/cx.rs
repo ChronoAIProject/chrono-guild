@@ -78,6 +78,8 @@ pub struct Call {
 	/// Whether a limit counted it that the operation itself applies.
 	pub counted: std::sync::atomic::AtomicBool,
 	pub request_id: String,
+	/// In whole milliseconds, like an id.
+	pub arrived: jiff::Timestamp,
 	pub audit_id: AuditId,
 }
 

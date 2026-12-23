@@ -299,3 +299,21 @@ async fn admins_read_who_changed_access() -> Outcome {
 	assert!(outside.iter().all(|record| record.operation != "putMember"), "{outside:?}");
 	guild.clean().await
 }
+
+/// Requests that arrive close together can be stored in any order.
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_records_are_in_the_order_of_their_times() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let add = async |n: usize| {
+		let member = PutMember { role: Role::Viewer, display_name: "Someone".into() };
+		alice.put_member(id, &format!("someone-{n}"), &member).await
+	};
+	futures_util::future::try_join_all((0..60).map(add)).await?;
+	let records = alice.list_audit(id, &PageQuery { limit: Some(200), cursor: None }).await?.items;
+	assert!(records.len() > 60, "{}", records.len());
+	let times: Vec<_> = records.iter().map(|record| record.at.0).collect();
+	assert!(times.is_sorted_by(|newer, older| newer >= older), "{times:?}");
+	guild.clean().await
+}
