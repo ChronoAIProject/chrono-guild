@@ -68,7 +68,12 @@ jobs:
         working-directory: web
       - run: cargo build -q --locked -p guild-service
       - run: scripts/dev-tls.sh && docker compose up -d --wait
-      - run: npx playwright install --with-deps --only-shell chromium
+      # Chrome on the runner already brought the system packages that the browser needs. So this waits for no
+      # package mirror. It usually takes a few seconds, and it is tried twice.
+      - run: ${install} || ${install}
+        env:
+          install: timeout --kill-after=10 100 npx playwright install --only-shell chromium
+        timeout-minutes: 4
         working-directory: web
       - run: npm run e2e
         working-directory: web
