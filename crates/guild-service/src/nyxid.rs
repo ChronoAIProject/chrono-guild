@@ -18,7 +18,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use tokio::sync::{OnceCell, Semaphore};
 
 use crate::{
-	auth::{ASSERTION_HEADER, AgentKey, Caller},
+	auth::{ASSERTION_HEADER, AgentKey, Caller, display_name},
 	fault::{Fault, refuse},
 	memberships::Memberships,
 	vault::sha256,
@@ -110,6 +110,8 @@ struct AccessClaims {
 	relay: Option<bool>,
 	assistant_forward: Option<bool>,
 	act: Option<serde::de::IgnoredAny>,
+	/// Any value, because a wrong one must not make the token useless.
+	name: Option<serde_json::Value>,
 	/// Binds the token to a key or certificate. Guild does not check that proof, so it refuses such a token.
 	cnf: Option<serde::de::IgnoredAny>,
 }
@@ -216,7 +218,7 @@ impl NyxId {
 
 	/// What the person calls themselves, if NyxID says it now.
 	pub async fn name(&self, token: &str, subject: &str) -> Option<String> {
-		self.profile(token, subject).await.ok()??.name
+		display_name(&self.profile(token, subject).await.ok()??.name?)
 	}
 
 	/// None before the first question.
@@ -330,9 +332,10 @@ impl NyxId {
 			return Err(refused("NyxID says that the token no longer counts."));
 		};
 		let person_present = person && changes;
+		let name = claims.name.filter(|_| person);
 		Ok(Caller {
 			subject: claims.sub,
-			name: None,
+			name: name.as_ref().and_then(serde_json::Value::as_str).and_then(display_name),
 			person_present,
 			operator: person && operator,
 			expires: Some(claims.exp),

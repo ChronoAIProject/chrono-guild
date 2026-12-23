@@ -50,7 +50,6 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10);
 /// Anyone can ask to finish a sign-in, and each one is a question to NyxID.
 const SIGN_INS_AT_ONCE: usize = 16;
 const LONGEST_RETURN: usize = 1500;
-const LONGEST_NAME: usize = 100;
 
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; \
 	connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; \
@@ -522,7 +521,6 @@ async fn begin(app: Shared, code: Zeroizing<String>, verifier: String) -> Result
 		return Err(Problem::Refused);
 	}
 	let name = nyxid.name(&granted.access_token, &caller.subject).await;
-	let name = name.map(|name| name.trim().chars().take(LONGEST_NAME).collect::<String>()).filter(|n| !n.is_empty());
 	let tokens = Tokens { access: granted.access_token, refresh: granted.refresh_token, name };
 	let token = secret();
 	let key = sha256(&[b"board session", token.as_bytes()]);

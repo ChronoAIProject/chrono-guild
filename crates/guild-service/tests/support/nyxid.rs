@@ -468,6 +468,7 @@ async fn token(
 		(subject, known.lifetime, known.slow)
 	};
 	let mut claims = NyxId::claims(Some("board"), &subject);
+	claims["name"] = "Someone in a token".into();
 	claims["exp"] = (jiff::Timestamp::now().as_second() + lifetime).into();
 	let (access, refresh) = (nyxid.sign(&claims), format!("refresh-{}", random()));
 	nyxid.state.lock().unwrap().refresh.insert(refresh.clone(), subject);

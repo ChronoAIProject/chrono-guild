@@ -12,11 +12,12 @@ use crate::{
 };
 
 pub const ASSERTION_HEADER: &str = "x-nyxid-identity-token";
+const LONGEST_NAME: usize = 100;
 
 #[derive(Clone, Debug)]
 pub struct Caller {
 	pub subject: String,
-	/// What NyxID calls the person. Known only for someone who is signed in on the web board.
+	/// What the person calls themselves, if their session on the web board or their token says it.
 	pub name: Option<String>,
 	/// The token came from a client that only people use, and NyxID confirmed it for this request.
 	pub person_present: bool,
@@ -41,6 +42,12 @@ impl Caller {
 		let subject = format!("agent-key/{}", key.id);
 		Self { subject, name: None, person_present: false, operator: false, expires, agent_key: Some(key) }
 	}
+}
+
+/// What Guild keeps of a name that NyxID says. None if nothing is left of it.
+pub fn display_name(said: &str) -> Option<String> {
+	let name: String = said.trim().chars().take(LONGEST_NAME).collect();
+	(!name.is_empty()).then_some(name)
 }
 
 pub enum Identity {

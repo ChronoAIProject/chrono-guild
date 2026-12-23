@@ -32,6 +32,16 @@ Every refusal is `unauthenticated`. The list of clients is a setting and has no 
 
 The web board sends no token. It sends the cookie of a session, and Guild adds the session's access token before any of these checks. [The web board](board.md#signing-in) has the rules.
 
+### What a person is called
+
+Guild needs a `display_name` when someone enters a workspace themselves. It takes the first of these that there is.
+
+1. The name in the session of the web board. Guild asked NyxID for it at the sign-in
+2. The optional claim `name` in the access token, for a product that signs people in itself. It counts only if the token passed the checks above, its client is marked as being for people, and it has none of `delegated`, `act` and `sa`
+3. The name that they had in this workspace before, or else the subject id
+
+Guild removes spaces at both ends and keeps the first 100 characters. A name that is empty or not text counts as missing, and the request goes on. A name in a header, in an assertion or in the token of any other client or service account never counts. The name is only for people to read. It gives no right, and someone who is in the workspace already keeps their name when a token says another one.
+
 ### What proves that a person is there
 
 The deployment marks some of the listed clients as being for people. The web board is one. Such a client runs only in a person's browser and gets tokens only by the authorization code flow. The runner is not one, although a person signs it in. Its token lies on the same machine as its agents, so an agent could use it.

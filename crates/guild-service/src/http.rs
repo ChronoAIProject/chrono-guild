@@ -340,7 +340,8 @@ async fn run(
 			// `getMe` says whether a person is signed in, and only a fresh answer from NyxID shows that.
 			let name = board::sign_in_by_cookie(app, &mut headers, operation.method != Method::Get).await?;
 			let fresh = operation.method != Method::Get || operation.person || operation.id == "getMe";
-			Caller { name, ..app.identity.verify(&headers, fresh).await? }
+			let caller = app.identity.verify(&headers, fresh).await?;
+			Caller { name: name.or(caller.name), ..caller }
 		}
 	};
 	if !matches!(operation.access, Access::Public | Access::Signed) {
