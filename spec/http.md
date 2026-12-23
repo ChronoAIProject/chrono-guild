@@ -71,13 +71,12 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 A request body is at most 1 MiB. `input` and `output` are at most 64 KiB each. `extensions` is at most 16 KiB.
 
-| Caller | Requests each minute |
-| --- | --- |
-| A person, in one workspace | 600 |
-| A runtime, in one workspace | 6000 |
-| A webhook trigger | 60 |
+| Caller | Requests | At once |
+| --- | --- | --- |
+| A person or a runtime, in one workspace | 50 a second | 200 |
+| A webhook trigger | 60 a minute | 60 |
 
-A deployment can change the first two. All replicas share one count. While the shared count is unavailable, limits stay in force and are less exact. If all replicas lost it, the limit is lower. If only some did, a caller who reaches both kinds can get more, but never more than twice the limit. A single slow answer of the shared count has the same effect for that request. Over the limit you get `rate_limited` with `Retry-After` in seconds.
+A deployment can change the first row. All replicas share one count. While the shared count is unavailable, limits stay in force and are less exact. If all replicas lost it, the limit is lower. If only some did, a caller who reaches both kinds can get more, but never more than twice the limit. A single slow answer of the shared count has the same effect for that request. Over the limit you get `rate_limited` with `Retry-After` in seconds.
 
 ## Errors
 

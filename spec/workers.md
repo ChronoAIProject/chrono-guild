@@ -91,7 +91,7 @@ A briefing does not grow without end. It has the latest 50 asks and the latest 5
 
 **W6.** A runtime must send `Fencing-Token` with every call about the run. When its agent calls because it holds a work item, and the call is not about the run itself, the runtime must send the run's id in `Acting-Run`. Creating work, managing children, asking, withdrawing a question, sending a message, commenting and adding an artifact are such calls. With the header, `createWorkItem` accepts only a child of that work item. Both headers get `stale_fence` once the run is over, even if the same agent has claimed the work item again. The run log is the one exception, for 60 seconds.
 
-**W7.** A runtime must send `heartbeatRun` before the lease ends. One third of `lease_seconds` is a good interval. The lease is 120 seconds unless the claim asks for 30 to 900.
+**W7.** A runtime must send `heartbeatRun` before the lease ends. One third of `lease_seconds` is a good interval. The lease is 120 seconds unless the claim asks for 30 to 900. A run has no longest time. It stays active for as long as heartbeats arrive and nothing else ends it, and it keeps its place in `max_concurrent_runs`. So a runtime needs its own limit for an agent that waits or hangs.
 
 **W8.** A runtime must stop the agent on any of these. The run can never become valid again.
 

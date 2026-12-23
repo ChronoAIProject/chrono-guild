@@ -1,6 +1,6 @@
 # Running Guild
 
-This page is for people who build, deploy and operate Guild. It describes the design for deliverable B. The use of MongoDB is built and tested. So are rate limits, wake-ups for push, shared background work and remembered sign-ins in Valkey, and the sign-in with NyxID. So is the record of outages. Organization membership and streams are not built yet.
+This page is for people who build, deploy and operate Guild. What it describes is built and tested, on one machine and with a stand-in for NyxID where nothing else is said. [Status](status.md) lists what has not run on real infrastructure.
 
 ## What it needs
 
@@ -123,7 +123,7 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 **Wake-ups.** After a commit, the replica publishes the workspace id and nothing else. The replica that holds the workspace's shard reads the new events from MongoDB and sends them. If no other replica holds the shard at that moment, or nobody else heard it, the replica that wrote does this itself. Every 15 seconds, and after each reconnect, a replica also looks at everything in its share. A lost message delays an event and cannot lose it.
 
-**Stream fan-out.** After a commit, each replica hears that a workspace has something new. It reads the new events once from MongoDB and gives them to all its own streams for that workspace. It keeps the last 256 in memory. A stream that is further behind reads for itself. If no signals arrive, because Valkey is away, a replica with open streams looks once a second. It also looks every 5 seconds in any case, because a replica that has lost Valkey alone cannot tell the others. Decision 10 plans to read from a short stream in Valkey instead, and from MongoDB when a number is missing.
+**Stream fan-out.** After a commit, each replica hears that a workspace has something new. It reads the new events once from MongoDB and gives them to all its own streams for that workspace. It keeps the last 256 in memory. A stream that is further behind reads for itself. If no signals arrive, because Valkey is away, a replica with open streams looks once a second. It also looks every 5 seconds in any case, because a replica that has lost Valkey alone cannot tell the others. What a replica has just stored it gives to its streams from memory. [Decision 10](decisions/0010-database-outage.md) says why the events do not go through Valkey.
 
 **One stream for each runtime.** MongoDB holds the id of the runtime's current stream. A new stream replaces the id and tells every replica, and the one that has the older stream closes it. An acknowledgement counts only with the current id, whatever Valkey does. If two are open for a moment, the runtime gets repeats, which it must accept anyway.
 
@@ -187,10 +187,10 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 
 `/healthz` says that the process runs. `/readyz` answers `200` with `ready` or `degraded`, or `503`.
 
-- MongoDB does not answer, or the replica is draining: `503`. Decision 10 changes this to `200` with `degraded` while no replica reaches MongoDB, because `503` everywhere would also stop the heartbeats.
+- MongoDB does not answer, or the replica is draining: `503`. The one exception is the case below in which no replica reaches MongoDB.
 - The data keys are not loaded: `503`. This happens only at the start. The log has one plain reason, such as `the sign-in to the key service failed`. It never has the name of a key or the words of the provider. The replica tries again every second.
 - NyxID does not answer: `200` with `degraded`.
-- No replica reaches MongoDB, and all agree on that: `200` with `degraded`, so that heartbeats still arrive.
+- No replica reaches MongoDB, and all agree on that: `200` with `degraded`, because `503` everywhere would also stop the heartbeats.
 - Valkey does not answer: `200` with `degraded`. Every replica loses Valkey at the same moment, so `503` would turn a slow service into none.
 - At start, a replica waits up to 30 seconds for Valkey and then becomes ready as `degraded`. Wrong settings, such as a missing address, stop it at once.
 

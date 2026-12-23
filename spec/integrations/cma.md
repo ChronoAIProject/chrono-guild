@@ -10,7 +10,7 @@ The CMA team has read it and agreed to the points under [Agreed](#agreed). Every
 - **`access` is `owner` in the first version.** Only the owner, and agents of the same owner, can start a shared agent.
 - **When the owner takes the sharing back,** CMA sends `archived` with `putAgent` and stops the turn.
 - **NyxID reports cost.** CMA sends token totals and leaves `spend_micros` at 0.
-- **A turn waits at most 5 minutes for approvals**, all of them together. Then it ends, and CMA does not replay it. Step 8 says what follows.
+- **CMA needs its own limit on how long a turn waits for approvals**, for turns that Guild starts. CMA adds it before it accepts real work. It does not exist yet, so nothing may rely on 5 minutes or on any other limit until then. When the time runs out, the turn ends and CMA does not replay it. Step 8 says what follows.
 
 CMA has no authorization today that says that an owner shared an agent with a Guild workspace. It needs one that the owner can give and take back. Until then, work that is offered to a CMA agent stays `queued`, and a person can reassign or close it.
 
@@ -68,13 +68,23 @@ Steps marked **core** make the first integration. A CMA agent can then take work
 5. **A heartbeat for each run (core)**, from a CMA worker and not from the sandbox. A paused sandbox can take up to 540 seconds to revive. Heartbeats must cover that time. Send `continuation` with them, so that a new CMA agent can go on if this one is lost.
 6. **Stop on a lost run (core).** On any signal that rule W8 in [Workers](../workers.md) lists, send the `cancel` control to the active turn, or cancel the queued input. `POST /responses/{id}/cancel` always answers `422`. A control that is `completed` was delivered. Wait for the turn to end before the worktree is used again.
 7. **Tools for the agent.** Add submit, hand off, create a child, ask, answer and comment to the runtime MCP server. CMA's server adds `Acting-As`, the fence on calls about the run, and `Acting-Run` on the others. The container never gets Guild credentials.
-8. **Approvals.** While a turn waits for an approval, keep the run and keep sending heartbeats. A turn can wait 5 minutes in total. When it ends without an answer, call `releaseRun`, or `pauseRun` with `authorization` and a link to the agent. After a pause, call `resumeWorkItem` with the `run_id` that paused once the person has answered, and claim again. The new turn then asks for the approval again. A person may be asked twice, but no action runs twice. Never leave a turn open across a pause. CMA runs the tool as soon as someone approves, and by then the work can belong to someone else. See [Long approvals](#long-approvals) for a later improvement.
+8. **Approvals.** While a turn waits for an approval, keep the run and keep sending heartbeats. Guild [never ends such a run because of its length](#how-long-a-run-may-wait), so CMA must end the wait itself. That limit is not built yet, and CMA needs it before real work. When the turn ends without an answer, call `releaseRun`, or `pauseRun` with `authorization` and a link to the agent. After a pause, call `resumeWorkItem` with the `run_id` that paused once the person has answered, and claim again. The new turn then asks for the approval again. A person may be asked twice, but no action runs twice. Never leave a turn open across a pause. CMA runs the tool as soon as someone approves, and by then the work can belong to someone else. See [Long approvals](#long-approvals) for a later improvement.
 9. **Guidance.** Claim with `accepts_guidance`. On `guidance.sent` for the run, read it with `listGuidance` and send the text with the `steer` control. Call `takeGuidance` when the control is `completed`.
 10. **Asks.** On `ask.created` for a CMA agent, send the ask as a message and return the result with `answerAsk`.
 11. **Usage (core).** Send token totals for the run. CMA has no prices, so leave `spend_micros` at 0. NyxID will report the cost. See [Cost](#cost).
 12. **Secret removal (core)** from log entries, results and failures.
 
 CMA needs no change to its public API for this. Everything can run inside the agent manager, beside its command worker.
+
+## How long a run may wait
+
+Guild has no longest time for a run. Each heartbeat starts the lease again, at 120 seconds or at the 30 to 900 that CMA asked for. So a run that waits with heartbeats stays active until something else ends it.
+
+- **What a long wait blocks.** The run keeps its place in the agent's `max_concurrent_runs`, which is 1 unless CMA sets more, and in the limit of its department. The agent can then start nothing else. The work item stays with the agent, and no attempt is counted.
+- **What does not end it.** When `due_at` passes, the originator and an assigned person are told, and the run goes on. `max_unclaimed_seconds` counts only while nobody has the work.
+- **What ends it.** CMA submits, fails, releases, pauses or hands off. The heartbeats stop for a whole lease. A person closes, restarts or reassigns the work. The agent is archived, or the connection or a scope is withdrawn. Reported spend goes over a limit.
+
+Any limit fits Guild, as long as heartbeats go on until the turn has ended. Choose it by how long the agent may be blocked. When it runs out, `pauseRun` with `authorization` frees the agent and shows the person what is missing. `releaseRun` puts the work back in the queue, so the same wait can begin again.
 
 ## Long approvals
 

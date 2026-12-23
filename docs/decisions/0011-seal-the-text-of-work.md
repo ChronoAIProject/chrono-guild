@@ -35,7 +35,7 @@ We chose C. [Record 9](0009-stored-documents.md) already keeps the body apart fr
 - The body is bound to its collection and record, as sealed values are today.
 - The same background job seals what is stored already. The same two steps apply, so older replicas can read everything while a new version rolls out.
 - Every kind of document is sealed unless a list names it. The list starts with the record of outages and the data keys. So a new kind is never forgotten.
-- Text goes to Valkey only sealed. Events hold ids, states and at most one short line of progress. The short stream of [record 10](0010-database-outage.md) would hold that line.
+- Text goes to Valkey only sealed. Events hold ids, states and at most one short line of progress, and they do not go through Valkey.
 - A test looks for a known text in all collections, in Valkey and in the logs after a full run, and fails if it finds it.
 
 ## What would change it
