@@ -9404,6 +9404,71 @@
         }
       }
     },
+    "/v1/admin/people/workspaces": {
+      "post": {
+        "operationId": "findPersonRecords",
+        "tags": [
+          "Service"
+        ],
+        "summary": "List the workspaces that hold a record of a person",
+        "description": "Finds the person also where they were removed long ago. A workspace leaves the list when its erasure begins, so an empty list and no erasure that is `running` mean that nothing is left. It only reads. Each call is counted in the audit records of platform administrators. Right after an update of Guild it can answer `unavailable`, because it never gives a list that may lack a workspace. Platform administrators. Must be signed in as a person.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonRecordPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindPersonRecords"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/admin/erasures": {
       "post": {
         "operationId": "createErasure",
@@ -18708,6 +18773,92 @@
           }
         ],
         "description": "What to forget from NyxID, on every replica."
+      },
+      "PersonRecordPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonRecord"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace position read before this page. Stream events after it to miss nothing."
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "PersonRecord": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          },
+          "member_id": {
+            "$ref": "#/components/schemas/MemberId"
+          },
+          "active": {
+            "type": "boolean",
+            "description": "False for someone who was removed. Someone who is active has to be removed before the erasure, or goes\nwith the whole workspace."
+          }
+        },
+        "required": [
+          "workspace_id",
+          "member_id",
+          "active"
+        ],
+        "description": "A workspace that knows who the person is. It needs an erasure of its own."
+      },
+      "FindPersonRecords": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "The person's NyxID subject id.",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`next_cursor` from the page before."
+          }
+        },
+        "required": [
+          "subject"
+        ],
+        "description": "Asks which workspaces still hold a record of a person."
       },
       "Erasure": {
         "type": "object",

@@ -14,7 +14,7 @@ pub use guild_contract as contract;
 use guild_contract::{
 	ask::{AnswerAsk, Ask, AskQuery, CreateAsk},
 	common::{Fence, NewArtifact, Page, PageQuery, Revision},
-	erasure::{CreateErasure, Erasure},
+	erasure::{CreateErasure, Erasure, FindPersonRecords, PersonRecord},
 	error::{ErrorCode, Problem},
 	event::{EventSlice, EventsGone},
 	ids::{
@@ -287,6 +287,11 @@ impl Client {
 	/// The newest records first.
 	pub async fn list_audit(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<AuditRecord>> {
 		self.call("listAudit", &[id.as_str()]).query(query).json().await
+	}
+
+	/// The workspaces that each need an erasure before nothing says who this person was.
+	pub async fn find_person_records(&self, body: &FindPersonRecords) -> Reply<Page<PersonRecord>> {
+		self.call("findPersonRecords", &[]).body(body).json().await
 	}
 
 	/// Removes who a person was from one workspace. It goes on after this answer. Read it with

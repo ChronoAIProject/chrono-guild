@@ -32,7 +32,7 @@ use crate::{
 /// number of that kind, and the service writes the older documents again.
 pub const INDEX_VERSION: &str = "v";
 pub const WORKSPACES_VERSION: i64 = 1;
-pub const MEMBERS_VERSION: i64 = 1;
+pub const MEMBERS_VERSION: i64 = 2;
 pub const RUNTIMES_VERSION: i64 = 1;
 pub const ITEMS_VERSION: i64 = 3;
 pub const ASKS_VERSION: i64 = 2;
@@ -705,6 +705,7 @@ docs! {
 		"workspace" => [d.workspace_id.as_str()],
 		"id" => [d.member.id.as_str()],
 		"subject" => d.member.active.then_some(d.member.subject.as_str()),
+		"person" => [d.member.subject.as_str()],
 		"v" => [MEMBERS_VERSION]
 	];
 	InvitationDoc "invitations" together, |d| within(&d.workspace_id, &d.invitation.id), [

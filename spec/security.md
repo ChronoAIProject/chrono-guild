@@ -179,6 +179,8 @@ Every change to members, invitation links, departments, connections, runtimes, a
 
 A platform administrator removes who a person was from one workspace with `createErasure`. The person must have been removed from the workspace first. `getErasure` says when it is done, usually within a minute.
 
+One erasure covers one workspace. `findPersonRecords` lists every workspace that still holds a record of the person, also those that they left long ago. Each needs an erasure of its own. A workspace leaves the list when its erasure begins. So nothing is left when the list is empty and no erasure is `running`.
+
 - **The identity goes.** The member record keeps its id. Its name becomes "Erased person" and its subject becomes `erased:` with the member id. Audit records name the member id instead of the subject. The person's inbox entries and private runtimes here are gone too.
 - **Their agents** are archived and lose their name, description, external id, resources, keys and all other details. They never come back. `putAgent` with the old `external_id` is refused while the erasure runs, and registers a new agent without that history after it.
 - **The text stays**, because it belongs to the owner of the workspace. With `erase_text`, everything that the person, their agents and their private runtimes wrote goes as well. Text of others stays, also in a work item that both changed. Departments and projects stay as they are, because they describe the workspace and not a person. The triggers that the person created are disabled, and their texts count as the person's own.

@@ -299,6 +299,75 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn every_workspace_that_knows_a_person_is_found() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let (alice, bob, root) = (person(&guild, "alice"), person(&guild, "bob"), person(&guild, "root"));
+	let member = |role, name: &str| PutMember { role, display_name: name.into() };
+	let mut places = vec![];
+	for n in 0..5 {
+		let office = open(&guild).await?;
+		let id = office.workspace.id.clone();
+		alice.put_member(&id, "bob", &member(Role::Owner, "Bob")).await?;
+		// She stays in the first one.
+		if n > 0 {
+			bob.remove_member(&id, "alice").await?;
+		}
+		places.push(id);
+	}
+	let wanted = |subject: &str, limit, cursor| FindPersonRecords { subject: subject.into(), limit, cursor };
+	let all = wanted("alice", None, None);
+	let service = client(&guild.url, "dev-service-svc");
+	assert_eq!(code(service.find_person_records(&all).await), Some(ErrorCode::PersonRequired));
+
+	let (mut found, mut cursor) = (vec![], None);
+	loop {
+		let page = root.find_person_records(&wanted("alice", Some(2), cursor)).await?;
+		assert!(page.items.len() <= 2);
+		found.extend(page.items);
+		cursor = page.next_cursor;
+		if cursor.is_none() {
+			break;
+		}
+	}
+	let seen: std::collections::BTreeMap<_, _> = found.iter().map(|r| (r.workspace_id.clone(), r.active)).collect();
+	let expected = places.iter().enumerate().map(|(n, id)| (id.clone(), n == 0)).collect();
+	assert_eq!((found.len(), seen), (5, expected));
+	assert_eq!(root.find_person_records(&wanted("ali", None, None)).await?.items, []);
+
+	// An older version stored this one. No answer may leave it out.
+	let members = guild.data().await?.collection::<Document>("members");
+	let old = doc! { "$set": { "i.v": 1_i64 }, "$unset": { "i.person": "" } };
+	let changed = members.update_one(doc! { "_id": format!("{}/alice", places[4]) }, old).await?;
+	assert_eq!(changed.modified_count, 1);
+	let answer = async || match root.find_person_records(&all).await {
+		Ok(page) => {
+			assert_eq!(page.items.len(), 5, "a workspace is missing");
+			Ok(Some(()))
+		}
+		Err(refused) if refused.code() == Some(ErrorCode::Unavailable) => Ok(None),
+		Err(error) => Err(error.into()),
+	};
+	until("the older record is ready", 60, answer).await?;
+
+	bob.remove_member(&places[0], "alice").await?;
+	let mut begun = vec![];
+	for record in root.find_person_records(&all).await?.items {
+		let (workspace_id, member) = (record.workspace_id, record.member_id.to_string());
+		let wanted = CreateErasure { workspace_id, member, erase_text: false, erase_workspace: false };
+		begun.push(root.create_erasure(&wanted, &random()).await?.id);
+	}
+	for id in begun {
+		done(&root, &id).await?;
+	}
+	assert_eq!(root.find_person_records(&all).await?.items, []);
+	assert_eq!(holding(&guild, "alice").await?, Vec::<String>::new(), "the question brought the person back");
+	let asked = root.list_operator_audit(&PageQuery { limit: Some(200), cursor: None }).await?.items;
+	assert!(asked.iter().any(|record| record.operation == "findPersonRecords" && record.target.is_empty()));
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild).await?;

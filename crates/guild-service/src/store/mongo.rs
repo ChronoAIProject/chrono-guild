@@ -41,7 +41,7 @@ pub struct MongoTx {
 
 /// The fields that each collection is searched by. Terms that only narrow a search need no index.
 const INDEXES: &[(&str, &[&str])] = &[
-	("members", &["workspace", "id", "subject", INDEX_VERSION]),
+	("members", &["workspace", "id", "subject", "person", INDEX_VERSION]),
 	("invitations", &["workspace", "by"]),
 	("runtimes", &["for", INDEX_VERSION, SEALED]),
 	("replays", &[SEALED, "workspace", "by"]),

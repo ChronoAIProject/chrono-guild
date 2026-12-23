@@ -163,6 +163,7 @@ operations! {
 	"acknowledgeEvents" => events::acknowledge_events,
 	"clearIdentity" => identity::clear_identity,
 	"receiveIdentityEvent" => identity::receive_identity_event,
+	"findPersonRecords" => erasure::find_person_records,
 	"createErasure" => erasure::create_erasure,
 	"listErasures" => erasure::list_erasures,
 	"getErasure" => erasure::get_erasure,
@@ -663,7 +664,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 	let manages = call.operation.person
 		|| matches!(
 			call.operation.id,
-			"putAgent" | "resumeConnection" | "seekConnection" | "answerAsk" | "findWorkspaces"
+			"putAgent" | "resumeConnection" | "seekConnection" | "answerAsk" | "findWorkspaces" | "findPersonRecords"
 		)
 		|| outcome == AuditOutcome::Denied
 		|| !cx.changed_fields.is_empty();
@@ -772,6 +773,7 @@ mod tests {
 		"putAgentKey",
 		"removeAgentKey",
 		"clearIdentity",
+		"findPersonRecords",
 		"createErasure",
 		"listErasures",
 		"getErasure",

@@ -4,6 +4,8 @@
 
 **The problem.** Guild keeps every event and has no deletion. A person can still have the right to have their data removed. The history of the others must stay whole.
 
+**Finding the person.** An erasure covers one workspace. `findPersonRecords` lists every workspace that still holds the person's member record.
+
 **What helps.** Events and deliveries hold ids and states. The names and texts live in the records that the ids point to. So the texts can go, and the order of events, the runs, the fences and the audit trail do not change.
 
 **Decision.** A platform administrator erases one person in one workspace. The person must have been removed first. Guild keeps each record and its id, and replaces the content.

@@ -62,6 +62,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - When many workers claim one work item at once, those who lose get `not_claimable` quickly. On a busy machine, the last ones could get `unavailable` after 10 seconds
 - `guild-runner` connects your own machine to Guild and runs Codex and Claude Code on assigned work. [Its page](docs/runner.md) has the settings
 - A person can start failed work again in one step. `startWorkItem` now also moves `failed` to `queued` for a signed-in person, with the cause `start`. So `failed` can be followed by another state of the same work item. No type or field changed
+- `findPersonRecords` is new and served. It tells a platform administrator which workspaces still hold a record of a person, so that each can be erased
 
 ## 1.0.0-draft.2
 

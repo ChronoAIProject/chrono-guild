@@ -28,7 +28,7 @@ use crate::{
 	background::{ATTEMPT_MS, drained, elsewhere, in_time, interval, report},
 	cx::{Cx, Reply},
 	docs::*,
-	fault::{Fault, not_found, refuse},
+	fault::{Fault, not_found, refuse, unavailable},
 	org::{disconnect, forbidden, leave, member_changed, next, workspace_changed},
 	store::{Doc, Query},
 };
@@ -116,6 +116,25 @@ fn marker(member: &MemberId) -> String {
 
 fn need_operator(cx: &Cx<'_>) -> Result<(), Fault> {
 	if cx.call().caller.operator { Ok(()) } else { Err(forbidden("This needs a platform administrator.")) }
+}
+
+pub async fn find_person_records(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	need_operator(cx)?;
+	let wanted: FindPersonRecords = cx.body()?;
+	let old = Query::default().before(INDEX_VERSION, MEMBERS_VERSION).limit(1);
+	if !cx.tx.find::<MemberDoc>(old).await?.is_empty() {
+		return Err(unavailable("Guild still prepares older records for this search."));
+	}
+	let of = |subject: &str| Query::default().is("person", subject);
+	// Who was erased everywhere must not come back through the record of this question.
+	if !cx.tx.find::<MemberDoc>(of(&wanted.subject).limit(1)).await?.is_empty() {
+		cx.target = Some(wanted.subject.clone());
+	}
+	let record = |doc: MemberDoc| {
+		let MemberDoc { workspace_id, member } = doc;
+		Some(PersonRecord { workspace_id, member_id: member.id, active: member.active })
+	};
+	cx.page(of(&wanted.subject), wanted.limit, wanted.cursor, record).await
 }
 
 pub async fn create_erasure(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

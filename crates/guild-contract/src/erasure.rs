@@ -21,6 +21,31 @@ pub struct CreateErasure {
 	pub erase_workspace: bool,
 }
 
+/// Asks which workspaces still hold a record of a person.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindPersonRecords {
+	/// The person's NyxID subject id.
+	#[schemars(length(min = 1, max = 128))]
+	pub subject: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
+	pub limit: Option<u32>,
+	/// `next_cursor` from the page before.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cursor: Option<String>,
+}
+
+/// A workspace that knows who the person is. It needs an erasure of its own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PersonRecord {
+	pub workspace_id: WorkspaceId,
+	pub member_id: MemberId,
+	/// False for someone who was removed. Someone who is active has to be removed before the erasure, or goes
+	/// with the whole workspace.
+	pub active: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErasureState {
