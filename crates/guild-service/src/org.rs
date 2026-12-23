@@ -502,6 +502,10 @@ pub async fn remove_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	doc.connected = false;
 	doc.connection.revision = next(doc.connection.revision);
+	cx.changed_fields.push("connected".into());
+	if cx.holds_old_events(&doc).await? {
+		cx.changed_fields.push("acknowledged".into());
+	}
 	doc.closing = Some(cx.connection_changed(&doc).await?);
 	cx.tx.put(&doc).await?;
 	Ok(Reply::empty())
@@ -525,6 +529,10 @@ pub async fn seek_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut doc = managed_connection(cx).await?;
 	let wanted: SeekConnection = cx.body()?;
 	doc.connection.acknowledged = cx.position("/acknowledged", wanted.acknowledged, cx.workspace().sequence)?;
+	cx.not_gone(doc.connection.acknowledged).await?;
+	let mut kept = cx.kept().await?;
+	kept.writes += 1;
+	cx.tx.put(&kept).await?;
 	if doc.streams {
 		// The old stream must not acknowledge what is about to be replayed.
 		let runtime_id = doc.connection.runtime_id.clone();

@@ -139,6 +139,20 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 | Repeat offers and end unclaimed ones | An update that matches the offer number. Ending them stops during such an outage |
 | Pauses, start times, deadlines, escalations | An update that matches the state it expects. Escalations stop during such an outage |
 
+## What is deleted by age
+
+Each replica looks at its start and then once an hour. It deletes these in steps of 200, so it can stop at any moment.
+
+| Data | Deleted |
+| --- | --- |
+| Events | After 365 days, or later if a connected runtime still has to receive them |
+| Audit records | After 365 days |
+| Stored answers for repeated requests | After 7 days |
+
+`kept` holds for each workspace the position up to which its events are gone. Do not delete it. Without it, a reader with an old position would miss events and not hear of it.
+
+A runtime that is connected and does not take its events keeps them for ever. `guild_connections_holding_events` shows how many connections do this with events that are over a year old, and the admins of the workspace get an inbox entry. `removeConnection` ends it. Its audit record names the field `acknowledged` when it let go of such events.
+
 ## When Valkey is slow, down or empty
 
 A command may take 100 ms, and a rate limit check 50 ms. After 5 failures in 10 seconds, the replica stops calling Valkey and tries once every 2 seconds until it answers. It also makes a new connection, because an old one can go silent while Valkey is well. Each use then has a fallback.
@@ -183,5 +197,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_commit_to_send_seconds` | The delivery target for pushes |
 | `guild_commit_to_stream_seconds` | The same for streams. Events from before a stream opened count too, so look at it together with reconnects |
 | `guild_open_streams` | Open streams on this replica |
+| `guild_events_deleted_total` | Events that were deleted because of their age |
+| `guild_connections_holding_events` | Connected runtimes that keep events from being deleted, in this replica's share of the workspaces at its last look |
 
-Alert when `guild_valkey_up` is 0 for 1 minute, when `guild_identity_checks_total` with the result `silent` rises for 5 minutes, and when the delivery target is missed for 10 minutes.
+Alert when `guild_valkey_up` is 0 for 1 minute, when `guild_identity_checks_total` with the result `silent` rises for 5 minutes, when the delivery target is missed for 10 minutes, and when `guild_connections_holding_events` stays above 0 for a week.

@@ -54,6 +54,7 @@ errors! {
 	AlreadyAnswered "already_answered" 409 "No" "Another answer was accepted first. `current` holds it.";
 	LimitReached "limit_reached" 409 "After a person decides" "A coordination limit refused this. `limit` names it.";
 	AlreadyExists "already_exists" 409 "No" "A unique value, such as a workspace key prefix, is taken.";
+	EventsGone "events_gone" 410 "From `current.newest`" "Events after this position were deleted because of their age. Read the current state, then go on from `current.newest`. `current.oldest` is the earliest position that still works.";
 	RevisionMismatch "revision_mismatch" 412 "After reading again" "The resource changed since the revision in `If-Match`.";
 	PayloadTooLarge "payload_too_large" 413 "After a fix" "The body is over 1 MiB, or a bounded field is over its limit.";
 	PreconditionRequired "precondition_required" 428 "With the header" "`Idempotency-Key`, `If-Match`, `Fencing-Token` or `Acting-Run` is required and absent.";

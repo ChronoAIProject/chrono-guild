@@ -1,16 +1,18 @@
 //! A store that forgets everything on exit. It serves the local mock and fast tests.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::{Query, Row, Tables};
 
 #[derive(Clone, Default)]
-pub struct Memory(Arc<Mutex<Tables>>);
+pub struct Memory(Arc<Mutex<Stored>>);
+
+type Stored = BTreeMap<&'static str, BTreeMap<String, Row>>;
 
 /// Holds the only lock on the data, so transactions run one after another.
-pub struct MemoryTx(OwnedMutexGuard<Tables>);
+pub struct MemoryTx(OwnedMutexGuard<Stored>);
 
 impl Memory {
 	pub async fn begin(&self) -> MemoryTx {
@@ -32,7 +34,13 @@ impl MemoryTx {
 
 	pub(super) fn commit(mut self, written: Tables) {
 		for (name, rows) in written {
-			self.0.entry(name).or_default().extend(rows);
+			let table = self.0.entry(name).or_default();
+			for (key, row) in rows {
+				match row {
+					Some(row) => table.insert(key, row),
+					None => table.remove(&key),
+				};
+			}
 		}
 	}
 }

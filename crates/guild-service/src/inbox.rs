@@ -1,6 +1,7 @@
 //! What one person should look at, and what admins can look back on.
 //!
-//! An entry follows from an event and is stored with it, so whoever reads the events finds the reason.
+//! An entry follows from an event and is stored with it, so whoever reads the events finds the reason. Only
+//! `events_held` has no event, because nothing happened.
 
 use std::collections::BTreeMap;
 
@@ -19,11 +20,12 @@ use crate::{
 struct About {
 	work_item_id: Option<WorkItemId>,
 	ask_id: Option<AskId>,
+	runtime_id: Option<RuntimeId>,
 }
 
 impl Cx<'_> {
 	pub async fn tell_people(&mut self, body: &EventBody) -> Result<(), Fault> {
-		let on = |id: &WorkItemId| About { work_item_id: Some(id.clone()), ask_id: None };
+		let on = |id: &WorkItemId| About { work_item_id: Some(id.clone()), ..Default::default() };
 		match body {
 			EventBody::AskCreated(ask) => self.tell_of_ask(ask).await,
 			EventBody::AskEscalated(ask) => {
@@ -69,12 +71,12 @@ impl Cx<'_> {
 					let contact = self.workspace().workspace.escalation_contact.clone();
 					self.tell(if there { &originator } else { &contact }, InboxReason::LimitReached, on(root)).await
 				}
-				None => self.tell_admins(InboxReason::LimitReached).await,
+				None => self.tell_admins(InboxReason::LimitReached, None).await,
 			},
 			EventBody::ConnectionUpdated(change)
 				if self.actor == Actor::System && change.delivery_state == DeliveryState::Suspended =>
 			{
-				self.tell_admins(InboxReason::DeliverySuspended).await
+				self.tell_admins(InboxReason::DeliverySuspended, Some(&change.runtime_id)).await
 			}
 			_ => Ok(()),
 		}
@@ -82,7 +84,8 @@ impl Cx<'_> {
 
 	async fn tell_of_ask(&mut self, ask: &AskChanged) -> Result<(), Fault> {
 		let Party::Member(id) = &ask.to else { return Ok(()) };
-		let about = About { work_item_id: Some(ask.work_item_id.clone()), ask_id: Some(ask.id.clone()) };
+		let about =
+			About { work_item_id: Some(ask.work_item_id.clone()), ask_id: Some(ask.id.clone()), runtime_id: None };
 		self.tell(id, InboxReason::Ask, about).await
 	}
 
@@ -96,15 +99,16 @@ impl Cx<'_> {
 
 	async fn tell_assignee(&mut self, item: &WorkState) -> Result<(), Fault> {
 		let Some(Assignee::Member(id)) = &item.assignee else { return Ok(()) };
-		let about = About { work_item_id: Some(item.id.clone()), ask_id: None };
+		let about = About { work_item_id: Some(item.id.clone()), ..Default::default() };
 		self.tell(id, InboxReason::Assigned, about).await
 	}
 
-	async fn tell_admins(&mut self, reason: InboxReason) -> Result<(), Fault> {
+	pub async fn tell_admins(&mut self, reason: InboxReason, runtime: Option<&RuntimeId>) -> Result<(), Fault> {
 		let members: Vec<MemberDoc> =
 			self.tx.find(Query::default().is("workspace", self.workspace_id().as_str())).await?;
 		for doc in members.into_iter().filter(|doc| doc.member.role >= Role::Admin) {
-			self.tell(&doc.member.id, reason, About::default()).await?;
+			let about = About { runtime_id: runtime.cloned(), ..Default::default() };
+			self.tell(&doc.member.id, reason, about).await?;
 		}
 		Ok(())
 	}
@@ -122,6 +126,7 @@ impl Cx<'_> {
 			state: InboxState::Unread,
 			work_item_id: about.work_item_id,
 			ask_id: about.ask_id,
+			runtime_id: about.runtime_id,
 			created_at: self.time(),
 		};
 		self.tx.put(&InboxDoc { subject: member.subject, entry }).await

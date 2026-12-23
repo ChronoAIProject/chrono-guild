@@ -23,6 +23,7 @@ mod org;
 mod outage;
 mod plan;
 mod reindex;
+mod retention;
 mod review;
 pub mod ring;
 #[cfg(feature = "mock")]

@@ -2333,7 +2333,7 @@
           "Runtimes"
         ],
         "summary": "Disconnect a runtime",
-        "description": "Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection. Workspace admins and above. Must be signed in as a person.",
+        "description": "Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection. Events that Guild kept only for this runtime can then be deleted. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -2553,6 +2553,10 @@
           "409": {
             "$ref": "#/components/responses/Problem",
             "description": "`idempotency_conflict`, `idempotency_in_flight`"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`events_gone`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -8189,7 +8193,7 @@
             "schema": {
               "$ref": "#/components/schemas/Sequence"
             },
-            "description": "Return events after this position. Defaults to the start for a list and to now for a stream."
+            "description": "Return events after this position. Defaults to the oldest event that is kept for a list and to now for a\nstream."
           },
           {
             "name": "work_item_id",
@@ -8249,6 +8253,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "410": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`events_gone`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -8289,7 +8297,7 @@
             "schema": {
               "$ref": "#/components/schemas/Sequence"
             },
-            "description": "Return events after this position. Defaults to the start for a list and to now for a stream."
+            "description": "Return events after this position. Defaults to the oldest event that is kept for a list and to now for a\nstream."
           },
           {
             "name": "work_item_id",
@@ -8361,6 +8369,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "410": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`events_gone`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -8925,6 +8937,7 @@
           "already_answered",
           "limit_reached",
           "already_exists",
+          "events_gone",
           "revision_mismatch",
           "payload_too_large",
           "precondition_required",
@@ -9177,6 +9190,17 @@
               }
             ]
           },
+          "runtime_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuntimeId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which runtime `delivery_suspended` and `events_held` are about."
+          },
           "created_at": {
             "$ref": "#/components/schemas/Timestamp"
           }
@@ -9228,6 +9252,11 @@
             "type": "string",
             "const": "delivery_suspended",
             "description": "A runtime's delivery was suspended. For admins."
+          },
+          {
+            "type": "string",
+            "const": "events_held",
+            "description": "A connected runtime does not take its events, so Guild keeps them longer than it should. For admins."
           }
         ]
       },

@@ -552,6 +552,24 @@ impl Guild {
 		Ok(())
 	}
 
+	/// Makes these events of a workspace, counted from 1, this many days older.
+	pub async fn age_events(
+		&self,
+		workspace: &WorkspaceId,
+		events: std::ops::RangeInclusive<u64>,
+		days: i64,
+	) -> Outcome {
+		for sequence in events {
+			let change = |doc: &mut Value| {
+				let time: jiff::Timestamp = doc["event"]["time"].as_str().unwrap().parse().unwrap();
+				let time = time - jiff::SignedDuration::from_hours(24 * days);
+				doc["event"]["time"] = time.to_string().into();
+			};
+			self.edit("events", &format!("{workspace}/{sequence:019}"), change).await?;
+		}
+		Ok(())
+	}
+
 	/// Stores everything as a version did that sealed no whole documents.
 	pub async fn make_old(&self) -> Outcome {
 		let data = self.data().await?;
@@ -837,6 +855,7 @@ pub fn next(
 				}
 				Some(guild_client::Heard::Event(other)) => return Err(format!("{other:?}").into()),
 				Some(guild_client::Heard::Alive) => {}
+				Some(other @ guild_client::Heard::ReadAgain { .. }) => return Err(format!("{other:?}").into()),
 				None => return Ok(None),
 			}
 		}

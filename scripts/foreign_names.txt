@@ -13,6 +13,7 @@ serde_json
 service_account
 service_id
 snake_case
+stream_events
 token_type
 token_type_hint
 transactionLifetimeLimitSeconds

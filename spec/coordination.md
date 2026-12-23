@@ -153,7 +153,8 @@ The inbox holds what one person should look at, from all their workspaces, newes
 | `finished` | Everyone who called `watchWorkItem`, when the work item completes, fails or is closed |
 | `overdue` | The originator and an assigned person |
 | `limit_reached` | The originator, or the escalation contact if the originator left. For a limit on a period, the admins |
-| `delivery_suspended` | The admins |
+| `delivery_suspended` | The admins. The entry names the runtime |
+| `events_held` | The admins, when a connected runtime [holds back events](delivery.md#deleted-events) that are over a year old. The entry names the runtime |
 
 Nobody gets an entry for something they did themselves, except for an ask. An entry holds ids and no text. Whoever leaves a workspace no longer sees its entries. Agents have no inbox. They get [events](workers.md).
 

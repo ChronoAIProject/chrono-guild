@@ -435,7 +435,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Disconnect a runtime",
 	)
 	.person()
-	.notes("Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection."),
+	.notes("Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection. Events that Guild kept only for this runtime can then be deleted."),
 	op(
 		"resumeConnection",
 		Post,
@@ -460,7 +460,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("The runtime's own principal may also call this. Anyone else must be signed in as a person. An open stream closes.")
 	.body(of::<SeekConnection>)
 	.ok(of::<Connection>)
-	.errors(&[E::PersonRequired]),
+	.errors(&[E::PersonRequired, E::EventsGone]),
 	op("listAgents", Get, "/v1/workspaces/{workspace_id}/agents", AGENTS, A::Directory, R::Safe, "List agents")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Agent>>),
@@ -905,11 +905,13 @@ pub const OPERATIONS: &[Operation] = &[
 	op("listEvents", Get, "/v1/workspaces/{workspace_id}/events", EVENTS, A::Viewer, R::Safe, "Read events in order")
 		.notes("For recovery and history. Live consumers use a stream or push.")
 		.query(of::<EventQuery>)
-		.ok(of::<EventSlice>),
+		.ok(of::<EventSlice>)
+		.errors(&[E::EventsGone]),
 	op("streamEvents", Get, "/v1/workspaces/{workspace_id}/events/stream", EVENTS, A::Viewer, R::Safe, "Follow one workspace")
 		.notes("For user interfaces. The SSE `id` is the event's `sequence`. Reconnect with `Last-Event-ID`, or start with `after`.")
 		.query(of::<EventQuery>)
-		.stream(of::<crate::event::Event>),
+		.stream(of::<crate::event::Event>)
+		.errors(&[E::EventsGone]),
 	op("streamRuntimeEvents", Get, "/v1/runtimes/{runtime_id}/events/stream", EVENTS, A::Runtime, R::Safe, "Follow every connected workspace")
 		.notes("For runtimes with `stream` delivery. Starts after each workspace's acknowledged position. A new stream closes the previous one. The `Stream-Id` response header names it.")
 		.stream(of::<crate::event::Event>)
@@ -937,7 +939,8 @@ pub const OPERATIONS: &[Operation] = &[
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct EventQuery {
-	/// Return events after this position. Defaults to the start for a list and to now for a stream.
+	/// Return events after this position. Defaults to the oldest event that is kept for a list and to now for a
+	/// stream.
 	pub after: Option<Sequence>,
 	/// Only events about this work item.
 	pub work_item_id: Option<crate::ids::WorkItemId>,

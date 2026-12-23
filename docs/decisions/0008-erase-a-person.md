@@ -1,6 +1,6 @@
 # 8. Erase a person's data
 
-**Status.** Accepted. Not built yet. It must be built before the first production use.
+**Status.** Accepted. Deletion by age is built, and the erasure is not. It must be built before the first production use.
 
 **The problem.** Guild keeps every event and has no deletion. A person can still have the right to have their data removed. The history of the others must stay whole.
 
@@ -34,7 +34,7 @@ What products already received by push stays with them. The erasure sends `membe
 | Backups | 30 days |
 | Work items, with their history, runs, comments and messages | As long as the workspace exists |
 
-A background job deletes what is older. It never deletes an event that a connection still has to receive. Whoever asks for an older event gets the same answer as for any position that is gone.
+A background job deletes what is older. It never deletes an event that a connection still has to receive. Whoever asks for an older event gets the error `events_gone`, never an empty list. If a connection never comes back, an admin releases its events with `removeConnection`.
 
 **The time limit.** An erasure is complete within 30 days after the administrator asked for it, also in the backups. Guild erases the records at once. A backup from before ends within its 30 days, and the erasure is applied again after a restore.
 

@@ -7,8 +7,8 @@ use mongodb::{
 	bson::{Binary, Bson, DateTime, Document, doc, spec::BinarySubtype},
 	error::{Error, ErrorKind, TRANSIENT_TRANSACTION_ERROR, UNKNOWN_TRANSACTION_COMMIT_RESULT, WriteFailure},
 	options::{
-		Acknowledgment, ClientOptions, IndexOptions, ReadConcern, ReadPreference, ReplaceOneModel, SelectionCriteria,
-		WriteConcern,
+		Acknowledgment, ClientOptions, DeleteOneModel, IndexOptions, ReadConcern, ReadPreference, ReplaceOneModel,
+		SelectionCriteria, WriteConcern, WriteModel,
 	},
 };
 
@@ -215,14 +215,19 @@ impl MongoTx {
 	/// When the answer to a commit is lost, the commit is asked for again, which cannot do it twice. If
 	/// that also fails, the caller runs the whole transaction again and finds what the first one left.
 	pub(super) async fn commit(mut self, written: Tables) -> Result<(), Fault> {
-		let mut writes = Vec::new();
+		let mut writes: Vec<WriteModel> = Vec::new();
 		for (name, table) in &written {
 			let namespace = self.table(name).namespace();
 			for (key, row) in table {
+				let Some(row) = row else {
+					let delete = DeleteOneModel::builder().namespace(namespace.clone()).filter(doc! { "_id": key });
+					writes.push(delete.build().into());
+					continue;
+				};
 				let sealed = if row.plain { None } else { self.ring.seal_body(name, key, &row.body)? };
 				let write = ReplaceOneModel::builder().namespace(namespace.clone());
 				let write = write.filter(doc! { "_id": key }).replacement(stored(key, row, sealed)).upsert(true);
-				writes.push(write.build());
+				writes.push(write.build().into());
 			}
 		}
 		if !writes.is_empty() {
@@ -259,6 +264,9 @@ fn filter(query: &Query) -> Document {
 	}
 	if let Some(after) = &query.after_key {
 		every.push(doc! { "_id": { (if query.newest { "$lt" } else { "$gt" }): after } });
+	}
+	if let Some(prefix) = &query.prefix {
+		every.push(doc! { "_id": { "$gte": prefix, "$lte": format!("{prefix}{}", char::MAX) } });
 	}
 	if every.is_empty() {
 		doc! {}

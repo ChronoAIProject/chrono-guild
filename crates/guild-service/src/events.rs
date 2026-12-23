@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use guild_contract::{
 	common::Sequence,
 	error::ErrorCode,
-	event::{Event, EventBody, EventSlice},
+	event::{Event, EventBody, EventSlice, EventsGone},
 	ids::*,
 	operation::EventQuery,
 	runtime::*,
@@ -139,6 +139,24 @@ impl Cx<'_> {
 		Ok(id)
 	}
 
+	pub async fn kept(&mut self) -> Result<KeptDoc, Fault> {
+		let workspace_id = self.workspace_id();
+		let kept: Option<KeptDoc> = self.tx.get(workspace_id.as_str()).await?;
+		let new = || KeptDoc { workspace_id, gone: Sequence::default(), held_by: BTreeSet::new(), writes: 0 };
+		Ok(kept.unwrap_or_else(new))
+	}
+
+	/// Refuses to go on from a position after which events were deleted. An answer without them would look
+	/// as if nothing had happened.
+	pub async fn not_gone(&mut self, after: Sequence) -> Result<(), Fault> {
+		let oldest = self.kept().await?.gone;
+		if after >= oldest {
+			return Ok(());
+		}
+		let newest = Sequence::new(self.workspace().sequence).unwrap_or_default();
+		Err(events_gone().current(EventsGone { oldest, newest }))
+	}
+
 	/// Nobody can have seen an event that does not exist.
 	pub fn position(&self, field: &str, wanted: Sequence, newest: u64) -> Result<Sequence, Fault> {
 		let known = wanted.get() <= newest;
@@ -146,11 +164,18 @@ impl Cx<'_> {
 	}
 }
 
+pub fn events_gone() -> Fault {
+	refuse(ErrorCode::EventsGone, "Events after this position were deleted because of their age.")
+}
+
 pub async fn list_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let query: EventQuery = cx.query()?;
 	if let Some(item) = &query.work_item_id {
 		cx.seen(&who, item, "work_item_id").await?;
+	}
+	if let Some(after) = query.after {
+		cx.not_gone(after).await?;
 	}
 	let sight = cx.sight(&who).await?;
 	let workspace = cx.workspace_id();
@@ -186,11 +211,12 @@ pub async fn stream_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let resumed = cx.header("last-event-id").map(|id| Sequence::try_from(id.to_owned()));
 	let resumed = resumed.transpose().map_err(|_| Fault::field("Last-Event-ID", "is not the id of an event here"))?;
 	let after = match (resumed, query.after) {
-		(Some(id), _) => cx.position("Last-Event-ID", id, newest)?.get(),
-		(None, Some(after)) => cx.position("after", after, newest)?.get(),
-		(None, None) => newest,
+		(Some(id), _) => cx.position("Last-Event-ID", id, newest)?,
+		(None, Some(after)) => cx.position("after", after, newest)?,
+		(None, None) => Sequence::new(newest).unwrap_or_default(),
 	};
-	Ok(Reply::stream(Opening::Workspace { id: cx.workspace_id(), after, item: query.work_item_id }))
+	cx.not_gone(after).await?;
+	Ok(Reply::stream(Opening::Workspace { id: cx.workspace_id(), after: after.get(), item: query.work_item_id }))
 }
 
 pub async fn stream_runtime_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

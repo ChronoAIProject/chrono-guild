@@ -97,8 +97,17 @@ pub fn signing_secret() -> String {
 
 /// Ids sort by the time they were made.
 pub fn new_id<I: Id>(now: jiff::Timestamp) -> I {
+	id_with(now, random())
+}
+
+/// Every id that was made before this moment sorts before it.
+pub fn first_id<I: Id>(at: jiff::Timestamp) -> I {
+	id_with(at, [0; 10])
+}
+
+fn id_with<I: Id>(now: jiff::Timestamp, tail: [u8; 10]) -> I {
 	let time = (now.as_millisecond() as u128 & 0xffff_ffff_ffff) << 80;
-	let tail = random::<10>().iter().fold(0_u128, |sum, byte| sum << 8 | u128::from(*byte));
+	let tail = tail.iter().fold(0_u128, |sum, byte| sum << 8 | u128::from(*byte));
 	let bits = time | tail;
 	let text: String = (0..26).rev().map(|i| ALPHABET[(bits >> (i * 5)) as usize & 31] as char).collect();
 	let made = I::try_from(format!("{}_{text}", I::PREFIX));

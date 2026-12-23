@@ -66,6 +66,8 @@ pub enum Term {
 pub struct Query {
 	pub terms: Vec<Term>,
 	pub after_key: Option<String>,
+	/// Only keys that start with this.
+	pub prefix: Option<String>,
 	pub limit: Option<usize>,
 	/// Goes from the last key down. The limit keeps the last keys, and `after_key` is the one above them.
 	pub newest: bool,
@@ -94,6 +96,11 @@ impl Query {
 
 	pub fn without(mut self, field: &'static str) -> Self {
 		self.terms.push(Term::Without(field));
+		self
+	}
+
+	pub fn starting(mut self, prefix: impl Into<String>) -> Self {
+		self.prefix = Some(prefix.into());
 		self
 	}
 
@@ -145,7 +152,8 @@ struct Row {
 	body: String,
 }
 
-type Table = BTreeMap<String, Row>;
+/// None deletes the document.
+type Table = BTreeMap<String, Option<Row>>;
 type Tables = BTreeMap<&'static str, Table>;
 
 impl Row {
@@ -164,6 +172,7 @@ impl Row {
 impl Query {
 	fn fits(&self, key: &str, row: &Row) -> bool {
 		self.after_key.as_deref().is_none_or(|after| if self.newest { key < after } else { key > after })
+			&& self.prefix.as_deref().is_none_or(|prefix| key.starts_with(prefix))
 			&& self.terms.iter().all(|term| row.matches(term))
 	}
 }
@@ -190,7 +199,7 @@ impl Store {
 impl Tx {
 	pub async fn get<D: Doc>(&mut self, key: &str) -> Result<Option<D>, Fault> {
 		if let Some(row) = self.written.get(D::NAME).and_then(|table| table.get(key)) {
-			return decode(&row.body).map(Some);
+			return row.as_ref().map(|row| decode(&row.body)).transpose();
 		}
 		let body = match &mut self.backend {
 			Backend::Memory(tx) => tx.get(D::NAME, key),
@@ -220,11 +229,10 @@ impl Tx {
 		};
 		let mut found: BTreeMap<&str, &str> = stored.iter().map(|(key, body)| (&**key, &**body)).collect();
 		for (key, row) in written {
-			if query.fits(key, row) {
-				found.insert(key, &row.body);
-			} else {
-				found.remove(&**key);
-			}
+			match row.as_ref().filter(|row| query.fits(key, row)) {
+				Some(row) => found.insert(key, &row.body),
+				None => found.remove(&**key),
+			};
 		}
 		let skipped = if query.newest { found.len().saturating_sub(limit) } else { 0 };
 		found.into_values().skip(skipped).take(limit).map(decode).collect()
@@ -250,8 +258,14 @@ impl Tx {
 	pub async fn put<D: Doc>(&mut self, doc: &D) -> Result<(), Fault> {
 		let body = serde_json::to_string(doc).map_err(Fault::internal)?;
 		self.wrote_together |= D::TOGETHER;
-		self.written.entry(D::NAME).or_default().insert(doc.key(), Row { plain: D::PLAIN, index: doc.index(), body });
+		let row = Row { plain: D::PLAIN, index: doc.index(), body };
+		self.written.entry(D::NAME).or_default().insert(doc.key(), Some(row));
 		Ok(())
+	}
+
+	pub fn delete<D: Doc>(&mut self, key: &str) {
+		self.wrote_together |= D::TOGETHER;
+		self.written.entry(D::NAME).or_default().insert(key.to_owned(), None);
 	}
 
 	/// The JSON of any document, for a person who has to look at one.
@@ -340,5 +354,25 @@ mod tests {
 		let last = Query::default().is("rank", 1).newest(2);
 		assert_eq!(tx.find::<Note>(last.clone()).await.unwrap(), [note("c", 1), note("d", 1)]);
 		assert_eq!(tx.find::<Note>(last.after(Some("d".into()))).await.unwrap(), [note("b", 1), note("c", 1)]);
+	}
+
+	#[tokio::test]
+	async fn a_deleted_document_is_gone_for_its_transaction_and_then_for_all() {
+		let store = Store::memory();
+		let mut tx = store.begin().await.unwrap();
+		for key in ["a/1", "a/2", "a/3", "b/1"] {
+			tx.put(&note(key, 1)).await.unwrap();
+		}
+		tx.commit().await.unwrap();
+		let mut tx = store.begin().await.unwrap();
+		tx.delete::<Note>("a/1");
+		let first = Query::default().starting("a/").limit(1);
+		assert_eq!(tx.find::<Note>(first.clone()).await.unwrap(), [note("a/2", 1)]);
+		assert_eq!(tx.get::<Note>("a/1").await.unwrap(), None);
+		assert!(tx.wrote());
+		tx.commit().await.unwrap();
+		let mut tx = store.begin().await.unwrap();
+		assert_eq!(tx.find::<Note>(first).await.unwrap(), [note("a/2", 1)]);
+		assert_eq!(tx.find::<Note>(Query::default().starting("a/")).await.unwrap().len(), 2);
 	}
 }

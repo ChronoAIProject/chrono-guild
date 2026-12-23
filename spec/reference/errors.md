@@ -23,6 +23,7 @@ Every failure is an RFC 9457 problem document with the media type `application/p
 | `already_answered` | 409 | Another answer was accepted first. `current` holds it. | No |
 | `limit_reached` | 409 | A coordination limit refused this. `limit` names it. | After a person decides |
 | `already_exists` | 409 | A unique value, such as a workspace key prefix, is taken. | No |
+| `events_gone` | 410 | Events after this position were deleted because of their age. Read the current state, then go on from `current.newest`. `current.oldest` is the earliest position that still works. | From `current.newest` |
 | `revision_mismatch` | 412 | The resource changed since the revision in `If-Match`. | After reading again |
 | `payload_too_large` | 413 | The body is over 1 MiB, or a bounded field is over its limit. | After a fix |
 | `precondition_required` | 428 | `Idempotency-Key`, `If-Match`, `Fencing-Token` or `Acting-Run` is required and absent. | With the header |

@@ -412,6 +412,19 @@ impl OutageDoc {
 	pub const KEY: &str = "all";
 }
 
+/// Up to where a workspace's events are deleted. It is not in the workspace itself, because a replica of an
+/// older version would drop the field there.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct KeptDoc {
+	pub workspace_id: WorkspaceId,
+	/// Every event up to here is gone, and every later one is there.
+	pub gone: Sequence,
+	/// Runtimes that keep events from being deleted. The admins were told of these.
+	pub held_by: BTreeSet<RuntimeId>,
+	/// Rises when a position moves back, so that events after it are not deleted at the same moment.
+	pub writes: u64,
+}
+
 /// Names the one stream of a runtime that may acknowledge. None after a replay or skip closed it.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StreamDoc {
@@ -640,6 +653,7 @@ docs! {
 		"expires" => [Scalar::Time(d.created_ms + REPLAY_MS)]
 	];
 	OutageDoc "outages" plain, |_d| Self::KEY.to_owned(), [];
+	KeptDoc "kept" plain, |d| d.workspace_id.to_string(), [];
 	StreamDoc "streams", |d| d.runtime_id.to_string(), [];
 	DataKeyDoc "data_keys" plain, |d| d.id.clone(), [];
 	SealingDoc "sealing" plain, |_d| Self::KEY.to_owned(), [];

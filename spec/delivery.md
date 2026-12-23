@@ -44,9 +44,24 @@ An event says what changed and holds ids and states. It never holds titles, goal
 - **At least once.** The same event can arrive again. Its `id` stays the same.
 - **Ordered within a workspace.** `sequence` rises in commit order. One subscriber receives one workspace's events in that order. There is no order between workspaces.
 - **Gaps are normal.** A subscriber gets only the events it may see, so the numbers it receives can skip. A gap does not mean loss.
-- **Replay.** Guild keeps every event in v1. A subscriber can go back to any position.
+- **Replay.** Guild keeps every event for one year. A subscriber can go back to any position whose later events are all still there. [Deleted events](#deleted-events) says what happens with an older one.
 
 Two events can describe the same resource before you process the first. Compare `revision` and read the resource for its current state.
+
+## Deleted events
+
+Guild deletes an event when it is one year old. A connected runtime that has not received it keeps it longer, also while its delivery is suspended.
+
+Whoever asks for events after a position that is too old gets `events_gone` with status 410, never a list with a gap. `current` holds two positions:
+
+| Field | Meaning |
+| --- | --- |
+| `newest` | The position of the newest event |
+| `oldest` | The earliest position from which every later event is still there |
+
+Open the stream after `newest`. Then read the current state of what you follow. In this order you miss nothing. The Rust client does the first step by itself and says `Heard::ReadAgain` before the first event. A list has nothing to go on with, so it fails and `Error::events_gone` has the positions.
+
+When a connected runtime holds events back for more than a year, the admins get one `events_held` entry in their inbox. They can repair the runtime, skip the events with `seekConnection`, or disconnect it with `removeConnection`. A runtime that is no longer connected holds nothing back. It still hears of its disconnection, but not of the events that are too old.
 
 ## Push
 
@@ -70,7 +85,7 @@ Before every attempt, Guild checks the connection and its scopes again. If the r
 
 When a workspace disconnects a runtime, Guild still sends what came before, up to and including the `connection.updated` that records it. Guild checks these events against the scopes from just before the disconnection. So the runtime learns that its runs were revoked. Guild tries these last batches for 24 hours. A narrowed scope works in the same way for the events that revoke runs.
 
-After 24 hours of failures the connection becomes `suspended` and the workspace admins are told. No event is lost. `resumeConnection` continues from the same position. `seekConnection` moves the position back to replay or forward to skip.
+After 24 hours of failures the connection becomes `suspended` and the workspace admins are told. No event is lost, however long it takes. `resumeConnection` continues from the same position. `seekConnection` moves the position back to replay or forward to skip.
 
 A single failure and the retry after it cause no event. Only connecting, disconnecting, new scopes, suspension and resumption send `connection.updated`. Read the connection to see whether Guild is retrying.
 

@@ -9,7 +9,7 @@ use std::{
 	},
 };
 
-use crate::{app::Shared, docs::EventDoc, fault::Fault, store::Query, wakes::Wakes};
+use crate::{app::Shared, docs::EventDoc, events::events_gone, fault::Fault, store::Query, wakes::Wakes};
 
 /// How many recent events of one workspace stay in memory.
 const KEPT: usize = 256;
@@ -110,6 +110,10 @@ async fn read(app: &Shared, workspace: &str, position: u64) -> Result<Vec<Arc<Ev
 		// It waits until most of the database has them. A new primary could otherwise lose one and give its
 		// number to another event.
 		tx.commit().await?;
+		// The database has every event of a workspace, so the first one can only be missing if it was deleted.
+		if found.first().is_some_and(|doc| doc.event.sequence.get() != position + 1) {
+			return Err(events_gone());
+		}
 		Ok(found.into_iter().map(Arc::new).collect())
 	})
 	.await

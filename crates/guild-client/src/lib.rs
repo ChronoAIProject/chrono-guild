@@ -15,7 +15,7 @@ use guild_contract::{
 	ask::{AnswerAsk, Ask, AskQuery, CreateAsk},
 	common::{Fence, NewArtifact, Page, PageQuery, Revision},
 	error::{ErrorCode, Problem},
-	event::EventSlice,
+	event::{EventSlice, EventsGone},
 	ids::{
 		AgentId, AskId, DepartmentId, GuidanceId, InboxEntryId, ProjectId, RunId, RuntimeId, WorkItemId, WorkspaceId,
 	},
@@ -71,6 +71,17 @@ impl Error {
 	pub fn code(&self) -> Option<ErrorCode> {
 		match self {
 			Self::Refused(refusal) => Some(refusal.problem.code),
+			_ => None,
+		}
+	}
+
+	/// Set when Guild deleted events after the position in the call, because of their age. Read the state you
+	/// need again, and go on from `newest`.
+	pub fn events_gone(&self) -> Option<EventsGone> {
+		match self {
+			Self::Refused(refusal) if refusal.problem.code == ErrorCode::EventsGone => {
+				serde_json::from_value(refusal.problem.current.clone()?).ok()
+			}
 			_ => None,
 		}
 	}
@@ -411,15 +422,24 @@ impl Client {
 		self.call("seekConnection", &[id.as_str(), runtime.as_str()]).body(body).key(key).json().await
 	}
 
-	/// For recovery and history. Send `through` as `after` while `more` is true.
+	/// For recovery and history. Send `through` as `after` while `more` is true. If events after that position
+	/// are deleted, it fails, and [`Error::events_gone`] says where to go on.
 	pub async fn list_events(&self, id: &WorkspaceId, query: &EventQuery) -> Reply<EventSlice> {
 		self.call("listEvents", &[id.as_str()]).query(query).json().await
 	}
 
 	/// Follows one workspace, for a user interface. To go on after a break, set `after` to the `sequence`
-	/// of the last event.
+	/// of the last event. If later events are deleted, it goes on from the newest one, and the first thing
+	/// you hear is [`Heard::ReadAgain`].
 	pub async fn stream_events(&self, id: &WorkspaceId, query: &EventQuery) -> Reply<Events> {
-		self.call("streamEvents", &[id.as_str()]).query(query).stream().await
+		let open = async |query: &EventQuery| self.call("streamEvents", &[id.as_str()]).query(query).stream().await;
+		let refused = match open(query).await {
+			Err(refused) => refused,
+			opened => return opened,
+		};
+		let Some(gone) = refused.events_gone() else { return Err(refused) };
+		let events = open(&EventQuery { after: Some(gone.newest), ..query.clone() }).await?;
+		Ok(events.read_again(gone.newest))
 	}
 
 	/// Follows every workspace that this runtime is connected to. It closes the runtime's older stream.

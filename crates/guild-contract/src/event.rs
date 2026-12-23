@@ -300,6 +300,15 @@ pub enum JsonMediaType {
 	Json,
 }
 
+/// What `current` holds when the code is `events_gone`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventsGone {
+	/// The earliest position from which every later event is still there.
+	pub oldest: Sequence,
+	/// The position of the newest event. Go on from here after you have read the current state.
+	pub newest: Sequence,
+}
+
 /// Part of a workspace's events, in order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EventSlice {

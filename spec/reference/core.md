@@ -18,7 +18,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 | `listRuntimeConnections` | List the workspaces that connect this runtime | The runtime's own principal. |
 | `listConnections` | List connected runtimes | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `putConnection` | Connect a runtime or change its scopes | Delivery starts with the event that records the connection. Workspace admins and above. Must be signed in as a person. |
-| `removeConnection` | Disconnect a runtime | Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection. Workspace admins and above. Must be signed in as a person. |
+| `removeConnection` | Disconnect a runtime | Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection. Events that Guild kept only for this runtime can then be deleted. Workspace admins and above. Must be signed in as a person. |
 | `resumeConnection` | Resume suspended delivery | The runtime's own principal may also call this. Anyone else must be signed in as a person. Workspace admins and above. |
 | `listAgents` | List agents | Workspace viewers and above, and every connected runtime. |
 | `getAgent` | Read an agent | Workspace viewers and above, and every connected runtime. |

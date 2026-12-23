@@ -1,4 +1,4 @@
-use guild_contract::{event::Event, ids::StreamId, request::Received};
+use guild_contract::{common::Sequence, event::Event, ids::StreamId, request::Received};
 
 use crate::Error;
 
@@ -10,6 +10,9 @@ const LONGEST: usize = 4 << 20;
 pub enum Heard {
 	/// An event with a type that is newer than this crate is `Unknown`. Skip it, and count its position.
 	Event(Received<Event>),
+	/// Guild has deleted events that you have not seen, because of their age. Read the state you need again
+	/// now. The stream goes on after this position, so nothing newer is missed.
+	ReadAgain { from: Sequence },
 	/// Nothing happened, and the stream is alive. Guild says so every 15 seconds.
 	Alive,
 }
@@ -21,13 +24,19 @@ pub struct Events {
 	response: reqwest::Response,
 	stream_id: Option<StreamId>,
 	buffer: Vec<u8>,
+	/// Comes before anything from the stream.
+	first: Option<Heard>,
 }
 
 impl Events {
 	pub(crate) fn new(response: reqwest::Response) -> Self {
 		let id = response.headers().get("stream-id").and_then(|id| id.to_str().ok());
 		let stream_id = id.and_then(|id| StreamId::try_from(id.to_owned()).ok());
-		Self { response, stream_id, buffer: vec![] }
+		Self { response, stream_id, buffer: vec![], first: None }
+	}
+
+	pub(crate) fn read_again(self, from: Sequence) -> Self {
+		Self { first: Some(Heard::ReadAgain { from }), ..self }
 	}
 
 	/// Only the stream of a runtime has one. Send it with every acknowledgement.
@@ -38,6 +47,9 @@ impl Events {
 	/// None when Guild closed the stream. Open another one, and it goes on after the last
 	/// acknowledgement.
 	pub async fn next(&mut self) -> Result<Option<Heard>, Error> {
+		if let Some(first) = self.first.take() {
+			return Ok(Some(first));
+		}
 		loop {
 			if let Some(heard) = take(&mut self.buffer)? {
 				return Ok(Some(heard));

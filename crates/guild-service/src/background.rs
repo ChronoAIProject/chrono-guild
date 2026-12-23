@@ -71,6 +71,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	tokio::spawn(crate::outage::ask_nyxid(app.clone()));
 	tokio::spawn(crate::keys::watch(app.clone()));
 	tokio::spawn(crate::reindex::watch_old_documents(app.clone()));
+	tokio::spawn(crate::retention::watch(app.clone()));
 	let mut leaving = false;
 	// It cannot sign a push before.
 	tokio::select! {
@@ -180,7 +181,7 @@ async fn next_signal(signals: &mut Option<UnboundedReceiver<Signal>>) -> Signal 
 }
 
 /// Whether the workspace's shard is known to belong to another replica, or to none yet.
-fn elsewhere(app: &Shared, workspace: &str) -> bool {
+pub(crate) fn elsewhere(app: &Shared, workspace: &str) -> bool {
 	app.shards.held().is_some_and(|held| !held.contains(&guild_valkey::shard_of(workspace)))
 }
 
@@ -565,7 +566,10 @@ async fn settle(
 			doc.next_attempt_ms = cx.now_ms() + wait;
 			doc.connection.delivery_state = DeliveryState::Retrying;
 			// A runtime that was disconnected gets no more attempts. Any other one is suspended.
-			if cx.now_ms() - since >= SUSPEND_AFTER_MS && doc.closing.take().is_none() {
+			let given_up = cx.now_ms() - since >= SUSPEND_AFTER_MS;
+			if given_up && doc.closing.take().is_some() {
+				doc.batch = None;
+			} else if given_up {
 				doc.connection.delivery_state = DeliveryState::Suspended;
 				doc.connection.revision = next(doc.connection.revision);
 				cx.load_workspace(doc.connection.workspace_id.as_str()).await?;

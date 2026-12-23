@@ -128,4 +128,4 @@ Every change to members, departments, connections, runtimes, agents, triggers, l
 - A connected runtime is trusted to report its own agents, and the member it creates work for, honestly. It can lie about usage, progress and which of its agents did the work.
 - Guild cannot recall an action that a stale worker took outside Guild.
 - v1 has no deletion of single records. Archiving hides nothing from members.
-- **Erasing a person's data is not built yet.** [Decision 8](../docs/decisions/0008-erase-a-person.md) says what goes, what stays and how long Guild keeps data.
+- **Erasing a person's data is not built yet.** [Decision 8](../docs/decisions/0008-erase-a-person.md) says what goes and what stays. Events and audit records are deleted after one year.

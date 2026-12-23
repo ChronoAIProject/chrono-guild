@@ -18,6 +18,8 @@ pub enum InboxReason {
 	LimitReached,
 	/// A runtime's delivery was suspended. For admins.
 	DeliverySuspended,
+	/// A connected runtime does not take its events, so Guild keeps them longer than it should. For admins.
+	EventsHeld,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]
 	#[schemars(skip)]
@@ -47,6 +49,9 @@ pub struct InboxEntry {
 	pub work_item_id: Option<WorkItemId>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub ask_id: Option<AskId>,
+	/// Which runtime `delivery_suspended` and `events_held` are about.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub runtime_id: Option<RuntimeId>,
 	pub created_at: Timestamp,
 }
 
