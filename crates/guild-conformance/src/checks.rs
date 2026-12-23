@@ -401,7 +401,9 @@ async fn an_owner_changes_a_runtime(kit: Arc<Kit>) -> Outcome {
 	let away = owner.update_runtime(id, changed.runtime.revision, &away, &key()).await;
 	refused("archiving a connected runtime", away, E::InvalidState)?;
 
-	// The old secret ends at once, so the next push is signed with the new one alone.
+	// A push that was signed before the change may arrive after it. The old secret ends at once, so
+	// every later one is signed with the new one alone.
+	desk.caught_up(owner).await?;
 	let rotated = owner.rotate_runtime_secret(id, &RotateSecret { overlap_seconds: Some(0) }, &key()).await?;
 	desk.only_trust(&rotated.secret)?;
 	let item = office.assign(&office.task()).await?;

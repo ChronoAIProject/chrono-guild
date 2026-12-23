@@ -21,6 +21,7 @@ use guild_client::{
 		common::Assignee,
 		error::ErrorCode,
 		event::{Event, EventBody},
+		operation::EventQuery,
 		org::{CreateWorkspace, Owner, Workspace},
 		request::Received,
 		runtime::*,
@@ -245,6 +246,29 @@ impl Desk {
 			}
 		}
 		Ok(events)
+	}
+
+	/// Waits until Guild knows that every event so far has arrived. Then no push is on its way.
+	pub async fn caught_up(&self, person: &Client) -> anyhow::Result<()> {
+		let mut query = EventQuery { limit: Some(200), ..Default::default() };
+		let newest = loop {
+			let slice = person.list_events(&self.workspace, &query).await?;
+			if !slice.more {
+				break slice.through;
+			}
+			query.after = Some(slice.through);
+		};
+		let wait = async {
+			loop {
+				let connections = person.list_connections(&self.workspace, &Default::default()).await?.items;
+				let mine = connections.iter().find(|one| one.runtime_id == self.runtime.id);
+				if mine.context("the connection is not listed")?.acknowledged >= newest {
+					return Ok(());
+				}
+				tokio::time::sleep(Duration::from_millis(50)).await;
+			}
+		};
+		tokio::time::timeout(Duration::from_secs(15), wait).await.context("events wait for 15 seconds")?
 	}
 
 	/// From now on a push needs this secret.
