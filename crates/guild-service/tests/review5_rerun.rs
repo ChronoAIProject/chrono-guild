@@ -150,13 +150,13 @@ enum Cleared {
 /// inside its 25 seconds. Only the generations stand between it and a yes for someone revoked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_that_arrives_after_its_user_was_cleared_is_not_stored() -> Outcome {
-	stored_after_a_clear(28231, Cleared::User).await
+	stored_after_a_clear(port(), Cleared::User).await
 }
 
 /// The same with a clear of everything, which the script that stores cannot see.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_that_arrives_after_everything_was_cleared_counts_for_nobody() -> Outcome {
-	stored_after_a_clear(28232, Cleared::Everything).await
+	stored_after_a_clear(port(), Cleared::Everything).await
 }
 
 async fn stored_after_a_clear(port: u16, cleared: Cleared) -> Outcome {
@@ -216,7 +216,7 @@ async fn stored_after_a_clear(port: u16, cleared: Cleared) -> Outcome {
 /// expiry".
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_remembered_past_the_tokens_expiry() -> Outcome {
-	let setup = Setup::new(28233).await?;
+	let setup = Setup::new(port()).await?;
 	let short = |seconds: i64| {
 		let mut claims = NyxId::claims(Some("board"), "alice");
 		let exp = jiff::Timestamp::now().as_second() + seconds;
@@ -288,7 +288,7 @@ fn slot_of(user: &str) -> String {
 /// is the last, behind a burst.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_clear_that_always_fails_holds_up_no_other() -> Outcome {
-	let setup = Setup::new(28234).await?;
+	let setup = Setup::new(port()).await?;
 	let burst: usize = std::env::var("REVIEW5_BURST").ok().and_then(|n| n.parse().ok()).unwrap_or(600);
 	setup.warm().await;
 	let slot = slot_of("poison");
@@ -366,12 +366,12 @@ enum Trouble {
 /// seconds, so every replica looks for clears at least once during it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_line_in_the_middle_of_a_burst_loses_no_clear() -> Outcome {
-	trouble_during_a_burst(28235, Trouble::Cut).await
+	trouble_during_a_burst(port(), Trouble::Cut).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_frozen_valkey_in_the_middle_of_a_burst_loses_no_clear() -> Outcome {
-	trouble_during_a_burst(28236, Trouble::Frozen).await
+	trouble_during_a_burst(port(), Trouble::Frozen).await
 }
 
 async fn trouble_during_a_burst(port: u16, trouble: Trouble) -> Outcome {
@@ -502,13 +502,13 @@ impl Shared {
 /// within 20 seconds."
 #[tokio::test(flavor = "multi_thread")]
 async fn with_three_replicas_an_event_for_a_dead_holder_is_sent_within_the_takeover_time() -> Outcome {
-	the_holder_dies(28237, 3).await
+	the_holder_dies(port(), 3).await
 }
 
 /// With two replicas nobody else hears the wake-up, so the replica that wrote sends at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_two_replicas_an_event_for_a_dead_holder_is_sent_within_the_takeover_time() -> Outcome {
-	the_holder_dies(28238, 2).await
+	the_holder_dies(port(), 2).await
 }
 
 async fn the_holder_dies(port: u16, replicas: usize) -> Outcome {
@@ -540,7 +540,7 @@ async fn the_holder_dies(port: u16, replicas: usize) -> Outcome {
 /// is 1 second, and the check every 15 seconds is "a safety net and not the normal path".
 #[tokio::test(flavor = "multi_thread")]
 async fn an_event_that_a_stopping_replica_stores_is_sent_soon() -> Outcome {
-	let shared = Shared::new(28239, 2).await?;
+	let shared = Shared::new(port(), 2).await?;
 	let holder = shared.holder().await?.ok_or("nobody known holds the shard")?;
 	let writer = 1 - holder;
 	let usual = shared.sent_after(writer).await?;

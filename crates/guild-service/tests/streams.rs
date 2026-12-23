@@ -384,7 +384,7 @@ async fn streams_go_on_without_valkey() -> Outcome {
 /// signal is missing. The same happens for a moment when Valkey comes back.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_signal_that_was_never_sent_delays_an_event_by_seconds() -> Outcome {
-	let line = Line::to(28201).await?;
+	let line = Line::to(valkey_port()).await?;
 	let mut guild = Guild::start(1).await?;
 	guild.settings.push(("GUILD_VALKEY_URL", format!("rediss://localhost:{}", line.port)));
 	guild.add().await?;

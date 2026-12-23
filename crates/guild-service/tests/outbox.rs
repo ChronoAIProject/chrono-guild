@@ -46,7 +46,7 @@ async fn deliver(outbox: &Outbox<Folder>, client: &Client) -> Outcome<Sent> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn results_from_an_outage_arrive_once_and_in_order() -> Outcome {
-	let line = Line::to(28200).await?;
+	let line = Line::to(mongodb_port()).await?;
 	let mut guild = Guild::start(0).await?;
 	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
 	guild.add().await?;

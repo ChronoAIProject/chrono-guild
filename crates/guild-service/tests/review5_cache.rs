@@ -101,14 +101,14 @@ impl Setup {
 /// that drops packets and then delivers them. Its request to store the yes arrives when the stall ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_that_is_stored_late_still_ends_thirty_seconds_after_the_question() -> Outcome {
-	stored_late(28221, false).await
+	stored_late(port(), false).await
 }
 
 /// The same, while someone else uses the second replica twice a second. Its failed calls make it
 /// distrust Valkey, so it starts a new generation for everything on its first use after the stall.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_that_is_stored_late_ends_in_time_on_a_replica_that_is_in_use() -> Outcome {
-	stored_late(28229, true).await
+	stored_late(port(), true).await
 }
 
 async fn stored_late(port: u16, in_use: bool) -> Outcome {
@@ -174,7 +174,7 @@ async fn stored_late(port: u16, in_use: bool) -> Outcome {
 /// packets and sends no reset. A new connection would work at once, and Valkey itself is healthy.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replica_whose_connection_went_silent_opens_a_new_one() -> Outcome {
-	let setup = Setup::new(28228).await?;
+	let setup = Setup::new(port()).await?;
 	setup.warm().await;
 	let (stalled, mut asked) = (Instant::now(), setup.nyxid.questions());
 	setup.line.hold(Stall::Connection(0));
@@ -213,7 +213,7 @@ async fn a_replica_whose_connection_went_silent_opens_a_new_one() -> Outcome {
 /// administrator signs a whole organization out. Alice's event is accepted last.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_event_that_arrives_in_a_burst_is_still_done_within_five_seconds() -> Outcome {
-	let setup = Setup::new(28222).await?;
+	let setup = Setup::new(port()).await?;
 	let burst: usize = std::env::var("REVIEW5_BURST").ok().and_then(|n| n.parse().ok()).unwrap_or(1500);
 	setup.warm().await;
 	setup.nyxid.revoke("alice");
@@ -258,7 +258,7 @@ async fn an_event_that_arrives_in_a_burst_is_still_done_within_five_seconds() ->
 /// Valkey freezes for 12 seconds and loses nothing. The event arrives while it is frozen.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_frozen_valkey_brings_no_old_yes_back() -> Outcome {
-	let setup = Setup::new(28223).await?;
+	let setup = Setup::new(port()).await?;
 	setup.warm().await;
 	setup.valkey.pause().await?;
 	setup.nyxid.revoke("alice");
@@ -287,7 +287,7 @@ async fn a_frozen_valkey_brings_no_old_yes_back() -> Outcome {
 /// confirmed. The rules allow the old yes until 30 seconds after the question.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_valkey_that_comes_back_with_old_data_brings_no_old_yes_back() -> Outcome {
-	let setup = Setup::new(28224).await?;
+	let setup = Setup::new(port()).await?;
 	let asked = Instant::now();
 	setup.warm().await;
 	setup.valkey.cli(&["save"]).await?;
@@ -315,7 +315,7 @@ async fn a_valkey_that_comes_back_with_old_data_brings_no_old_yes_back() -> Outc
 /// The replica that stored the event cannot reach Valkey and dies before anyone did the clear.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_between_storing_and_doing_a_clear_loses_nothing() -> Outcome {
-	let mut setup = Setup::new(28225).await?;
+	let mut setup = Setup::new(port()).await?;
 	setup.warm().await;
 	setup.line.set(false);
 	setup.nyxid.revoke("alice");
@@ -341,7 +341,7 @@ async fn a_crash_between_storing_and_doing_a_clear_loses_nothing() -> Outcome {
 /// Events that are wrongly signed, old, altered, repeated or of an unknown shape.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_events_that_nyxid_signed_just_now_clear_anything() -> Outcome {
-	let setup = Setup::new(28226).await?;
+	let setup = Setup::new(port()).await?;
 	let (nyxid, url) = (&setup.nyxid, setup.guild.replicas[0].url.clone());
 	let event = |id: &str, kind: &str, data: serde_json::Value| {
 		json!({ "event_id": id, "occurred_at": "2026-12-22T00:00:00Z", "event_type": kind, "data": data }).to_string()
@@ -403,7 +403,7 @@ async fn only_events_that_nyxid_signed_just_now_clear_anything() -> Outcome {
 /// An assertion is never asked about, so only the key stands between it and Guild.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_assertion_under_a_withdrawn_key_stops_counting_on_both_replicas() -> Outcome {
-	let setup = Setup::new(28227).await?;
+	let setup = Setup::new(port()).await?;
 	let long = |nyxid: &NyxId| {
 		let mut claims = NyxId::assertion_claims("alice");
 		claims["exp"] = (jiff::Timestamp::now().as_second() + 600).into();

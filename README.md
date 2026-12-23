@@ -6,7 +6,7 @@ Products run their own agents. Guild tells them when there is work, makes sure o
 
 NyxID, CMA and later ChronoAI products use the same Guild, the same contract and the same kit. No product gets its own version.
 
-**Status.** The specification is a draft, and NyxID and CMA have not agreed to it yet. You can build against a mock server today. The service itself is not ready. [Status](docs/status.md) says what has been built and run.
+**Status.** The specification is a draft, and NyxID and CMA have not agreed to all of it yet. You can build against a mock server today. The service itself is not ready. [Status](docs/status.md) says what has been built and run.
 
 ## If your team wants to use Guild
 
@@ -34,8 +34,10 @@ The contract is Rust code in `crates/guild-contract`. The files in `spec/` that 
 
 ```sh
 scripts/check.sh --write   # format, regenerate spec/, then run every check
-scripts/check.sh           # what CI runs. It starts MongoDB in Docker
+scripts/check.sh           # what CI runs. It starts MongoDB and Valkey in Docker
 ```
+
+A second copy on the same machine needs its own `COMPOSE_PROJECT_NAME`, `GUILD_TEST_MONGODB_PORT`, `GUILD_TEST_VALKEY_PORT` and `GUILD_TEST_CONFORMANCE_PORT`.
 
 ## Licence
 

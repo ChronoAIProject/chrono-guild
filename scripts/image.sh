@@ -36,8 +36,8 @@ YAML
 valkey=$(docker compose -p "$name" ps -q valkey)
 docker run -d --name "$name" --platform linux/amd64 --network "container:$valkey" \
 	--read-only --cap-drop ALL --memory 512m \
-	-e GUILD_MONGODB_URL='mongodb://mongodb:28200/image_check?directConnection=true' \
-	-e GUILD_VALKEY_URL=rediss://localhost:28201 -e GUILD_VALKEY_USER=guild -e GUILD_VALKEY_PASSWORD=development \
+	-e GUILD_MONGODB_URL='mongodb://mongodb:'"${GUILD_TEST_MONGODB_PORT:-28200}"'/image_check?directConnection=true' \
+	-e GUILD_VALKEY_URL=rediss://localhost:"${GUILD_TEST_VALKEY_PORT:-28201}" -e GUILD_VALKEY_USER=guild -e GUILD_VALKEY_PASSWORD=development \
 	-e GUILD_VALKEY_CA="$(docker exec "$valkey" cat /tls/ca.crt)" -e GUILD_ENVIRONMENT=image-check \
 	-e GUILD_MASTER_KEYS="1:$(head -c 32 /dev/zero | base64)" \
 	-e GUILD_NYXID_URL=https://nyxid.invalid -e GUILD_NYXID_SERVICE_ID=guild \

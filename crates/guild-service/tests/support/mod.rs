@@ -37,9 +37,25 @@ use tokio::{
 
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// `compose.yaml` reads the same variables, so two people can run the tests on one machine.
+fn port_of(variable: &str, usual: u16) -> u16 {
+	std::env::var(variable).map_or(usual, |port| port.parse().unwrap_or_else(|_| panic!("{variable} is not a port")))
+}
+
 pub fn mongodb_url() -> String {
-	let local = "mongodb://127.0.0.1:28200/?replicaSet=guild";
-	std::env::var("GUILD_TEST_MONGODB_URL").unwrap_or_else(|_| local.into())
+	let local = || format!("mongodb://127.0.0.1:{}/?replicaSet=guild", port_of("GUILD_TEST_MONGODB_PORT", 28200));
+	std::env::var("GUILD_TEST_MONGODB_URL").unwrap_or_else(|_| local())
+}
+
+/// Of the server in [`mongodb_url`], which must be on this machine.
+pub fn mongodb_port() -> u16 {
+	let url = mongodb_url();
+	let server = url.trim_start_matches("mongodb://").split(['/', '?']).next().unwrap_or_default();
+	server.rsplit_once(':').and_then(|(_, port)| port.parse().ok()).expect("the address of MongoDB has a port")
+}
+
+pub fn valkey_port() -> u16 {
+	port_of("GUILD_TEST_VALKEY_PORT", 28201)
 }
 
 pub fn random() -> String {
@@ -57,7 +73,7 @@ pub fn pick(end: usize) -> usize {
 
 /// A port for a container, which must know it before it starts and may start again on it. The system
 /// gives none below 32768 to anyone who lets it choose, and each test in this process gets another one.
-fn port() -> u16 {
+pub fn port() -> u16 {
 	static NEXT: OnceLock<AtomicUsize> = OnceLock::new();
 	let next = NEXT.get_or_init(|| AtomicUsize::new(pick(3000)));
 	loop {
@@ -460,7 +476,9 @@ impl Guild {
 		process.args([self.command, "--listen", listen.as_deref().unwrap_or("127.0.0.1:0")]);
 		process.args(["--mongodb-database", &self.database]).env("GUILD_METRICS_LISTEN", "127.0.0.1:0");
 		process.env("GUILD_MONGODB_URL", mongodb_url()).kill_on_drop(true);
-		process.env("GUILD_VALKEY_URL", "rediss://localhost:28201").env("GUILD_VALKEY_USER", "guild");
+		process
+			.env("GUILD_VALKEY_URL", format!("rediss://localhost:{}", valkey_port()))
+			.env("GUILD_VALKEY_USER", "guild");
 		process.env("GUILD_VALKEY_PASSWORD", "development");
 		process.env("GUILD_VALKEY_CA", format!("{TLS}/ca.crt")).env("GUILD_ENVIRONMENT", &self.database);
 		// One caller does the work of many here.

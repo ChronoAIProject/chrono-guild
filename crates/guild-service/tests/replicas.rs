@@ -385,7 +385,7 @@ async fn a_large_step_gets_through_while_the_other_replica_writes() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_database_holds_nobody_for_long() -> Outcome {
 	let mut guild = Guild::start(1).await?;
-	let line = Line::to(28200).await?;
+	let line = Line::to(mongodb_port()).await?;
 	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
 	guild.add().await?;
 	guild.settings.clear();

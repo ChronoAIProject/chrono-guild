@@ -13,8 +13,6 @@ use serde_json::{Value, json};
 use support::{nyxid::NyxId, *};
 use tokio::task::JoinSet;
 
-const VALKEY: u16 = 28201;
-
 fn wanted() -> CreateWorkspace {
 	CreateWorkspace {
 		owner: Owner::Person("alice".into()),
@@ -42,7 +40,7 @@ type Answer = (u16, String);
 impl Setup {
 	async fn new() -> Outcome<Self> {
 		let nyxid = NyxId::start().await?;
-		let line = Line::to(VALKEY).await?;
+		let line = Line::to(valkey_port()).await?;
 		let mut guild = Guild::serve(&nyxid).await?;
 		guild.add().await?;
 		guild.settings.push(("GUILD_VALKEY_URL", format!("rediss://localhost:{}", line.port)));

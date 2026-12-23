@@ -21,7 +21,7 @@ const LEASE: u32 = 30;
 
 /// Two replicas that reach MongoDB over one line.
 async fn behind_a_line() -> Outcome<(Guild, Line)> {
-	let line = Line::to(28200).await?;
+	let line = Line::to(mongodb_port()).await?;
 	let mut guild = Guild::start(0).await?;
 	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
 	guild.add().await?;

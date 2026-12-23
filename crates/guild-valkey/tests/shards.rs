@@ -6,8 +6,9 @@ use guild_valkey::{SHARDS, Settings, Shards, Signal, Valkey, shard_of};
 
 fn connect(environment: &str) -> Valkey {
 	let authority = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/dev-tls/ca.crt");
+	let port = std::env::var("GUILD_TEST_VALKEY_PORT").unwrap_or_else(|_| "28201".into());
 	let settings = Settings {
-		address: "rediss://localhost:28201".into(),
+		address: format!("rediss://localhost:{port}"),
 		user: Some("guild".into()),
 		password: Some("development".into()),
 		authority: Some(std::fs::read_to_string(authority).unwrap()),

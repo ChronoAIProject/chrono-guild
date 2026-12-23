@@ -218,7 +218,7 @@ fn assert_sent_once(office: &Office, receiver: &Receiver) -> Outcome {
 /// The network can forget a connection without a word. The server is well, so a new connection works.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replica_replaces_a_silent_connection() -> Outcome {
-	let line = Line::to(28201).await?;
+	let line = Line::to(valkey_port()).await?;
 	let guild = Guild::with(1, vec![("GUILD_VALKEY_URL", format!("rediss://localhost:{}", line.port))]).await?;
 	let replica = client(&guild.replicas[0].url, "dev-service-one");
 	let status = async || Outcome::Ok(replica.get_readiness().await?.status);
