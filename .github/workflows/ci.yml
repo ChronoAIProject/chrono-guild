@@ -102,14 +102,23 @@ jobs:
       - run: cargo build -q --locked -p guild-service -p guild-runner
       - run: python3 scripts/check_deployment.py --mock restart runner viewer
 
+  proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: scripts/verify.sh
+
   # One name for all of them. It must not be skipped, because GitHub takes a skipped check for a good one.
   rust:
-    needs: [lint, suites, conformance]
+    needs: [lint, suites, conformance, proofs]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: '[ "$RESULTS" = "success success success" ]'
+      - run: '[ "$RESULTS" = "success success success success" ]'
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
 

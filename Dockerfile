@@ -15,7 +15,7 @@ RUN set -eu; \
 	mkdir -p crates/guild-contract/src/bin crates/guild-contract/tests; \
 	touch crates/guild-contract/src/bin/spec.rs crates/guild-contract/tests/contract.rs crates/guild-service/src/main.rs; \
 	cargo build --release --locked -p guild-service --no-default-features --lib; \
-	cargo clean --release -p guild-service -p guild-contract -p guild-valkey; \
+	cargo clean --release -p guild-service -p guild-contract -p guild-rules -p guild-valkey; \
 	rm -rf crates
 COPY crates crates
 ARG GUILD_COMMIT=unknown

@@ -25,13 +25,9 @@ use crate::{
 
 const LOOK: Duration = Duration::from_secs(2);
 const LONGEST_LOOK: Duration = Duration::from_secs(3);
-/// Longer than the gap that makes an outage. So whoever ends it finds that gap too.
-const AWAY_AFTER: Duration = Duration::from_secs(11);
 /// How long a word counts, and how often it is given again.
 const WORD: Duration = Duration::from_secs(15);
 const SAY_AGAIN: Duration = Duration::from_secs(5);
-/// Nobody speaks for longer without MongoDB, so work pauses then.
-const LONGEST: Duration = Duration::from_secs(3600);
 /// The word of a replica that nobody has seen for this long has ended, and so has the longest lease.
 const FORGOTTEN_MS: i64 = 80 * 60_000;
 const SEEN_EVERY_MS: i64 = 20_000;
@@ -327,7 +323,7 @@ impl Agreement {
 }
 
 fn away(silent: Duration) -> bool {
-	(AWAY_AFTER..LONGEST).contains(&silent)
+	guild_rules::database_away(silent.as_secs())
 }
 
 pub async fn read(cx: &mut Cx<'_>) -> Result<Option<Members>, Fault> {

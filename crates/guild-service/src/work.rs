@@ -713,8 +713,8 @@ impl Cx<'_> {
 			return Err(if seen { forbidden("Someone else holds this run.") } else { not_found() });
 		}
 		let ended = run.run.ended_at.map_or(0, |at| at.0.as_millisecond());
-		let over = run.run.state != RunState::Active && ended + seconds * 1000 <= self.now_ms();
-		if over || run.run.fence.0 != fence {
+		let active = run.run.state == RunState::Active;
+		if !guild_rules::accepts_run(run.run.fence.0, fence, active, ended, seconds, self.now_ms()) {
 			return Err(stale(&run.run));
 		}
 		Ok((who, run, item))
@@ -1553,7 +1553,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if matches!(&who, Who::Member(member) if member.role < Role::Member) {
 		return Err(forbidden("This needs the role `member` or higher."));
 	}
-	if doc.item.status != Status::Queued || !doc.candidates.contains(&party) {
+	if !guild_rules::may_claim(doc.item.status == Status::Queued, doc.candidates.contains(&party)) {
 		let refusal = refuse(ErrorCode::NotClaimable, "This work item is not on offer to you.");
 		return Err(refusal.current(serde_json::json!({ "status": doc.item.status, "holds": doc.item.holds })));
 	}
@@ -1579,7 +1579,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let run = Run {
 		id: cx.id(),
 		work_item_id: doc.item.id.clone(),
-		fence: Fence(doc.item.fence.map_or(1, |f| f.0 + 1)),
+		fence: Fence(guild_rules::next_fence(doc.item.fence.map_or(0, |f| f.0))),
 		holder: party.clone(),
 		runtime_id: who.connection().map(|c| c.runtime_id.clone()),
 		state: RunState::Active,

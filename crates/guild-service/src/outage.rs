@@ -124,11 +124,9 @@ impl Seen {
 	/// `confirmed` says that there may have been one without the database.
 	pub fn extra_lease(&self, run: &RunDoc, confirmed: bool) -> Option<(i64, String)> {
 		let latest = self.outages.latest.as_ref()?;
-		if !confirmed && run.extra_lease_for.as_ref().is_some_and(|id| *id != latest.id) {
-			return None;
-		}
-		let left = latest.to_ms? + i64::from(run.lease_seconds?) * 1000 - self.now;
-		(left > 0).then(|| (left, latest.id.clone()))
+		let another = run.extra_lease_for.as_ref().is_some_and(|id| *id != latest.id);
+		let left = guild_rules::extra_lease_ms(latest.to_ms?, run.lease_seconds?, self.now, another, confirmed)?;
+		Some((left, latest.id.clone()))
 	}
 }
 

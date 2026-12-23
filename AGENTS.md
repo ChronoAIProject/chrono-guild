@@ -149,6 +149,7 @@ Look for the crate under `crates/`. File names refer to its `src/` directory.
 3. Use a short commit subject like `fix: reject a stale claim` or `docs: explain lease renewal`.
    Open against `main`. Say what changed, why, and what you ran.
 4. Watch [CI](.github/workflows/ci.yml). The `rust` check collects lint, the split suites, units, and conformance.
+   It also runs `scripts/verify.sh` on `guild-rules`. See [how to add a proof](docs/proofs.md).
    CI also checks the board in a browser, the runner on both architectures, client compatibility,
    docs, OpenAPI, deployment scripts, dependencies, secrets, and the service image.
 

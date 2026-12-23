@@ -1148,6 +1148,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "guild-rules"
+version = "0.1.0"
+
+[[package]]
 name = "guild-runner"
 version = "0.1.0"
 dependencies = [
@@ -1180,6 +1184,7 @@ dependencies = [
  "google-cloud-auth",
  "guild-client",
  "guild-contract",
+ "guild-rules",
  "guild-valkey",
  "hmac",
  "jiff 1.1.1",
