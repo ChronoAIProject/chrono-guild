@@ -410,7 +410,7 @@ async fn a_large_step_gets_through_while_the_other_replica_writes() -> Outcome {
 	guild.clean().await
 }
 
-/// Each question to the database takes 20 ms, so one or more for each work item would take longer than a
+/// Each question to the database takes 40 ms, so one or more for each work item would take longer than a
 /// request may.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_queue_does_not_keep_a_run_from_ending_when_the_database_is_far_away() -> Outcome {
@@ -420,10 +420,10 @@ async fn a_long_queue_does_not_keep_a_run_from_ending_when_the_database_is_far_a
 	guild.add().await?;
 	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
 	let item = office.assign(0).await?;
-	for _ in 0..600 {
+	for _ in 0..250 {
 		office.assign(0).await?;
 	}
-	line.slow(Duration::from_millis(10));
+	line.slow(Duration::from_millis(20));
 	let far = client(&guild.replicas[1].url, "dev-service-svc").as_agent(&office.agents[0].id);
 	let run = far.claim_work_item(&office.workspace.id, &item.id, &claim(None), &random()).await?;
 	far.submit_run(&Held::from(&run), &submission(), &random()).await?;
@@ -557,8 +557,8 @@ async fn a_request_that_goes_away_leaves_the_workspace_free() -> Outcome {
 	guild.clean().await
 }
 
-/// A heartbeat is small, and the first to commit wins. The database is far enough away that the next
-/// heartbeat always commits before a larger change of the same run.
+/// A heartbeat is small, and the first to commit wins. The database is far away and the heartbeats are so
+/// many that one of them always commits before a larger change of the same run, or has it locked.
 #[tokio::test(flavor = "multi_thread")]
 async fn heartbeats_hold_up_nobody_who_ends_the_run() -> Outcome {
 	let line = Line::to(mongodb_port()).await?;
@@ -573,19 +573,20 @@ async fn heartbeats_hold_up_nobody_who_ends_the_run() -> Outcome {
 	for agent in 0..2 {
 		let item = office.assign(agent).await?;
 		let run = Held::from(&office.worker(agent).claim_work_item(id, &item.id, &claim(Some(60)), &random()).await?);
-		for replica in &guild.replicas {
+		for replica in guild.replicas.iter().flat_map(|replica| [replica; 6]) {
 			let worker = client(&replica.url, "dev-service-svc").as_agent(&office.agents[agent].id);
 			let run = run.clone();
 			beating.spawn(async move {
 				loop {
 					let _ = worker.heartbeat_run(&run, &beat()).await;
-					tokio::time::sleep(Duration::from_millis(20)).await;
+					tokio::time::sleep(Duration::from_millis(1)).await;
 				}
 			});
 		}
 		runs.push((item, run));
 	}
-	line.slow(Duration::from_millis(5));
+	line.slow(Duration::from_millis(20));
+	tokio::time::sleep(Duration::from_secs(1)).await;
 	let submitted = office.worker(0).submit_run(&runs[0].1, &submission(), &random()).await?;
 	assert_eq!(submitted.status, Status::Completed);
 	let close = Close { outcome: CloseAs::Canceled, reason: String::new() };

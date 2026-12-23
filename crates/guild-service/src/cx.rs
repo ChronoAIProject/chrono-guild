@@ -20,7 +20,7 @@ use crate::{
 	memberships::{self, Check, Held, Missing, Source, can_work, highest},
 	meters::MeterDoc,
 	nyxid::Profile,
-	store::{Key, Query, Tx},
+	store::{Doc, Key, Query, Tx},
 	streams::Opening,
 	vault::{new_id, sha256},
 };
@@ -287,6 +287,16 @@ impl<'a> Cx<'a> {
 
 	pub fn workspace_id(&self) -> WorkspaceId {
 		self.workspace().workspace.id.clone()
+	}
+
+	/// What this transaction is about to write and others write often. Whoever loses with it can take
+	/// just these first the next time, and gets in nobody else's way.
+	pub fn contested(&self) -> Vec<Key> {
+		let Some(workspace) = &self.workspace else { return vec![] };
+		let id = &workspace.workspace.id;
+		let runs = self.ended.iter().map(|run| (RunDoc::NAME, within(id, run)));
+		let own = (self.workspace_changed || self.tx.wrote_together).then(|| (WorkspaceDoc::NAME, id.to_string()));
+		own.into_iter().chain(runs).collect()
 	}
 
 	pub fn change_workspace(&mut self) -> &mut WorkspaceDoc {
