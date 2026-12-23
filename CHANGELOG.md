@@ -43,6 +43,9 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - `/readyz` returns the contract version and build commit in [`X-Guild-Version`](spec/http.md#headers)
 - The mock can keep its data in MongoDB with `--mongodb-url` and `--mock-key`, and share limits and background work with other mocks through Valkey with `--valkey-url`
 - The mock limits each caller to 50 requests a second in one workspace, with 200 at once. `--rate-per-second` and `--rate-burst` change that
+- Narrower `access`, or another owner, now takes away the agent's work that is not allowed any more. Active runs on it end with `restart`. Before this, they went on, and queued work stayed on offer
+- `access: department` now lets people of the agent's departments start it, as the specification says. Before this, it worked like `owner`
+- The CMA guide uses the id of a share as `external_id`, never a profile id
 
 ## 1.0.0-draft.2
 

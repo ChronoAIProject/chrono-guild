@@ -41,10 +41,7 @@ impl Cx<'_> {
 		if !agent.enabled || agent.state != AgentState::Active || !self.can_work(&agent).await? {
 			return Ok(false);
 		}
-		let by = doc.given_by.clone().unwrap_or(Actor::System);
-		let giver = self.giver(&by, &doc.item.originator).await?;
-		let originator = self.giver(&Actor::System, &doc.item.originator).await?;
-		Ok(giver.may_start(&agent) && originator.may_start(&agent))
+		self.may_do(&agent, doc).await
 	}
 
 	/// Asks who should do the work. Settling calls this when nothing else holds it.

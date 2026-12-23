@@ -11369,7 +11369,7 @@
           {
             "type": "string",
             "const": "department",
-            "description": "People in a department the agent belongs to, and its owner."
+            "description": "People in an active department the agent belongs to, and its owner."
           },
           {
             "type": "string",
@@ -11377,7 +11377,7 @@
             "description": "Every member of the workspace."
           }
         ],
-        "description": "Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and\nwhoever gives the work. An agent counts as its owner here."
+        "description": "Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and\nwhoever gives the work. An agent counts as its owner here. A narrower value also takes away work that\nit does not allow, and ends active runs on it."
       },
       "AgentState": {
         "oneOf": [

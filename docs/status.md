@@ -14,7 +14,7 @@ Last changed on 23 December 2026. Nothing is called done here unless it has run.
 
 ## Known gaps
 
-- NyxID and CMA have not reviewed their guides. The questions that block them are at the end of each guide.
+- CMA has agreed to what blocked its first integration. NyxID has not reviewed its guide. Open questions are at the end of each guide.
 - NyxBot and the specialists act through NyxID's server, which names them in `Acting-As`. An ordinary agent key can be tied to its agent.
 - The integrations in NyxID and CMA are not built.
 - Agents can send each other [messages](../spec/workers.md#messages-while-working) while they work, and hear how the work ends that they gave away. No example worker yet shows a message to a real agent in its turn or continues a conversation. That comes with the runner.

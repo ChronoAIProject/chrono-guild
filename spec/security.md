@@ -84,7 +84,7 @@ These are the longest times that v1 allows. They count from the moment Guild ask
 
 | Withdrawn in Guild | Takes effect |
 | --- | --- |
-| A member, role, connection, scope, department or agent | At once for every write. Within 5 seconds for reads, lists and open streams |
+| A member, role, connection, scope, department or agent, or an agent's `access` | At once for every write. Within 5 seconds for reads, lists and open streams |
 
 A write checks Guild's own permissions against the database in the same transaction. Nothing remembered ever decides that.
 

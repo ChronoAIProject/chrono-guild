@@ -24,11 +24,12 @@ pub enum Giver {
 }
 
 impl Giver {
-	pub fn may_start(&self, agent: &Agent) -> bool {
+	fn may_start(&self, agent: &Agent, departments: &[DepartmentDoc]) -> bool {
 		match self {
 			Self::Person(None) => false,
 			Self::Person(Some(member)) => match (&agent.access, &agent.owner) {
 				(AgentAccess::Workspace, _) => true,
+				(AgentAccess::Department, _) if works_with(member, departments) => true,
 				(_, AgentOwner::Member(owner)) => *owner == member.id,
 				(_, AgentOwner::Workspace) => member.role >= Role::Admin,
 			},
@@ -36,6 +37,12 @@ impl Giver {
 			Self::Runtime(id) => agent.runtime_id == *id || agent.access == AgentAccess::Workspace,
 		}
 	}
+}
+
+/// Whether the person is in one of the agent's departments.
+fn works_with(member: &Member, departments: &[DepartmentDoc]) -> bool {
+	let party = Party::Member(member.id.clone());
+	departments.iter().any(|d| d.department.state == Lifecycle::Active && d.department.members.contains(&party))
 }
 
 /// What one look over the queue has already read about a department.
@@ -108,7 +115,7 @@ impl Cx<'_> {
 		Ok(self.member(id).await?.filter(|m| m.active))
 	}
 
-	pub async fn giver(&mut self, by: &Actor, originator: &MemberId) -> Result<Giver, Fault> {
+	async fn giver(&mut self, by: &Actor, originator: &MemberId) -> Result<Giver, Fault> {
 		Ok(match by {
 			Actor::Member(id) => Giver::Person(self.active_member(id).await?),
 			Actor::Agent(id) => match self.agent(id).await?.agent.owner {
@@ -118,6 +125,23 @@ impl Cx<'_> {
 			Actor::Runtime(id) => Giver::Runtime(id.clone()),
 			Actor::Trigger(_) | Actor::System => Giver::Person(self.active_member(originator).await?),
 		})
+	}
+
+	/// Whether the agent's `access` allows both the originator and whoever gives the work or asks.
+	pub async fn may_start(&mut self, agent: &Agent, by: &Actor, originator: &MemberId) -> Result<bool, Fault> {
+		let giver = self.giver(by, originator).await?;
+		let originator = self.giver(&Actor::System, originator).await?;
+		let departments = match agent.access {
+			AgentAccess::Department => self.tx.find(Query::default().is("member", agent.id.as_str())).await?,
+			_ => vec![],
+		};
+		Ok(giver.may_start(agent, &departments) && originator.may_start(agent, &departments))
+	}
+
+	/// The same for work that was given already.
+	pub async fn may_do(&mut self, agent: &Agent, doc: &ItemDoc) -> Result<bool, Fault> {
+		let by = doc.given_by.clone().unwrap_or(Actor::System);
+		self.may_start(agent, &by, &doc.item.originator).await
 	}
 
 	/// Each work item with an active run is `working`, so this needs no counter that could go wrong.
@@ -157,15 +181,12 @@ impl Cx<'_> {
 	/// The people and agents of the department who may work on this one.
 	pub async fn takers(&mut self, doc: &ItemDoc, id: &DepartmentId, teams: &mut Teams) -> Result<Takers, Fault> {
 		let reviewers = self.reviewers(&doc.item.review, doc.item.parent_id.as_ref()).await?;
-		let originator = Giver::Person(self.active_member(&doc.item.originator).await?);
-		let giver = self.giver(doc.given_by.as_ref().unwrap_or(&Actor::System), &doc.item.originator).await?;
 		let team = self.team(id, teams).await?;
 		let mut candidates: Vec<Party> =
 			team.people.iter().filter(|p| !reviewers.contains(party_id(p))).cloned().collect();
 		let mut busy = false;
 		for TeamAgent { agent, works } in &team.agents {
-			let may = giver.may_start(agent) && originator.may_start(agent) && !reviewers.contains(agent.id.as_str());
-			if !may || !works {
+			if !works || reviewers.contains(agent.id.as_str()) || !self.may_do(agent, doc).await? {
 				continue;
 			}
 			if agent.active_runs < agent.max_concurrent_runs {

@@ -92,9 +92,39 @@ impl Cx<'_> {
 		self.orphan(doc.agent.id.as_str(), "The agent was archived.").await
 	}
 
+	/// Takes away what the agent's new `access` or owner does not allow, as if the agent were gone for it.
+	async fn enforce_access(&mut self, agent: &Agent) -> Result<(), Fault> {
+		let id = agent.id.as_str();
+		let mut denied = Vec::new();
+		for item in self.tx.find::<ItemDoc>(Query::default().is("assignee", id).is("open", 1)).await? {
+			if !self.may_do(agent, &item).await? {
+				denied.push(item);
+			}
+		}
+		let why = "The agent's `access` does not allow this work any more.";
+		self.take_away(denied, why).await?;
+		for run in self.tx.find::<RunDoc>(Query::default().is("active_holder", id)).await? {
+			let item = self.item(&run.run.work_item_id).await?;
+			if !self.may_do(agent, &item).await? {
+				self.interrupt(item, why).await?;
+			}
+		}
+		self.pass_on_asks_without_access(agent).await
+	}
+
 	/// Takes open work away from an assignee that is gone. Settling then tells someone.
 	async fn orphan(&mut self, assignee: &str, why: &str) -> Result<(), Fault> {
 		let items: Vec<ItemDoc> = self.tx.find(Query::default().is("assignee", assignee).is("open", 1)).await?;
+		self.take_away(items, why).await?;
+		for run in self.tx.find::<RunDoc>(Query::default().is("active_holder", assignee)).await? {
+			let item = self.item(&run.run.work_item_id).await?;
+			self.interrupt(item, why).await?;
+		}
+		self.recheck_teams_of(assignee).await?;
+		self.pass_on_asks(assignee).await
+	}
+
+	async fn take_away(&mut self, items: Vec<ItemDoc>, why: &str) -> Result<(), Fault> {
 		for mut item in items {
 			item.item.assignee = self.department_for(&item.item).await?;
 			if item.item.assignee.is_some() {
@@ -111,14 +141,13 @@ impl Cx<'_> {
 				self.edited(&mut item, &["assignee"]).await?;
 			}
 		}
-		// What is left was given to a department, so someone else there can take it.
-		for run in self.tx.find::<RunDoc>(Query::default().is("active_holder", assignee)).await? {
-			let mut item = self.item(&run.run.work_item_id).await?;
-			self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
-			self.again(&mut item, Cause::Restart, false, Some(why.to_owned())).await?;
-		}
-		self.recheck_teams_of(assignee).await?;
-		self.pass_on_asks(assignee).await
+		Ok(())
+	}
+
+	/// Ends a run on work that was given to a department, so someone else there can take it.
+	async fn interrupt(&mut self, mut item: ItemDoc, why: &str) -> Result<(), Fault> {
+		self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
+		self.again(&mut item, Cause::Restart, false, Some(why.to_owned())).await
 	}
 
 	/// Whether the agent's runtime may still act for it here.
@@ -672,6 +701,10 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			agent.updated_at = cx.time();
 			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone() }).await?;
 			cx.agent_changed(&agent, differences(&old.agent, &agent)).await?;
+			let changed = agent.access != old.agent.access || agent.owner != old.agent.owner;
+			if changed && agent.access != AgentAccess::Workspace {
+				cx.enforce_access(&agent).await?;
+			}
 		}
 		None => {
 			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone() }).await?;
@@ -680,7 +713,8 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	cx.recheck_queue_of(agent.id.as_str()).await?;
 	cx.recheck_teams_of(agent.id.as_str()).await?;
-	Reply::json(200, &agent)
+	// Runs that ended no longer count.
+	Reply::json(200, &cx.agent(&agent.id).await?.agent)
 }
 
 fn hide_resources(who: &Who, agent: &mut Agent) {

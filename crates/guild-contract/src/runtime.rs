@@ -196,13 +196,14 @@ pub struct Acknowledge {
 }
 
 /// Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and
-/// whoever gives the work. An agent counts as its owner here.
+/// whoever gives the work. An agent counts as its owner here. A narrower value also takes away work that
+/// it does not allow, and ends active runs on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentAccess {
 	/// Only its owner. For an agent that the workspace owns, the admins.
 	Owner,
-	/// People in a department the agent belongs to, and its owner.
+	/// People in an active department the agent belongs to, and its owner.
 	Department,
 	/// Every member of the workspace.
 	Workspace,

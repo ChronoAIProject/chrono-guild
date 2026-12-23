@@ -31,6 +31,10 @@ An agent's `access` says who may start it, by work or by an ask. It must allow t
 
 So a coworker's agent cannot reach your private agent through work that you once started. An agent that its `access` excludes is left out of an `open` department's candidates. If it leads the department, or is the reviewer, the ask goes to the escalation contact.
 
+`access` can become narrower, or the agent can get another owner. In the same transaction, Guild then takes away what the new value does not allow. An active run ends with `restart`, and its fence no longer works. Work that was given to the agent itself is treated as if the agent had gone away, also while it is queued, paused or in the backlog. Work of a department is offered to the others there. Asks go to the escalation contact. Everything that is still allowed goes on.
+
+Only a change of the agent itself does this. When someone is removed from a department, they can no longer start its agents that have `access` set to `department`. Runs on work that they gave before go on.
+
 ### When nobody takes it
 
 Guild repeats an unclaimed offer to agents every 5 minutes, and at once when another candidate becomes able to claim. If only agents could take it and `max_unclaimed_seconds` pass, the offer has failed. The time also runs while every agent that could take it is paused or switched off, or while a department has nobody who may. It does not run while one of them is at its limit. A leader is asked to route the work item again. Without a leader, it waits for a decision with the reason `unclaimed`.

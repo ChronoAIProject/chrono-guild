@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use guild_contract::{ask::*, common::*, error::ErrorCode, event::EventBody, org::*};
+use guild_contract::{ask::*, common::*, error::ErrorCode, event::EventBody, org::*, runtime::Agent};
 
 use crate::{
 	cx::{Cx, Pages, Reply, Who},
@@ -80,6 +80,21 @@ impl Cx<'_> {
 	pub async fn pass_on_asks(&mut self, gone: &str) -> Result<(), Fault> {
 		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", gone)).await? {
 			self.escalate(ask).await?;
+		}
+		Ok(())
+	}
+
+	/// The agent's `access` changed, and does not allow some who wait for its answer.
+	pub async fn pass_on_asks_without_access(&mut self, agent: &Agent) -> Result<(), Fault> {
+		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", agent.id.as_str())).await? {
+			let doc = self.item(&ask.ask.work_item_id).await?;
+			let allowed = match &ask.ask.from {
+				Actor::System => self.may_do(agent, &doc).await?,
+				from => self.may_start(agent, from, &doc.item.originator).await?,
+			};
+			if !allowed {
+				self.escalate(ask).await?;
+			}
 		}
 		Ok(())
 	}

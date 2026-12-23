@@ -740,9 +740,7 @@ impl Cx<'_> {
 		};
 		let doc: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
 		let agent = doc.map(|d| d.agent).filter(|a| a.state != AgentState::Archived).ok_or_else(missing)?;
-		let giver = self.giver(&who.actor(), originator).await?;
-		let originator = self.giver(&Actor::System, originator).await?;
-		if giver.may_start(&agent) && originator.may_start(&agent) {
+		if self.may_start(&agent, &who.actor(), originator).await? {
 			return Ok(());
 		}
 		Err(forbidden("The agent's `access` does not allow this person to give it work."))
