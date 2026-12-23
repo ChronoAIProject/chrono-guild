@@ -25,6 +25,7 @@ if grep -aqE 'dev-(person|service)-' "$tmp/guild"; then fail "the program holds 
 if docker run --rm --platform linux/amd64 "$image" >/dev/null 2>&1; then fail "it started without settings"; fi
 
 # It shares Valkey's network, because Valkey's certificate is for localhost. NyxID is not there.
+# Guild ends when the database is silent for 5 seconds at its start, and a deployment starts it again.
 scripts/dev-tls.sh
 docker compose -p "$name" -f compose.yaml -f - up -d --wait <<'YAML'
 services:
@@ -34,7 +35,7 @@ services:
     ports: !reset []
 YAML
 valkey=$(docker compose -p "$name" ps -q valkey)
-docker run -d --name "$name" --platform linux/amd64 --network "container:$valkey" \
+docker run -d --name "$name" --platform linux/amd64 --network "container:$valkey" --restart on-failure:5 \
 	--read-only --cap-drop ALL --memory 512m \
 	-e GUILD_MONGODB_URL='mongodb://mongodb:'"${GUILD_TEST_MONGODB_PORT:-28200}"'/image_check?directConnection=true' \
 	-e GUILD_VALKEY_URL=rediss://localhost:"${GUILD_TEST_VALKEY_PORT:-28201}" -e GUILD_VALKEY_USER=guild -e GUILD_VALKEY_PASSWORD=development \
@@ -49,11 +50,13 @@ get() {
 	docker exec "$valkey" bash -c \
 		'exec 3<>/dev/tcp/localhost/$0; printf "GET $1 HTTP/1.1\r\nHost: guild\r\nConnection: close\r\n\r\n" >&3; cat <&3' "$1" "$2"
 }
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+for _ in $(seq 60); do
 	get 8080 /readyz 2>/dev/null | grep -q '"ready"' && ready=yes && break
 	sleep 1
 done
-[ "${ready:-}" ] || { docker logs $name >&2; fail "it did not become ready"; }
+[ "${ready:-}" ] || { docker compose -p "$name" logs --tail 80 mongodb >&2; docker logs $name >&2; fail "it did not become ready"; }
+starts=$(docker inspect -f '{{.RestartCount}}' $name)
+[ "$starts" = 0 ] || { docker logs $name >&2; echo "it was started again $starts times" >&2; }
 contract=$(python3 -c 'import json; print(json.load(open("spec/openapi.json"))["info"]["version"])')
 get 8080 /readyz | grep -iF "x-guild-version: $contract $commit" || fail "unexpected contract or commit"
 get 8080 /v1/me | grep -q "^HTTP/1.1 401" || fail "/v1/me did not require a token"
