@@ -16,7 +16,7 @@ This page says how work finds a worker, and when Guild stops it.
 
 A work item is in the department that `department_id` names, or in the one it is assigned to. It stays there when one agent or person of any department gets it, and takes a place there while it runs. A child is in no department unless its creator names one, but the limits of its ancestors' departments hold for it.
 
-An archived department takes no new work. What runs there goes on. Work that is queued for it waits for a decision with the reason `assignee_gone`.
+An archived workspace takes no new work, department or project. What it has goes on, and the only change it accepts is one that sets `state` to `active`. An archived department takes no new work. What runs there goes on. Work that is queued for it waits for a decision with the reason `assignee_gone`.
 
 A project puts its resources into the briefing of its work items and of everything below them.
 
@@ -113,6 +113,7 @@ A report is never refused because of a limit. A finished result that goes over a
 - **What counts.** Each run that starts, by an agent or a person, and each ask to an agent count as one. So does an ask to review a result, but Guild never refuses that one, so that finished work does not wait for the period. Spend counts when it is reported.
 - **Where it counts.** In the workspace, in the department of the work item and those of its ancestors, and in each of these work items that has a period limit of its own.
 - **No window has more.** Guild counts in 60 parts of the period, of at least one second each, and a part counts until all of it is over. So room can come back later than expected, by one part at most.
+- **When a limit changes.** A new limit acts for the next claim. Held work goes on, or queued work is held, within seconds. Nobody gets an event because a limit was lowered below what is already used. A longer `period_seconds` counts only what the old period still held. Work that already waits for a decision keeps waiting for it.
 - **A claim at the limit** gets `409 not_claimable`, and `current` shows the hold.
 
 Spend is what runtimes report. Guild does not measure it and cannot stop a model call. A runtime that reports late can go over by what it had not reported. NyxID's own credit limits remain the protection against real cost.

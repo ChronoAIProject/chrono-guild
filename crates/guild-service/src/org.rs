@@ -20,6 +20,7 @@ use crate::{
 	docs::*,
 	fault::{Fault, not_found, refuse},
 	store::Query,
+	teams::{frozen, take},
 	work::clean_address,
 };
 
@@ -192,6 +193,40 @@ pub async fn get_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Reply::json(200, &cx.workspace().workspace)
 }
 
+async fn workspace_changed(cx: &mut Cx<'_>, fields: &[&str]) -> Result<(), Fault> {
+	let time = cx.time();
+	let workspace = &mut cx.change_workspace().workspace;
+	workspace.revision = next(workspace.revision);
+	workspace.updated_at = time;
+	let (id, revision, state) = (workspace.id.clone(), workspace.revision, workspace.state);
+	let fields = fields.iter().map(|f| (*f).to_owned()).collect();
+	let change = Changed { id: id.clone(), revision, fields };
+	cx.emit(id.as_str(), nobody(), EventBody::WorkspaceUpdated(WorkspaceChanged { change, state })).await?;
+	Ok(())
+}
+
+pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter_as(Role::Admin).await?;
+	let wanted: UpdateWorkspace = cx.body()?;
+	let old = &cx.workspace().workspace;
+	cx.if_match(old.revision)?;
+	frozen(old.state, wanted.state, "workspace")?;
+	if let Some(contact) = &wanted.escalation_contact {
+		cx.present(&Party::Member(contact.clone()), "/escalation_contact").await?;
+	}
+	let mut changed = cx.workspace().workspace.clone();
+	let fields = take!(wanted into changed, name escalation_contact limits state extensions);
+	if !fields.is_empty() {
+		cx.change_workspace().workspace = changed;
+		cx.changed_fields.extend(fields.iter().map(|f| (*f).to_owned()));
+		workspace_changed(cx, &fields).await?;
+		if fields.contains(&"limits") {
+			cx.look_at_queue_again().await?;
+		}
+	}
+	Reply::json(200, &cx.workspace().workspace)
+}
+
 pub async fn list_members(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.enter().await?;
 	let query: PageQuery = cx.query()?;
@@ -281,11 +316,8 @@ pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if cx.workspace().workspace.escalation_contact == doc.member.id {
 		let successor = if caller.id == doc.member.id { another_owner(cx, &subject).await? } else { Some(caller) };
 		let successor = successor.ok_or_else(|| Fault::Internal("a workspace has no owner".into()))?;
-		let time = cx.time();
-		let workspace = &mut cx.change_workspace().workspace;
-		workspace.escalation_contact = successor.id;
-		workspace.revision = next(workspace.revision);
-		workspace.updated_at = time;
+		cx.change_workspace().workspace.escalation_contact = successor.id;
+		workspace_changed(cx, &["escalation_contact"]).await?;
 	}
 	member_changed(cx, &doc.member, &["active"]).await?;
 	let agents: Vec<AgentDoc> = cx.tx.find(Query::default().is("owner", doc.member.id.as_str())).await?;

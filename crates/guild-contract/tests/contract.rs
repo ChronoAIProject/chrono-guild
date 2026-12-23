@@ -253,6 +253,7 @@ fn operations_for_a_person_never_act_for_an_agent() {
 		"rotateTriggerSecret",
 		"updateRuntime",
 		"updateDepartment",
+		"updateWorkspace",
 		"updateAgent",
 		"moveAgent",
 		"putAgentKey",

@@ -80,6 +80,7 @@ checks! {
 	inbox_and_audit
 	reviews
 	departments_and_projects
+	a_workspace_changes
 	a_limit_on_a_period
 	nyxid_events
 }
@@ -1359,6 +1360,38 @@ async fn reviews(kit: Arc<Kit>) -> Outcome {
 	reviewer.answer_ask(id, &open(2).await?, &approve, &key()).await?;
 	let end = office.person().get_work_item(id, item.id.as_str()).await?;
 	ensure!(end.status == Status::Completed, "after the approval it is {:?}", end.status);
+	Ok(())
+}
+
+async fn a_workspace_changes(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let one = Limits { max_runs_per_period: Some(1), ..Default::default() };
+	let one =
+		UpdateWorkspace { limits: Some(WorkspaceLimits { ceilings: one, period_seconds: None }), ..Default::default() };
+	let by_agent = office.worker().update_workspace(id, office.workspace.revision, &one, &key()).await;
+	refused("a change of limits by an agent", by_agent, E::PersonRequired)?;
+	let changed = person.update_workspace(id, office.workspace.revision, &one, &key()).await?;
+	ensure!(changed.revision > office.workspace.revision, "the revision stays");
+	let stale = person.update_workspace(id, office.workspace.revision, &one, &key()).await;
+	refused("a change to an old revision", stale, E::RevisionMismatch)?;
+	let first = person.create_work_item(id, &office.task(), &key()).await?;
+	let second = person.create_work_item(id, &office.task(), &key()).await?;
+	let briefing = office.worker().claim_work_item(id, &first.id, &claim(), &key()).await?;
+	office.worker().release_run(&Held::from(&briefing), &release(None), &key()).await?;
+	let over = office.worker().claim_work_item(id, &second.id, &claim(), &key()).await;
+	refused("a claim over the limit", over, E::NotClaimable)?;
+	let more = UpdateWorkspace { limits: Some(WorkspaceLimits::default()), ..Default::default() };
+	person.update_workspace(id, changed.revision, &more, &key()).await?;
+	for _ in 0..60 {
+		if person.get_work_item(id, second.id.as_str()).await?.holds.is_empty() {
+			break;
+		}
+		tokio::time::sleep(Duration::from_millis(500)).await;
+	}
+	let held = person.get_work_item(id, second.id.as_str()).await?.holds;
+	ensure!(held.is_empty(), "the holds are {held:?} 30 seconds after the limit rose");
+	office.worker().claim_work_item(id, &second.id, &claim(), &key()).await?;
 	Ok(())
 }
 

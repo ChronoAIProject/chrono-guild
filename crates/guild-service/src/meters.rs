@@ -36,7 +36,7 @@ pub struct MeterDoc {
 	parts: Vec<Part>,
 	/// When people were last told, by the limit.
 	told: BTreeMap<String, Told>,
-	/// Set while queued work still has to be looked at because a limit was reached. It is the key of the
+	/// Set while queued work still has to be looked at because a limit was reached or changed. It is the key of the
 	/// last one that was.
 	pub sweep: Option<String>,
 }
@@ -177,6 +177,15 @@ impl Cx<'_> {
 			self.meters.insert(of.to_owned(), stored.unwrap_or_else(new));
 		}
 		Ok(&self.meters[of])
+	}
+
+	/// The limits of the workspace changed. The queue can be long, so the background worker goes through it.
+	pub async fn look_at_queue_again(&mut self) -> Result<(), Fault> {
+		let mut meter = self.meter("workspace").await?.clone();
+		meter.sweep = Some(String::new());
+		self.tx.put(&meter).await?;
+		self.meters.insert("workspace".into(), meter);
+		Ok(())
 	}
 
 	/// Counts a new run, an ask that starts an agent, or reported spend.

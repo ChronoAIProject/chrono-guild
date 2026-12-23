@@ -23,7 +23,7 @@ use guild_contract::{
 	operation::{EventQuery, Method, OPERATIONS},
 	org::{
 		CreateDepartment, CreateProject, CreateWorkspace, Department, Member, Project, PutMember, UpdateDepartment,
-		UpdateProject, Workspace,
+		UpdateProject, UpdateWorkspace, Workspace,
 	},
 	runtime::{
 		Acknowledge, Agent, Connection, CreateRuntime, PutAgent, PutConnection, Runtime, RuntimeAndSecret,
@@ -288,6 +288,16 @@ impl Client {
 
 	pub async fn get_workspace(&self, id: &WorkspaceId) -> Reply<Workspace> {
 		self.call("getWorkspace", &[id.as_str()]).json().await
+	}
+
+	pub async fn update_workspace(
+		&self,
+		id: &WorkspaceId,
+		revision: Revision,
+		body: &UpdateWorkspace,
+		key: &str,
+	) -> Reply<Workspace> {
+		self.call("updateWorkspace", &[id.as_str()]).revision(revision).body(body).key(key).json().await
 	}
 
 	pub async fn list_members(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Member>> {

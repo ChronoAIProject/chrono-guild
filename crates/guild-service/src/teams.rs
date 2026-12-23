@@ -186,7 +186,7 @@ impl Cx<'_> {
 	}
 
 	/// The people and agents that a department or project names must be there.
-	async fn present(&mut self, party: &Party, field: &str) -> Result<(), Fault> {
+	pub async fn present(&mut self, party: &Party, field: &str) -> Result<(), Fault> {
 		let here = match party {
 			Party::Member(id) => self.active_member(id).await?.is_some_and(|m| m.role >= Role::Member),
 			Party::Agent(id) => {
@@ -261,7 +261,7 @@ fn known(routing: Routing) -> Result<(), Fault> {
 	if routing == Routing::Open { Ok(()) } else { Err(not_built("departments with `leader` routing")) }
 }
 
-fn frozen(state: Lifecycle, wanted: Option<Lifecycle>, what: &str) -> Result<(), Fault> {
+pub fn frozen(state: Lifecycle, wanted: Option<Lifecycle>, what: &str) -> Result<(), Fault> {
 	if state == Lifecycle::Archived && wanted != Some(Lifecycle::Active) {
 		return Err(refuse(ErrorCode::InvalidState, format!("The {what} is archived.")).current(state));
 	}
@@ -279,6 +279,7 @@ macro_rules! take {
 		fields
 	}};
 }
+pub(crate) use take;
 
 pub async fn list_departments(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.enter().await?;
