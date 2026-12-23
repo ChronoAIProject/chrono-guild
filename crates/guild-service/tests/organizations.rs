@@ -631,6 +631,8 @@ async fn many_requests_share_one_question() -> Outcome {
 	let setup = Setup::new(1).await?;
 	setup.nyxid.set_role(ORG, "cat", Some("member"));
 	let cat = setup.person("cat");
+	// Every question takes long, so their number does not depend on how quickly this machine sends the requests.
+	setup.nyxid.slow_organizations(Duration::from_secs(2));
 	let before = setup.nyxid.checks().len();
 	let read = (0..50).map(|_| cat.get_workspace(&setup.workspace.id));
 	for answer in futures_util::future::join_all(read).await {
@@ -638,6 +640,7 @@ async fn many_requests_share_one_question() -> Outcome {
 	}
 	let asked = setup.nyxid.checks().len() - before;
 	assert!((1..=5).contains(&asked), "{asked} questions for one person in one organization");
+	setup.nyxid.slow_organizations(Duration::ZERO);
 	let members = setup.person("ann").list_members(&setup.workspace.id, &PageQuery::default()).await?.items;
 	assert_eq!(members.iter().filter(|one| one.subject == "cat").count(), 1);
 	setup.clean().await

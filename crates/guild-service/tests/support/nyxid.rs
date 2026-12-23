@@ -54,6 +54,8 @@ struct Known {
 	approved: bool,
 	/// Questions about organizations get no answer, and all others do.
 	organizations_silent: bool,
+	/// Answers about organizations arrive after this time.
+	organizations_slow: Duration,
 	/// By organization and person.
 	roles: BTreeMap<(String, String), String>,
 	/// How many checks each question had.
@@ -115,6 +117,7 @@ impl NyxId {
 			lifetime: 900,
 			approved: false,
 			organizations_silent: false,
+			organizations_slow: Duration::ZERO,
 			roles: BTreeMap::new(),
 			checks: vec![],
 		};
@@ -320,6 +323,11 @@ impl NyxId {
 		self.state.lock().unwrap().organizations_silent = silent;
 	}
 
+	/// The answer is decided at once and arrives after this time.
+	pub fn slow_organizations(&self, by: Duration) {
+		self.state.lock().unwrap().organizations_slow = by;
+	}
+
 	/// The person's role in the organization from now on. None takes them out.
 	pub fn set_role(&self, organization: &str, subject: &str, role: Option<&str>) {
 		let (roles, key) = (&mut self.state.lock().unwrap().roles, (organization.to_owned(), subject.to_owned()));
@@ -487,6 +495,13 @@ async fn memberships(
 	headers: axum::http::HeaderMap,
 	Json(asked): Json<Value>,
 ) -> axum::response::Response {
+	let slow = nyxid.state.lock().unwrap().organizations_slow;
+	let answer = roles(&nyxid, &headers, &asked);
+	tokio::time::sleep(slow).await;
+	answer
+}
+
+fn roles(nyxid: &NyxId, headers: &axum::http::HeaderMap, asked: &Value) -> axum::response::Response {
 	let mut known = nyxid.state.lock().unwrap();
 	let basic = base64::engine::general_purpose::STANDARD.encode("guild:guild-secret");
 	if headers.get("authorization").is_none_or(|sent| sent != format!("Basic {basic}").as_str()) {
