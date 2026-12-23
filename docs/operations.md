@@ -113,7 +113,7 @@ Every request gets `unavailable`. The rest of this section is [decision 10](deci
 - **Rights.** Sign-ins are checked with NyxID as always. An event from NyxID clears Valkey at once and gets `503`, so that NyxID repeats it. Rights in Guild cannot change during the outage. To stop a runtime at that time, disable its subject in NyxID.
 - **One replica alone has lost MongoDB.** It confirms nothing and answers `503` at `/readyz`, so the others take its traffic.
 - **Valkey is lost too.** Heartbeats get `unavailable`. Work pauses when its lease ends by the worker's clock, and goes on when MongoDB is back.
-- **After a restore from a backup.** Empty Valkey or change `GUILD_ENVIRONMENT`, because event numbers can repeat.
+- **After a restore from a backup.** Follow [these steps](#restore-a-backup).
 
 Work items, runs and asks are not cached. They change often, and a wrong status misleads people. We will add a cache only for a read that measurements show to be hot.
 
@@ -152,6 +152,20 @@ Each replica looks at its start and then once an hour. It deletes these in steps
 `kept` holds for each workspace the position up to which its events are gone. Do not delete it. Without it, a reader with an old position would miss events and not hear of it.
 
 A runtime that is connected and does not take its events keeps them for ever. `guild_connections_holding_events` shows how many connections do this with events that are over a year old, and the admins of the workspace get an inbox entry. `removeConnection` ends it. Its audit record names the field `acknowledged` when it let go of such events.
+
+## Restore a backup
+
+A backup is older than some erasures, so a restored database knows people again who were erased. Keep a list of the erasures outside the database, and apply it before the database serves.
+
+1. **Every day, and after each erasure**, run `guild erasures export` and store its output apart from the database. It has one JSON object on each line, with ids and times. It has no names and no text, so it needs no protection beyond that of a log.
+2. **Restore the database**, together with access to the key that wraps its data keys. Start no replica yet.
+3. **Run `guild erasures apply < list`** with the settings for the database and the keys. It repeats each erasure and ends when all are done. If it stops halfway, run it again. Running it twice does no harm.
+4. **Read what it printed.** If the person was the only owner in the backup, the member with the highest role becomes an owner, and the command names them. If a workspace has no active member left, it says so.
+5. Empty Valkey or change `GUILD_ENVIRONMENT`, because event numbers can repeat. Then start the replicas.
+
+**A restored database must not serve before the list was applied.** Keep backups for a little less than 30 days, so that an erasure is complete in all of them after 30.
+
+`guild_erasures_open` shows the erasures that are not done. Each replica looks for them once a second, and one that finds an error tries again after 10 seconds. An erasure looks at everything a second time after 15 seconds, because a request that began before it can still store something.
 
 ## When Valkey is slow, down or empty
 
@@ -199,5 +213,6 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_open_streams` | Open streams on this replica |
 | `guild_events_deleted_total` | Events that were deleted because of their age |
 | `guild_connections_holding_events` | Connected runtimes that keep events from being deleted, in this replica's share of the workspaces at its last look |
+| `guild_erasures_open` | Erasures that are not done, in all workspaces |
 
-Alert when `guild_valkey_up` is 0 for 1 minute, when `guild_identity_checks_total` with the result `silent` rises for 5 minutes, when the delivery target is missed for 10 minutes, and when `guild_connections_holding_events` stays above 0 for a week.
+Alert when `guild_valkey_up` is 0 for 1 minute, when `guild_erasures_open` stays above 0 for an hour, when `guild_identity_checks_total` with the result `silent` rises for 5 minutes, when the delivery target is missed for 10 minutes, and when `guild_connections_holding_events` stays above 0 for a week.

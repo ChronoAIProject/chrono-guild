@@ -14,10 +14,12 @@ pub use guild_contract as contract;
 use guild_contract::{
 	ask::{AnswerAsk, Ask, AskQuery, CreateAsk},
 	common::{Fence, NewArtifact, Page, PageQuery, Revision},
+	erasure::{CreateErasure, Erasure},
 	error::{ErrorCode, Problem},
 	event::{EventSlice, EventsGone},
 	ids::{
-		AgentId, AskId, DepartmentId, GuidanceId, InboxEntryId, ProjectId, RunId, RuntimeId, WorkItemId, WorkspaceId,
+		AgentId, AskId, DepartmentId, ErasureId, GuidanceId, InboxEntryId, ProjectId, RunId, RuntimeId, WorkItemId,
+		WorkspaceId,
 	},
 	inbox::{AuditRecord, InboxEntry, InboxQuery, InboxState, Me, Readiness, UpdateInboxEntry},
 	operation::{EventQuery, Method, OPERATIONS},
@@ -283,6 +285,21 @@ impl Client {
 	/// The newest records first.
 	pub async fn list_audit(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<AuditRecord>> {
 		self.call("listAudit", &[id.as_str()]).query(query).json().await
+	}
+
+	/// Removes who a person was from one workspace. It goes on after this answer. Read it with
+	/// [`Client::get_erasure`] until it is done.
+	pub async fn create_erasure(&self, body: &CreateErasure, key: &str) -> Reply<Erasure> {
+		self.call("createErasure", &[]).body(body).key(key).json().await
+	}
+
+	pub async fn get_erasure(&self, id: &ErasureId) -> Reply<Erasure> {
+		self.call("getErasure", &[id.as_str()]).json().await
+	}
+
+	/// The newest first.
+	pub async fn list_erasures(&self, query: &PageQuery) -> Reply<Page<Erasure>> {
+		self.call("listErasures", &[]).query(query).json().await
 	}
 
 	pub async fn list_operator_audit(&self, query: &PageQuery) -> Reply<Page<AuditRecord>> {

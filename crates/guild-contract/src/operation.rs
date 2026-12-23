@@ -3,8 +3,8 @@
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 
 use crate::{
-	ask::*, common::*, error::ErrorCode, event::EventSlice, identity::*, inbox::*, org::*, runtime::*, trigger::*,
-	work::*,
+	ask::*, common::*, erasure::*, error::ErrorCode, event::EventSlice, identity::*, inbox::*, org::*, runtime::*,
+	trigger::*, work::*,
 };
 
 pub type TypeFn = fn(&mut SchemaGenerator) -> Schema;
@@ -930,6 +930,17 @@ pub const OPERATIONS: &[Operation] = &[
 	op("listOperatorAudit", Get, "/v1/admin/audit", OPERATIONS_TAG, A::Operator, R::Safe, "List what platform administrators did, newest first")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<AuditRecord>>),
+	op("createErasure", Post, "/v1/admin/erasures", OPERATIONS_TAG, A::Operator, R::Key, "Erase a person from a workspace")
+		.person()
+		.notes("The person must have been removed from the workspace first. If nobody else is active in it, only the whole workspace can be erased, with `erase_workspace`. A person who was erased before gets the same erasure again. It works on after the answer, so read it until `state` is `done`.")
+		.body(of::<CreateErasure>)
+		.created(of::<Erasure>)
+		.errors(&[E::InvalidState]),
+	op("listErasures", Get, "/v1/admin/erasures", OPERATIONS_TAG, A::Operator, R::Safe, "List erasures, newest first")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<Erasure>>),
+	op("getErasure", Get, "/v1/admin/erasures/{erasure_id}", OPERATIONS_TAG, A::Operator, R::Safe, "Read an erasure")
+		.ok(of::<Erasure>),
 	op("getHealth", Get, "/healthz", OPERATIONS_TAG, A::Public, R::Safe, "Report that the process serves requests"),
 	op("getReadiness", Get, "/readyz", OPERATIONS_TAG, A::Public, R::Safe, "Report that the service can do work")
 		.notes("Answers 503 while draining or when the database does not answer.")

@@ -9,6 +9,7 @@ use std::{
 };
 
 use guild_contract::{
+	error::ErrorCode,
 	ids::{DeliveryId, Id, RuntimeId},
 	runtime::{Delivery, DeliveryState},
 	signing::{ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER},
@@ -72,6 +73,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	tokio::spawn(crate::keys::watch(app.clone()));
 	tokio::spawn(crate::reindex::watch_old_documents(app.clone()));
 	tokio::spawn(crate::retention::watch(app.clone()));
+	tokio::spawn(crate::erasure::watch(app.clone()));
 	let mut leaving = false;
 	// It cannot sign a push before.
 	tokio::select! {
@@ -197,6 +199,10 @@ pub(crate) fn report(step: &str, outcome: Result<(), Fault>) {
 	match outcome {
 		// Someone else took the step. The next round looks again.
 		Ok(()) | Err(Fault::Conflict) => {}
+		// It was erased a moment ago.
+		Err(Fault::Refused(refusal)) if refusal.code == ErrorCode::NotFound => {
+			tracing::debug!(step, "the workspace is gone");
+		}
 		Err(Fault::Unreachable) => tracing::warn!(step, "the database does not answer"),
 		Err(fault) => tracing::error!(step, ?fault, "background work failed"),
 	}

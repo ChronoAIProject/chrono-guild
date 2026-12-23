@@ -184,7 +184,7 @@ impl Stream {
 		let mut comment = interval(COMMENT);
 		loop {
 			let done = tokio::select! {
-				_ = comment.tick() => match self.check().await {
+				_ = comment.tick() => match self.still_open().await {
 					Err(fault) if !passes(&fault) => Err(fault),
 					checked => {
 						if checked.is_err() {
@@ -224,6 +224,15 @@ impl Stream {
 			self.bell.add(&workspace);
 			self.lines.insert(workspace, Line { feed, position, look: None });
 		}
+	}
+
+	/// A workspace that was erased sends no last event.
+	async fn still_open(&mut self) -> Result<(), Fault> {
+		self.check().await?;
+		if let Opening::Workspace { id, .. } = &self.opening {
+			self.look(id.as_str()).await?;
+		}
+		Ok(())
 	}
 
 	/// Asks again who the caller is, and which workspaces the runtime is connected to.

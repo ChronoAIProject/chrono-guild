@@ -2,6 +2,7 @@
 
 pub mod ask;
 pub mod common;
+pub mod erasure;
 pub mod error;
 pub mod event;
 pub mod identity;

@@ -7,6 +7,7 @@ pub mod background;
 pub mod bodies;
 mod cx;
 mod docs;
+pub mod erasure;
 mod events;
 mod fault;
 mod feeds;

@@ -1,12 +1,12 @@
 //! Who is calling.
 
 use axum::http::HeaderMap;
-#[cfg(feature = "mock")]
 use guild_contract::error::ErrorCode;
 
-#[cfg(feature = "mock")]
-use crate::fault::refuse;
-use crate::{fault::Fault, nyxid::NyxId};
+use crate::{
+	fault::{Fault, refuse},
+	nyxid::NyxId,
+};
 
 pub const ASSERTION_HEADER: &str = "x-nyxid-identity-token";
 
@@ -23,6 +23,8 @@ pub struct Caller {
 
 pub enum Identity {
 	NyxId(Box<NyxId>),
+	/// Lets nobody in. For commands that work on the database and serve no request.
+	Nobody,
 	/// Believes any subject. For the local mock and for tests. The image does not contain it.
 	///
 	/// Every signed-in person is a platform administrator here.
@@ -37,6 +39,7 @@ impl Identity {
 	pub async fn verify(&self, headers: &HeaderMap, changes: bool) -> Result<Caller, Fault> {
 		match self {
 			Self::NyxId(nyxid) => nyxid.verify(headers, changes).await,
+			Self::Nobody => Err(refuse(ErrorCode::Unauthenticated, "This process serves no requests.")),
 			#[cfg(feature = "mock")]
 			Self::Development => development(headers),
 		}
@@ -45,6 +48,7 @@ impl Identity {
 	pub fn nyxid(&self) -> Option<&NyxId> {
 		match self {
 			Self::NyxId(nyxid) => Some(nyxid),
+			Self::Nobody => None,
 			#[cfg(feature = "mock")]
 			Self::Development => None,
 		}

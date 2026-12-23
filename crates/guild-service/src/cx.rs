@@ -78,12 +78,15 @@ pub struct Cx<'a> {
 	pub actor: Actor,
 	workspace: Option<WorkspaceDoc>,
 	workspace_changed: bool,
+	deleted: bool,
 	/// Queued work items whose holds may have changed.
 	pub(crate) recheck: BTreeSet<String>,
 	/// The counts of the period that this transaction has read.
 	pub(crate) meters: BTreeMap<String, MeterDoc>,
 	/// Runtimes whose streams must look at this change.
 	pub(crate) told: BTreeSet<String>,
+	/// What the audit record names, if the path does not.
+	pub(crate) target: Option<String>,
 	/// What the audit record names as changed.
 	pub(crate) changed_fields: Vec<String>,
 }
@@ -126,16 +129,18 @@ impl<'a> Cx<'a> {
 			actor: Actor::System,
 			workspace: None,
 			workspace_changed: false,
+			deleted: false,
 			recheck: BTreeSet::new(),
 			meters: BTreeMap::new(),
 			told: BTreeSet::new(),
+			target: None,
 			changed_fields: vec![],
 		})
 	}
 
 	pub async fn commit(mut self) -> Result<(), Fault> {
 		self.settle_all().await?;
-		if self.workspace_changed || self.tx.wrote_together {
+		if !self.deleted && (self.workspace_changed || self.tx.wrote_together) {
 			let workspace = self.change_workspace();
 			workspace.writes += 1;
 			self.tx.put(self.workspace.as_ref().expect("it was just changed")).await?;
@@ -222,6 +227,20 @@ impl<'a> Cx<'a> {
 	pub fn new_workspace(&mut self, workspace: Workspace) {
 		self.workspace = Some(WorkspaceDoc { workspace, sequence: 0, items: 0, writes: 0 });
 		self.workspace_changed = true;
+	}
+
+	/// Nobody can enter the workspace from now on, and whoever is changing it has to start again.
+	pub fn delete_workspace(&mut self) {
+		let id = self.workspace_id();
+		self.tx.delete::<WorkspaceDoc>(id.as_str());
+		self.workspace = None;
+		self.workspace_changed = false;
+		self.deleted = true;
+	}
+
+	/// This transaction changes documents of a workspace that is gone.
+	pub fn has_no_workspace(&mut self) {
+		self.deleted = true;
 	}
 
 	pub async fn load_workspace(&mut self, id: &str) -> Result<(), Fault> {

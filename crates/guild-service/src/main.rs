@@ -32,6 +32,9 @@ enum Command {
 	Keys(Box<settings::Stored>),
 	/// Open one stored document and print it. This writes an audit record first.
 	Show(Box<settings::Show>),
+	/// Keep the erasures outside the database, and repeat them on one that was restored from a backup.
+	#[command(subcommand)]
+	Erasures(settings::Erasures),
 	/// Serve the core operations with development sign-in, for one machine. Without a database,
 	/// everything is lost on exit.
 	#[cfg(feature = "mock")]
@@ -43,7 +46,7 @@ async fn main() -> ExitCode {
 	let command = Args::parse().command;
 	let output = match &command {
 		Command::Serve(_) => BoxMakeWriter::new(std::io::stdout),
-		Command::Keys(_) | Command::Show(_) => BoxMakeWriter::new(std::io::stderr),
+		Command::Keys(_) | Command::Show(_) | Command::Erasures(_) => BoxMakeWriter::new(std::io::stderr),
 		// The mock prints its address and the sample's settings for scripts to read.
 		#[cfg(feature = "mock")]
 		Command::Mock(_) => BoxMakeWriter::new(std::io::stderr),
@@ -54,6 +57,7 @@ async fn main() -> ExitCode {
 	let ended = match command {
 		Command::Serve(settings) => serve(*settings).await,
 		Command::Show(settings) => settings.run().await.map_err(Into::into),
+		Command::Erasures(settings) => settings.run().await.map_err(Into::into),
 		Command::Keys(settings) => match settings.check().await {
 			Ok(true) => Ok(()),
 			Ok(false) => return ExitCode::FAILURE,

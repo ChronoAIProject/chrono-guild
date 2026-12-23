@@ -1,0 +1,549 @@
+//! An administrator removes a person from a workspace, or a workspace with its last person.
+
+mod support;
+
+use std::process::Stdio;
+
+use guild_client::{
+	Client, Held,
+	contract::{
+		ask::*, common::*, erasure::*, error::ErrorCode, event::*, ids::*, inbox::*, operation::EventQuery, org::*,
+		runtime::*, work::*,
+	},
+};
+use mongodb::bson::{Document, doc};
+use serde_json::{Value, json};
+use support::*;
+use tokio::io::AsyncWriteExt;
+
+const THEIRS: &str = "zanzibar";
+const OTHERS: &str = "kilimanjaro";
+
+fn code<T: std::fmt::Debug>(outcome: Result<T, guild_client::Error>) -> Option<ErrorCode> {
+	outcome.unwrap_err().code()
+}
+
+fn person(guild: &Guild, name: &str) -> Client {
+	client(&guild.url, &format!("dev-person-{name}"))
+}
+
+async fn open(guild: &Guild) -> Outcome<Office> {
+	let callers = [person(guild, "alice"), client(&guild.url, "dev-service-svc")];
+	let mut office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
+	// Bob may give it work too.
+	let agent = PutAgent {
+		name: "worker of Alice".into(),
+		description: String::new(),
+		owner: NewAgentOwner::Person("alice".into()),
+		access: Some(AgentAccess::Workspace),
+		state: None,
+		max_concurrent_runs: Some(9),
+		capabilities: vec!["alice's".into()],
+		skills: vec![],
+		resources: vec![],
+		extensions: Default::default(),
+	};
+	office.agents[0] = office.runtime.put_agent(&office.workspace.id, &office.runtime_id, "w0", &agent).await?;
+	Ok(office)
+}
+
+fn erase(office: &Office, member: &str) -> CreateErasure {
+	let (workspace_id, member) = (office.workspace.id.clone(), member.to_owned());
+	CreateErasure { workspace_id, member, erase_text: false, erase_workspace: false }
+}
+
+async fn done(root: &Client, id: &ErasureId) -> Outcome<Erasure> {
+	let look = async || Ok(Some(root.get_erasure(id).await?).filter(|erasure| erasure.state == ErasureState::Done));
+	until("the erasure is done", 60, look).await
+}
+
+/// The kinds of stored documents that hold this text in a key, a search field or an opened body.
+async fn holding(guild: &Guild, text: &str) -> Outcome<Vec<String>> {
+	let data = guild.data().await?;
+	let mut holding = vec![];
+	for name in data.list_collection_names().await? {
+		let mut found = data.collection::<Document>(&name).find(doc! {}).await?;
+		let mut there = false;
+		while found.advance().await? {
+			there |= found.current().as_bytes().windows(text.len()).any(|part| part == text.as_bytes());
+		}
+		if there || guild.all(&name).await?.iter().any(|body| body.to_string().contains(text)) {
+			holding.push(name);
+		}
+	}
+	holding.sort();
+	Ok(holding)
+}
+
+fn said(whose: &str, what: &str) -> String {
+	format!("{what} {whose}")
+}
+
+fn task(office: &Office, whose: &str) -> CreateWorkItem {
+	CreateWorkItem {
+		title: said(whose, "title"),
+		goal: said(whose, "goal"),
+		acceptance_criteria: vec![said(whose, "criterion")],
+		labels: vec![whose.into()],
+		resources: vec![ResourceRef {
+			kind: "document".into(),
+			uri: format!("https://example.com/{whose}"),
+			name: said(whose, "doc"),
+			version: None,
+		}],
+		input: Some(json!({ "ask": said(whose, "input") })),
+		extensions: serde_json::from_value(json!({ "test.dev/bag": { "note": said(whose, "extra") } })).unwrap(),
+		..office.task(0)
+	}
+}
+
+/// Alice, her agent and Bob all write on two work items, one of hers and one of his.
+async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
+	let (id, alice, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let mut items = vec![];
+	for (whose, creator, other, others) in [(THEIRS, alice, bob, OTHERS), (OTHERS, bob, alice, THEIRS)] {
+		let item = creator.create_work_item(id, &task(office, whose), &random()).await?;
+		let listening = Claim { accepts_guidance: true, ..claim(None) };
+		let run = Held::from(&worker.claim_work_item(id, &item.id, &listening, &random()).await?);
+		let beat = Heartbeat {
+			progress: Some(said(THEIRS, "reading")),
+			continuation: Some(said(THEIRS, "saved")),
+			..Default::default()
+		};
+		worker.heartbeat_run(&run, &beat).await?;
+		let holding = worker.during(&run);
+		for (caller, whose) in [(alice, THEIRS), (bob, OTHERS)] {
+			let comment = CreateComment { text: said(whose, "comment"), reply_to: None, mentions: vec![] };
+			caller.create_comment(id, &item.id, &comment, &random()).await?;
+			let message = SendGuidance { text: said(whose, "message"), to: Recipient::Worker, restart: false };
+			caller.send_guidance(id, &item.id, &message, &random()).await?;
+		}
+		let bob_id = bob.get_me().await?.memberships[0].member_id.clone();
+		let question = CreateAsk {
+			to: Party::Member(bob_id),
+			text: said(THEIRS, "question"),
+			choices: vec![said(THEIRS, "choice")],
+			escalate_after_seconds: None,
+		};
+		let ask = holding.create_ask(id, &item.id, &question, &random()).await?;
+		let answer = AnswerAsk { answer: Answer::Question { text: said(OTHERS, "answer") }, usage: None };
+		bob.answer_ask(id, &ask.id, &answer, &random()).await?;
+		let artifact = NewArtifact {
+			name: said(THEIRS, "file"),
+			uri: format!("https://example.com/{THEIRS}/file"),
+			media_type: Some("text/plain".into()),
+			size_bytes: None,
+			sha256: None,
+			extensions: Default::default(),
+		};
+		holding.create_artifact(id, &item.id, &artifact, &random()).await?;
+		// The other one changes the title, and the creator the goal.
+		let now = alice.get_work_item(id, item.id.as_str()).await?.revision;
+		let title = UpdateWorkItem { title: Some(said(others, "better title")), ..Default::default() };
+		let now = other.update_work_item(id, &item.id, now, &title, &random()).await?.revision;
+		let goal = UpdateWorkItem { goal: Some(said(whose, "better goal")), ..Default::default() };
+		creator.update_work_item(id, &item.id, now, &goal, &random()).await?;
+		let release = Release { reason: said(THEIRS, "reason"), counts: true, continuation: None, usage: None };
+		worker.release_run(&run, &release, &random()).await?;
+		items.push(item.id);
+	}
+	for item in &items {
+		let briefing = until("it is offered again", 40, async || {
+			Ok(worker.claim_work_item(id, item, &claim(None), &random()).await.ok())
+		});
+		let run = Held::from(&briefing.await?);
+		if *item == items[0] {
+			let failure = Failure { code: "broken".into(), message: said(THEIRS, "failure") };
+			worker.fail_run(&run, &Fail { failure, retryable: false, usage: None }, &random()).await?;
+		} else {
+			let output = Some(json!({ "all": said(THEIRS, "output") }));
+			let result = Submission { summary: said(THEIRS, "done"), output };
+			let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+			worker.submit_run(&run, &submit, &random()).await?;
+		}
+	}
+	Ok(items.try_into().unwrap())
+}
+
+/// Bob becomes an owner and takes Alice out.
+async fn take_over(office: &Office, bob: &Client) -> Outcome {
+	let id = &office.workspace.id;
+	office.person.put_member(id, "bob", &PutMember { role: Role::Owner, display_name: "Bob".into() }).await?;
+	bob.remove_member(id, "alice").await?;
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_says_who_an_erased_person_was() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let (id, alice, bob, root) = (&office.workspace.id, &office.person, person(&guild, "bob"), person(&guild, "root"));
+	let role = |role| PutMember { role, display_name: "Bob".into() };
+	alice.put_member(id, "bob", &role(Role::Admin)).await?;
+	let [item, _] = write(&office, &bob).await?;
+	let member = alice.get_me().await?.memberships[0].member_id.clone();
+	let named = PutMember { role: Role::Owner, display_name: "Alice Liddell".into() };
+	alice.put_member(id, "alice", &named).await?;
+	let to_her = CreateComment { text: "Look".into(), reply_to: None, mentions: vec![member.clone()] };
+	bob.create_comment(id, &item, &to_her, &random()).await?;
+	alice
+		.create_comment(id, &item, &CreateComment { text: "Hi".into(), reply_to: None, mentions: vec![] }, "key")
+		.await?;
+
+	let service = &office.runtime;
+	assert_eq!(
+		code(service.create_erasure(&erase(&office, "alice"), &random()).await),
+		Some(ErrorCode::PersonRequired)
+	);
+	assert_eq!(code(service.list_erasures(&PageQuery::default()).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(root.create_erasure(&erase(&office, "carol"), &random()).await), Some(ErrorCode::NotFound));
+	let refused = root.create_erasure(&erase(&office, "alice"), &random()).await.unwrap_err().to_string();
+	assert!(refused.contains("Name another owner"), "{refused}");
+	alice.put_member(id, "bob", &role(Role::Owner)).await?;
+	let refused = root.create_erasure(&erase(&office, "alice"), &random()).await.unwrap_err().to_string();
+	assert!(refused.contains("Remove the person"), "{refused}");
+	let whole = CreateErasure { erase_workspace: true, ..erase(&office, "alice") };
+	assert_eq!(code(root.create_erasure(&whole, &random()).await), Some(ErrorCode::InvalidState));
+	bob.remove_member(id, "alice").await?;
+	assert_eq!(holding(&guild, "alice").await?, ["agents", "audit", "inbox", "members", "runtimes", "workspaces"]);
+	let answers = async || {
+		let answers = guild.all("replays").await?;
+		Outcome::Ok(answers.iter().filter(|doc| doc["by"] == guild_service::erasure::by("alice")).count())
+	};
+	assert!(answers().await? > 5);
+
+	let begun = root.create_erasure(&erase(&office, "alice"), &random()).await?;
+	assert_eq!((begun.state, &begun.member_id), (ErasureState::Running, &member));
+	assert_eq!(root.create_erasure(&erase(&office, member.as_str()), &random()).await?, begun);
+	let erased = bob.list_members(id, &PageQuery::default()).await?.items;
+	let erased = erased.iter().find(|m| m.id == member).ok_or("the record is gone")?;
+	assert_eq!((erased.display_name.as_str(), erased.active), ("Erased person", false));
+	assert_eq!(erased.subject, format!("erased:{member}"));
+	assert_eq!(code(bob.put_member(id, &erased.subject, &role(Role::Member)).await), Some(ErrorCode::InvalidRequest));
+	// A request that was under way can still store something.
+	let first_look = async || Ok(guild.all("erasures").await?[0]["looked"].as_bool().filter(|looked| *looked));
+	until("it looked once", 20, first_look).await?;
+	// This does not wait for the last look, which someone who is active elsewhere never gets.
+	assert_eq!(bob.list_connections(id, &PageQuery::default()).await?.items, []);
+	let record = json!({
+		"id": "aud_01jgfj0000e8g9q8q8q8q8q8q8", "at": "2026-01-01T00:00:00Z", "subject": "alice",
+		"operation": "putMember", "target": "alice", "request_id": "", "outcome": "denied", "fields": [],
+	});
+	let body = json!({ "workspace_id": id, "record": record }).to_string();
+	let late = doc! { "_id": "aud_01jgfj0000e8g9q8q8q8q8q8q8", "i": { "workspace": id.to_string() }, "b": body };
+	guild.data().await?.collection::<Document>("audit").insert_one(late).await?;
+
+	let ended = done(&root, &begun.id).await?;
+	assert!(ended.completed_at.is_some());
+	for text in ["alice", "Alice", "Liddell"] {
+		assert_eq!(holding(&guild, text).await?, Vec::<String>::new(), "{text}");
+	}
+	assert_eq!(answers().await?, 0);
+	assert_eq!(root.list_erasures(&PageQuery::default()).await?.items, [ended]);
+	let outside = root.list_operator_audit(&PageQuery::default()).await?.items;
+	let created = outside.iter().find(|r| r.operation == "createErasure" && r.outcome == AuditOutcome::Allowed);
+	assert_eq!(created.ok_or("no audit record")?.target, member.as_str());
+	let audit = bob.list_audit(id, &PageQuery { limit: Some(200), cursor: None }).await?.items;
+	assert!(audit.iter().any(|r| r.subject == member.as_str()) && audit.iter().any(|r| r.target == member.as_str()));
+
+	// The agent is archived, its runtime is out, and the work and its text stay.
+	let agent = bob.get_agent(id, &office.agents[0].id).await?;
+	assert_eq!((agent.state, agent.name.as_str()), (AgentState::Archived, "Erased agent"));
+	assert_eq!(bob.list_connections(id, &PageQuery::default()).await?.items, []);
+	let runtime = &guild.all("runtimes").await?[0]["runtime"];
+	assert_eq!((&runtime["state"], &runtime["name"]), (&json!("archived"), &json!("Erased runtime")));
+	assert_eq!(bob.list_comments(id, &item, &PageQuery::default()).await?.items[0].text, said(THEIRS, "comment"));
+	assert_eq!(bob.get_work_item(id, item.as_str()).await?.goal, said(THEIRS, "better goal"));
+	let events = bob.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
+	let told = events.iter().any(|event| match &event.body {
+		EventBody::MemberUpdated(change) => {
+			change.change.id == member && change.change.fields.contains(&"subject".into())
+		}
+		_ => false,
+	});
+	assert!(told, "nobody was told");
+
+	// They can come back as someone new.
+	let again = bob.put_member(id, "alice", &role(Role::Member)).await?;
+	assert_ne!(again.id, member);
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let (id, bob, root) = (&office.workspace.id, person(&guild, "bob"), person(&guild, "root"));
+	office.person.put_member(id, "bob", &PutMember { role: Role::Admin, display_name: "Bob".into() }).await?;
+	let [first, second] = write(&office, &bob).await?;
+	take_over(&office, &bob).await?;
+	// A batch that waits for a receiver repeats the text of events.
+	let copy = json!({ "id": "dlv_01jgfj0000e8g9q8q8q8q8q8q8", "through": "0000000000000000003", "scopes": [], "body": THEIRS });
+	guild.edit("connections", &format!("{id}/{}", office.runtime_id), |doc| doc["batch"] = copy).await?;
+	let before = holding(&guild, THEIRS).await?;
+	let kinds = ["artifacts", "asks", "comments", "connections", "events", "guidance", "history", "runs", "work_items"];
+	assert_eq!(before, kinds);
+	let others = async || {
+		let mut count = 0;
+		for kind in kinds {
+			count += guild.all(kind).await?.iter().map(|d| d.to_string().matches(OTHERS).count()).sum::<usize>();
+		}
+		Outcome::Ok(count)
+	};
+	let count = others().await?;
+
+	let plain = root.create_erasure(&erase(&office, "alice"), &random()).await?;
+	done(&root, &plain.id).await?;
+	assert!(holding(&guild, THEIRS).await?.len() >= 8, "the text went although nobody asked");
+	let wanted = CreateErasure { erase_text: true, ..erase(&office, plain.member_id.as_str()) };
+	let begun = root.create_erasure(&wanted, &random()).await?;
+	assert_ne!(begun.id, plain.id);
+	done(&root, &begun.id).await?;
+	assert_eq!(holding(&guild, THEIRS).await?, Vec::<String>::new());
+	assert_eq!(others().await?, count, "text of someone else went or came");
+
+	let hers = bob.get_work_item(id, first.as_str()).await?;
+	assert_eq!((hers.title, hers.goal.as_str()), (said(OTHERS, "better title"), "Erased"));
+	let his = bob.get_work_item(id, second.as_str()).await?;
+	assert_eq!((his.title.as_str(), his.goal), ("Erased", said(OTHERS, "better goal")));
+	assert_eq!(his.result.ok_or("the result is gone")?.summary, "Erased");
+	let events = bob.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
+	let update =
+		|event: &Event| matches!(&event.body, EventBody::WorkItemUpdated(u) if u.fields.contains(&"goal".into()));
+	assert!(update(events.iter().rfind(|event| event.subject == first.to_string()).ok_or("no event")?));
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_goes_with_its_only_person_also_after_a_crash() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let (id, root) = (&office.workspace.id, person(&guild, "root"));
+	let other = open(&guild).await?;
+	other
+		.person
+		.put_member(&other.workspace.id, "bob", &PutMember { role: Role::Member, display_name: "Bob".into() })
+		.await?;
+	let kept = other.assign(0).await?;
+	// Someone who left before still has entries.
+	office.person.put_member(id, "carol", &PutMember { role: Role::Member, display_name: "Carol".into() }).await?;
+	let carol = person(&guild, "carol");
+	let carol_id = carol.get_me().await?.memberships[0].member_id.clone();
+	let to_carol = CreateWorkItem { assignee: Some(Assignee::Member(carol_id)), ..office.task(0) };
+	office.person.create_work_item(id, &to_carol, &random()).await?;
+	assert_eq!(carol.list_inbox(&InboxQuery::default()).await?.items.len(), 1);
+	office.person.remove_member(id, "carol").await?;
+	for _ in 0..150 {
+		office.assign(0).await?;
+	}
+	let from_start = EventQuery { after: Sequence::new(0), ..Default::default() };
+	let mut stream = office.person.stream_events(id, &from_start).await?;
+	assert!(next(&mut stream, 10).await?.is_some());
+
+	let refused = root.create_erasure(&erase(&office, "alice"), &random()).await.unwrap_err();
+	assert_eq!(refused.code(), Some(ErrorCode::InvalidState));
+	assert!(refused.to_string().contains("erase_workspace"), "{refused}");
+	assert_eq!(office.person.get_workspace(id).await?.id, *id);
+	let whole = CreateErasure { erase_workspace: true, ..erase(&office, "alice") };
+	let begun = root.create_erasure(&whole, "once").await?;
+	assert_eq!(code(office.person.get_workspace(id).await), Some(ErrorCode::NotFound));
+	assert_eq!(office.person.get_me().await?.memberships.len(), 1);
+	guild.replicas[0].kill().await;
+	assert!(!holding(&guild, id.as_str()).await?.is_empty());
+
+	guild.add().await?;
+	let root = client(&guild.replicas.last().unwrap().url, "dev-person-root");
+	assert_eq!(root.create_erasure(&whole, "once").await?.id, begun.id);
+	done(&root, &begun.id).await?;
+	assert_eq!(holding(&guild, id.as_str()).await?, ["erasures"]);
+	assert_eq!(
+		root.create_erasure(&CreateErasure { member: begun.member_id.to_string(), ..whole }, &random()).await?.id,
+		begun.id
+	);
+
+	// The other workspace and her runtimes stay, because she still works there.
+	let alice = client(&guild.replicas.last().unwrap().url, "dev-person-alice");
+	assert_eq!(alice.get_work_item(&other.workspace.id, kept.id.as_str()).await?.goal, kept.goal);
+	assert_eq!(alice.get_me().await?.runtimes.len(), 2);
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erased_agent_does_not_come_back() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let (id, alice, bob, root) = (&office.workspace.id, &office.person, person(&guild, "bob"), person(&guild, "root"));
+	alice.put_member(id, "bob", &PutMember { role: Role::Owner, display_name: "Bob".into() }).await?;
+	let product = CreateRuntime {
+		name: "Product".into(),
+		principal: Some("svc".into()),
+		visibility: Some(RuntimeVisibility::Public),
+		delivery: Delivery::Stream,
+	};
+	let product = root.create_runtime(&product, &random()).await?.runtime.id;
+	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+	alice.put_connection(id, &product, &scopes).await?;
+	let put = async |external_id: &str, owner: &str| {
+		let agent = PutAgent {
+			name: "worker".into(),
+			description: String::new(),
+			owner: NewAgentOwner::Person(owner.into()),
+			access: None,
+			state: None,
+			max_concurrent_runs: None,
+			capabilities: vec![],
+			skills: vec![],
+			resources: vec![],
+			extensions: Default::default(),
+		};
+		office.runtime.put_agent(id, &product, external_id, &agent).await
+	};
+	// So many that some still have their old id when the next request comes.
+	let mut hers = vec![];
+	for n in 0..40 {
+		hers.push(put(&format!("share-{n}"), "alice").await?.id);
+	}
+	bob.remove_member(id, "alice").await?;
+	let begun = root.create_erasure(&erase(&office, "alice"), &random()).await?;
+	for n in (0..40).rev() {
+		match put(&format!("share-{n}"), "bob").await {
+			Ok(agent) => assert!(!hers.contains(&agent.id), "{n}"),
+			Err(refused) => assert_eq!(refused.code(), Some(ErrorCode::InvalidState), "{refused}"),
+		}
+	}
+	done(&root, &begun.id).await?;
+	for (n, erased) in hers.iter().enumerate() {
+		let left = bob.get_agent(id, erased).await?;
+		assert_eq!((left.state, left.name.as_str()), (AgentState::Archived, "Erased agent"));
+		assert_eq!(code(put(&left.external_id, "bob").await), Some(ErrorCode::InvalidRequest));
+		assert_ne!(put(&format!("share-{n}"), "bob").await?.id, *erased);
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_of_an_erased_workspace_ends() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let id = &office.workspace.id;
+	let mut stream = office.person.stream_events(id, &EventQuery::default()).await?;
+	while next(&mut stream, 2).await.ok().flatten().is_some() {}
+	let whole = CreateErasure { erase_workspace: true, ..erase(&office, "alice") };
+	person(&guild, "root").create_erasure(&whole, &random()).await?;
+	let ends = tokio::time::timeout(std::time::Duration::from_secs(40), async {
+		loop {
+			match stream.next().await {
+				Ok(Some(_)) => {}
+				other => return other.err().and_then(|error| error.code()),
+			}
+		}
+	});
+	assert!(matches!(ends.await?, None | Some(ErrorCode::NotFound)));
+	guild.clean().await
+}
+
+/// Everything that is stored, and a way back to it.
+async fn backup(guild: &Guild) -> Outcome<Vec<(String, Vec<Document>)>> {
+	let data = guild.data().await?;
+	let mut all = vec![];
+	for name in data.list_collection_names().await? {
+		let mut found = data.collection::<Document>(&name).find(doc! {}).await?;
+		let mut docs = vec![];
+		while found.advance().await? {
+			docs.push(found.deserialize_current()?);
+		}
+		all.push((name, docs));
+	}
+	Ok(all)
+}
+
+async fn restore(guild: &Guild, backup: &[(String, Vec<Document>)]) -> Outcome {
+	let data = guild.data().await?;
+	for name in data.list_collection_names().await? {
+		data.collection::<Document>(&name).delete_many(doc! {}).await?;
+	}
+	for (name, docs) in backup.iter().filter(|(_, docs)| !docs.is_empty()) {
+		data.collection::<Document>(name).insert_many(docs).await?;
+	}
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_backup_forgets_them_again() -> Outcome {
+	use base64::Engine;
+	let key = base64::engine::general_purpose::STANDARD.encode(guild_service::vault::mock_key("test"));
+	let mut guild = Guild::with(1, vec![("GUILD_MASTER_KEYS", format!("1:{key}"))]).await?;
+	let office = open(&guild).await?;
+	let (id, bob, root) = (&office.workspace.id, person(&guild, "bob"), person(&guild, "root"));
+	office.person.put_member(id, "bob", &PutMember { role: Role::Admin, display_name: "Bob".into() }).await?;
+	write(&office, &bob).await?;
+	// Only Dora is in this one.
+	let [dora, svc] = [person(&guild, "dora"), client(&guild.url, "dev-service-svc")];
+	let hers = CreateWorkspace {
+		owner: Owner::Person("dora".into()),
+		name: "Dora's".into(),
+		key_prefix: "DD".into(),
+		spend_unit: None,
+		limits: Default::default(),
+		extensions: Default::default(),
+	};
+	let hers = dora.create_workspace(&hers, &random()).await?;
+	drop(svc);
+	let old = backup(&guild).await?;
+
+	take_over(&office, &bob).await?;
+	let first = root.create_erasure(&CreateErasure { erase_text: true, ..erase(&office, "alice") }, &random()).await?;
+	let whole = CreateErasure {
+		workspace_id: hers.id.clone(),
+		member: "dora".into(),
+		erase_text: false,
+		erase_workspace: true,
+	};
+	let second = root.create_erasure(&whole, &random()).await?;
+	let ended = done(&root, &first.id).await?;
+	done(&root, &second.id).await?;
+	let (well, list) = guild.command(&["erasures", "export"]).await?;
+	assert!(well && list.lines().count() == 2, "{list}");
+	assert_eq!(serde_json::from_str::<Erasure>(list.lines().next().unwrap())?, ended);
+	for word in ["alice", "dora", THEIRS] {
+		assert!(!list.contains(word), "{list}");
+	}
+
+	guild.replicas[0].kill().await;
+	restore(&guild, &old).await?;
+	assert!(!holding(&guild, "alice").await?.is_empty() && !holding(&guild, "dora").await?.is_empty());
+	for round in 0..2 {
+		let mut command = guild.stored_command(&["erasures", "apply"]);
+		let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+		child.stdin.take().ok_or("no input")?.write_all(list.as_bytes()).await?;
+		let output = child.wait_with_output().await?;
+		let text = String::from_utf8(output.stdout)?;
+		assert!(output.status.success() && text.contains("erasures repeated: 2"), "{text}");
+		// Bob was not an owner yet when the backup was made.
+		assert_eq!(text.contains("is now an owner of"), round == 0, "{text}");
+		for word in ["alice", "dora", THEIRS] {
+			assert_eq!(holding(&guild, word).await?, Vec::<String>::new(), "{word}");
+		}
+		assert_eq!(holding(&guild, hers.id.as_str()).await?, ["erasures"]);
+	}
+	let items = guild.data().await?.collection::<Document>("work_items");
+	assert_eq!(
+		items.count_documents(doc! { "b": { "$exists": true } }).await?,
+		0,
+		"the command stored text that is not sealed"
+	);
+
+	guild.add().await?;
+	let bob = client(&guild.replicas.last().unwrap().url, "dev-person-bob");
+	let members = bob.list_members(id, &PageQuery::default()).await?.items;
+	assert!(members.iter().any(|m| m.subject == "bob" && m.role == Role::Owner && m.active));
+	assert_eq!(members.iter().filter(|m| m.active).count(), 1);
+	assert_eq!(bob.list_connections(id, &PageQuery::default()).await?.items, []);
+	let known: Vec<Value> = guild.all("erasures").await?;
+	assert_eq!(known.len(), 2);
+	check_records(&guild).await?;
+	guild.clean().await
+}

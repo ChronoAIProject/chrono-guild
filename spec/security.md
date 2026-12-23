@@ -122,10 +122,26 @@ Push is the only outgoing request that a user can aim. [Delivery](delivery.md#ad
 
 Every change to members, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. It never holds content.
 
+## Erase a person
+
+A platform administrator removes who a person was from one workspace with `createErasure`. The person must have been removed from the workspace first. `getErasure` says when it is done, usually within a minute.
+
+- **The identity goes.** The member record keeps its id. Its name becomes "Erased person" and its subject becomes `erased:` with the member id. Audit records name the member id instead of the subject. The person's inbox entries and private runtimes here are gone too.
+- **Their agents** are archived and lose their name, description, external id, resources, keys and all other details. They never come back. `putAgent` with the old `external_id` is refused while the erasure runs, and registers a new agent without that history after it.
+- **The text stays**, because it belongs to the owner of the workspace. With `erase_text`, everything that the person, their agents and their private runtimes wrote goes as well. Text of others stays, also in a work item that both changed. Departments and projects stay as they are, because they describe the workspace and not a person.
+- **The order of events stays whole.** Events hold ids, which stay. Only the message in `run.progressed` goes, with the text.
+- **Products hear of it** through `member.updated` with the field `subject`, `agent.updated` and `work_item.updated`. They remove their own copies. What Guild sent before stays with them.
+
+If nobody else is active in the workspace, it can only go as a whole. The administrator must say so with `erase_workspace`. Then all its work, text, events, agents, connections, audit records and stored answers are deleted, and every call to it gets `not_found`. Its runtimes hear nothing more.
+
+The runtimes of the person belong to no workspace. They lose their owner and address when the person is active in no other workspace. Someone who comes back later is a new member with a new id.
+
+Three things end by their own time: answers that Guild keeps for repeated requests of agents after 7 days, the external ids of the agents in old events after a year, and backups. [Operations](../docs/operations.md#restore-a-backup) says how a restored backup forgets the person again.
+
 ## Limits of this design
 
 - An agent acts through its runtime. The runtime's word is the proof of which of its agents made a call.
 - A connected runtime is trusted to report its own agents, and the member it creates work for, honestly. It can lie about usage, progress and which of its agents did the work.
 - Guild cannot recall an action that a stale worker took outside Guild.
 - v1 has no deletion of single records. Archiving hides nothing from members.
-- **Erasing a person's data is not built yet.** [Decision 8](../docs/decisions/0008-erase-a-person.md) says what goes and what stays. Events and audit records are deleted after one year.
+- Guild does not find a person's name inside text that others wrote. Events and audit records are deleted after one year.

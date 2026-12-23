@@ -1,0 +1,781 @@
+//! Removes who a person was from one workspace, or removes the whole workspace.
+//!
+//! The request itself already takes the identity away, so nobody can enter as this person any more. The
+//! rest follows in small steps. Each step finds what is left by itself, so the work can stop anywhere and
+//! begin again, also on a database that was restored from a backup.
+
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	time::Duration,
+};
+
+use guild_contract::{
+	ask::{Answer, AskBody},
+	common::*,
+	erasure::*,
+	error::ErrorCode,
+	event::{EventBody, WorkUpdated},
+	ids::*,
+	org::*,
+	runtime::*,
+	work::*,
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::{
+	app::{App, Shared},
+	background::{ATTEMPT_MS, drained, elsewhere, in_time, interval, report},
+	cx::{Cx, Reply},
+	docs::*,
+	fault::{Fault, not_found, refuse},
+	org::{disconnect, forbidden, leave, member_changed, next, workspace_changed},
+	store::{Doc, Query},
+};
+
+/// Stands before the member id in the place of a subject. No sign-in gives such a subject.
+pub const ERASED: &str = "erased:";
+const GONE: &str = "Erased";
+const LOOK: Duration = Duration::from_secs(1);
+/// After a step that failed.
+const REST: Duration = Duration::from_secs(10);
+/// A request that began before the erasure can still store something for as long as a request may take.
+/// So everything is looked at once more after this time.
+const SETTLED_MS: i64 = 15_000;
+/// What Guild remembers of a sign-in ends by itself before this, also if nobody could clear it.
+const CLEARED_MS: i64 = 90_000;
+const AT_ONCE: usize = 100;
+/// One work item brings all its records along.
+const ITEMS_AT_ONCE: usize = 10;
+const TRIES: u32 = 10;
+/// Requests go first.
+const BREATH: Duration = Duration::from_millis(10);
+/// The fields of a work item that hold text.
+const TEXT: [&str; 7] = ["title", "goal", "acceptance_criteria", "labels", "resources", "input", "extensions"];
+
+/// Does one transaction, again if someone else changed the same meanwhile. It is a macro because the
+/// compiler cannot tell yet that the future of such a closure may move to another thread.
+macro_rules! step {
+	($job:expr, $workspace:expr, |$cx:ident| $work:expr) => {{
+		let workspace: Option<&WorkspaceId> = $workspace;
+		let mut tries = 1;
+		loop {
+			let once = async {
+				let mut cx = begin_step($job.app, workspace, tries > 1).await?;
+				let $cx = &mut cx;
+				let done: Result<_, Fault> = async { $work }.await;
+				let done = done?;
+				if cx.tx.wrote() {
+					cx.commit().await?;
+				}
+				Ok(done)
+			};
+			match in_time(once).await {
+				Err(Fault::Conflict) if tries < TRIES => tries += 1,
+				done => break done,
+			}
+			tokio::time::sleep(BREATH * tries).await;
+		}
+	}};
+}
+
+/// Does this with every document that the query finds, a few in each transaction.
+macro_rules! each {
+	($job:expr, $workspace:expr, $query:expr, $at_once:expr, |$cx:ident, $doc:ident: $kind:ty| $work:expr) => {{
+		let query: Query = $query.limit($at_once);
+		let mut after: Option<String> = None;
+		loop {
+			let last = step!($job, $workspace, |cx| {
+				let docs: Vec<$kind> = cx.tx.find(query.clone().after(after.clone())).await?;
+				let last = docs.last().filter(|_| docs.len() == $at_once).map(Doc::key);
+				for $doc in docs {
+					let $cx = &mut *cx;
+					$work;
+				}
+				Ok(last)
+			});
+			match last? {
+				None => break,
+				last => after = last,
+			}
+			tokio::time::sleep(BREATH).await;
+		}
+	}};
+}
+
+/// Names a caller in the stored answers without saying who it is.
+pub fn by(subject: &str) -> String {
+	Sha256::digest(subject.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn marker(member: &MemberId) -> String {
+	format!("{ERASED}{member}")
+}
+
+fn need_operator(cx: &Cx<'_>) -> Result<(), Fault> {
+	if cx.call().caller.operator { Ok(()) } else { Err(forbidden("This needs a platform administrator.")) }
+}
+
+pub async fn create_erasure(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	need_operator(cx)?;
+	let wanted: CreateErasure = cx.body()?;
+	let workspace = &wanted.workspace_id;
+	let found = match MemberId::try_from(wanted.member.clone()) {
+		Ok(id) => (Some(id.clone()), member(cx, workspace, &id).await?),
+		Err(_) => (None, cx.tx.get::<MemberDoc>(&within(workspace, &wanted.member)).await?),
+	};
+	let doc = found.1;
+	let id = found.0.or_else(|| doc.as_ref().map(|doc| doc.member.id.clone())).ok_or_else(not_found)?;
+	cx.target = Some(id.to_string());
+	let earlier: Vec<ErasureDoc> = cx.tx.find(Query::default().is("of", within(workspace, &id))).await?;
+	let covers =
+		|had: &Erasure| had.erase_workspace || (!wanted.erase_workspace && had.erase_text >= wanted.erase_text);
+	if let Some(same) = earlier.into_iter().find(|doc| covers(&doc.erasure)) {
+		return Reply::json(201, &same.erasure);
+	}
+	let doc = doc.ok_or_else(not_found)?;
+	cx.load_workspace(workspace.as_str()).await?;
+	let members: Vec<MemberDoc> = cx.tx.find(Query::default().is("workspace", workspace.as_str())).await?;
+	let others: Vec<_> = members.iter().map(|doc| &doc.member).filter(|m| m.active && m.id != id).collect();
+	let refused = |why: &str| Err(refuse(ErrorCode::InvalidState, why));
+	if wanted.erase_workspace && !others.is_empty() {
+		return refused("Other people are active in this workspace, so it cannot be erased with this person.");
+	}
+	if !wanted.erase_workspace && others.is_empty() {
+		return refused(
+			"Nobody else is active in this workspace. Set `erase_workspace` to erase the whole workspace with all its work.",
+		);
+	}
+	if !wanted.erase_workspace && doc.member.active {
+		return refused(if others.iter().any(|m| m.role == Role::Owner) {
+			"Remove the person from the workspace first."
+		} else {
+			"Name another owner and remove the person from the workspace first."
+		});
+	}
+	let erasure = Erasure {
+		id: cx.id(),
+		workspace_id: workspace.clone(),
+		member_id: id,
+		erase_text: wanted.erase_text,
+		erase_workspace: wanted.erase_workspace,
+		state: ErasureState::Running,
+		created_at: cx.time(),
+		completed_at: None,
+	};
+	begin(cx, &erasure, doc).await?;
+	Reply::json(201, &erasure)
+}
+
+pub async fn get_erasure(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	need_operator(cx)?;
+	let id: ErasureId = cx.path_id("erasure_id")?;
+	let doc: Option<ErasureDoc> = cx.tx.get(id.as_str()).await?;
+	Reply::json(200, &doc.ok_or_else(not_found)?.erasure)
+}
+
+pub async fn list_erasures(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	need_operator(cx)?;
+	let query: PageQuery = cx.query()?;
+	let all = Query::default().newest_first();
+	cx.page(all, query.limit, query.cursor, |doc: ErasureDoc| Some(doc.erasure)).await
+}
+
+async fn member(cx: &mut Cx<'_>, workspace: &WorkspaceId, id: &MemberId) -> Result<Option<MemberDoc>, Fault> {
+	let found: Vec<MemberDoc> = cx.tx.find(Query::default().is("id", id.as_str())).await?;
+	Ok(found.into_iter().find(|doc| doc.workspace_id == *workspace))
+}
+
+/// From this commit on, nobody enters as this person, and nobody at all enters a workspace that goes.
+async fn begin(cx: &mut Cx<'_>, erasure: &Erasure, doc: MemberDoc) -> Result<(), Fault> {
+	let subject = Some(doc.member.subject.clone()).filter(|subject| !subject.starts_with(ERASED));
+	cx.tx.put(&ErasureDoc { erasure: erasure.clone(), subject, looked: false }).await?;
+	if erasure.erase_workspace {
+		let here = Query::default().is("workspace", erasure.workspace_id.as_str());
+		for connection in cx.tx.find::<ConnectionDoc>(here).await? {
+			cx.told.insert(connection.connection.runtime_id.to_string());
+		}
+		cx.tx.delete::<MemberDoc>(&doc.key());
+		cx.delete_workspace();
+		return Ok(());
+	}
+	forget_member(cx, doc).await
+}
+
+async fn forget_member(cx: &mut Cx<'_>, mut doc: MemberDoc) -> Result<(), Fault> {
+	let nobody = marker(&doc.member.id);
+	if doc.member.subject == nobody {
+		return Ok(());
+	}
+	cx.tx.delete::<MemberDoc>(&doc.key());
+	let subject = std::mem::replace(&mut doc.member.subject, nobody.clone());
+	doc.member.display_name = "Erased person".into();
+	doc.member.revision = next(doc.member.revision);
+	cx.tx.put(&doc).await?;
+	member_changed(cx, &doc.member, &["subject", "display_name"]).await?;
+	if cx.workspace().workspace.owner == Owner::Person(subject) {
+		cx.change_workspace().workspace.owner = Owner::Person(nobody);
+		workspace_changed(cx, &["owner"]).await?;
+	}
+	Ok(())
+}
+
+pub async fn watch(app: Shared) {
+	let mut draining = app.draining.subscribe();
+	tokio::select! {
+		() = app.keys.ready() => {}
+		() = drained(&mut draining) => return,
+	}
+	let mut look = interval(LOOK);
+	loop {
+		tokio::select! {
+			_ = look.tick() => {}
+			() = drained(&mut draining) => return,
+		}
+		let outcome = tokio::select! {
+			outcome = look_at_all(&app) => outcome,
+			() = drained(&mut draining) => return,
+		};
+		if outcome.is_err() {
+			look.reset_after(REST);
+		}
+		report("erasure", outcome);
+	}
+}
+
+async fn look_at_all(app: &Shared) -> Result<(), Fault> {
+	let unfinished = in_time(async {
+		let mut tx = app.store.begin().await?;
+		tx.find::<ErasureDoc>(Query::default().is("unfinished", 1)).await
+	});
+	let unfinished = unfinished.await?;
+	metrics::gauge!("guild_erasures_open").set(unfinished.len() as f64);
+	let mut outcome = Ok(());
+	for doc in unfinished {
+		if elsewhere(app, doc.erasure.workspace_id.as_str()) || doc.looked && !is_settled(&doc.erasure) {
+			continue;
+		}
+		// One that fails holds up no other.
+		if let Err(fault) = go_through(app, doc.erasure.id.as_str()).await {
+			outcome = Err(fault);
+		}
+	}
+	outcome
+}
+
+fn is_settled(erasure: &Erasure) -> bool {
+	jiff::Timestamp::now().as_millisecond() >= erasure.created_at.0.as_millisecond() + SETTLED_MS
+}
+
+/// Erases everything that is left. It is done when nothing new can have come meanwhile.
+async fn go_through(app: &Shared, id: &str) -> Result<bool, Fault> {
+	let mut tx = app.store.begin().await?;
+	let doc: ErasureDoc = tx.get(id).await?.ok_or_else(not_found)?;
+	let there = tx.get::<WorkspaceDoc>(doc.erasure.workspace_id.as_str()).await?.is_some();
+	drop(tx);
+	let settled = is_settled(&doc.erasure);
+	let job = Job { app, erasure: &doc.erasure, subject: doc.subject.as_deref() };
+	if doc.erasure.erase_workspace {
+		job.whole_workspace().await?;
+	} else if there {
+		job.person().await?;
+	}
+	let done = settled && job.outside().await?;
+	step!(job, None, |cx| {
+		let mut doc: ErasureDoc = cx.tx.get(id).await?.ok_or_else(not_found)?;
+		doc.looked = true;
+		if done {
+			doc.subject = None;
+			doc.erasure.state = ErasureState::Done;
+			doc.erasure.completed_at = Some(cx.time());
+		}
+		cx.tx.put(&doc).await
+	})?;
+	Ok(done)
+}
+
+async fn begin_step<'a>(app: &'a Shared, workspace: Option<&WorkspaceId>, again: bool) -> Result<Cx<'a>, Fault> {
+	let mut cx = Cx::begin(app, None).await?;
+	match workspace {
+		Some(id) => {
+			// Small changes of others would win every time.
+			if again {
+				cx.tx.hold::<WorkspaceDoc>(id.as_str()).await?;
+			}
+			cx.load_workspace(id.as_str()).await?;
+		}
+		None => cx.has_no_workspace(),
+	}
+	Ok(cx)
+}
+
+struct Job<'a> {
+	app: &'a Shared,
+	erasure: &'a Erasure,
+	/// Missing if the identity was already gone when this began.
+	subject: Option<&'a str>,
+}
+
+impl Job<'_> {
+	async fn person(&self) -> Result<(), Fault> {
+		let (here, id) = (&self.erasure.workspace_id, &self.erasure.member_id);
+		let theirs = Query::default().is("owner", id.as_str());
+		each!(self, Some(here), theirs, AT_ONCE, |cx, doc: AgentDoc| forget_agent(cx, doc).await?);
+		let runtimes = self.own_runtimes().await?;
+		for runtime in &runtimes {
+			step!(self, Some(here), |cx| disconnect(cx, runtime).await)?;
+		}
+		if let Some(subject) = self.subject {
+			self.empty_inbox(subject).await?;
+			let records = Query::default().is("workspace", here.as_str());
+			each!(self, None, records.clone(), AT_ONCE, |cx, doc: AuditDoc| self.clean_audit(cx, doc, subject).await?);
+			let answers = records.is("by", by(subject));
+			each!(self, None, answers, AT_ONCE, |cx, doc: ReplayDoc| cx.tx.delete::<ReplayDoc>(&doc.key));
+		}
+		if self.erasure.erase_text {
+			self.text(&runtimes).await?;
+		}
+		Ok(())
+	}
+
+	/// The private runtimes of the person, also after their identity was taken out of them.
+	async fn own_runtimes(&self) -> Result<Vec<RuntimeId>, Fault> {
+		let nobody = marker(&self.erasure.member_id);
+		let owners: Vec<String> = self.subject.map(str::to_owned).into_iter().chain([nobody]).collect();
+		let listed = Query::default().one_of("for", owners.iter().map(|owner| subject_key(owner)));
+		let runtimes: Vec<RuntimeDoc> = step!(self, None, |cx| cx.tx.find(listed.clone()).await)?;
+		let runtimes = runtimes.into_iter().map(|doc| doc.runtime);
+		let private = runtimes.filter(|runtime| runtime.visibility == RuntimeVisibility::Private);
+		Ok(private.filter(|runtime| owners.contains(&runtime.owner_subject)).map(|runtime| runtime.id).collect())
+	}
+
+	async fn empty_inbox(&self, subject: &str) -> Result<(), Fault> {
+		let entries = Query::default().is("for", subject_key(subject));
+		each!(self, None, entries, AT_ONCE, |cx, doc: InboxDoc| {
+			if doc.entry.workspace_id == self.erasure.workspace_id {
+				cx.tx.delete::<InboxDoc>(&doc.key());
+			}
+		});
+		Ok(())
+	}
+
+	async fn clean_audit(&self, cx: &mut Cx<'_>, doc: AuditDoc, subject: &str) -> Result<(), Fault> {
+		let id = self.erasure.member_id.as_str();
+		change(cx, doc, |doc| {
+			if doc.record.subject == subject {
+				doc.record.subject = id.to_owned();
+			}
+			if doc.record.target == subject {
+				doc.record.target = id.to_owned();
+			} else if let Some(path) = doc.record.target.strip_suffix(&format!("/{subject}")) {
+				doc.record.target = format!("{path}/{id}");
+			}
+		})
+		.await
+	}
+
+	/// The rest belongs to the person and to no workspace, so it stays while they are active in another one.
+	/// Returns false if some of it has to wait.
+	async fn outside(&self) -> Result<bool, Fault> {
+		let Some(subject) = self.subject else { return Ok(true) };
+		let active = Query::default().is("subject", subject).limit(1);
+		let active: Vec<MemberDoc> = step!(self, None, |cx| cx.tx.find(active.clone()).await)?;
+		if !active.is_empty() {
+			return Ok(true);
+		}
+		let nobody = marker(&self.erasure.member_id);
+		for runtime in self.own_runtimes().await? {
+			let of = Query::default().is("runtime", runtime.as_str());
+			let connections: Vec<ConnectionDoc> = step!(self, None, |cx| cx.tx.find(of.clone()).await)?;
+			for doc in connections {
+				step!(self, Some(&doc.connection.workspace_id), |cx| disconnect(cx, &runtime).await)?;
+			}
+		}
+		let theirs = Query::default().is("for", subject_key(subject));
+		each!(self, None, theirs, AT_ONCE, |cx, doc: RuntimeDoc| {
+			let time = cx.time();
+			cx.told.insert(doc.runtime.id.to_string());
+			change(cx, doc, |doc| {
+				let runtime = &mut doc.runtime;
+				if runtime.visibility == RuntimeVisibility::Private && runtime.owner_subject == subject {
+					runtime.name = "Erased runtime".into();
+					runtime.delivery = Delivery::Stream;
+					runtime.state = Lifecycle::Archived;
+					doc.secrets = vec![];
+				}
+				for field in [&mut runtime.owner_subject, &mut runtime.principal] {
+					if field == subject {
+						field.clone_from(&nobody);
+					}
+				}
+				runtime.revision = next(runtime.revision);
+				runtime.updated_at = time;
+			})
+			.await?;
+		});
+		let records = Query::default().is("outside", 1);
+		each!(self, None, records, AT_ONCE, |cx, doc: AuditDoc| self.clean_audit(cx, doc, subject).await?);
+		let answers = Query::default().is("by", by(subject));
+		each!(self, None, answers, AT_ONCE, |cx, doc: ReplayDoc| cx.tx.delete::<ReplayDoc>(&doc.key));
+		let mut waits = false;
+		each!(self, None, Query::default().is("user", subject), AT_ONCE, |cx, doc: ClearDoc| {
+			if doc.done || doc.received_ms < cx.now_ms() - CLEARED_MS {
+				cx.tx.delete::<ClearDoc>(&doc.key);
+			} else {
+				waits = true;
+			}
+		});
+		Ok(!waits)
+	}
+
+	async fn whole_workspace(&self) -> Result<(), Fault> {
+		let here = Query::default().is("workspace", self.erasure.workspace_id.as_str());
+		let members: Vec<MemberDoc> = step!(self, None, |cx| cx.tx.find(here.clone()).await)?;
+		let members = members.into_iter().map(|doc| doc.member.subject);
+		for subject in members.chain(self.subject.map(str::to_owned)) {
+			self.empty_inbox(&subject).await?;
+		}
+		for kind in KINDS {
+			self.delete_all(kind).await?;
+		}
+		each!(self, None, here.clone(), AT_ONCE, |cx, doc: AuditDoc| cx.tx.delete::<AuditDoc>(&doc.key()));
+		each!(self, None, here, AT_ONCE, |cx, doc: ReplayDoc| cx.tx.delete::<ReplayDoc>(&doc.key));
+		Ok(())
+	}
+
+	/// The key of everything in a workspace begins with its id.
+	async fn delete_all(&self, kind: &'static str) -> Result<(), Fault> {
+		let here = Query::default().starting(self.erasure.workspace_id.as_str()).limit(AT_ONCE);
+		loop {
+			let count = step!(self, None, |cx| {
+				let keys = cx.tx.keys(kind, &here).await?;
+				let count = keys.len();
+				keys.into_iter().for_each(|key| cx.tx.remove(kind, key));
+				Ok(count)
+			});
+			if count? < AT_ONCE {
+				return Ok(());
+			}
+			tokio::time::sleep(BREATH).await;
+		}
+	}
+
+	/// Removes what the person, their agents and their private runtimes wrote.
+	async fn text(&self, runtimes: &[RuntimeId]) -> Result<(), Fault> {
+		let (here, id) = (&self.erasure.workspace_id, &self.erasure.member_id);
+		let theirs = Query::default().is("owner", id.as_str());
+		let agents: Vec<AgentDoc> = step!(self, None, |cx| cx.tx.find(theirs.clone()).await)?;
+		let agents = agents.into_iter().map(|doc| doc.agent.id.to_string());
+		let own = Own(agents.chain(runtimes.iter().map(ToString::to_string)).chain([id.to_string()]).collect());
+		let items = Query::default().is("workspace", here.as_str());
+		each!(self, Some(here), items, ITEMS_AT_ONCE, |cx, doc: ItemDoc| own.forget_item(cx, doc).await?);
+		let events = Query::default().starting(format!("{here}/"));
+		each!(self, None, events.clone(), AT_ONCE, |cx, doc: EventDoc| {
+			change(cx, doc, |doc| {
+				if let EventBody::RunProgressedEvent(progress) = &mut doc.event.body
+					&& own.has(party_id(&progress.run.holder))
+				{
+					progress.progress.message = GONE.into();
+				}
+				doc.place.take_if(|place| own.has(place.agent_id.as_str()));
+			})
+			.await?;
+		});
+		// A batch that waits is a copy of events. The next attempt makes it again.
+		each!(self, None, events, AT_ONCE, |cx, doc: ConnectionDoc| {
+			let now = cx.now_ms();
+			change(cx, doc, |doc| {
+				if doc.batch.take().is_some() {
+					doc.next_attempt_ms = doc.next_attempt_ms.min(now + ATTEMPT_MS);
+				}
+			})
+			.await?;
+		});
+		Ok(())
+	}
+}
+
+/// Stores the document if this changes it.
+async fn change<D: Doc>(cx: &mut Cx<'_>, mut doc: D, edit: impl FnOnce(&mut D)) -> Result<(), Fault> {
+	let before = serde_json::to_value(&doc).map_err(Fault::internal)?;
+	edit(&mut doc);
+	if serde_json::to_value(&doc).map_err(Fault::internal)? != before {
+		cx.tx.put(&doc).await?;
+	}
+	Ok(())
+}
+
+async fn forget_agent(cx: &mut Cx<'_>, doc: AgentDoc) -> Result<(), Fault> {
+	let nobody = format!("{ERASED}{}", doc.agent.id);
+	if doc.agent.external_id == nobody {
+		return Ok(());
+	}
+	let id = doc.agent.id.clone();
+	cx.archive_agent(doc).await?;
+	let mut doc = cx.agent(&id).await?;
+	let agent = &mut doc.agent;
+	agent.external_id = nobody;
+	agent.name = "Erased agent".into();
+	agent.description = String::new();
+	(agent.capabilities, agent.skills, agent.resources, agent.key_ids) = (vec![], vec![], vec![], vec![]);
+	agent.extensions = Extensions::default();
+	agent.revision = next(agent.revision);
+	agent.updated_at = cx.time();
+	cx.tx.put(&doc).await?;
+	let fields = ["external_id", "name", "description", "capabilities", "skills", "resources", "key_ids", "extensions"];
+	cx.agent_changed(&doc.agent, fields.map(str::to_owned).to_vec()).await
+}
+
+/// The ids of a person, of their agents and of their private runtimes.
+struct Own(BTreeSet<String>);
+
+impl Own {
+	fn has(&self, id: &str) -> bool {
+		self.0.contains(id)
+	}
+
+	fn did(&self, actor: &Actor) -> bool {
+		match actor {
+			Actor::Agent(id) => self.has(id.as_str()),
+			Actor::Member(id) => self.has(id.as_str()),
+			Actor::Runtime(id) => self.has(id.as_str()),
+			Actor::Trigger(_) | Actor::System => false,
+		}
+	}
+
+	/// Removes their text from a work item and all its records. Text of others stays, also in a record
+	/// that both changed.
+	async fn forget_item(&self, cx: &mut Cx<'_>, mut doc: ItemDoc) -> Result<(), Fault> {
+		let id = doc.item.id.clone();
+		let about = || Query::default().is("item", id.as_str());
+		// Guild repeats some of what people say in the records of others.
+		let mut said = BTreeSet::new();
+		let mut results = Vec::new();
+
+		let runs: Vec<RunDoc> = cx.tx.find(about()).await?;
+		for run in runs.iter().map(|doc| &doc.run).filter(|run| self.has(party_id(&run.holder))) {
+			said.extend(run.note.clone());
+			said.extend(run.failure.iter().map(|failure| failure.message.clone()));
+			results.extend(run.result.clone());
+		}
+		let history: Vec<HistoryDoc> = cx.tx.find(about()).await?;
+		said.extend(history.iter().filter(|doc| self.did(&doc.entry.actor)).filter_map(|doc| doc.entry.note.clone()));
+		said.remove("");
+
+		let paused = doc.paused_run.clone();
+		let mut they_paused = false;
+		for run in runs {
+			let mine = self.has(party_id(&run.run.holder));
+			they_paused |= mine && paused.as_ref() == Some(&run.run.id);
+			change(cx, run, |doc| {
+				let run = &mut doc.run;
+				if mine {
+					run.note = None;
+					run.progress.iter_mut().for_each(|progress| progress.message = GONE.into());
+					run.failure.iter_mut().for_each(|failure| failure.message = GONE.into());
+					run.result.iter_mut().for_each(forget_result);
+				}
+				doc.resumed.iter_mut().for_each(|resumed| forget_if_said(&mut resumed.note, &said));
+			})
+			.await?;
+		}
+
+		// Who wrote each field as it is now.
+		let created = self.did(&doc.item.created_by);
+		let mut wrote: BTreeMap<&str, bool> = TEXT.map(|field| (field, created)).into();
+		for entry in history {
+			let mine = self.did(&entry.entry.actor);
+			change(cx, entry, |doc| {
+				forget_if_said(&mut doc.entry.note, &said);
+				let HistoryChange::Edited { field, before, after } = &mut doc.entry.change else { return };
+				let Some(wrote) = wrote.get_mut(field.as_str()) else { return };
+				for (theirs, value) in [(*wrote, before), (mine, after)] {
+					if theirs && !value.is_null() {
+						*value = Value::from(GONE);
+					}
+				}
+				*wrote = mine;
+			})
+			.await?;
+		}
+
+		for ask in cx.tx.find::<AskDoc>(about()).await? {
+			let (asked, answered) =
+				(self.did(&ask.ask.from), ask.ask.answered_by.as_ref().is_some_and(|by| self.has(party_id(by))));
+			change(cx, ask, |doc| {
+				match &mut doc.ask.body {
+					AskBody::Question { text, choices } if asked => {
+						*text = GONE.into();
+						choices.clear();
+					}
+					AskBody::Routing { declined_reason: said_before, .. }
+					| AskBody::Decision { detail: said_before, .. } => forget_if_said(said_before, &said),
+					_ => {}
+				}
+				if let Some(answer) = doc.ask.answer.as_mut().filter(|_| answered) {
+					match answer {
+						Answer::Question { text } => *text = GONE.into(),
+						Answer::Review { feedback: text, .. }
+						| Answer::Routing { note: text, .. }
+						| Answer::Decision { note: text, .. } => text.clear(),
+						Answer::Unknown => {}
+					}
+				}
+			})
+			.await?;
+		}
+		for comment in cx.tx.find::<CommentDoc>(about()).await? {
+			if self.did(&comment.comment.author) {
+				change(cx, comment, |doc| doc.comment.text = GONE.into()).await?;
+			}
+		}
+		for guidance in cx.tx.find::<GuidanceDoc>(about()).await? {
+			if self.did(&guidance.guidance.from) {
+				change(cx, guidance, |doc| doc.guidance.text = GONE.into()).await?;
+			}
+		}
+		for artifact in cx.tx.find::<ArtifactDoc>(about()).await? {
+			if self.did(&artifact.artifact.added_by) {
+				change(cx, artifact, |doc| {
+					let artifact = &mut doc.artifact;
+					artifact.name = GONE.into();
+					artifact.uri = "erased:artifact".into();
+					(artifact.media_type, artifact.sha256, artifact.size_bytes) = (None, None, None);
+					artifact.extensions = Extensions::default();
+				})
+				.await?;
+			}
+		}
+
+		let before = serde_json::to_value(&doc).map_err(Fault::internal)?;
+		let item = &mut doc.item;
+		let theirs = |field: &str| wrote[field];
+		if theirs("title") {
+			item.title = GONE.into();
+		}
+		if theirs("goal") {
+			item.goal = GONE.into();
+		}
+		if theirs("acceptance_criteria") {
+			item.acceptance_criteria.clear();
+		}
+		if theirs("labels") {
+			item.labels.clear();
+		}
+		if theirs("resources") {
+			item.resources.clear();
+		}
+		if theirs("input") {
+			item.input = None;
+		}
+		if theirs("extensions") {
+			item.extensions = Extensions::default();
+		}
+		item.result.iter_mut().filter(|result| results.contains(result)).for_each(forget_result);
+		if let Some(failure) = item.failure.as_mut().filter(|failure| said.contains(&failure.message)) {
+			failure.message = GONE.into();
+		}
+		if let Some(WaitFor::Authorization { reason, url }) = item.waiting_for.as_mut().filter(|_| they_paused) {
+			*reason = GONE.into();
+			*url = None;
+		}
+		doc.back.iter_mut().for_each(|back| forget_if_said(&mut back.declined_reason, &said));
+		doc.continuations.retain(|holder, _| !self.has(holder));
+		doc.place.take_if(|place| self.has(place.agent_id.as_str()));
+		let after = serde_json::to_value(&doc).map_err(Fault::internal)?;
+		if after == before {
+			return Ok(());
+		}
+		doc.item.revision = next(doc.item.revision);
+		doc.item.updated_at = cx.time();
+		cx.tx.put(&doc).await?;
+		let fields = TEXT.into_iter().chain(["result", "failure", "waiting_for"]);
+		let fields = fields.filter(|field| before["item"].get(field) != after["item"].get(field));
+		let fields: Vec<String> = fields.map(str::to_owned).collect();
+		if !fields.is_empty() {
+			// The history keeps no entry, because it would hold the old text.
+			let notice = WorkUpdated { work_item: Cx::state_of(&doc.item), fields };
+			cx.emit_about(&doc, EventBody::WorkItemUpdated(notice)).await?;
+		}
+		Ok(())
+	}
+}
+
+fn forget_result(result: &mut Submission) {
+	*result = Submission { summary: GONE.into(), output: None };
+}
+
+fn forget_if_said(text: &mut Option<String>, said: &BTreeSet<String>) {
+	text.take_if(|text| said.contains(text));
+}
+
+/// Every erasure that this database knows, oldest first. A backup may be older than some of them.
+pub async fn list(app: &App) -> Result<Vec<Erasure>, String> {
+	let read = async { app.store.begin().await?.find::<ErasureDoc>(Query::default()).await };
+	let docs = in_time(read).await.map_err(|fault| format!("the erasures cannot be read: {fault:?}"))?;
+	Ok(docs.into_iter().map(|doc| doc.erasure).collect())
+}
+
+/// Repeats erasures on a restored database. Returns what a person has to look at.
+pub async fn apply(app: &Shared, erasures: Vec<Erasure>) -> Result<Vec<String>, String> {
+	let mut notes = vec![];
+	for erasure in erasures {
+		let note = repeat(app, &erasure).await;
+		notes.extend(note.map_err(|fault| format!("{} is not finished, so do it again: {fault:?}", erasure.id))?);
+	}
+	Ok(notes)
+}
+
+async fn repeat(app: &Shared, erasure: &Erasure) -> Result<Option<String>, Fault> {
+	let job = Job { app, erasure, subject: None };
+	let here = &erasure.workspace_id;
+	let there = step!(job, None, |cx| Ok(cx.tx.get::<WorkspaceDoc>(here.as_str()).await?.is_some()))?;
+	let note = step!(job, there.then_some(here), |cx| begin_again(cx, erasure, there).await)?;
+	while !go_through(app, erasure.id.as_str()).await? {
+		tokio::time::sleep(LOOK).await;
+	}
+	Ok(note)
+}
+
+async fn begin_again(cx: &mut Cx<'_>, erasure: &Erasure, there: bool) -> Result<Option<String>, Fault> {
+	let doc = member(cx, &erasure.workspace_id, &erasure.member_id).await?;
+	let erasure = Erasure { state: ErasureState::Running, completed_at: None, ..erasure.clone() };
+	let known: Option<ErasureDoc> = cx.tx.get(erasure.id.as_str()).await?;
+	let Some(mut doc) = doc.filter(|_| there) else {
+		let subject = known.and_then(|doc| doc.subject);
+		cx.tx.put(&ErasureDoc { erasure, subject, looked: false }).await?;
+		return Ok(None);
+	};
+	let mut note = None;
+	if doc.member.active && !erasure.erase_workspace {
+		let everyone = Query::default().is("workspace", erasure.workspace_id.as_str());
+		let members: Vec<MemberDoc> = cx.tx.find(everyone).await?;
+		let others = members.into_iter().filter(|other| other.member.active && other.member.id != erasure.member_id);
+		// Someone took over before the person was removed, but this backup is older than that.
+		let successor = others.max_by_key(|other| other.member.role);
+		if let Some(mut other) = successor.clone().filter(|other| other.member.role != Role::Owner)
+			&& doc.member.role == Role::Owner
+		{
+			other.member.role = Role::Owner;
+			other.member.revision = next(other.member.revision);
+			cx.tx.put(&other).await?;
+			member_changed(cx, &other.member, &["role"]).await?;
+			note = Some(format!("{} is now an owner of {}", other.member.id, erasure.workspace_id));
+		}
+		match successor {
+			Some(other) => leave(cx, doc, Some(other.member.id)).await?,
+			None => {
+				note = Some(format!("{} has no active member", erasure.workspace_id));
+				leave(cx, doc.clone(), Some(doc.member.id)).await?;
+			}
+		}
+		doc = member(cx, &erasure.workspace_id, &erasure.member_id).await?.ok_or_else(not_found)?;
+	}
+	let subject = known.and_then(|doc| doc.subject);
+	begin(cx, &erasure, doc).await?;
+	// The backup was made in the middle of this erasure.
+	if let Some(subject) = subject {
+		cx.tx.put(&ErasureDoc { erasure, subject: Some(subject), looked: false }).await?;
+	}
+	Ok(note)
+}

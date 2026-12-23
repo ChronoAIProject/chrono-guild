@@ -2,10 +2,11 @@
 
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
 
-use clap::{Args, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use guild_service::{
 	app::{App, PushPolicy},
 	auth::Identity,
+	erasure,
 	keys::{Documents, Keys},
 	kms::{GcpKms, KeyProvider, Local},
 	nyxid::{self, NyxId},
@@ -115,7 +116,48 @@ impl Show {
 	}
 }
 
+#[derive(Subcommand)]
+pub enum Erasures {
+	/// Print every erasure, one JSON object on each line. It holds ids and times, no names and no text.
+	Export(Box<Stored>),
+	/// Read what `export` printed and do each erasure again. Do this before a restored database serves.
+	Apply(Box<Stored>),
+}
+
+impl Erasures {
+	pub async fn run(self) -> Result<(), String> {
+		match self {
+			Self::Export(stored) => {
+				for erasure in erasure::list(&stored.app().await?).await? {
+					println!("{}", serde_json::to_string(&erasure).map_err(|why| why.to_string())?);
+				}
+			}
+			Self::Apply(stored) => {
+				let lines = std::io::stdin().lines().collect::<Result<Vec<_>, _>>().map_err(|why| why.to_string())?;
+				let lines = lines.iter().filter(|line| !line.trim().is_empty()).enumerate();
+				let read = lines.map(|(n, line)| {
+					serde_json::from_str(line).map_err(|why| format!("erasure {} cannot be read: {why}", n + 1))
+				});
+				let erasures = read.collect::<Result<Vec<_>, _>>()?;
+				let count = erasures.len();
+				for note in erasure::apply(&stored.app().await?.into(), erasures).await? {
+					println!("{note}");
+				}
+				println!("erasures repeated: {count}");
+			}
+		}
+		Ok(())
+	}
+}
+
 impl Stored {
+	/// For a command that changes documents and serves no request.
+	async fn app(self) -> Result<App, String> {
+		let (keys, store) = self.open().await?;
+		keys.load(&store).await?;
+		Ok(App::new(store, Identity::Nobody, keys, PushPolicy::Public))
+	}
+
 	async fn open(self) -> Result<(Keys, Store), String> {
 		let ring = Arc::default();
 		let store = Store::mongodb(&self.mongodb_url, self.mongodb_database.as_deref(), Arc::clone(&ring)).await?;

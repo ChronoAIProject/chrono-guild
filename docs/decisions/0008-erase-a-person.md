@@ -1,6 +1,6 @@
 # 8. Erase a person's data
 
-**Status.** Accepted. Deletion by age is built, and the erasure is not. It must be built before the first production use.
+**Status.** Accepted and built.
 
 **The problem.** Guild keeps every event and has no deletion. A person can still have the right to have their data removed. The history of the others must stay whole.
 
@@ -19,6 +19,8 @@
 | Events | Unchanged, except the short message in `run.progressed`, which is removed with the results. No id, position or type changes |
 | Audit records | The subject id is replaced by the member id |
 | Stored responses for `Idempotency-Key` | Gone after 7 days in any case |
+| Inbox entries of the person | Deleted |
+| Private runtimes of the person | Disconnected from the workspace. When the person is active in no other workspace, they are archived and lose their name, owner, address and secrets |
 | Backups | They end by their own time limit. The erasure is applied again after a restore |
 
 What products already received by push stays with them. The erasure sends `member.updated`, so a product can remove its own copy.
@@ -38,4 +40,6 @@ A background job deletes what is older. It never deletes an event that a connect
 
 **The time limit.** An erasure is complete within 30 days after the administrator asked for it, also in the backups. Guild erases the records at once. A backup from before ends within its 30 days, and the erasure is applied again after a restore.
 
-**Until it is built.** Guild is not ready to hold the data of people who can ask for its removal.
+**The last person.** An erasure must not leave a workspace without an owner. If others are active, one of them becomes an owner first. If nobody else is active, as in a personal workspace, the erasure takes the whole workspace with it. The administrator must ask for that by name, so that nobody loses a workspace by surprise.
+
+**After a restore.** Guild exports a list of all erasures with ids only. A restored database must not serve before the list was applied to it.

@@ -437,11 +437,17 @@ impl Guild {
 		self.command(&["keys"]).await
 	}
 
-	/// Runs a command that ends, with the settings of the replicas. Returns whether it went well, and its text.
-	pub async fn command(&self, words: &[&str]) -> Outcome<(bool, String)> {
+	/// A command that works on the database, with the settings of the replicas.
+	pub fn stored_command(&self, words: &[&str]) -> Command {
 		let mut command = Command::new(env!("CARGO_BIN_EXE_guild"));
 		command.args(words).args(["--mongodb-database", &self.database]).env("GUILD_MONGODB_URL", mongodb_url());
-		let output = command.envs(self.settings.iter().map(|(name, value)| (name, value))).output().await?;
+		command.envs(self.settings.iter().map(|(name, value)| (name, value)));
+		command
+	}
+
+	/// Runs a command that ends. Returns whether it went well, and its text.
+	pub async fn command(&self, words: &[&str]) -> Outcome<(bool, String)> {
+		let output = self.stored_command(words).output().await?;
 		Ok((output.status.success(), String::from_utf8(output.stdout)?))
 	}
 

@@ -43,7 +43,7 @@ pub struct MongoTx {
 const INDEXES: &[(&str, &[&str])] = &[
 	("members", &["workspace", "id", "subject", INDEX_VERSION]),
 	("runtimes", &["for", INDEX_VERSION, SEALED]),
-	("replays", &[SEALED]),
+	("replays", &[SEALED, "workspace", "by"]),
 	("connections", &["runtime", "deliver", "open", "retry", "stream"]),
 	("agents", &["workspace", "runtime", "external", "owner"]),
 	("departments", &["workspace", "member"]),
@@ -79,7 +79,8 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("history", &["item"]),
 	("events", &["workspace"]),
 	("audit", &["workspace", "outside"]),
-	("identity_clears", &["unfinished", "recent"]),
+	("identity_clears", &["unfinished", "recent", "user"]),
+	("erasures", &["unfinished", "of"]),
 ];
 
 impl Mongo {
@@ -156,6 +157,18 @@ impl MongoTx {
 
 	pub async fn count(&mut self, name: &str, query: &Query) -> Result<u64, Fault> {
 		self.table(name).count_documents(filter(query)).session(&mut self.session).await.map_err(fault)
+	}
+
+	pub async fn keys(&mut self, name: &str, query: &Query) -> Result<Vec<String>, Fault> {
+		let limit = query.limit.map_or(0, |n| n as i64);
+		let table = self.table(name);
+		let find = table.find(filter(query)).projection(doc! { "_id": 1 }).sort(doc! { "_id": 1 }).limit(limit);
+		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
+		let mut keys = Vec::new();
+		while let Some(found) = cursor.next(&mut self.session).await {
+			keys.push(found.map_err(fault)?.get_str("_id").map_err(Fault::internal)?.to_owned());
+		}
+		Ok(keys)
 	}
 
 	pub async fn find(&mut self, name: &str, query: &Query) -> Result<Vec<(String, String)>, Fault> {

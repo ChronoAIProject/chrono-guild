@@ -8778,6 +8778,221 @@
         }
       }
     },
+    "/v1/admin/erasures": {
+      "post": {
+        "operationId": "createErasure",
+        "tags": [
+          "Service"
+        ],
+        "summary": "Erase a person from a workspace",
+        "description": "The person must have been removed from the workspace first. If nobody else is active in it, only the whole workspace can be erased, with `erase_workspace`. A person who was erased before gets the same erasure again. It works on after the answer, so read it until `state` is `done`. Platform administrators. Must be signed in as a person.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Makes a repeat safe. The same key and request return the first response for 7 days.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erasure"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "428": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`precondition_required`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateErasure"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listErasures",
+        "tags": [
+          "Service"
+        ],
+        "summary": "List erasures, newest first",
+        "description": "Platform administrators.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErasurePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/admin/erasures/{erasure_id}": {
+      "get": {
+        "operationId": "getErasure",
+        "tags": [
+          "Service"
+        ],
+        "summary": "Read an erasure",
+        "description": "Platform administrators.",
+        "parameters": [
+          {
+            "name": "erasure_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erasure"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "getHealth",
@@ -17502,6 +17717,134 @@
           }
         ],
         "description": "What to forget from NyxID, on every replica."
+      },
+      "Erasure": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ErasureId"
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          },
+          "member_id": {
+            "$ref": "#/components/schemas/MemberId"
+          },
+          "erase_text": {
+            "type": "boolean"
+          },
+          "erase_workspace": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ErasureState"
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "member_id",
+          "erase_text",
+          "erase_workspace",
+          "state",
+          "created_at"
+        ],
+        "description": "One erasure. It holds no name and no text, so it can be kept to repeat the erasure on a restored\nbackup."
+      },
+      "ErasureId": {
+        "type": "string",
+        "description": "Identifies one erasure of a person or a workspace.",
+        "pattern": "^ers_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "ErasureState": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "done"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "running",
+            "description": "Nobody can enter as this person any more. Guild still goes through the older records."
+          }
+        ]
+      },
+      "CreateErasure": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspace_id": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          },
+          "member": {
+            "type": "string",
+            "description": "Their NyxID subject id or their member id. Only the member id still works after the erasure.",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "erase_text": {
+            "type": "boolean",
+            "description": "Also removes the text that the person and their agents wrote. That text belongs to the owner of the\nworkspace, so it stays without this.",
+            "default": false
+          },
+          "erase_workspace": {
+            "type": "boolean",
+            "description": "Erases the whole workspace with all its work. It is needed when nobody else is active in the\nworkspace, and refused when someone is.",
+            "default": false
+          }
+        },
+        "required": [
+          "workspace_id",
+          "member"
+        ],
+        "description": "Asks Guild to remove who a person was from one workspace."
+      },
+      "ErasurePage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Erasure"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace position read before this page. Stream events after it to miss nothing."
+          }
+        },
+        "required": [
+          "items"
+        ]
       },
       "Readiness": {
         "type": "object",

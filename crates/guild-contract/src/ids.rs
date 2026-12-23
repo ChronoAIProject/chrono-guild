@@ -98,4 +98,5 @@ ids! {
 	InboxEntryId "inb" "Identifies an entry in one member's inbox.";
 	StreamId "str" "Identifies one opened runtime event stream.";
 	AuditId "aud" "Identifies an audit record.";
+	ErasureId "ers" "Identifies one erasure of a person or a workspace.";
 }

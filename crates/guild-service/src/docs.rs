@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use guild_contract::{
 	ask::{Ask, AskBody, AskState},
 	common::*,
+	erasure::{Erasure, ErasureState},
 	event::Event,
 	identity::ClearIdentity,
 	ids::*,
@@ -87,6 +88,9 @@ macro_rules! docs {
 			}
 		}
 	)*
+		/// The name of every kind that is stored, so that a new kind is never forgotten.
+		pub const KINDS: &[&str] = &[$($name),*];
+
 		/// Does this for every kind that is stored sealed, so that a new kind is never forgotten.
 		pub async fn each_sealed_kind(work: &impl crate::bodies::EachKind) -> Result<(), crate::fault::Fault> {
 			$(if !$doc::PLAIN {
@@ -400,6 +404,11 @@ pub struct ReplayDoc {
 	pub sealed_body: String,
 	pub run_id: Option<(WorkspaceId, RunId)>,
 	pub created_ms: i64,
+	/// Where the request was made, and a hash of who made it. An erasure finds it by these.
+	#[serde(default)]
+	pub workspace_id: Option<WorkspaceId>,
+	#[serde(default)]
+	pub by: Option<String>,
 }
 
 /// The one record of outages that all replicas share.
@@ -467,6 +476,15 @@ pub struct ClearDoc {
 	pub received_ms: i64,
 	/// The shared cache no longer has it.
 	pub done: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ErasureDoc {
+	pub erasure: Erasure,
+	/// Who it is, as long as that is needed to find the rest.
+	pub subject: Option<String>,
+	/// It went through everything once.
+	pub looked: bool,
 }
 
 const CLEAR_KEPT_MS: i64 = 7 * 24 * 3_600_000;
@@ -650,7 +668,9 @@ docs! {
 	// Its only text is sealed on its own.
 	ReplayDoc "replays" plain, |d| d.key.clone(), [
 		"sealed" => [data_key(&d.sealed_body)],
-		"expires" => [Scalar::Time(d.created_ms + REPLAY_MS)]
+		"expires" => [Scalar::Time(d.created_ms + REPLAY_MS)],
+		"workspace" => d.workspace_id.as_ref().map(|id| id.as_str()),
+		"by" => d.by.as_deref()
 	];
 	OutageDoc "outages" plain, |_d| Self::KEY.to_owned(), [];
 	KeptDoc "kept" plain, |d| d.workspace_id.to_string(), [];
@@ -661,6 +681,11 @@ docs! {
 		"unfinished" => (!d.done).then_some(1),
 		// Negative, so that `at_most` finds the newest.
 		"recent" => (d.clear == ClearIdentity::Everything).then_some(-d.received_ms),
-		"expires" => d.done.then_some(Scalar::Time(d.received_ms + CLEAR_KEPT_MS))
+		"expires" => d.done.then_some(Scalar::Time(d.received_ms + CLEAR_KEPT_MS)),
+		"user" => match &d.clear { ClearIdentity::User(user) => Some(user.0.as_str()), _ => None }
+	];
+	ErasureDoc "erasures", |d| d.erasure.id.to_string(), [
+		"unfinished" => (d.erasure.state != ErasureState::Done).then_some(1),
+		"of" => [within(&d.erasure.workspace_id, &d.erasure.member_id)]
 	];
 }

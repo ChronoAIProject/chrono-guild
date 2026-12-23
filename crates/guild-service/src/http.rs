@@ -28,7 +28,7 @@ use crate::{
 	auth::Caller,
 	cx::{Call, Cx, Reply},
 	docs::*,
-	events,
+	erasure, events,
 	fault::{Fault, no_database, refuse, unavailable},
 	identity, inbox, messages, org, plan,
 	streams::{self, Opening, Place},
@@ -135,6 +135,9 @@ operations! {
 	"acknowledgeEvents" => events::acknowledge_events,
 	"clearIdentity" => identity::clear_identity,
 	"receiveIdentityEvent" => identity::receive_identity_event,
+	"createErasure" => erasure::create_erasure,
+	"listErasures" => erasure::list_erasures,
+	"getErasure" => erasure::get_erasure,
 	"getHealth" => health,
 	"getReadiness" => readiness,
 }
@@ -434,6 +437,7 @@ async fn remember(
 	body: Option<&str>,
 	run_id: Option<(WorkspaceId, RunId)>,
 ) -> Result<(), Fault> {
+	let call = cx.call();
 	let doc = ReplayDoc {
 		key: replay.key.clone(),
 		fingerprint: replay.fingerprint.clone(),
@@ -441,6 +445,11 @@ async fn remember(
 		sealed_body: cx.app.keys.seal::<ReplayDoc>(&replay.key, body.unwrap_or_default())?,
 		run_id,
 		created_ms: cx.now_ms(),
+		workspace_id: match call.path.get("workspace_id") {
+			Some(id) => WorkspaceId::try_from(id.clone()).ok(),
+			None => (call.operation.id == "createWorkspace" && status < 300).then(|| cx.workspace_id()),
+		},
+		by: Some(erasure::by(&call.caller.subject)),
 	};
 	cx.tx.put(&doc).await
 }
@@ -472,7 +481,8 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 	let workspace_id = call.path.get("workspace_id").and_then(|id| WorkspaceId::try_from(id.clone()).ok());
 	let names =
 		["subject", "external_id", "agent_id", "runtime_id", "department_id", "ask_id", "work_item_id", "workspace_id"];
-	let target = names.iter().find_map(|name| call.path.get(*name)).cloned().unwrap_or_default();
+	let target = names.iter().find_map(|name| call.path.get(*name)).cloned();
+	let target = target.or_else(|| cx.target.clone()).unwrap_or_default();
 	let record = AuditRecord {
 		// A second run of the same request replaces the record of the first.
 		id: call.audit_id.clone(),
@@ -544,6 +554,9 @@ mod tests {
 	/// Served although the core profile does not ask for them.
 	const BEYOND_CORE: &[&str] = &[
 		"clearIdentity",
+		"createErasure",
+		"listErasures",
+		"getErasure",
 		"seekConnection",
 		"listEvents",
 		"streamEvents",

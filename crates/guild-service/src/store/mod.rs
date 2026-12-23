@@ -238,6 +238,14 @@ impl Tx {
 		found.into_values().skip(skipped).take(limit).map(decode).collect()
 	}
 
+	/// The keys alone, of stored documents. It opens none, so it also finds one that cannot be opened.
+	pub async fn keys(&mut self, kind: &str, query: &Query) -> Result<Vec<String>, Fault> {
+		match &mut self.backend {
+			Backend::Memory(tx) => Ok(tx.find(kind, query).into_iter().map(|(key, _)| key).collect()),
+			Backend::Mongo(tx) => tx.keys(kind, query).await,
+		}
+	}
+
 	/// How many are stored, without what this transaction wrote.
 	pub async fn count<D: Doc>(&mut self, query: Query) -> Result<u64, Fault> {
 		match &mut self.backend {
@@ -266,6 +274,11 @@ impl Tx {
 	pub fn delete<D: Doc>(&mut self, key: &str) {
 		self.wrote_together |= D::TOGETHER;
 		self.written.entry(D::NAME).or_default().insert(key.to_owned(), None);
+	}
+
+	/// Deletes a document of any kind. This is for a workspace that is gone already.
+	pub fn remove(&mut self, kind: &'static str, key: String) {
+		self.written.entry(kind).or_default().insert(key, None);
 	}
 
 	/// The JSON of any document, for a person who has to look at one.
