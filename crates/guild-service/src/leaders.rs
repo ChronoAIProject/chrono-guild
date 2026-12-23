@@ -1,4 +1,5 @@
-//! What the leader of a department does: chooses who works, reviews, and decides.
+//! What the leader of a department does: chooses who works, reviews, and decides. The coordinator of the
+//! workspace chooses who does the work that is in no department.
 
 use guild_contract::{ask::*, common::*, error::ErrorCode, ids::*, lifecycle::*, org::*, runtime::*, work::*};
 
@@ -9,6 +10,22 @@ use crate::{
 	store::Query,
 	work::passes,
 };
+
+/// Who chooses again when nobody does the work.
+pub enum Router {
+	Department(DepartmentId),
+	Coordinator(AgentId),
+}
+
+impl Router {
+	/// Whom the work is given to while it waits for the choice.
+	pub fn assignee(&self) -> Option<Assignee> {
+		match self {
+			Self::Department(id) => Some(Assignee::Department(id.clone())),
+			Self::Coordinator(_) => None,
+		}
+	}
+}
 
 impl Cx<'_> {
 	pub async fn leader_of(&mut self, item: &WorkItem) -> Result<Option<Party>, Fault> {
@@ -45,7 +62,7 @@ impl Cx<'_> {
 	}
 
 	/// Asks who should do the work. Settling calls this when nothing else holds it.
-	pub async fn ask_for_worker(&mut self, doc: &mut ItemDoc, department: &DepartmentId) -> Result<(), Fault> {
+	pub async fn ask_for_worker(&mut self, doc: &mut ItemDoc, router: Router) -> Result<(), Fault> {
 		// A replica that does not know this field yet may have dropped it.
 		let asks: Vec<AskDoc> = self.tx.find(Query::default().is("item", doc.item.id.as_str())).await?;
 		let open = |ask: &&AskDoc| ask.ask.state == AskState::Open && matches!(ask.ask.body, AskBody::Routing { .. });
@@ -53,7 +70,10 @@ impl Cx<'_> {
 			doc.route_ask = Some(ask.ask.id.clone());
 			return self.tx.put(doc).await;
 		}
-		let leader = self.department(department).await?.department.leader;
+		let leader = match router {
+			Router::Department(id) => self.department(&id).await?.department.leader,
+			Router::Coordinator(id) => Party::Agent(id),
+		};
 		let (to, escalated_from) = if self.can_lead(doc, &leader).await? {
 			(leader, None)
 		} else {
@@ -75,20 +95,36 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	/// The department that must find someone else, if it can.
-	pub async fn department_for(&mut self, item: &WorkItem) -> Result<Option<Assignee>, Fault> {
-		let Some(id) = &item.department_id else { return Ok(None) };
-		let active = self.department(id).await?.department.state == Lifecycle::Active;
-		Ok(active.then(|| Assignee::Department(id.clone())))
+	/// Whoever must find someone else, if there is anyone: the department, else the coordinator.
+	pub async fn router_for(&mut self, item: &WorkItem) -> Result<Option<Router>, Fault> {
+		if let Some(id) = &item.department_id
+			&& self.department(id).await?.department.state == Lifecycle::Active
+		{
+			return Ok(Some(Router::Department(id.clone())));
+		}
+		Ok(self.workspace().workspace.coordinator.clone().map(Router::Coordinator))
 	}
 
-	/// Nobody does the queued work, so a leader chooses someone else. Without one, a person decides.
+	/// Whoever must say now who does the work.
+	pub async fn led(&mut self, doc: &ItemDoc) -> Result<Option<Router>, Fault> {
+		match &doc.item.assignee {
+			None => Ok(self.workspace().workspace.coordinator.clone().map(Router::Coordinator)),
+			Some(Assignee::Department(id)) => {
+				let led = doc.back.is_some() || self.department(id).await?.department.routing == Routing::Leader;
+				Ok(led.then(|| Router::Department(id.clone())))
+			}
+			Some(_) => Ok(None),
+		}
+	}
+
+	/// Nobody does the queued work, so a leader or the coordinator chooses someone else. Without
+	/// one, a person decides.
 	pub async fn send_back(&mut self, doc: &mut ItemDoc, back: Back) -> Result<(), Fault> {
 		let (cause, reason) = match back.declined_reason {
 			Some(_) => (Cause::Declined, StopReason::Declined),
 			None => (Cause::Unclaimed, StopReason::Unclaimed),
 		};
-		let Some(department) = self.department_for(&doc.item).await? else {
+		let Some(router) = self.router_for(&doc.item).await? else {
 			return self.stop(doc, cause, reason, back.declined_reason).await;
 		};
 		doc.item.returns += 1;
@@ -96,7 +132,7 @@ impl Cx<'_> {
 		let note = back.declined_reason.clone();
 		// Whoever gave the work still answers for whom it starts.
 		let given_by = doc.given_by.take();
-		self.set_assignee(doc, Some(department)).await?;
+		self.set_assignee(doc, router.assignee()).await?;
 		(doc.given_by, doc.back) = (given_by, Some(back));
 		if most.is_some_and(|most| doc.item.returns >= most.saturating_mul(1 + passes(doc, StopReason::Returns))) {
 			return self.stop(doc, Cause::LimitReached, StopReason::Returns, note).await;
@@ -118,10 +154,9 @@ impl Cx<'_> {
 		if doc.item.status != Status::Queued {
 			return Err(refuse(ErrorCode::InvalidState, "The work item is not in the queue.").current(doc.item.status));
 		}
-		let assignee = match assignee {
-			Party::Agent(id) => Assignee::Agent(id),
-			Party::Member(id) => Assignee::Member(id),
-		};
+		if matches!(assignee, Assignee::Department(_)) && doc.item.assignee.is_some() {
+			return Err(Fault::field("/answer/assignee/type", "must not be `department`, because the work is in one"));
+		}
 		self.may_give_as(who, doc, &assignee, "/answer/assignee/id").await?;
 		self.add_usage(doc, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
@@ -129,6 +164,31 @@ impl Cx<'_> {
 		doc.route_ask = None;
 		self.give(doc, Some(assignee), note).await?;
 		Ok(ask.ask)
+	}
+
+	/// The workspace had this coordinator and has another one now, or none. What the old one was asked as the
+	/// coordinator goes to the new one, or to the escalation contact.
+	pub async fn new_coordinator(&mut self, old: &AgentId) -> Result<(), Fault> {
+		let another = self.workspace().workspace.coordinator.is_some();
+		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", old.as_str())).await? {
+			let mut doc = self.item(&ask.ask.work_item_id).await?;
+			match ask.ask.body {
+				AskBody::Routing { .. } if doc.item.assignee.is_none() => {}
+				// It stood in for a leader.
+				AskBody::Review { .. } if ask.ask.escalated_from.is_some() => {}
+				_ => continue,
+			}
+			if !another {
+				self.escalate(ask).await?;
+			} else if matches!(ask.ask.body, AskBody::Review { .. }) {
+				self.replace_reviewer(&mut doc).await?;
+			} else {
+				self.withdraw_route(&mut doc).await?;
+				self.tx.put(&doc).await?;
+				self.recheck.insert(crate::store::Doc::key(&doc));
+			}
+		}
+		Ok(())
 	}
 
 	/// The department has another leader or another way to route. Whoever leads it now is asked, and sees

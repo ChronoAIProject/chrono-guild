@@ -95,6 +95,10 @@ impl Cx<'_> {
 		doc.agent.updated_at = self.time();
 		self.tx.put(&doc).await?;
 		self.agent_changed(&doc.agent, vec!["state".into()]).await?;
+		if self.workspace().workspace.coordinator.as_ref() == Some(&doc.agent.id) {
+			self.change_workspace().workspace.coordinator = None;
+			workspace_changed(self, &["coordinator"]).await?;
+		}
 		self.orphan(doc.agent.id.as_str(), "The agent was archived.").await
 	}
 
@@ -132,8 +136,9 @@ impl Cx<'_> {
 
 	pub async fn take_away(&mut self, items: Vec<ItemDoc>, why: &str) -> Result<(), Fault> {
 		for mut item in items {
-			item.item.assignee = self.department_for(&item.item).await?;
-			if item.item.assignee.is_some() {
+			let router = self.router_for(&item.item).await?;
+			item.item.assignee = router.as_ref().and_then(|router| router.assignee());
+			if router.is_some() {
 				item.back = Some(Back { declined_reason: None, unclaimed: true });
 			} else {
 				item.assignee_gone = true;
@@ -297,6 +302,7 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		key_prefix: wanted.key_prefix,
 		state: Lifecycle::Active,
 		escalation_contact: member.id.clone(),
+		coordinator: None,
 		spend_unit: wanted.spend_unit.unwrap_or_else(|| "usd".into()),
 		limits: wanted.limits,
 		organization_access,
@@ -386,10 +392,21 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	{
 		return Err(Fault::field("/escalation_contact", "is not an active agent or member of this workspace"));
 	}
+	if let Some(Some(id)) = &wanted.coordinator {
+		if !wanted.coordinator_reads_all {
+			let why = "must be true, because the coordinator can read all work of the workspace";
+			return Err(Fault::field("/coordinator_reads_all", why));
+		}
+		let found: Option<AgentDoc> = cx.tx.get(&within(&cx.workspace_id(), id)).await?;
+		if found.is_none_or(|doc| doc.agent.state != AgentState::Active) {
+			return Err(Fault::field("/coordinator", "is not an active agent of this workspace"));
+		}
+	}
 	access_of(&cx.workspace().workspace.owner, wanted.organization_access)?;
+	let had = cx.workspace().workspace.coordinator.clone();
 	let mut changed = cx.workspace().workspace.clone();
 	let access = wanted.organization_access.filter(|new| Some(*new) != changed.organization_access);
-	let mut fields = take!(wanted into changed, name escalation_contact limits state extensions);
+	let mut fields = take!(wanted into changed, name escalation_contact coordinator limits state extensions);
 	if access.is_some() {
 		changed.organization_access = access;
 		fields.push("organization_access");
@@ -409,7 +426,12 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		if wanted.state == Some(Lifecycle::Archived) {
 			end_all(cx).await?;
 		}
-		if fields.contains(&"limits") {
+		if fields.contains(&"coordinator")
+			&& let Some(old) = had
+		{
+			cx.new_coordinator(&old).await?;
+		}
+		if fields.contains(&"limits") || fields.contains(&"coordinator") {
 			cx.look_at_queue_again().await?;
 		}
 	}

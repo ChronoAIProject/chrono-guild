@@ -74,6 +74,9 @@ pub struct Workspace {
 	pub state: Lifecycle,
 	/// The person who decides when a limit stops work and nobody closer can.
 	pub escalation_contact: MemberId,
+	/// The agent that says who does work without an assignee, and that may read all work here.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub coordinator: Option<AgentId>,
 	/// The unit that `spend_micros` counts in millionths, for example `usd`. Never changes.
 	pub spend_unit: String,
 	pub limits: WorkspaceLimits,
@@ -155,13 +158,20 @@ pub struct PeriodLimit {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
-#[schemars(transform = only_null(""))]
+#[schemars(transform = only_null("coordinator"))]
 pub struct UpdateWorkspace {
 	#[schemars(length(min = 1, max = 100))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub escalation_contact: Option<MemberId>,
+	/// Null for no coordinator. An agent needs `coordinator_reads_all` in the same request.
+	#[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+	pub coordinator: Option<Option<AgentId>>,
+	/// Must be true to appoint a coordinator. It says that whoever appoints knows that the agent, and with it the
+	/// product that runs it, can then read all work of the workspace.
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	pub coordinator_reads_all: bool,
 	/// Replaces all limits.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub limits: Option<WorkspaceLimits>,

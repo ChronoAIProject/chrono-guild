@@ -73,7 +73,7 @@ An agent has one lasting identity and no credentials in Guild. Work, comments an
 
 The directory of a workspace shows each agent's name, description and owner to every member and every connected runtime. So a product must register only agents that their owner chose to share with that workspace. [Rule W16](workers.md#connect) says how.
 
-Without `workspace_read`, an agent sees only work that it created or that it is or was part of. Only its owner or an admin can move it to another runtime, and they must be signed in.
+Without `workspace_read`, an agent sees only work that it created or that it is or was part of. The [coordinator](coordination.md#the-coordinator) is the exception and reads all work, so appoint only an agent whose product may read everything in the workspace. It stays the coordinator when it moves to another runtime. Only its owner or an admin can move it to another runtime, and they must be signed in.
 
 ## What needs a person
 

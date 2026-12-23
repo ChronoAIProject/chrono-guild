@@ -272,7 +272,7 @@ fn offered(task: &Task) -> Vec<Value> {
 		Task::Answer(AskKind::Routing) => tools.push(tool(
 			"route",
 			"Choose who does the work.",
-			json!({ "to": text("An id that begins with `agt_` or `mem_`"), "note": text("What they should know") }),
+			json!({ "to": text(who), "note": text("What they should know") }),
 			&["to"],
 		)),
 	}
@@ -388,7 +388,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 		}
 		"route" => {
 			let note = given(f.note, "").unwrap_or_default();
-			desk.decide(Decision::Answer(Answer::Routing { assignee: party(f.to)?, note }))
+			desk.decide(Decision::Answer(Answer::Routing { assignee: assignee(f.to)?, note }))
 		}
 		"ask" => {
 			let body = &CreateAsk {

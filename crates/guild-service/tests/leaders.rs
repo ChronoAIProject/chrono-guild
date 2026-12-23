@@ -73,6 +73,10 @@ fn route(reason: Option<&str>, unclaimed: bool) -> AskBody {
 }
 
 async fn name(office: &Office, caller: &Client, ask: &Ask, assignee: Party) -> Result<Ask, Error> {
+	let assignee = match assignee {
+		Party::Agent(id) => Assignee::Agent(id),
+		Party::Member(id) => Assignee::Member(id),
+	};
 	let answer = Answer::Routing { assignee, note: "You know this best".into() };
 	caller.answer_ask(&office.workspace.id, &ask.id, &AnswerAsk { answer, usage: None }, &random()).await
 }

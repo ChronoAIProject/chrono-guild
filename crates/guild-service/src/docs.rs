@@ -299,7 +299,7 @@ pub struct ItemDoc {
 	pub label_marks: Option<Vec<String>>,
 }
 
-/// How a work item came back to its department.
+/// How a work item came back to its department, or to the coordinator.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Back {
 	pub declined_reason: Option<String>,

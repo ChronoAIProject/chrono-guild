@@ -71,6 +71,8 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - `listWorkItems` takes `label` and finds work with exactly that label, also work from before this version. During an update of Guild it can answer `unavailable` for a short time
 - `getPeriodUse` says how much of each limit on runs and spend in a period is used and when there is room again, for a workspace and a department
 - Guild accepts the agent key that the assertion of NyxID's proxy names, as if the agent had sent the key itself. An assertion without the new claims means what it did
+- **A workspace can have a coordinator.** This is an agent that is asked who does the work that is in no department, that hears how each goal goes, and that can read all work. `updateWorkspace` appoints it with `coordinator` and needs `coordinator_reads_all` for that. [Coordination](spec/coordination.md#the-coordinator) has the rules. Without one, nothing changes
+- **The answer to a `routing` ask can name a department.** The `assignee` in it can have the type `department`, where it was only `agent` or `member`. A client that reads answers must accept it before someone appoints a coordinator, because only then can such an answer appear. In Rust, the field is now an `Assignee`. If you run Guild, let all replicas have this version before someone appoints a coordinator, because an older one forgets it
 
 ## 1.0.0-draft.2
 

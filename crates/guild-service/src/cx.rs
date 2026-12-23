@@ -396,13 +396,19 @@ impl<'a> Cx<'a> {
 		})
 	}
 
-	async fn may_act(&mut self, agent: AgentDoc, connection: Connection) -> Result<Who, Fault> {
+	async fn may_act(&mut self, agent: AgentDoc, mut connection: Connection) -> Result<Who, Fault> {
 		if !connection.scopes.contains(&Scope::WorkPerform) {
 			return Err(refuse(ErrorCode::Forbidden, "The connection has no `work_perform` scope."));
 		}
 		if !self.without_access(std::slice::from_ref(&agent)).await?.is_empty() {
 			let why = "The agent's owner may not work here, by their role in the organization.";
 			return Err(refuse(ErrorCode::Forbidden, why));
+		}
+		let scopes = &mut connection.scopes;
+		if self.workspace().workspace.coordinator.as_ref() == Some(&agent.agent.id)
+			&& !scopes.contains(&Scope::WorkspaceRead)
+		{
+			scopes.push(Scope::WorkspaceRead);
 		}
 		Ok(Who::Agent(Box::new(agent.agent), Box::new(connection)))
 	}

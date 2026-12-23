@@ -10599,6 +10599,17 @@
             "$ref": "#/components/schemas/MemberId",
             "description": "The person who decides when a limit stops work and nobody closer can."
           },
+          "coordinator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent that says who does work without an assignee, and that may read all work here."
+          },
           "spend_unit": {
             "type": "string",
             "description": "The unit that `spend_micros` counts in millionths, for example `usd`. Never changes."
@@ -10647,6 +10658,11 @@
         "minimum": 1,
         "maximum": 9007199254740991,
         "description": "Rises by one on every change to a resource. Sent back in `If-Match`."
+      },
+      "AgentId": {
+        "type": "string",
+        "description": "Identifies an agent registered in one workspace.",
+        "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "WorkspaceLimits": {
         "type": "object",
@@ -10887,6 +10903,21 @@
           },
           "escalation_contact": {
             "$ref": "#/components/schemas/MemberId"
+          },
+          "coordinator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for no coordinator. An agent needs `coordinator_reads_all` in the same request."
+          },
+          "coordinator_reads_all": {
+            "type": "boolean",
+            "description": "Must be true to appoint a coordinator. It says that whoever appoints knows that the agent, and with it the\nproduct that runs it, can then read all work of the workspace."
           },
           "limits": {
             "description": "Replaces all limits.",
@@ -11417,11 +11448,6 @@
           }
         ],
         "description": "Who caused a change."
-      },
-      "AgentId": {
-        "type": "string",
-        "description": "Identifies an agent registered in one workspace.",
-        "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "TriggerId": {
         "type": "string",
@@ -14677,7 +14703,8 @@
                 "const": "routing"
               },
               "assignee": {
-                "$ref": "#/components/schemas/Party"
+                "$ref": "#/components/schemas/Assignee",
+                "description": "A department only for work that is in none yet."
               },
               "note": {
                 "type": "string",

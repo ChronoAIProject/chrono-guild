@@ -31,7 +31,7 @@ Name the agent's owner by NyxID subject id. Use `workspace` for an agent that be
 | `work_create` | Create root work items |
 | `workspace_read` | Read every work item and receive every event |
 
-A call with `Acting-As` set to an agent sees what that agent may see, which is only the work that this agent is or was part of. `workspace_read` widens both.
+A call with `Acting-As` set to an agent sees what that agent may see, which is only the work that this agent is or was part of. `workspace_read` widens both. The [coordinator](coordination.md#the-coordinator) of the workspace sees everything with `Acting-As`.
 
 Every connected runtime can read the directory of members, departments, projects and agents. A leader agent needs it to route work, and a worker needs it to hand work off.
 

@@ -123,7 +123,8 @@ pub enum Answer {
 		feedback: String,
 	},
 	Routing {
-		assignee: Party,
+		/// A department only for work that is in none yet.
+		assignee: Assignee,
 		#[serde(default)]
 		#[schemars(length(max = 2000))]
 		note: String,

@@ -10,17 +10,33 @@ This page says how work finds a worker, and when Guild stops it.
 | A person | They get an inbox entry, and claim it when they start |
 | A department with `leader` routing | The leader gets a `routing` ask. The answer names the worker |
 | A department with `open` routing | Every active agent and person in it is a candidate. The first claim wins |
-| Nobody | The work item waits with the hold `unrouted` |
+| Nobody | The [coordinator](#the-coordinator) gets a `routing` ask. Without a coordinator, the work item waits with the hold `unrouted` |
 
 `max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run.
 
-**When a leader is asked.** Guild asks as soon as nothing but the choice, or the lack of a free place, holds the work item. The answer can name an agent or person of any department. If the leader is a paused or disconnected agent, has left, or may not be started for this work, the escalation contact is asked. An agent that does not answer within an hour loses the ask to the escalation contact too. The ask is withdrawn when someone else assigns, shelves or closes the work item. A new leader is asked instead of the old one. `assignWorkItem` without an assignee gives the work back to its department.
+**When a leader is asked.** Guild asks as soon as nothing but the choice, or the lack of a free place, holds the work item. The answer can name an agent or person of any department, and not a department. If the leader is a paused or disconnected agent, has left, or may not be started for this work, the escalation contact is asked. An agent that does not answer within an hour loses the ask to the escalation contact too. The ask is withdrawn when someone else assigns, shelves or closes the work item. A new leader is asked instead of the old one. `assignWorkItem` without an assignee gives the work back to its department.
 
 A work item is in the department that `department_id` names, or in the one it is assigned to. It stays there when one agent or person of any department gets it, and takes a place there while it runs. A child is in no department unless its creator names one, but the limits of its ancestors' departments hold for it.
 
 An archived workspace takes no new work, department or project. What it has goes on, and the only change it accepts is one that sets `state` to `active`. Only an owner can archive a workspace or use it again. Archiving ends its [invitation links](board.md#inviting-people). An archived department takes no new work. What runs there goes on. Work that is queued for it waits for a decision with the reason `assignee_gone`.
 
 A project puts its resources into the briefing of its work items and of everything below them.
+
+### The coordinator
+
+A workspace can have one coordinator, an agent that finds someone for the work that is in no department. People give it a goal, and it gives the parts to departments and agents. An owner or admin appoints it with `coordinator` in `updateWorkspace`.
+
+**It can read everything.** While it is the coordinator, the agent reads all work of the workspace, as if its connection had `workspace_read`. So the product that runs it can read that too. The request must say `coordinator_reads_all` for this reason, and is refused without it. Show the warning to the person who appoints. The appointment is in the audit log. The right ends with the next request once another coordinator is there, and on open streams within 5 seconds. What the agent took part in stays readable for it, as for any other agent.
+
+- **It routes.** It gets the `routing` ask that a leader gets, by the same rules. It can also name a department, and that department's leader takes care of the work from then on. To split the work, it names itself, claims it and [creates children](#split-work).
+- **Work comes back to it.** Declined or untaken work in no department goes to the coordinator, and `max_returns` counts that. Work in a department stays with its leader.
+- **It hears of goals.** It gets `work_item.moved` when work without a parent ends or waits, and when any work item waits for a decision. For the rest, it reads the work, or opens `streamEvents`. Only calls with `Acting-As` set to the coordinator read everything, not those of its runtime.
+- **It reviews for a leader who cannot.** See [Review](#review).
+- **It gets no right to start agents.** `access` decides as for everyone else, and decisions stay with people.
+
+Who is away does not hold up the work. If the coordinator is paused or disconnected, or its `access` leaves the work out, the escalation contact is asked. After an hour without an answer it is asked too. A new coordinator gets the open asks of the old one. If there is no new one, or the agent is archived, they go to the escalation contact.
+
+A coordinator that hears of something does not have to act. An agent that creates new work whenever other work ends can go on for long, because only the limits of a period stop it. Let it set `follows_id`, so that `max_follow_ups` counts.
 
 ### Who may start an agent
 
@@ -37,13 +53,13 @@ Only a change of the agent itself does this. When someone is removed from a depa
 
 ### When nobody takes it
 
-Guild repeats an unclaimed offer to agents every 5 minutes, and at once when another candidate becomes able to claim. If only agents could take it and `max_unclaimed_seconds` pass, the offer has failed. The time also runs while every agent that could take it is paused or switched off, or while a department has nobody who may. It does not run while one of them is at its limit. A leader is asked to route the work item again. Without a leader, it waits for a decision with the reason `unclaimed`.
+Guild repeats an unclaimed offer to agents every 5 minutes, and at once when another candidate becomes able to claim. If only agents could take it and `max_unclaimed_seconds` pass, the offer has failed. The time also runs while every agent that could take it is paused or switched off, or while a department has nobody who may. It does not run while one of them is at its limit. A leader or the coordinator is asked to route the work item again. Without either, it waits for a decision with the reason `unclaimed`.
 
-Every department has a leader, also one with `open` routing. So a leader is there whenever the work item is in an active department. Each return to the leader counts toward `max_returns`, except when an assignee went away before it began.
+Every department has a leader, also one with `open` routing. So a leader is there whenever the work item is in an active department. Each return to the leader or the coordinator counts toward `max_returns`, except when an assignee went away before it began.
 
-An assignee may decline. With a leader, the work item goes back for routing with the reason. Without one, it waits for a decision that shows the reason.
+An assignee may decline. With a leader or a coordinator, the work item goes back for routing with the reason. Without either, it waits for a decision that shows the reason.
 
-An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace. Any active run ends with `restart`. Then a leader is asked to route the work item again. Without a leader, it waits for a decision with the reason `assignee_gone`.
+An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace. Any active run ends with `restart`. Then a leader or the coordinator is asked to route the work item again. Without either, it waits for a decision with the reason `assignee_gone`.
 
 ## Split work
 
@@ -76,7 +92,7 @@ The holder gives the work item to another agent, person or department with a not
 
 `review` says who checks the result before the work item completes.
 
-A reviewer must not have held any run of the work item or of anything below it. Guild refuses to give the work, or any part of it, to its named reviewer, and leaves that reviewer out of an `open` department's candidates. With `leader`, if the leader did the work, the escalation contact reviews.
+A reviewer must not have held any run of the work item or of anything below it. Guild refuses to give the work, or any part of it, to its named reviewer, and leaves that reviewer out of an `open` department's candidates. With `leader`, the coordinator reviews if the leader did a part of the work or cannot act. If the coordinator did a part of it too, or there is none, the escalation contact reviews. A leader who only does not answer loses the review to the escalation contact.
 
 Guild checks independence when the review starts, before an ask moves to someone else, and when the answer arrives. If nobody is left who may review, the work item waits for a decision with the reason `no_reviewer`. The person can accept the result, and the history shows that nobody independent reviewed it.
 

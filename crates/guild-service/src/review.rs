@@ -110,7 +110,8 @@ impl Cx<'_> {
 		Ok(here && !self.workers(doc).await?.0.contains(party_id(party)))
 	}
 
-	/// The work item is `in_review`. Puts the result to its reviewer, or to the escalation contact.
+	/// The work item is `in_review`. Puts the result to its reviewer. For a leader who cannot, the
+	/// coordinator does it, and else the escalation contact.
 	pub async fn ask_reviewer(&mut self, doc: &mut ItemDoc, run_id: RunId) -> Result<(), Fault> {
 		let (reviewer, can) = match (doc.item.review.clone(), self.leader_of(&doc.item).await?) {
 			(ReviewPolicy::Reviewer { reviewer }, _) => (reviewer, true),
@@ -121,8 +122,16 @@ impl Cx<'_> {
 			_ => return Err(Fault::Internal("the work item has no reviewer".into())),
 		};
 		let contact = Party::Member(self.workspace().workspace.escalation_contact.clone());
+		let coordinator = self.workspace().workspace.coordinator.clone().map(Party::Agent);
+		let coordinator = coordinator.filter(|_| doc.item.review == ReviewPolicy::Leader);
 		let (to, escalated_from) = if can && self.may_review(doc, &reviewer).await? {
 			(reviewer, None)
+		} else if let Some(coordinator) = coordinator
+			&& coordinator != reviewer
+			&& self.can_lead(doc, &coordinator).await?
+			&& self.may_review(doc, &coordinator).await?
+		{
+			(coordinator, Some(reviewer))
 		} else if self.may_review(doc, &contact).await? {
 			(contact, Some(reviewer))
 		} else {

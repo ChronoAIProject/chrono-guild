@@ -86,6 +86,7 @@ checks! {
 	reviews
 	departments_and_projects
 	a_leader_routes
+	a_coordinator_routes_and_reads
 	a_workspace_changes
 	a_limit_on_a_period
 	a_link_lets_a_person_join
@@ -1494,7 +1495,7 @@ async fn a_leader_routes(kit: Arc<Kit>) -> Outcome {
 		anyhow::Ok(ask)
 	};
 	let name = |note: &str| AnswerAsk {
-		answer: Answer::Routing { assignee: Party::Agent(second.id.clone()), note: note.into() },
+		answer: Answer::Routing { assignee: Assignee::Agent(second.id.clone()), note: note.into() },
 		usage: None,
 	};
 	leader.answer_ask(id, &open().await?.id, &name("First"), &key()).await?;
@@ -1515,6 +1516,51 @@ async fn a_leader_routes(kit: Arc<Kit>) -> Outcome {
 	let done = person.get_work_item(id, item.id.as_str()).await?;
 	ensure!(done.status == Status::Completed, "after the review it is {:?}", done.status);
 	Ok(())
+}
+
+async fn a_coordinator_routes_and_reads(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person, coordinator) = (&office.workspace.id, office.person(), office.worker());
+	let second = office.desk.hire("second", &kit.person.0).await?;
+	let task = CreateWorkItem { assignee: Some(Assignee::Agent(second.id.clone())), ..office.task() };
+	let foreign = person.create_work_item(id, &task, &key()).await?;
+	let appoint = |agent: Option<&Agent>, reads_all| UpdateWorkspace {
+		coordinator: Some(agent.map(|agent| agent.id.clone())),
+		coordinator_reads_all: reads_all,
+		..Default::default()
+	};
+	let revision = office.workspace.revision;
+	let silent = person.update_workspace(id, revision, &appoint(Some(&office.agent), false), &key()).await;
+	refused("a coordinator without the acknowledgement", silent, E::InvalidRequest)?;
+	let now = person.update_workspace(id, revision, &appoint(Some(&office.agent), true), &key()).await?;
+	ensure!(now.coordinator.as_ref() == Some(&office.agent.id), "the coordinator is {:?}", now.coordinator);
+	coordinator.get_work_item(id, foreign.id.as_str()).await.context("the coordinator cannot read all work")?;
+
+	let wanted = CreateDepartment {
+		name: "Research".into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: Party::Agent(second.id.clone()),
+		members: vec![Party::Agent(second.id.clone())],
+		routing: Routing::Open,
+		max_concurrent_runs: None,
+		limits: Limits::default(),
+		extensions: Default::default(),
+	};
+	let department = person.create_department(id, &wanted, &key()).await?;
+	let item = person.create_work_item(id, &CreateWorkItem { assignee: None, ..office.task() }, &key()).await?;
+	let query = AskQuery { work_item_id: Some(item.id.clone()), state: Some(AskState::Open), ..Default::default() };
+	let ask = person.list_asks(id, &query).await?.items.pop().context("the coordinator was not asked")?;
+	ensure!(ask.to == Party::Agent(office.agent.id.clone()), "someone else was asked: {ask:?}");
+	let to = Answer::Routing { assignee: Assignee::Department(department.id.clone()), note: String::new() };
+	coordinator.answer_ask(id, &ask.id, &AnswerAsk { answer: to, usage: None }, &key()).await?;
+	let item = person.get_work_item(id, item.id.as_str()).await?;
+	ensure!(item.department_id == Some(department.id), "the work is in {:?}", item.department_id);
+	office.desk.client.as_agent(&second.id).claim_work_item(id, &item.id, &claim(), &key()).await?;
+
+	person.update_workspace(id, now.revision, &appoint(None, false), &key()).await?;
+	let after = coordinator.get_work_item(id, foreign.id.as_str()).await;
+	refused("a read by a former coordinator", after, E::NotFound)
 }
 
 async fn a_workspace_changes(kit: Arc<Kit>) -> Outcome {

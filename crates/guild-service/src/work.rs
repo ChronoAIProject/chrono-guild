@@ -282,7 +282,12 @@ impl Cx<'_> {
 			}),
 			failure_code,
 		};
-		let sequence = self.emit_about(doc, EventBody::WorkItemMoved(moved)).await?;
+		// The coordinator hears how each root goes, and of every stop. It reads the rest when it wants to.
+		let decision = matches!(doc.item.waiting_for, Some(WaitFor::Decision { .. }));
+		let whole = doc.item.parent_id.is_none() && (to.is_terminal() || to == Status::Waiting);
+		let coordinator = self.workspace().workspace.coordinator.as_ref().filter(|_| whole || decision);
+		let coordinator = coordinator.map(ToString::to_string);
+		let sequence = self.emit_also(doc, coordinator, EventBody::WorkItemMoved(moved)).await?;
 		let note_below = note.clone();
 		self.record(doc, sequence, 0, HistoryChange::Moved { from, cause, to }, note).await?;
 		if to != Status::Working {
@@ -453,6 +458,14 @@ impl Cx<'_> {
 			holds.push(Hold::Capacity);
 		}
 		let led = self.led(doc).await?;
+		if doc.item.assignee.is_none()
+			&& led.is_none()
+			&& doc.route_ask.is_none()
+			&& let Some(back) = doc.back.clone()
+		{
+			// It came back to a coordinator that the workspace no longer has.
+			return self.send_back(doc, back).await;
+		}
 		match &doc.item.assignee {
 			None => holds.push(Hold::Unrouted),
 			Some(Assignee::Department(_)) if led.is_some() => holds.push(Hold::Unrouted),
@@ -510,8 +523,8 @@ impl Cx<'_> {
 			Some(if runs_out && unclaimed_until > now { unclaimed_until.min(again) } else { again })
 		};
 		let waits = holds.iter().any(|hold| matches!(hold, Hold::Blocked | Hold::NotBefore | Hold::Limit));
-		if let Some(id) = led.filter(|_| !waits && doc.route_ask.is_none()) {
-			self.ask_for_worker(doc, &id).await?;
+		if let Some(router) = led.filter(|_| !waits && doc.route_ask.is_none()) {
+			self.ask_for_worker(doc, router).await?;
 		}
 		if !changed && wake == doc.wake_ms {
 			return Ok(());
@@ -533,13 +546,6 @@ impl Cx<'_> {
 			self.emit_about(doc, EventBody::WorkItemOffered(body)).await?;
 		}
 		self.tx.put(doc).await
-	}
-
-	/// The department whose leader must say who does the work.
-	async fn led(&mut self, doc: &ItemDoc) -> Result<Option<DepartmentId>, Fault> {
-		let Some(Assignee::Department(id)) = &doc.item.assignee else { return Ok(None) };
-		let led = doc.back.is_some() || self.department(id).await?.department.routing == Routing::Leader;
-		Ok(led.then(|| id.clone()))
 	}
 
 	/// Stops the work item and asks a person. The active run, if any, has already ended.
@@ -1487,7 +1493,7 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let assignee = match wanted.assignee {
 		Some(assignee) => Some(assignee),
-		None => cx.department_for(&doc.item).await?,
+		None => cx.router_for(&doc.item).await?.and_then(|router| router.assignee()),
 	};
 	cx.give(&mut doc, assignee, wanted.note).await?;
 	cx.item_reply(200, &who, &doc.item.id).await

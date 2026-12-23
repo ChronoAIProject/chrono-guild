@@ -62,7 +62,7 @@ impl Cx<'_> {
 	}
 
 	/// Puts the ask to the person whom the workspace names for that.
-	async fn escalate(&mut self, mut ask: AskDoc) -> Result<(), Fault> {
+	pub async fn escalate(&mut self, mut ask: AskDoc) -> Result<(), Fault> {
 		if matches!(ask.ask.body, AskBody::Review { .. }) && !self.contact_reviews(&mut ask).await? {
 			return Ok(());
 		}

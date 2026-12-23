@@ -42,6 +42,10 @@ These rules keep a person's token a proof that this person is there.
 3. **Never put it in a page's script, a log, a queue or a job.** Never keep it where an agent or its tools can read it.
 4. **Never use it when the person is away.** Work with nobody present uses an agent key.
 
+### Let an agent take the goals
+
+People often want to give a goal and not choose who does each part. Let an admin appoint a [coordinator](../spec/coordination.md#the-coordinator). Your page then creates work without an assignee, and that agent finds someone. Before the appointment, tell the admin that this agent, and the product that runs it, can read all work of the workspace.
+
 ### Follow a workspace live
 
 Open `streamEvents` on your server and pass on what the page needs. Close it when the page closes or the session ends. The stream also ends when the token does, so open a new one with the new token and `Last-Event-ID`. [Delivery](../spec/delivery.md) has the rules for streams.
