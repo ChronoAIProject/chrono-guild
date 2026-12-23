@@ -176,6 +176,15 @@ impl NyxId {
 		})
 	}
 
+	/// What the proxy says of a call that an agent key made.
+	pub fn key_claims(key_id: &str, owner: &str) -> Value {
+		let mut claims = Self::assertion_claims(owner);
+		claims["principal_kind"] = "agent".into();
+		claims["api_key_id"] = key_id.into();
+		claims["owner_sub"] = owner.into();
+		claims
+	}
+
 	pub fn sign(&self, claims: &Value) -> String {
 		let key = self.state.lock().unwrap().keys[0].clone();
 		let header = Header { kid: Some(key.id), ..Header::new(Algorithm::RS256) };

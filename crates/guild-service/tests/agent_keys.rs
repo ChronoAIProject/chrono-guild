@@ -5,7 +5,7 @@ mod support;
 use std::time::Duration;
 
 use guild_client::{
-	Client, Error,
+	Client, Credential, Error,
 	contract::{common::*, error::ErrorCode, event::EventBody, operation::EventQuery, org::*, runtime::*, work::*},
 };
 use serde_json::json;
@@ -222,5 +222,80 @@ async fn a_withdrawn_key_stops_on_every_replica() -> Outcome {
 	for own in &own {
 		assert_eq!(code(own.get_workspace(id).await), Some(ErrorCode::Unauthenticated));
 	}
+	setup.guild.clean().await
+}
+
+/// Calls the way that NyxID's proxy passes them on, with what it says of the caller.
+fn through_proxy(setup: &Setup, claims: &serde_json::Value) -> Client {
+	let assertion = Credential::Assertion(setup.nyxid.sign(claims));
+	Client::new(reqwest::Client::new(), &setup.guild.url, Some(assertion))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_acts_as_its_agent_through_the_proxy_too() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, agent) = (&setup.workspace.id, &setup.agent.id);
+	let (key, key_id) = setup.nyxid.agent_key("alice");
+	let claims = NyxId::key_claims(&key_id, "alice");
+	let own = through_proxy(&setup, &claims);
+	let item = setup.assign().await?;
+	// Alice owns the key and the workspace, and it is not hers that counts.
+	assert_eq!(code(own.get_workspace(id).await), Some(ErrorCode::Unauthenticated), "it is not tied");
+
+	setup.alice.put_agent_key(id, agent, &key_id).await?;
+	let questions = setup.nyxid.questions();
+	let run = own.claim_work_item(id, &item.id, &claim(None), &random()).await?.run;
+	assert_eq!(run.holder, Party::Agent(agent.clone()));
+	assert_eq!(setup.nyxid.questions(), questions, "the assertion says enough");
+	let second = setup.robot.put_agent(id, &setup.runtime.id, "second", &agent_of("alice")).await?;
+	assert_eq!(code(own.as_agent(&second.id).get_work_item(id, item.id.as_str()).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(own.get_me().await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(own.create_workspace(&new_workspace(), &random()).await), Some(ErrorCode::PersonRequired));
+	assert_eq!(code(own.put_agent_key(id, &second.id, "other").await), Some(ErrorCode::PersonRequired));
+
+	// An agent of an organization can have a key that belongs to another subject than its caller's.
+	let mut other = claims.clone();
+	other["owner_sub"] = "bob".into();
+	assert_eq!(code(through_proxy(&setup, &other).get_workspace(id).await), Some(ErrorCode::Unauthenticated));
+
+	// Whoever lacks the evidence is refused, and never counts as the owner.
+	for (what, changes) in [
+		("no key", json!({ "api_key_id": null })),
+		("an empty key", json!({ "api_key_id": "" })),
+		("no owner", json!({ "owner_sub": null })),
+		("no kind", json!({ "principal_kind": null })),
+		("a person with a key", json!({ "principal_kind": "person" })),
+		("a new kind", json!({ "principal_kind": "robot" })),
+		("a new kind and no key", json!({ "principal_kind": "robot", "api_key_id": null, "owner_sub": null })),
+	] {
+		let mut claims = claims.clone();
+		claims.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+		let refused = through_proxy(&setup, &claims).get_workspace(id).await;
+		assert_eq!(code(refused), Some(ErrorCode::Unauthenticated), "{what}");
+	}
+	// These name a subject, as before.
+	for kind in [None, Some("person"), Some("service_account")] {
+		let mut claims = NyxId::assertion_claims("alice");
+		if let Some(kind) = kind {
+			claims["principal_kind"] = kind.into();
+		}
+		let caller = through_proxy(&setup, &claims);
+		caller.get_workspace(id).await?;
+		assert_eq!(code(caller.create_workspace(&new_workspace(), &random()).await), Some(ErrorCode::PersonRequired));
+	}
+
+	// A second token never gives the agent more.
+	let read = async |token: &str, claims: &serde_json::Value| -> Outcome<u16> {
+		let request = reqwest::Client::new().get(format!("{}/v1/workspaces/{id}", setup.guild.url)).bearer_auth(token);
+		Ok(request.header("x-nyxid-identity-token", setup.nyxid.sign(claims)).send().await?.status().as_u16())
+	};
+	let (stranger, stranger_id) = setup.nyxid.agent_key("alice");
+	setup.alice.put_agent_key(id, &second.id, &stranger_id).await?;
+	assert_eq!(read(&setup.nyxid.person("alice"), &claims).await?, 401, "a person's token beside the agent");
+	assert_eq!(read(&stranger, &claims).await?, 401, "another agent's key");
+	assert_eq!(read(&key, &claims).await?, 200, "the same key");
+
+	setup.alice.remove_agent_key(id, agent, &key_id).await?;
+	assert_eq!(code(own.get_workspace(id).await), Some(ErrorCode::Unauthenticated), "the tie is gone");
 	setup.guild.clean().await
 }

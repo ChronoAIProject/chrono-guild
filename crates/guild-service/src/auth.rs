@@ -70,7 +70,8 @@ pub enum Identity {
 	/// `Authorization: Bearer dev-person-<subject>` is a signed-in person,
 	/// `Authorization: Bearer dev-service-<subject>` is a service account,
 	/// `Authorization: Bearer dev-agent-key-<key id>.<subject>` is an agent key of that person, and
-	/// `X-NyxID-Identity-Token: dev-<subject>` is what the NyxID proxy would add.
+	/// `X-NyxID-Identity-Token: dev-<subject>` is what the NyxID proxy would add. After `dev-agent-key-` it
+	/// names an agent key in the same way.
 	#[cfg(feature = "mock")]
 	Development(Box<Memberships>),
 }
@@ -146,7 +147,15 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 		}
 		None => None,
 	};
+	let agent_key = |text: &str| {
+		let (id, owner) = text.strip_prefix("agent-key-")?.split_once('.')?;
+		Some(AgentKey { id: id.to_owned(), owner: owner.to_owned() })
+	};
+	let asserted_key = assertion.and_then(agent_key);
 	let Some(authorization) = text("authorization") else {
+		if let Some(key) = asserted_key {
+			return Ok(Caller::with_key(key, None));
+		}
 		let subject = assertion.ok_or_else(|| unauthenticated("No NyxID token was sent."))?;
 		return Ok(Caller {
 			subject: subject.to_owned(),
@@ -159,8 +168,12 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 		});
 	};
 	let token = authorization.strip_prefix("Bearer ").unwrap_or_default();
-	if let Some((id, owner)) = token.strip_prefix("dev-agent-key-").and_then(|key| key.split_once('.')) {
-		return Ok(Caller::with_key(AgentKey { id: id.to_owned(), owner: owner.to_owned() }, None));
+	let key = token.strip_prefix("dev-").and_then(agent_key);
+	if asserted_key.is_some() && asserted_key != key {
+		return Err(unauthenticated("The two tokens name different callers."));
+	}
+	if let Some(key) = key {
+		return Ok(Caller::with_key(key, None));
 	}
 	let (subject, person_present) = match (token.strip_prefix("dev-person-"), token.strip_prefix("dev-service-")) {
 		(Some(subject), _) => (subject, true),

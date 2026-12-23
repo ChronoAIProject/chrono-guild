@@ -51,7 +51,7 @@ pub struct Settings {
 	pub client_secret: String,
 	/// Only tokens that were issued to these clients count.
 	pub clients: BTreeSet<String>,
-	/// Those of them that only a person in a browser can use.
+	/// Those of them that sign people in and get tokens in no other way.
 	pub people_clients: BTreeSet<String>,
 	pub service_accounts: BTreeSet<String>,
 	/// The NyxID role of a platform administrator.
@@ -129,6 +129,12 @@ struct AssertionClaims {
 	sub: String,
 	exp: i64,
 	nyx_service_id: String,
+	/// What made the call. Missing until NyxID says it for Guild's service.
+	principal_kind: Option<String>,
+	/// The agent key that made the call.
+	api_key_id: Option<String>,
+	/// Whose key it is.
+	owner_sub: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,37 +275,35 @@ impl NyxId {
 			None => None,
 		};
 		let Some(authorization) = authorization else {
-			let claims = asserted.ok_or_else(|| refused("No NyxID token was sent."))?;
-			let expires = Some(claims.exp);
-			return Ok(Caller {
-				product: self.settings.service_accounts.contains(&claims.sub),
-				subject: claims.sub,
-				name: None,
-				person_present: false,
-				operator: false,
-				expires,
-				agent_key: None,
-			});
+			return asserted.ok_or_else(|| refused("No NyxID token was sent."));
 		};
 		let token = authorization.strip_prefix("Bearer ").ok_or_else(|| refused("Only bearer tokens count."))?;
 		let mut caller = if AGENT_KEYS.iter().any(|start| token.starts_with(start)) {
-			let mut caller = self.agent_key(token, everything.as_ref()).await?;
-			caller.product =
-				caller.agent_key.as_ref().is_some_and(|key| self.settings.service_accounts.contains(&key.owner));
-			caller
+			self.agent_key(token, everything.as_ref()).await?
 		} else {
 			self.access(token, everything.as_ref(), changes).await?
 		};
-		if let Some(claims) = asserted {
-			if claims.sub != *caller.agent_key.as_ref().map_or(&caller.subject, |key| &key.owner) {
-				return Err(refused("The two tokens name different subjects."));
+		if let Some(asserted) = asserted {
+			let same = match (&asserted.agent_key, &caller.agent_key) {
+				(None, None) => asserted.subject == caller.subject,
+				(None, Some(key)) => asserted.subject == key.owner,
+				// Only the same key may stand beside it, so that an agent never counts as a person.
+				(Some(_), _) => asserted.agent_key == caller.agent_key,
+			};
+			if !same {
+				return Err(refused("The two tokens name different callers."));
 			}
-			caller.expires = caller.expires.min(Some(claims.exp));
+			caller.expires = caller.expires.min(asserted.expires);
 		}
 		Ok(caller)
 	}
 
-	async fn assertion(&self, token: &str, everything: Option<&Everything>) -> Result<AssertionClaims, Fault> {
+	fn by_key(&self, key: AgentKey, expires: Option<i64>) -> Caller {
+		let product = self.settings.service_accounts.contains(&key.owner);
+		Caller { product, ..Caller::with_key(key, expires) }
+	}
+
+	async fn assertion(&self, token: &str, everything: Option<&Everything>) -> Result<Caller, Fault> {
 		let broken = |_| refused("The assertion is not valid.");
 		if jsonwebtoken::decode_header(token).map_err(broken)?.typ.is_some_and(|kind| kind != "JWT") {
 			return Err(refused("Only an identity assertion counts here."));
@@ -308,7 +312,23 @@ impl NyxId {
 		if claims.nyx_service_id != self.settings.service_id || claims.sub.is_empty() {
 			return Err(refused("The assertion was made for another service."));
 		}
-		Ok(claims)
+		let expires = Some(claims.exp);
+		match (claims.principal_kind.as_deref(), claims.api_key_id, claims.owner_sub) {
+			(Some("agent"), Some(id), Some(owner)) if !id.is_empty() && !owner.is_empty() => {
+				Ok(self.by_key(AgentKey { id, owner }, expires))
+			}
+			(None, None, None) | (Some("person" | "service_account"), None, _) => Ok(Caller {
+				product: self.settings.service_accounts.contains(&claims.sub),
+				subject: claims.sub,
+				name: None,
+				person_present: false,
+				operator: false,
+				expires,
+				agent_key: None,
+			}),
+			// It must never count as the owner of the key instead.
+			_ => Err(refused("The assertion does not say which agent key made the call.")),
+		}
 	}
 
 	async fn access(&self, token: &str, everything: Option<&Everything>, changes: bool) -> Result<Caller, Fault> {
@@ -474,7 +494,7 @@ impl NyxId {
 			let result = if hit { "hit" } else { "miss" };
 			metrics::counter!("guild_cache_requests_total", "cache" => "token", "result" => result).increment(1);
 			if hit {
-				return Ok(Caller::with_key(key, expires));
+				return Ok(self.by_key(key, expires));
 			}
 			kept = Some((answers, place));
 		}
@@ -486,10 +506,10 @@ impl NyxId {
 			if !self.remember(answers, &place, active, expires.unwrap_or(i64::MAX), asked).await {
 				// The owner was cleared during the question, so the answer may be from before that.
 				let (key, expires) = self.ask_key(token).await?;
-				return Ok(Caller::with_key(key, expires));
+				return Ok(self.by_key(key, expires));
 			}
 		}
-		Ok(Caller::with_key(key, expires))
+		Ok(self.by_key(key, expires))
 	}
 
 	async fn ask_key(&self, token: &str) -> Result<(AgentKey, Option<i64>), Fault> {
