@@ -185,6 +185,9 @@ pub struct ItemDoc {
 	/// root.
 	#[serde(default)]
 	pub told: BTreeMap<String, u32>,
+	/// The blockers that an agent added. Only these may an agent remove.
+	#[serde(default)]
+	pub agent_blockers: BTreeSet<String>,
 	/// What each holder last saved, by its id.
 	pub continuations: BTreeMap<String, String>,
 }

@@ -7,7 +7,7 @@ Last changed on 23 December 2026. Nothing is called done here unless it has run.
 | A. Specification | Draft `1.0.0-draft.2` |
 | [Kit](kit.md) for NyxID and CMA: Rust client, mock server, conformance checks | Core set done. All checks pass against the mock |
 | B. Service, core set | Runs on MongoDB and Valkey with two replicas. Tests kill replicas, change the primary, and stop and empty Valkey during work. `guild serve` signs callers in with NyxID. A real NyxID has confirmed sign-in, the claim, heartbeat, fence and submit steps, and a call through its proxy. The [image](deployment.md) is built and started in CI |
-| B. Service, the rest | 52 of 90 operations are served, now also event streams, replay, the list of events, messages between agents, questions, pauses, comments and artifacts. The others answer `not_found`. [The plan](build-plan.md) has the order |
+| B. Service, the rest | 60 of 90 operations are served, now also event streams, replay, the list of events, messages between agents, questions, pauses, comments, artifacts, changes to the plan, history and hand-offs. The others answer `not_found`. [The plan](build-plan.md) has the order |
 | C. Web board | Not started |
 | D. Runner | Not started |
 | E. Two example products and the run between them | Not started |

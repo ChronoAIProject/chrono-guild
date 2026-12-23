@@ -17,6 +17,7 @@ mod messages;
 pub mod nyxid;
 mod org;
 mod outage;
+mod plan;
 mod reindex;
 #[cfg(feature = "mock")]
 pub mod sample;

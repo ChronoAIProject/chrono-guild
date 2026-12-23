@@ -558,7 +558,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Change a work item's description or plan",
 	)
 	.acting_run()
-	.notes("The holder of the parent may also call this. Raising or removing a limit, or changing a review that is already set, needs a signed-in person.")
+	.notes("The holder of the parent may also call this. Raising or removing a limit, or changing a review that is already set, needs a signed-in person. So does every change while a decision is open.")
 	.body(of::<UpdateWorkItem>)
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState, E::NotIndependent, E::PersonRequired]),
@@ -650,9 +650,9 @@ pub const OPERATIONS: &[Operation] = &[
 		"Make a work item wait for another",
 	)
 	.acting_run()
-	.notes("The holder of the parent may also call this.")
+	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person.")
 	.ok(of::<WorkItem>)
-	.errors(&[E::DependencyCycle, E::InvalidState]),
+	.errors(&[E::DependencyCycle, E::InvalidState, E::PersonRequired]),
 	op(
 		"removeBlocker",
 		Delete,

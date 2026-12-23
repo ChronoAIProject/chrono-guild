@@ -56,6 +56,10 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Work that an agent gave away | Its creator gets every move and each new assignee. Without `creator_ref` they start nobody |
 | Comment | People and the holder add it, and people also after the end. It starts nobody, and the next briefing has the latest 50 |
 | Artifact during the work | Only the holder and people add it, and nobody after the end |
+| Several changes to one work item at once | One with the newest revision wins, through both replicas, and each field is on record |
+| Agent that raises a limit it was given | Refused. Only a signed-in person raises or removes a limit |
+| Blockers in a loop, also through a parent and its children, and two halves at once * | Refused |
+| Hand-off | The next holder reads the note. Hand-offs count over the whole tree. At the limit the run ends, its report is kept and a person decides |
 | Offer that nobody takes | It repeats, reaches a candidate that has room, and then reaches a person |
 | Work that goes in circles, by short pauses, long pauses and questions between agents | It stops at `max_returns`, and other work continues |
 | Revoked and downgraded in NyxID, with the event * | Both replicas refuse within 5 seconds |

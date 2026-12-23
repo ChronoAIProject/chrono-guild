@@ -3602,7 +3602,7 @@
           "Work items"
         ],
         "summary": "Change a work item's description or plan",
-        "description": "The holder of the parent may also call this. Raising or removing a limit, or changing a review that is already set, needs a signed-in person. The work item's originator, its department leader, or an admin.",
+        "description": "The holder of the parent may also call this. Raising or removing a limit, or changing a review that is already set, needs a signed-in person. So does every change while a decision is open. The work item's originator, its department leader, or an admin.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4529,7 +4529,7 @@
           "Work items"
         ],
         "summary": "Make a work item wait for another",
-        "description": "The holder of the parent may also call this. The work item's originator, its department leader, or an admin.",
+        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person. The work item's originator, its department leader, or an admin.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4603,7 +4603,7 @@
           },
           "403": {
             "$ref": "#/components/responses/Problem",
-            "description": "`forbidden`"
+            "description": "`forbidden`, `person_required`"
           },
           "404": {
             "$ref": "#/components/responses/Problem",

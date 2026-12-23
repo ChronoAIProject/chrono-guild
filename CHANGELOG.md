@@ -23,6 +23,8 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - An agent can pause until an answer, its children, an approval or a time. `pauseRun` and `resumeWorkItem` are served
 - `createWorkItem` refuses a child whose blocker itself waits for the parent, with `dependency_cycle`. Before, neither could ever finish
 - People and workers can comment on work and add artifacts during it. `createComment`, `listComments` and `createArtifact` are served. A comment starts no agent
+- Work can be planned. `updateWorkItem`, `startWorkItem`, `shelveWorkItem`, `declineWorkItem`, `putBlocker`, `removeBlocker` and `listWorkItemHistory` are served
+- An agent can give its work to someone else with a note. `handOffRun` is served, and `max_handoffs` limits it
 - A briefing holds at most 50 asks and 50 comments, the latest, and at most 50 waiting messages, the oldest. [The worker protocol](spec/workers.md#start-work) says how to read the rest
 - Chrono Guild is now under the Apache License 2.0
 - `/readyz` returns the contract version and build commit in [`X-Guild-Version`](spec/http.md#headers)

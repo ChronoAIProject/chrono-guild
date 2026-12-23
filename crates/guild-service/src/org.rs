@@ -102,7 +102,7 @@ impl Cx<'_> {
 				item.item.returns += 1;
 				self.go(&mut item, Cause::Restart, Some(why.to_owned())).await?;
 			} else {
-				self.edited(&mut item, "assignee").await?;
+				self.edited(&mut item, &["assignee"]).await?;
 			}
 		}
 		self.pass_on_asks(assignee).await

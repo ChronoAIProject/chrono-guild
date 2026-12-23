@@ -320,6 +320,18 @@ impl<'a> Cx<'a> {
 		Ok(sequence)
 	}
 
+	/// Refuses a change to something that the caller has not seen in its newest state.
+	pub fn if_match(&self, now: Revision) -> Result<(), Fault> {
+		let sent = self.header("if-match");
+		let sent = sent.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`If-Match` is required."))?;
+		let revision = sent.strip_prefix('"').and_then(|s| s.strip_suffix('"')).and_then(|s| s.parse().ok());
+		match revision.map(Revision) {
+			None => Err(Fault::field("If-Match", "is a revision in double quotes")),
+			Some(sent) if sent == now => Ok(()),
+			Some(_) => Err(refuse(ErrorCode::RevisionMismatch, "It changed since you read it.").current(now)),
+		}
+	}
+
 	/// Reads one page of documents. `keep` drops what the caller may not see.
 	pub async fn page<D: crate::store::Doc, T: Serialize>(
 		&mut self,

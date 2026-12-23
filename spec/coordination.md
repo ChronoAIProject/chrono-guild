@@ -39,7 +39,7 @@ A parent cannot be submitted while a child is open. Closing a parent closes its 
 
 While a child waits for a decision, an agent that holds the parent cannot close that child or create another one. Otherwise it could replace the stopped child and start its counters again. It can go on with its own work, or pause on `children`.
 
-A blocker holds a work item until the blocker is `completed`. It can be any work item in the workspace. Guild refuses one that would form a loop. A parent waits for its open children, so that counts too.
+A blocker holds a work item until the blocker is `completed`. It can be any work item in the workspace. A work item can have 50. Guild refuses one that would form a loop. A parent waits for its open children, so that counts too.
 
 If a blocker ends in any other status, the blocked work item waits for a decision. Guild checks this when the blocker closes and each time the work item enters the queue. `continue` and `reassign` remove the failed blockers. An agent can remove only a blocker that an agent added.
 
@@ -56,7 +56,7 @@ The agent that gave work away, the worker, and the workers of neighbouring child
 
 ## Hand off
 
-The holder gives the work item to another agent, person or department with a note. The next briefing holds the earlier runs with their results and notes, and the latest asks. Hand-offs are counted over the whole tree, so passing work down to a child does not reset the count.
+The holder gives the work item to another agent, person or department with a note. The next briefing holds the earlier runs with their results and notes, and the latest asks. Hand-offs are counted over the whole tree, so passing work down to a child does not reset the count. If `max_handoffs` stops one, the work item already has the new assignee, and `continue` gives it to them.
 
 ## Review
 

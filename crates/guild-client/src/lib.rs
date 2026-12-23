@@ -13,7 +13,7 @@ use std::time::Duration;
 pub use guild_contract as contract;
 use guild_contract::{
 	ask::{AnswerAsk, Ask, AskQuery, CreateAsk},
-	common::{Fence, NewArtifact, Page, PageQuery},
+	common::{Fence, NewArtifact, Page, PageQuery, Revision},
 	error::{ErrorCode, Problem},
 	event::EventSlice,
 	ids::{AgentId, AskId, GuidanceId, RunId, RuntimeId, WorkItemId, WorkspaceId},
@@ -25,8 +25,9 @@ use guild_contract::{
 		SeekConnection,
 	},
 	work::{
-		Artifact, Assign, Briefing, Claim, Close, Comment, CreateComment, CreateWorkItem, Fail, Guidance,
-		GuidanceQuery, Heartbeat, Pause, Release, Resume, Run, SendGuidance, Submit, WorkItem, WorkItemQuery,
+		Artifact, Assign, Briefing, Claim, Close, Comment, CreateComment, CreateWorkItem, Decline, Fail, Guidance,
+		GuidanceQuery, HandOff, Heartbeat, HistoryEntry, Pause, Release, Resume, Run, SendGuidance, Submit,
+		UpdateWorkItem, WorkItem, WorkItemQuery,
 	},
 };
 pub use push::{Push, PushError, receive};
@@ -382,6 +383,55 @@ impl Client {
 		self.call("assignWorkItem", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
 	}
 
+	/// Give the `revision` that you read. If the work item changed since, the answer is `revision_mismatch`.
+	/// An agent that holds the parent needs [`Client::during`] with that run, here and to start or block.
+	pub async fn update_work_item(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		revision: Revision,
+		body: &UpdateWorkItem,
+		key: &str,
+	) -> Reply<WorkItem> {
+		self.call("updateWorkItem", &[id.as_str(), item.as_str()]).revision(revision).body(body).key(key).json().await
+	}
+
+	pub async fn start_work_item(&self, id: &WorkspaceId, item: &WorkItemId, key: &str) -> Reply<WorkItem> {
+		self.call("startWorkItem", &[id.as_str(), item.as_str()]).key(key).json().await
+	}
+
+	pub async fn shelve_work_item(&self, id: &WorkspaceId, item: &WorkItemId, key: &str) -> Reply<WorkItem> {
+		self.call("shelveWorkItem", &[id.as_str(), item.as_str()]).key(key).json().await
+	}
+
+	/// Only the assignee may decline, and only before a claim.
+	pub async fn decline_work_item(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		body: &Decline,
+		key: &str,
+	) -> Reply<WorkItem> {
+		self.call("declineWorkItem", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn put_blocker(&self, id: &WorkspaceId, item: &WorkItemId, blocker: &WorkItemId) -> Reply<WorkItem> {
+		self.call("putBlocker", &[id.as_str(), item.as_str(), blocker.as_str()]).json().await
+	}
+
+	pub async fn remove_blocker(&self, id: &WorkspaceId, item: &WorkItemId, blocker: &WorkItemId) -> Reply<WorkItem> {
+		self.call("removeBlocker", &[id.as_str(), item.as_str(), blocker.as_str()]).json().await
+	}
+
+	pub async fn list_work_item_history(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		query: &PageQuery,
+	) -> Reply<Page<HistoryEntry>> {
+		self.call("listWorkItemHistory", &[id.as_str(), item.as_str()]).query(query).json().await
+	}
+
 	pub async fn close_work_item(
 		&self,
 		id: &WorkspaceId,
@@ -476,6 +526,11 @@ impl Client {
 		self.run("releaseRun", run).body(body).key(key).json().await
 	}
 
+	/// Ends the run and gives the work to someone else.
+	pub async fn hand_off_run(&self, run: &Held, body: &HandOff, key: &str) -> Reply<WorkItem> {
+		self.run("handOffRun", run).body(body).key(key).json().await
+	}
+
 	pub async fn fail_run(&self, run: &Held, body: &Fail, key: &str) -> Reply<WorkItem> {
 		self.run("failRun", run).body(body).key(key).json().await
 	}
@@ -548,6 +603,11 @@ impl Call {
 
 	fn query(mut self, query: &impl Serialize) -> Self {
 		self.request = self.request.query(query);
+		self
+	}
+
+	fn revision(mut self, revision: Revision) -> Self {
+		self.request = self.request.header("if-match", format!("\"{}\"", revision.0));
 		self
 	}
 

@@ -39,7 +39,7 @@ fn retry_delay_seconds(attempts: u32) -> i64 {
 
 /// What the current build does not do yet. A caller learns it at once, instead of from work that
 /// silently behaves differently.
-fn not_built(what: &str) -> Fault {
+pub fn not_built(what: &str) -> Fault {
 	Fault::field("", format!("This build serves the core set only. It has no {what} yet."))
 }
 
@@ -181,18 +181,56 @@ impl Cx<'_> {
 	}
 
 	/// Stores a change that is not a status change.
-	pub async fn edited(&mut self, doc: &mut ItemDoc, field: &str) -> Result<(), Fault> {
+	pub async fn edited(&mut self, doc: &mut ItemDoc, fields: &[&str]) -> Result<(), Fault> {
+		self.edited_as(doc, fields, |work_item, fields| EventBody::WorkItemUpdated(WorkUpdated { work_item, fields }))
+			.await
+	}
+
+	pub async fn edited_as(
+		&mut self,
+		doc: &mut ItemDoc,
+		fields: &[&str],
+		body: impl FnOnce(WorkState, Vec<String>) -> EventBody,
+	) -> Result<(), Fault> {
 		let old = self.item(&doc.item.id).await?;
 		doc.item.revision = next(doc.item.revision);
 		doc.item.updated_at = self.time();
 		self.tx.put(doc).await?;
-		let body = WorkUpdated { work_item: Self::state_of(&doc.item), fields: vec![field.to_owned()] };
-		let sequence = self.emit_about(doc, EventBody::WorkItemUpdated(body)).await?;
-		let value = |doc: &ItemDoc| serde_json::to_value(&doc.item).map(|v| v[field].clone()).unwrap_or(Value::Null);
-		let change = HistoryChange::Edited { field: field.to_owned(), before: value(&old), after: value(doc) };
-		self.record(doc, sequence, 0, change, None).await?;
+		let body = body(Self::state_of(&doc.item), fields.iter().map(|f| (*f).to_owned()).collect());
+		let sequence = self.emit_about(doc, body).await?;
+		let (old, new) = (serde_json::to_value(&old.item), serde_json::to_value(&doc.item));
+		let (old, new) = (old.map_err(Fault::internal)?, new.map_err(Fault::internal)?);
+		for (part, field) in (0..).zip(fields) {
+			let value = |item: &Value| item.get(field).cloned().unwrap_or(Value::Null);
+			let change = HistoryChange::Edited { field: (*field).to_owned(), before: value(&old), after: value(&new) };
+			self.record(doc, sequence, part, change, None).await?;
+		}
 		self.recheck.insert(crate::store::Doc::key(doc));
 		Ok(())
+	}
+
+	/// How many blockers have not completed.
+	async fn open_blockers(&mut self, doc: &ItemDoc) -> Result<u32, Fault> {
+		let mut open = 0;
+		for id in &doc.item.blocked_by {
+			open += u32::from(self.item(id).await?.item.status != Status::Completed);
+		}
+		Ok(open)
+	}
+
+	pub async fn change_blockers(
+		&mut self,
+		doc: &mut ItemDoc,
+		added: Vec<WorkItemId>,
+		removed: Vec<WorkItemId>,
+	) -> Result<(), Fault> {
+		doc.item.blocked_by.retain(|id| !removed.contains(id));
+		doc.item.blocked_by.extend(added.iter().cloned());
+		let open = self.open_blockers(doc).await?;
+		self.edited_as(doc, &["blocked_by"], |work_item, _| {
+			EventBody::WorkItemBlockersChanged(BlockersChanged { work_item, added, removed, open })
+		})
+		.await
 	}
 
 	/// Moves the work item, tells everyone, and lines up whatever depends on it.
@@ -252,6 +290,11 @@ impl Cx<'_> {
 			}
 			let waiting: Vec<ItemDoc> = self.tx.find(Query::default().is("blocker", doc.item.id.as_str())).await?;
 			self.recheck.extend(waiting.iter().map(crate::store::Doc::key));
+			for doc in waiting.iter().filter(|d| to == Status::Completed && !d.item.status.is_terminal()) {
+				let (work_item, open) = (Self::state_of(&doc.item), self.open_blockers(doc).await?);
+				let body = BlockersChanged { work_item, added: vec![], removed: vec![], open };
+				self.emit_about(doc, EventBody::WorkItemBlockersChanged(body)).await?;
+			}
 		}
 		Ok(())
 	}
@@ -486,14 +529,14 @@ impl Cx<'_> {
 		}
 	}
 
-	async fn recheck_tree(&mut self, root: &WorkItemId) -> Result<(), Fault> {
+	pub async fn recheck_tree(&mut self, root: &WorkItemId) -> Result<(), Fault> {
 		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", root.as_str())).await?;
 		self.recheck.extend(tree.iter().map(crate::store::Doc::key));
 		Ok(())
 	}
 
 	/// The root, unless the work item is one itself.
-	async fn other_root(&mut self, doc: &ItemDoc) -> Result<Option<ItemDoc>, Fault> {
+	pub async fn other_root(&mut self, doc: &ItemDoc) -> Result<Option<ItemDoc>, Fault> {
 		if doc.item.root_id == doc.item.id { Ok(None) } else { self.item(&doc.item.root_id).await.map(Some) }
 	}
 
@@ -622,7 +665,7 @@ impl Cx<'_> {
 		})
 	}
 
-	async fn check_assignee(&mut self, who: &Who, originator: &MemberId, assignee: &Assignee) -> Result<(), Fault> {
+	pub async fn check_assignee(&mut self, who: &Who, originator: &MemberId, assignee: &Assignee) -> Result<(), Fault> {
 		self.check_party(who, originator, assignee, "/assignee/id").await
 	}
 
@@ -732,7 +775,7 @@ pub fn passes(doc: &ItemDoc, reason: StopReason) -> u32 {
 }
 
 /// The ask that the work item waits for, if Guild stopped it.
-fn open_decision(item: &WorkItem) -> Option<&AskId> {
+pub fn open_decision(item: &WorkItem) -> Option<&AskId> {
 	match &item.waiting_for {
 		Some(WaitFor::Decision { ask_id }) => Some(ask_id),
 		_ => None,
@@ -823,7 +866,14 @@ fn lower(into: &mut Limits, from: &Limits) {
 	each_limit!(into, from, |a: Option<u64>, b: Option<u64>| a.into_iter().chain(b).min());
 }
 
-fn small(field: &str, value: Option<&Value>) -> Result<(), Fault> {
+/// Whether the new ceilings allow more than the old ones anywhere.
+pub fn raises(old: &Limits, new: &Limits) -> bool {
+	let mut both = new.clone();
+	lower(&mut both, old);
+	both != *new
+}
+
+pub fn small(field: &str, value: Option<&Value>) -> Result<(), Fault> {
 	match value.map(|v| v.to_string().len()) {
 		Some(size) if size > MAX_JSON_BYTES => {
 			Err(refuse(ErrorCode::PayloadTooLarge, format!("`{field}` is over 64 KiB.")))
@@ -1011,6 +1061,10 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		_ => None,
 	};
+	let agent_blockers = match &who {
+		Who::Agent(..) => item.blocked_by.iter().map(ToString::to_string).collect(),
+		_ => Default::default(),
+	};
 	let involved = item.assignee.iter().map(|a| assignee_id(a).to_owned()).collect();
 	let doc = ItemDoc {
 		item,
@@ -1029,6 +1083,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		place,
 		first_id,
 		told: Default::default(),
+		agent_blockers,
 		continuations: Default::default(),
 	};
 	cx.tx.put(&doc).await?;
@@ -1122,18 +1177,7 @@ pub async fn close_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: Close = cx.body()?;
 	let doc = cx.visible_item(&who).await?;
-	let allowed = match &who {
-		Who::Member(member) => member.role >= Role::Admin || member.id == doc.item.originator,
-		Who::Agent(agent, _) => {
-			let parent = cx.acting(agent).await?;
-			let parent = parent.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`Acting-Run` is required."))?;
-			doc.item.parent_id.as_ref() == Some(&parent.item.id)
-		}
-		Who::Runtime(_) => false,
-	};
-	if !allowed {
-		return Err(forbidden("Only the originator, an admin or the holder of the parent may close this."));
-	}
+	cx.may_plan(&who, &doc).await?;
 	if open_decision(&doc.item).is_some() {
 		cx.need_member(&who)?;
 	}
@@ -1147,18 +1191,36 @@ pub async fn close_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 impl Cx<'_> {
+	/// The originator, an admin, or the agent that holds the parent and says so in `Acting-Run`.
+	pub async fn may_plan(&mut self, who: &Who, doc: &ItemDoc) -> Result<(), Fault> {
+		let allowed = match who {
+			Who::Member(member) => member.role >= Role::Admin || member.id == doc.item.originator,
+			Who::Agent(agent, _) => {
+				let parent = self.acting(agent).await?;
+				let parent =
+					parent.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`Acting-Run` is required."))?;
+				doc.item.parent_id.as_ref() == Some(&parent.item.id)
+			}
+			Who::Runtime(_) => false,
+		};
+		if allowed {
+			return Ok(());
+		}
+		Err(forbidden("Only the originator, an admin or the holder of the parent may do this."))
+	}
+
 	pub fn need_person(&self) -> Result<(), Fault> {
 		if self.call().caller.person_present {
 			return Ok(());
 		}
-		Err(refuse(ErrorCode::PersonRequired, "This work item waits for a person's decision."))
+		Err(refuse(ErrorCode::PersonRequired, "Only a signed-in person may do this."))
 	}
 
 	/// A person's token does not help an agent that sends it with `Acting-As`.
-	fn need_member(&self, who: &Who) -> Result<(), Fault> {
+	pub fn need_member(&self, who: &Who) -> Result<(), Fault> {
 		match who {
 			Who::Member(_) => self.need_person(),
-			_ => Err(refuse(ErrorCode::PersonRequired, "This work item waits for a person's decision.")),
+			_ => Err(refuse(ErrorCode::PersonRequired, "Only a signed-in person may do this.")),
 		}
 	}
 
@@ -1172,7 +1234,7 @@ impl Cx<'_> {
 		doc.assignee_gone = false;
 		doc.ready_ms = 0;
 		if doc.item.status == Status::Backlog {
-			return self.edited(doc, "assignee").await;
+			return self.edited(doc, &["assignee"]).await;
 		}
 		self.go(doc, Cause::Reassign, Some(note)).await
 	}
@@ -1198,14 +1260,16 @@ impl Cx<'_> {
 			self.recheck_tree(&doc.item.root_id).await?;
 		}
 		if *reason == StopReason::BlockerFailed {
-			let mut left = Vec::new();
+			let mut failed = Vec::new();
 			for id in doc.item.blocked_by.clone() {
 				let status = self.item(&id).await?.item.status;
-				if status == Status::Completed || !status.is_terminal() {
-					left.push(id);
+				if status.is_terminal() && status != Status::Completed {
+					failed.push(id);
 				}
 			}
-			doc.item.blocked_by = left;
+			if !failed.is_empty() {
+				self.change_blockers(doc, vec![], failed).await?;
+			}
 		}
 		ask.ask.answered_by = Some(Party::Member(by.id.clone()));
 		self.answered(doc, &mut ask, answer).await?;
@@ -1231,18 +1295,7 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: Assign = cx.body()?;
 	let mut doc = cx.visible_item(&who).await?;
-	let allowed = match &who {
-		Who::Member(member) => member.role >= Role::Admin || member.id == doc.item.originator,
-		Who::Agent(agent, _) => {
-			let parent = cx.acting(agent).await?;
-			let parent = parent.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`Acting-Run` is required."))?;
-			doc.item.parent_id.as_ref() == Some(&parent.item.id)
-		}
-		Who::Runtime(_) => false,
-	};
-	if !allowed {
-		return Err(forbidden("Only the originator, an admin or the holder of the parent may assign this."));
-	}
+	cx.may_plan(&who, &doc).await?;
 	let decision = open_decision(&doc.item).cloned();
 	if decision.is_some() {
 		cx.need_member(&who)?;

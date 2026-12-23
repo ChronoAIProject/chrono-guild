@@ -74,6 +74,8 @@ checks! {
 	questions_end
 	pauses
 	comments_and_artifacts
+	plans_change
+	hand_offs
 	nyxid_events
 }
 
@@ -1206,6 +1208,66 @@ async fn comments_and_artifacts(kit: Arc<Kit>) -> Outcome {
 	worker.submit_run(&held, &submit("Done"), &key()).await?;
 	refused("after the end", person.create_artifact(id, &item.id, &good, &key()).await, E::InvalidState)?;
 	person.create_comment(id, &item.id, &say("Thanks", None), &key()).await?;
+	Ok(())
+}
+
+async fn plans_change(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker, person) = (&office.workspace.id, office.worker(), office.person());
+	let item = office.assign(&CreateWorkItem { start: false, ..office.task() }).await?;
+	let title = UpdateWorkItem { title: Some("Another title".into()), ..Default::default() };
+	let changed = person.update_work_item(id, &item.id, item.revision, &title, &key()).await?;
+	ensure!(changed.title == "Another title" && changed.revision > item.revision, "the change gave {changed:?}");
+	let late = person.update_work_item(id, &item.id, item.revision, &title, &key()).await;
+	refused("a change to an old revision", late, E::RevisionMismatch)?;
+	refused(
+		"a change without the parent",
+		worker.start_work_item(id, &item.id, &key()).await,
+		E::PreconditionRequired,
+	)?;
+	ensure!(person.start_work_item(id, &item.id, &key()).await?.status == Status::Queued, "it did not start");
+	ensure!(person.shelve_work_item(id, &item.id, &key()).await?.status == Status::Backlog, "it was not shelved");
+
+	let other = office.assign(&office.task()).await?;
+	let blocked = person.put_blocker(id, &item.id, &other.id).await?;
+	ensure!(blocked.blocked_by == [other.id.clone()], "the blockers are {:?}", blocked.blocked_by);
+	refused("a loop", person.put_blocker(id, &other.id, &item.id).await, E::DependencyCycle)?;
+	ensure!(person.remove_blocker(id, &item.id, &other.id).await?.blocked_by.is_empty(), "the blocker is still there");
+
+	let no = Decline { reason: "I cannot read the archive".into() };
+	refused("someone else's refusal", person.decline_work_item(id, &other.id, &no, &key()).await, E::Forbidden)?;
+	let declined = worker.decline_work_item(id, &other.id, &no, &key()).await?;
+	ensure!(matches!(declined.waiting_for, Some(WaitFor::Decision { .. })), "it waits for {:?}", declined.waiting_for);
+
+	let history = person.list_work_item_history(id, &item.id, &first_page()).await?.items;
+	let edits = history.iter().filter(|e| matches!(&e.change, HistoryChange::Edited { .. })).count();
+	let moves = history.iter().filter(|e| matches!(&e.change, HistoryChange::Moved { .. })).count();
+	ensure!((edits, moves) == (3, 2), "the history has {edits} edits and {moves} moves");
+	Ok(())
+}
+
+async fn hand_offs(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker) = (&office.workspace.id, office.worker());
+	let second = office.desk.hire("second", &kit.person.0).await?;
+	let mut task = office.task();
+	task.limits.max_handoffs = Some(1);
+	let (item, held) = office.start(&task).await?;
+	let to = |agent: &AgentId| HandOff { to: Assignee::Agent(agent.clone()), note: "Half is done".into(), usage: None };
+	let given = worker.hand_off_run(&held, &to(&second.id), &key()).await?;
+	ensure!(given.status == Status::Queued && given.handoffs == 1, "after the hand-off it is {given:?}");
+	refused("going on", worker.heartbeat_run(&held, &Heartbeat::default()).await, E::StaleFence)?;
+	office.desk.offer(&item, 2, 15).await?;
+	let next = office.desk.client.as_agent(&second.id);
+	let briefing = next.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	let note = briefing.earlier_runs.first().and_then(|run| run.note.as_deref());
+	ensure!(note == Some("Half is done"), "the next briefing has the note {note:?}");
+	let run = Held::from(&briefing);
+	let over = next.hand_off_run(&run, &to(&office.agent.id), &key()).await;
+	ensure!(over.as_ref().is_err_and(guild_client::Error::ends_run), "`run_ended` is missing");
+	refused("one too many", over, E::LimitReached)?;
+	let stopped = office.person().get_work_item(id, item.id.as_str()).await?;
+	ensure!(matches!(stopped.waiting_for, Some(WaitFor::Decision { .. })), "it waits for {:?}", stopped.waiting_for);
 	Ok(())
 }
 
