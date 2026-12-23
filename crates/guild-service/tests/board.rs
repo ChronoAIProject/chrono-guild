@@ -177,9 +177,18 @@ async fn a_person_signs_in_works_and_signs_out() -> Outcome {
 	assert!(stored.advance().await?);
 	let text = format!("{:?}", stored.deserialize_current()?);
 	assert!(text.contains("alice"));
-	for secret in [alice.cookie.split_once('=').unwrap().1, &refresh[0], "eyJ", "Alice"] {
-		assert!(!text.contains(secret), "the database holds something secret");
-	}
+	let access = setup.nyxid.access_tokens();
+	assert_eq!(access.len(), 1);
+	// Every token of this key begins in the same way. A few letters would be too short, because sealed text
+	// is random letters and holds each short word now and then.
+	let start = access[0].split('.').next().unwrap();
+	assert!(start.len() > 20, "too short to search for");
+	let holds = |secret: &str| text.contains(secret);
+	assert!(!holds(alice.cookie.split_once('=').unwrap().1), "the database holds the cookie");
+	assert!(!holds(&refresh[0]), "the database holds the refresh token");
+	assert!(!holds(&access[0]), "the database holds the access token");
+	assert!(!holds(start), "the database holds the start of a token");
+	assert!(!holds("Alice"), "the database holds the person's name");
 
 	let other = setup.sign_in("alice").await?;
 	assert_eq!(alice.sign_out().await?, StatusCode::NO_CONTENT);
@@ -190,7 +199,7 @@ async fn a_person_signs_in_works_and_signs_out() -> Outcome {
 	let left = setup.nyxid.refresh_tokens();
 	assert!(left.len() == 1 && left != refresh, "NyxID still takes the refresh token of the ended session");
 	assert_eq!(alice.sign_out().await?, StatusCode::NO_CONTENT);
-	assert_eq!(setup.guild.logged("refresh-") + setup.guild.logged("eyJ"), 0);
+	assert_eq!((setup.guild.logged("refresh-"), setup.guild.logged(start)), (0, 0), "a log holds a token");
 	setup.done().await
 }
 

@@ -47,6 +47,8 @@ struct Known {
 	codes: BTreeMap<String, Code>,
 	/// Whose each refresh token is. It counts once.
 	refresh: BTreeMap<String, String>,
+	/// Every access token that the web board ever got.
+	access: Vec<String>,
 	renewals: usize,
 	/// How many seconds a new access token of the web board lives.
 	lifetime: i64,
@@ -113,6 +115,7 @@ impl NyxId {
 			instead: None,
 			codes: BTreeMap::new(),
 			refresh: BTreeMap::new(),
+			access: vec![],
 			renewals: 0,
 			lifetime: 900,
 			approved: false,
@@ -252,6 +255,10 @@ impl NyxId {
 	/// The refresh tokens that still count.
 	pub fn refresh_tokens(&self) -> Vec<String> {
 		self.state.lock().unwrap().refresh.keys().cloned().collect()
+	}
+
+	pub fn access_tokens(&self) -> Vec<String> {
+		self.state.lock().unwrap().access.clone()
 	}
 
 	pub fn forget_refresh_tokens(&self) {
@@ -488,7 +495,11 @@ async fn token(
 	claims["name"] = "Someone in a token".into();
 	claims["exp"] = (jiff::Timestamp::now().as_second() + lifetime).into();
 	let (access, refresh) = (nyxid.sign(&claims), format!("refresh-{}", random()));
-	nyxid.state.lock().unwrap().refresh.insert(refresh.clone(), subject);
+	{
+		let mut known = nyxid.state.lock().unwrap();
+		known.refresh.insert(refresh.clone(), subject);
+		known.access.push(access.clone());
+	}
 	tokio::time::sleep(slow).await;
 	Ok(Json(json!({
 		"access_token": access, "refresh_token": refresh, "expires_in": lifetime, "token_type": "Bearer",
