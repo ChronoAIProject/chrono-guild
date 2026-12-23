@@ -1133,6 +1133,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "guild-examples"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "clap",
+ "getrandom 0.4.4",
+ "guild-client",
+ "jiff 1.1.1",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "guild-runner"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Example assistant</title>
+<style>
+	body { font: 1rem/1.5 system-ui; max-width: 42rem; margin: 2rem auto; padding: 0 1rem }
+	li { white-space: pre-wrap; margin: .5rem 0 }
+	textarea, input { width: 100%; box-sizing: border-box; font: inherit }
+	button { font: inherit; margin: .25rem .5rem .25rem 0 }
+	section { border-top: 1px solid; margin-top: 1.5rem }
+</style>
+<main>
+<h1>Example assistant</h1>
+<p>A real product has its own sign-in. This one takes an access token and keeps it only on this page.</p>
+<label>Access token <input id="token" type="password" autocomplete="off"></label>
+<label>Workspace id <input id="workspace"></label>
+<button id="share">Share my assistant with this workspace</button>
+<p id="shared" role="status"></p>
+<p id="problem" role="alert"></p>
+<section>
+	<h2>Conversation</h2>
+	<ol id="lines"></ol>
+	<label>What do you need? <textarea id="text" rows="2"></textarea></label>
+	<button id="say">Send</button>
+</section>
+<section>
+	<h2>Waits for you</h2>
+	<ul id="approvals"></ul>
+</section>
+</main>
+<script type="module">
+	const at = (id) => document.getElementById(id)
+	const conversation = crypto.randomUUID()
+	const call = async (path, body) => {
+		const headers = { authorization: `Bearer ${at('token').value}`, 'content-type': 'application/json' }
+		const answer = await fetch(path, { headers, ...(body && { method: 'POST', body: JSON.stringify(body) }) })
+		if (!answer.ok) throw new Error(await answer.text())
+		return answer.status === 204 ? undefined : answer.json()
+	}
+	const attempt = async (what) => {
+		try {
+			await what()
+			at('problem').textContent = ''
+		} catch (error) {
+			at('problem').textContent = error.message
+		}
+	}
+	// Text from people and agents goes into the page as text, never as HTML.
+	const element = (name, text) => Object.assign(document.createElement(name), { textContent: text })
+	const show = ({ lines }) => at('lines').replaceChildren(...lines.map(({ from, text }) => element('li', `${from}: ${text}`)))
+
+	at('share').onclick = () => 
+		attempt(async () => {
+			await call('/share', { workspace_id: at('workspace').value })
+			at('shared').textContent = 'Your assistant works there now.'
+		})
+	at('say').onclick = () =>
+		attempt(async () => {
+			show(await call(`/conversations/${conversation}`, { text: at('text').value }))
+			at('text').value = ''
+		})
+	let shown = '[]'
+	const look = async () => {
+		if (!at('lines').childElementCount) return
+		show(await call(`/conversations/${conversation}`))
+		const waiting = await call('/approvals')
+		if (JSON.stringify(waiting) === shown) return
+		shown = JSON.stringify(waiting)
+		const rows = waiting.map(({ ask, work, title, result }) => {
+			const row = element('li', `${work} ${title}\n\n${result}\n\n`)
+			const feedback = Object.assign(document.createElement('input'), { ariaLabel: 'What should change?' })
+			const yes = element('button', 'Approve')
+			const no = element('button', 'Ask for changes')
+			yes.onclick = () => attempt(() => call(`/approvals/${ask}`, { approve: true }))
+			no.onclick = () => attempt(() => call(`/approvals/${ask}`, { approve: false, feedback: feedback.value }))
+			row.append(feedback, yes, no)
+			return row
+		})
+		at('approvals').replaceChildren(...rows)
+	}
+	// The page asks this product. The product hears from Guild by itself.
+	setInterval(() => look().catch((error) => (at('problem').textContent = error.message)), 1000)
+</script>
+</html>

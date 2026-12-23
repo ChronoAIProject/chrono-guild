@@ -3,6 +3,11 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, test as base, type Page } from '@playwright/test'
 import { BOARD, NYXID } from './places.ts'
 
+export async function newToken(kind: 'token' | 'service', name: string): Promise<string> {
+	const answer = await fetch(`${NYXID}/test/${kind}?${new URLSearchParams({ name })}`)
+	return ((await answer.json()) as { token: string }).token
+}
+
 /** Someone whom no other test knows. */
 export class Person {
 	readonly name: string
@@ -26,11 +31,12 @@ export class Person {
 		await fetch(`${NYXID}/test/person?${new URLSearchParams({ name: this.name, is })}`)
 	}
 
+	/** A new access token, as a product gets it that this person signed in to. */
+	token = () => newToken('token', this.name)
+
 	/** Uses the API without the board. */
 	async call<T>(method: string, path: string, body?: object, headers?: Record<string, string>): Promise<T> {
-		const answer = await fetch(`${NYXID}/test/token?${new URLSearchParams({ name: this.name })}`)
-		const { token } = (await answer.json()) as { token: string }
-		const own = { authorization: `Bearer ${token}`, 'idempotency-key': crypto.randomUUID() }
+		const own = { authorization: `Bearer ${await this.token()}`, 'idempotency-key': crypto.randomUUID() }
 		const all = { ...own, 'content-type': 'application/json', ...headers }
 		const response = await fetch(BOARD + path, {
 			method,

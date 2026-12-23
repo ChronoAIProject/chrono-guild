@@ -1,0 +1,22 @@
+[package]
+name = "guild-examples"
+description = "Two small products that work together through Guild: an assistant and a service that hosts agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+clap = { version = "4", features = ["derive", "env"] }
+getrandom = "0.4"
+guild-client = { path = "../guild-client" }
+jiff = "1"
+reqwest = { version = "0.12", default-features = false, features = ["http2", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }

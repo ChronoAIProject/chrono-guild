@@ -1,0 +1,304 @@
+//! Two products hand work to each other through two replicas, and a person decides. The products are the
+//! programs in `crates/guild-examples`. Each has its own service account, its own store and its own process.
+
+mod support;
+
+use std::{
+	path::{Path, PathBuf},
+	time::Duration,
+};
+
+use guild_client::{
+	Client,
+	contract::{common::*, ids::*, lifecycle::Status, org::*, runtime::*, work::*},
+};
+use serde_json::{Value, json};
+use support::*;
+use tokio::process::{Child, Command};
+
+const SCOPES: [Scope; 3] = [Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate];
+
+struct Product {
+	program: &'static str,
+	url: String,
+	folder: PathBuf,
+	arguments: Vec<String>,
+	environment: Vec<(&'static str, String)>,
+	runtime: RuntimeId,
+	process: Child,
+}
+
+impl Product {
+	/// Registers it as a platform administrator would, connects it to the workspace and starts it.
+	async fn start(guild: &Guild, workspace: &WorkspaceId, program: &'static str, push: bool) -> Outcome<Self> {
+		let port = port();
+		let url = format!("http://127.0.0.1:{port}");
+		let account = format!("svc-{program}");
+		let delivery =
+			if push { Delivery::Push { url: format!("{url}/events"), max_batch: None } } else { Delivery::Stream };
+		let new = CreateRuntime {
+			name: program.into(),
+			principal: Some(account.clone()),
+			visibility: Some(RuntimeVisibility::Public),
+			delivery,
+		};
+		let alice = client(&guild.url, "dev-person-alice");
+		let made = alice.create_runtime(&new, &random()).await?;
+		alice.put_connection(workspace, &made.runtime.id, &PutConnection { scopes: SCOPES.into() }).await?;
+		let folder = std::env::temp_dir().join(format!("guild-products-{program}-{}", random()));
+		let words = ["--guild", &guild.url, "--runtime", made.runtime.id.as_str(), "--listen", &url[7..], "--folder"];
+		let mut arguments: Vec<String> = words.map(Into::into).into();
+		arguments.push(folder.display().to_string());
+		if program == "hosted" {
+			arguments.extend(["--build-seconds".into(), "4".into()]);
+		}
+		let mut environment = vec![("GUILD_TOKEN", format!("dev-service-{account}"))];
+		environment.extend(made.signing_secret.map(|issued| ("GUILD_SIGNING_SECRET", issued.secret)));
+		let process = launch(program, &arguments, &environment)?;
+		let product = Self { program, url, folder, arguments, environment, runtime: made.runtime.id, process };
+		product.answers().await?;
+		Ok(product)
+	}
+
+	async fn answers(&self) -> Outcome {
+		until("the product answers", 20, async || Ok(reqwest::get(&self.url).await.ok().map(drop))).await
+	}
+
+	/// The process dies in the middle of what it does. Another one starts with the same store.
+	async fn crash_and_start(&mut self) -> Outcome {
+		self.process.kill().await?;
+		self.process = launch(self.program, &self.arguments, &self.environment)?;
+		self.answers().await
+	}
+
+	/// As a person, whose own token goes along.
+	async fn ask(&self, who: &str, path: &str, body: Option<Value>) -> Outcome<Value> {
+		let http = reqwest::Client::new();
+		let request = match body {
+			Some(body) => http
+				.post(format!("{}{path}", self.url))
+				.header("content-type", "application/json")
+				.body(body.to_string()),
+			None => http.get(format!("{}{path}", self.url)),
+		};
+		let answer = request.bearer_auth(format!("dev-person-{who}")).send().await?;
+		let (status, text) = (answer.status(), answer.text().await?);
+		if !status.is_success() {
+			return Err(format!("{path}: {status} {text}").into());
+		}
+		Ok(if text.is_empty() { Value::Null } else { serde_json::from_str(&text)? })
+	}
+}
+
+impl Drop for Product {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_dir_all(&self.folder);
+	}
+}
+
+fn launch(program: &str, arguments: &[String], environment: &[(&str, String)]) -> Outcome<Child> {
+	let file = Path::new(env!("CARGO_BIN_EXE_guild")).with_file_name(program);
+	if !file.exists() {
+		return Err(format!("build the workspace first, because this test needs `{program}`").into());
+	}
+	let mut command = Command::new(file);
+	command.args(arguments).envs(environment.iter().map(|(name, value)| (name, value))).kill_on_drop(true);
+	Ok(command.spawn()?)
+}
+
+struct Setup {
+	guild: Guild,
+	alice: Client,
+	workspace: WorkspaceId,
+	assistant: Product,
+	hosted: Product,
+}
+
+impl Setup {
+	/// Each product hears from Guild by push or by stream.
+	async fn new(assistant_push: bool, hosted_push: bool) -> Outcome<Self> {
+		let guild = Guild::start(2).await?;
+		let alice = client(&guild.url, "dev-person-alice");
+		let new = CreateWorkspace {
+			organization_access: None,
+			owner: Owner::Person("alice".into()),
+			name: "Website launch".into(),
+			key_prefix: format!("T{}", &random().to_uppercase()[..8]),
+			spend_unit: None,
+			limits: WorkspaceLimits::default(),
+			extensions: Default::default(),
+		};
+		let workspace = alice.create_workspace(&new, &random()).await?.id;
+		let assistant = Product::start(&guild, &workspace, "assistant", assistant_push).await?;
+		let hosted = Product::start(&guild, &workspace, "hosted", hosted_push).await?;
+		Ok(Self { guild, alice, workspace, assistant, hosted })
+	}
+
+	async fn share(&self) -> Outcome {
+		self.assistant.ask("alice", "/share", Some(json!({ "workspace_id": self.workspace }))).await?;
+		self.hosted.ask("alice", "/shares", Some(json!({ "workspace_id": self.workspace }))).await?;
+		Ok(())
+	}
+
+	async fn items(&self) -> Outcome<Vec<WorkItem>> {
+		Ok(self.alice.list_work_items(&self.workspace, &Default::default()).await?.items)
+	}
+
+	async fn root(&self) -> Outcome<WorkItem> {
+		let items = self.items().await?;
+		Ok(items.into_iter().find(|item| item.parent_id.is_none()).ok_or("there is no work yet")?)
+	}
+
+	/// Until the assistant shows Alice something to decide about.
+	async fn approval(&self) -> Outcome<Value> {
+		until("something waits for Alice", 60, async || {
+			Ok(self.assistant.ask("alice", "/approvals", None).await?.get(0).cloned())
+		})
+		.await
+	}
+
+	async fn decide(&self, approval: &Value, approve: bool, feedback: &str) -> Outcome {
+		let path = format!("/approvals/{}", approval["ask"].as_str().unwrap());
+		self.assistant.ask("alice", &path, Some(json!({ "approve": approve, "feedback": feedback }))).await?;
+		Ok(())
+	}
+
+	/// What the assistant said in this conversation.
+	async fn heard(&self) -> Outcome<Vec<String>> {
+		let talk = self.assistant.ask("alice", "/conversations/launch", None).await?;
+		let lines = talk["lines"].as_array().unwrap().iter().filter(|line| line["from"] == "assistant");
+		Ok(lines.map(|line| line["text"].as_str().unwrap().to_owned()).collect())
+	}
+}
+
+/// The whole way. Alice asks her assistant. It gives the work to a builder in the other product. The builder
+/// gives the text to a writer in the first one. Both products crash on the way. Alice asks for a change, and
+/// then approves.
+async fn a_piece_of_work_crosses_both_products(assistant_push: bool, hosted_push: bool) -> Outcome {
+	let mut setup = Setup::new(assistant_push, hosted_push).await?;
+	setup.share().await?;
+	let say = json!({ "text": "A page for the launch" });
+	setup.assistant.ask("alice", "/conversations/launch", Some(say)).await?;
+
+	// The builder has the writer's text and builds. Then its process dies.
+	until("the builder builds", 60, async || {
+		let root = setup.root().await?;
+		let Some(run) = root.run_id else { return Ok(None) };
+		let run = setup.alice.get_run(&setup.workspace, &run).await?;
+		Ok(run.progress.filter(|progress| progress.message == "Building"))
+	})
+	.await?;
+	let first = setup.root().await?;
+	setup.hosted.crash_and_start().await?;
+
+	let approval = setup.approval().await?;
+	let result = approval["result"].as_str().unwrap();
+	assert_eq!(result, "Built: A page for the launch\n\nAnnouncement: It is here at last: A page for the launch");
+	let root = setup.root().await?;
+	assert_eq!(root.status, Status::InReview);
+	assert_eq!(root.assignee, first.assignee, "it stayed the same agent");
+	assert_eq!(root.fence, first.fence, "the new worker went on with the same run");
+	let shares = setup.hosted.ask("alice", "/shares", None).await?;
+	let workers = shares[0]["workers"].as_array().unwrap();
+	assert_eq!(workers.len(), 2, "{workers:?}");
+	assert_eq!(root.result.unwrap().output.unwrap()["worker"], workers[1]);
+	// Alice was told that it waited for the writer, and nothing about the end yet.
+	assert_eq!(setup.heard().await?.len(), 2, "{:?}", setup.heard().await?);
+
+	setup.decide(&approval, false, "Make it blue").await?;
+	let second = until("the builder tries again", 60, async || {
+		let next = setup.assistant.ask("alice", "/approvals", None).await?.get(0).cloned();
+		Ok(next.filter(|next| next["ask"] != approval["ask"]))
+	})
+	.await?;
+	assert!(second["result"].as_str().unwrap().ends_with("Changed after the review: Make it blue"), "{second}");
+
+	setup.assistant.crash_and_start().await?;
+	setup.decide(&second, true, "").await?;
+	let heard = until("the assistant tells Alice", 30, async || {
+		Ok(Some(setup.heard().await?).filter(|heard| heard.iter().any(|text| text.contains("is ready.\n"))))
+	})
+	.await?;
+	assert!(heard.last().unwrap().contains("Make it blue"), "{heard:?}");
+
+	// Every event arrives once more, and another start of both programs repeats nothing either.
+	let start = SeekConnection { acknowledged: Default::default() };
+	for product in [&setup.assistant, &setup.hosted] {
+		setup.alice.seek_connection(&setup.workspace, &product.runtime, &start, &random()).await?;
+	}
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	assert_eq!(setup.heard().await?, heard);
+	setup.assistant.crash_and_start().await?;
+	setup.hosted.crash_and_start().await?;
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	assert_eq!(setup.heard().await?, heard);
+
+	let items = setup.items().await?;
+	assert_eq!(items.len(), 2, "one piece of work and its one part");
+	assert!(items.iter().all(|item| item.status == Status::Completed), "{items:?}");
+	let agents = setup.alice.list_agents(&setup.workspace, &PageQuery::default()).await?.items;
+	assert_eq!(agents.len(), 3);
+	let runtime = |item: &WorkItem| {
+		let Some(Assignee::Agent(id)) = &item.assignee else { panic!("{item:?}") };
+		agents.iter().find(|agent| agent.id == *id).unwrap().runtime_id.clone()
+	};
+	assert_ne!(runtime(&items[0]), runtime(&items[1]), "each product did its part");
+	tell(&setup, &items).await?;
+	setup.guild.clean().await
+}
+
+/// The record of the run, for a person who reads the output of the test.
+async fn tell(setup: &Setup, items: &[WorkItem]) -> Outcome {
+	let talk = setup.assistant.ask("alice", "/conversations/launch", None).await?;
+	for line in talk["lines"].as_array().unwrap() {
+		println!("{}: {}", line["from"].as_str().unwrap(), line["text"].as_str().unwrap().replace('\n', " "));
+	}
+	for item in items {
+		println!("{} {}", item.key, item.title);
+		let history = setup.alice.list_work_item_history(&setup.workspace, &item.id, &PageQuery::default()).await?;
+		for entry in history.items {
+			println!("  {}", serde_json::to_string(&entry)?);
+		}
+	}
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_crosses_two_products_by_push() -> Outcome {
+	a_piece_of_work_crosses_both_products(true, true).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_crosses_two_products_by_stream() -> Outcome {
+	a_piece_of_work_crosses_both_products(false, false).await
+}
+
+/// Nothing is shared by itself, and nobody else gets at what Alice has.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_person_has_their_own_agents_and_conversations() -> Outcome {
+	let setup = Setup::new(true, true).await?;
+	let agents = setup.alice.list_agents(&setup.workspace, &PageQuery::default()).await?.items;
+	assert_eq!(agents, [], "connecting a product shares nobody");
+	setup.share().await?;
+	let bob = PutMember { display_name: "Bob".into(), role: Role::Member };
+	setup.alice.put_member(&setup.workspace, "bob", &bob).await?;
+	let say = |text: &str| Some(json!({ "text": text }));
+	setup.assistant.ask("alice", "/conversations/launch", say("A page for the launch")).await?;
+	let approval = setup.approval().await?;
+
+	assert!(setup.assistant.ask("bob", "/conversations/launch", None).await.is_err());
+	assert!(setup.assistant.ask("bob", "/conversations/launch", say("Stop it")).await.is_err());
+	let wanted = json!({ "workspace_id": setup.workspace });
+	setup.assistant.ask("bob", "/share", Some(wanted)).await?;
+	assert_eq!(setup.assistant.ask("bob", "/approvals", None).await?, json!([]));
+	let path = format!("/approvals/{}", approval["ask"].as_str().unwrap());
+	assert!(setup.assistant.ask("bob", &path, Some(json!({ "approve": true }))).await.is_err());
+	assert_eq!(setup.root().await?.status, Status::InReview);
+
+	// Alice's builder works for Alice alone.
+	let talk = setup.assistant.ask("bob", "/conversations/other", say("A page for me")).await?;
+	assert_eq!(talk["lines"][1]["text"], "Nobody here can build software yet.");
+	setup.decide(&approval, true, "").await?;
+	until("the work is done", 20, async || Ok((setup.root().await?.status == Status::Completed).then_some(()))).await?;
+	setup.guild.clean().await
+}

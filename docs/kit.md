@@ -112,4 +112,4 @@ It starts a mock and runs every check against it, in about a minute. To check an
 
 One check starts a real worker process, kills it and starts another for the same agent. The agent keeps its id, gets the work back with its saved continuation, and can read its own past. Another agent cannot.
 
-The checks prove what a Guild does. They do not prove that your product follows the rules for workers.
+The checks prove what a Guild does. They do not prove that your product follows the rules for workers. [Two example products](examples.md) show code that follows them.

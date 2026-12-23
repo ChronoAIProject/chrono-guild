@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { createServer } from 'vite'
-import { CLIENT, GUILD, startNyxId } from './nyxid.ts'
+import { CLIENT, GUILD, PRODUCTS, startNyxId } from './nyxid.ts'
 import { BOARD, NYXID } from './places.ts'
 
 const root = join(import.meta.dirname, '../..')
@@ -30,6 +30,7 @@ const settings = {
 	GUILD_NYXID_CLIENT_SECRET: GUILD.secret,
 	GUILD_NYXID_CLIENTS: CLIENT,
 	GUILD_NYXID_PEOPLE_CLIENTS: CLIENT,
+	GUILD_NYXID_SERVICE_ACCOUNTS: PRODUCTS.join(),
 	GUILD_BOARD_URL: dev ? 'http://localhost:28405' : BOARD,
 	GUILD_BOARD_CLIENT_ID: CLIENT,
 	GUILD_BOARD_FILES: join(import.meta.dirname, '../dist'),

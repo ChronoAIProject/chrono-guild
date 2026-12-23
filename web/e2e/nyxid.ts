@@ -6,6 +6,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 export const CLIENT = 'board'
 export const GUILD = { id: 'guild', secret: 'guild-secret' }
 const SCOPES = 'openid profile org_memberships:read'
+/** The service accounts of the example products. */
+export const PRODUCTS = ['svc-assistant', 'svc-hosted']
 const LIFETIME = 900
 
 interface Code {
@@ -48,10 +50,10 @@ export function startNyxId(url: string, issuer: string) {
 	const silent = new Set<string>()
 	const revoked = new Set<string>()
 
-	const access = (name: string, scope: string) => {
+	const access = (name: string, scope: string, of: object = { client_id: CLIENT }) => {
 		const now = Math.floor(Date.now() / 1000)
 		const claims = { sub: name.toLowerCase(), name, iss: issuer, aud: issuer, iat: now, exp: now + LIFETIME }
-		const rest = { jti: randomUUID(), scope, token_type: 'access', client_id: CLIENT }
+		const rest = { jti: randomUUID(), scope, token_type: 'access', ...of }
 		const signed = `${encode({ alg: 'RS256', kid: 'one', typ: 'JWT' })}.${encode({ ...claims, ...rest })}`
 		return `${signed}.${sign('RSA-SHA256', Buffer.from(signed), keys.privateKey).toString('base64url')}`
 	}
@@ -153,6 +155,8 @@ export function startNyxId(url: string, issuer: string) {
 			}
 			case '/test/token':
 				return json(200, { token: access(query.get('name') ?? '', SCOPES) })
+			case '/test/service':
+				return json(200, { token: access(query.get('name') ?? '', '', { sa: true }) })
 			case '/test/organization': {
 				const { id, name, roles } = (await body(request)) as {
 					id: string

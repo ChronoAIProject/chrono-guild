@@ -137,7 +137,7 @@ jobs:
         working-directory: web
       - run: npm audit --omit=dev --audit-level=high
         working-directory: web
-      - run: cargo build -q --locked -p guild-service
+      - run: cargo build -q --locked -p guild-service -p guild-examples
       - run: scripts/dev-tls.sh && docker compose up -d --wait
       # Chrome on the runner already brought the system packages that the browser needs. So this waits for no
       # package mirror. It usually takes a few seconds, and it is tried twice.

@@ -16,7 +16,7 @@ Read in this order. The first two take about 20 minutes.
 2. [The core set](spec/reference/core.md), the smallest part you can build and still be correct
 3. The guide for your product: [NyxID](spec/integrations/nyxid.md) or [CMA](spec/integrations/cma.md). It maps your concepts, lists what you must build, and ends with the questions we need you to answer
 4. [Worker protocol](spec/workers.md), the numbered rules your code must follow
-5. [The kit](docs/kit.md), to start a mock server with one command and call it from Rust
+5. [The kit](docs/kit.md), to start a mock server with one command and call it from Rust, and [two example products](docs/examples.md) that use it
 6. [Event delivery](spec/delivery.md) and [HTTP rules](spec/http.md), when you write the code
 
 [Versioning](spec/versioning.md) says what we promise not to change without notice, and the [changelog](CHANGELOG.md) lists what did.
