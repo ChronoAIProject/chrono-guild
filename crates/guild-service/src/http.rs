@@ -451,9 +451,7 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 			let in_time = tokio::time::timeout_at(gives_up.into(), take_turn(app, call, workspace)).await;
 			turn = in_time.map_err(|_| unavailable("Too many changes are waiting. Try again."))?;
 		}
-		// A claim that lost once has most often lost its work item, and to see that it need not hold anything.
-		let small_loss = if operation.id == "claimWorkItem" { FIRST_WAIT * 2 } else { FIRST_WAIT };
-		let lost_before = turn.is_some() && wait > small_loss;
+		let lost_before = turn.is_some() && wait > FIRST_WAIT;
 		match attempt(app, call, replay.as_ref(), lost_before, &mut ends, &mut turn).await {
 			Err(Fault::Conflict | Fault::Unreachable) if Instant::now() < gives_up => {
 				let jitter = u64::from(random::<1>()[0]) * wait.as_micros() as u64 / 255;

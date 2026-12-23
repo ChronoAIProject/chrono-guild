@@ -377,7 +377,9 @@ async fn streams_go_on_without_valkey() -> Outcome {
 	}
 	println!("without Valkey: {waits:?}");
 	assert!(made.iter().all(|(id, offered)| offered == std::slice::from_ref(id)), "{made:?}");
-	assert!(waits.iter().all(|wait| *wait < Duration::from_secs(5)), "{waits:?}");
+	// When Valkey comes back, one signal can be missed. The stream then looks by itself after 5 seconds.
+	assert!(waits.iter().all(|wait| *wait < Duration::from_secs(10)), "{waits:?}");
+	assert!(waits[2..8].iter().all(|wait| *wait < Duration::from_secs(5)), "{waits:?}");
 	guild.clean().await
 }
 
