@@ -4,7 +4,10 @@
 mod memory;
 mod mongo;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	sync::Arc,
+};
 
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -66,6 +69,8 @@ pub enum Term {
 pub struct Query {
 	pub terms: Vec<Term>,
 	pub after_key: Option<String>,
+	/// Only these keys.
+	pub keys: Option<BTreeSet<String>>,
 	/// Only keys that start with this.
 	pub prefix: Option<String>,
 	pub limit: Option<usize>,
@@ -101,6 +106,11 @@ impl Query {
 
 	pub fn starting(mut self, prefix: impl Into<String>) -> Self {
 		self.prefix = Some(prefix.into());
+		self
+	}
+
+	pub fn among(mut self, keys: BTreeSet<String>) -> Self {
+		self.keys = Some(keys);
 		self
 	}
 
@@ -177,6 +187,7 @@ impl Row {
 impl Query {
 	fn fits(&self, key: &str, row: &Row) -> bool {
 		self.after_key.as_deref().is_none_or(|after| if self.newest { key < after } else { key > after })
+			&& self.keys.as_ref().is_none_or(|keys| keys.contains(key))
 			&& self.prefix.as_deref().is_none_or(|prefix| key.starts_with(prefix))
 			&& self.terms.iter().all(|term| row.matches(term))
 	}

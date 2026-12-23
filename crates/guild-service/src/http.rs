@@ -39,7 +39,7 @@ use crate::{
 	streams::{self, Opening, Place},
 	talk, teams, triggers,
 	vault::{random, sha256},
-	waits, work,
+	views, waits, work,
 };
 
 const MAX_BODY: usize = 1 << 20;
@@ -93,6 +93,7 @@ operations! {
 	"updateWorkspace" => org::update_workspace,
 	"recoverWorkspace" => org::recover_workspace,
 	"getPeriodUse" => meters::get_period_use,
+	"getTeam" => views::get_team,
 	"listMembers" => org::list_members,
 	"putMember" => org::put_member,
 	"removeMember" => org::remove_member,
@@ -124,6 +125,7 @@ operations! {
 	"listWorkItems" => work::list_work_items,
 	"createWorkItem" => work::create_work_item,
 	"getWorkItem" => work::get_work_item,
+	"getWorkTree" => views::get_work_tree,
 	"assignWorkItem" => work::assign_work_item,
 	"updateWorkItem" => plan::update_work_item,
 	"startWorkItem" => plan::start_work_item,

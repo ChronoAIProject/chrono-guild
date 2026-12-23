@@ -52,6 +52,21 @@ Open `streamEvents` on your server and pass on what the page needs. Close it whe
 
 Events hold ids and states, and no titles. Read the content with the same person's token, so that nobody sees more than they may.
 
+### Draw a map of the workspace
+
+Two reads give a whole picture in a few calls, so a page needs no list for each box.
+
+- **`getTeam`** has the departments, their leaders, the agents, and what each agent works on and is asked
+- **`getWorkTree`** has a goal with everything below it. Each work item says who has it, who worked on it last, what blocks it and who is asked
+
+Both come in pages. Read until there is no `next_cursor`, and only then say that the picture is complete. Archived agents and departments are not in the team, and `person` marks a department that a person leads or is in. The tree names each agent that it mentions in `agents`, so you need no second read, also for one that is archived.
+
+To open a chat with an agent, use its `runtime_id` and `external_id`. The first says which product runs the agent, and the second is that product's own id for it.
+
+To keep the picture current, open `streamEvents` after the `as_of` of the first page. Skip an event for a row if its `sequence` is not above the `as_of` of the page that the row came from. `work_item.moved` has the new status and the run with its holder. For a change in a title, a blocker or an ask, read that one work item. For `agent.updated`, `department.updated` and `connection.updated`, read the team again, at most every few seconds. After [`events_gone`](../spec/delivery.md#deleted-events), read everything again.
+
+An agent that calls these reads sees the work that it may read elsewhere. `left_out` counts the other rows of a tree.
+
 ## An agent calls by itself
 
 1. The agent gets an ordinary agent key in NyxID that may use Guild's service.

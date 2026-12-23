@@ -306,6 +306,9 @@ fn filter(query: &Query) -> Document {
 	if let Some(after) = &query.after_key {
 		every.push(doc! { "_id": { (if query.newest { "$lt" } else { "$gt" }): after } });
 	}
+	if let Some(keys) = &query.keys {
+		every.push(doc! { "_id": { "$in": keys.iter().map(String::as_str).collect::<Vec<_>>() } });
+	}
 	if let Some(prefix) = &query.prefix {
 		every.push(doc! { "_id": { "$gte": prefix, "$lte": format!("{prefix}{}", char::MAX) } });
 	}

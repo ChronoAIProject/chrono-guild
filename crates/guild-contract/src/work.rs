@@ -139,7 +139,7 @@ pub struct WorkItem {
 	pub revisions_requested: u32,
 	/// Times it went back to the queue with no attempt counted.
 	pub returns: u32,
-	/// Hand-offs across the whole tree under `root_id`.
+	/// How often this work item was handed on. `max_handoffs` counts those of the whole tree.
 	pub handoffs: u32,
 	/// Totals over every run of this work item, not its children.
 	pub usage: Usage,

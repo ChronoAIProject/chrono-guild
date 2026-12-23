@@ -87,6 +87,7 @@ checks! {
 	departments_and_projects
 	a_leader_routes
 	a_coordinator_routes_and_reads
+	a_map_can_be_drawn
 	a_workspace_changes
 	a_limit_on_a_period
 	a_link_lets_a_person_join
@@ -1561,6 +1562,59 @@ async fn a_coordinator_routes_and_reads(kit: Arc<Kit>) -> Outcome {
 	person.update_workspace(id, now.revision, &appoint(None, false), &key()).await?;
 	let after = coordinator.get_work_item(id, foreign.id.as_str()).await;
 	refused("a read by a former coordinator", after, E::NotFound)
+}
+
+async fn a_map_can_be_drawn(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let second = office.desk.hire("second", &kit.person.0).await?;
+	let wanted = CreateDepartment {
+		name: "Research".into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: Party::Agent(office.agent.id.clone()),
+		members: vec![Party::Agent(second.id.clone())],
+		routing: Routing::Open,
+		max_concurrent_runs: None,
+		limits: Limits::default(),
+		extensions: Default::default(),
+	};
+	let department = person.create_department(id, &wanted, &key()).await?;
+	let root = person.create_work_item(id, &office.task(), &key()).await?;
+	let held = Held::from(&office.worker().claim_work_item(id, &root.id, &claim(), &key()).await?);
+	let part = CreateWorkItem {
+		parent_id: Some(root.id.clone()),
+		assignee: Some(Assignee::Agent(second.id.clone())),
+		..office.task()
+	};
+	let part = office.worker().during(&held).create_work_item(id, &part, &key()).await?;
+
+	let (mut departments, mut agents, mut cursor) = (vec![], vec![], None);
+	loop {
+		let page = person.get_team(id, &PageQuery { limit: Some(1), cursor }).await?;
+		ensure!(page.departments.is_empty() || agents.is_empty(), "a department comes after an agent");
+		departments.extend(page.departments);
+		agents.extend(page.agents);
+		cursor = page.next_cursor;
+		if cursor.is_none() {
+			break;
+		}
+	}
+	let found = departments.iter().find(|found| found.id == department.id).context("the department is missing")?;
+	ensure!(found.leader.as_ref() == Some(&office.agent.id) && !found.person, "the department is {found:?}");
+	let worker = agents.iter().find(|found| found.id == office.agent.id).context("the agent is missing")?;
+	let chat = (&worker.runtime_id, &worker.external_id);
+	ensure!(chat == (&office.agent.runtime_id, &office.agent.external_id), "nobody could open a chat: {worker:?}");
+	let works = worker.works_on.iter().flatten().any(|work| work.work_item_id == root.id);
+	ensure!(works, "it does not say what the agent works on: {worker:?}");
+
+	let tree = person.get_work_tree(id, &part.key, &PageQuery::default()).await?;
+	let ids: Vec<_> = tree.items.iter().map(|item| &item.id).collect();
+	ensure!(tree.root_id == root.id && ids == [&root.id, &part.id], "the tree has {ids:?}");
+	let run = tree.items[0].last_run.as_ref().context("the holder is missing")?;
+	ensure!(run.holder == Party::Agent(office.agent.id.clone()), "the holder is {:?}", run.holder);
+	ensure!(tree.agents.iter().any(|agent| agent.id == second.id), "the assignee of the part is not in `agents`");
+	Ok(())
 }
 
 async fn a_workspace_changes(kit: Arc<Kit>) -> Outcome {

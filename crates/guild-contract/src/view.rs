@@ -1,0 +1,179 @@
+//! Reads that show a whole picture in one call: who is in a workspace, and one tree of work.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+	common::*,
+	event::AskKind,
+	ids::*,
+	lifecycle::*,
+	runtime::AgentState,
+	work::{Hold, RunState},
+};
+
+/// One page of the departments and agents of a workspace. All departments come before the first agent.
+/// Archived ones are left out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Team {
+	/// The agent that finds someone for work in no department.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub coordinator: Option<AgentId>,
+	pub departments: Vec<TeamDepartment>,
+	pub agents: Vec<TeamAgent>,
+	/// True if there was too much to look at, and some of `asks`, `works_on` or `department_ids` can be too
+	/// short on this page.
+	pub partial: bool,
+	/// The workspace position read before this page. Stream events after it to miss nothing.
+	pub as_of: Sequence,
+	/// Pass as `cursor` to continue. Only its absence says that this was the last page.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamDepartment {
+	pub id: DepartmentId,
+	pub revision: Revision,
+	pub name: String,
+	/// The agent that leads it. Absent if a person does.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub leader: Option<AgentId>,
+	/// A person leads it or is a member. `getDepartment` says who.
+	pub person: bool,
+	/// The agents and people in it, with the leader.
+	pub member_count: u32,
+	/// Runs the department may have active at once.
+	pub max_concurrent_runs: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamAgent {
+	pub id: AgentId,
+	pub revision: Revision,
+	pub name: String,
+	/// The runtime that runs the agent, so the product that can open a chat with it.
+	pub runtime_id: RuntimeId,
+	pub runtime_name: String,
+	/// The runtime's own lasting id for this agent.
+	pub external_id: String,
+	pub capabilities: Vec<String>,
+	pub state: AgentState,
+	/// Set by the agent's owner or a workspace admin. False stops new offers.
+	pub enabled: bool,
+	/// Whether its runtime is connected to the workspace.
+	pub connected: bool,
+	/// The departments it is in, 10 at most. `department_count` has all. Those that it leads are among them.
+	pub department_ids: Vec<DepartmentId>,
+	pub department_count: u32,
+	pub active_runs: u32,
+	pub max_concurrent_runs: u32,
+	/// What it works on now, 10 at most. `active_runs` has all. Absent if the caller may not read this work.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub works_on: Option<Vec<TeamWork>>,
+	/// How many open asks it has not answered. Absent if the caller may not read them.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub asks: Option<Vec<TeamAsks>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamWork {
+	pub run_id: RunId,
+	pub work_item_id: WorkItemId,
+	pub root_id: WorkItemId,
+	pub key: String,
+	pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamAsks {
+	pub kind: AskKind,
+	pub count: u32,
+}
+
+/// One page of a tree of work, in the order of creation. So a parent comes before its parts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkTree {
+	pub root_id: WorkItemId,
+	pub items: Vec<TreeItem>,
+	/// Every agent that `items` name as the assignee, the holder of a run or the one who is asked.
+	pub agents: Vec<TreeAgent>,
+	/// Blockers of `items` that are in another tree.
+	pub outside: Vec<TreeBlocker>,
+	/// Work items on this page that the caller may not read.
+	pub left_out: u32,
+	/// True if there was too much to look at, and an ask, the last run or the details of a blocker can be
+	/// missing on this page.
+	pub partial: bool,
+	/// The workspace position read before this page. Stream events after it to miss nothing.
+	pub as_of: Sequence,
+	/// Pass as `cursor` to continue. Only its absence says that this was the last page.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TreeItem {
+	pub id: WorkItemId,
+	pub key: String,
+	pub revision: Revision,
+	pub title: String,
+	pub status: Status,
+	/// Reasons a queued work item is not on offer.
+	pub holds: Vec<Hold>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub parent_id: Option<WorkItemId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub department_id: Option<DepartmentId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub assignee: Option<Assignee>,
+	/// The active run, or else the last one.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_run: Option<TreeRun>,
+	pub blocked_by: Vec<WorkItemId>,
+	/// The open ones.
+	pub asks: Vec<TreeAsk>,
+	/// How often this work item was handed on.
+	pub handoffs: u32,
+	pub created_at: Timestamp,
+	pub updated_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TreeRun {
+	pub id: RunId,
+	pub holder: Party,
+	pub state: RunState,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TreeAsk {
+	pub id: AskId,
+	pub kind: AskKind,
+	pub to: Party,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TreeAgent {
+	pub id: AgentId,
+	pub name: String,
+	/// The runtime that runs the agent, so the product that can open a chat with it.
+	pub runtime_id: RuntimeId,
+	/// The runtime's own lasting id for this agent.
+	pub external_id: String,
+	pub state: AgentState,
+}
+
+/// A blocker in another tree. One that the caller may not read has only its id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TreeBlocker {
+	pub id: WorkItemId,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub root_id: Option<WorkItemId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub key: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub title: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub status: Option<Status>,
+}

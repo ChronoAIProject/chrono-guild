@@ -45,6 +45,7 @@ mod teams;
 mod triggers;
 mod turns;
 pub mod vault;
+mod views;
 mod waits;
 mod wakes;
 mod work;

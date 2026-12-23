@@ -732,12 +732,12 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 	}
 }
 
-fn seal_cursor(key: &str) -> String {
+pub fn seal_cursor(key: &str) -> String {
 	use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 	URL_SAFE_NO_PAD.encode(key)
 }
 
-fn open_cursor(cursor: &str) -> Result<String, Fault> {
+pub fn open_cursor(cursor: &str) -> Result<String, Fault> {
 	use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 	let bytes = URL_SAFE_NO_PAD.decode(cursor).ok();
 	bytes.and_then(|b| String::from_utf8(b).ok()).ok_or_else(|| Fault::field("cursor", "is not a cursor from a list"))

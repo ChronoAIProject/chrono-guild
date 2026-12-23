@@ -33,6 +33,7 @@ use guild_contract::{
 		Runtime, RuntimeAndSecret, SeekConnection, UpdateAgent, UpdateRuntime,
 	},
 	trigger::{CreateTrigger, CreatedTrigger, Trigger, UpdateTrigger},
+	view::{Team, WorkTree},
 	work::{
 		AppendLog, Artifact, Assign, Briefing, Claim, Close, Comment, Confirmation, CreateComment, CreateWorkItem,
 		Decline, Fail, Guidance, GuidanceQuery, HandOff, Heartbeat, HistoryEntry, LogPosition, LogQuery, LogSlice,
@@ -367,6 +368,11 @@ impl Client {
 		self.call("getPeriodUse", &[id.as_str()]).query(query).json().await
 	}
 
+	/// The departments and agents with what they do now. Go on with `next_cursor` until there is none.
+	pub async fn get_team(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Team> {
+		self.call("getTeam", &[id.as_str()]).query(query).json().await
+	}
+
 	pub async fn list_invitations(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Invitation>> {
 		self.call("listInvitations", &[id.as_str()]).query(query).json().await
 	}
@@ -601,6 +607,11 @@ impl Client {
 	/// `item` is an id or a key such as `OPS-42`.
 	pub async fn get_work_item(&self, id: &WorkspaceId, item: &str) -> Reply<WorkItem> {
 		self.call("getWorkItem", &[id.as_str(), item]).json().await
+	}
+
+	/// The whole tree that `item` is in. Go on with `next_cursor` until there is none.
+	pub async fn get_work_tree(&self, id: &WorkspaceId, item: &str, query: &PageQuery) -> Reply<WorkTree> {
+		self.call("getWorkTree", &[id.as_str(), item]).query(query).json().await
 	}
 
 	pub async fn list_work_items(&self, id: &WorkspaceId, query: &WorkItemQuery) -> Reply<Page<WorkItem>> {

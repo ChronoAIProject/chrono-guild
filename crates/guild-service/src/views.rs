@@ -1,0 +1,330 @@
+//! Whole pictures for a person who looks at a workspace. Each page looks at a bounded number of documents
+//! and needs a few queries, however many rows it has.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use guild_contract::{ask::AskState, common::*, ids::*, org::Lifecycle, runtime::*, view::*, work::*};
+
+use crate::{
+	cx::{Cx, PAGE, Reply, Who, open_cursor, seal_cursor},
+	docs::*,
+	fault::Fault,
+	store::{Doc, Query},
+	work::ask_changed,
+};
+
+/// Rows on a page of a tree. Each can have 50 blockers.
+const MOST_ITEMS: usize = 100;
+/// Documents that one page takes from one of its queries.
+const MOST: usize = 2000;
+/// Entries in a list inside a row.
+const SHOWN: usize = 10;
+
+/// Where a page of the team begins. The departments come first.
+const DEPARTMENTS: &str = "departments ";
+const AGENTS: &str = "agents ";
+
+impl Cx<'_> {
+	/// Takes one document more than there is room for, to know whether there is another page.
+	async fn rows<D: Doc>(&mut self, query: Query, room: usize) -> Result<(Vec<D>, Option<String>), Fault> {
+		let mut found: Vec<D> = self.tx.find(query.limit(room + 1)).await?;
+		let more = found.len() > room;
+		found.truncate(room);
+		let last = found.last().filter(|_| more).map(Doc::key);
+		Ok((found, last))
+	}
+
+	/// All that fit, and whether there can be more.
+	async fn related<D: Doc>(&mut self, query: Query, partial: &mut bool) -> Result<Vec<D>, Fault> {
+		let found: Vec<D> = self.tx.find(query.limit(MOST)).await?;
+		*partial |= found.len() == MOST;
+		Ok(found)
+	}
+
+	/// Reads all these documents at once. After that, `get` has each of them.
+	async fn load<D: Doc>(&mut self, ids: impl IntoIterator<Item = String>) -> Result<BTreeMap<String, D>, Fault> {
+		let workspace = self.workspace_id();
+		let keys: BTreeSet<String> = ids.into_iter().map(|id| within(&workspace, id)).collect();
+		if keys.is_empty() {
+			return Ok(BTreeMap::new());
+		}
+		let found: Vec<D> = self.tx.find(Query::default().among(keys)).await?;
+		Ok(found.into_iter().map(|doc| (doc.key(), doc)).collect())
+	}
+
+	fn as_of(&self) -> Sequence {
+		Sequence::new(self.workspace().sequence).unwrap_or_default()
+	}
+}
+
+fn reads_all(who: &Who) -> bool {
+	who.connection().is_none_or(|connection| connection.scopes.contains(&Scope::WorkspaceRead))
+}
+
+pub async fn get_team(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let query: PageQuery = cx.query()?;
+	let limit = query.limit.map_or(PAGE, |n| n as usize);
+	let cursor = query.cursor.map(|cursor| open_cursor(&cursor)).transpose()?;
+	let all = Query::default().is("workspace", cx.workspace_id().as_str());
+	let bad = || Fault::field("cursor", "is not a cursor from this list");
+	let (mut departments, mut next, mut after) = (vec![], None, None);
+	match cursor.as_deref().map(|cursor| (cursor.strip_prefix(DEPARTMENTS), cursor.strip_prefix(AGENTS))) {
+		Some((None, None)) => return Err(bad()),
+		Some((None, Some(key))) => after = Some(key.to_owned()),
+		from => {
+			let from = from.and_then(|(key, _)| key).map(str::to_owned);
+			let (found, more): (Vec<DepartmentDoc>, _) = cx.rows(all.clone().after(from), limit).await?;
+			next = more.map(|key| format!("{DEPARTMENTS}{key}"));
+			departments = found;
+		}
+	}
+	let mut agents = vec![];
+	if next.is_none() {
+		// With no room left, this only says whether there is an agent at all.
+		let (found, more): (Vec<AgentDoc>, _) = cx.rows(all.after(after), limit - departments.len()).await?;
+		let full = departments.len() == limit;
+		next = more.or_else(|| full.then(String::new)).map(|key| format!("{AGENTS}{key}"));
+		agents = found;
+	}
+	let mut partial = false;
+	let agents = agents.into_iter().map(|doc| doc.agent).filter(|agent| agent.state != AgentState::Archived);
+	let agents = cx.team_agents(&who, agents.collect(), &mut partial).await?;
+	let departments = departments.into_iter().map(|doc| doc.department).filter(|d| d.state == Lifecycle::Active);
+	let team = Team {
+		coordinator: cx.workspace().workspace.coordinator.clone(),
+		departments: departments.map(team_department).collect(),
+		agents,
+		partial,
+		as_of: cx.as_of(),
+		next_cursor: next.as_deref().map(seal_cursor),
+	};
+	Reply::json(200, &team)
+}
+
+fn team_department(department: guild_contract::org::Department) -> TeamDepartment {
+	let person = department.members.iter().any(|party| matches!(party, Party::Member(_)));
+	TeamDepartment {
+		id: department.id,
+		revision: department.revision,
+		name: department.name,
+		leader: match department.leader {
+			Party::Agent(id) => Some(id),
+			Party::Member(_) => None,
+		},
+		person,
+		member_count: department.members.len() as u32,
+		max_concurrent_runs: department.max_concurrent_runs,
+	}
+}
+
+impl Cx<'_> {
+	async fn team_agents(
+		&mut self,
+		who: &Who,
+		agents: Vec<Agent>,
+		partial: &mut bool,
+	) -> Result<Vec<TeamAgent>, Fault> {
+		if agents.is_empty() {
+			return Ok(vec![]);
+		}
+		// What an agent does is for those who may read its work.
+		let (all, own) = (reads_all(who), self.own_ids(who).await?);
+		let shown = |id: &str| all || own.contains(id);
+		let ids: Vec<&str> = agents.iter().map(|agent| agent.id.as_str()).collect();
+		let theirs: Vec<&str> = ids.iter().copied().filter(|id| shown(id)).collect();
+
+		let mut departments: BTreeMap<String, Vec<DepartmentId>> = BTreeMap::new();
+		let mut found: Vec<DepartmentDoc> =
+			self.related(Query::default().one_of("member", ids.iter().copied()), partial).await?;
+		found.retain(|doc| doc.department.state == Lifecycle::Active);
+		for DepartmentDoc { department, .. } in found {
+			for party in &department.members {
+				departments.entry(party_id(party).to_owned()).or_default().push(department.id.clone());
+			}
+		}
+		let mut runs: BTreeMap<String, Vec<Run>> = BTreeMap::new();
+		let working = Query::default().one_of("active_holder", theirs.iter().copied());
+		for RunDoc { run, .. } in self.related(working, partial).await? {
+			let runs = runs.entry(party_id(&run.holder).to_owned()).or_default();
+			if runs.len() < SHOWN {
+				runs.push(run);
+			}
+		}
+		let items: Vec<String> = runs.values().flatten().map(|run| run.work_item_id.to_string()).collect();
+		let items: BTreeMap<String, ItemDoc> = self.load(items).await?;
+		let mut asks: BTreeMap<String, Vec<TeamAsks>> = BTreeMap::new();
+		let open = Query::default().one_of("open_to", theirs.iter().copied());
+		for AskDoc { ask, .. } in self.related(open, partial).await? {
+			let (kind, asks) = (ask_changed(&ask).kind, asks.entry(party_id(&ask.to).to_owned()).or_default());
+			match asks.iter_mut().find(|asks| asks.kind == kind) {
+				Some(asks) => asks.count += 1,
+				None => asks.push(TeamAsks { kind, count: 1 }),
+			}
+		}
+		let runtimes: BTreeSet<&RuntimeId> = agents.iter().map(|agent| &agent.runtime_id).collect();
+		let connections: BTreeMap<String, ConnectionDoc> = self.load(runtimes.iter().map(|id| id.to_string())).await?;
+		let keys: BTreeSet<String> = runtimes.iter().map(|id| id.to_string()).collect();
+		let names: Vec<RuntimeDoc> = self.tx.find(Query::default().among(keys)).await?;
+		let names: BTreeMap<RuntimeId, String> =
+			names.into_iter().map(|doc| (doc.runtime.id, doc.runtime.name)).collect();
+
+		let workspace = self.workspace_id();
+		let row = |agent: Agent| {
+			let id = agent.id.as_str();
+			let mut department_ids = departments.remove(id).unwrap_or_default();
+			let department_count = department_ids.len() as u32;
+			department_ids.truncate(SHOWN);
+			let work = |run: Run| {
+				let item = &items.get(&within(&workspace, &run.work_item_id))?.item;
+				Some(TeamWork {
+					run_id: run.id,
+					work_item_id: item.id.clone(),
+					root_id: item.root_id.clone(),
+					key: item.key.clone(),
+					title: item.title.clone(),
+				})
+			};
+			let may = shown(id);
+			TeamAgent {
+				department_ids,
+				department_count,
+				works_on: may.then(|| runs.remove(id).unwrap_or_default().into_iter().filter_map(work).collect()),
+				asks: may.then(|| asks.remove(id).unwrap_or_default()),
+				connected: connections.get(&within(&workspace, &agent.runtime_id)).is_some_and(|doc| doc.connected),
+				runtime_name: names.get(&agent.runtime_id).cloned().unwrap_or_default(),
+				id: agent.id,
+				revision: agent.revision,
+				name: agent.name,
+				runtime_id: agent.runtime_id,
+				external_id: agent.external_id,
+				capabilities: agent.capabilities,
+				state: agent.state,
+				enabled: agent.enabled,
+				active_runs: agent.active_runs,
+				max_concurrent_runs: agent.max_concurrent_runs,
+			}
+		};
+		Ok(agents.into_iter().map(row).collect())
+	}
+}
+
+pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let query: PageQuery = cx.query()?;
+	let limit = query.limit.map_or(PAGE, |n| n as usize).min(MOST_ITEMS);
+	let after = query.cursor.map(|cursor| open_cursor(&cursor)).transpose()?;
+	let root_id = cx.visible_item(&who).await?.item.root_id;
+	let tree = Query::default().is("root", root_id.as_str()).after(after);
+	let (docs, next): (Vec<ItemDoc>, _) = cx.rows(tree, limit).await?;
+
+	let mut partial = false;
+	let looked = docs.len();
+	let mut items = vec![];
+	if !reads_all(&who) {
+		// Whoever holds a parent sees its parts.
+		let parents = docs.iter().filter_map(|doc| doc.item.parent_id.as_ref().map(ToString::to_string));
+		cx.load::<ItemDoc>(parents.collect::<Vec<_>>()).await?;
+	}
+	for doc in docs {
+		if cx.may_see(&who, &doc).await? {
+			items.push(doc.item);
+		}
+	}
+	let left_out = (looked - items.len()) as u32;
+	let ids = || items.iter().map(|item| item.id.as_str());
+	let asked = Query::default().one_of("item", ids()).is("state", "open");
+	let mut asks: BTreeMap<WorkItemId, Vec<TreeAsk>> = BTreeMap::new();
+	for AskDoc { ask, .. } in cx.related(asked, &mut partial).await? {
+		debug_assert_eq!(ask.state, AskState::Open);
+		let row = TreeAsk { kind: ask_changed(&ask).kind, id: ask.id, to: ask.to };
+		asks.entry(ask.work_item_id).or_default().push(row);
+	}
+	let mut runs: BTreeMap<WorkItemId, TreeRun> = BTreeMap::new();
+	let claimed: Vec<&str> = items.iter().filter(|item| item.fence.is_some()).map(|item| item.id.as_str()).collect();
+	// In the order of their ids, so the last one stays.
+	for RunDoc { run, .. } in cx.related(Query::default().one_of("item", claimed).newest_first(), &mut partial).await? {
+		runs.insert(run.work_item_id, TreeRun { id: run.id, holder: run.holder, state: run.state });
+	}
+
+	let blockers: BTreeSet<&WorkItemId> = items.iter().flat_map(|item| &item.blocked_by).collect();
+	let blockers: BTreeSet<WorkItemId> = blockers.into_iter().cloned().collect();
+	partial |= blockers.len() > MOST;
+	let known: BTreeMap<String, ItemDoc> = cx.load(blockers.iter().take(MOST).map(ToString::to_string)).await?;
+	let workspace = cx.workspace_id();
+	let mut outside = vec![];
+	for id in blockers {
+		let found = known.get(&within(&workspace, &id));
+		if found.is_some_and(|doc| doc.item.root_id == root_id) {
+			continue;
+		}
+		let seen = match found {
+			Some(doc) if cx.may_see(&who, doc).await? => Some(doc.item.clone()),
+			_ => None,
+		};
+		outside.push(match seen {
+			Some(item) => TreeBlocker {
+				id,
+				root_id: Some(item.root_id),
+				key: Some(item.key),
+				title: Some(item.title),
+				status: Some(item.status),
+			},
+			None => TreeBlocker { id, root_id: None, key: None, title: None, status: None },
+		});
+	}
+
+	let mut named: BTreeSet<String> = BTreeSet::new();
+	let row = |item: WorkItem| {
+		let asks = asks.remove(&item.id).unwrap_or_default();
+		let last_run = runs.remove(&item.id);
+		let parties = asks.iter().map(|ask| &ask.to).chain(last_run.as_ref().map(|run| &run.holder));
+		let mut agents: Vec<String> = parties
+			.filter_map(|party| match party {
+				Party::Agent(id) => Some(id.to_string()),
+				Party::Member(_) => None,
+			})
+			.collect();
+		if let Some(Assignee::Agent(id)) = &item.assignee {
+			agents.push(id.to_string());
+		}
+		named.extend(agents);
+		TreeItem {
+			id: item.id,
+			key: item.key,
+			revision: item.revision,
+			title: item.title,
+			status: item.status,
+			holds: item.holds,
+			parent_id: item.parent_id,
+			department_id: item.department_id,
+			assignee: item.assignee,
+			last_run,
+			blocked_by: item.blocked_by,
+			asks,
+			handoffs: item.handoffs,
+			created_at: item.created_at,
+			updated_at: item.updated_at,
+		}
+	};
+	let items: Vec<TreeItem> = items.into_iter().map(row).collect();
+	let agents: BTreeMap<String, AgentDoc> = cx.load(named).await?;
+	let agents = agents.into_values().map(|AgentDoc { agent, .. }| TreeAgent {
+		id: agent.id,
+		name: agent.name,
+		runtime_id: agent.runtime_id,
+		external_id: agent.external_id,
+		state: agent.state,
+	});
+	let tree = WorkTree {
+		root_id,
+		items,
+		agents: agents.collect(),
+		outside,
+		left_out,
+		partial,
+		as_of: cx.as_of(),
+		next_cursor: next.as_deref().map(seal_cursor),
+	};
+	Reply::json(200, &tree)
+}

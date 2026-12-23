@@ -104,7 +104,7 @@ impl Cx<'_> {
 	}
 
 	/// The caller and the agents that it speaks for. An agent speaks only for itself.
-	async fn own_ids(&mut self, who: &Who) -> Result<BTreeSet<String>, Fault> {
+	pub async fn own_ids(&mut self, who: &Who) -> Result<BTreeSet<String>, Fault> {
 		match who {
 			Who::Member(_) => Ok(BTreeSet::new()),
 			Who::Agent(agent, _) => Ok(BTreeSet::from([agent.id.to_string()])),

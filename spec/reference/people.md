@@ -2,7 +2,7 @@
 
 # Set for people
 
-What a product needs that shows Guild to people, beyond the [core set](core.md). It has 28 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
+What a product needs that shows Guild to people, beyond the [core set](core.md). It has 30 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
 
 | Operation | Does | Rules and who may call |
 | --- | --- | --- |
@@ -11,6 +11,7 @@ What a product needs that shows Guild to people, beyond the [core set](core.md).
 | `updateInboxEntry` | Mark an inbox entry | Any verified caller. |
 | `updateWorkspace` | Change a workspace | Workspace admins and above. Must be signed in as a person. |
 | `getPeriodUse` | Read how much of each period limit is used | Counts the same numbers as a claim. Work can also wait for a limit of its own, of work above it, or of another department above it. A runtime needs the `workspace_read` scope. Workspace viewers and above. A connected runtime sees what its scopes allow. |
+| `getTeam` | Read who is here and what they work on | Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only. Workspace viewers and above, and every connected runtime. |
 | `listInvitations` | List open invitation links | Workspace admins and above. |
 | `createInvitation` | Make an invitation link | The link works once, for 7 days. No link gives `owner`, and only an owner's link gives `admin`. A workspace can have 50 open links. A repeat with the same key gets a new `token`, and the earlier one stops working. Workspace admins and above. Must be signed in as a person. |
 | `revokeInvitation` | Revoke an invitation link | Also works for a link that is used, expired or revoked already. Workspace admins and above. Must be signed in as a person. |
@@ -20,6 +21,7 @@ What a product needs that shows Guild to people, beyond the [core set](core.md).
 | `createDepartment` | Create a department | Workspace admins and above. Must be signed in as a person. |
 | `getDepartment` | Read a department | Workspace viewers and above, and every connected runtime. |
 | `updateDepartment` | Change a department | An archived department takes no new work, and only `state` can bring it back. Runs go on. Work queued for it waits for a decision. Workspace admins and above. Must be signed in as a person. |
+| `getWorkTree` | Read the tree that a work item is in | The root and everything below it, whichever of them the path names. A page has at most 100 work items. Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `updateWorkItem` | Change a work item's description or plan | The holder of the parent may also call this. Raising or removing a limit, or changing a review that is already set, needs a signed-in person. So does every change while a decision is open. The work item's originator, its department leader, or an admin. |
 | `startWorkItem` | Move a work item from the backlog to the queue, or start failed work again | The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person, and its parent must be open. It keeps its id, its assignee, its history and what the agent saved. The work item's originator, its department leader, or an admin. |
 | `resumeWorkItem` | End an authorization or time pause | Only the runtime that paused, or a signed-in person. Refused while a decision is open. The work item's originator, its department leader, or an admin. |

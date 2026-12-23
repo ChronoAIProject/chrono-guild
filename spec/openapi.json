@@ -798,6 +798,98 @@
         "x-people": true
       }
     },
+    "/v1/workspaces/{workspace_id}/team": {
+      "get": {
+        "operationId": "getTeam",
+        "tags": [
+          "Workspaces"
+        ],
+        "summary": "Read who is here and what they work on",
+        "description": "Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only. Workspace viewers and above, and every connected runtime.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Team"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "x-people": true
+      }
+    },
     "/v1/workspaces/{workspace_id}/members": {
       "get": {
         "operationId": "listMembers",
@@ -4226,6 +4318,108 @@
             }
           }
         }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/tree": {
+      "get": {
+        "operationId": "getWorkTree",
+        "tags": [
+          "Work items"
+        ],
+        "summary": "Read the tree that a work item is in",
+        "description": "The root and everything below it, whichever of them the path names. A page has at most 100 work items. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "work_item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkTree"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "x-people": true
       }
     },
     "/v1/workspaces/{workspace_id}/work-items/{work_item_id}": {
@@ -11082,6 +11276,283 @@
           "used_up"
         ]
       },
+      "Team": {
+        "type": "object",
+        "properties": {
+          "coordinator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent that finds someone for work in no department."
+          },
+          "departments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TeamDepartment"
+            }
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TeamAgent"
+            }
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True if there was too much to look at, and some of `asks`, `works_on` or `department_ids` can be too\nshort on this page."
+          },
+          "as_of": {
+            "$ref": "#/components/schemas/Sequence",
+            "description": "The workspace position read before this page. Stream events after it to miss nothing."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to continue. Only its absence says that this was the last page."
+          }
+        },
+        "required": [
+          "departments",
+          "agents",
+          "partial",
+          "as_of"
+        ],
+        "description": "One page of the departments and agents of a workspace. All departments come before the first agent.\nArchived ones are left out."
+      },
+      "TeamDepartment": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/DepartmentId"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "name": {
+            "type": "string"
+          },
+          "leader": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent that leads it. Absent if a person does."
+          },
+          "person": {
+            "type": "boolean",
+            "description": "A person leads it or is a member. `getDepartment` says who."
+          },
+          "member_count": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "description": "The agents and people in it, with the leader."
+          },
+          "max_concurrent_runs": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Runs the department may have active at once."
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "person",
+          "member_count",
+          "max_concurrent_runs"
+        ]
+      },
+      "TeamAgent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AgentId"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "name": {
+            "type": "string"
+          },
+          "runtime_id": {
+            "$ref": "#/components/schemas/RuntimeId",
+            "description": "The runtime that runs the agent, so the product that can open a chat with it."
+          },
+          "runtime_name": {
+            "type": "string"
+          },
+          "external_id": {
+            "type": "string",
+            "description": "The runtime's own lasting id for this agent."
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "$ref": "#/components/schemas/AgentState"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Set by the agent's owner or a workspace admin. False stops new offers."
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "Whether its runtime is connected to the workspace."
+          },
+          "department_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DepartmentId"
+            },
+            "description": "The departments it is in, 10 at most. `department_count` has all. Those that it leads are among them."
+          },
+          "department_count": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "active_runs": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "max_concurrent_runs": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "works_on": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TeamWork"
+            },
+            "description": "What it works on now, 10 at most. `active_runs` has all. Absent if the caller may not read this work."
+          },
+          "asks": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TeamAsks"
+            },
+            "description": "How many open asks it has not answered. Absent if the caller may not read them."
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "runtime_id",
+          "runtime_name",
+          "external_id",
+          "capabilities",
+          "state",
+          "enabled",
+          "connected",
+          "department_ids",
+          "department_count",
+          "active_runs",
+          "max_concurrent_runs"
+        ]
+      },
+      "AgentState": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "active"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "paused",
+            "description": "Keeps its work and gets no new offers."
+          },
+          {
+            "type": "string",
+            "const": "archived",
+            "description": "Gets no work. Its open work goes to the leader for routing, or waits for a decision. `putAgent`\ncan make it active again."
+          }
+        ]
+      },
+      "TeamWork": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "root_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "work_item_id",
+          "root_id",
+          "key",
+          "title"
+        ]
+      },
+      "RunId": {
+        "type": "string",
+        "description": "Identifies one claim of a work item and the attempt that follows.",
+        "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "TeamAsks": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/AskKind"
+          },
+          "count": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "kind",
+          "count"
+        ]
+      },
+      "AskKind": {
+        "type": "string",
+        "enum": [
+          "question",
+          "review",
+          "routing",
+          "decision"
+        ]
+      },
       "MemberPage": {
         "type": "object",
         "properties": {
@@ -12701,26 +13172,6 @@
         ],
         "description": "Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and\nwhoever gives the work. An agent counts as its owner here. A narrower value also takes away work that\nit does not allow, and ends active runs on it."
       },
-      "AgentState": {
-        "oneOf": [
-          {
-            "type": "string",
-            "enum": [
-              "active"
-            ]
-          },
-          {
-            "type": "string",
-            "const": "paused",
-            "description": "Keeps its work and gets no new offers."
-          },
-          {
-            "type": "string",
-            "const": "archived",
-            "description": "Gets no work. Its open work goes to the leader for routing, or waits for a decision. `putAgent`\ncan make it active again."
-          }
-        ]
-      },
       "SkillRef": {
         "type": "object",
         "properties": {
@@ -13197,7 +13648,7 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
-            "description": "Hand-offs across the whole tree under `root_id`."
+            "description": "How often this work item was handed on. `max_handoffs` counts those of the whole tree."
           },
           "usage": {
             "$ref": "#/components/schemas/Usage",
@@ -13512,11 +13963,6 @@
         ],
         "description": "Who checks the result before the work item completes."
       },
-      "RunId": {
-        "type": "string",
-        "description": "Identifies one claim of a work item and the attempt that follows.",
-        "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
-      },
       "Fence": {
         "type": "integer",
         "format": "uint64",
@@ -13755,6 +14201,307 @@
           "title",
           "goal"
         ]
+      },
+      "WorkTree": {
+        "type": "object",
+        "properties": {
+          "root_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreeItem"
+            }
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreeAgent"
+            },
+            "description": "Every agent that `items` name as the assignee, the holder of a run or the one who is asked."
+          },
+          "outside": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreeBlocker"
+            },
+            "description": "Blockers of `items` that are in another tree."
+          },
+          "left_out": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Work items on this page that the caller may not read."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True if there was too much to look at, and an ask, the last run or the details of a blocker can be\nmissing on this page."
+          },
+          "as_of": {
+            "$ref": "#/components/schemas/Sequence",
+            "description": "The workspace position read before this page. Stream events after it to miss nothing."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to continue. Only its absence says that this was the last page."
+          }
+        },
+        "required": [
+          "root_id",
+          "items",
+          "agents",
+          "outside",
+          "left_out",
+          "partial",
+          "as_of"
+        ],
+        "description": "One page of a tree of work, in the order of creation. So a parent comes before its parts."
+      },
+      "TreeItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "key": {
+            "type": "string"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "holds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Hold"
+            },
+            "description": "Reasons a queued work item is not on offer."
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "department_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DepartmentId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Assignee"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TreeRun"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The active run, or else the last one."
+          },
+          "blocked_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkItemId"
+            }
+          },
+          "asks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreeAsk"
+            },
+            "description": "The open ones."
+          },
+          "handoffs": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "description": "How often this work item was handed on."
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "updated_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "revision",
+          "title",
+          "status",
+          "holds",
+          "blocked_by",
+          "asks",
+          "handoffs",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "TreeRun": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "holder": {
+            "$ref": "#/components/schemas/Party"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState"
+          }
+        },
+        "required": [
+          "id",
+          "holder",
+          "state"
+        ]
+      },
+      "RunState": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "active",
+              "submitted",
+              "paused",
+              "handed_off",
+              "released",
+              "failed"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "expired",
+            "description": "The lease ran out."
+          },
+          {
+            "type": "string",
+            "const": "revoked",
+            "description": "Reassigned, restarted, closed or stopped by a limit while active."
+          }
+        ]
+      },
+      "TreeAsk": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AskId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AskKind"
+          },
+          "to": {
+            "$ref": "#/components/schemas/Party"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "to"
+        ]
+      },
+      "TreeAgent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AgentId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "runtime_id": {
+            "$ref": "#/components/schemas/RuntimeId",
+            "description": "The runtime that runs the agent, so the product that can open a chat with it."
+          },
+          "external_id": {
+            "type": "string",
+            "description": "The runtime's own lasting id for this agent."
+          },
+          "state": {
+            "$ref": "#/components/schemas/AgentState"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "runtime_id",
+          "external_id",
+          "state"
+        ]
+      },
+      "TreeBlocker": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "root_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Status"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "description": "A blocker in another tree. One that the caller may not read has only its id."
       },
       "HistoryEntryPage": {
         "type": "object",
@@ -14321,31 +15068,6 @@
           "started_at"
         ],
         "description": "One claim of a work item and the attempt that follows."
-      },
-      "RunState": {
-        "oneOf": [
-          {
-            "type": "string",
-            "enum": [
-              "active",
-              "submitted",
-              "paused",
-              "handed_off",
-              "released",
-              "failed"
-            ]
-          },
-          {
-            "type": "string",
-            "const": "expired",
-            "description": "The lease ran out."
-          },
-          {
-            "type": "string",
-            "const": "revoked",
-            "description": "Reassigned, restarted, closed or stopped by a limit while active."
-          }
-        ]
       },
       "Progress": {
         "type": "object",
@@ -18492,15 +19214,6 @@
           "state",
           "from",
           "to"
-        ]
-      },
-      "AskKind": {
-        "type": "string",
-        "enum": [
-          "question",
-          "review",
-          "routing",
-          "decision"
         ]
       },
       "GuidanceChanged": {

@@ -4,7 +4,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 
 use crate::{
 	ask::*, common::*, erasure::*, error::ErrorCode, event::EventSlice, identity::*, inbox::*, org::*, runtime::*,
-	trigger::*, work::*,
+	trigger::*, view::*, work::*,
 };
 
 pub type TypeFn = fn(&mut SchemaGenerator) -> Schema;
@@ -271,6 +271,8 @@ pub const PEOPLE_OPERATIONS: &[&str] = &[
 	"getMyWorkspaces",
 	"updateWorkspace",
 	"getPeriodUse",
+	"getTeam",
+	"getWorkTree",
 	"listInvitations",
 	"createInvitation",
 	"revokeInvitation",
@@ -359,6 +361,18 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("Counts the same numbers as a claim. Work can also wait for a limit of its own, of work above it, or of another department above it. A runtime needs the `workspace_read` scope.")
 	.query(of::<PeriodUseQuery>)
 	.ok(of::<PeriodUse>),
+	op(
+		"getTeam",
+		Get,
+		"/v1/workspaces/{workspace_id}/team",
+		WORKSPACES,
+		A::Directory,
+		R::Safe,
+		"Read who is here and what they work on",
+	)
+	.notes("Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only.")
+	.query(of::<PageQuery>)
+	.ok(of::<Team>),
 	op("listMembers", Get, "/v1/workspaces/{workspace_id}/members", WORKSPACES, A::Directory, R::Safe, "List members")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Member>>),
@@ -678,6 +692,18 @@ pub const OPERATIONS: &[Operation] = &[
 		.body(of::<CreateWorkItem>)
 		.created(of::<WorkItem>)
 		.errors(&[E::LimitReached, E::DependencyCycle, E::InvalidState, E::NotIndependent]),
+	op(
+		"getWorkTree",
+		Get,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/tree",
+		WORK,
+		A::Viewer,
+		R::Safe,
+		"Read the tree that a work item is in",
+	)
+	.notes("The root and everything below it, whichever of them the path names. A page has at most 100 work items.")
+	.query(of::<PageQuery>)
+	.ok(of::<WorkTree>),
 	op("getWorkItem", Get, "/v1/workspaces/{workspace_id}/work-items/{work_item_id}", WORK, A::Viewer, R::Safe, "Read a work item")
 		.notes("`work_item_id` may also be the key, for example `OPS-42`.")
 		.ok(of::<WorkItem>),

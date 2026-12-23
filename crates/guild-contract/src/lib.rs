@@ -19,6 +19,7 @@ pub mod signing;
 #[cfg(feature = "spec")]
 pub mod spec;
 pub mod trigger;
+pub mod view;
 pub mod work;
 
 pub const PRODUCT_NAME: &str = "Chrono Guild";
