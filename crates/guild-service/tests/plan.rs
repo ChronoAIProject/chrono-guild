@@ -297,6 +297,44 @@ async fn blockers_form_no_loop() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_blocker_a_person_puts_is_the_persons() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let parent = office.assign(0).await?;
+	let (_, planner) = hold(&office, 0, &parent).await?;
+	let child = create(&office, person, |task| task.parent_id = Some(parent.id.clone())).await?;
+	let (kept, failing) = (office.assign(0).await?, office.assign(0).await?);
+	let refused = |outcome| assert_eq!(code(outcome), Some(ErrorCode::Forbidden));
+
+	// An agent that asks twice may still take it back.
+	planner.put_blocker(id, &child.id, &kept.id).await?;
+	planner.put_blocker(id, &child.id, &kept.id).await?;
+	planner.remove_blocker(id, &child.id, &kept.id).await?;
+
+	// A person asks for what an agent has already added.
+	let before = planner.put_blocker(id, &child.id, &kept.id).await?.revision;
+	assert_eq!(person.put_blocker(id, &child.id, &kept.id).await?.revision, before);
+	refused(planner.remove_blocker(id, &child.id, &kept.id).await);
+	person.remove_blocker(id, &child.id, &kept.id).await?;
+
+	// An agent's blocker fails and leaves through the decision. Then a person adds it to the running work.
+	planner.put_blocker(id, &child.id, &failing.id).await?;
+	let (run, _) = hold(&office, 0, &failing).await?;
+	let failure = Failure { code: "gone".into(), message: "Gone".into() };
+	office.worker(0).fail_run(&run, &Fail { failure, retryable: false, usage: None }, &random()).await?;
+	let stopped = person.get_work_item(id, child.id.as_str()).await?;
+	let Some(WaitFor::Decision { ask_id }) = &stopped.waiting_for else { return Err("no decision".into()) };
+	let go_on = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
+	person.answer_ask(id, ask_id, &AnswerAsk { answer: go_on, usage: None }, &random()).await?;
+	assert!(person.get_work_item(id, child.id.as_str()).await?.blocked_by.is_empty());
+	hold(&office, 0, &child).await?;
+	person.put_blocker(id, &child.id, &failing.id).await?;
+	refused(planner.remove_blocker(id, &child.id, &failing.id).await);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_hand_off_carries_the_note_and_ends_at_the_limit() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 3).await?;

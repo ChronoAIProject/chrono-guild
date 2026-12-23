@@ -78,6 +78,7 @@ checks! {
 	plans_change
 	hand_offs
 	inbox_and_audit
+	reviews
 	nyxid_events
 }
 
@@ -1317,6 +1318,45 @@ async fn inbox_and_audit(kit: Arc<Kit>) -> Outcome {
 	let records = person.list_audit(id, &first_page()).await?.items;
 	ensure!(!records.is_empty(), "there is no audit record");
 	ensure!(records.is_sorted_by(|a, b| a.at >= b.at), "the newest record is not first");
+	Ok(())
+}
+
+async fn reviews(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker) = (&office.workspace.id, office.worker());
+	let second = office.desk.hire("second", &kit.person.0).await?;
+	let by = |agent: &AgentId| ReviewPolicy::Reviewer { reviewer: Party::Agent(agent.clone()) };
+	let own = CreateWorkItem { review: by(&office.agent.id), ..office.task() };
+	let own = office.person().create_work_item(id, &own, &key()).await;
+	refused("work for its own reviewer", own, E::NotIndependent)?;
+	let (item, held) = office.start(&CreateWorkItem { review: by(&second.id), ..office.task() }).await?;
+	let reviewer = office.desk.client.as_agent(&second.id);
+	let open = async |round: u32| {
+		let query = AskQuery { work_item_id: Some(item.id.clone()), state: Some(AskState::Open), ..Default::default() };
+		let ask = office.person().list_asks(id, &query).await?.items.pop().context("nobody was asked to review")?;
+		let AskBody::Review { round: is, .. } = ask.body else { bail!("the ask is {:?}", ask.body) };
+		ensure!(is == round && ask.to == Party::Agent(second.id.clone()), "the ask is {ask:?}");
+		anyhow::Ok(ask.id)
+	};
+	let given = worker.submit_run(&held, &submit("Done"), &key()).await?;
+	ensure!(given.status == Status::InReview, "after the submit it is {:?}", given.status);
+	let answer = |verdict, feedback: &str| AnswerAsk {
+		answer: Answer::Review { verdict, feedback: feedback.into() },
+		usage: None,
+	};
+	let (first, approve) = (open(1).await?, answer(Verdict::Approve, ""));
+	refused("a review of one's own work", worker.answer_ask(id, &first, &approve, &key()).await, E::Forbidden)?;
+	let silent = reviewer.answer_ask(id, &first, &answer(Verdict::RequestChanges, ""), &key()).await;
+	refused("changes without feedback", silent, E::InvalidRequest)?;
+	let more = answer(Verdict::RequestChanges, "Add a table");
+	reviewer.answer_ask(id, &first, &more, &key()).await?;
+	office.desk.offer(&item, 2, 15).await?;
+	let briefing = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	ensure!(briefing.asks.iter().any(|ask| ask.answer.as_ref() == Some(&more.answer)), "the feedback is missing");
+	worker.submit_run(&Held::from(&briefing), &submit("Done again"), &key()).await?;
+	reviewer.answer_ask(id, &open(2).await?, &approve, &key()).await?;
+	let end = office.person().get_work_item(id, item.id.as_str()).await?;
+	ensure!(end.status == Status::Completed, "after the approval it is {:?}", end.status);
 	Ok(())
 }
 

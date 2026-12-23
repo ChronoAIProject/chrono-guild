@@ -13,7 +13,7 @@ use crate::{
 	work::{ask_changed, at_limit},
 };
 
-const DEFAULT_ESCALATION_SECONDS: u32 = 3600;
+pub const DEFAULT_ESCALATION_SECONDS: u32 = 3600;
 /// Questions from agents that can be open on one work item. A pause can wait for as many.
 const MAX_OPEN: u32 = 20;
 
@@ -28,6 +28,9 @@ impl Cx<'_> {
 
 	/// Puts the ask to the person whom the workspace names for that.
 	async fn escalate(&mut self, mut ask: AskDoc) -> Result<(), Fault> {
+		if matches!(ask.ask.body, AskBody::Review { .. }) && !self.contact_reviews(&mut ask).await? {
+			return Ok(());
+		}
 		let contact = Party::Member(self.workspace().workspace.escalation_contact.clone());
 		ask.ask.escalated_from = Some(std::mem::replace(&mut ask.ask.to, contact));
 		ask.ask.escalates_at = None;
@@ -66,6 +69,20 @@ impl Cx<'_> {
 		self.escalate(ask).await
 	}
 
+	/// Adds what an agent used to answer.
+	pub async fn add_usage(&mut self, doc: &mut ItemDoc, usage: Option<Usage>) -> Result<(), Fault> {
+		let Some(usage) = usage else { return Ok(()) };
+		let total = &mut doc.item.usage;
+		total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
+		total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
+		total.spend_micros = total.spend_micros.saturating_add(usage.spend_micros);
+		// A run on this work item goes on. Queued work under the root waits.
+		if self.spent(doc).await? {
+			self.hold_tree(doc).await?;
+		}
+		self.tx.put(doc).await
+	}
+
 	pub async fn answer_question(
 		&mut self,
 		doc: &mut ItemDoc,
@@ -76,17 +93,7 @@ impl Cx<'_> {
 		if !matches!(answer, Answer::Question { .. }) {
 			return Err(Fault::field("/answer/kind", "must be `question`, like the ask"));
 		}
-		if let Some(usage) = usage {
-			let total = &mut doc.item.usage;
-			total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
-			total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
-			total.spend_micros = total.spend_micros.saturating_add(usage.spend_micros);
-			// The run on this work item goes on. Queued work under the root waits.
-			if self.spent(doc).await? {
-				self.hold_tree(doc).await?;
-			}
-			self.tx.put(doc).await?;
-		}
+		self.add_usage(doc, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
 		self.answered(doc, &mut ask, answer).await?;
 		self.look_at_wait(doc).await?;

@@ -225,6 +225,7 @@ impl Cx<'_> {
 		removed: Vec<WorkItemId>,
 	) -> Result<(), Fault> {
 		doc.item.blocked_by.retain(|id| !removed.contains(id));
+		doc.agent_blockers.retain(|id| !removed.iter().any(|gone| gone.as_str() == id));
 		doc.item.blocked_by.extend(added.iter().cloned());
 		let open = self.open_blockers(doc).await?;
 		self.edited_as(doc, &["blocked_by"], |work_item, _| {
@@ -669,6 +670,12 @@ impl Cx<'_> {
 		self.check_party(who, originator, assignee, "/assignee/id").await
 	}
 
+	/// Whether existing work can go to this assignee.
+	async fn may_give(&mut self, who: &Who, doc: &ItemDoc, assignee: &Assignee) -> Result<(), Fault> {
+		self.check_assignee(who, &doc.item.originator, assignee).await?;
+		self.not_the_reviewer(assignee, &doc.item.review, doc.item.parent_id.as_ref()).await
+	}
+
 	/// Whether the caller may start this agent, or ask this person, for the originator.
 	pub async fn check_party(
 		&mut self,
@@ -897,9 +904,6 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if cx.workspace().workspace.state == Lifecycle::Archived {
 		return Err(refuse(ErrorCode::InvalidState, "The workspace is archived."));
 	}
-	if wanted.review != ReviewPolicy::None {
-		return Err(not_built("reviews"));
-	}
 	if wanted.department_id.is_some() {
 		return Err(not_built("departments"));
 	}
@@ -963,7 +967,9 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	if let Some(assignee) = &wanted.assignee {
 		cx.check_assignee(&who, &originator, assignee).await?;
+		cx.not_the_reviewer(assignee, &wanted.review, wanted.parent_id.as_ref()).await?;
 	}
+	cx.check_review(&who, &originator, &wanted.review, None).await?;
 	if let Some(parent) = &parent {
 		if parent.item.status.is_terminal() {
 			return Err(refuse(ErrorCode::InvalidState, "The parent is closed.").current(parent.item.status));
@@ -1303,8 +1309,7 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.need_member(&who)?;
 	}
 	if let Some(assignee) = &wanted.assignee {
-		let originator = doc.item.originator.clone();
-		cx.check_assignee(&who, &originator, assignee).await?;
+		cx.may_give(&who, &doc, assignee).await?;
 	}
 	if let (Some(id), Who::Member(member)) = (decision, &who) {
 		let ask = cx.ask(&id).await?;
@@ -1344,7 +1349,11 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			return Reply::json(200, &ask);
 		}
 		AskBody::Decision { options, .. } => options,
-		_ => return Err(not_built("reviews")),
+		AskBody::Review { .. } => {
+			let ask = cx.answer_review(&mut doc, ask, wanted.answer, wanted.usage).await?;
+			return Reply::json(200, &ask);
+		}
+		_ => return Err(not_built("departments")),
 	};
 	let Who::Member(member) = &who else { return Err(Fault::Internal("a decision is put to a person".into())) };
 	let Answer::Decision { choice, assignee, note } = wanted.answer.clone() else {
@@ -1357,8 +1366,7 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(Fault::field("/answer/assignee", "goes with `reassign` and only with it"));
 	}
 	if let Some(assignee) = &assignee {
-		let originator = doc.item.originator.clone();
-		cx.check_assignee(&who, &originator, assignee).await?;
+		cx.may_give(&who, &doc, assignee).await?;
 	}
 	let answered = cx.decide(&mut doc, ask, wanted.answer, member).await?;
 	match choice {
@@ -1570,8 +1578,11 @@ pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.end_run(&mut doc, RunState::Submitted, |run| run.result = Some(wanted.result)).await?;
 	if over {
 		cx.stop(&mut doc, Cause::LimitReached, StopReason::SpendPerRoot, None).await?;
-	} else {
+	} else if doc.item.review == ReviewPolicy::None {
 		cx.go(&mut doc, Cause::Submit, None).await?;
+	} else {
+		cx.go(&mut doc, Cause::SubmitForReview, None).await?;
+		cx.ask_reviewer(&mut doc, run_id).await?;
 	}
 	cx.item_reply(200, &who, &doc.item.id).await
 }

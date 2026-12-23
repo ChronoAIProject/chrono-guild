@@ -34,8 +34,17 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: UpdateWorkItem = cx.body()?;
 	let (who, mut doc) = cx.planned().await?;
 	cx.if_match(doc.item.revision)?;
-	if wanted.review.as_ref().is_some_and(|review| *review != ReviewPolicy::None) {
-		return Err(not_built("reviews"));
+	let new_review = wanted.review.as_ref().filter(|review| **review != doc.item.review);
+	if let Some(review) = new_review {
+		if doc.item.review != ReviewPolicy::None {
+			cx.need_member(&who)?;
+		}
+		if doc.item.status == Status::InReview && *review == ReviewPolicy::None {
+			let why = "A result waits for its review. Name another reviewer instead.";
+			return Err(refuse(ErrorCode::InvalidState, why).current(doc.item.status));
+		}
+		let originator = doc.item.originator.clone();
+		cx.check_review(&who, &originator, review, Some(&doc)).await?;
 	}
 	if matches!(wanted.project_id, Some(Some(_))) {
 		return Err(not_built("projects"));
@@ -55,9 +64,12 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			}
 		)*};
 	}
-	set!(title goal acceptance_criteria priority labels due_at not_before resources limits extensions);
+	set!(title goal acceptance_criteria priority labels due_at not_before resources limits review extensions);
 	if !fields.is_empty() {
 		cx.edited(&mut doc, &fields).await?;
+		if fields.contains(&"review") && doc.item.status == Status::InReview {
+			cx.replace_reviewer(&mut doc).await?;
+		}
 		if fields.contains(&"limits") {
 			cx.changed_fields.push("limits".into());
 			cx.recheck_tree(&doc.item.root_id).await?;
@@ -115,6 +127,9 @@ pub async fn put_blocker(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			doc.agent_blockers.insert(id.to_string());
 		}
 		cx.change_blockers(&mut doc, vec![id], vec![]).await?;
+	} else if matches!(who, Who::Member(..)) && doc.agent_blockers.remove(id.as_str()) {
+		// A person wants it too, so from now on only a person may remove it.
+		cx.tx.put(&doc).await?;
 	}
 	cx.item_reply(200, &who, &doc.item.id).await
 }
@@ -123,7 +138,7 @@ pub async fn remove_blocker(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (who, mut doc) = cx.planned().await?;
 	let id: WorkItemId = cx.path_id("blocker_id")?;
 	if doc.item.blocked_by.contains(&id) {
-		let by_agent = doc.agent_blockers.remove(id.as_str());
+		let by_agent = doc.agent_blockers.contains(id.as_str());
 		if matches!(who, Who::Agent(..)) && !by_agent {
 			return Err(forbidden("An agent may remove only a blocker that an agent added."));
 		}
@@ -145,6 +160,7 @@ pub async fn hand_off_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: HandOff = cx.body()?;
 	let originator = doc.item.originator.clone();
 	cx.check_party(&who, &originator, &wanted.to, "/to/id").await?;
+	cx.not_the_reviewer(&wanted.to, &doc.item.review, doc.item.parent_id.as_ref()).await?;
 	let most = cx.limits(&doc.item).await?.max_handoffs;
 	let tree: Vec<ItemDoc> = cx.tx.find(Query::default().is("root", doc.item.root_id.as_str())).await?;
 	let done: u64 = tree.iter().map(|d| u64::from(d.item.handoffs)).sum();

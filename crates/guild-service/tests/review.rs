@@ -1,0 +1,273 @@
+//! Who checks a result, and who may not.
+
+mod support;
+
+use guild_client::{
+	Client, Error, Held,
+	contract::{
+		ask::*,
+		common::*,
+		error::ErrorCode,
+		lifecycle::Status,
+		org::{PutMember, Role},
+		runtime::{AgentAccess, Delivery, NewAgentOwner, PutAgent},
+		work::*,
+	},
+};
+use support::*;
+
+async fn open(guild: &Guild, agents: usize) -> Outcome<Office> {
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	Office::open_as(callers, Delivery::Stream, agents, 9).await
+}
+
+fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
+	outcome.expect_err("it must be refused").code()
+}
+
+fn agent(office: &Office, n: usize) -> Party {
+	Party::Agent(office.agents[n].id.clone())
+}
+
+fn to(party: &Party) -> Assign {
+	let assignee = match party.clone() {
+		Party::Agent(id) => Assignee::Agent(id),
+		Party::Member(id) => Assignee::Member(id),
+	};
+	Assign { assignee: Some(assignee), note: String::new() }
+}
+
+fn by(reviewer: &Party) -> ReviewPolicy {
+	ReviewPolicy::Reviewer { reviewer: reviewer.clone() }
+}
+
+async fn create(office: &Office, caller: &Client, change: impl FnOnce(&mut CreateWorkItem)) -> Result<WorkItem, Error> {
+	let mut task = office.task(0);
+	change(&mut task);
+	caller.create_work_item(&office.workspace.id, &task, &random()).await
+}
+
+async fn hold(office: &Office, agent: usize, item: &WorkItem) -> Outcome<(Briefing, Held)> {
+	let run = office.worker(agent).claim_work_item(&office.workspace.id, &item.id, &claim(None), &random()).await?;
+	let held = Held::from(&run);
+	Ok((run, held))
+}
+
+async fn hand_in(office: &Office, agent: usize, held: &Held) -> Result<WorkItem, Error> {
+	let result = Submission { summary: "Done".into(), output: None };
+	let submit = Submit { result, artifacts: vec![], usage: None, continuation: Some("session 7".into()) };
+	office.worker(agent).submit_run(held, &submit, &random()).await
+}
+
+async fn read(office: &Office, item: &WorkItem) -> Outcome<WorkItem> {
+	Ok(office.person.get_work_item(&office.workspace.id, item.id.as_str()).await?)
+}
+
+/// The one open ask about the work item.
+async fn asked(office: &Office, item: &WorkItem) -> Outcome<Ask> {
+	let query = AskQuery { work_item_id: Some(item.id.clone()), state: Some(AskState::Open), ..Default::default() };
+	let mut open = office.person.list_asks(&office.workspace.id, &query).await?.items;
+	if open.len() == 1 { Ok(open.remove(0)) } else { Err(format!("open asks: {open:?}").into()) }
+}
+
+fn verdict(verdict: Verdict, feedback: &str) -> AnswerAsk {
+	AnswerAsk { answer: Answer::Review { verdict, feedback: feedback.into() }, usage: None }
+}
+
+fn review_of(ask: &Ask) -> Option<u32> {
+	if let AskBody::Review { round, .. } = ask.body { Some(round) } else { None }
+}
+
+fn stopped_for(ask: &Ask) -> Option<StopReason> {
+	if let AskBody::Decision { reason, .. } = ask.body { Some(reason) } else { None }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reviewer_sends_work_back_and_then_accepts_it() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let id = &office.workspace.id;
+	let item = create(&office, &office.person, |task| task.review = by(&agent(&office, 1))).await?;
+	let (_, held) = hold(&office, 0, &item).await?;
+	assert_eq!(hand_in(&office, 0, &held).await?.status, Status::InReview);
+	let ask = asked(&office, &item).await?;
+	assert_eq!((review_of(&ask), &ask.to), (Some(1), &agent(&office, 1)));
+	assert!(ask.escalates_at.is_some());
+
+	let reviewer = office.worker(1);
+	assert_eq!(reviewer.get_work_item(id, item.id.as_str()).await?.result.map(|r| r.summary), Some("Done".into()));
+	let approve = verdict(Verdict::Approve, "");
+	assert_eq!(code(office.worker(0).answer_ask(id, &ask.id, &approve, &random()).await), Some(ErrorCode::Forbidden));
+	let wrong = AnswerAsk { answer: Answer::Question { text: "Good".into() }, usage: None };
+	assert_eq!(code(reviewer.answer_ask(id, &ask.id, &wrong, &random()).await), Some(ErrorCode::InvalidRequest));
+	let silent = verdict(Verdict::RequestChanges, " ");
+	assert_eq!(code(reviewer.answer_ask(id, &ask.id, &silent, &random()).await), Some(ErrorCode::InvalidRequest));
+	let mut changes = verdict(Verdict::RequestChanges, "Add a table");
+	changes.usage = Some(Usage { spend_micros: 7, ..Default::default() });
+	reviewer.answer_ask(id, &ask.id, &changes, &random()).await?;
+
+	// It is on offer at once, to the same worker, who reads the feedback.
+	let back = read(&office, &item).await?;
+	assert_eq!((back.status, back.revisions_requested, back.usage.spend_micros), (Status::Queued, 1, 7));
+	let (briefing, held) = hold(&office, 0, &item).await?;
+	assert_eq!(briefing.continuation.as_deref(), Some("session 7"));
+	assert_eq!(briefing.asks[0].answer, Some(changes.answer));
+	hand_in(&office, 0, &held).await?;
+	let ask = asked(&office, &item).await?;
+	assert_eq!(review_of(&ask), Some(2));
+	reviewer.answer_ask(id, &ask.id, &approve, &random()).await?;
+	assert_eq!(read(&office, &item).await?.status, Status::Completed);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_reviews_what_they_worked_on() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let (worker, reviewer, helper) = (agent(&office, 0), agent(&office, 1), agent(&office, 2));
+	let own = create(&office, alice, |task| task.review = by(&worker)).await;
+	assert_eq!(code(own), Some(ErrorCode::NotIndependent));
+
+	// Nobody gives the work, or a part of it, to its reviewer.
+	let item = create(&office, alice, |task| task.review = by(&reviewer)).await?;
+	assert_eq!(
+		code(alice.assign_work_item(id, &item.id, &to(&reviewer), &random()).await),
+		Some(ErrorCode::NotIndependent)
+	);
+	let (_, held) = hold(&office, 0, &item).await?;
+	let holding = office.worker(0).during(&held);
+	let part = |to: &Party| {
+		let (parent, assignee) = (item.id.clone(), self::to(to).assignee);
+		move |task: &mut CreateWorkItem| (task.parent_id, task.assignee) = (Some(parent), assignee)
+	};
+	assert_eq!(code(create(&office, &holding, part(&reviewer)).await), Some(ErrorCode::NotIndependent));
+	let child = create(&office, &holding, part(&helper)).await?;
+	assert_eq!(
+		code(holding.assign_work_item(id, &child.id, &to(&reviewer), &random()).await),
+		Some(ErrorCode::NotIndependent)
+	);
+	let give = HandOff { to: to(&reviewer).assignee.ok_or("no assignee")?, note: "Yours".into(), usage: None };
+	assert_eq!(code(office.worker(0).hand_off_run(&held, &give, &random()).await), Some(ErrorCode::NotIndependent));
+
+	// Whoever has a part, or had one, does not become the reviewer.
+	let change = |review| UpdateWorkItem { review: Some(review), ..Default::default() };
+	let now = async || Outcome::Ok(read(&office, &item).await?.revision);
+	let helped = change(by(&helper));
+	let refused = alice.update_work_item(id, &item.id, now().await?, &helped, &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::NotIndependent));
+	let (_, below) = hold(&office, 2, &child).await?;
+	hand_in(&office, 2, &below).await?;
+	let refused = alice.update_work_item(id, &item.id, now().await?, &helped, &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::NotIndependent));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_that_nobody_can_do_goes_to_a_person() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let alice_id = Party::Member(alice.get_me().await?.memberships[0].member_id.clone());
+	let archive = async |n: usize| {
+		let gone = PutAgent {
+			name: "gone".into(),
+			description: String::new(),
+			owner: NewAgentOwner::Person("alice".into()),
+			access: Some(AgentAccess::Owner),
+			state: Some(guild_client::contract::runtime::AgentState::Archived),
+			max_concurrent_runs: None,
+			capabilities: vec![],
+			skills: vec![],
+			resources: vec![],
+			extensions: Default::default(),
+		};
+		office.runtime.put_agent(id, &office.runtime_id, &format!("w{n}"), &gone).await
+	};
+
+	// The reviewer leaves during the review. The escalation contact did not work on it and takes over.
+	let item = create(&office, alice, |task| task.review = by(&agent(&office, 1))).await?;
+	let later = create(&office, alice, |task| task.review = by(&agent(&office, 1))).await?;
+	let mine = create(&office, alice, |task| {
+		(task.review, task.assignee) = (by(&agent(&office, 1)), to(&alice_id).assignee);
+	})
+	.await?;
+	let (_, held) = hold(&office, 0, &item).await?;
+	hand_in(&office, 0, &held).await?;
+	let run = alice.claim_work_item(id, &mine.id, &claim(None), &random()).await?;
+	let result = Submission { summary: "Done".into(), output: None };
+	let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+	alice.submit_run(&Held::from(&run), &submit, &random()).await?;
+	archive(1).await?;
+	let ask = asked(&office, &item).await?;
+	assert_eq!((review_of(&ask), &ask.to, &ask.escalated_from), (Some(1), &alice_id, &Some(agent(&office, 1))));
+	alice.answer_ask(id, &ask.id, &verdict(Verdict::Approve, ""), &random()).await?;
+	assert_eq!(read(&office, &item).await?.status, Status::Completed);
+
+	// The contact did this one, so nobody is left. A person decides and the history shows it.
+	let ask = asked(&office, &mine).await?;
+	assert_eq!(stopped_for(&ask), Some(StopReason::NoReviewer));
+	let accept = Answer::Decision { choice: Choice::Accept, assignee: None, note: String::new() };
+	alice.answer_ask(id, &ask.id, &AnswerAsk { answer: accept, usage: None }, &random()).await?;
+	assert_eq!(read(&office, &mine).await?.status, Status::Completed);
+
+	// The reviewer was gone before the review began.
+	let (_, held) = hold(&office, 0, &later).await?;
+	hand_in(&office, 0, &held).await?;
+	let ask = asked(&office, &later).await?;
+	assert_eq!((review_of(&ask), &ask.to), (Some(1), &alice_id));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_replaces_the_reviewer_and_ends_the_rounds() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let bob_id = Party::Member(alice.put_member(id, "bob", &member).await?.id);
+	let bob = client(&guild.url, "dev-person-bob");
+	let parent = office.assign(2).await?;
+	let (_, above) = hold(&office, 2, &parent).await?;
+	let planner = office.worker(2).during(&above);
+	let item = create(&office, &planner, |task| {
+		task.parent_id = Some(parent.id.clone());
+		task.review = by(&agent(&office, 1));
+		task.limits = Limits { max_revisions: Some(2), ..Default::default() };
+	})
+	.await?;
+	let change = |review| UpdateWorkItem { review: Some(review), ..Default::default() };
+	let now = async || Outcome::Ok(read(&office, &item).await?.revision);
+	let refused = planner.update_work_item(id, &item.id, now().await?, &change(ReviewPolicy::None), &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::PersonRequired));
+
+	let (_, held) = hold(&office, 0, &item).await?;
+	hand_in(&office, 0, &held).await?;
+	let first = asked(&office, &item).await?;
+	let refused = alice.update_work_item(id, &item.id, now().await?, &change(ReviewPolicy::None), &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::InvalidState));
+	alice.update_work_item(id, &item.id, now().await?, &change(by(&bob_id)), &random()).await?;
+	assert_eq!(alice.get_ask(id, &first.id).await?.state, AskState::Canceled);
+	let ask = asked(&office, &item).await?;
+	assert_eq!((review_of(&ask), &ask.to, ask.escalates_at), (Some(1), &bob_id, None));
+
+	let more = verdict(Verdict::RequestChanges, "Shorter");
+	bob.answer_ask(id, &ask.id, &more, &random()).await?;
+	let (_, held) = hold(&office, 0, &item).await?;
+	hand_in(&office, 0, &held).await?;
+	let ask = asked(&office, &item).await?;
+	assert_eq!(review_of(&ask), Some(2));
+	bob.answer_ask(id, &ask.id, &more, &random()).await?;
+	assert_eq!(alice.get_ask(id, &ask.id).await?.answer, Some(more.answer));
+	assert_eq!(stopped_for(&asked(&office, &item).await?), Some(StopReason::Revisions));
+
+	// Closing the work in review ends the ask.
+	let last = create(&office, alice, |task| task.review = by(&bob_id)).await?;
+	let (_, held) = hold(&office, 0, &last).await?;
+	hand_in(&office, 0, &held).await?;
+	let ask = asked(&office, &last).await?;
+	let close = Close { outcome: CloseAs::Rejected, reason: String::new() };
+	alice.close_work_item(id, &last.id, &close, &random()).await?;
+	assert_eq!(alice.get_ask(id, &ask.id).await?.state, AskState::Canceled);
+	guild.clean().await
+}

@@ -62,6 +62,8 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Hand-off | The next holder reads the note. Hand-offs count over the whole tree. At the limit the run ends, its report is kept and a person decides |
 | Inbox | A question, new work, a mention, the end of watched work, a passed `due_at` and a used-up limit reach the right person once. An answered question archives itself. Whoever left sees nothing |
 | Audit | Each change of access and each refusal is on record. Only admins read it |
+| Review | The reviewer sends work back with feedback and accepts it later. It stops at `max_revisions` |
+| Reviewer who is gone or late | The escalation contact reviews. If they did the work too, a person decides |
 | Offer that nobody takes | It repeats, reaches a candidate that has room, and then reaches a person |
 | Work that goes in circles, by short pauses, long pauses and questions between agents | It stops at `max_returns`, and other work continues |
 | Revoked and downgraded in NyxID, with the event * | Both replicas refuse within 5 seconds |

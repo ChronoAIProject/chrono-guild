@@ -181,11 +181,12 @@ async fn work_and_questions_that_move_reach_the_next_person() -> Outcome {
 	let alice_id = alice.get_me().await?.memberships[0].member_id.clone();
 
 	// Bob gets late work from an agent. Alice started it.
-	let mut task = office.task(0);
-	task.due_at = Some(Timestamp(jiff::Timestamp::now() + jiff::SignedDuration::from_secs(1)));
-	let item = alice.create_work_item(id, &task, &random()).await?;
+	let item = office.assign(0).await?;
 	let to = Assign { assignee: Some(Assignee::Member(bob_id.clone())), note: String::new() };
-	alice.assign_work_item(id, &item.id, &to, &random()).await?;
+	let now = alice.assign_work_item(id, &item.id, &to, &random()).await?.revision;
+	let soon = Timestamp(jiff::Timestamp::now() + jiff::SignedDuration::from_secs(1));
+	let late = UpdateWorkItem { due_at: Some(Some(soon)), ..Default::default() };
+	alice.update_work_item(id, &item.id, now, &late, &random()).await?;
 	until("both entries", 15, async || Ok((inbox(&bob).await?.len() == 2).then_some(()))).await?;
 	assert_eq!(inbox(&bob).await?.iter().map(|entry| entry.reason).collect::<Vec<_>>(), [Assigned, Overdue]);
 	assert_eq!(inbox(alice).await?.iter().map(|entry| entry.reason).collect::<Vec<_>>(), [Overdue]);

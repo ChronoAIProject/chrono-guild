@@ -20,6 +20,7 @@ mod org;
 mod outage;
 mod plan;
 mod reindex;
+mod review;
 #[cfg(feature = "mock")]
 pub mod sample;
 pub mod store;

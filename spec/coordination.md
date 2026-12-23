@@ -70,6 +70,8 @@ A signed-in person can replace the reviewer during a review by changing `review`
 
 `request_changes` returns the work item to the worker that submitted it, with the feedback and its `continuation`. At `max_revisions`, Guild stores the feedback, stops and asks a person.
 
+An agent has one hour to review. After that, or if the reviewer leaves, the escalation contact reviews.
+
 ## Failures
 
 An expired lease, a retryable failure and a counted release each add one to `attempts`. The next attempt waits 10 seconds, then 60, then 300. At `max_attempts`, Guild stops and asks a person. A permanent failure closes the work item as `failed` at once.
