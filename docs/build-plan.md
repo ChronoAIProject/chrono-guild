@@ -9,7 +9,7 @@ Deliverable B lands as small pull requests. Each one leaves `main` working. The 
 5. **Core delivery.** Signed push, wake-ups between replicas, retries and suspension.
 6. **Core proof.** An example worker takes work through two replicas while the tests below break things.
 7. **The rest.** Streams first, then guidance and asks, then comments, pauses, hand-offs, reviews, departments and projects, limits, decisions, run logs, triggers, inbox, history and audit.
-8. **For others.** The [kit](kit.md) came first, with the Rust client, the mock and the checks for core. Each later step adds its operations to it. The web board brings the TypeScript client.
+8. **For others.** The [kit](kit.md) came first, with the Rust client, the mock and the checks for core. Each later step adds its operations to it.
 
 ## What the tests must prove
 

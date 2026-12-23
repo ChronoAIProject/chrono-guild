@@ -1,10 +1,17 @@
 # The web board
 
-The web board is how a person uses Guild without the API and without an administrator. This page says what it must do, how it signs people in, and in which order it is built. [Status](../docs/status.md) says how far it is.
+The web board is for administration, and for checking that a workspace is healthy. Products use the [API](http.md) and the [client](../docs/kit.md) for everything else. This page says what the board does, how it signs people in, and how invitation links work.
 
-## What it must do
+## What it does
 
-- A person who has never seen Guild can sign in, create a workspace and give away a piece of work, with no help.
+- **Sign-in.** People sign in and out with NyxID.
+- **Workspaces.** A person creates a personal workspace and opens the workspaces they are in. Admins and owners rename a workspace. Owners archive it and use it again.
+- **People and roles.** Everyone in a workspace sees who is in it, and what each role may do.
+- **Invitation links.** Admins and owners [invite people](#inviting-people), and see and revoke the open links.
+
+## What holds for every screen
+
+- A person who has never seen Guild can sign in, create a workspace and invite someone, with no help.
 - Every screen says what to do next when it is empty. Every error says in plain words what happened, and offers to try again where that can help.
 - It offers only what the person's role allows. Guild still checks every request, so the board is never the one that decides.
 - It is complete in English and Simplified Chinese. It works on a phone, with the keyboard alone, with a screen reader, and in light and dark.
@@ -61,16 +68,6 @@ An admin or owner makes an invitation link and sends it to one person, by any me
 5. **A link ends with the right to make it.** When a person is removed from the workspace, or their role no longer allows the link, it ends in the same moment. Archiving the workspace ends all its links. An ended link never works again, also when the person gets the role back or the workspace is used again.
 6. **In a workspace of an organization**, the role that a person has in the organization also limits what a link gives. Guild asks for it when someone accepts, for that person and for the maker of the link. While Guild cannot ask, nobody joins such a workspace with a link.
 7. **An erasure** leaves no link of the person, because they are removed from the workspace before it. With a whole workspace, its links go too.
-
-## The order
-
-Each step is one or more pull requests, and each is useful by itself.
-
-1. **Sign in, and personal workspaces.** Create, open, rename, archive and restore a workspace, see who is in it, and invite people with a link.
-2. **Work.** A list and a board, a page for one work item with its history, results and comments, and live updates that go on after a lost connection.
-3. **Decisions.** The inbox, questions, reviews and approvals.
-4. **People and agents.** Remove people, change roles, connect products, and see and pause agents. Workspaces of an organization come here, as soon as Guild can read who belongs to it.
-5. **Structure and rules.** Departments, projects, limits, triggers and the audit record.
 
 ## How it is built
 
