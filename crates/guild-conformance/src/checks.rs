@@ -13,7 +13,7 @@ use guild_client::{
 		ids::{AgentId, AskId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
 		inbox::{InboxQuery, InboxReason, InboxState},
 		lifecycle::{Cause, Status},
-		operation::EventQuery,
+		operation::{EventOrder, EventQuery},
 		org::*,
 		request::Received,
 		runtime::*,
@@ -1000,6 +1000,24 @@ async fn a_person_follows_a_workspace(kit: Arc<Kit>) -> Outcome {
 	let after = Some(streamed[1].sequence);
 	let mut resumed = person.stream_events(id, &EventQuery { after, ..Default::default() }).await?;
 	ensure!(read_to_offer(&mut resumed, &item).await? == streamed[2..], "`after` does not go on where it says");
+
+	let other = office.assign(&office.task()).await?;
+	let order = Some(EventOrder::Newest);
+	let mut query = EventQuery { order, root_id: Some(item.id.clone()), limit: Some(1), ..Default::default() };
+	let mut past = vec![];
+	loop {
+		let slice = person.list_events(id, &query).await?;
+		ensure!(slice.work_items.iter().all(|named| named.id == item.id), "the page names {:?}", slice.work_items);
+		past.extend(slice.items);
+		if !slice.more {
+			break;
+		}
+		query.before = Some(slice.through);
+	}
+	past.reverse();
+	let of = |item: &WorkItem| streamed.iter().filter(|e| e.subject == item.id.as_str()).cloned().collect::<Vec<_>>();
+	ensure!(!past.is_empty() && past.starts_with(&of(&item)), "the past of one root is {past:?}");
+	ensure!(!past.iter().any(|event| event.subject == other.id.as_str()), "the past of one root has another");
 	Ok(())
 }
 

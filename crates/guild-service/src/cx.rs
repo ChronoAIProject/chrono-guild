@@ -17,6 +17,7 @@ use crate::{
 	auth::{AgentKey, Caller},
 	boxed::boxed,
 	docs::*,
+	events::about,
 	fault::{Fault, not_found, refuse},
 	memberships::{self, Check, Held, Missing, Source, can_work, highest},
 	meters::MeterDoc,
@@ -605,7 +606,7 @@ impl<'a> Cx<'a> {
 		doc.sequence += 1;
 		let workspaceid = doc.workspace.id.clone();
 		let sequence = Sequence::new(doc.sequence).ok_or_else(|| Fault::Internal("the event order ran out".into()))?;
-		let kind = serde_json::to_value(&body).map_err(Fault::internal)?["type"].as_str().unwrap_or("").to_owned();
+		let kind = body.name();
 		let (actortype, actorid) = match &self.actor {
 			Actor::Agent(id) => (ActorType::Agent, Some(id.to_string())),
 			Actor::Member(id) => (ActorType::Member, Some(id.to_string())),
@@ -628,7 +629,8 @@ impl<'a> Cx<'a> {
 			traceparent: self.call.and_then(|c| c.headers.get("traceparent")?.to_str().ok().map(str::to_owned)),
 			body,
 		};
-		let doc = EventDoc { event, visible_to, place };
+		let about = Some(boxed(|| about(&mut self.tx, &event)).await?);
+		let doc = EventDoc { event, visible_to, place, about };
 		self.tx.put(&doc).await?;
 		self.events.push(doc);
 		Ok(sequence)

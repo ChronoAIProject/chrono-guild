@@ -77,6 +77,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - **A new leader of a department must be an agent.** `createDepartment` and `updateDepartment` answer `invalid_request` when `leader` names a person. People can still be members. A person who leads a department already stays until someone names another leader, and a request that repeats this leader is accepted. If your product offers people as leaders, remove that choice
 - `guild-runner` writes down a program before it starts it. Before, a runner that died in the same moment left a program that the next start did not end
 - **People can ask the coordinator about everything.** `askCoordinator` takes a question that is about no work item, and `listAsks` shows such questions with `to_coordinator`. Their `work_item_id` is absent, in `Ask` and in the events about it, where it was always there. So a client that reads these must accept an ask with no work item before someone asks. That is a page that follows a workspace for a person, and a product that runs the coordinator. Without a coordinator there are none. In Rust, the field is now an `Option`. If you run Guild, let all replicas have this version before someone asks
+- `listEvents` can read the newest events first, with `order` and `before`. It and `streamEvents` take the filters `root_id`, `agent_id` and `type`. The list also names the work items that its events are about, in `work_items`. In the Rust client, one event of an unknown type no longer spoils the whole page. It is in `unknown`
 
 ## 1.0.0-draft.2
 

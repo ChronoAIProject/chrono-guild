@@ -7,6 +7,7 @@ use crate::{
 	app::Shared,
 	background::{in_time, report},
 	docs::*,
+	events::{about, work_item},
 	fault::Fault,
 	labels::mark_labels,
 	store::{Doc, Query},
@@ -32,6 +33,7 @@ pub async fn watch_old_documents(app: Shared) {
 		report("search fields of work items", all_items(&app).await);
 		report("search fields of asks", all::<AskDoc>(&app, ASKS_VERSION).await);
 		report("search fields of runtimes", all::<RuntimeDoc>(&app, RUNTIMES_VERSION).await);
+		report("search fields of events", all_events(&app).await);
 	}
 }
 
@@ -50,6 +52,28 @@ async fn some_items(app: &Shared) -> Result<usize, Fault> {
 	if !old.is_empty() {
 		tx.commit().await?;
 		tracing::info!(kind = ItemDoc::NAME, count = old.len(), "brought search fields up to date");
+	}
+	Ok(old.len())
+}
+
+async fn all_events(app: &Shared) -> Result<(), Fault> {
+	while in_time(some_events(app)).await? == AT_ONCE {}
+	Ok(())
+}
+
+async fn some_events(app: &Shared) -> Result<usize, Fault> {
+	let mut tx = app.store.begin().await?;
+	let old: Vec<EventDoc> = tx.find(Query::default().before(INDEX_VERSION, EVENTS_VERSION).limit(AT_ONCE)).await?;
+	// All at once, so that the look at each event finds them read.
+	let items = old.iter().filter_map(|doc| Some(within(&doc.event.workspaceid, work_item(&doc.event.body)?)));
+	let _: Vec<ItemDoc> = tx.find(Query::default().among(items.collect())).await?;
+	for mut doc in old.iter().cloned() {
+		doc.about = Some(about(&mut tx, &doc.event).await?);
+		tx.put(&doc).await?;
+	}
+	if !old.is_empty() {
+		tx.commit().await?;
+		tracing::info!(kind = EventDoc::NAME, count = old.len(), "brought search fields up to date");
 	}
 	Ok(old.len())
 }

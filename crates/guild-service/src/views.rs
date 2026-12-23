@@ -42,7 +42,7 @@ impl Cx<'_> {
 	}
 
 	/// Reads all these documents at once. After that, `get` has each of them.
-	async fn load<D: Doc>(&mut self, ids: impl IntoIterator<Item = String>) -> Result<BTreeMap<String, D>, Fault> {
+	pub async fn load<D: Doc>(&mut self, ids: impl IntoIterator<Item = String>) -> Result<BTreeMap<String, D>, Fault> {
 		let workspace = self.workspace_id();
 		let keys: BTreeSet<String> = ids.into_iter().map(|id| within(&workspace, id)).collect();
 		if keys.is_empty() {
@@ -57,7 +57,7 @@ impl Cx<'_> {
 	}
 }
 
-fn reads_all(who: &Who) -> bool {
+pub fn reads_all(who: &Who) -> bool {
 	who.connection().is_none_or(|connection| connection.scopes.contains(&Scope::WorkspaceRead))
 }
 

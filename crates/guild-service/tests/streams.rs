@@ -301,7 +301,8 @@ async fn a_person_follows_a_workspace_until_they_are_removed() -> Outcome {
 	let mut all = bob.stream_events(id, &all).await?;
 	let other = office.assign(0).await?;
 	let item = office.assign(0).await?;
-	let only = EventQuery { after: Some(Default::default()), work_item_id: Some(item.id.clone()), limit: None };
+	let only =
+		EventQuery { after: Some(Default::default()), work_item_id: Some(item.id.clone()), ..Default::default() };
 	let mut only = bob.stream_events(id, &only).await?;
 
 	let end = newest(&guild).await?;

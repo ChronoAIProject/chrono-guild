@@ -123,6 +123,19 @@ A runtime calls `acknowledgeEvents` after it stores events. One call for each wo
 
 Lists of events and log entries return `through` and `more`. Send `through` as `after` to continue. It can move forward even when `items` is empty, because you may not see every event.
 
+**A history for people.** `listEvents` with `order=newest` reads backwards. Send `through` as `before` to continue. Both the list and `streamEvents` take these filters, and all that you send must fit.
+
+| Filter | Finds |
+| --- | --- |
+| `work_item_id` | Events about one work item |
+| `root_id` | Events about a root and all work below it |
+| `agent_id` | What this agent did, and events about its work, runs, asks and messages |
+| `type` | One type of event |
+
+Events hold no titles. The list adds `work_items` with the key, title and root of the work that the events on the page are about, as they are now. Work that you may not read is left out there. A filter never shows an event that you would not see without it.
+
+A page of a filtered history can be empty and still have `more`. Continue until `more` is false. Events are kept for a year, so the history ends there.
+
 A user interface should list first and stream second. Every list has `as_of`. Start the stream with `after` set to that value and nothing is missed.
 
 Guild sends a comment line every 15 seconds to keep proxies from closing an idle stream. If 45 seconds pass without a byte, reconnect. Guild closes a stream when the caller's token expires or its access ends. An assertion from the NyxID proxy expires soon, so a stream that came through the proxy closes soon too. Open the next one, and nothing is missed. Guild can close a stream at other times, for example when it restarts.

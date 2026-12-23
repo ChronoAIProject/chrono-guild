@@ -35,5 +35,5 @@ What a product needs that shows Guild to people, beyond the [core set](core.md).
 | `createTrigger` | Create a schedule or webhook | The caller becomes the originator of every work item it creates. Workspace members and above, and connected runtimes for an agent or for themselves. Must be signed in as a person. |
 | `getTrigger` | Read a trigger | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `updateTrigger` | Change, enable or disable a trigger | Only the originator or an admin may call this. Workspace members and above, and connected runtimes for an agent or for themselves. Must be signed in as a person. |
-| `listEvents` | Read events in order | For recovery and history. Live consumers use a stream or push. Workspace viewers and above. A connected runtime sees what its scopes allow. |
+| `listEvents` | Read events in order | For recovery and history. Live consumers use a stream or push. A history for people reads `order=newest` and continues with `before`. All filters combine. Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `streamEvents` | Follow one workspace | For user interfaces. The SSE `id` is the event's `sequence`. Reconnect with `Last-Event-ID`, or start with `after`. Workspace viewers and above. A connected runtime sees what its scopes allow. |

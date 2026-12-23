@@ -16,7 +16,7 @@ use crate::{
 	background::{drained, in_time, interval},
 	cx::{Call, Cx},
 	docs::*,
-	events::{Sight, changes_rights, is_about},
+	events::{Filter, Sight, changes_rights},
 	fault::{Fault, not_found, refuse},
 	feeds::{AT_ONCE, Feed},
 	limits::too_many,
@@ -41,7 +41,7 @@ pub enum Opening {
 	Workspace {
 		id: WorkspaceId,
 		after: u64,
-		item: Option<WorkItemId>,
+		filter: Filter,
 	},
 	Runtime {
 		id: RuntimeId,
@@ -400,7 +400,9 @@ impl Stream {
 				break;
 			}
 			reached = Some(sequence);
-			if let Some(event) = look.sight.of(doc).filter(|event| sequence > look.from && self.wants(event)) {
+			if let Some(event) = look.sight.of(doc).filter(|_| sequence > look.from)
+				&& self.wants(doc).await?
+			{
 				text.push_str(&self.frame(&event)?);
 			}
 		}
@@ -416,10 +418,11 @@ impl Stream {
 		Ok(())
 	}
 
-	fn wants(&self, event: &Event) -> bool {
-		match &self.opening {
-			Opening::Workspace { item: Some(item), .. } => is_about(&event.body, item),
-			_ => true,
+	async fn wants(&self, doc: &EventDoc) -> Result<bool, Fault> {
+		let Opening::Workspace { filter, .. } = &self.opening else { return Ok(true) };
+		match filter.fits_alone(doc) {
+			Some(fits) => Ok(fits),
+			None => filter.fits(&mut self.app.store.begin().await?, doc).await,
 		}
 	}
 

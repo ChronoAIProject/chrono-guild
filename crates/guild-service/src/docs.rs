@@ -39,6 +39,9 @@ pub const ITEMS_VERSION: i64 = 4;
 /// Before work was found by its labels.
 const ITEMS_WITHOUT_LABELS: i64 = 3;
 pub const ASKS_VERSION: i64 = 2;
+pub const EVENTS_VERSION: i64 = 2;
+/// An event that says not yet what it is about.
+pub const EVENTS_WITHOUT_FILTERS: i64 = 1;
 
 /// The data keys of the sealed values in a document.
 pub const SEALED: &str = "sealed";
@@ -481,6 +484,17 @@ pub struct EventDoc {
 	pub visible_to: BTreeSet<String>,
 	#[serde(default)]
 	pub place: Option<Place>,
+	/// None if a version before the filters stored it.
+	#[serde(default)]
+	pub about: Option<About>,
+}
+
+/// What an event is about, beside what its body says. The filters use it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct About {
+	/// The root of the work item. It never changes.
+	pub root: Option<WorkItemId>,
+	pub agents: BTreeSet<AgentId>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -866,7 +880,13 @@ docs! {
 	HistoryDoc "history", |d| within(&d.workspace_id, format_args!("{}/{}/{:04}", d.work_item_id, String::from(d.entry.sequence), d.part)), [
 		"item" => [d.work_item_id.as_str()]
 	];
-	EventDoc "events", |d| within(&d.event.workspaceid, String::from(d.event.sequence)), ["workspace" => [d.event.workspaceid.as_str()]];
+	EventDoc "events", |d| within(&d.event.workspaceid, String::from(d.event.sequence)), [
+		"workspace" => [d.event.workspaceid.as_str()],
+		"root" => d.about.as_ref().and_then(|about| about.root.as_ref()).map(|id| id.as_str()),
+		"agent" => d.about.iter().flat_map(|about| &about.agents).map(|id| id.as_str()).collect::<Vec<_>>(),
+		"type" => [within(&d.event.workspaceid, d.event.body.name())],
+		"v" => [if d.about.is_some() { EVENTS_VERSION } else { EVENTS_WITHOUT_FILTERS }]
+	];
 	AuditDoc "audit", |d| d.record.id.to_string(), [
 		"workspace" => d.workspace_id.as_ref().map(|id| id.as_str()),
 		"outside" => d.workspace_id.is_none().then_some(1)

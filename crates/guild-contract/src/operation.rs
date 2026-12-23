@@ -1087,7 +1087,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<Firing>)
 		.errors(&[E::NotFound]),
 	op("listEvents", Get, "/v1/workspaces/{workspace_id}/events", EVENTS, A::Viewer, R::Safe, "Read events in order")
-		.notes("For recovery and history. Live consumers use a stream or push.")
+		.notes("For recovery and history. Live consumers use a stream or push. A history for people reads `order=newest` and continues with `before`. All filters combine.")
 		.query(of::<EventQuery>)
 		.ok(of::<EventSlice>)
 		.errors(&[E::EventsGone]),
@@ -1137,14 +1137,35 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<Readiness>),
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EventOrder {
+	#[default]
+	Oldest,
+	Newest,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct EventQuery {
 	/// Return events after this position. Defaults to the oldest event that is kept for a list and to now for a
 	/// stream.
 	pub after: Option<Sequence>,
+	/// For the list only, with `order=newest`. Return events before this position. Defaults to the newest event.
+	pub before: Option<Sequence>,
+	/// For the list only. Defaults to `oldest`.
+	pub order: Option<EventOrder>,
 	/// Only events about this work item.
 	pub work_item_id: Option<crate::ids::WorkItemId>,
+	/// Only events about work in the tree of this root.
+	pub root_id: Option<crate::ids::WorkItemId>,
+	/// Only events that this agent caused, or about work, a run, an ask or a message of this agent. An offer to
+	/// a department's members is about none of them.
+	pub agent_id: Option<crate::ids::AgentId>,
+	/// Only events of this type.
+	#[serde(rename = "type")]
+	#[schemars(extend("enum" = crate::event::EVENT_TYPES.iter().map(|t| t.name).collect::<Vec<_>>()))]
+	pub kind: Option<String>,
 	/// For the list only.
 	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
 	pub limit: Option<u32>,

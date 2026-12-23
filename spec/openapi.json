@@ -9224,7 +9224,7 @@
           "Events"
         ],
         "summary": "Read events in order",
-        "description": "For recovery and history. Live consumers use a stream or push. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "description": "For recovery and history. Live consumers use a stream or push. A history for people reads `order=newest` and continues with `before`. All filters combine. Workspace viewers and above. A connected runtime sees what its scopes allow.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -9245,12 +9245,81 @@
             "description": "Return events after this position. Defaults to the oldest event that is kept for a list and to now for a\nstream."
           },
           {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Sequence"
+            },
+            "description": "For the list only, with `order=newest`. Return events before this position. Defaults to the newest event."
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/EventOrder"
+            },
+            "description": "For the list only. Defaults to `oldest`."
+          },
+          {
             "name": "work_item_id",
             "in": "query",
             "schema": {
               "$ref": "#/components/schemas/WorkItemId"
             },
             "description": "Only events about this work item."
+          },
+          {
+            "name": "root_id",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/WorkItemId"
+            },
+            "description": "Only events about work in the tree of this root."
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AgentId"
+            },
+            "description": "Only events that this agent caused, or about work, a run, an ask or a message of this agent. An offer to\na department's members is about none of them."
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "workspace.created",
+                "workspace.updated",
+                "department.created",
+                "department.updated",
+                "project.created",
+                "project.updated",
+                "member.updated",
+                "agent.updated",
+                "connection.updated",
+                "work_item.created",
+                "work_item.updated",
+                "work_item.offered",
+                "work_item.moved",
+                "work_item.overdue",
+                "work_item.blockers_changed",
+                "run.progressed",
+                "ask.created",
+                "ask.answered",
+                "ask.canceled",
+                "ask.escalated",
+                "guidance.sent",
+                "guidance.taken",
+                "comment.created",
+                "artifact.created",
+                "limit.reached",
+                "trigger.updated",
+                "trigger.fired"
+              ]
+            },
+            "description": "Only events of this type."
           },
           {
             "name": "limit",
@@ -9350,12 +9419,81 @@
             "description": "Return events after this position. Defaults to the oldest event that is kept for a list and to now for a\nstream."
           },
           {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Sequence"
+            },
+            "description": "For the list only, with `order=newest`. Return events before this position. Defaults to the newest event."
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/EventOrder"
+            },
+            "description": "For the list only. Defaults to `oldest`."
+          },
+          {
             "name": "work_item_id",
             "in": "query",
             "schema": {
               "$ref": "#/components/schemas/WorkItemId"
             },
             "description": "Only events about this work item."
+          },
+          {
+            "name": "root_id",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/WorkItemId"
+            },
+            "description": "Only events about work in the tree of this root."
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AgentId"
+            },
+            "description": "Only events that this agent caused, or about work, a run, an ask or a message of this agent. An offer to\na department's members is about none of them."
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "workspace.created",
+                "workspace.updated",
+                "department.created",
+                "department.updated",
+                "project.created",
+                "project.updated",
+                "member.updated",
+                "agent.updated",
+                "connection.updated",
+                "work_item.created",
+                "work_item.updated",
+                "work_item.offered",
+                "work_item.moved",
+                "work_item.overdue",
+                "work_item.blockers_changed",
+                "run.progressed",
+                "ask.created",
+                "ask.answered",
+                "ask.canceled",
+                "ask.escalated",
+                "guidance.sent",
+                "guidance.taken",
+                "comment.created",
+                "artifact.created",
+                "limit.reached",
+                "trigger.updated",
+                "trigger.fired"
+              ]
+            },
+            "description": "Only events of this type."
           },
           {
             "name": "limit",
@@ -16942,6 +17080,13 @@
       "HookPayload": {
         "description": "Becomes the work item's `input`. Any JSON value up to 64 KiB. Workers must treat it as untrusted."
       },
+      "EventOrder": {
+        "type": "string",
+        "enum": [
+          "oldest",
+          "newest"
+        ]
+      },
       "EventSlice": {
         "type": "object",
         "properties": {
@@ -16953,10 +17098,18 @@
           },
           "through": {
             "$ref": "#/components/schemas/Sequence",
-            "description": "The last position looked at, even if the caller may not see the event there. Send it as `after`\nto continue."
+            "description": "The last position looked at, even if the caller may not see the event there or a filter leaves it out.\nSend it as `after` to continue, or as `before` with `order=newest`."
           },
           "more": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "There can be more. `items` can be empty all the same, because one call looks at a bounded number of events."
+          },
+          "work_items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EventWorkItem"
+            },
+            "description": "The work items that `items` are about, as they are now, without those that the caller may not read."
           }
         },
         "required": [
@@ -16964,7 +17117,7 @@
           "through",
           "more"
         ],
-        "description": "Part of a workspace's events, in order."
+        "description": "Part of a workspace's events, in the order that was asked for."
       },
       "Event": {
         "description": "A CloudEvents 1.0 event. `type` selects the shape of `data`. Ignore types you do not know. Data holds ids and states and one short progress message. It never holds titles, goals, comments or results, so a receiver reads content with its own permissions.",
@@ -19561,6 +19714,30 @@
           "outcome",
           "fired_for"
         ]
+      },
+      "EventWorkItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "root_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "title",
+          "root_id"
+        ],
+        "description": "What a page calls a work item. Events themselves never hold titles."
       },
       "StreamId": {
         "type": "string",

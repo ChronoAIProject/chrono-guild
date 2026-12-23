@@ -523,8 +523,9 @@ impl Client {
 		self.call("seekConnection", &[id.as_str(), runtime.as_str()]).body(body).key(key).json().await
 	}
 
-	/// For recovery and history. Send `through` as `after` while `more` is true. If events after that position
-	/// are deleted, it fails, and [`Error::events_gone`] says where to go on.
+	/// For recovery and history. Send `through` as `after` while `more` is true, or as `before` when you read the
+	/// newest first. If events after that position are deleted, it fails, and [`Error::events_gone`] says where
+	/// to go on. Events of a type that this version does not know are in `unknown`.
 	pub async fn list_events(&self, id: &WorkspaceId, query: &EventQuery) -> Reply<EventSlice> {
 		self.call("listEvents", &[id.as_str()]).query(query).json().await
 	}

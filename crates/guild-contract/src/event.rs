@@ -1,7 +1,10 @@
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
-use crate::{ask::*, common::*, ids::*, lifecycle::*, org::Lifecycle, runtime::*, trigger::FiringOutcome, work::*};
+use crate::{
+	ask::*, common::*, ids::*, lifecycle::*, org::Lifecycle, request::Received, runtime::*, trigger::FiringOutcome,
+	work::*,
+};
 
 /// A changed resource. Read it for the current content.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -311,14 +314,55 @@ pub struct EventsGone {
 	pub newest: Sequence,
 }
 
-/// Part of a workspace's events, in order.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// Part of a workspace's events, in the order that was asked for.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct EventSlice {
 	pub items: Vec<Event>,
-	/// The last position looked at, even if the caller may not see the event there. Send it as `after`
-	/// to continue.
+	/// The last position looked at, even if the caller may not see the event there or a filter leaves it out.
+	/// Send it as `after` to continue, or as `before` with `order=newest`.
 	pub through: Sequence,
+	/// There can be more. `items` can be empty all the same, because one call looks at a bounded number of events.
 	pub more: bool,
+	/// The work items that `items` are about, as they are now, without those that the caller may not read.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	#[schemars(default)]
+	pub work_items: Vec<EventWorkItem>,
+	/// Events that this version of the contract cannot read. A server never sends this field.
+	#[serde(skip)]
+	#[schemars(skip)]
+	pub unknown: Vec<serde_json::Value>,
+}
+
+/// What a page calls a work item. Events themselves never hold titles.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EventWorkItem {
+	pub id: WorkItemId,
+	pub key: String,
+	pub title: String,
+	pub root_id: WorkItemId,
+}
+
+/// A newer server can send types that did not exist yet. They must not spoil the other events.
+impl<'de> Deserialize<'de> for EventSlice {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		#[derive(Deserialize)]
+		struct Sent {
+			items: Vec<Received<Event>>,
+			through: Sequence,
+			more: bool,
+			#[serde(default)]
+			work_items: Vec<EventWorkItem>,
+		}
+		let Sent { items, through, more, work_items } = Sent::deserialize(deserializer)?;
+		let mut slice = Self { through, more, work_items, ..Self::default() };
+		for item in items {
+			match item {
+				Received::Known(event) => slice.items.push(*event),
+				Received::Unknown(event) => slice.unknown.push(event),
+			}
+		}
+		Ok(slice)
+	}
 }
 
 pub struct EventType {
@@ -333,6 +377,15 @@ macro_rules! events {
 		#[serde(tag = "type", content = "data")]
 		pub enum EventBody {
 			$(#[serde(rename = $name)] $variant($data),)*
+		}
+
+		impl EventBody {
+			/// The `type` of the event.
+			pub fn name(&self) -> &'static str {
+				match self {
+					$(Self::$variant(_) => $name,)*
+				}
+			}
 		}
 
 		pub const EVENT_TYPES: &[EventType] = &[

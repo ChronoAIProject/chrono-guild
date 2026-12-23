@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use guild_contract::{
 	ask::*,
-	event::{AskKind, CORE_EVENTS, EVENT_TYPES, Event, WaitKind},
+	event::{AskKind, CORE_EVENTS, EVENT_TYPES, Event, EventSlice, WaitKind},
 	identity::*,
 	inbox::*,
 	lifecycle::{Cause, Status, next},
@@ -194,6 +194,10 @@ fn a_client_can_read_what_a_newer_server_sends() {
 	unknown["type"] = json!("work_item.invented");
 	let batch: Vec<Received<Event>> = serde_json::from_value(json!([known, unknown])).unwrap();
 	assert!(matches!(batch.as_slice(), [Received::Known(_), Received::Unknown(_)]), "{batch:?}");
+	let page = json!({ "items": batch, "through": "0000000000000000009", "more": false, "new_field": 1 });
+	let page: EventSlice = serde_json::from_value(page).unwrap();
+	assert_eq!((page.items.len(), page.unknown.len(), page.work_items.len(), page.more), (1, 1, 0, false));
+	assert!(serde_json::to_value(&page).unwrap().get("unknown").is_none());
 }
 
 fn nulls_mean_what_the_schema_says<T: JsonSchema + Serialize + DeserializeOwned + PartialEq>() {

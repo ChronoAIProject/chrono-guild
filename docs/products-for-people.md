@@ -54,6 +54,8 @@ Open `streamEvents` on your server and pass on what the page needs. Close it whe
 
 Events hold ids and states, and no titles. Read the content with the same person's token, so that nobody sees more than they may.
 
+For a page that shows what happened, call `listEvents` with `order=newest`, and with `root_id`, `agent_id` or `type` to narrow it. The answer names the work items of the page, so you need no call for each. Open `streamEvents` with the same filter to add new events at the top. [Delivery](../spec/delivery.md#streams) has the details.
+
 ### Draw a map of the workspace
 
 Two reads give a whole picture in a few calls, so a page needs no list for each box.

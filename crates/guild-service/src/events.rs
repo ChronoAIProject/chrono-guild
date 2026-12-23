@@ -1,22 +1,24 @@
 //! Who may see which event, and the operations that read events or move a position.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use guild_contract::{
-	common::Sequence,
+	common::*,
 	error::ErrorCode,
-	event::{Event, EventBody, EventSlice, EventsGone},
+	event::*,
 	ids::*,
-	operation::EventQuery,
+	operation::{EventOrder, EventQuery},
 	runtime::*,
+	work::WorkItem,
 };
 
 use crate::{
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
-	store::Query,
+	store::{Doc, Query, Tx},
 	streams::Opening,
+	views::reads_all,
 };
 
 const DEFAULT_SLICE: usize = 50;
@@ -90,23 +92,35 @@ pub fn changes_rights(body: &EventBody) -> bool {
 	)
 }
 
-pub fn is_about(body: &EventBody, item: &WorkItemId) -> bool {
+fn state(body: &EventBody) -> Option<&WorkState> {
 	use EventBody as B;
-	let id = match body {
-		B::WorkItemCreated(e) | B::WorkItemOverdue(e) => &e.work_item.id,
-		B::WorkItemUpdated(e) => &e.work_item.id,
-		B::WorkItemOffered(e) => &e.work_item.id,
-		B::WorkItemMoved(e) => &e.work_item.id,
-		B::WorkItemBlockersChanged(e) => &e.work_item.id,
-		B::RunProgressedEvent(e) => &e.work_item_id,
-		B::AskCreated(e) | B::AskAnswered(e) | B::AskCanceled(e) | B::AskEscalated(e) => {
-			return e.work_item_id.as_ref() == Some(item);
-		}
-		B::GuidanceSent(e) | B::GuidanceTaken(e) => &e.work_item_id,
-		B::CommentCreated(e) => &e.work_item_id,
-		B::ArtifactCreated(e) => &e.work_item_id,
-		B::TriggerFiredEvent(e) => return e.work_item_id.as_ref() == Some(item),
-		B::LimitReached(e) => return e.root_id.as_ref() == Some(item),
+	match body {
+		B::WorkItemCreated(e) | B::WorkItemOverdue(e) => Some(&e.work_item),
+		B::WorkItemUpdated(e) => Some(&e.work_item),
+		B::WorkItemOffered(e) => Some(&e.work_item),
+		B::WorkItemMoved(e) => Some(&e.work_item),
+		B::WorkItemBlockersChanged(e) => Some(&e.work_item),
+		_ => None,
+	}
+}
+
+/// The work item that the event is about.
+pub fn work_item(body: &EventBody) -> Option<&WorkItemId> {
+	use EventBody as B;
+	match body {
+		B::WorkItemCreated(_)
+		| B::WorkItemOverdue(_)
+		| B::WorkItemUpdated(_)
+		| B::WorkItemOffered(_)
+		| B::WorkItemMoved(_)
+		| B::WorkItemBlockersChanged(_) => state(body).map(|item| &item.id),
+		B::RunProgressedEvent(e) => Some(&e.work_item_id),
+		B::AskCreated(e) | B::AskAnswered(e) | B::AskCanceled(e) | B::AskEscalated(e) => e.work_item_id.as_ref(),
+		B::GuidanceSent(e) | B::GuidanceTaken(e) => Some(&e.work_item_id),
+		B::CommentCreated(e) => Some(&e.work_item_id),
+		B::ArtifactCreated(e) => Some(&e.work_item_id),
+		B::TriggerFiredEvent(e) => e.work_item_id.as_ref(),
+		B::LimitReached(e) => e.root_id.as_ref(),
 		B::WorkspaceCreated(_)
 		| B::WorkspaceUpdated(_)
 		| B::DepartmentCreated(_)
@@ -116,9 +130,106 @@ pub fn is_about(body: &EventBody, item: &WorkItemId) -> bool {
 		| B::MemberUpdated(_)
 		| B::AgentUpdated(_)
 		| B::ConnectionUpdated(_)
-		| B::TriggerUpdated(_) => return false,
+		| B::TriggerUpdated(_) => None,
+	}
+}
+
+/// The candidates of an offer are left out, because a runtime does not see those of others.
+fn agents(event: &Event) -> BTreeSet<AgentId> {
+	use EventBody as B;
+	let mut agents = BTreeSet::new();
+	let mut party = |party: &Party| {
+		if let Party::Agent(id) = party {
+			agents.insert(id.clone());
+		}
 	};
-	id == item
+	match &event.body {
+		B::WorkItemMoved(e) => e.run.iter().for_each(|run| party(&run.holder)),
+		B::RunProgressedEvent(e) => party(&e.run.holder),
+		B::AskCreated(e) | B::AskAnswered(e) | B::AskCanceled(e) | B::AskEscalated(e) => {
+			[Some(&e.to), e.answered_by.as_ref(), e.escalated_from.as_ref()].into_iter().flatten().for_each(party);
+			if let Actor::Agent(id) = &e.from {
+				agents.insert(id.clone());
+			}
+		}
+		B::GuidanceSent(e) | B::GuidanceTaken(e) => agents.extend(e.to.clone()),
+		B::AgentUpdated(e) => drop(agents.insert(e.change.id.clone())),
+		_ => {}
+	}
+	if let Some(Assignee::Agent(id)) = state(&event.body).and_then(|item| item.assignee.as_ref()) {
+		agents.insert(id.clone());
+	}
+	if event.actortype == ActorType::Agent {
+		agents.extend(event.actorid.clone().and_then(|id| AgentId::try_from(id).ok()));
+	}
+	agents
+}
+
+pub async fn about(tx: &mut Tx, event: &Event) -> Result<About, Fault> {
+	let root = match (state(&event.body), work_item(&event.body)) {
+		(Some(item), _) => Some(item.root_id.clone()),
+		(None, Some(id)) => {
+			let item: Option<ItemDoc> = tx.get(&within(&event.workspaceid, id)).await?;
+			item.map(|doc| doc.item.root_id)
+		}
+		(None, None) => None,
+	};
+	Ok(About { root, agents: agents(event) })
+}
+
+/// Which events a reader wants. All that is set must fit.
+#[derive(Default)]
+pub struct Filter {
+	item: Option<WorkItemId>,
+	/// Also the root of `item`, because the store finds an event by its root.
+	roots: BTreeSet<WorkItemId>,
+	agent: Option<AgentId>,
+	kind: Option<String>,
+}
+
+impl Filter {
+	fn is_set(&self) -> bool {
+		!self.roots.is_empty() || self.agent.is_some() || self.kind.is_some()
+	}
+
+	/// The search field that leaves the fewest events.
+	fn field(&self, workspace: &WorkspaceId) -> (&'static str, String) {
+		if let Some(root) = self.roots.first() {
+			("root", root.to_string())
+		} else if let Some(agent) = &self.agent {
+			("agent", agent.to_string())
+		} else if let Some(kind) = &self.kind {
+			("type", within(workspace, kind))
+		} else {
+			("workspace", workspace.to_string())
+		}
+	}
+
+	/// None if only the store can tell, because an older version stored the event.
+	pub fn fits_alone(&self, doc: &EventDoc) -> Option<bool> {
+		let body = &doc.event.body;
+		if self.item.as_ref().is_some_and(|item| work_item(body) != Some(item))
+			|| self.kind.as_ref().is_some_and(|kind| body.name() != kind)
+		{
+			return Some(false);
+		}
+		if self.roots.is_empty() && self.agent.is_none() {
+			return Some(true);
+		}
+		doc.about.as_ref().map(|about| self.is_of(about))
+	}
+
+	pub async fn fits(&self, tx: &mut Tx, doc: &EventDoc) -> Result<bool, Fault> {
+		match self.fits_alone(doc) {
+			Some(fits) => Ok(fits),
+			None => Ok(self.is_of(&about(tx, &doc.event).await?)),
+		}
+	}
+
+	fn is_of(&self, about: &About) -> bool {
+		self.roots.iter().all(|root| about.root.as_ref() == Some(root))
+			&& self.agent.as_ref().is_none_or(|agent| about.agents.contains(agent))
+	}
 }
 
 impl Cx<'_> {
@@ -182,8 +293,12 @@ impl Cx<'_> {
 		if after >= oldest {
 			return Ok(());
 		}
-		let newest = Sequence::new(self.workspace().sequence).unwrap_or_default();
+		let newest = self.newest();
 		Err(events_gone().current(EventsGone { oldest, newest }))
+	}
+
+	fn newest(&self) -> Sequence {
+		Sequence::new(self.workspace().sequence).unwrap_or_default()
 	}
 
 	/// Nobody can have seen an event that does not exist.
@@ -197,55 +312,115 @@ pub fn events_gone() -> Fault {
 	refuse(ErrorCode::EventsGone, "Events after this position were deleted because of their age.")
 }
 
+async fn filter(cx: &mut Cx<'_>, who: &Who, query: &EventQuery) -> Result<Filter, Fault> {
+	let mut filter = Filter { agent: query.agent_id.clone(), kind: query.kind.clone(), ..Default::default() };
+	if let Some(id) = &query.work_item_id {
+		filter.roots.insert(cx.seen(who, id, "work_item_id").await?.item.root_id);
+		filter.item = Some(id.clone());
+	}
+	if let Some(id) = &query.root_id {
+		if cx.seen(who, id, "root_id").await?.item.root_id != *id {
+			return Err(Fault::field("root_id", "is not a root. Its own `root_id` names the root"));
+		}
+		filter.roots.insert(id.clone());
+	}
+	Ok(filter)
+}
+
 pub async fn list_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let query: EventQuery = cx.query()?;
-	if let Some(item) = &query.work_item_id {
-		cx.seen(&who, item, "work_item_id").await?;
+	let newest = query.order == Some(EventOrder::Newest);
+	match (newest, query.after, query.before) {
+		(true, Some(_), _) => return Err(Fault::field("after", "does not go with `order=newest`. Use `before`")),
+		(false, _, Some(_)) => return Err(Fault::field("before", "needs `order=newest`")),
+		(_, Some(after), _) => cx.not_gone(after).await?,
+		_ => {}
 	}
-	if let Some(after) = query.after {
-		cx.not_gone(after).await?;
-	}
+	let filter = filter(cx, &who, &query).await?;
 	let sight = cx.sight(&who).await?;
 	let workspace = cx.workspace_id();
 	let limit = query.limit.map_or(DEFAULT_SLICE, |n| n as usize);
-	let mut slice = EventSlice { items: vec![], through: query.after.unwrap_or_default(), more: true };
+	let (mut field, mut value) = filter.field(&workspace);
+	if filter.is_set() {
+		// The store cannot find these by a filter yet, so look at every event until they are brought up to date.
+		let old = Query::default().before(INDEX_VERSION, EVENTS_VERSION).starting(format!("{workspace}/")).limit(1);
+		if !cx.tx.keys(EventDoc::NAME, &old).await?.is_empty() {
+			(field, value) = ("workspace", workspace.to_string());
+		}
+	}
+	let mut at = if newest { query.before } else { query.after };
+	let mut slice = EventSlice { more: true, ..Default::default() };
 	'looked: for _ in 0..LOOKED_AT / READ_AT_ONCE {
-		let after = Some(within(&workspace, String::from(slice.through)));
-		let events = Query::default().is("workspace", workspace.as_str()).after(after).limit(READ_AT_ONCE);
-		let events: Vec<EventDoc> = cx.tx.find(events).await?;
+		let from = at.map(|at| within(&workspace, String::from(at)));
+		let mut events = Query::default().is(field, value.as_str()).after(from).limit(READ_AT_ONCE);
+		events.newest = newest;
+		let mut events: Vec<EventDoc> = cx.tx.find(events).await?;
+		if newest {
+			events.reverse();
+		}
 		for doc in &events {
 			if slice.items.len() == limit {
 				break 'looked;
 			}
-			slice.through = doc.event.sequence;
-			let wanted = query.work_item_id.as_ref().is_none_or(|item| is_about(&doc.event.body, item));
-			slice.items.extend(sight.of(doc).filter(|_| wanted));
+			at = Some(doc.event.sequence);
+			if let Some(event) = sight.of(doc)
+				&& filter.fits(&mut cx.tx, doc).await?
+			{
+				slice.items.push(event);
+			}
 		}
 		if events.len() < READ_AT_ONCE {
 			slice.more = false;
+			// Nothing else fits up to the end, so the next call need not look there again.
+			let end = if newest { cx.kept().await?.gone } else { cx.newest() };
+			at = Some(at.map_or(end, |at| if newest { at.min(end) } else { at.max(end) }));
 			break;
 		}
 	}
+	slice.through = at.unwrap_or_default();
+	slice.work_items = named(cx, &who, &slice.items).await?;
 	Reply::json(200, &slice)
+}
+
+/// The work items that these events are about, if the caller may read them.
+async fn named(cx: &mut Cx<'_>, who: &Who, events: &[Event]) -> Result<Vec<EventWorkItem>, Fault> {
+	let ids: BTreeSet<&WorkItemId> = events.iter().filter_map(|event| work_item(&event.body)).collect();
+	let docs: BTreeMap<String, ItemDoc> = cx.load(ids.iter().map(ToString::to_string)).await?;
+	if !reads_all(who) {
+		// Whoever holds a parent sees its parts.
+		let parents = docs.values().filter_map(|doc| doc.item.parent_id.as_ref().map(ToString::to_string));
+		cx.load::<ItemDoc>(parents.collect::<Vec<_>>()).await?;
+	}
+	let mut named = vec![];
+	for doc in docs.into_values() {
+		if cx.may_see(who, &doc).await? {
+			let WorkItem { id, key, title, root_id, .. } = doc.item;
+			named.push(EventWorkItem { id, key, title, root_id });
+		}
+	}
+	Ok(named)
 }
 
 pub async fn stream_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let query: EventQuery = cx.query()?;
-	if let Some(item) = &query.work_item_id {
-		cx.seen(&who, item, "work_item_id").await?;
+	for (field, set) in [("order", query.order == Some(EventOrder::Newest)), ("before", query.before.is_some())] {
+		if set {
+			return Err(Fault::field(field, "is for the list only"));
+		}
 	}
+	let filter = filter(cx, &who, &query).await?;
 	let newest = cx.workspace().sequence;
 	let resumed = cx.header("last-event-id").map(|id| Sequence::try_from(id.to_owned()));
 	let resumed = resumed.transpose().map_err(|_| Fault::field("Last-Event-ID", "is not the id of an event here"))?;
 	let after = match (resumed, query.after) {
 		(Some(id), _) => cx.position("Last-Event-ID", id, newest)?,
 		(None, Some(after)) => cx.position("after", after, newest)?,
-		(None, None) => Sequence::new(newest).unwrap_or_default(),
+		(None, None) => cx.newest(),
 	};
 	cx.not_gone(after).await?;
-	Ok(Reply::stream(Opening::Workspace { id: cx.workspace_id(), after: after.get(), item: query.work_item_id }))
+	Ok(Reply::stream(Opening::Workspace { id: cx.workspace_id(), after: after.get(), filter }))
 }
 
 pub async fn stream_runtime_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

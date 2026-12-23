@@ -83,7 +83,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("watches", &["item"]),
 	("artifacts", &["item"]),
 	("history", &["item"]),
-	("events", &["workspace"]),
+	("events", &["workspace", "root", "agent", "type", INDEX_VERSION]),
 	("audit", &["workspace", "outside"]),
 	("identity_clears", &["unfinished", "recent", "user"]),
 	("erasures", &["unfinished", "of"]),
