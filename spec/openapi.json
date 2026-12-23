@@ -798,6 +798,130 @@
         "x-people": true
       }
     },
+    "/v1/workspaces/{workspace_id}/usage": {
+      "get": {
+        "operationId": "getUsage",
+        "tags": [
+          "Workspaces"
+        ],
+        "summary": "Read what was used on some days, by department, root or agent",
+        "description": "For costs over time. How much room a limit has is in `getPeriodUse`. A runtime needs the `workspace_read` scope. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "by",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/UsageBy"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Date"
+            },
+            "description": "The first day."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Date"
+            },
+            "description": "The last day, which counts too. At most 92 days in all."
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z]{3}_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            },
+            "description": "Only the row with this id."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "x-people": true
+      }
+    },
     "/v1/workspaces/{workspace_id}/team": {
       "get": {
         "operationId": "getTeam",
@@ -11527,6 +11651,122 @@
           "used_up"
         ]
       },
+      "Date": {
+        "type": "string",
+        "format": "date",
+        "description": "A day in UTC, such as `2026-12-24`."
+      },
+      "UsageBy": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "workspace",
+            "description": "One row for the whole workspace."
+          },
+          {
+            "type": "string",
+            "const": "department",
+            "description": "Work without a department is in no row."
+          },
+          {
+            "type": "string",
+            "const": "root",
+            "description": "A root and all work below it. Questions to the coordinator are in no row."
+          },
+          {
+            "type": "string",
+            "const": "agent",
+            "description": "What people did themselves is in no row."
+          }
+        ]
+      },
+      "UsageReport": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageRow"
+            },
+            "description": "Rows in the order of their ids. Something that used nothing on these days has none."
+          },
+          "counted_since": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Use before this moment is not in the numbers."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to continue. Only its absence says that this was the last page."
+          }
+        },
+        "required": [
+          "items",
+          "counted_since"
+        ],
+        "description": "What was used on the days asked for. Each day begins at midnight UTC, so this is not the same as a rolling\nperiod of a limit."
+      },
+      "UsageRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The workspace, department, work item or agent."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name or title now."
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key of a root."
+          },
+          "runs": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Runs, and asks that started an agent, as the limits count them."
+          },
+          "runs_of_unknown_cost": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "How many of `runs` are of an agent and have reported no spend. Their cost is not known, so\n`spend_micros` can be too low."
+          },
+          "input_tokens": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "output_tokens": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "spend_micros": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Millionths of the workspace's `spend_unit`. Absent if you may not see all of it."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "runs",
+          "runs_of_unknown_cost",
+          "input_tokens",
+          "output_tokens"
+        ]
+      },
       "Team": {
         "type": "object",
         "properties": {
@@ -13905,7 +14145,7 @@
             "description": "How often this work item was handed on. `max_handoffs` counts those of the whole tree."
           },
           "usage": {
-            "$ref": "#/components/schemas/Usage",
+            "$ref": "#/components/schemas/Used",
             "description": "Totals over every run of this work item, not its children."
           },
           "result": {
@@ -14224,7 +14464,7 @@
         "maximum": 9007199254740991,
         "description": "Rises by one on every claim of a work item. A write that carries an older fence is refused."
       },
-      "Usage": {
+      "Used": {
         "type": "object",
         "properties": {
           "input_tokens": {
@@ -14240,14 +14480,16 @@
             "default": 0
           },
           "spend_micros": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Millionths of the workspace's `spend_unit`.",
-            "default": 0
+            "description": "Millionths of the workspace's `spend_unit`. Only owners and admins of the workspace see it, and whoever\nowns the agents that caused all of it. For everyone else it is absent, which does not mean zero."
           }
         },
-        "description": "Totals for the whole run so far, never increments. A repeated report changes nothing."
+        "description": "What a run or all work on a work item used so far."
       },
       "Submission": {
         "type": "object",
@@ -15268,7 +15510,7 @@
             "description": "Whether the holder can take guidance while it works."
           },
           "usage": {
-            "$ref": "#/components/schemas/Usage"
+            "$ref": "#/components/schemas/Used"
           },
           "failure": {
             "anyOf": [
@@ -16043,6 +16285,31 @@
             "default": null
           }
         }
+      },
+      "Usage": {
+        "type": "object",
+        "properties": {
+          "input_tokens": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "default": 0
+          },
+          "output_tokens": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "default": 0
+          },
+          "spend_micros": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Millionths of the workspace's `spend_unit`.",
+            "default": 0
+          }
+        },
+        "description": "Totals for the whole run so far, never increments. A repeated report changes nothing."
       },
       "Submit": {
         "type": "object",
@@ -19368,7 +19635,7 @@
             "$ref": "#/components/schemas/RunState"
           },
           "usage": {
-            "$ref": "#/components/schemas/Usage"
+            "$ref": "#/components/schemas/Used"
           }
         },
         "required": [

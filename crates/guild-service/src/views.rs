@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use guild_contract::{ask::AskState, common::*, ids::*, org::Lifecycle, runtime::*, view::*, work::*};
 
 use crate::{
+	costs::Costly,
 	cx::{Cx, PAGE, Reply, Who, open_cursor, seal_cursor},
 	docs::*,
 	fault::Fault,
@@ -148,7 +149,7 @@ impl Cx<'_> {
 		for RunDoc { run, .. } in self.related(working, partial).await? {
 			let runs = runs.entry(party_id(&run.holder).to_owned()).or_default();
 			if runs.len() < SHOWN {
-				runs.push(run);
+				runs.push(run.bare());
 			}
 		}
 		let items: Vec<String> = runs.values().flatten().map(|run| run.work_item_id.to_string()).collect();
@@ -214,7 +215,7 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let query: PageQuery = cx.query()?;
 	let limit = query.limit.map_or(PAGE, |n| n as usize).min(MOST_ITEMS);
 	let after = query.cursor.map(|cursor| open_cursor(&cursor)).transpose()?;
-	let root_id = cx.visible_item(&who).await?.item.root_id;
+	let root_id = cx.visible_item(&who).await?.item.root_id.clone();
 	let tree = Query::default().is("root", root_id.as_str()).after(after);
 	let (docs, next): (Vec<ItemDoc>, _) = cx.rows(tree, limit).await?;
 
@@ -246,7 +247,10 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let claimed: Vec<&str> = items.iter().filter(|item| item.fence.is_some()).map(|item| item.id.as_str()).collect();
 	// In the order of their ids, so the last one stays.
 	for RunDoc { run, .. } in cx.related(Query::default().one_of("item", claimed).newest_first(), &mut partial).await? {
-		runs.insert(run.work_item_id, TreeRun { id: run.id, holder: run.holder, state: run.state });
+		runs.insert(
+			run.work_item_id.clone(),
+			TreeRun { id: run.id.clone(), holder: run.holder.clone(), state: run.state },
+		);
 	}
 
 	let blockers: BTreeSet<&WorkItemId> = items.iter().flat_map(|item| &item.blocked_by).collect();
@@ -267,9 +271,9 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		outside.push(match seen {
 			Some(item) => TreeBlocker {
 				id,
-				root_id: Some(item.root_id),
-				key: Some(item.key),
-				title: Some(item.title),
+				root_id: Some(item.root_id.clone()),
+				key: Some(item.key.clone()),
+				title: Some(item.title.clone()),
 				status: Some(item.status),
 			},
 			None => TreeBlocker { id, root_id: None, key: None, title: None, status: None },
@@ -309,7 +313,7 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			updated_at: item.updated_at,
 		}
 	};
-	let items: Vec<TreeItem> = items.into_iter().map(row).collect();
+	let items: Vec<TreeItem> = items.into_iter().map(Costly::bare).map(row).collect();
 	let agents: BTreeMap<String, AgentDoc> = cx.load(named).await?;
 	let agents = agents.into_values().map(|AgentDoc { agent, .. }| TreeAgent {
 		id: agent.id,

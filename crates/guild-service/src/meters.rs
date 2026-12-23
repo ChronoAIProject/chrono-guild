@@ -270,7 +270,7 @@ impl Cx<'_> {
 				scopes.push(Scope { item: Some(item), ..scope });
 			}
 			at = match &parent {
-				Some(parent) => Some(self.item(parent).await?.item),
+				Some(parent) => Some(self.item(parent).await?.item.bare()),
 				None => None,
 			};
 		}
@@ -354,7 +354,7 @@ impl Cx<'_> {
 	pub async fn used_up(&mut self, doc: Option<&ItemDoc>) -> Result<Option<UsedUp>, Fault> {
 		let now = self.now_ms();
 		let mut found: Option<UsedUp> = None;
-		for scope in self.scopes(doc.map(|doc| &doc.item)).await? {
+		for scope in self.scopes(doc.map(|doc| &*doc.item)).await? {
 			let meter = self.meter(&scope.key).await?;
 			let period = scope.period_ms;
 			for kind in Kind::ALL {

@@ -66,7 +66,7 @@ impl Cx<'_> {
 			}
 			EventBody::LimitReached(limit) => match &limit.root_id {
 				Some(root) => {
-					let originator = self.item(root).await?.item.originator;
+					let originator = self.item(root).await?.item.originator.clone();
 					let there = self.member(&originator).await?.is_some_and(|m| m.active);
 					let contact = self.workspace().workspace.escalation_contact.clone();
 					self.tell(if there { &originator } else { &contact }, InboxReason::LimitReached, on(root)).await
@@ -155,8 +155,12 @@ impl Cx<'_> {
 		let who = self.enter().await?;
 		let doc = self.visible_item(&who).await?;
 		let Who::Member(member) = who else { return Err(forbidden("Only a person has an inbox.")) };
-		let watch =
-			WatchDoc { workspace_id: self.workspace_id(), work_item_id: doc.item.id, member_id: member.id, active };
+		let watch = WatchDoc {
+			workspace_id: self.workspace_id(),
+			work_item_id: doc.item.id.clone(),
+			member_id: member.id,
+			active,
+		};
 		self.tx.put(&watch).await?;
 		Ok(Reply::empty())
 	}

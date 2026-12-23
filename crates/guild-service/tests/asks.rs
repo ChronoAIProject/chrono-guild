@@ -112,7 +112,7 @@ async fn agents_ask_each_other_and_people() -> Outcome {
 	let answered = heard(&mut stream, |b| if let EventBody::AskAnswered(a) = b { Some(a) } else { None }).await?;
 	assert_eq!(answered.answered_by.as_ref(), Some(&ask.to));
 	assert_eq!(asker.get_ask(id, &ask.id).await?, won.into_iter().next().unwrap()?);
-	assert_eq!(office.person.get_work_item(id, item.as_str()).await?.usage, usage);
+	assert_eq!(office.person.get_work_item(id, item.as_str()).await?.usage, usage.into());
 
 	// A person answers for themself. Their own agent, which holds the work, cannot.
 	let ask = asker.create_ask(id, item, &question(Party::Member(alice.clone())), &random()).await?;

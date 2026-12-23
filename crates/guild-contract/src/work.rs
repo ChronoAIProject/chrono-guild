@@ -142,7 +142,7 @@ pub struct WorkItem {
 	/// How often this work item was handed on. `max_handoffs` counts those of the whole tree.
 	pub handoffs: u32,
 	/// Totals over every run of this work item, not its children.
-	pub usage: Usage,
+	pub usage: Used,
 	/// The accepted or latest submitted result.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub result: Option<Submission>,
@@ -388,7 +388,7 @@ pub struct Run {
 	pub progress: Option<Progress>,
 	/// Whether the holder can take guidance while it works.
 	pub accepts_guidance: bool,
-	pub usage: Usage,
+	pub usage: Used,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub failure: Option<Failure>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]

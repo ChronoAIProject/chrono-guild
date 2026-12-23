@@ -84,6 +84,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("artifacts", &["item"]),
 	("history", &["item"]),
 	("events", &["workspace", "root", "agent", "type", INDEX_VERSION]),
+	("totals", &["month"]),
 	("audit", &["workspace", "outside"]),
 	("identity_clears", &["unfinished", "recent", "user"]),
 	("erasures", &["unfinished", "of"]),
@@ -123,7 +124,7 @@ impl Mongo {
 		self.data.collection::<Document>("workspaces").create_index(prefix).await?;
 		let expires = IndexOptions::builder().expire_after(Duration::ZERO).build();
 		let expires = IndexModel::builder().keys(doc! { "i.expires": 1 }).options(expires).build();
-		for name in ["replays", "identity_clears", "board_sessions", "invitations", "firings", "owners"] {
+		for name in ["replays", "identity_clears", "board_sessions", "invitations", "firings", "owners", "totals"] {
 			self.data.collection::<Document>(name).create_index(expires.clone()).await?;
 		}
 		Ok(())

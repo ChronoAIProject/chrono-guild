@@ -4,7 +4,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 
 use crate::{
 	ask::*, common::*, erasure::*, error::ErrorCode, event::EventSlice, identity::*, inbox::*, org::*, runtime::*,
-	trigger::*, view::*, work::*,
+	trigger::*, usage::*, view::*, work::*,
 };
 
 pub type TypeFn = fn(&mut SchemaGenerator) -> Schema;
@@ -271,6 +271,7 @@ pub const PEOPLE_OPERATIONS: &[&str] = &[
 	"getMyWorkspaces",
 	"updateWorkspace",
 	"getPeriodUse",
+	"getUsage",
 	"getTeam",
 	"getWorkTree",
 	"listInvitations",
@@ -362,6 +363,18 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("Counts the same numbers as a claim. Work can also wait for a limit of its own, of work above it, or of another department above it. A runtime needs the `workspace_read` scope.")
 	.query(of::<PeriodUseQuery>)
 	.ok(of::<PeriodUse>),
+	op(
+		"getUsage",
+		Get,
+		"/v1/workspaces/{workspace_id}/usage",
+		WORKSPACES,
+		A::Viewer,
+		R::Safe,
+		"Read what was used on some days, by department, root or agent",
+	)
+	.notes("For costs over time. How much room a limit has is in `getPeriodUse`. A runtime needs the `workspace_read` scope.")
+	.query(of::<UsageQuery>)
+	.ok(of::<UsageReport>),
 	op(
 		"getTeam",
 		Get,

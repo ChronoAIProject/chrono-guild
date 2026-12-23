@@ -108,7 +108,7 @@ async fn a_reviewer_sends_work_back_and_then_accepts_it() -> Outcome {
 
 	// It is on offer at once, to the same worker, who reads the feedback.
 	let back = read(&office, &item).await?;
-	assert_eq!((back.status, back.revisions_requested, back.usage.spend_micros), (Status::Queued, 1, 7));
+	assert_eq!((back.status, back.revisions_requested, back.usage.spend_micros), (Status::Queued, 1, Some(7)));
 	let (briefing, held) = hold(&office, 0, &item).await?;
 	assert_eq!(briefing.continuation.as_deref(), Some("session 7"));
 	assert_eq!(briefing.asks[0].answer, Some(changes.answer));

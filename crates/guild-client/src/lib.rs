@@ -33,6 +33,7 @@ use guild_contract::{
 		Runtime, RuntimeAndSecret, SeekConnection, UpdateAgent, UpdateRuntime,
 	},
 	trigger::{CreateTrigger, CreatedTrigger, Trigger, UpdateTrigger},
+	usage::{UsageQuery, UsageReport},
 	view::{Team, WorkTree},
 	work::{
 		AppendLog, Artifact, Assign, Briefing, Claim, Close, Comment, Confirmation, CreateComment, CreateWorkItem,
@@ -364,6 +365,11 @@ impl Client {
 	}
 
 	/// How much of each period limit is used, of the workspace or as work in one department meets them.
+	/// What was used on the days from `from` to `to`. Go on with `next_cursor` until there is none.
+	pub async fn get_usage(&self, id: &WorkspaceId, query: &UsageQuery) -> Reply<UsageReport> {
+		self.call("getUsage", &[id.as_str()]).query(query).json().await
+	}
+
 	pub async fn get_period_use(&self, id: &WorkspaceId, query: &PeriodUseQuery) -> Reply<PeriodUse> {
 		self.call("getPeriodUse", &[id.as_str()]).query(query).json().await
 	}

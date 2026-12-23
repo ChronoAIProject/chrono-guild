@@ -1074,11 +1074,22 @@ pub async fn settled(guild: &Guild, office: &Office) -> Outcome {
 pub async fn check_records(guild: &Guild) -> Outcome {
 	// The last deferred start and its wake-up are over by then.
 	tokio::time::sleep(Duration::from_secs(2)).await;
-	let [workspaces, agents, items, runs, events] =
-		guild.snapshot(["workspaces", "agents", "work_items", "runs", "events"]).await?;
+	let [workspaces, agents, items, runs, events, totals] =
+		guild.snapshot(["workspaces", "agents", "work_items", "runs", "events", "totals"]).await?;
 	let now = jiff::Timestamp::now().as_millisecond();
 	for workspace in &workspaces {
 		check_order(guild, workspace, &events).await?;
+	}
+	for by in ["workspace", "root"] {
+		let days =
+			totals.iter().filter(|doc| doc["by"] == by).flat_map(|doc| doc["days"].as_object().unwrap().values());
+		let counted = days.map(|day| ["input", "output", "spend"].map(|name| day[name].as_u64().unwrap()));
+		let used = items.iter().map(|doc| {
+			["input_tokens", "output_tokens", "spend_micros"]
+				.map(|name| doc["item"]["usage"][name].as_u64().unwrap_or(0))
+		});
+		let sum = |all: [u64; 3], one: [u64; 3]| std::array::from_fn(|i| all[i] + one[i]);
+		assert_eq!(counted.fold([0; 3], sum), used.fold([0; 3], sum), "the totals by {by} differ from the work");
 	}
 	let by_id = |docs: &[Value], part: &str| -> BTreeMap<String, Value> {
 		docs.iter().map(|d| (d[part]["id"].as_str().unwrap().to_owned(), d.clone())).collect()

@@ -1,0 +1,427 @@
+//! What a workspace used on which day, and who may see what it cost.
+
+mod support;
+
+use std::collections::BTreeMap;
+
+use guild_client::{
+	Client, Error, Heard, Held,
+	contract::{
+		ask::*, common::*, error::ErrorCode, event::EventBody, ids::*, operation::EventQuery, org::*,
+		request::Received, runtime::*, usage::*, work::*,
+	},
+};
+use mongodb::bson::{Document, doc};
+use support::*;
+
+fn today() -> jiff::civil::Date {
+	jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date()
+}
+
+/// From yesterday, so that a test at midnight finds all of its use.
+fn by(by: UsageBy) -> UsageQuery {
+	let (from, to) = (Date(today().yesterday().unwrap()), Date(today().tomorrow().unwrap()));
+	UsageQuery { by, from, to, id: None, limit: None, cursor: None }
+}
+
+fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
+	outcome.expect_err("it must be refused").code()
+}
+
+fn used(input_tokens: u64, output_tokens: u64, spend_micros: u64) -> Option<Usage> {
+	Some(Usage { input_tokens, output_tokens, spend_micros })
+}
+
+/// Runs, runs of unknown cost, tokens in and out, spend.
+type Row = (u64, u64, u64, u64, Option<u64>);
+
+async fn rows(who: &Client, id: &WorkspaceId, query: UsageQuery) -> Outcome<BTreeMap<String, Row>> {
+	let report = who.get_usage(id, &query).await?;
+	assert_eq!(report.next_cursor, None);
+	let row = |r: UsageRow| (r.id, (r.runs, r.runs_of_unknown_cost, r.input_tokens, r.output_tokens, r.spend_micros));
+	Ok(report.items.into_iter().map(row).collect())
+}
+
+async fn take(worker: &Client, id: &WorkspaceId, item: &WorkItem) -> Outcome<Held> {
+	Ok(Held::from(&worker.claim_work_item(id, &item.id, &claim(None), &random()).await?))
+}
+
+async fn report(worker: &Client, held: &Held, usage: Option<Usage>) -> Outcome<Run> {
+	Ok(worker.heartbeat_run(held, &Heartbeat { usage, ..Default::default() }).await?)
+}
+
+struct Place {
+	office: Office,
+	bob: Client,
+	vera: Client,
+	department: DepartmentId,
+	/// The second agent has the root, and the first one, which is Alice's, the part of it.
+	root: WorkItem,
+	part: WorkItem,
+	/// Only the second agent works on this, in the department.
+	own: WorkItem,
+	runs: [Held; 3],
+}
+
+/// The first agent is Alice's, who owns the workspace. The second is Bob's, who is a member of it.
+async fn place(guild: &Guild) -> Outcome<Place> {
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let mut office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
+	let id = office.workspace.id.clone();
+	for (name, role) in [("bob", Role::Member), ("vera", Role::Viewer)] {
+		office.person.put_member(&id, name, &PutMember { role, display_name: name.into() }).await?;
+	}
+	// Only a public runtime takes the agents of others.
+	let runtime = office.person.get_runtime(&office.runtime_id).await?;
+	let public = UpdateRuntime { visibility: Some(RuntimeVisibility::Public), ..Default::default() };
+	office.person.update_runtime(&runtime.id, runtime.revision, &public, &random()).await?;
+	let wanted = PutAgent {
+		name: "Bob's".into(),
+		description: String::new(),
+		owner: NewAgentOwner::Person("bob".into()),
+		access: Some(AgentAccess::Workspace),
+		state: None,
+		max_concurrent_runs: Some(9),
+		capabilities: vec![],
+		skills: vec![],
+		resources: vec![],
+		extensions: Default::default(),
+	};
+	office.agents.push(office.runtime.put_agent(&id, &office.runtime_id, "bobs", &wanted).await?);
+	let theirs = Party::Agent(office.agents[1].id.clone());
+	let department = CreateDepartment {
+		name: "Research".into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: theirs.clone(),
+		members: vec![theirs],
+		routing: Routing::Leader,
+		max_concurrent_runs: None,
+		limits: Limits::default(),
+		extensions: Default::default(),
+	};
+	let department = office.person.create_department(&id, &department, &random()).await?.id;
+	let root = office.assign(1).await?;
+	let part = CreateWorkItem { parent_id: Some(root.id.clone()), title: "A part".into(), ..office.task(0) };
+	let part = office.person.create_work_item(&id, &part, &random()).await?;
+	let own = CreateWorkItem { department_id: Some(department.clone()), title: "Bob's".into(), ..office.task(1) };
+	let own = office.person.create_work_item(&id, &own, &random()).await?;
+	let runs = [
+		take(&office.worker(1), &id, &root).await?,
+		take(&office.worker(0), &id, &part).await?,
+		take(&office.worker(1), &id, &own).await?,
+	];
+	let [bob, vera] = ["bob", "vera"].map(|name| client(&guild.url, &format!("dev-person-{name}")));
+	Ok(Place { office, bob, vera, department, root, part, own, runs })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rows_say_what_was_used_and_agree_with_the_limits_and_the_work() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let Place { office, department, root, part, own, runs, .. } = place(&guild).await?;
+	let (id, alice) = (&office.workspace.id, &client(&guild.replicas[1].url, "dev-person-alice"));
+	let [first, second] = [0, 1].map(|n| office.agents[n].id.to_string());
+	report(&office.worker(1), &runs[0], used(1, 2, 30)).await?;
+	// The same total again, an older one, and more.
+	for spend in [30, 20, 50] {
+		report(&office.worker(1), &runs[0], used(1, 2, spend)).await?;
+	}
+	report(&office.worker(0), &runs[1], used(10, 20, 7)).await?;
+	assert_eq!(
+		rows(alice, id, by(UsageBy::Workspace)).await?,
+		BTreeMap::from([(id.to_string(), (3, 1, 11, 22, Some(57)))]),
+		"one run has said nothing of its cost"
+	);
+	report(&office.worker(1), &runs[2], used(100, 200, 0)).await?;
+	assert_eq!(rows(alice, id, by(UsageBy::Workspace)).await?[id.as_str()], (3, 1, 111, 222, Some(57)));
+	report(&office.worker(1), &runs[2], used(100, 200, 9)).await?;
+
+	assert_eq!(rows(alice, id, by(UsageBy::Workspace)).await?[id.as_str()], (3, 0, 111, 222, Some(66)));
+	assert_eq!(
+		rows(alice, id, by(UsageBy::Department)).await?,
+		BTreeMap::from([(department.to_string(), (1, 0, 100, 200, Some(9)))])
+	);
+	assert_eq!(
+		rows(alice, id, by(UsageBy::Root)).await?,
+		BTreeMap::from([
+			(root.id.to_string(), (2, 0, 11, 22, Some(57))),
+			(own.id.to_string(), (1, 0, 100, 200, Some(9))),
+		])
+	);
+	let of_agents = BTreeMap::from([(first, (1, 0, 10, 20, Some(7))), (second, (2, 0, 101, 202, Some(59)))]);
+	assert_eq!(rows(alice, id, by(UsageBy::Agent)).await?, of_agents);
+	let mut spent = 0;
+	for (item, spend) in [(&root, 50), (&part, 7), (&own, 9)] {
+		assert_eq!(alice.get_work_item(id, item.id.as_str()).await?.usage.spend_micros, Some(spend));
+		spent += spend;
+	}
+	let limits = alice.get_period_use(id, &PeriodUseQuery::default()).await?.limits;
+	let of = |reason| limits.iter().find(|limit| limit.reason == reason).and_then(|limit| limit.used);
+	assert_eq!((of(StopReason::RunsPerPeriod), of(StopReason::SpendPerPeriod)), (Some(3), Some(spent)));
+
+	// Names come with the rows.
+	let report = alice.get_usage(id, &by(UsageBy::Root)).await?;
+	let named: Vec<_> = report.items.iter().map(|row| (&*row.name, row.key.as_deref())).collect();
+	assert_eq!(named, [(&*root.title, Some(&*root.key)), ("Bob's", Some(&*own.key))]);
+	assert_eq!(report.counted_since, alice.get_workspace(id).await?.created_at);
+	assert_eq!(alice.get_usage(id, &by(UsageBy::Department)).await?.items[0].name, "Research");
+
+	// Pages of one, and one row by its id.
+	let (mut paged, mut query) = (vec![], UsageQuery { limit: Some(1), ..by(UsageBy::Root) });
+	loop {
+		let page = alice.get_usage(id, &query).await?;
+		assert!(page.items.len() <= 1);
+		paged.extend(page.items);
+		query.cursor = page.next_cursor;
+		if query.cursor.is_none() {
+			break;
+		}
+	}
+	assert_eq!(paged, report.items);
+	let one = UsageQuery { id: Some(own.id.to_string()), ..by(UsageBy::Root) };
+	assert_eq!(alice.get_usage(id, &one).await?.items, report.items[1..]);
+	assert_eq!(rows(alice, id, UsageQuery { id: Some(part.id.to_string()), ..by(UsageBy::Root) }).await?, [].into());
+	guild.clean().await
+}
+
+/// What each page shows of the spend: the item, its runs and the rows of the totals.
+async fn seen(place: &Place, who: &Client) -> Outcome<Vec<(&'static str, Option<u64>)>> {
+	let id = &place.office.workspace.id;
+	let [theirs, bobs] = [0, 1].map(|n| place.office.agents[n].id.to_string());
+	let mut seen = vec![];
+	let listed = who.list_work_items(id, &WorkItemQuery::default()).await?.items;
+	for (name, item, held) in [
+		("root", &place.root, &place.runs[0]),
+		("part", &place.part, &place.runs[1]),
+		("own", &place.own, &place.runs[2]),
+	] {
+		let read = who.get_work_item(id, item.id.as_str()).await?.usage;
+		assert_eq!(listed.iter().find(|one| one.id == item.id).ok_or("not listed")?.usage, read);
+		assert!(read.input_tokens > 0, "everyone sees the tokens");
+		let run = who.get_run(id, &held.run_id).await?.usage;
+		assert_eq!(who.list_runs(id, &item.id, &PageQuery::default()).await?.items[0].usage, run);
+		assert!(run.input_tokens > 0);
+		seen.extend([(name, read.spend_micros), ("its run", run.spend_micros)]);
+	}
+	let roots = rows(who, id, by(UsageBy::Root)).await?;
+	let agents = rows(who, id, by(UsageBy::Agent)).await?;
+	assert!(roots.values().chain(agents.values()).all(|row| row.0 > 0 && row.2 > 0), "everyone sees runs and tokens");
+	seen.extend([
+		("all of root", roots[place.root.id.as_str()].4),
+		("all of own", roots[place.own.id.as_str()].4),
+		("Alice's agent", agents[&theirs].4),
+		("Bob's agent", agents[&bobs].4),
+		("department", rows(who, id, by(UsageBy::Department)).await?[place.department.as_str()].4),
+		("workspace", rows(who, id, by(UsageBy::Workspace)).await?[id.as_str()].4),
+	]);
+	Ok(seen)
+}
+
+/// The spend in the events, by the agent that held the run.
+async fn told(place: &Place, who: &Client) -> Outcome<Vec<(usize, Option<u64>)>> {
+	let id = &place.office.workspace.id;
+	let place_of = |holder: &Party| {
+		let is = |agent: &Agent| Party::Agent(agent.id.clone()) == *holder;
+		place.office.agents.iter().position(is).unwrap()
+	};
+	let spend = |body: EventBody| match body {
+		EventBody::WorkItemMoved(e) => e.run.map(|run| (place_of(&run.holder), run.usage.spend_micros)),
+		EventBody::RunProgressedEvent(e) => Some((place_of(&e.run.holder), e.run.usage.spend_micros)),
+		_ => None,
+	};
+	let slice = who.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
+	let count = slice.items.len();
+	let listed: Vec<_> = slice.items.into_iter().filter_map(|event| spend(event.body)).collect();
+	let mut stream =
+		who.stream_events(id, &EventQuery { after: Some(Default::default()), ..Default::default() }).await?;
+	let mut streamed = vec![];
+	let mut heard = 0;
+	while heard < count {
+		match tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await?? {
+			Some(Heard::Event(Received::Known(event))) => {
+				heard += 1;
+				streamed.extend(spend(event.body));
+			}
+			Some(Heard::Alive) => {}
+			other => return Err(format!("{other:?}").into()),
+		}
+	}
+	assert_eq!(listed, streamed);
+	Ok(listed)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_owners_admins_and_the_owner_of_an_agent_see_what_it_cost() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let place = place(&guild).await?;
+	let (office, id) = (&place.office, &place.office.workspace.id);
+	for (n, spend) in [(1, 50), (0, 7), (1, 9)].into_iter().enumerate().map(|(i, (n, spend))| ((n, i), spend)) {
+		let beat = Heartbeat { usage: used(1, 2, spend), progress: Some("On my way".into()), ..Default::default() };
+		let run = office.worker(n.0).heartbeat_run(&place.runs[n.1], &beat).await?;
+		assert_eq!(run.usage.spend_micros, Some(spend), "whoever reported it knows it");
+	}
+	let all = seen(&place, &office.person).await?;
+	let expected = |of: [Option<u64>; 12]| -> Vec<Option<u64>> { of.into() };
+	let spends = |seen: Vec<(&str, Option<u64>)>| seen.into_iter().map(|(_, spend)| spend).collect::<Vec<_>>();
+	let [some, none] = [Some, |_| None];
+	assert_eq!(
+		spends(all),
+		expected([
+			some(50),
+			some(50),
+			some(7),
+			some(7),
+			some(9),
+			some(9),
+			some(57),
+			some(9),
+			some(7),
+			some(59),
+			some(9),
+			some(66)
+		])
+	);
+	// The root's own spend is all of Bob's agent, and what is below it is not.
+	assert_eq!(
+		spends(seen(&place, &place.bob).await?),
+		expected([
+			some(50),
+			some(50),
+			none(7),
+			none(7),
+			some(9),
+			some(9),
+			none(57),
+			some(9),
+			none(7),
+			some(59),
+			some(9),
+			none(66)
+		])
+	);
+	assert_eq!(spends(seen(&place, &place.vera).await?), [None; 12]);
+
+	let everything = told(&place, &office.person).await?;
+	assert!(everything.iter().all(|(_, spend)| spend.is_some()) && everything.contains(&(0, Some(7))));
+	let hide = |own: fn(usize) -> bool| {
+		everything.iter().map(|(n, spend)| (*n, spend.filter(|_| own(*n)))).collect::<Vec<_>>()
+	};
+	assert_eq!(told(&place, &place.bob).await?, hide(|n| n == 1));
+	assert_eq!(told(&place, &place.vera).await?, hide(|_| false));
+
+	// An agent sees what it reported itself, and not what others did.
+	let read = |n: usize, item: &WorkItem| {
+		let (worker, item) = (office.worker(n), item.id.to_string());
+		async move { Outcome::Ok(worker.get_work_item(id, &item).await?.usage.spend_micros) }
+	};
+	assert_eq!((read(1, &place.root).await?, read(1, &place.part).await?), (Some(50), None));
+
+	// The rule looks at who owns the agent and has which role now.
+	office.person.put_member(id, "vera", &PutMember { role: Role::Admin, display_name: "Vera".into() }).await?;
+	assert_eq!(seen(&place, &place.vera).await?, seen(&place, &office.person).await?);
+	assert_eq!(told(&place, &place.vera).await?, everything);
+
+	assert_eq!(code(office.worker(1).get_usage(id, &by(UsageBy::Agent)).await), Some(ErrorCode::Forbidden));
+	let stranger = client(&guild.url, "dev-person-mallory");
+	assert_eq!(code(stranger.get_usage(id, &by(UsageBy::Agent)).await), Some(ErrorCode::NotFound));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_count_too_and_a_question_to_the_coordinator_is_in_no_root() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let Place { office, bob, root, .. } = place(&guild).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let coordinator = office.agents[0].id.clone();
+	let revision = alice.get_workspace(id).await?.revision;
+	let appoint = UpdateWorkspace {
+		coordinator: Some(Some(coordinator.clone())),
+		coordinator_reads_all: true,
+		..Default::default()
+	};
+	alice.update_workspace(id, revision, &appoint, &random()).await?;
+	let before = rows(alice, id, by(UsageBy::Root)).await?;
+	let mine = Party::Agent(coordinator.clone());
+	let about_root = CreateAsk { to: mine, text: "Why?".into(), choices: vec![], escalate_after_seconds: None };
+	let asks = [
+		alice.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &random()).await?,
+		alice.create_ask(id, &root.id, &about_root, &random()).await?,
+	];
+	let row = rows(alice, id, by(UsageBy::Agent)).await?[coordinator.as_str()];
+	assert_eq!((row.0, row.1), (3, 3), "its run and two asks, and nobody knows their cost");
+	for (ask, spend) in asks.iter().zip([5, 6]) {
+		let answer = AnswerAsk { answer: Answer::Question { text: "Well".into() }, usage: used(1, 1, spend) };
+		office.worker(0).answer_ask(id, &ask.id, &answer, &random()).await?;
+	}
+	assert_eq!(rows(alice, id, by(UsageBy::Agent)).await?[coordinator.as_str()], (3, 1, 2, 2, Some(11)));
+	let after = rows(alice, id, by(UsageBy::Root)).await?;
+	let (old, new) = (before[root.id.as_str()], after[root.id.as_str()]);
+	assert_eq!((new.0 - old.0, new.2, new.4), (1, 1, Some(6)), "only the ask about it");
+	assert_eq!(rows(alice, id, by(UsageBy::Workspace)).await?[id.as_str()].4, Some(11));
+	// Bob's agent holds the root, and the answer was from Alice's.
+	assert_eq!(bob.get_work_item(id, root.id.as_str()).await?.usage.spend_micros, None);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn days_are_added_up_over_months_and_old_ones_go() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let Place { office, bob, root, runs, .. } = place(&guild).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	report(&office.worker(1), &runs[0], used(1, 2, 3)).await?;
+
+	// The same month of use, as if it had been in others.
+	let totals = guild.data().await?.collection::<Document>("totals");
+	let now = guild.all("totals").await?.into_iter().find(|doc| doc["by"] == "root").ok_or("no total")?;
+	let days = |days: &[i8]| {
+		let amount =
+			|spend: i8| serde_json::json!({ "runs": 1, "unknown": 0, "input": 1, "output": 1, "spend": spend });
+		days.iter().map(|day| (day.to_string(), amount(*day))).collect::<serde_json::Map<_, _>>()
+	};
+	for (month, which) in
+		[("2026-01", &[30, 31][..]), ("2026-02", &[1, 28]), ("2026-04", &[1]), ("2026-05", &[1, 2, 3])]
+	{
+		let mut body = now.clone();
+		body["month"] = format!("{month}-01").into();
+		body["days"] = days(which).into();
+		let row = doc! {
+			"_id": format!("{id}/root/{}/{month}", root.id), "b": body.to_string(),
+			"i": { "month": format!("{id}/root/{month}") },
+		};
+		totals.insert_one(row).await?;
+	}
+	let between = |from: &str, to: &str| UsageQuery {
+		from: Date(from.parse().unwrap()),
+		to: Date(to.parse().unwrap()),
+		..by(UsageBy::Root)
+	};
+	for (from, to, runs, spend) in [
+		("2026-01-31", "2026-05-02", 6, 31 + 1 + 28 + 1 + 1 + 2),
+		("2026-01-31", "2026-01-31", 1, 31),
+		("2026-02-02", "2026-04-01", 2, 28 + 1),
+	] {
+		let row = rows(alice, id, between(from, to)).await?[root.id.as_str()];
+		assert_eq!((row.0, row.4), (runs, Some(spend)), "{from} to {to}");
+	}
+	assert_eq!(rows(alice, id, between("2026-02-02", "2026-02-27")).await?, [].into(), "nothing on these days");
+	for wrong in [between("2026-01-30", "2026-05-02"), between("2026-02-02", "2026-02-01")] {
+		assert_eq!(code(alice.get_usage(id, &wrong).await), Some(ErrorCode::InvalidRequest));
+	}
+
+	// The database deletes each month 13 months after it ends.
+	let stored = totals.find_one(doc! { "i.expires": { "$exists": true } }).await?.ok_or("nothing expires")?;
+	let expires = stored.get_document("i")?.get_datetime("expires")?.timestamp_millis();
+	let end = today().first_of_month().saturating_add(jiff::Span::new().months(14));
+	assert_eq!(expires, jiff::tz::TimeZone::UTC.to_timestamp(end.at(0, 0, 0, 0))?.as_millisecond());
+
+	// A version before the totals drops what it does not know. Counting starts again with the next use.
+	guild.edit("workspaces", id.as_str(), |doc| drop(doc.as_object_mut().unwrap().remove("counted_since"))).await?;
+	let key = format!("{id}/{}", root.id);
+	guild.edit("work_items", &key, |doc| drop(doc.as_object_mut().unwrap().remove("spenders"))).await?;
+	let moment = jiff::Timestamp::now();
+	report(&office.worker(1), &runs[0], used(1, 2, 4)).await?;
+	assert!(alice.get_usage(id, &by(UsageBy::Root)).await?.counted_since.0 >= moment);
+	assert_eq!(alice.get_work_item(id, root.id.as_str()).await?.usage.spend_micros, Some(4));
+	assert_eq!(bob.get_work_item(id, root.id.as_str()).await?.usage.spend_micros, None, "nobody knows whose it is");
+	guild.clean().await
+}

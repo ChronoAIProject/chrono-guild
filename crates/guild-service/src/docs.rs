@@ -22,10 +22,12 @@ use zeroize::Zeroizing;
 
 use crate::{
 	agreement::Members,
+	costs::Costly,
 	keys::{Sealed, data_key},
 	meters::MeterDoc,
 	outage::Outages,
 	store::{Doc, Scalar},
+	totals::{Counted, TotalDoc},
 	vault::sha256,
 };
 
@@ -121,6 +123,10 @@ pub struct WorkspaceDoc {
 	/// Rises with every write. The database drops a write that changes nothing, and then two
 	/// transactions would not notice each other.
 	pub writes: u64,
+	/// Since when `TotalDoc` has everything. A version before it drops this when it writes, and counting starts
+	/// again after that.
+	#[serde(default)]
+	pub counted_since: Option<Timestamp>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -240,7 +246,12 @@ pub struct ProjectDoc {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ItemDoc {
-	pub item: WorkItem,
+	#[serde(with = "crate::costs")]
+	pub item: Costly<WorkItem>,
+	/// The agents that worked or answered here, and people who reported spend. None if an older version stored
+	/// it, and then nobody can say whose spend it is.
+	#[serde(default)]
+	pub spenders: Option<BTreeSet<String>>,
 	pub offer: u64,
 	/// Who the current offer went to. Empty while nothing is on offer.
 	pub candidates: Vec<Party>,
@@ -328,6 +339,13 @@ impl ItemDoc {
 		self.involved.iter().map(String::as_str).chain(actor_id(&self.item.created_by)).collect()
 	}
 
+	/// Remembers who can have caused spend here.
+	pub fn note_spender(&mut self, party: &Party) {
+		if let Some(spenders) = &mut self.spenders {
+			spenders.insert(party_id(party).to_owned());
+		}
+	}
+
 	pub fn concerns(&self, own: &BTreeSet<String>) -> bool {
 		self.parties().iter().any(|id| own.contains(*id))
 	}
@@ -352,7 +370,11 @@ impl Place {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RunDoc {
 	pub workspace_id: WorkspaceId,
-	pub run: Run,
+	#[serde(with = "crate::costs")]
+	pub run: Costly<Run>,
+	/// Until its cost is known.
+	#[serde(default)]
+	pub counted: Option<Counted>,
 	pub lease_seconds: Option<u32>,
 	/// The outage for which it got one more lease since its last heartbeat.
 	#[serde(default)]
@@ -381,6 +403,9 @@ pub struct AskDoc {
 	/// How long all outages were before it, or before its time last moved.
 	#[serde(default)]
 	pub outages_before_ms: i64,
+	/// Until the cost of the answer is known.
+	#[serde(default)]
+	pub counted: Option<Counted>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -800,6 +825,10 @@ docs! {
 	MeterDoc "meters" together, |d| within(&d.workspace_id, &d.of), [
 		"sweep" => d.sweep.is_some().then_some(1),
 		"shard" => [shard(&d.workspace_id)]
+	];
+	TotalDoc "totals" together, |d| d.key_of(), [
+		"month" => [d.month_key()],
+		"expires" => [d.expires()]
 	];
 	TriggerDoc "triggers" together, |d| within(&d.workspace_id, &d.trigger.id), [
 		"workspace" => [d.workspace_id.as_str()],

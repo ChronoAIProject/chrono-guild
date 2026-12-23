@@ -226,7 +226,7 @@ impl Cx<'_> {
 			_ => None,
 		};
 		if let Some(open) = previous.filter(|doc| !doc.item.status.is_terminal()) {
-			self.fired(&id, FiringOutcome::SkippedOverlap, Some(open.item.id), latest).await?;
+			self.fired(&id, FiringOutcome::SkippedOverlap, Some(open.item.id.clone()), latest).await?;
 			return self.tx.put(&doc).await;
 		}
 		if self.fire(&mut doc, None, latest).await?.is_some() {

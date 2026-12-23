@@ -118,7 +118,7 @@
           "$ref": "#/$defs/RunState"
         },
         "usage": {
-          "$ref": "#/$defs/Usage"
+          "$ref": "#/$defs/Used"
         }
       },
       "required": [
@@ -217,7 +217,7 @@
         }
       ]
     },
-    "Usage": {
+    "Used": {
       "type": "object",
       "properties": {
         "input_tokens": {
@@ -233,14 +233,16 @@
           "default": 0
         },
         "spend_micros": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0,
-          "description": "Millionths of the workspace's `spend_unit`.",
-          "default": 0
+          "description": "Millionths of the workspace's `spend_unit`. Only owners and admins of the workspace see it, and whoever\nowns the agents that caused all of it. For everyone else it is absent, which does not mean zero."
         }
       },
-      "description": "Totals for the whole run so far, never increments. A repeated report changes nothing."
+      "description": "What a run or all work on a work item used so far."
     },
     "Progress": {
       "type": "object",

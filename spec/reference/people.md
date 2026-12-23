@@ -2,7 +2,7 @@
 
 # Set for people
 
-What a product needs that shows Guild to people, beyond the [core set](core.md). It has 31 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
+What a product needs that shows Guild to people, beyond the [core set](core.md). It has 32 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
 
 | Operation | Does | Rules and who may call |
 | --- | --- | --- |
@@ -11,6 +11,7 @@ What a product needs that shows Guild to people, beyond the [core set](core.md).
 | `updateInboxEntry` | Mark an inbox entry | Any verified caller. |
 | `updateWorkspace` | Change a workspace | Workspace admins and above. Must be signed in as a person. |
 | `getPeriodUse` | Read how much of each period limit is used | Counts the same numbers as a claim. Work can also wait for a limit of its own, of work above it, or of another department above it. A runtime needs the `workspace_read` scope. Workspace viewers and above. A connected runtime sees what its scopes allow. |
+| `getUsage` | Read what was used on some days, by department, root or agent | For costs over time. How much room a limit has is in `getPeriodUse`. A runtime needs the `workspace_read` scope. Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `getTeam` | Read who is here and what they work on | Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only. Workspace viewers and above, and every connected runtime. |
 | `listInvitations` | List open invitation links | Workspace admins and above. |
 | `createInvitation` | Make an invitation link | The link works once, for 7 days. No link gives `owner`, and only an owner's link gives `admin`. A workspace can have 50 open links. A repeat with the same key gets a new `token`, and the earlier one stops working. Workspace admins and above. Must be signed in as a person. |

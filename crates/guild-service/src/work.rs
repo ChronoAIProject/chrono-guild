@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::{
 	boxed::boxed,
+	costs::Costly,
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, Refusal, not_found, refuse, unavailable},
@@ -120,7 +121,8 @@ impl Cx<'_> {
 
 	/// The work item as the caller may read it.
 	async fn shown(&mut self, who: &Who, doc: ItemDoc) -> Result<WorkItem, Fault> {
-		let mut item = doc.item;
+		let sees = self.purse(who).await?.sees_all(doc.spenders.as_ref());
+		let mut item = doc.item.shown(sees);
 		if let (Some(place), Some(connection)) = (&doc.place, who.connection()) {
 			item.creator_ref = place.for_runtime(&connection.runtime_id, &self.own_ids(who).await?);
 		}
@@ -129,7 +131,7 @@ impl Cx<'_> {
 
 	pub async fn parent_holder(&mut self, item: &WorkItem) -> Result<Option<String>, Fault> {
 		let Some(parent) = &item.parent_id else { return Ok(None) };
-		let Some(run) = self.item(parent).await?.item.run_id else { return Ok(None) };
+		let Some(run) = self.item(parent).await?.item.run_id.clone() else { return Ok(None) };
 		Ok(Some(party_id(&self.run(&run).await?.run.holder).to_owned()))
 	}
 
@@ -205,7 +207,7 @@ impl Cx<'_> {
 		self.tx.put(doc).await?;
 		let body = body(Self::state_of(&doc.item), fields.iter().map(|f| (*f).to_owned()).collect());
 		let sequence = self.emit_about(doc, body).await?;
-		let (old, new) = (serde_json::to_value(&old.item), serde_json::to_value(&doc.item));
+		let (old, new) = (serde_json::to_value(&*old.item), serde_json::to_value(&*doc.item));
 		let (old, new) = (old.map_err(Fault::internal)?, new.map_err(Fault::internal)?);
 		for (part, field) in (0..).zip(fields) {
 			let value = |item: &Value| item.get(field).cloned().unwrap_or(Value::Null);
@@ -348,7 +350,7 @@ impl Cx<'_> {
 		doc: &mut ItemDoc,
 		state: RunState,
 		change: impl FnOnce(&mut Run),
-	) -> Result<Run, Fault> {
+	) -> Result<Costly<Run>, Fault> {
 		let id = doc.item.run_id.clone().ok_or_else(|| Fault::Internal("the work item has no run".into()))?;
 		let mut run = self.run(&id).await?;
 		run.run.state = state;
@@ -400,8 +402,8 @@ impl Cx<'_> {
 			if !roots.is_empty() {
 				let trees: Vec<ItemDoc> = self.tx.find(Query::default().one_of("root", roots)).await?;
 				for ItemDoc { item, .. } in trees {
-					let spent = round.spent.entry(item.root_id).or_default();
-					*spent = spent.saturating_add(item.usage.spend_micros);
+					let spent = round.spent.entry(item.root_id.clone()).or_default();
+					*spent = spent.saturating_add(item.spend);
 				}
 			}
 			for mut doc in docs {
@@ -668,9 +670,9 @@ impl Cx<'_> {
 				lower(&mut limits, &self.department(id).await?.department.limits);
 			}
 			at = match (&item.parent_id, &item.follows_id) {
-				(Some(parent), _) => Some(self.item(parent).await?.item),
+				(Some(parent), _) => Some(self.item(parent).await?.item.bare()),
 				(None, Some(_)) => match self.item(&item.id).await?.first_id {
-					Some(first) => Some(self.item(&first).await?.item),
+					Some(first) => Some(self.item(&first).await?.item.bare()),
 					None => None,
 				},
 				(None, None) => None,
@@ -828,7 +830,7 @@ impl Cx<'_> {
 			revisions_requested: 0,
 			returns: 0,
 			handoffs: 0,
-			usage: Usage::default(),
+			usage: Used::default(),
 			result: None,
 			failure: None,
 			extensions: wanted.extensions,
@@ -845,7 +847,8 @@ impl Cx<'_> {
 			involved.insert(party_id(&leader).to_owned());
 		}
 		let mut doc = ItemDoc {
-			item,
+			item: item.into(),
+			spenders: Some(BTreeSet::new()),
 			offer: 0,
 			candidates: vec![],
 			ready_ms: 0,
@@ -929,21 +932,27 @@ impl Cx<'_> {
 	async fn count(
 		&mut self,
 		doc: &mut ItemDoc,
-		run: &mut Run,
+		RunDoc { run, counted, .. }: &mut RunDoc,
 		usage: Option<Usage>,
 	) -> Result<Option<StopReason>, Fault> {
 		let Some(new) = usage else { return Ok(None) };
-		let before = doc.item.usage.spend_micros;
 		let item = &mut doc.item;
 		let add = |total: &mut u64, old: &mut u64, new: u64| {
-			*total = total.saturating_add(new.saturating_sub(*old));
+			let more = new.saturating_sub(*old);
+			*total = total.saturating_add(more);
 			*old = new.max(*old);
+			more
 		};
-		add(&mut item.usage.input_tokens, &mut run.usage.input_tokens, new.input_tokens);
-		add(&mut item.usage.output_tokens, &mut run.usage.output_tokens, new.output_tokens);
-		add(&mut item.usage.spend_micros, &mut run.usage.spend_micros, new.spend_micros);
-		let spend = item.usage.spend_micros - before;
-		self.charge(Some(&doc.item), 0, spend).await?;
+		let more = Usage {
+			input_tokens: add(&mut item.usage.input_tokens, &mut run.usage.input_tokens, new.input_tokens),
+			output_tokens: add(&mut item.usage.output_tokens, &mut run.usage.output_tokens, new.output_tokens),
+			spend_micros: add(&mut item.spend, &mut run.spend, new.spend_micros),
+		};
+		let spend = more.spend_micros;
+		if spend > 0 {
+			doc.note_spender(&run.holder);
+		}
+		self.count_use(Some(&doc.item), &run.holder, more, counted).await?;
 		if self.spent(doc).await? {
 			return Ok(Some(StopReason::SpendPerRoot));
 		}
@@ -958,15 +967,15 @@ impl Cx<'_> {
 		mut run: RunDoc,
 		usage: Option<Usage>,
 	) -> Result<Option<StopReason>, Fault> {
-		let over = self.count(doc, &mut run.run, usage).await?;
+		let over = self.count(doc, &mut run, usage).await?;
 		self.tx.put(&run).await?;
 		Ok(over)
 	}
 
 	pub async fn spent(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
 		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", doc.item.root_id.as_str())).await?;
-		let others = tree.iter().filter(|d| d.item.id != doc.item.id).map(|d| d.item.usage.spend_micros);
-		self.is_spent(doc, others.fold(doc.item.usage.spend_micros, u64::saturating_add)).await
+		let others = tree.iter().filter(|d| d.item.id != doc.item.id).map(|d| d.item.spend);
+		self.is_spent(doc, others.fold(doc.item.spend, u64::saturating_add)).await
 	}
 
 	/// Whether this is as much as the whole tree of the work item may spend.
@@ -1031,14 +1040,15 @@ fn stale(run: &Run) -> Fault {
 	refuse(ErrorCode::StaleFence, format!("The run is `{}`.", word(run.state))).current(run.state)
 }
 
-fn summary(run: &Run) -> RunSummary {
+/// For an event, which is stored with the spend. `Sight` takes it out for those who may not see it.
+fn summary(run: &Costly<Run>) -> RunSummary {
 	RunSummary {
 		id: run.id.clone(),
 		fence: run.fence,
 		holder: run.holder.clone(),
 		runtime_id: run.runtime_id.clone(),
 		state: run.state,
-		usage: run.usage,
+		usage: Used { spend_micros: Some(run.spend), ..run.usage },
 	}
 }
 
@@ -1223,7 +1233,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			}
 			return Reply::json(409, &refusal.problem(&cx.call().request_id));
 		}
-		first_id = Some(first.item.id);
+		first_id = Some(first.item.id.clone());
 	}
 	wanted.blocked_by.dedup();
 	for (i, blocker) in wanted.blocked_by.iter().enumerate() {
@@ -1239,7 +1249,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		_ => None,
 	};
-	let id = cx.create(wanted, originator, parent.as_ref(), first_id, place).await?.item.id;
+	let id = cx.create(wanted, originator, parent.as_ref(), first_id, place).await?.item.id.clone();
 	cx.item_reply(201, &who, &id).await
 }
 
@@ -1319,6 +1329,7 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		held
 	};
+	let purse = cx.purse(&who).await?;
 	let words: Vec<String> = query.q.iter().flat_map(|q| q.split_whitespace()).map(str::to_lowercase).collect();
 	let keep = |mut doc: ItemDoc| {
 		let child_of_held = doc.item.parent_id.as_ref().is_some_and(|id| held.contains(id.as_str()));
@@ -1326,8 +1337,8 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let title = doc.item.title.to_lowercase();
 		let found = words.iter().all(|w| title.contains(w)) || query.q.as_deref() == Some(doc.item.key.as_str());
 		doc.item.creator_ref =
-			doc.place.zip(runtime.as_ref()).and_then(|(place, runtime)| place.for_runtime(runtime, &own));
-		(seen && found).then_some(doc.item)
+			doc.place.take().zip(runtime.as_ref()).and_then(|(place, runtime)| place.for_runtime(runtime, &own));
+		(seen && found).then(|| doc.item.shown(purse.sees_all(doc.spenders.as_ref())))
 	};
 	cx.page(find, query.limit, query.cursor, keep).await
 }
@@ -1597,7 +1608,10 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		};
 		return Reply::json(409, &refusal.problem(&cx.call().request_id));
 	}
-	cx.charge(Some(&doc.item), 1, 0).await?;
+	let counted = cx.count_start(Some(&doc.item), &party).await?;
+	if matches!(party, Party::Agent(_)) {
+		doc.note_spender(&party);
+	}
 	let lease = matches!(party, Party::Agent(_)).then(|| wanted.lease_seconds.unwrap_or(DEFAULT_LEASE_SECONDS));
 	let run = Run {
 		id: cx.id(),
@@ -1609,7 +1623,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		lease_expires_at: lease.map(|seconds| cx.after(seconds.into())),
 		progress: None,
 		accepts_guidance: wanted.accepts_guidance,
-		usage: Usage::default(),
+		usage: Used::default(),
 		failure: None,
 		result: None,
 		note: None,
@@ -1618,7 +1632,8 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	let stored = RunDoc {
 		workspace_id: cx.workspace_id(),
-		run: run.clone(),
+		run: run.clone().into(),
+		counted: matches!(party, Party::Agent(_)).then_some(counted),
 		lease_seconds: lease,
 		extra_lease_for: None,
 		resumed: None,
@@ -1634,20 +1649,27 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	doc.item.fence = Some(run.fence);
 	doc.involved.insert(party_id(&party).to_owned());
 	cx.go(&mut doc, Cause::Claim, None).await?;
-	let mut briefing = briefing(cx, &doc, run, own).await?;
-	briefing.work_item = cx.shown(&who, doc).await?;
+	let briefing = briefing(cx, &who, doc, run, own).await?;
 	let mut reply = Reply::json(201, &briefing)?;
 	reply.run_id = Some((cx.workspace_id(), briefing.run.id));
 	Ok(reply)
 }
 
-async fn briefing(cx: &mut Cx<'_>, doc: &ItemDoc, run: Run, agent: Option<Agent>) -> Result<Briefing, Fault> {
+async fn briefing(
+	cx: &mut Cx<'_>,
+	who: &Who,
+	doc: ItemDoc,
+	mut run: Run,
+	agent: Option<Agent>,
+) -> Result<Briefing, Fault> {
+	let purse = cx.purse(who).await?;
+	run.usage.spend_micros = Some(0);
 	let by_item = || Query::default().is("item", doc.item.id.as_str());
 	let mut inherited_resources = Vec::new();
 	let mut projects: Vec<ProjectId> = doc.item.project_id.iter().cloned().collect();
 	let mut parent = doc.item.parent_id.clone();
 	while let Some(id) = parent {
-		let ancestor = cx.item(&id).await?.item;
+		let ancestor = cx.item(&id).await?.item.bare();
 		inherited_resources.extend(ancestor.resources);
 		projects.extend(ancestor.project_id.filter(|id| !projects.contains(id)));
 		parent = ancestor.parent_id;
@@ -1666,34 +1688,39 @@ async fn briefing(cx: &mut Cx<'_>, doc: &ItemDoc, run: Run, agent: Option<Agent>
 	let asks: Vec<AskDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let comments: Vec<CommentDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let runs: Vec<RunDoc> = cx.tx.find(by_item()).await?;
-	let mut earlier_runs: Vec<Run> = runs.into_iter().map(|d| d.run).filter(|r| r.state != RunState::Active).collect();
+	let runs = runs.into_iter().map(|doc| {
+		let sees = purse.sees(party_id(&doc.run.holder));
+		doc.run.shown(sees)
+	});
+	let mut earlier_runs: Vec<Run> = runs.filter(|r| r.state != RunState::Active).collect();
 	earlier_runs.sort_by_key(|r| r.fence);
 	earlier_runs.drain(..earlier_runs.len().saturating_sub(20));
-	let guidance = cx.waiting_messages(doc, &run.holder).await?;
+	let guidance = cx.waiting_messages(&doc, &run.holder).await?;
 	let mut peers: Vec<ItemDoc> = match &doc.item.parent_id {
 		Some(parent) => cx.tx.find(Query::default().is("parent", parent.as_str()).is("open", 1)).await?,
 		None => vec![],
 	};
 	peers.retain(|peer| peer.item.id != doc.item.id);
-	let peers = peers.into_iter().map(|d| d.item);
+	let peers = peers.into_iter().map(|d| d.item.bare());
 	let (skills, agent_resources) = agent.map(|a| (a.skills, a.resources)).unwrap_or_default();
 	Ok(Briefing {
 		continuation: doc.continuations.get(party_id(&run.holder)).cloned(),
 		run,
-		work_item: doc.item.clone(),
+		work_item: cx.shown(who, doc).await?,
 		department,
 		inherited_resources,
 		skills,
 		agent_resources,
 		related: related
 			.into_iter()
-			.map(|d| RelatedResult {
-				work_item_id: d.item.id,
-				key: d.item.key,
-				title: d.item.title,
-				status: d.item.status,
-				result: d.item.result,
-				failure: d.item.failure,
+			.map(|d| d.item.bare())
+			.map(|item| RelatedResult {
+				work_item_id: item.id,
+				key: item.key,
+				title: item.title,
+				status: item.status,
+				result: item.result,
+				failure: item.failure,
 			})
 			.collect(),
 		asks: asks.into_iter().map(|d| d.ask).collect(),
@@ -1709,18 +1736,26 @@ pub async fn list_runs(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let query: PageQuery = cx.query()?;
 	let doc = cx.visible_item(&who).await?;
 	let runs = Query::default().is("item", doc.item.id.as_str());
-	cx.page(runs, query.limit, query.cursor, |doc: RunDoc| Some(doc.run)).await
+	let purse = cx.purse(&who).await?;
+	let show = |doc: RunDoc| {
+		let sees = purse.sees(party_id(&doc.run.holder));
+		Some(doc.run.shown(sees))
+	};
+	cx.page(runs, query.limit, query.cursor, show).await
 }
 
 pub async fn get_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let run = cx.run(&cx.path_id("run_id")?).await?;
 	let item = cx.item(&run.run.work_item_id).await?;
-	if cx.may_see(&who, &item).await? { Reply::json(200, &run.run) } else { Err(not_found()) }
+	if !cx.may_see(&who, &item).await? {
+		return Err(not_found());
+	}
+	Reply::json(200, &cx.shown_run(&who, run.run).await?)
 }
 
 pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let (_, mut run, mut doc) = cx.held().await?;
+	let (who, mut run, mut doc) = cx.held().await?;
 	let beat: Heartbeat = cx.body()?;
 	if let Some(seconds) = run.lease_seconds {
 		let seconds = beat.lease_seconds.unwrap_or(seconds);
@@ -1733,7 +1768,7 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
 		store_item = true;
 	}
-	let over = cx.count(&mut doc, &mut run.run, beat.usage).await?;
+	let over = cx.count(&mut doc, &mut run, beat.usage).await?;
 	store_item |= beat.usage.is_some();
 	let old = run.run.progress.clone();
 	let message = beat.progress.or_else(|| old.as_ref().map(|p| p.message.clone()));
@@ -1755,10 +1790,10 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(reason) = over {
 		let ended = cx.end_run(&mut doc, RunState::Revoked, |_| {}).await?;
 		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
-		return Reply::json(200, &ended);
+		return Reply::json(200, &cx.shown_run(&who, ended).await?);
 	}
 	cx.keep(&run);
-	Reply::json(200, &run.run)
+	Reply::json(200, &cx.shown_run(&who, run.run).await?)
 }
 
 pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

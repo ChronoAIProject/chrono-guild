@@ -19,6 +19,7 @@ pub mod signing;
 #[cfg(feature = "spec")]
 pub mod spec;
 pub mod trigger;
+pub mod usage;
 pub mod view;
 pub mod work;
 

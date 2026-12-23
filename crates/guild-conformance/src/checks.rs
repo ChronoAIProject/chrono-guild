@@ -19,6 +19,7 @@ use guild_client::{
 		runtime::*,
 		signing::{ID_HEADER, SIGNATURE_HEADER, Secret, TIMESTAMP_HEADER},
 		trigger::*,
+		usage::*,
 		work::*,
 	},
 };
@@ -452,7 +453,7 @@ async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
 	let result = Submit { artifacts: vec![artifact], ..submit("It holds") };
 	let done = worker.submit_run(&held, &result, &key()).await?;
 	ensure!(done.status == Status::Completed, "the work item is {:?}", done.status);
-	ensure!(done.usage == usage, "a repeated usage report was added up: {:?}", done.usage);
+	ensure!(done.usage == usage.into(), "a repeated usage report was added up: {:?}", done.usage);
 	let event = desk.event("the completion", item.id.as_str(), 15, moved(Status::Completed)).await?;
 	ensure!(event.cause == Cause::Submit, "the cause is {:?}", event.cause);
 
@@ -1676,6 +1677,13 @@ async fn a_workspace_changes(kit: Arc<Kit>) -> Outcome {
 	let runs = runs.context("the limit on runs is missing")?;
 	ensure!((runs.limit, runs.used, runs.used_up) == (1, Some(1), true), "the limit on runs says {runs:?}");
 	ensure!(use_now.used_up && use_now.resets_at.is_some(), "nobody knows how long it takes: {use_now:?}");
+	// A day more on each side, for a check that runs at midnight.
+	let day = jiff::tz::TimeZone::UTC.to_datetime(first.created_at.0).date();
+	let (from, to) = (Date(day.yesterday()?), Date(day.tomorrow()?));
+	let by_agent = UsageQuery { by: UsageBy::Agent, from, to, id: None, limit: None, cursor: None };
+	let rows = person.get_usage(id, &by_agent).await?.items;
+	ensure!(rows.len() == 1 && rows[0].id == office.agent.id.as_str(), "the agents that used something are {rows:?}");
+	ensure!((rows[0].runs, rows[0].runs_of_unknown_cost) == (1, 1), "one run that said nothing is {:?}", rows[0]);
 	let more = UpdateWorkspace { limits: Some(WorkspaceLimits::default()), ..Default::default() };
 	person.update_workspace(id, changed.revision, &more, &key()).await?;
 	for _ in 0..60 {

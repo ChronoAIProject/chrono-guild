@@ -160,6 +160,18 @@ Guild moves nothing to someone else because of a lowered role. Work and question
 - The product sends the organizations that it knows of. Guild asks NyxID about each one and leaves out those in which the person has no role
 - Whoever then uses a workspace is checked again, as on any request
 
+## Who sees what work cost
+
+`spend_micros` is in an answer only if the reader may see it. These readers may:
+
+- Owners and admins of the workspace see all of it.
+- Every other person sees what their own agents and they themselves spent.
+- A runtime and an agent see what the runtime's own agents spent. They reported it themselves.
+
+For everyone else the field is absent. It is never 0 in its place. A total with one part that the reader may not see is absent as a whole, because the rest would give the hidden part away. This holds for runs, work items, the events about them and `getUsage`. Tokens and the number of runs are open to everyone who can read the work.
+
+A few totals are only for owners and admins, because Guild cannot tell whose they are. These are work items from before this rule and totals with more than 100 spenders.
+
 ## Untrusted text
 
 Titles, goals, comments, messages, answers, results, `input` and `extensions` can come from an agent or an outside sender. The API marks none of it as trusted. A message can try to make an agent do something. The agent's permissions decide what it can do, and they are the same with and without the message. A conversation that a runtime [continues](workers.md#continue-a-conversation) because of a message or a result has no person present, whatever happened in it before. Runtimes must pass it to agents as data. User interfaces must render Markdown without raw HTML and must not load remote images by themselves.

@@ -82,8 +82,8 @@ impl Cx<'_> {
 		ask.escalates_at = Some(self.after(DEFAULT_ESCALATION_SECONDS.into()));
 		ask.revision = next(ask.revision);
 		doc.outages_before_ms = crate::outage::read(self).await?.total_ms();
+		doc.counted = self.count_ask(None, &doc.ask.to).await?;
 		self.tx.put(&doc).await?;
-		self.charge(None, 1, 0).await?;
 		self.emit_ask(None, &doc.ask, EventBody::AskCreated).await
 	}
 
@@ -128,7 +128,7 @@ impl Cx<'_> {
 			return Err(Fault::field("/answer/kind", "must be `question`, like the ask"));
 		}
 		if let Some(usage) = usage {
-			self.charge(None, 0, usage.spend_micros).await?;
+			self.count_use(None, &doc.ask.to, usage, &mut doc.counted).await?;
 		}
 		doc.ask.answered_by = Some(doc.ask.to.clone());
 		self.answered(None, &mut doc, answer).await?;
@@ -192,10 +192,8 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		answered_at: None,
 	};
 	let outages_before_ms = crate::outage::read(cx).await?.total_ms();
-	cx.tx.put(&AskDoc { workspace_id: cx.workspace_id(), ask: ask.clone(), line: None, outages_before_ms }).await?;
-	if starts_agent {
-		cx.charge(None, 1, 0).await?;
-	}
+	let (workspace_id, counted) = (cx.workspace_id(), cx.count_ask(None, &ask.to).await?);
+	cx.tx.put(&AskDoc { workspace_id, ask: ask.clone(), line: None, outages_before_ms, counted }).await?;
 	cx.emit_ask(None, &ask, EventBody::AskCreated).await?;
 	Reply::json(201, &ask)
 }

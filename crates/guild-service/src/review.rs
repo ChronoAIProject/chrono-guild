@@ -81,7 +81,7 @@ impl Cx<'_> {
 			}
 			let Some(id) = parent else { return Ok(found) };
 			let above = self.item(&id).await?.item;
-			(review, parent) = (above.review, above.parent_id);
+			(review, parent) = (above.review.clone(), above.parent_id.clone());
 		}
 	}
 
@@ -185,7 +185,7 @@ impl Cx<'_> {
 		if self.workers(doc).await?.0.contains(party_id(&ask.ask.to)) {
 			return Err(not_independent("You worked on this, so you cannot review it."));
 		}
-		self.add_usage(doc, usage).await?;
+		self.add_usage(doc, &mut ask, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
 		self.answered(Some(doc), &mut ask, answer).await?;
 		match verdict {

@@ -160,7 +160,7 @@ impl Cx<'_> {
 			return Err(Fault::field("/answer/assignee/type", "must not be `department`, because the work is in one"));
 		}
 		self.may_give_as(who, doc, &assignee, "/answer/assignee/id").await?;
-		self.add_usage(doc, usage).await?;
+		self.add_usage(doc, &mut ask, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
 		self.answered(Some(doc), &mut ask, answer).await?;
 		doc.route_ask = None;

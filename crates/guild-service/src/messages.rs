@@ -31,7 +31,7 @@ impl Cx<'_> {
 
 	async fn holder(&mut self, item: &WorkItem) -> Result<Option<Party>, Fault> {
 		let Some(run) = &item.run_id else { return Ok(None) };
-		Ok(Some(self.run(run).await?.run.holder))
+		Ok(Some(self.run(run).await?.run.holder.clone()))
 	}
 
 	/// Why the caller may not do this. A work item that they may not see looks like one that is not there.
@@ -78,12 +78,12 @@ impl Cx<'_> {
 		let Some(agent) = to else {
 			let Some(id) = &doc.item.run_id else { return Ok(None) };
 			let run = self.run(id).await?.run;
-			return Ok(run.accepts_guidance.then_some(run.id));
+			return Ok(run.accepts_guidance.then_some(run.id.clone()));
 		};
 		let runs: Vec<RunDoc> = self.tx.find(Query::default().is("active_holder", agent.as_str())).await?;
 		let runs = runs.into_iter().map(|d| d.run).filter(|run| run.accepts_guidance);
 		let best = runs.max_by_key(|run| (Some(&run.work_item_id) == doc.item.parent_id.as_ref(), run.id.clone()));
-		Ok(best.map(|run| run.id))
+		Ok(best.map(|run| run.id.clone()))
 	}
 
 	/// The sender hears about its message too, also when it works beside this work item.
@@ -170,13 +170,13 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			}
 			return Reply::json(409, &refusal.problem(&cx.call().request_id));
 		}
-		line = Some(first.item.id);
+		line = Some(first.item.id.clone());
 	}
 	if wanted.restart && doc.item.run_id.is_some() {
 		cx.end_run(&mut doc, RunState::Revoked, |_| {}).await?;
 		cx.again(&mut doc, Cause::Restart, false, None).await?;
 	}
-	let from_work_item_id = held.map(|held| held.item.id).filter(|_| !by_person || to.is_some());
+	let from_work_item_id = held.map(|held| held.item.id.clone()).filter(|_| !by_person || to.is_some());
 	let guidance = Guidance {
 		id: cx.id(),
 		work_item_id: doc.item.id.clone(),
@@ -209,7 +209,7 @@ pub async fn take_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(cx.no_part_in(&who, &doc, held.as_ref(), "The message is for someone else.").await);
 	}
 	if found.guidance.state == GuidanceState::Pending {
-		let run = held.and_then(|held| held.item.run_id);
+		let run = held.and_then(|held| held.item.run_id.clone());
 		found.guidance.state = GuidanceState::Taken;
 		found.guidance.taken_by = run.clone();
 		cx.tx.put(&found).await?;

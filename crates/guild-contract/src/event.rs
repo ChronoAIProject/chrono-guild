@@ -144,7 +144,7 @@ pub struct RunSummary {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub runtime_id: Option<RuntimeId>,
 	pub state: RunState,
-	pub usage: Usage,
+	pub usage: Used,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

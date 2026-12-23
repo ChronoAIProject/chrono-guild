@@ -160,6 +160,19 @@ The deployment also limits how many active workspaces an owner has and how many 
 
 Spend is what runtimes report. Guild does not measure it and cannot stop a model call. A runtime that reports late can go over by what it had not reported. NyxID's own credit limits remain the protection against real cost.
 
+## What was used
+
+`getUsage` adds up runs, tokens and spend for up to 92 days. It has one row for the workspace, or one for each department, root or agent.
+
+- **Days are in UTC.** `from` and `to` both count. So this is not the rolling period of a limit, which `getPeriodUse` shows.
+- **Runs count as they do for the limits.** Each run and each ask to an agent is one, on the day when it starts. Tokens and spend count on the day when they are reported.
+- **An unknown cost is named.** `runs_of_unknown_cost` counts the runs of agents that have reported no spend. While it is above zero, `spend_micros` can be too low.
+- **What is in no row.** Work without a department is in no row of `department`, and a question to the coordinator is in no row of `root`. Both are in the row of the workspace.
+- **Work that moves takes nothing with it.** What was used before stays with the earlier department.
+- **It has a beginning.** `counted_since` says from when the numbers are complete. Guild keeps them for 13 months after the month they are in.
+
+Everyone who can read the workspace sees runs and tokens. [Not everyone sees the spend](security.md#who-sees-what-work-cost).
+
 ## Decisions
 
 A decision goes to the originator, the person who gave the goal, else to the workspace's escalation contact. In an old department that a [person still leads](#assign), it goes to that person first. If it is not answered, it stays in the inbox and on the board. Guild never decides by itself.

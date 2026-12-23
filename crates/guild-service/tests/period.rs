@@ -259,7 +259,7 @@ async fn a_last_report_counts_and_is_kept() -> Outcome {
 	let usage = Some(Usage { spend_micros: 120, ..Default::default() });
 	let submit = Submit { result: result.clone(), artifacts: vec![], usage, continuation: None };
 	let item = office.worker(0).submit_run(&run, &submit, &random()).await?;
-	assert_eq!((item.status, item.result, item.usage.spend_micros), (Status::Waiting, Some(result), 120));
+	assert_eq!((item.status, item.result, item.usage.spend_micros), (Status::Waiting, Some(result), Some(120)));
 	let (ask, reason) = stopped(&office, &one).await?;
 	assert_eq!(reason, StopReason::SpendPerPeriod);
 	held(&office, &two).await?;

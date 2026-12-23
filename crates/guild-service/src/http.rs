@@ -38,7 +38,7 @@ use crate::{
 	messages, meters, org, plan, questions, runtimes,
 	store::{Doc, Key},
 	streams::{self, Opening, Place},
-	talk, teams, triggers,
+	talk, teams, totals, triggers,
 	vault::{random, sha256},
 	views, waits, work,
 };
@@ -94,6 +94,7 @@ operations! {
 	"updateWorkspace" => org::update_workspace,
 	"recoverWorkspace" => org::recover_workspace,
 	"getPeriodUse" => meters::get_period_use,
+	"getUsage" => totals::get_usage,
 	"getTeam" => views::get_team,
 	"listMembers" => org::list_members,
 	"putMember" => org::put_member,

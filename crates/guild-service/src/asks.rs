@@ -10,6 +10,7 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	org::{forbidden, next},
 	store::Query,
+	totals::Counted,
 	work::{ask_changed, at_limit},
 };
 
@@ -44,11 +45,9 @@ impl Cx<'_> {
 			answered_at: None,
 		};
 		let outages_before_ms = crate::outage::read(self).await?.total_ms();
-		let stored = AskDoc { workspace_id: self.workspace_id(), ask: ask.clone(), line: None, outages_before_ms };
-		self.tx.put(&stored).await?;
-		if starts_agent {
-			self.charge(Some(&doc.item), 1, 0).await?;
-		}
+		let counted = self.count_ask(Some(doc), &ask.to).await?;
+		let workspace_id = self.workspace_id();
+		self.tx.put(&AskDoc { workspace_id, ask: ask.clone(), line: None, outages_before_ms, counted }).await?;
 		self.emit_about(doc, EventBody::AskCreated(ask_changed(&ask))).await?;
 		Ok(ask)
 	}
@@ -129,14 +128,27 @@ impl Cx<'_> {
 		self.escalate(ask).await
 	}
 
+	/// Counts that an agent starts to answer this.
+	pub async fn count_ask(&mut self, doc: Option<&mut ItemDoc>, to: &Party) -> Result<Option<Counted>, Fault> {
+		if matches!(to, Party::Member(_)) {
+			return Ok(None);
+		}
+		let item = doc.map(|doc| {
+			doc.note_spender(to);
+			&*doc.item
+		});
+		self.count_start(item, to).await.map(Some)
+	}
+
 	/// Adds what an agent used to answer.
-	pub async fn add_usage(&mut self, doc: &mut ItemDoc, usage: Option<Usage>) -> Result<(), Fault> {
+	pub async fn add_usage(&mut self, doc: &mut ItemDoc, ask: &mut AskDoc, usage: Option<Usage>) -> Result<(), Fault> {
 		let Some(usage) = usage else { return Ok(()) };
 		let total = &mut doc.item.usage;
 		total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
 		total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
-		total.spend_micros = total.spend_micros.saturating_add(usage.spend_micros);
-		self.charge(Some(&doc.item), 0, usage.spend_micros).await?;
+		doc.item.spend = doc.item.spend.saturating_add(usage.spend_micros);
+		doc.note_spender(&ask.ask.to);
+		self.count_use(Some(&doc.item), &ask.ask.to, usage, &mut ask.counted).await?;
 		// A run on this work item goes on. Queued work under the root waits.
 		if self.spent(doc).await? {
 			self.hold_tree(doc).await?;
@@ -154,7 +166,7 @@ impl Cx<'_> {
 		if !matches!(answer, Answer::Question { .. }) {
 			return Err(Fault::field("/answer/kind", "must be `question`, like the ask"));
 		}
-		self.add_usage(doc, usage).await?;
+		self.add_usage(doc, &mut ask, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
 		self.answered(Some(doc), &mut ask, answer).await?;
 		self.look_at_wait(doc).await?;
@@ -229,12 +241,10 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			let detail = "Agents asked as many questions about this work as they may.";
 			return refuse_ask(cx, &mut first, detail, StopReason::Asks, most).await;
 		}
-		line = Some(first.item.id);
+		line = Some(first.item.id.clone());
 	}
 	// Whoever must answer has to see the work.
-	if doc.involved.insert(party_id(&wanted.to).to_owned()) {
-		cx.tx.put(&doc).await?;
-	}
+	doc.involved.insert(party_id(&wanted.to).to_owned());
 	let ask = Ask {
 		id: cx.id(),
 		revision: Revision(1),
@@ -251,10 +261,9 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		answered_at: None,
 	};
 	let outages_before_ms = crate::outage::read(cx).await?.total_ms();
-	cx.tx.put(&AskDoc { workspace_id: cx.workspace_id(), ask: ask.clone(), line, outages_before_ms }).await?;
-	if starts_agent {
-		cx.charge(Some(&doc.item), 1, 0).await?;
-	}
+	let counted = cx.count_ask(Some(&mut doc), &ask.to).await?;
+	cx.tx.put(&doc).await?;
+	cx.tx.put(&AskDoc { workspace_id: cx.workspace_id(), ask: ask.clone(), line, outages_before_ms, counted }).await?;
 	cx.emit_about(&doc, EventBody::AskCreated(ask_changed(&ask))).await?;
 	Reply::json(201, &ask)
 }

@@ -425,7 +425,7 @@ async fn a_hand_off_carries_the_note_and_ends_at_the_limit() -> Outcome {
 	assert_eq!(code(office.worker(0).hand_off_run(&stale, &to(1, 5), &random()).await), Some(ErrorCode::StaleFence));
 	let child = create(&office, &planner, |task| task.parent_id = Some(item.id.clone())).await?;
 	let given = office.worker(0).hand_off_run(&first, &to(1, 5), &random()).await?;
-	assert_eq!((given.status, given.handoffs, given.usage.spend_micros), (Status::Queued, 1, 5));
+	assert_eq!((given.status, given.handoffs, given.usage.spend_micros), (Status::Queued, 1, Some(5)));
 	assert_eq!(given.returns + given.attempts, 0);
 	let run = office.person.get_run(id, &first.run_id).await?;
 	assert_eq!((run.state, run.note.as_deref()), (RunState::HandedOff, Some("For agent 1")));
@@ -445,7 +445,10 @@ async fn a_hand_off_carries_the_note_and_ends_at_the_limit() -> Outcome {
 	let refused = office.worker(1).hand_off_run(&held, &to(2, 7), &random()).await.unwrap_err();
 	assert_eq!((refused.code(), refused.ends_run()), (Some(ErrorCode::LimitReached), true));
 	let run = office.person.get_run(id, &held.run_id).await?;
-	assert_eq!((run.state, run.usage.spend_micros, run.note.as_deref()), (RunState::Revoked, 7, Some("For agent 2")));
+	assert_eq!(
+		(run.state, run.usage.spend_micros, run.note.as_deref()),
+		(RunState::Revoked, Some(7), Some("For agent 2"))
+	);
 	let stopped = office.person.get_work_item(id, item.id.as_str()).await?;
 	let Some(WaitFor::Decision { ask_id }) = &stopped.waiting_for else { return Err("no decision".into()) };
 	let go_on = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };

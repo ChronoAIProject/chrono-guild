@@ -186,6 +186,25 @@ pub struct Usage {
 	pub spend_micros: u64,
 }
 
+/// What a run or all work on a work item used so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Used {
+	pub input_tokens: u64,
+	pub output_tokens: u64,
+	/// Millionths of the workspace's `spend_unit`. Only owners and admins of the workspace see it, and whoever
+	/// owns the agents that caused all of it. For everyone else it is absent, which does not mean zero.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub spend_micros: Option<u64>,
+}
+
+/// All of it, for a reader who may see the spend.
+impl From<Usage> for Used {
+	fn from(Usage { input_tokens, output_tokens, spend_micros }: Usage) -> Self {
+		Self { input_tokens, output_tokens, spend_micros: Some(spend_micros) }
+	}
+}
+
 /// Ceilings on coordination. The effective value is the lowest of the workspace, the department and
 /// every ancestor work item. A field that is absent adds no ceiling at that level, except on the
 /// workspace, where it takes the default.

@@ -13,6 +13,7 @@ use guild_contract::{
 };
 
 use crate::{
+	costs::{Purse, clear},
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
@@ -28,7 +29,8 @@ const LOOKED_AT: usize = 1000;
 
 /// What someone may see of a workspace's events.
 pub enum Sight {
-	Everything,
+	/// But the spend only of these.
+	Everything(Purse),
 	/// The ids of the runtime and the agents that the caller speaks for.
 	Runtime {
 		id: RuntimeId,
@@ -43,18 +45,25 @@ pub enum Sight {
 impl Sight {
 	pub fn withheld(&self) -> BTreeSet<String> {
 		match self {
-			Self::Everything => BTreeSet::new(),
+			Self::Everything(_) => BTreeSet::new(),
 			Self::Runtime { withheld, .. } => withheld.clone(),
 		}
 	}
 
 	/// Hides an event that the caller may not see, and other runtimes' agents in an offer.
 	pub fn of(&self, doc: &EventDoc) -> Option<Event> {
-		let Self::Runtime { id, own, scopes, .. } = self else { return Some(doc.event.clone()) };
+		let Self::Runtime { id, own, scopes, .. } = self else {
+			let mut event = doc.event.clone();
+			if let Self::Everything(purse) = self {
+				purse.clear(&mut event);
+			}
+			return Some(event);
+		};
 		if !scopes.contains(&Scope::WorkspaceRead) && doc.visible_to.is_disjoint(own) {
 			return None;
 		}
 		let mut event = doc.event.clone();
+		clear(&mut event, |spender| own.contains(spender));
 		if let EventBody::WorkItemOffered(offer) = &mut event.body {
 			offer.candidates.retain(|c| own.contains(party_id(c)));
 		}
@@ -170,7 +179,7 @@ pub async fn about(tx: &mut Tx, event: &Event) -> Result<About, Fault> {
 		(Some(item), _) => Some(item.root_id.clone()),
 		(None, Some(id)) => {
 			let item: Option<ItemDoc> = tx.get(&within(&event.workspaceid, id)).await?;
-			item.map(|doc| doc.item.root_id)
+			item.map(|doc| doc.item.root_id.clone())
 		}
 		(None, None) => None,
 	};
@@ -256,7 +265,7 @@ impl Cx<'_> {
 
 	pub async fn sight(&mut self, who: &Who) -> Result<Sight, Fault> {
 		match who {
-			Who::Member(_) => Ok(Sight::Everything),
+			Who::Member(_) => Ok(Sight::Everything(self.purse(who).await?)),
 			Who::Agent(agent, connection) => {
 				let own = BTreeSet::from([agent.id.to_string()]);
 				Ok(Sight::Runtime {
@@ -315,7 +324,7 @@ pub fn events_gone() -> Fault {
 async fn filter(cx: &mut Cx<'_>, who: &Who, query: &EventQuery) -> Result<Filter, Fault> {
 	let mut filter = Filter { agent: query.agent_id.clone(), kind: query.kind.clone(), ..Default::default() };
 	if let Some(id) = &query.work_item_id {
-		filter.roots.insert(cx.seen(who, id, "work_item_id").await?.item.root_id);
+		filter.roots.insert(cx.seen(who, id, "work_item_id").await?.item.root_id.clone());
 		filter.item = Some(id.clone());
 	}
 	if let Some(id) = &query.root_id {
@@ -395,7 +404,7 @@ async fn named(cx: &mut Cx<'_>, who: &Who, events: &[Event]) -> Result<Vec<Event
 	let mut named = vec![];
 	for doc in docs.into_values() {
 		if cx.may_see(who, &doc).await? {
-			let WorkItem { id, key, title, root_id, .. } = doc.item;
+			let WorkItem { id, key, title, root_id, .. } = doc.item.bare();
 			named.push(EventWorkItem { id, key, title, root_id });
 		}
 	}

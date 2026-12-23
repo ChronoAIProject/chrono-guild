@@ -309,7 +309,8 @@ impl<'a> Cx<'a> {
 	}
 
 	pub fn new_workspace(&mut self, workspace: Workspace) {
-		self.workspace = Some(WorkspaceDoc { workspace, sequence: 0, items: 0, writes: 0 });
+		self.workspace =
+			Some(WorkspaceDoc { workspace, sequence: 0, items: 0, writes: 0, counted_since: Some(self.time()) });
 		self.workspace_changed = true;
 	}
 
