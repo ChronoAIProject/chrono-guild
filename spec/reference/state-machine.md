@@ -7,6 +7,7 @@ stateDiagram-v2
 	[*] --> backlog: created with start false
 	[*] --> queued: created
 	backlog --> queued: start
+	failed --> queued: start
 	queued --> backlog: shelve
 	queued --> working: claim
 	queued --> queued: reassign
@@ -54,6 +55,7 @@ A move that is not in this table answers `invalid_state`.
 | From | Cause | To | Who |
 | --- | --- | --- | --- |
 | `backlog` | `start` | `queued` | The originator, the department leader or an admin |
+| `failed` | `start` | `queued` | The originator, the department leader or an admin, as a signed-in person |
 | `queued` | `shelve` | `backlog` | The originator, the department leader or an admin |
 | `queued` | `claim` | `working` | The assignee, or a member of the assigned `open` department |
 | `queued` | `reassign` | `queued` | The originator, the department leader or an admin. Also the assignee who declines, or Guild, when it goes back to the leader |

@@ -117,6 +117,12 @@ const fn go(from: Status, cause: Cause, to: Status, by: &'static str) -> Transit
 /// [`transitions`] generates them.
 const MOVES: &[Transition] = &[
 	go(Status::Backlog, Cause::Start, Status::Queued, PLANNER),
+	go(
+		Status::Failed,
+		Cause::Start,
+		Status::Queued,
+		"The originator, the department leader or an admin, as a signed-in person",
+	),
 	go(Status::Queued, Cause::Shelve, Status::Backlog, PLANNER),
 	go(Status::Queued, Cause::Claim, Status::Working, "The assignee, or a member of the assigned `open` department"),
 	go(
@@ -181,8 +187,9 @@ mod tests {
 	}
 
 	#[test]
-	fn terminal_statuses_never_move() {
-		assert!(transitions().all(|t| !t.from.is_terminal()));
+	fn closed_work_stays_closed_unless_a_person_starts_failed_work_again() {
+		let moves: Vec<_> = transitions().filter(|t| t.from.is_terminal()).map(|t| (t.from, t.cause, t.to)).collect();
+		assert_eq!(moves, [(Status::Failed, Cause::Start, Status::Queued)]);
 	}
 
 	#[test]

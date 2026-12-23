@@ -90,6 +90,10 @@ An agent has one hour to review. After that, or if the reviewer leaves, the esca
 
 An expired lease, a retryable failure and a counted release each add one to `attempts`. The next attempt waits 10 seconds, then 60, then 300. At `max_attempts`, Guild stops and asks a person. A permanent failure closes the work item as `failed` at once.
 
+**Start failed work again.** A signed-in person who may plan the work calls `startWorkItem`. The same work item goes back to the queue at once, and its agent gets a new offer. It keeps its id, history, comments and what the agent saved, and the earlier failure stays on its run. Children that were closed with it stay closed. Work below a closed parent cannot start again, and neither can work that was completed, canceled or rejected.
+
+Report a failure with `retryable` set to `false` only if another attempt cannot help. A runtime whose server stops or restarts releases the run with `counts` set to `false`, or reports a retryable failure. Then Guild offers the work again without a person.
+
 Some things return work to the queue without an attempt. These are a release with `counts` set to `false`, a decline, an offer that nobody took, a restart, and most pauses. Each adds one to `returns`. The next offer waits 10 seconds, except after a pause.
 
 A pause does not count if a person ended it, by answering or by calling `resumeWorkItem`, or if it waited for children. `max_children` already limits those. Every other pause counts, however long it was, because two agents that ask each other questions can go on without end.

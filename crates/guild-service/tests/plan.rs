@@ -186,6 +186,77 @@ async fn the_holder_of_the_parent_plans_and_only_people_raise_limits() -> Outcom
 	guild.clean().await
 }
 
+fn done() -> Submit {
+	let result = Submission { summary: "Done".into(), output: None };
+	Submit { result, artifacts: vec![], usage: None, continuation: None }
+}
+
+/// Fails for good, the way a runtime does that thinks another attempt cannot help.
+async fn fail(worker: &Client, run: &Held) -> Outcome<WorkItem> {
+	let failure = Failure { code: "no_disk".into(), message: "The disk is full".into() };
+	Ok(worker.fail_run(run, &Fail { failure, retryable: false, usage: None }, &random()).await?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_starts_failed_work_again() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, worker, person) = (&office.workspace.id, office.worker(0), &office.person);
+	let item = office.assign(0).await?;
+	let waits = create(&office, person, |task| task.blocked_by = vec![item.id.clone()]).await?;
+	let (run, held) = hold(&office, 0, &item).await?;
+	let child = CreateWorkItem { parent_id: Some(item.id.clone()), ..office.task(0) };
+	let child = held.create_work_item(id, &child, &random()).await?;
+	let saved = Heartbeat { continuation: Some("page 7".into()), ..Default::default() };
+	worker.heartbeat_run(&run, &saved).await?;
+	let failed = fail(&worker, &run).await?;
+	assert!(failed.status == Status::Failed && failed.closed_at.is_some() && failed.failure.is_some());
+	assert!(decision(&person.get_work_item(id, waits.id.as_str()).await?), "whoever waits for it hears of the failure");
+
+	// Neither the agent nor its program, and nobody without a role in the plan.
+	assert_eq!(code(worker.start_work_item(id, &item.id, &random()).await), Some(ErrorCode::PreconditionRequired));
+	let key = random();
+	let again = person.start_work_item(id, &item.id, &key).await?;
+	assert_eq!((&again.id, again.status, &again.assignee), (&item.id, Status::Queued, &item.assignee));
+	assert!(again.closed_at.is_none() && again.failure.is_none(), "{again:?}");
+	assert_eq!(person.start_work_item(id, &item.id, &key).await?, again);
+	assert_eq!(code(person.start_work_item(id, &item.id, &random()).await), Some(ErrorCode::InvalidState));
+
+	// At once, without the delay of another attempt, and with everything from before.
+	let next = worker.claim_work_item(id, &item.id, &claim(None), &random()).await?;
+	assert_eq!(next.continuation.as_deref(), Some("page 7"));
+	assert_eq!(next.earlier_runs.iter().map(|run| &run.id).collect::<Vec<_>>(), [&run.run_id]);
+	assert_eq!(next.earlier_runs[0].failure.as_ref().map(|failure| failure.code.as_str()), Some("no_disk"));
+	assert!(next.run.fence > run.fence);
+	assert_eq!(person.get_work_item(id, child.id.as_str()).await?.status, Status::Canceled);
+	let done = worker.submit_run(&Held::from(&next), &done(), &random()).await?;
+	assert_eq!(done.status, Status::Completed);
+	assert_eq!(code(person.start_work_item(id, &item.id, &random()).await), Some(ErrorCode::InvalidState));
+	assert_eq!(code(person.start_work_item(id, &child.id, &random()).await), Some(ErrorCode::InvalidState));
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_child_starts_again_only_below_open_work_and_by_a_person() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let parent = office.assign(0).await?;
+	let (run, holder) = hold(&office, 0, &parent).await?;
+	let part = CreateWorkItem { parent_id: Some(parent.id.clone()), ..office.task(1) };
+	let child = holder.create_work_item(id, &part, &random()).await?;
+	let (first, _) = hold(&office, 1, &child).await?;
+	fail(&office.worker(1), &first).await?;
+	assert_eq!(code(holder.start_work_item(id, &child.id, &random()).await), Some(ErrorCode::PersonRequired));
+	assert_eq!(person.start_work_item(id, &child.id, &random()).await?.status, Status::Queued);
+	let (second, _) = hold(&office, 1, &child).await?;
+	fail(&office.worker(1), &second).await?;
+	office.worker(0).submit_run(&run, &done(), &random()).await?;
+	assert_eq!(code(person.start_work_item(id, &child.id, &random()).await), Some(ErrorCode::InvalidState));
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_assignee_declines_and_a_person_decides() -> Outcome {
 	let guild = Guild::start(1).await?;

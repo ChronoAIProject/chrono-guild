@@ -667,12 +667,12 @@ pub const OPERATIONS: &[Operation] = &[
 		WORK,
 		A::Planner,
 		R::Key,
-		"Move a work item from the backlog to the queue",
+		"Move a work item from the backlog to the queue, or start failed work again",
 	)
 	.acting_run()
-	.notes("The holder of the parent may also call this.")
+	.notes("The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person, and its parent must be open. It keeps its id, its assignee, its history and what the agent saved.")
 	.ok(of::<WorkItem>)
-	.errors(&[E::InvalidState]),
+	.errors(&[E::InvalidState, E::PersonRequired]),
 	op(
 		"shelveWorkItem",
 		Post,

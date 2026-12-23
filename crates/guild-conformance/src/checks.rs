@@ -1331,6 +1331,19 @@ async fn plans_change(kit: Arc<Kit>) -> Outcome {
 	let declined = worker.decline_work_item(id, &other.id, &no, &key()).await?;
 	ensure!(matches!(declined.waiting_for, Some(WaitFor::Decision { .. })), "it waits for {:?}", declined.waiting_for);
 
+	let (third, held) = office.start(&office.task()).await?;
+	let failure = Failure { code: "no_disk".into(), message: "The disk is full".into() };
+	let failed = worker.fail_run(&held, &Fail { failure, retryable: false, usage: None }, &key()).await?;
+	ensure!(failed.status == Status::Failed, "after the failure it is {:?}", failed.status);
+	refused(
+		"an agent that starts it again",
+		worker.start_work_item(id, &third.id, &key()).await,
+		E::PreconditionRequired,
+	)?;
+	let again = person.start_work_item(id, &third.id, &key()).await?;
+	ensure!(again.status == Status::Queued && again.closed_at.is_none(), "started again, it is {again:?}");
+	office.desk.offer(&third, 2, 15).await?;
+
 	let history = person.list_work_item_history(id, &item.id, &first_page()).await?.items;
 	let edits = history.iter().filter(|e| matches!(&e.change, HistoryChange::Edited { .. })).count();
 	let moves = history.iter().filter(|e| matches!(&e.change, HistoryChange::Moved { .. })).count();

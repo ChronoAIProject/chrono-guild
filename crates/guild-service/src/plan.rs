@@ -83,7 +83,19 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 pub async fn start_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let (who, mut doc) = cx.planned().await?;
+	let who = cx.enter().await?;
+	let mut doc = cx.visible_item(&who).await?;
+	cx.may_plan(&who, &doc).await?;
+	if doc.item.status == Status::Failed {
+		cx.need_member(&who)?;
+		if let Some(parent) = &doc.item.parent_id
+			&& cx.item(parent).await?.item.status.is_terminal()
+		{
+			return Err(refuse(ErrorCode::InvalidState, "Its parent is closed.").current(doc.item.status));
+		}
+		doc.item.failure = None;
+		doc.ready_ms = 0;
+	}
 	cx.go(&mut doc, Cause::Start, None).await?;
 	cx.item_reply(200, &who, &doc.item.id).await
 }

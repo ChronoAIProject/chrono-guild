@@ -4450,8 +4450,8 @@
         "tags": [
           "Work items"
         ],
-        "summary": "Move a work item from the backlog to the queue",
-        "description": "The holder of the parent may also call this. The work item's originator, its department leader, or an admin.",
+        "summary": "Move a work item from the backlog to the queue, or start failed work again",
+        "description": "The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person, and its parent must be open. It keeps its id, its assignee, its history and what the agent saved. The work item's originator, its department leader, or an admin.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4525,7 +4525,7 @@
           },
           "403": {
             "$ref": "#/components/responses/Problem",
-            "description": "`forbidden`"
+            "description": "`forbidden`, `person_required`"
           },
           "404": {
             "$ref": "#/components/responses/Problem",
