@@ -230,6 +230,7 @@ impl Stream {
 			};
 			match done {
 				Err(fault) if passes(&fault) => {
+					tracing::debug!(operation = self.call.operation.id, ?fault, "a stream looks again in a moment");
 					tokio::time::sleep(RETRY).await;
 					self.bell.add(&name);
 				}

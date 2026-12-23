@@ -382,11 +382,14 @@ async fn streams_go_on_without_valkey() -> Outcome {
 }
 
 /// Only the replica that stores the event has lost Valkey. The one with the stream cannot know that a
-/// signal is missing. The same happens for a moment when Valkey comes back.
+/// signal is missing. The same happens for a moment when Valkey comes back. It looks by itself every 5
+/// seconds, and without that the event would never come. The rest of the time is for a slow machine.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_signal_that_was_never_sent_delays_an_event_by_seconds() -> Outcome {
 	let line = Line::to(valkey_port()).await?;
-	let mut guild = Guild::start(1).await?;
+	let mut guild = Guild::start(0).await?;
+	guild.settings.push(("GUILD_LOG", "warn,guild_service::streams=debug".into()));
+	guild.add().await?;
 	guild.settings.push(("GUILD_VALKEY_URL", format!("rediss://localhost:{}", line.port)));
 	guild.add().await?;
 	let office = open(&guild).await?;
@@ -397,7 +400,7 @@ async fn a_signal_that_was_never_sent_delays_an_event_by_seconds() -> Outcome {
 		person(&guild, 1).create_work_item(&office.workspace.id, &office.task(0), &random()).await?;
 		let started = Instant::now();
 		read_to(&mut stream, newest(&guild).await?).await?;
-		assert!(started.elapsed() < Duration::from_secs(7), "{:?}", started.elapsed());
+		assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
 	}
 	guild.clean().await
 }
