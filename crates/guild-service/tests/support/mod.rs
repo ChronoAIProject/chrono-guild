@@ -605,6 +605,11 @@ impl Guild {
 			.env("GUILD_VALKEY_USER", "guild");
 		process.env("GUILD_VALKEY_PASSWORD", "development");
 		process.env("GUILD_VALKEY_CA", format!("{TLS}/ca.crt")).env("GUILD_ENVIRONMENT", &self.database);
+		// Less than the 2 MiB that a thread gets otherwise. So a request that needs more and more of it
+		// fails here first. An older build has its own needs.
+		if self.program.is_none() && std::env::var_os("RUST_MIN_STACK").is_none() {
+			process.env("RUST_MIN_STACK", (1536 << 10).to_string());
+		}
 		// One caller does the work of many here.
 		for name in ["RATE", "PERSON_RATE", "PRODUCT_RATE", "TOTAL_RATE"] {
 			process.env(format!("GUILD_{name}_PER_SECOND"), "100000").env(format!("GUILD_{name}_BURST"), "100000");

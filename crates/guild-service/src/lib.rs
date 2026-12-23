@@ -7,6 +7,7 @@ pub mod auth;
 pub mod background;
 pub mod board;
 pub mod bodies;
+mod boxed;
 mod cx;
 mod docs;
 pub mod erasure;

@@ -16,6 +16,7 @@ use guild_contract::{
 use serde_json::Value;
 
 use crate::{
+	boxed::boxed,
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, Refusal, not_found, refuse, unavailable},
@@ -405,7 +406,7 @@ impl Cx<'_> {
 			}
 			for mut doc in docs {
 				match doc.item.status {
-					Status::Queued => self.settle(&mut doc, &mut round).await?,
+					Status::Queued => boxed(|| self.settle(&mut doc, &mut round)).await?,
 					Status::Waiting if doc.wake_ms.is_some_and(|wake| wake <= self.now_ms()) => {
 						doc.wake_ms = None;
 						self.tx.put(&doc).await?;
@@ -1001,7 +1002,7 @@ impl Cx<'_> {
 	}
 
 	pub async fn item_reply(&mut self, status: u16, who: &Who, id: &WorkItemId) -> Result<Reply, Fault> {
-		self.settle_all().await?;
+		boxed(|| self.settle_all()).await?;
 		let doc = self.item(id).await?;
 		Reply::json(status, &self.shown(who, doc).await?)
 	}
@@ -1582,7 +1583,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(used) = cx.used_up(Some(&doc)).await? {
 		// The sweep has not held it yet. This stores the hold.
 		cx.recheck.insert(crate::store::Doc::key(&doc));
-		cx.settle_all().await?;
+		boxed(|| cx.settle_all()).await?;
 		let item = cx.item(&doc.item.id).await?.item;
 		let refusal = Refusal {
 			code: ErrorCode::NotClaimable,

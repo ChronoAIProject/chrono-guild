@@ -15,6 +15,7 @@ use crate::{
 	agreement::{self, Ended},
 	app::Shared,
 	auth::{AgentKey, Caller},
+	boxed::boxed,
 	docs::*,
 	fault::{Fault, not_found, refuse},
 	memberships::{self, Check, Held, Missing, Source, can_work, highest},
@@ -188,7 +189,7 @@ impl<'a> Cx<'a> {
 	}
 
 	pub async fn commit(mut self) -> Result<(), Fault> {
-		self.settle_all().await?;
+		boxed(|| self.settle_all()).await?;
 		if !self.deleted && (self.workspace_changed || self.tx.wrote_together) {
 			let workspace = self.change_workspace();
 			workspace.writes += 1;

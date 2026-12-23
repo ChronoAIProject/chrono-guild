@@ -28,6 +28,7 @@ use crate::{
 	asks,
 	auth::Caller,
 	board,
+	boxed::boxed,
 	cx::{Call, Cx, Reply},
 	docs::*,
 	erasure, events,
@@ -59,7 +60,7 @@ macro_rules! operations {
 
 		async fn handle(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			match cx.call().operation.id {
-				$($id => Box::pin($handler(cx)).await,)*
+				$($id => boxed(|| $handler(cx)).await,)*
 				other => Err(Fault::Internal(format!("{other} has no handler"))),
 			}
 		}
@@ -217,7 +218,7 @@ pub fn router(app: Shared) -> Router {
 		};
 		let serve = move |State(app): State<Shared>, path: RawPathParams, request: Request| async move {
 			let path = path.iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
-			serve(app, operation, path, request).await
+			boxed(|| serve(app, operation, path, request)).await
 		};
 		router.route(operation.path, on(method, serve))
 	});
@@ -286,7 +287,7 @@ async fn serve(
 		let body = to_bytes(body, MAX_BODY);
 		let body = body.await.map_err(|_| refuse(ErrorCode::PayloadTooLarge, "The body is over 1 MiB."))?;
 		let query = parts.uri.query().unwrap_or_default().to_owned();
-		run(&app, operation, path, query, parts.headers, body, &request_id).await
+		boxed(|| run(&app, operation, path, query, parts.headers, body, &request_id)).await
 	};
 	let outcome = outcome.await;
 	if let Err(Fault::Internal(why)) = &outcome {
@@ -381,7 +382,7 @@ async fn run(
 	if accepts_unstored && app.agreement.is_away() {
 		return go_on(app, &call).await.map(|reply| (reply, None));
 	}
-	let reply = tokio::time::timeout(LONGEST_REQUEST, perform(app, &call)).await;
+	let reply = tokio::time::timeout(LONGEST_REQUEST, boxed(|| perform(app, &call))).await;
 	let reply = reply.unwrap_or(Err(Fault::Unreachable));
 	if matches!(reply, Err(Fault::Unreachable)) {
 		tracing::warn!(operation = operation.id, call.request_id, "the database does not answer");
@@ -441,7 +442,7 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 	let operation = call.operation;
 	if operation.person && !call.caller.person_present {
 		let refusal = refuse(ErrorCode::PersonRequired, "Sign in as a person to do this.");
-		record_denial(app, call).await?;
+		boxed(|| record_denial(app, call)).await?;
 		return Err(refusal);
 	}
 	if call.caller.agent_key.is_some() && !call.path.contains_key("workspace_id") {
@@ -478,7 +479,7 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 			let waits =
 				tokio::time::timeout_at(gives_up.into(), app.turns.take_runs(ends.chain(beat.map(|run| &**run))));
 			let _runs = waits.await.map_err(too_long)?;
-			attempt(app, call, replay.as_ref(), lost_before, &mut contested, &mut turn).await
+			boxed(|| attempt(app, call, replay.as_ref(), lost_before, &mut contested, &mut turn)).await
 		};
 		match outcome {
 			Err(Fault::Conflict | Fault::Unreachable) if Instant::now() < gives_up => {
@@ -496,7 +497,7 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 			Err(Fault::Unreachable) => return Err(Fault::Unreachable),
 			Err(fault) => {
 				if operation.person {
-					record_denial(app, call).await?;
+					boxed(|| record_denial(app, call)).await?;
 				}
 				return Err(fault);
 			}
@@ -579,7 +580,7 @@ async fn attempt(
 	}
 	let outcome = handle(&mut cx).await;
 	if outcome.is_ok() {
-		cx.settle_all().await?;
+		boxed(|| cx.settle_all()).await?;
 	}
 	contested.extend(cx.contested());
 	let Some(replay) = replay else {
@@ -615,7 +616,7 @@ async fn attempt(
 			remember(&mut cx, replay, problem.status, Some(&body), None).await?;
 			cx.commit().await?;
 			if call.operation.person || needs_person {
-				record_denial(app, call).await?;
+				boxed(|| record_denial(app, call)).await?;
 			}
 			Ok(Reply { status: problem.status, body: Some(body), run_id: None, stream: None })
 		}
