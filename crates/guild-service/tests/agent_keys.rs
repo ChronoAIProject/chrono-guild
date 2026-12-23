@@ -118,7 +118,9 @@ async fn a_key_acts_as_its_agent_and_as_nobody_else() -> Outcome {
 	let stray = setup.with(&stray).remove(0);
 	let said = json!({ "active": true, "token_type": "api_key", "sub": "alice", "jti": stray_id, "aud": "other" });
 	setup.nyxid.answer_instead(Some((200, &said.to_string())));
-	assert_eq!(code(stray.get_work_item(id, item.id.as_str()).await), Some(ErrorCode::Unauthenticated));
+	let refused = stray.get_work_item(id, item.id.as_str()).await.unwrap_err();
+	assert_eq!(refused.code(), Some(ErrorCode::Unauthenticated));
+	assert!(refused.to_string().contains("its owner must have signed in to Guild once"), "{refused}");
 	setup.nyxid.answer_instead(None);
 	stray.get_work_item(id, item.id.as_str()).await?;
 

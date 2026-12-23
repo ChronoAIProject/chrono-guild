@@ -7,6 +7,7 @@ changes_requested
 client_id
 conversation_output_gap
 data_keys
+developer_app_ids
 in_progress
 introspection_client_ids
 keep_run

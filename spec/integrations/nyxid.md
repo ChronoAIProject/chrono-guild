@@ -112,6 +112,8 @@ This is for ordinary keys only. NyxBot and the specialists use the claims above.
 
 For this, NyxID must list Guild's confidential client in the service's `introspection_client_ids`, and the service must use `auth_method` of `none`.
 
+The owner of the key also needs a connection to Guild's service in NyxID, and the key must be allowed to use that service. NyxID makes the connection by itself for everyone who signs in to Guild, if a NyxID administrator lists the clients that sign people in to Guild in the service's `developer_app_ids`. The service must be private for that. Without the connection, NyxID says that the key is not active, and Guild answers `401`.
+
 ### Events for withdrawn access
 
 Guild remembers NyxID's answers for at most 60 seconds. An event ends that at once. If one is lost, the limits in [Security](../security.md#when-access-is-withdrawn) apply.

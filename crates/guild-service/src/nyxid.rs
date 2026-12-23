@@ -492,7 +492,10 @@ impl NyxId {
 			(Some(owner), Some(id)) if here && !owner.is_empty() && !id.is_empty() => {
 				Ok((AgentKey { id, owner }, said.exp))
 			}
-			_ => Err(refused("NyxID says that the agent key does not count here.")),
+			_ => Err(refused(
+				"NyxID does not accept this agent key for Guild. The key must be active and allowed to use Guild's \
+				 service, and its owner must have signed in to Guild once.",
+			)),
 		}
 	}
 

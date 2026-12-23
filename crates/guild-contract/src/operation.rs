@@ -610,7 +610,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Let a NyxID agent key sign in as this agent",
 	)
 	.person()
-	.notes("`key_id` is NyxID's id of the key, never the key itself. The key must belong to the agent's owner. An agent can have several, so a new key can be added before the old one is removed.")
+	.notes("`key_id` is NyxID's id of the key, never the key itself. The key must belong to the agent's owner. Guild cannot check that here, because it learns the owner only when the key signs in. So the id of someone else's key is stored but never signs in. An agent can have several, so a new key can be added before the old one is removed.")
 	.ok(of::<Agent>)
 	.errors(&[E::AlreadyExists, E::InvalidState]),
 	op(
