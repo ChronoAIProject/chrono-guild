@@ -409,6 +409,27 @@ async fn a_large_step_gets_through_while_the_other_replica_writes() -> Outcome {
 	guild.clean().await
 }
 
+/// Each question to the database takes 20 ms, so one or more for each work item would take longer than a
+/// request may.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_queue_does_not_keep_a_run_from_ending_when_the_database_is_far_away() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let line = Line::to(mongodb_port()).await?;
+	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
+	guild.add().await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
+	let item = office.assign(0).await?;
+	for _ in 0..600 {
+		office.assign(0).await?;
+	}
+	line.slow(Duration::from_millis(10));
+	let far = client(&guild.replicas[1].url, "dev-service-svc").as_agent(&office.agents[0].id);
+	let run = far.claim_work_item(&office.workspace.id, &item.id, &claim(None), &random()).await?;
+	far.submit_run(&Held::from(&run), &submission(), &random()).await?;
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
 /// The database accepts connections and says nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_database_holds_nobody_for_long() -> Outcome {

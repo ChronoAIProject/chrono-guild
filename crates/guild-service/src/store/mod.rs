@@ -137,6 +137,8 @@ pub enum Store {
 pub struct Tx {
 	backend: Backend,
 	written: Tables,
+	/// What was read before. A transaction sees one snapshot, so reading it again would find the same.
+	read: BTreeMap<&'static str, BTreeMap<String, Option<String>>>,
 	/// It wrote a document whose kind is [`Doc::TOGETHER`].
 	pub wrote_together: bool,
 }
@@ -217,18 +219,22 @@ impl Store {
 
 impl Tx {
 	fn on(backend: Backend) -> Self {
-		Self { backend, written: Tables::new(), wrote_together: false }
+		Self { backend, written: Tables::new(), read: BTreeMap::new(), wrote_together: false }
 	}
 
 	pub async fn get<D: Doc>(&mut self, key: &str) -> Result<Option<D>, Fault> {
 		if let Some(row) = self.written.get(D::NAME).and_then(|table| table.get(key)) {
 			return row.as_ref().map(|row| decode(&row.body)).transpose();
 		}
-		let body = match &mut self.backend {
-			Backend::Memory(tx) => tx.get(D::NAME, key),
-			Backend::Mongo(tx) => tx.get(D::NAME, key).await?,
-		};
-		body.map(|text| decode(&text)).transpose()
+		let read = self.read.entry(D::NAME).or_default();
+		if !read.contains_key(key) {
+			let body = match &mut self.backend {
+				Backend::Memory(tx) => tx.get(D::NAME, key),
+				Backend::Mongo(tx) => tx.get(D::NAME, key).await?,
+			};
+			read.insert(key.to_owned(), body);
+		}
+		read[key].as_deref().map(decode).transpose()
 	}
 
 	/// What is stored, not what this transaction wrote, and the time by the database's clock.
@@ -258,7 +264,9 @@ impl Tx {
 			};
 		}
 		let skipped = if query.newest { found.len().saturating_sub(limit) } else { 0 };
-		found.into_values().skip(skipped).take(limit).map(decode).collect()
+		let found = found.into_values().skip(skipped).take(limit).map(decode).collect();
+		self.read.entry(D::NAME).or_default().extend(stored.into_iter().map(|(key, body)| (key, Some(body))));
+		found
 	}
 
 	/// The keys alone, of stored documents. It opens none, so it also finds one that cannot be opened.

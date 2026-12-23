@@ -1,6 +1,6 @@
 //! Work items and runs: the rules that decide who may hold what, and what happens next.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use guild_contract::{
 	ask::*,
@@ -40,6 +40,16 @@ fn retry_delay_seconds(attempts: u32) -> i64 {
 
 /// How many work items one look for a loop may read.
 const MAX_CHAIN: usize = 1000;
+
+/// What the queued work that is looked at together has in common, so that it is read once.
+#[derive(Default)]
+struct Round {
+	teams: Teams,
+	/// By root.
+	spent: BTreeMap<WorkItemId, u64>,
+	/// How long all outages were so far.
+	outages_ms: Option<i64>,
+}
 
 impl Cx<'_> {
 	pub async fn item(&mut self, id: &WorkItemId) -> Result<ItemDoc, Fault> {
@@ -370,16 +380,26 @@ impl Cx<'_> {
 
 	/// Decides for every touched work item whether it is on offer. Higher priority goes first.
 	pub async fn settle_all(&mut self) -> Result<(), Fault> {
-		let mut teams = Teams::new();
+		let mut round = Round::default();
 		while !self.recheck.is_empty() {
 			let mut docs = Vec::new();
 			for key in std::mem::take(&mut self.recheck) {
 				docs.extend(self.tx.get::<ItemDoc>(&key).await?);
 			}
 			docs.sort_by_key(|d| (std::cmp::Reverse(d.item.priority), d.item.id.clone()));
+			let queued = docs.iter().filter(|d| d.item.status == Status::Queued);
+			let roots: BTreeSet<&str> = queued.map(|d| d.item.root_id.as_str()).collect();
+			round.spent.clear();
+			if !roots.is_empty() {
+				let trees: Vec<ItemDoc> = self.tx.find(Query::default().one_of("root", roots)).await?;
+				for ItemDoc { item, .. } in trees {
+					let spent = round.spent.entry(item.root_id).or_default();
+					*spent = spent.saturating_add(item.usage.spend_micros);
+				}
+			}
 			for mut doc in docs {
 				match doc.item.status {
-					Status::Queued => self.settle(&mut doc, &mut teams).await?,
+					Status::Queued => self.settle(&mut doc, &mut round).await?,
 					Status::Waiting if doc.wake_ms.is_some_and(|wake| wake <= self.now_ms()) => {
 						doc.wake_ms = None;
 						self.tx.put(&doc).await?;
@@ -392,7 +412,7 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	async fn settle(&mut self, doc: &mut ItemDoc, teams: &mut Teams) -> Result<(), Fault> {
+	async fn settle(&mut self, doc: &mut ItemDoc, round: &mut Round) -> Result<(), Fault> {
 		let mut holds = Vec::new();
 		let mut failed = false;
 		for blocker in doc.item.blocked_by.clone() {
@@ -418,13 +438,14 @@ impl Cx<'_> {
 			holds.push(Hold::NotBefore);
 		}
 		let used_up = self.used_up(doc).await?;
-		if used_up.is_some() || self.spent(doc).await? {
+		let spent = round.spent.get(&doc.item.root_id).copied().unwrap_or_default();
+		if used_up.is_some() || self.is_spent(doc, spent).await? {
 			holds.push(Hold::Limit);
 		}
 		let mut switched_off = false;
 		let mut candidates = vec![];
 		let full = match &doc.item.department_id {
-			Some(id) => self.is_full(id, teams).await?,
+			Some(id) => self.is_full(id, &mut round.teams).await?,
 			None => false,
 		};
 		if full {
@@ -436,7 +457,7 @@ impl Cx<'_> {
 			Some(Assignee::Department(_)) if led.is_some() => holds.push(Hold::Unrouted),
 			Some(Assignee::Department(_)) if full => {}
 			Some(Assignee::Department(id)) => {
-				let takers = self.takers(doc, id, teams).await?;
+				let takers = self.takers(doc, id, &mut round.teams).await?;
 				if takers.candidates.is_empty() {
 					switched_off = !takers.busy;
 					holds.push(Hold::Capacity);
@@ -497,7 +518,10 @@ impl Cx<'_> {
 		doc.wake_ms = wake;
 		doc.item.holds = holds;
 		if runs_out && doc.offered_since_ms.is_none() {
-			doc.outages_before_ms = crate::outage::read(self).await?.total_ms();
+			doc.outages_before_ms = match round.outages_ms {
+				Some(total) => total,
+				None => *round.outages_ms.insert(crate::outage::read(self).await?.total_ms()),
+			};
 		}
 		doc.offered_since_ms = if runs_out { doc.offered_since_ms.or(Some(now)) } else { None };
 		doc.involved.extend(candidates.iter().map(|c| party_id(c).to_owned()));
@@ -931,13 +955,17 @@ impl Cx<'_> {
 	}
 
 	pub async fn spent(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
+		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", doc.item.root_id.as_str())).await?;
+		let others = tree.iter().filter(|d| d.item.id != doc.item.id).map(|d| d.item.usage.spend_micros);
+		self.is_spent(doc, others.fold(doc.item.usage.spend_micros, u64::saturating_add)).await
+	}
+
+	/// Whether this is as much as the whole tree of the work item may spend.
+	async fn is_spent(&mut self, doc: &ItemDoc, spent: u64) -> Result<bool, Fault> {
 		let Some(most) = self.limits(&doc.item).await?.max_spend_micros_per_root else { return Ok(false) };
 		let root = self.other_root(doc).await?;
 		let allowed = passes(root.as_ref().unwrap_or(doc), StopReason::SpendPerRoot);
-		let most = most.saturating_mul(1 + u64::from(allowed));
-		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", doc.item.root_id.as_str())).await?;
-		let others = tree.iter().filter(|d| d.item.id != doc.item.id).map(|d| d.item.usage.spend_micros);
-		Ok(others.fold(doc.item.usage.spend_micros, u64::saturating_add) >= most)
+		Ok(spent >= most.saturating_mul(1 + u64::from(allowed)))
 	}
 
 	/// Queues the next attempt, or stops when there were enough.
