@@ -27,7 +27,7 @@ Every failure is an RFC 9457 problem document with the media type `application/p
 | `revision_mismatch` | 412 | The resource changed since the revision in `If-Match`. | After reading again |
 | `payload_too_large` | 413 | The body is over 1 MiB, or a bounded field is over its limit. | After a fix |
 | `precondition_required` | 428 | `Idempotency-Key`, `If-Match`, `Fencing-Token` or `Acting-Run` is required and absent. | With the header |
-| `rate_limited` | 429 | Too many requests. | After `Retry-After` |
+| `rate_limited` | 429 | Too many requests. `limit` names the limit that was met. | After `Retry-After` |
 | `internal` | 500 | Guild failed. The same `Idempotency-Key` is safe to send again. | With the same key |
 | `identity_unavailable` | 503 | NyxID did not answer, and Guild will not decide on old sign-in data. | After `Retry-After` |
 | `unavailable` | 503 | Guild is draining or cannot reach its database. | After `Retry-After` |

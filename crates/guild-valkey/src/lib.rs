@@ -29,7 +29,7 @@ use tokio::sync::mpsc;
 
 pub use agreement::{Kept, List, Lost, Session};
 pub use answers::{Answers, Everything, Place};
-pub use rate::{Limiter, Rate};
+pub use rate::{Count, Full, Limiter, Rate};
 pub use shards::{SHARDS, Shards, shard_of};
 
 /// How long one command may take.

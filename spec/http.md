@@ -71,12 +71,17 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 A request body is at most 1 MiB. `input` and `output` are at most 64 KiB each. `extensions` is at most 16 KiB.
 
-| Caller | Requests | At once |
-| --- | --- | --- |
-| A person or a runtime, in one workspace | 50 a second | 200 |
-| A webhook trigger | 60 a minute | 60 |
+Over a limit you get `429 rate_limited`. `limit` names the limit, and `Retry-After` says after how many seconds the request can come again. The refused request changed nothing and used up no other limit.
 
-A deployment can change the first row. All replicas share one count. While the shared count is unavailable, limits stay in force and are less exact. If all replicas lost it, the limit is lower. If only some did, a caller who reaches both kinds can get more, but never more than twice the limit. A single slow answer of the shared count has the same effect for that request. Over the limit you get `rate_limited` with `Retry-After` in seconds.
+| `limit` | What it counts |
+| --- | --- |
+| `requests_per_workspace` | Requests of one caller in one workspace |
+| `requests_per_caller` | Requests of one person over all workspaces, together with their agent keys. A product's service account has a higher limit of its own |
+| `requests_per_deployment` | Requests of everyone together, without the reports about a run |
+| `requests_per_trigger` | Messages to one webhook. 60 a minute, and 60 at once |
+| `open_streams` | Open streams of one caller, 100 on each replica |
+
+The deployment sets the first three. [Limits](../docs/deployment.md#limits) has the defaults. All replicas share one count. While the shared count is unavailable, limits stay in force and are less exact. If all replicas lost it, the limit is lower. If only some did, a caller who reaches both kinds can get more, but never more than twice the limit. A single slow answer of the shared count has the same effect for that request.
 
 ## Errors
 

@@ -6,7 +6,9 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use guild_client::{
 	Client, Credential,
-	contract::{error::ErrorCode, ids::WorkspaceId, inbox::ReadinessStatus, lifecycle::Status},
+	contract::{
+		ask::StopReason, error::ErrorCode, ids::WorkspaceId, inbox::ReadinessStatus, lifecycle::Status, work::Heartbeat,
+	},
 };
 use support::*;
 use tokio::{task::JoinSet, time::Instant};
@@ -41,7 +43,7 @@ async fn rush(guild: &Guild, http: &reqwest::Client, caller: &str) -> Outcome<(V
 		match error.code() {
 			Some(ErrorCode::NotFound) => allowed[n] += 1,
 			Some(ErrorCode::RateLimited) => {
-				assert!(error.repeat().is_some_and(|wait| wait >= Duration::from_secs(1)), "{error:?}");
+				assert_eq!(refused_by(&error), Some(StopReason::RequestsPerWorkspace));
 			}
 			_ => return Err(error.into()),
 		}
@@ -93,6 +95,101 @@ async fn two_replicas_give_one_exact_limit_and_never_none() -> Outcome {
 		Ok((allowed.iter().any(|n| *n > 22)).then_some(()))
 	})
 	.await?;
+	guild.clean().await
+}
+
+/// The limit that refused a request. Such an answer always says when to come again.
+fn refused_by(error: &guild_client::Error) -> Option<StopReason> {
+	let guild_client::Error::Refused(refusal) = error else { return None };
+	if refusal.problem.code != ErrorCode::RateLimited {
+		return None;
+	}
+	assert!(refusal.retry_after.is_some_and(|wait| wait >= Duration::from_secs(1)), "{error:?}");
+	assert!(refusal.problem.limit.is_some(), "{error:?}");
+	refusal.problem.limit
+}
+
+/// Sends requests at once, each to another workspace and through the replicas in turn. Returns how many
+/// were not refused for their number, and what refused the others.
+async fn spread(guild: &Guild, http: &reqwest::Client, token: &str, count: usize) -> (usize, Vec<StopReason>) {
+	let mut calls = JoinSet::new();
+	for n in 0..count {
+		let url = &guild.replicas[n % guild.replicas.len()].url;
+		let client = Client::new(http.clone(), url, Some(Credential::Bearer(token.to_owned())));
+		let nowhere: WorkspaceId = format!("wsp_01j{n:023}").try_into().expect("an id");
+		calls.spawn(async move { refused_by(&client.get_workspace(&nowhere).await.unwrap_err()) });
+	}
+	let refused: Vec<_> = calls.join_all().await.into_iter().flatten().collect();
+	(count - refused.len(), refused)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_has_one_limit_over_all_workspaces() -> Outcome {
+	let valkey = OwnValkey::start().await?;
+	let settings = vec![
+		("GUILD_VALKEY_URL", valkey.url.clone()),
+		("GUILD_PERSON_RATE_PER_SECOND", "1".into()),
+		("GUILD_PERSON_RATE_BURST", "40".into()),
+		("GUILD_PRODUCT_RATE_PER_SECOND", "1".into()),
+		("GUILD_PRODUCT_RATE_BURST", "80".into()),
+		("GUILD_MAX_REPLICAS", "2".into()),
+		("GUILD_LOG", "warn,guild_valkey=debug".into()),
+	];
+	let guild = Guild::with(2, settings).await?;
+	let http = reqwest::Client::new();
+	let mut exact = 0;
+	for _ in 0..20 {
+		let (who, before, started) = (random(), guild.logged(SHARE), Instant::now());
+		let (by_token, refused) = spread(&guild, &http, &format!("dev-person-{who}"), 30).await;
+		assert_eq!(refused, []);
+		// A key of the same person adds nothing.
+		let (by_key, refused) = spread(&guild, &http, &format!("dev-agent-key-one.{who}"), 60).await;
+		assert!(refused.iter().all(|limit| *limit == StopReason::RequestsPerCaller), "{refused:?}");
+		let product = spread(&guild, &http, &format!("dev-service-{who}s"), 120).await.0;
+		let seconds = started.elapsed().as_secs_f64();
+		tokio::time::sleep(Duration::from_millis(200)).await;
+		if guild.logged(SHARE) == before {
+			assert!((40.0..=40.0 + seconds).contains(&((by_token + by_key) as f64)), "{by_token} and {by_key}");
+			assert!((80.0..=80.0 + seconds).contains(&(product as f64)), "{product} for a product");
+			exact += 1;
+		}
+		if exact == 2 {
+			break;
+		}
+	}
+	assert_eq!(exact, 2, "Valkey was too slow every time");
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_deployment_still_hears_its_workers() -> Outcome {
+	let valkey = OwnValkey::start().await?;
+	let settings = vec![
+		("GUILD_VALKEY_URL", valkey.url.clone()),
+		("GUILD_TOTAL_RATE_PER_SECOND", "1".into()),
+		("GUILD_TOTAL_RATE_BURST", "200".into()),
+		("GUILD_MAX_REPLICAS", "1".into()),
+	];
+	let guild = Guild::with(1, settings).await?;
+	let receiver = Receiver::start().await?;
+	let office = Office::open(&guild, &receiver, 1, 1).await?;
+	let item = office.assign(0).await?;
+	let worker = office.worker(0);
+	let claimed = worker.claim_work_item(&office.workspace.id, &item.id, &claim(None), &random()).await?;
+	let held = guild_client::Held::from(&claimed);
+	let beat = Heartbeat { lease_seconds: None, progress: None, percent: None, usage: None, continuation: None };
+	let http = reqwest::Client::new();
+	let mut refused = vec![];
+	for _ in 0..10 {
+		refused.extend(spread(&guild, &http, &format!("dev-person-{}", random()), 60).await.1);
+	}
+	// About 400. A slow Valkey lets this replica give its own 200 as well.
+	assert!(refused.len() >= 150, "only {} were refused", refused.len());
+	assert!(refused.iter().all(|limit| *limit == StopReason::RequestsPerDeployment), "{refused:?}");
+	assert_eq!(refused_by(&office.person.get_me().await.unwrap_err()), Some(StopReason::RequestsPerDeployment));
+	for _ in 0..20 {
+		worker.heartbeat_run(&held, &beat).await?;
+	}
 	guild.clean().await
 }
 

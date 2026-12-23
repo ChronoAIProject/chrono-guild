@@ -8,7 +8,7 @@ use std::{
 };
 
 use axum::body::{Body, Bytes};
-use guild_contract::{error::ErrorCode, event::Event, ids::*, work::LogSlice};
+use guild_contract::{ask::StopReason, error::ErrorCode, event::Event, ids::*, work::LogSlice};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -19,6 +19,7 @@ use crate::{
 	events::{Sight, changes_rights, is_about},
 	fault::{Fault, not_found, refuse},
 	feeds::{AT_ONCE, Feed},
+	limits::too_many,
 	memberships::Rounds,
 	store::Query,
 	wakes::Wakes,
@@ -77,7 +78,7 @@ impl Place {
 		let mut open = app.places.0.lock().expect("no holder panics");
 		let count = open.entry(subject.to_owned()).or_default();
 		if *count == MOST {
-			return Err(refuse(ErrorCode::RateLimited, "This caller has too many open streams."));
+			return Err(too_many(StopReason::OpenStreams, Duration::from_secs(1)));
 		}
 		*count += 1;
 		metrics::gauge!("guild_open_streams").increment(1);
@@ -176,7 +177,7 @@ async fn expiry(at: Option<i64>) {
 /// Whether it can work a moment later. If not, the stream ends.
 fn passes(fault: &Fault) -> bool {
 	match fault {
-		Fault::Conflict | Fault::Unreachable | Fault::Limited(_) | Fault::Membership(_) => true,
+		Fault::Conflict | Fault::Unreachable | Fault::Limited { .. } | Fault::Membership(_) => true,
 		Fault::Refused(refusal) => matches!(refusal.code, ErrorCode::Unavailable | ErrorCode::IdentityUnavailable),
 		Fault::Internal(_) => false,
 	}

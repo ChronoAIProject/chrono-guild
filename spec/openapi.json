@@ -9910,6 +9910,31 @@
           },
           {
             "type": "string",
+            "const": "requests_per_workspace",
+            "description": "One caller sent too many requests to one workspace. Like every limit on requests, it refuses this\nrequest for a moment and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "requests_per_caller",
+            "description": "One person or service account sent too many requests over all workspaces."
+          },
+          {
+            "type": "string",
+            "const": "requests_per_deployment",
+            "description": "Everyone together sent more requests than the deployment takes."
+          },
+          {
+            "type": "string",
+            "const": "requests_per_trigger",
+            "description": "One webhook got too many messages."
+          },
+          {
+            "type": "string",
+            "const": "open_streams",
+            "description": "One caller has too many open streams."
+          },
+          {
+            "type": "string",
             "const": "declined",
             "description": "The worker declined and nobody else can route the work item."
           },

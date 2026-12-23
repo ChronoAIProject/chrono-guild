@@ -11,6 +11,7 @@ use guild_service::{
 	erasure,
 	keys::{Documents, Keys},
 	kms::{GcpKms, KeyProvider, Local},
+	limits::{DEFAULTS, Limits},
 	nyxid::{self, NyxId},
 	ring::Ring,
 	store::Store,
@@ -45,12 +46,8 @@ pub struct Shared {
 	/// Part of every key in Valkey, so that two deployments never read each other's data.
 	#[arg(long, env = "GUILD_ENVIRONMENT", default_value = "development")]
 	environment: String,
-	/// Requests a second for each caller in each workspace.
-	#[arg(long, env = "GUILD_RATE_PER_SECOND", default_value_t = 50)]
-	rate_per_second: u32,
-	/// Requests that one caller may send at once.
-	#[arg(long, env = "GUILD_RATE_BURST", default_value_t = 200)]
-	rate_burst: u32,
+	#[command(flatten)]
+	limits: LimitSettings,
 	/// The most replicas that ever run. One that loses Valkey allows its share of the limit.
 	#[arg(long, env = "GUILD_MAX_REPLICAS", default_value_t = 3)]
 	max_replicas: u32,
@@ -58,6 +55,44 @@ pub struct Shared {
 	/// names sealed, for good. A new database does so from the start.
 	#[arg(long, env = "GUILD_SEAL_TEXT")]
 	seal_text: bool,
+}
+
+/// How many requests may come. Each pair is the number a second and how many may come at once.
+#[derive(Args)]
+struct LimitSettings {
+	/// One caller in one workspace.
+	#[arg(long, env = "GUILD_RATE_PER_SECOND", default_value_t = DEFAULTS.in_workspace.per_second)]
+	rate_per_second: u32,
+	#[arg(long, env = "GUILD_RATE_BURST", default_value_t = DEFAULTS.in_workspace.burst)]
+	rate_burst: u32,
+	/// A person over all workspaces, together with their agent keys.
+	#[arg(long, env = "GUILD_PERSON_RATE_PER_SECOND", default_value_t = DEFAULTS.person.per_second)]
+	person_rate_per_second: u32,
+	#[arg(long, env = "GUILD_PERSON_RATE_BURST", default_value_t = DEFAULTS.person.burst)]
+	person_rate_burst: u32,
+	/// A listed service account over all workspaces.
+	#[arg(long, env = "GUILD_PRODUCT_RATE_PER_SECOND", default_value_t = DEFAULTS.product.per_second)]
+	product_rate_per_second: u32,
+	#[arg(long, env = "GUILD_PRODUCT_RATE_BURST", default_value_t = DEFAULTS.product.burst)]
+	product_rate_burst: u32,
+	/// Everyone together.
+	#[arg(long, env = "GUILD_TOTAL_RATE_PER_SECOND", default_value_t = DEFAULTS.deployment.per_second)]
+	total_rate_per_second: u32,
+	#[arg(long, env = "GUILD_TOTAL_RATE_BURST", default_value_t = DEFAULTS.deployment.burst)]
+	total_rate_burst: u32,
+}
+
+impl LimitSettings {
+	fn limits(&self) -> Limits {
+		let rate = |per_second, burst| Rate { per_second, burst };
+		Limits {
+			in_workspace: rate(self.rate_per_second, self.rate_burst),
+			person: rate(self.person_rate_per_second, self.person_rate_burst),
+			product: rate(self.product_rate_per_second, self.product_rate_burst),
+			deployment: rate(self.total_rate_per_second, self.total_rate_burst),
+			webhook: DEFAULTS.webhook,
+		}
+	}
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -388,7 +423,8 @@ impl Serve {
 		app.identity_secret = some(self.nyxid_event_secret);
 		app.board = board;
 		app.directory_accounts = directory_accounts;
-		app.share(Some(valkey), self.shared.rate(), self.shared.max_replicas, self.shared.valkey_copies);
+		app.limits = self.shared.limits.limits();
+		app.share(Some(valkey), self.shared.max_replicas, self.shared.valkey_copies);
 		Ok(app)
 	}
 }
@@ -433,12 +469,9 @@ impl Shared {
 		let keys = Keys::local(&key, self.seal_text, ring);
 		keys.load(&store).await?;
 		let mut app = App::new(store, identity, keys, PushPolicy::Local);
-		app.share(valkey, self.rate(), self.max_replicas, self.valkey_copies);
+		app.limits = self.limits.limits();
+		app.share(valkey, self.max_replicas, self.valkey_copies);
 		Ok(app)
-	}
-
-	fn rate(&self) -> Rate {
-		Rate { per_second: self.rate_per_second, burst: self.rate_burst }
 	}
 
 	fn valkey(&self) -> Result<Option<Valkey>, String> {

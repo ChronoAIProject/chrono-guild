@@ -334,6 +334,7 @@ async fn run(
 			name: None,
 			person_present: false,
 			operator: false,
+			product: false,
 			expires: None,
 			agent_key: None,
 		},
@@ -347,7 +348,7 @@ async fn run(
 	};
 	if !matches!(operation.access, Access::Public | Access::Signed) {
 		let workspace = path.get("workspace_id").map_or("", String::as_str);
-		app.limiter.take(&[&caller.subject, workspace]).await.map_err(Fault::Limited)?;
+		app.count_request(&caller, workspace, operation.access).await?;
 	}
 	let sees = |value: &HeaderValue| value.to_str().is_ok_and(|text| text.contains("respond-async"));
 	let accepts_unstored = operation.unstored.is_some() && headers.get("prefer").is_some_and(sees);
@@ -709,7 +710,7 @@ async fn record_denial(app: &Shared, call: &Call) -> Result<(), Fault> {
 
 fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
 	let wait = match &outcome {
-		Err(Fault::Limited(wait)) => wait.as_millis().div_ceil(1000).max(1),
+		Err(Fault::Limited { wait, .. }) => wait.as_millis().div_ceil(1000).max(1),
 		_ => 1,
 	};
 	let reply = outcome.unwrap_or_else(|fault| {
@@ -717,7 +718,11 @@ fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
 			Fault::Refused(refusal) => refusal,
 			Fault::Unreachable => refused(ErrorCode::Unavailable, "The database does not answer."),
 			Fault::Membership(_) => refused(ErrorCode::IdentityUnavailable, "NyxID did not say who belongs here."),
-			Fault::Limited(_) => refused(ErrorCode::RateLimited, "Too many requests from this caller."),
+			Fault::Limited { limit, why, .. } => {
+				let mut refusal = refused(ErrorCode::RateLimited, why);
+				refusal.limit = Some(limit);
+				refusal
+			}
 			Fault::Conflict => refused(ErrorCode::Unavailable, "Too many changes happened at once."),
 			Fault::Internal(_) => refused(ErrorCode::Internal, "Something went wrong here. Quote the request id."),
 		};

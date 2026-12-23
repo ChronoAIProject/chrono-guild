@@ -55,6 +55,9 @@ enum Executor {
 	Executor { workspace: String, agent: String, item: String, key: String },
 }
 
+/// Between the starts of two checks.
+const APART: std::time::Duration = std::time::Duration::from_millis(200);
+
 #[tokio::main]
 async fn main() -> anyhow::Result<ExitCode> {
 	let args = Args::parse();
@@ -70,6 +73,8 @@ async fn main() -> anyhow::Result<ExitCode> {
 		if !args.only.is_empty() && !args.only.iter().any(|part| name.contains(part.as_str())) {
 			continue;
 		}
+		// All at once they would go over the limit on the requests of one person.
+		tokio::time::sleep(APART).await;
 		let work = check(kit.clone());
 		running.spawn(async move {
 			let started = Instant::now();

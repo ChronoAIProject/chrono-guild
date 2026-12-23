@@ -58,7 +58,7 @@ errors! {
 	RevisionMismatch "revision_mismatch" 412 "After reading again" "The resource changed since the revision in `If-Match`.";
 	PayloadTooLarge "payload_too_large" 413 "After a fix" "The body is over 1 MiB, or a bounded field is over its limit.";
 	PreconditionRequired "precondition_required" 428 "With the header" "`Idempotency-Key`, `If-Match`, `Fencing-Token` or `Acting-Run` is required and absent.";
-	RateLimited "rate_limited" 429 "After `Retry-After`" "Too many requests.";
+	RateLimited "rate_limited" 429 "After `Retry-After`" "Too many requests. `limit` names the limit that was met.";
 	Internal "internal" 500 "With the same key" "Guild failed. The same `Idempotency-Key` is safe to send again.";
 	IdentityUnavailable "identity_unavailable" 503 "After `Retry-After`" "NyxID did not answer, and Guild will not decide on old sign-in data.";
 	Unavailable "unavailable" 503 "After `Retry-After`" "Guild is draining or cannot reach its database.";

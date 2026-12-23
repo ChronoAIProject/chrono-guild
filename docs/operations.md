@@ -62,7 +62,7 @@ Guild encrypts every document that can hold text from people or agents, signing 
 
 ## Rate limits
 
-One Lua script applies the limit to one key and reads the time from Valkey, so all replicas share one exact count and clock differences do not matter. The key is the caller and workspace, or the trigger. The key lives as long as the limit needs to refill.
+One Lua script applies all limits that a request counts toward and reads the time from Valkey, so all replicas share one exact count and clock differences do not matter. If one of them is full, the request uses up none. There is a key for the caller in the workspace, for the caller over all workspaces, for the whole deployment, and for a trigger. A key lives as long as its limit needs to refill. [Deployment](deployment.md#limits) has the settings and defaults.
 
 ## Caches
 
@@ -204,6 +204,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_unstored_heartbeats_total` | Heartbeats that were confirmed while MongoDB was away |
 | `guild_valkey_up` | Whether this replica is using Valkey |
 | `guild_valkey_errors_total` | Calls to Valkey that failed |
+| `guild_limited_total`, by limit | Which limit on requests or open streams refuses how often |
 | `guild_valkey_fallback_total`, by use | How often a rate limit was checked without Valkey |
 | `guild_cache_requests_total`, by cache and result | Hits and misses of remembered sign-ins |
 | `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer |

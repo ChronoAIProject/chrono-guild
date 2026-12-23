@@ -27,6 +27,17 @@ pub enum StopReason {
 	OpenAsks,
 	/// As many root work items follow from one first root as may. It refuses the next one and stops no work.
 	FollowUps,
+	/// One caller sent too many requests to one workspace. Like every limit on requests, it refuses this
+	/// request for a moment and stops no work.
+	RequestsPerWorkspace,
+	/// One person or service account sent too many requests over all workspaces.
+	RequestsPerCaller,
+	/// Everyone together sent more requests than the deployment takes.
+	RequestsPerDeployment,
+	/// One webhook got too many messages.
+	RequestsPerTrigger,
+	/// One caller has too many open streams.
+	OpenStreams,
 	BlockerFailed,
 	/// The worker declined and nobody else can route the work item.
 	Declined,

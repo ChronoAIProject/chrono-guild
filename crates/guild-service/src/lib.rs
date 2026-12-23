@@ -20,6 +20,7 @@ mod invitations;
 pub mod keys;
 pub mod kms;
 mod leaders;
+pub mod limits;
 mod logs;
 pub mod memberships;
 mod messages;

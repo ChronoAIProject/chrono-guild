@@ -17,7 +17,11 @@ pub enum Fault {
 	/// NyxID must say this first. Learn it outside the transaction, and run the transaction again.
 	Membership(std::collections::BTreeSet<crate::memberships::Check>),
 	/// Too many requests. This one may come again after the wait.
-	Limited(std::time::Duration),
+	Limited {
+		limit: StopReason,
+		wait: std::time::Duration,
+		why: &'static str,
+	},
 	Internal(String),
 }
 

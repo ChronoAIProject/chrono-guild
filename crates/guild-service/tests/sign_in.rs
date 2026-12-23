@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use guild_client::{
 	Client,
-	contract::{common::*, error::ErrorCode, ids::WorkspaceId, inbox::ReadinessStatus, org::*},
+	contract::{ask::StopReason, common::*, error::ErrorCode, ids::WorkspaceId, inbox::ReadinessStatus, org::*},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -422,4 +422,44 @@ async fn get_me_asks_nyxid_each_time() -> Outcome {
 	// An answer that is a moment old may count for reads. It never shows that a person is there now.
 	assert_eq!(person.get_me().await.unwrap_err().code(), Some(ErrorCode::Unauthenticated));
 	setup.guild.clean().await
+}
+
+/// A product acts for many people through one account, so it has a limit of its own. A person who has no
+/// room left is refused alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_product_has_more_room_than_a_person() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	let rates = [
+		("GUILD_PERSON_RATE_PER_SECOND", "1"),
+		("GUILD_PERSON_RATE_BURST", "10"),
+		("GUILD_PRODUCT_RATE_PER_SECOND", "1"),
+		("GUILD_PRODUCT_RATE_BURST", "300"),
+	];
+	guild.settings.extend(rates.map(|(name, value)| (name, value.to_owned())));
+	guild.add().await?;
+	let limited = async |client: &Client, count| {
+		let mut limits = vec![];
+		for _ in 0..count {
+			match client.get_me().await {
+				Ok(_) => {}
+				Err(guild_client::Error::Refused(refusal)) if refusal.problem.code == ErrorCode::RateLimited => {
+					assert!(refusal.retry_after.is_some());
+					limits.push(refusal.problem.limit);
+				}
+				Err(error) => return Err(error.into()),
+			}
+		}
+		Outcome::Ok(limits)
+	};
+	let account = nyxid.service("robot");
+	let asserted = nyxid.sign(&NyxId::assertion_claims("robot"));
+	let proxied = Client::new(reqwest::Client::new(), &guild.url, Some(guild_client::Credential::Assertion(asserted)));
+	assert_eq!(limited(&client(&guild.url, &account), 60).await?, []);
+	assert_eq!(limited(&proxied, 60).await?, []);
+	let refused = limited(&client(&guild.url, &nyxid.person("alice")), 60).await?;
+	assert!(refused.len() > 20, "only {} were refused", refused.len());
+	assert!(refused.iter().all(|limit| *limit == Some(StopReason::RequestsPerCaller)), "{refused:?}");
+	assert_eq!(limited(&client(&guild.url, &nyxid.person("bob")), 5).await?, []);
+	guild.clean().await
 }

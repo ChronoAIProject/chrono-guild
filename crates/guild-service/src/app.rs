@@ -4,7 +4,7 @@ use std::{
 };
 
 use guild_contract::{openapi, operation::OPERATIONS, runtime::Delivery, signing::Secret};
-use guild_valkey::{Limiter, Rate, Shards, Valkey};
+use guild_valkey::{Limiter, Shards, Valkey};
 use jsonschema::Validator;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -18,15 +18,13 @@ use crate::{
 	fault::Fault,
 	feeds::Feeds,
 	keys::{Keys, Sealed},
+	limits::{self, Limits},
 	store::Store,
 	streams::Places,
 	turns::Turns,
 	vault::{random, signing_secret},
 	wakes::Wakes,
 };
-
-/// 60 a minute for each webhook trigger, and as many at once.
-const HOOKS: Rate = Rate { per_second: 1, burst: 60 };
 
 pub struct App {
 	pub store: Store,
@@ -43,9 +41,8 @@ pub struct App {
 	pub fixed_signing_secret: Option<String>,
 	pub checks: Checks,
 	pub valkey: Option<Valkey>,
+	pub limits: Limits,
 	pub limiter: Limiter,
-	/// For each webhook trigger.
-	pub hooks: Limiter,
 	pub shards: Shards,
 	pub agreement: Agreement,
 	pub wakes: Wakes,
@@ -103,8 +100,8 @@ impl App {
 			fixed_signing_secret: None,
 			checks: Checks::from_contract(),
 			valkey: None,
-			limiter: Limiter::new(None, Rate { per_second: 50, burst: 200 }, 1),
-			hooks: Limiter::new(None, HOOKS, 1),
+			limits: limits::DEFAULTS,
+			limiter: Limiter::new(None, 1),
 			shards: Shards::new(None, String::new()),
 			agreement: Agreement::new(None, 0, replica_id()),
 			wakes: Wakes::default(),
@@ -117,11 +114,10 @@ impl App {
 
 	/// `replicas` is the most that this deployment ever runs. `copies` is how many copies the Valkey server
 	/// has.
-	pub fn share(&mut self, valkey: Option<Valkey>, rate: Rate, replicas: u32, copies: u32) {
+	pub fn share(&mut self, valkey: Option<Valkey>, replicas: u32, copies: u32) {
 		let replica = replica_id();
 		self.agreement = Agreement::new(valkey.clone(), copies, replica.clone());
-		self.limiter = Limiter::new(valkey.clone(), rate, replicas);
-		self.hooks = Limiter::new(valkey.clone(), HOOKS, replicas);
+		self.limiter = Limiter::new(valkey.clone(), replicas);
 		self.shards = Shards::new(valkey.clone(), replica);
 		self.valkey = valkey;
 	}

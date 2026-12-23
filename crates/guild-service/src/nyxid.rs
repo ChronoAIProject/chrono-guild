@@ -272,6 +272,7 @@ impl NyxId {
 			let claims = asserted.ok_or_else(|| refused("No NyxID token was sent."))?;
 			let expires = Some(claims.exp);
 			return Ok(Caller {
+				product: self.settings.service_accounts.contains(&claims.sub),
 				subject: claims.sub,
 				name: None,
 				person_present: false,
@@ -282,7 +283,10 @@ impl NyxId {
 		};
 		let token = authorization.strip_prefix("Bearer ").ok_or_else(|| refused("Only bearer tokens count."))?;
 		let mut caller = if AGENT_KEYS.iter().any(|start| token.starts_with(start)) {
-			self.agent_key(token, everything.as_ref()).await?
+			let mut caller = self.agent_key(token, everything.as_ref()).await?;
+			caller.product =
+				caller.agent_key.as_ref().is_some_and(|key| self.settings.service_accounts.contains(&key.owner));
+			caller
 		} else {
 			self.access(token, everything.as_ref(), changes).await?
 		};
@@ -334,6 +338,7 @@ impl NyxId {
 		let person_present = person && changes;
 		let name = claims.name.filter(|_| person);
 		Ok(Caller {
+			product: yes(claims.sa),
 			subject: claims.sub,
 			name: name.as_ref().and_then(serde_json::Value::as_str).and_then(display_name),
 			person_present,

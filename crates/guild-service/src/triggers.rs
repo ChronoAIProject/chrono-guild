@@ -359,7 +359,7 @@ pub async fn receive_hook(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	signing::verify(&secrets, message, sent, signatures, &cx.call().body, cx.now.as_second()).map_err(|_| refused())?;
 	// Only a sender with the secret uses up the limit, and a transaction that runs again counts once.
 	if !cx.call().counted.swap(true, Ordering::Relaxed) {
-		cx.app.hooks.take(&[id.as_str()]).await.map_err(Fault::Limited)?;
+		cx.app.count_message(id.as_str()).await?;
 	}
 	let key = FiringDoc::key_of(&doc.workspace_id, &id, message);
 	if let Some(first) = cx.tx.get::<FiringDoc>(&key).await? {

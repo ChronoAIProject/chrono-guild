@@ -87,10 +87,24 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_BOARD_FILES` | No | The folder with the built pages. The image sets it |
 | `GUILD_SEAL_TEXT` | For one step of an update | `true` lets Guild seal work, messages and names in a database from before it could. [Seal the text of work](#seal-the-text-of-work) has the steps |
 | `GUILD_MAX_REPLICAS` | No | The most replicas that ever run. The default is 3. A replica that loses Valkey allows its share of the rate limit |
-| `GUILD_RATE_PER_SECOND`, `GUILD_RATE_BURST` | No | The limit for each caller in each workspace. The defaults are 50 and 200 |
 | `GUILD_MONGODB_DATABASE` | No | The database, if the connection string does not name it |
 | `GUILD_LISTEN`, `GUILD_METRICS_LISTEN` | No | The defaults are `0.0.0.0:8080` and `0.0.0.0:9090` |
 | `GUILD_LOG` | No | The log level. The default is `info`. Logs go to standard output as one JSON object per line, with the text in `message`. Successful health and readiness checks appear only at `debug` |
+
+## Limits
+
+Guild refuses a request that goes over one of these limits, with `429`, the name of the limit and the time to wait. The defaults fit a small deployment. Each limit has a number of requests a second and a number that may come at once.
+
+| Limit | Names | Defaults |
+| --- | --- | --- |
+| One caller in one workspace | `GUILD_RATE_PER_SECOND`, `GUILD_RATE_BURST` | 50 and 200 |
+| One person over all workspaces, together with their agent keys | `GUILD_PERSON_RATE_PER_SECOND`, `GUILD_PERSON_RATE_BURST` | 100 and 400 |
+| One of the `GUILD_NYXID_SERVICE_ACCOUNTS` over all workspaces | `GUILD_PRODUCT_RATE_PER_SECOND`, `GUILD_PRODUCT_RATE_BURST` | 1000 and 2000 |
+| Everyone together | `GUILD_TOTAL_RATE_PER_SECOND`, `GUILD_TOTAL_RATE_BURST` | 2000 and 4000 |
+
+- **A product has a limit of its own**, because one service account acts for many people.
+- **The total never stops a running worker.** Reports about a run, such as `heartbeatRun` and `submitRun`, do not count toward it. Otherwise a rush of others could end good runs.
+- **Set the total by what your database can take.** The default was not measured on real infrastructure. `guild_limited_total` shows which limit refuses how often.
 
 ## Ports and health
 

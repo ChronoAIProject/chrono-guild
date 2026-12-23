@@ -23,6 +23,8 @@ pub struct Caller {
 	pub person_present: bool,
 	/// A platform administrator.
 	pub operator: bool,
+	/// A service account that the deployment lists. A product acts through it for many people.
+	pub product: bool,
 	/// When the first of the caller's tokens expires, in seconds since 1970.
 	pub expires: Option<i64>,
 	/// The caller is an agent with a key of its own.
@@ -40,7 +42,15 @@ impl Caller {
 	/// Its subject is that of nobody, so nothing can take the key for its owner.
 	pub fn with_key(key: AgentKey, expires: Option<i64>) -> Self {
 		let subject = format!("agent-key/{}", key.id);
-		Self { subject, name: None, person_present: false, operator: false, expires, agent_key: Some(key) }
+		Self {
+			subject,
+			name: None,
+			person_present: false,
+			operator: false,
+			product: false,
+			expires,
+			agent_key: Some(key),
+		}
 	}
 }
 
@@ -143,6 +153,7 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 			name: None,
 			person_present: false,
 			operator: false,
+			product: false,
 			expires: None,
 			agent_key: None,
 		});
@@ -167,6 +178,7 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 		name: None,
 		person_present,
 		operator: person_present,
+		product: !person_present,
 		expires: None,
 		agent_key: None,
 	})

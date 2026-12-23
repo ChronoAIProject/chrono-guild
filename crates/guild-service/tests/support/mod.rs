@@ -603,7 +603,9 @@ impl Guild {
 		process.env("GUILD_VALKEY_PASSWORD", "development");
 		process.env("GUILD_VALKEY_CA", format!("{TLS}/ca.crt")).env("GUILD_ENVIRONMENT", &self.database);
 		// One caller does the work of many here.
-		process.env("GUILD_RATE_PER_SECOND", "100000").env("GUILD_RATE_BURST", "100000");
+		for name in ["RATE", "PERSON_RATE", "PRODUCT_RATE", "TOTAL_RATE"] {
+			process.env(format!("GUILD_{name}_PER_SECOND"), "100000").env(format!("GUILD_{name}_BURST"), "100000");
+		}
 		process.env("GUILD_MOCK_KEY", "test").env_remove("GOOGLE_APPLICATION_CREDENTIALS");
 		for (name, value) in &self.settings {
 			if value.is_empty() {
