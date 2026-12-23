@@ -11,15 +11,23 @@ use rustix::process::{Pid, Signal, kill_process};
 use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 
-/// Tells a process from a later one with the same number.
+/// What finds a program and everything that it starts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mark {
-	pid: i32,
-	started: String,
+	/// Missing from before the program starts until its number is known.
+	#[serde(flatten)]
+	first: Option<First>,
 	/// Where the program works. Commands that outlive it are found by this.
 	folder: PathBuf,
 	/// A word in the environment of the program and of all that it starts, for commands that left the folder.
 	pub tag: String,
+}
+
+/// Tells a process from a later one with the same number.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct First {
+	pid: i32,
+	started: String,
 }
 
 /// The variable with that word.
@@ -109,22 +117,30 @@ async fn tagged(tag: &str) -> io::Result<Vec<i32>> {
 	Ok(mine.filter_map(|line| line.split_whitespace().next()?.parse().ok()).collect())
 }
 
-pub async fn mark(child: &Child, folder: &Path, tag: String) -> io::Result<Mark> {
-	let pid = child.id().ok_or_else(|| io::Error::other("the program has ended"))? as i32;
-	let all = list().await?;
-	let seen = all.get(&pid).ok_or_else(|| io::Error::other("the program has ended"))?;
-	Ok(Mark { pid, started: seen.started.clone(), folder: folder.canonicalize()?, tag })
-}
-
 impl Mark {
+	pub fn new(folder: &Path, tag: String) -> io::Result<Self> {
+		Ok(Self { first: None, folder: folder.canonicalize()?, tag })
+	}
+
+	/// The program has started.
+	pub async fn is(&mut self, child: &Child) -> io::Result<()> {
+		let pid = child.id().ok_or_else(|| io::Error::other("the program has ended"))? as i32;
+		let all = list().await?;
+		let seen = all.get(&pid).ok_or_else(|| io::Error::other("the program has ended"))?;
+		self.first = Some(First { pid, started: seen.started.clone() });
+		Ok(())
+	}
+
 	/// Sends a signal to the program and to everything that it started. A program gives its commands
 	/// process groups and sessions of their own, so the group of the first process is not enough.
 	async fn signal(&self, signal: Signal) -> io::Result<usize> {
 		let (inside, tagged) = tokio::try_join!(inside(&self.folder), tagged(&self.tag))?;
 		let all = list().await?;
 		let mut family = vec![];
-		if all.get(&self.pid).is_some_and(|seen| seen.started == self.started) {
-			family.push(self.pid);
+		if let Some(First { pid, started }) = &self.first
+			&& all.get(pid).is_some_and(|seen| seen.started == *started)
+		{
+			family.push(*pid);
 		}
 		family.extend(tagged);
 		// Commands whose program is gone. The shell of a person who looks into the folder has a parent.
@@ -197,8 +213,13 @@ mod tests {
 			let mut command = Command::new("sh");
 			command.args(["-c", script]).current_dir(&folder).env(TAG, "a-word").env("BEAT", &beat).spawn().unwrap()
 		};
+		let mark = async |child: &Child| {
+			let mut mark = Mark::new(&folder, "a-word".into()).unwrap();
+			mark.is(child).await.unwrap();
+			mark
+		};
 		let mut child = start(script);
-		let first = mark(&child, &folder, "a-word".into()).await.unwrap();
+		let first = mark(&child).await;
 		assert!(grows(&beat).await);
 		first.freeze().await.unwrap();
 		assert!(!grows(&beat).await);
@@ -209,11 +230,17 @@ mod tests {
 		assert!(!grows(&beat).await);
 		// Now the program dies first.
 		let mut child = start(script);
-		let second = mark(&child, &folder, "a-word".into()).await.unwrap();
+		let second = mark(&child).await;
 		assert!(grows(&beat).await);
 		child.kill().await.unwrap();
 		assert!(grows(&beat).await);
 		second.kill().await.unwrap();
+		assert!(!grows(&beat).await);
+		// The runner died before it knew the number, so the program has no parent any more.
+		let mut child = start(&format!("({script}) & exit 0"));
+		child.wait().await.unwrap();
+		assert!(grows(&beat).await);
+		Mark::new(&folder, "a-word".into()).unwrap().kill().await.unwrap();
 		assert!(!grows(&beat).await);
 		// Now a command leaves the folder and its family.
 		let away = r#"cd /; python3 -c 'import os,time
@@ -221,7 +248,7 @@ if os.fork(): os._exit(0)
 os.setsid()
 while True: open(os.environ["BEAT"],"a").write("x"); time.sleep(0.05)'; sleep 60"#;
 		let mut child = start(away);
-		let third = mark(&child, &folder, "a-word".into()).await.unwrap();
+		let third = mark(&child).await;
 		tokio::time::sleep(Duration::from_secs(1)).await;
 		third.freeze().await.unwrap();
 		assert!(!grows(&beat).await);
@@ -231,7 +258,8 @@ while True: open(os.environ["BEAT"],"a").write("x"); time.sleep(0.05)'; sleep 60
 		child.wait().await.unwrap();
 		assert!(!grows(&beat).await);
 		// Another process may get the number. On macOS a start has whole seconds, so this names another one.
-		let other = Mark { pid: std::process::id() as i32, started: "at another time".into(), ..first };
+		let other =
+			Mark { first: Some(First { pid: std::process::id() as i32, started: "at another time".into() }), ..first };
 		assert_eq!(other.signal(Signal::KILL).await.unwrap(), 0);
 		std::fs::remove_dir_all(folder).unwrap();
 	}

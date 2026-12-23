@@ -44,7 +44,7 @@ impl Setup {
 		fs::write(repository.join("README.md"), "Hello\n")?;
 		git(&repository, &["add", "."]);
 		git(&repository, &["commit", "--quiet", "--message", "Begin"]);
-		let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/agent.py");
+		let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/agent.sh");
 		let agent = |n: usize, name: &str| {
 			format!(
 				"[[agents]]\nworkspace = \"{}\"\nid = \"w{n}\"\nname = \"worker {n}\"\nowner = \"alice\"\nprogram = \"{name}\"\n\

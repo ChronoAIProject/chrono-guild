@@ -44,6 +44,15 @@ impl Folder {
 		}
 		let lock = fs::File::create(path.join("lock"))?;
 		lock.try_lock().map_err(|_| io::Error::other(format!("another runner uses {}", path.display())))?;
+		// What an earlier process did not finish writing.
+		for part in ["events", "runs", "processes"] {
+			for entry in fs::read_dir(path.join(part))? {
+				let file = entry?.path();
+				if file.extension().is_some_and(|extension| extension == "new") {
+					remove(&file)?;
+				}
+			}
+		}
 		Ok((Self(path.into()), lock))
 	}
 

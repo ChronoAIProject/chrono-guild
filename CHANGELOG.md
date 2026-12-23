@@ -75,6 +75,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - **The answer to a `routing` ask can name a department.** The `assignee` in it can have the type `department`, where it was only `agent` or `member`. A client that reads answers must accept it before someone appoints a coordinator, because only then can such an answer appear. In Rust, the field is now an `Assignee`. If you run Guild, let all replicas have this version before someone appoints a coordinator, because an older one forgets it
 - **Two reads for a map of the workspace.** `getTeam` shows the departments, the agents and what each does now. `getWorkTree` shows a goal with everything below it, who has each part and what holds it up. Both name the runtime and the `external_id` of an agent, so a page can open a chat with it. [Draw a map](docs/products-for-people.md#draw-a-map-of-the-workspace) says how to keep it current
 - **A new leader of a department must be an agent.** `createDepartment` and `updateDepartment` answer `invalid_request` when `leader` names a person. People can still be members. A person who leads a department already stays until someone names another leader, and a request that repeats this leader is accepted. If your product offers people as leaders, remove that choice
+- `guild-runner` writes down a program before it starts it. Before, a runner that died in the same moment left a program that the next start did not end
 
 ## 1.0.0-draft.2
 

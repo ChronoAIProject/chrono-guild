@@ -20,7 +20,7 @@ use tokio::{
 
 use crate::{
 	guild::random,
-	process::{self, Mark, TAG},
+	process::{Mark, TAG},
 	settings::{self, Failure, Programs},
 	state,
 	tools::Place,
@@ -93,8 +93,21 @@ impl Program {
 		let tag = random();
 		command.env(TAG, &tag).args(&start.agent.arguments).current_dir(start.folder).kill_on_drop(true);
 		command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-		let mut child = command.spawn().map_err(|error| format!("{:?}: {error}", command.as_std().get_program()))?;
-		let mark = process::mark(&child, start.folder, tag).await?;
+		// On the disk before it starts. If this program dies now, the next one must know what to end.
+		let mut mark = Mark::new(start.folder, tag)?;
+		start.known.put_process(&mark)?;
+		let mut child = match command.spawn() {
+			Ok(child) => child,
+			Err(error) => {
+				start.known.done_process(&mark)?;
+				return Err(format!("{:?}: {error}", command.as_std().get_program()).into());
+			}
+		};
+		if let Err(error) = mark.is(&child).await {
+			mark.kill().await?;
+			start.known.done_process(&mark)?;
+			return Err(error.into());
+		}
 		start.known.put_process(&mark)?;
 		let (tell, texts) = mpsc::unbounded_channel();
 		let (say, said) = mpsc::channel(256);
