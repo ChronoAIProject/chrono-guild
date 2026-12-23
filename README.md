@@ -25,6 +25,8 @@ You need nothing else from this repository to start. [openapi.json](spec/openapi
 
 ## If you work on Guild
 
+Start with [AGENTS.md](AGENTS.md) to set up a clone, choose tests, and send a pull request.
+
 - [Plan for the service](docs/build-plan.md)
 - [Deploying Guild](docs/deployment.md), with the image and every setting
 - [Check a deployment](docs/check-a-deployment.md), with a script for your own installation
