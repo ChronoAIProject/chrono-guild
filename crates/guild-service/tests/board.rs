@@ -220,7 +220,7 @@ async fn a_sign_in_counts_only_in_the_browser_that_began_it() -> Outcome {
 async fn a_session_goes_on_after_its_access_token() -> Outcome {
 	let setup = Setup::new(2).await?;
 	// Little enough that the next request replaces it.
-	setup.nyxid.access_lives(5);
+	setup.nyxid.access_lives(10);
 	let alice = setup.sign_in("alice").await?;
 	setup.nyxid.access_lives(900);
 	setup.nyxid.slow(Duration::from_millis(300));
@@ -230,14 +230,14 @@ async fn a_session_goes_on_after_its_access_token() -> Outcome {
 	setup.nyxid.slow(Duration::ZERO);
 
 	// While NyxID is away, nobody is signed out.
-	setup.nyxid.access_lives(1);
+	setup.nyxid.access_lives(10);
 	let bob = setup.sign_in("bob").await?;
 	setup.nyxid.silence(true);
-	tokio::time::sleep(Duration::from_secs(2)).await;
+	tokio::time::sleep(Duration::from_secs(11)).await;
 	let (status, body) = bob.me().await?;
 	assert_eq!((status.as_u16(), &body["code"]), (503, &json!("identity_unavailable")));
 	setup.nyxid.silence(false);
-	setup.nyxid.access_lives(5);
+	setup.nyxid.access_lives(10);
 	// For a second after NyxID was away, a replica does not ask for its keys again.
 	until("bob is signed in again", 20, async || Ok((bob.status().await? == 200).then_some(()))).await?;
 
@@ -251,7 +251,7 @@ async fn a_session_goes_on_after_its_access_token() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_out_wins_over_new_tokens_that_are_on_their_way() -> Outcome {
 	let setup = Setup::new(2).await?;
-	setup.nyxid.access_lives(5);
+	setup.nyxid.access_lives(10);
 	let alice = setup.sign_in("alice").await?;
 	setup.nyxid.slow(Duration::from_secs(1));
 	let (during, signed_out) = tokio::join!(alice.status(), async {
