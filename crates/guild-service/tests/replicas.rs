@@ -2,13 +2,14 @@
 
 mod support;
 
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{future::Future, future::IntoFuture, sync::atomic::Ordering, task::Poll, time::Duration};
 
 use guild_client::{
 	Error, Held,
 	contract::{ask::*, common::*, error::ErrorCode, ids::WorkItemId, lifecycle::Status, work::*},
 };
-use guild_service::store::Store;
+use guild_service::store::{Doc, Scalar, Store};
+use mongodb::bson::{Document, doc};
 use support::*;
 use tokio::task::JoinSet;
 
@@ -427,6 +428,62 @@ async fn a_long_queue_does_not_keep_a_run_from_ending_when_the_database_is_far_a
 	let run = far.claim_work_item(&office.workspace.id, &item.id, &claim(None), &random()).await?;
 	far.submit_run(&Held::from(&run), &submission(), &random()).await?;
 	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Note(String);
+
+impl Doc for Note {
+	const NAME: &'static str = "notes";
+	const TOGETHER: bool = false;
+	const PLAIN: bool = true;
+
+	fn key(&self) -> String {
+		self.0.clone()
+	}
+
+	fn index(&self) -> Vec<(&'static str, Scalar)> {
+		vec![]
+	}
+}
+
+/// A caller goes away or a replica stops, after each possible step of a commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_that_nobody_waits_for_leaves_nothing_locked() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let store = Store::mongodb(&mongodb_url(), Some(&guild.database), Default::default()).await?;
+	let notes = guild.data().await?.collection::<Document>(Note::NAME);
+	let mut given_up = 0;
+	for round in 0..10 {
+		for steps in 0.. {
+			let key = format!("{round}/{steps}");
+			notes.insert_one(doc! { "_id": &key }).await?;
+			let mut tx = store.begin().await.map_err(|_| "no transaction")?;
+			tx.get::<Note>("none").await.map_err(|_| "no answer")?;
+			tx.put(&Note(key.clone())).await.map_err(|_| "no write")?;
+			let mut commit = Box::pin(tx.commit());
+			let mut left = steps;
+			let ended = std::future::poll_fn(|cx| match commit.as_mut().poll(cx) {
+				Poll::Ready(_) => Poll::Ready(true),
+				Poll::Pending if left == 0 => Poll::Ready(false),
+				Poll::Pending => {
+					left -= 1;
+					Poll::Pending
+				}
+			});
+			let ended = ended.await;
+			drop(commit);
+			let change = notes.update_one(doc! { "_id": &key }, doc! { "$set": { "other": 1 } });
+			let changed = tokio::time::timeout(Duration::from_secs(5), change.into_future()).await;
+			changed.map_err(|_| format!("it stays locked when the commit ends after {steps} steps"))??;
+			if ended {
+				break;
+			}
+			given_up += 1;
+		}
+	}
+	assert!(given_up > 0, "every commit ended at once");
 	guild.clean().await
 }
 

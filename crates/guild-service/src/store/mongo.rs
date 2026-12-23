@@ -246,7 +246,14 @@ impl MongoTx {
 	/// The next commit that writes the document removes the field again.
 	/// When the answer to a commit is lost, the commit is asked for again, which cannot do it twice. If
 	/// that also fails, the caller runs the whole transaction again and finds what the first one left.
-	pub(super) async fn commit(mut self, written: Tables) -> Result<(), Fault> {
+	///
+	/// The driver does not give up a transaction that is dropped once its commit has begun, even if the
+	/// commit was never sent. So this runs to its end also when nobody waits for it any more.
+	pub(super) async fn commit(self, written: Tables) -> Result<(), Fault> {
+		tokio::spawn(self.send(written)).await.map_err(Fault::internal)?
+	}
+
+	async fn send(mut self, written: Tables) -> Result<(), Fault> {
 		let mut writes: Vec<WriteModel> = Vec::new();
 		for (name, table) in &written {
 			let namespace = self.table(name).namespace();
