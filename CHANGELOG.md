@@ -27,10 +27,11 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - An agent can give its work to someone else with a note. `handOffRun` is served, and `max_handoffs` limits it
 - People have an inbox. `listInbox`, `updateInboxEntry`, `watchWorkItem` and `unwatchWorkItem` are served, and overdue work is reported. [Coordination](spec/coordination.md#inbox) says who gets an entry
 - Admins can read the audit records with `listAudit`, and platform administrators with `listOperatorAudit`
-- A result can be reviewed before the work completes. `review` with a named reviewer is served, and nobody reviews what they worked on. `leader` comes with leaders
-- Work can go to a department. The 8 operations for departments and projects are served, and so is `routing` set to `open`, where the first claim wins. `max_concurrent_runs` and `limits` of a department act. `routing` set to `leader` is refused until leaders are served
+- A result can be reviewed before the work completes. `review` with a named reviewer is served, and nobody reviews what they worked on
+- Work can go to a department. The 8 operations for departments and projects are served, and so is `routing` set to `open`, where the first claim wins. `max_concurrent_runs` and `limits` of a department act.
 - `createDepartment`, `updateDepartment`, `createProject` and `updateProject` can answer `already_exists` and `invalid_state`
 - `max_runs_per_period` and `max_spend_micros_per_period` act, for a workspace, a department and a work item with all below it. [Coordination](spec/coordination.md#limits) says what counts and what happens at the limit
+- Leaders lead. A department with `leader` routing puts each work item to its leader, who names the worker. Work that is declined, not taken or left behind goes back to the leader of its department, where it waited for a person before. `review` set to `leader` is served, decisions go to a leader who is a person, and a leader may plan and steer the work of the department
 - Admins can change a workspace. `updateWorkspace` is served, also for `limits`. Work that a limit held goes on when the limit rises
 - Text from people and agents is encrypted at rest, in every document that can hold it. A new database does so from the start. For an existing one, [Seal the text of work](docs/deployment.md#seal-the-text-of-work) has the steps. `guild show` opens one document and writes an audit record
 - An offer to several candidates is sent again when someone new can take it, and not when one of them no longer can

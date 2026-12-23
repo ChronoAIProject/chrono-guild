@@ -130,7 +130,9 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut doc = cx.named_item().await?;
 	let held = cx.held_by(&who, &doc).await?;
 	let holds = held.as_ref().map(|held| &held.item);
+	let leads = wanted.to == Recipient::Worker && cx.leads(&who, &doc.item).await?;
 	let allowed = match (wanted.to, &who) {
+		_ if leads => true,
 		(Recipient::Requester, _) => holds.is_some_and(|held| held.id == doc.item.id),
 		(Recipient::Worker, Who::Member(member)) => member.role >= Role::Admin || member.id == doc.item.originator,
 		(Recipient::Worker, Who::Agent(..)) => {
@@ -146,8 +148,8 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(cx.no_part_in(&who, &doc, held.as_ref(), "You cannot send this message here.").await);
 	}
 	let by_person = matches!(who, Who::Member(_));
-	if wanted.restart && !(by_person && wanted.to == Recipient::Worker) {
-		return Err(forbidden("Only the originator or an admin may restart the work."));
+	if wanted.restart && !(leads || by_person && wanted.to == Recipient::Worker) {
+		return Err(forbidden("Only the originator, the leader or an admin may restart the work."));
 	}
 	if doc.item.status.is_terminal() {
 		return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").current(doc.item.status));

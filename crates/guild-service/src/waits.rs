@@ -136,12 +136,13 @@ pub async fn resume_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: Resume = cx.body()?;
 	let mut doc = cx.visible_item(&who).await?;
+	let leads = cx.leads(&who, &doc.item).await?;
 	let by_person = match &who {
-		Who::Member(member) if member.role >= Role::Admin || member.id == doc.item.originator => {
+		Who::Member(member) if leads || member.role >= Role::Admin || member.id == doc.item.originator => {
 			cx.need_person()?;
 			true
 		}
-		Who::Member(_) => return Err(forbidden("Only the originator or an admin may resume this.")),
+		Who::Member(_) => return Err(forbidden("Only the originator, the leader or an admin may resume this.")),
 		Who::Agent(_, connection) | Who::Runtime(connection) => {
 			let id = wanted.run_id.as_ref().ok_or_else(|| Fault::field("/run_id", "is required from a runtime"))?;
 			let run: Option<RunDoc> = cx.tx.get(&within(&cx.workspace_id(), id)).await?;

@@ -2,17 +2,14 @@
 
 use std::collections::BTreeSet;
 
-use guild_contract::{
-	ask::*, common::*, error::ErrorCode, event::*, ids::*, lifecycle::*, org::*, runtime::*, work::*,
-};
+use guild_contract::{ask::*, common::*, error::ErrorCode, ids::*, lifecycle::*, org::*, runtime::*, work::*};
 
 use crate::{
-	asks::DEFAULT_ESCALATION_SECONDS,
 	cx::{Cx, Who},
 	docs::*,
 	fault::{Fault, refuse},
 	store::Query,
-	work::{ask_changed, not_built, passes},
+	work::passes,
 };
 
 fn not_independent(detail: &str) -> Fault {
@@ -27,10 +24,14 @@ impl Cx<'_> {
 		originator: &MemberId,
 		review: &ReviewPolicy,
 		doc: Option<&ItemDoc>,
+		in_department: bool,
 	) -> Result<(), Fault> {
 		let reviewer = match review {
 			ReviewPolicy::None => return Ok(()),
-			ReviewPolicy::Leader => return Err(not_built("departments")),
+			ReviewPolicy::Leader if in_department => return Ok(()),
+			ReviewPolicy::Leader => {
+				return Err(Fault::field("/review/policy", "needs a work item in a department"));
+			}
 			ReviewPolicy::Reviewer { reviewer } => reviewer,
 		};
 		let to = match reviewer.clone() {
@@ -111,45 +112,26 @@ impl Cx<'_> {
 
 	/// The work item is `in_review`. Puts the result to its reviewer, or to the escalation contact.
 	pub async fn ask_reviewer(&mut self, doc: &mut ItemDoc, run_id: RunId) -> Result<(), Fault> {
-		let ReviewPolicy::Reviewer { reviewer } = doc.item.review.clone() else {
-			return Err(Fault::Internal("the work item has no reviewer".into()));
+		let (reviewer, can) = match (doc.item.review.clone(), self.leader_of(&doc.item).await?) {
+			(ReviewPolicy::Reviewer { reviewer }, _) => (reviewer, true),
+			(ReviewPolicy::Leader, Some(leader)) => {
+				let can = self.can_lead(doc, &leader).await?;
+				(leader, can)
+			}
+			_ => return Err(Fault::Internal("the work item has no reviewer".into())),
 		};
 		let contact = Party::Member(self.workspace().workspace.escalation_contact.clone());
-		let (to, escalated_from) = if self.may_review(doc, &reviewer).await? {
+		let (to, escalated_from) = if can && self.may_review(doc, &reviewer).await? {
 			(reviewer, None)
 		} else if self.may_review(doc, &contact).await? {
 			(contact, Some(reviewer))
 		} else {
 			return self.stop(doc, Cause::NoReviewer, StopReason::NoReviewer, None).await;
 		};
-		// A reviewer has to see the work.
-		doc.involved.insert(party_id(&to).to_owned());
-		self.tx.put(doc).await?;
-		let late = matches!(to, Party::Agent(_)).then(|| self.after(DEFAULT_ESCALATION_SECONDS.into()));
-		let ask = Ask {
-			id: self.id(),
-			revision: Revision(1),
-			work_item_id: doc.item.id.clone(),
-			from: Actor::System,
-			to,
-			body: AskBody::Review { run_id, round: doc.item.revisions_requested + 1 },
-			state: AskState::Open,
-			answer: None,
-			answered_by: None,
-			escalates_at: late,
-			escalated_from,
-			created_at: self.time(),
-			answered_at: None,
-		};
-		let outages_before_ms = crate::outage::read(self).await?.total_ms();
-		let stored = AskDoc { workspace_id: self.workspace_id(), ask: ask.clone(), line: None, outages_before_ms };
-		self.tx.put(&stored).await?;
-		if matches!(ask.to, Party::Agent(_)) {
-			// It counts and is not refused, so that finished work never waits for the period.
-			self.charge(&doc.item, 1, 0).await?;
-		}
-		self.emit_about(doc, EventBody::AskCreated(ask_changed(&ask))).await?;
-		Ok(())
+		let body = AskBody::Review { run_id, round: doc.item.revisions_requested + 1 };
+		// It counts and is not refused, so that finished work never waits for the period.
+		self.put_ask(doc, to, body, escalated_from).await?;
+		self.tx.put(doc).await
 	}
 
 	/// The reviewer is gone or too late. `false` if the escalation contact worked on it too, and a person

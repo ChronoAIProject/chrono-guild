@@ -18,6 +18,41 @@ pub const DEFAULT_ESCALATION_SECONDS: u32 = 3600;
 const MAX_OPEN: u32 = 20;
 
 impl Cx<'_> {
+	/// Guild puts something to an agent or a person, who can then see the work. The caller stores `doc`.
+	pub async fn put_ask(
+		&mut self,
+		doc: &mut ItemDoc,
+		to: Party,
+		body: AskBody,
+		escalated_from: Option<Party>,
+	) -> Result<Ask, Fault> {
+		doc.involved.insert(party_id(&to).to_owned());
+		let starts_agent = matches!(to, Party::Agent(_));
+		let ask = Ask {
+			id: self.id(),
+			revision: Revision(1),
+			work_item_id: doc.item.id.clone(),
+			from: Actor::System,
+			to,
+			body,
+			state: AskState::Open,
+			answer: None,
+			answered_by: None,
+			escalates_at: starts_agent.then(|| self.after(DEFAULT_ESCALATION_SECONDS.into())),
+			escalated_from,
+			created_at: self.time(),
+			answered_at: None,
+		};
+		let outages_before_ms = crate::outage::read(self).await?.total_ms();
+		let stored = AskDoc { workspace_id: self.workspace_id(), ask: ask.clone(), line: None, outages_before_ms };
+		self.tx.put(&stored).await?;
+		if starts_agent {
+			self.charge(&doc.item, 1, 0).await?;
+		}
+		self.emit_about(doc, EventBody::AskCreated(ask_changed(&ask))).await?;
+		Ok(ask)
+	}
+
 	pub async fn cancel(&mut self, doc: &ItemDoc, ask: &mut AskDoc) -> Result<(), Fault> {
 		ask.ask.state = AskState::Canceled;
 		ask.ask.revision = next(ask.ask.revision);
@@ -206,6 +241,7 @@ pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(not_found());
 	}
 	let allowed = match &who {
+		_ if cx.leads(&who, &doc.item).await? => true,
 		Who::Member(member) => member.role >= Role::Admin || member.id == doc.item.originator,
 		Who::Agent(agent, _) => {
 			let held = cx.acting(agent).await?;
@@ -214,7 +250,9 @@ pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Who::Runtime(_) => false,
 	};
 	if !allowed {
-		return Err(forbidden("Only the originator, an admin or the agent that asked and holds the work may do this."));
+		return Err(forbidden(
+			"Only the originator, the leader, an admin or the agent that asked and holds the work may do this.",
+		));
 	}
 	if !matches!(ask.ask.body, AskBody::Question { .. }) || ask.ask.state != AskState::Open {
 		return Err(refuse(ErrorCode::InvalidState, "Only an open question can be withdrawn.").current(ask.ask.state));

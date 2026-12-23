@@ -56,10 +56,10 @@ A move that is not in this table answers `invalid_state`.
 | `backlog` | `start` | `queued` | The originator, the department leader or an admin |
 | `queued` | `shelve` | `backlog` | The originator, the department leader or an admin |
 | `queued` | `claim` | `working` | The assignee, or a member of the assigned `open` department |
-| `queued` | `reassign` | `queued` | The originator, the department leader or an admin |
+| `queued` | `reassign` | `queued` | The originator, the department leader or an admin. Also the assignee who declines, or Guild, when it goes back to the leader |
 | `queued` | `blocker_failed` | `waiting` | Guild |
 | `queued` | `declined` | `waiting` | The assignee, when no leader can route the work item again |
-| `queued` | `unclaimed` | `waiting` | Guild |
+| `queued` | `unclaimed` | `waiting` | Guild, when no leader can route the work item again |
 | `queued` | `assignee_gone` | `waiting` | Guild, when no leader can route the work item again |
 | `queued` | `limit_reached` | `waiting` | Guild |
 | `working` | `submit` | `completed` | The holder, with the current fence |

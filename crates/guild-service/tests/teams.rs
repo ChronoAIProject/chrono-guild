@@ -164,9 +164,6 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	assert_eq!(code(office.worker(0).create_department(id, &sales, &random()).await), Some(ErrorCode::PersonRequired));
 	let watched = team("Watched", vec![vera_id]);
 	assert_eq!(code(alice.create_department(id, &watched, &random()).await), Some(ErrorCode::InvalidRequest));
-	// A leader cannot route work yet, so nobody can choose that.
-	let led = CreateDepartment { routing: Routing::Leader, ..sales.clone() };
-	assert_eq!(code(alice.create_department(id, &led, &random()).await), Some(ErrorCode::InvalidRequest));
 	let sales = founded(&office, &sales).await?;
 
 	let change = |change: UpdateDepartment, revision: Revision| {
@@ -468,7 +465,12 @@ async fn work_that_a_department_cannot_do_reaches_a_person() -> Outcome {
 		agent.description = "Still away".into();
 	})
 	.await?;
-	assert_eq!(stopped(&office, &item).await?, StopReason::Unclaimed);
+	// Its leader is the agent that is away, so the escalation contact must find someone.
+	assert_eq!(read(&office, &item).await?.holds, [Hold::Unrouted]);
+	let query = AskQuery { work_item_id: Some(item.id.clone()), ..Default::default() };
+	let asks = alice.list_asks(id, &query).await?.items;
+	assert_eq!((asks.len(), &asks[0].to), (1, &Party::Member(office.workspace.escalation_contact.clone())));
+	assert_eq!(asks[0].body, AskBody::Routing { declined_reason: None, unclaimed: true });
 
 	// While its agents are only busy, the time does not run.
 	register(&office, "w0", "alice", paused(AgentState::Active)).await?;

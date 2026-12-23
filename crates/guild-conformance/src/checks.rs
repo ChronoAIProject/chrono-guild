@@ -80,6 +80,7 @@ checks! {
 	inbox_and_audit
 	reviews
 	departments_and_projects
+	a_leader_routes
 	a_workspace_changes
 	a_limit_on_a_period
 	nyxid_events
@@ -1360,6 +1361,59 @@ async fn reviews(kit: Arc<Kit>) -> Outcome {
 	reviewer.answer_ask(id, &open(2).await?, &approve, &key()).await?;
 	let end = office.person().get_work_item(id, item.id.as_str()).await?;
 	ensure!(end.status == Status::Completed, "after the approval it is {:?}", end.status);
+	Ok(())
+}
+
+async fn a_leader_routes(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person, leader) = (&office.workspace.id, office.person(), office.worker());
+	let second = office.desk.hire("second", &kit.person.0).await?;
+	let wanted = CreateDepartment {
+		name: "Research".into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: Party::Agent(office.agent.id.clone()),
+		members: vec![Party::Agent(second.id.clone())],
+		routing: Routing::Leader,
+		max_concurrent_runs: None,
+		limits: Limits::default(),
+		extensions: Default::default(),
+	};
+	let department = person.create_department(id, &wanted, &key()).await?;
+	let task = CreateWorkItem {
+		assignee: Some(Assignee::Department(department.id.clone())),
+		review: ReviewPolicy::Leader,
+		..office.task()
+	};
+	let item = person.create_work_item(id, &task, &key()).await?;
+	ensure!(item.holds == [Hold::Unrouted], "nobody chose a worker, and the holds are {:?}", item.holds);
+	let open = async || {
+		let query = AskQuery { work_item_id: Some(item.id.clone()), state: Some(AskState::Open), ..Default::default() };
+		let ask = person.list_asks(id, &query).await?.items.pop().context("the leader was not asked")?;
+		ensure!(ask.to == Party::Agent(office.agent.id.clone()), "someone else was asked: {ask:?}");
+		anyhow::Ok(ask)
+	};
+	let name = |note: &str| AnswerAsk {
+		answer: Answer::Routing { assignee: Party::Agent(second.id.clone()), note: note.into() },
+		usage: None,
+	};
+	leader.answer_ask(id, &open().await?.id, &name("First"), &key()).await?;
+	let worker = office.desk.client.as_agent(&second.id);
+	let no = Decline { reason: "Too long".into() };
+	let back = worker.decline_work_item(id, &item.id, &no, &key()).await?;
+	ensure!(back.status == Status::Queued && back.returns == 1, "it did not go back: {back:?}");
+	let ask = open().await?;
+	let AskBody::Routing { declined_reason, .. } = &ask.body else { bail!("the ask is {:?}", ask.body) };
+	ensure!(declined_reason.as_deref() == Some("Too long"), "the leader does not see why");
+	leader.answer_ask(id, &ask.id, &name("Again"), &key()).await?;
+	let held = Held::from(&worker.claim_work_item(id, &item.id, &claim(), &key()).await?);
+	worker.submit_run(&held, &submit("Done"), &key()).await?;
+	let ask = open().await?;
+	ensure!(matches!(ask.body, AskBody::Review { .. }), "the leader does not review: {:?}", ask.body);
+	let good = Answer::Review { verdict: Verdict::Approve, feedback: String::new() };
+	leader.answer_ask(id, &ask.id, &AnswerAsk { answer: good, usage: None }, &key()).await?;
+	let done = person.get_work_item(id, item.id.as_str()).await?;
+	ensure!(done.status == Status::Completed, "after the review it is {:?}", done.status);
 	Ok(())
 }
 

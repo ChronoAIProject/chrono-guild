@@ -10,7 +10,7 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	org::{forbidden, next},
 	store::Query,
-	work::{clean_address, not_built},
+	work::clean_address,
 };
 
 const DEFAULT_CONCURRENT_RUNS: u32 = 10;
@@ -256,11 +256,6 @@ impl Cx<'_> {
 	}
 }
 
-/// Without a leader who can route yet, work in such a department would wait for ever.
-fn known(routing: Routing) -> Result<(), Fault> {
-	if routing == Routing::Open { Ok(()) } else { Err(not_built("departments with `leader` routing")) }
-}
-
 pub fn frozen(state: Lifecycle, wanted: Option<Lifecycle>, what: &str) -> Result<(), Fault> {
 	if state == Lifecycle::Archived && wanted != Some(Lifecycle::Active) {
 		return Err(refuse(ErrorCode::InvalidState, format!("The {what} is archived.")).current(state));
@@ -298,7 +293,6 @@ pub async fn create_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.enter_as(Role::Admin).await?;
 	let wanted: CreateDepartment = cx.body()?;
 	cx.open_workspace()?;
-	known(wanted.routing)?;
 	cx.free_name::<DepartmentDoc>(&wanted.name, "department").await?;
 	let members = cx.crew(&wanted.leader, wanted.members).await?;
 	let department = Department {
@@ -329,9 +323,6 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let old = &mut doc.department;
 	cx.if_match(old.revision)?;
 	frozen(old.state, wanted.state, "department")?;
-	if let Some(routing) = wanted.routing {
-		known(routing)?;
-	}
 	if let Some(name) = wanted.name.as_ref().filter(|name| **name != old.name) {
 		cx.free_name::<DepartmentDoc>(name, "department").await?;
 	}
@@ -356,6 +347,9 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.changed_fields.extend(fields.iter().map(|f| (*f).to_owned()));
 		cx.department_changed(&doc.department, &fields).await?;
 		cx.recheck_queue_of(id.as_str()).await?;
+		if fields.contains(&"leader") || fields.contains(&"routing") {
+			cx.new_leader(&doc.department).await?;
+		}
 		if fields.contains(&"limits") {
 			// Its limits also hold for whatever is below its work.
 			let filed: Vec<ItemDoc> = cx.tx.find(Query::default().is("department", id.as_str()).is("open", 1)).await?;

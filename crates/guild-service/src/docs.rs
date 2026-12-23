@@ -195,6 +195,12 @@ pub struct ItemDoc {
 	pub short_waits: u32,
 	/// Its assignee went away. Someone must be told instead of letting it wait.
 	pub assignee_gone: bool,
+	/// Why the leader of its department must choose who does it, also where routing is `open`.
+	#[serde(default)]
+	pub back: Option<Back>,
+	/// The open ask that says who does it.
+	#[serde(default)]
+	pub route_ask: Option<AskId>,
 	/// Who gave it to its assignee. A department looks at the `access` of its agents with this.
 	#[serde(default)]
 	pub given_by: Option<Actor>,
@@ -223,6 +229,14 @@ pub struct ItemDoc {
 	pub agent_blockers: BTreeSet<String>,
 	/// What each holder last saved, by its id.
 	pub continuations: BTreeMap<String, String>,
+}
+
+/// How a work item came back to its department.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Back {
+	pub declined_reason: Option<String>,
+	/// Nobody took it, or whoever had it is gone.
+	pub unclaimed: bool,
 }
 
 impl ItemDoc {

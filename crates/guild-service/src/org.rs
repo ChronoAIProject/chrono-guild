@@ -95,11 +95,15 @@ impl Cx<'_> {
 	async fn orphan(&mut self, assignee: &str, why: &str) -> Result<(), Fault> {
 		let items: Vec<ItemDoc> = self.tx.find(Query::default().is("assignee", assignee).is("open", 1)).await?;
 		for mut item in items {
-			item.item.assignee = None;
-			item.assignee_gone = true;
+			item.item.assignee = self.department_for(&item.item).await?;
+			if item.item.assignee.is_some() {
+				item.back = Some(Back { declined_reason: None, unclaimed: true });
+			} else {
+				item.assignee_gone = true;
+			}
 			if item.item.run_id.is_some() {
 				self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
-				// It goes to a person at once, so the wait of a normal return does not apply.
+				// It goes to a leader or a person at once, so the wait of a normal return does not apply.
 				item.item.returns += 1;
 				self.go(&mut item, Cause::Restart, Some(why.to_owned())).await?;
 			} else {

@@ -44,7 +44,7 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			return Err(refuse(ErrorCode::InvalidState, why).current(doc.item.status));
 		}
 		let originator = doc.item.originator.clone();
-		cx.check_review(&who, &originator, review, Some(&doc)).await?;
+		cx.check_review(&who, &originator, review, Some(&doc), doc.item.department_id.is_some()).await?;
 	}
 	if let Some(Some(id)) = &wanted.project_id {
 		cx.open_project(id, "/project_id").await?;
@@ -91,8 +91,8 @@ pub async fn start_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn shelve_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let mut doc = cx.visible_item(&who).await?;
-	if !matches!(who, Who::Member(_)) {
-		return Err(forbidden("Only the originator or an admin may do this."));
+	if !matches!(who, Who::Member(_)) && !cx.leads(&who, &doc.item).await? {
+		return Err(forbidden("Only the originator, the leader or an admin may do this."));
 	}
 	cx.may_plan(&who, &doc).await?;
 	cx.go(&mut doc, Cause::Shelve, None).await?;
@@ -111,7 +111,10 @@ pub async fn decline_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if assignee.is_none() || who.party() != assignee {
 		return Err(forbidden("Only the assignee may decline."));
 	}
-	cx.stop(&mut doc, Cause::Declined, StopReason::Declined, Some(wanted.reason)).await?;
+	if doc.item.status != Status::Queued {
+		return Err(refuse(ErrorCode::InvalidState, "Only queued work can be declined.").current(doc.item.status));
+	}
+	cx.send_back(&mut doc, Back { declined_reason: Some(wanted.reason), unclaimed: false }).await?;
 	cx.item_reply(200, &who, &doc.item.id).await
 }
 

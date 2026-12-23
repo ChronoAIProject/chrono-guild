@@ -38,12 +38,6 @@ fn retry_delay_seconds(attempts: u32) -> i64 {
 	}
 }
 
-/// What the current build does not do yet. A caller learns it at once, instead of from work that
-/// silently behaves differently.
-pub fn not_built(what: &str) -> Fault {
-	Fault::field("", format!("This build serves the core set only. It has no {what} yet."))
-}
-
 /// How many work items one look for a loop may read.
 const MAX_CHAIN: usize = 1000;
 
@@ -259,6 +253,7 @@ impl Cx<'_> {
 		doc.candidates.clear();
 		doc.wake_ms = None;
 		doc.offered_since_ms = None;
+		self.withdraw_route(doc).await?;
 		let failure_code =
 			run.as_ref().and_then(|r| r.failure.clone()).or_else(|| doc.item.failure.clone()).map(|f| f.code);
 		let moved = WorkMoved {
@@ -433,8 +428,10 @@ impl Cx<'_> {
 		if full {
 			holds.push(Hold::Capacity);
 		}
+		let led = self.led(doc).await?;
 		match &doc.item.assignee {
 			None => holds.push(Hold::Unrouted),
+			Some(Assignee::Department(_)) if led.is_some() => holds.push(Hold::Unrouted),
 			Some(Assignee::Department(_)) if full => {}
 			Some(Assignee::Department(id)) => {
 				let takers = self.takers(doc, id, teams).await?;
@@ -469,7 +466,7 @@ impl Cx<'_> {
 			let outages = crate::outage::read(self).await?;
 			unclaimed_until += outages.total_ms() - doc.outages_before_ms;
 			if unclaimed_until <= now && outages.steady() {
-				return self.stop(doc, Cause::Unclaimed, StopReason::Unclaimed, None).await;
+				return self.send_back(doc, Back { declined_reason: None, unclaimed: true }).await;
 			}
 		}
 		let look_again = now + REPEAT_OFFER_MS.min(unclaimed_after);
@@ -488,6 +485,10 @@ impl Cx<'_> {
 			let again = if offer { look_again } else { doc.wake_ms.unwrap_or(look_again) };
 			Some(if runs_out && unclaimed_until > now { unclaimed_until.min(again) } else { again })
 		};
+		let waits = holds.iter().any(|hold| matches!(hold, Hold::Blocked | Hold::NotBefore | Hold::Limit));
+		if let Some(id) = led.filter(|_| !waits && doc.route_ask.is_none()) {
+			self.ask_for_worker(doc, &id).await?;
+		}
 		if !changed && wake == doc.wake_ms {
 			return Ok(());
 		}
@@ -507,6 +508,13 @@ impl Cx<'_> {
 		self.tx.put(doc).await
 	}
 
+	/// The department whose leader must say who does the work.
+	async fn led(&mut self, doc: &ItemDoc) -> Result<Option<DepartmentId>, Fault> {
+		let Some(Assignee::Department(id)) = &doc.item.assignee else { return Ok(None) };
+		let led = doc.back.is_some() || self.department(id).await?.department.routing == Routing::Leader;
+		Ok(led.then(|| id.clone()))
+	}
+
 	/// Stops the work item and asks a person. The active run, if any, has already ended.
 	pub async fn stop(
 		&mut self,
@@ -515,8 +523,11 @@ impl Cx<'_> {
 		reason: StopReason,
 		detail: Option<String>,
 	) -> Result<(), Fault> {
-		let originator = self.member(&doc.item.originator).await?.filter(|m| m.active && m.role >= Role::Member);
-		let to = originator.map_or_else(|| self.workspace().workspace.escalation_contact.clone(), |m| m.id);
+		let mut person = self.leading_person(&doc.item).await?;
+		if person.is_none() {
+			person = self.member(&doc.item.originator).await?.filter(|m| m.active && m.role >= Role::Member);
+		}
+		let to = person.map_or_else(|| self.workspace().workspace.escalation_contact.clone(), |m| m.id);
 		let mut options = vec![Choice::Reassign, Choice::Cancel];
 		if reason != StopReason::AssigneeGone {
 			options.insert(0, Choice::Continue);
@@ -524,25 +535,8 @@ impl Cx<'_> {
 		if doc.item.result.is_some() {
 			options.push(Choice::Accept);
 		}
-		let ask = Ask {
-			id: self.id(),
-			revision: Revision(1),
-			work_item_id: doc.item.id.clone(),
-			from: Actor::System,
-			to: Party::Member(to),
-			body: AskBody::Decision { reason, options, detail },
-			state: AskState::Open,
-			answer: None,
-			answered_by: None,
-			escalates_at: None,
-			escalated_from: None,
-			created_at: self.time(),
-			answered_at: None,
-		};
-		self.tx
-			.put(&AskDoc { workspace_id: self.workspace_id(), ask: ask.clone(), line: None, outages_before_ms: 0 })
-			.await?;
-		self.emit_about(doc, EventBody::AskCreated(ask_changed(&ask))).await?;
+		let body = AskBody::Decision { reason, options, detail };
+		let ask = self.put_ask(doc, Party::Member(to), body, None).await?;
 		doc.item.waiting_for = Some(WaitFor::Decision { ask_id: ask.id });
 		if reason == StopReason::SpendPerRoot {
 			self.hold_tree(doc).await?;
@@ -713,7 +707,17 @@ impl Cx<'_> {
 
 	/// Whether existing work can go to this assignee.
 	async fn may_give(&mut self, who: &Who, doc: &ItemDoc, assignee: &Assignee) -> Result<(), Fault> {
-		self.check_assignee(who, &doc.item.originator, assignee).await?;
+		self.may_give_as(who, doc, assignee, "/assignee/id").await
+	}
+
+	pub async fn may_give_as(
+		&mut self,
+		who: &Who,
+		doc: &ItemDoc,
+		assignee: &Assignee,
+		field: &str,
+	) -> Result<(), Fault> {
+		self.check_party(who, &doc.item.originator, assignee, field).await?;
 		self.not_the_reviewer(assignee, &doc.item.review, doc.item.parent_id.as_ref()).await
 	}
 
@@ -1030,7 +1034,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.check_assignee(&who, &originator, assignee).await?;
 		cx.not_the_reviewer(assignee, &wanted.review, wanted.parent_id.as_ref()).await?;
 	}
-	cx.check_review(&who, &originator, &wanted.review, None).await?;
+	cx.check_review(&who, &originator, &wanted.review, None, department_id.is_some()).await?;
 	if let Some(parent) = &parent {
 		if parent.item.status.is_terminal() {
 			return Err(refuse(ErrorCode::InvalidState, "The parent is closed.").current(parent.item.status));
@@ -1132,7 +1136,10 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Who::Agent(..) => item.blocked_by.iter().map(ToString::to_string).collect(),
 		_ => Default::default(),
 	};
-	let involved = item.assignee.iter().map(|a| assignee_id(a).to_owned()).collect();
+	let mut involved: BTreeSet<String> = item.assignee.iter().map(|a| assignee_id(a).to_owned()).collect();
+	if let Some(leader) = cx.leader_of(&item).await? {
+		involved.insert(party_id(&leader).to_owned());
+	}
 	let doc = ItemDoc {
 		item,
 		offer: 0,
@@ -1145,6 +1152,8 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		paused_ms: 0,
 		short_waits: 0,
 		assignee_gone: false,
+		back: None,
+		route_ask: None,
 		given_by: Some(who.actor()),
 		passes: Default::default(),
 		spend_notices: 0,
@@ -1261,9 +1270,10 @@ pub async fn close_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 impl Cx<'_> {
-	/// The originator, an admin, or the agent that holds the parent and says so in `Acting-Run`.
+	/// The originator, the leader, an admin, or the agent that holds the parent and says so in `Acting-Run`.
 	pub async fn may_plan(&mut self, who: &Who, doc: &ItemDoc) -> Result<(), Fault> {
 		let allowed = match who {
+			_ if self.leads(who, &doc.item).await? => true,
 			Who::Member(member) => member.role >= Role::Admin || member.id == doc.item.originator,
 			Who::Agent(agent, _) => {
 				let parent = self.acting(agent).await?;
@@ -1276,7 +1286,7 @@ impl Cx<'_> {
 		if allowed {
 			return Ok(());
 		}
-		Err(forbidden("Only the originator, an admin or the holder of the parent may do this."))
+		Err(forbidden("Only the originator, the leader, an admin or the holder of the parent may do this."))
 	}
 
 	pub fn need_person(&self) -> Result<(), Fault> {
@@ -1295,7 +1305,7 @@ impl Cx<'_> {
 	}
 
 	/// Gives the work item to someone and queues it at once.
-	async fn give(&mut self, doc: &mut ItemDoc, assignee: Option<Assignee>, note: String) -> Result<(), Fault> {
+	pub async fn give(&mut self, doc: &mut ItemDoc, assignee: Option<Assignee>, note: String) -> Result<(), Fault> {
 		if doc.item.run_id.is_some() {
 			self.end_run(doc, RunState::Revoked, |_| {}).await?;
 		}
@@ -1312,6 +1322,8 @@ impl Cx<'_> {
 	pub async fn set_assignee(&mut self, doc: &mut ItemDoc, assignee: Option<Assignee>) -> Result<bool, Fault> {
 		doc.involved.extend(assignee.iter().map(|a| assignee_id(a).to_owned()));
 		doc.assignee_gone = false;
+		doc.back = None;
+		self.withdraw_route(doc).await?;
 		doc.given_by = Some(self.actor.clone());
 		let to = match &assignee {
 			Some(Assignee::Department(id)) if doc.item.department_id.as_ref() != Some(id) => Some(id.clone()),
@@ -1319,6 +1331,10 @@ impl Cx<'_> {
 		};
 		doc.item.assignee = assignee;
 		let moved = to.is_some();
+		if let Some(id) = &to {
+			let leader = self.department(id).await?.department.leader;
+			doc.involved.insert(party_id(&leader).to_owned());
+		}
 		if moved && let Some(left) = std::mem::replace(&mut doc.item.department_id, to) {
 			// It may have taken a place there.
 			self.recheck_queue_of(left.as_str()).await?;
@@ -1396,7 +1412,11 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			Answer::Decision { choice: Choice::Reassign, assignee: wanted.assignee.clone(), note: wanted.note.clone() };
 		cx.decide(&mut doc, ask, answer, member).await?;
 	}
-	cx.give(&mut doc, wanted.assignee, wanted.note).await?;
+	let assignee = match wanted.assignee {
+		Some(assignee) => Some(assignee),
+		None => cx.department_for(&doc.item).await?,
+	};
+	cx.give(&mut doc, assignee, wanted.note).await?;
 	cx.item_reply(200, &who, &doc.item.id).await
 }
 
@@ -1432,7 +1452,11 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			let ask = cx.answer_review(&mut doc, ask, wanted.answer, wanted.usage).await?;
 			return Reply::json(200, &ask);
 		}
-		_ => return Err(not_built("departments")),
+		AskBody::Routing { .. } => {
+			let ask = cx.answer_route(&who, &mut doc, ask, wanted.answer, wanted.usage).await?;
+			return Reply::json(200, &ask);
+		}
+		AskBody::Unknown => return Err(Fault::Internal("the ask has no known kind".into())),
 	};
 	let Who::Member(member) = &who else { return Err(Fault::Internal("a decision is put to a person".into())) };
 	let Answer::Decision { choice, assignee, note } = wanted.answer.clone() else {

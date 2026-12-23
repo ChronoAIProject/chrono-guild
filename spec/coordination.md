@@ -14,6 +14,8 @@ This page says how work finds a worker, and when Guild stops it.
 
 `max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run.
 
+**When a leader is asked.** Guild asks as soon as nothing but the choice, or the lack of a free place, holds the work item. The answer can name an agent or person of any department. If the leader is a paused or disconnected agent, has left, or may not be started for this work, the escalation contact is asked. An agent that does not answer within an hour loses the ask to the escalation contact too. The ask is withdrawn when someone else assigns, shelves or closes the work item. A new leader is asked instead of the old one. `assignWorkItem` without an assignee gives the work back to its department.
+
 A work item is in the department that `department_id` names, or in the one it is assigned to. It stays there when one agent or person of any department gets it, and takes a place there while it runs. A child is in no department unless its creator names one, but the limits of its ancestors' departments hold for it.
 
 An archived workspace takes no new work, department or project. What it has goes on, and the only change it accepts is one that sets `state` to `active`. An archived department takes no new work. What runs there goes on. Work that is queued for it waits for a decision with the reason `assignee_gone`.
@@ -32,6 +34,8 @@ So a coworker's agent cannot reach your private agent through work that you once
 ### When nobody takes it
 
 Guild repeats an unclaimed offer to agents every 5 minutes, and at once when another candidate becomes able to claim. If only agents could take it and `max_unclaimed_seconds` pass, the offer has failed. The time also runs while every agent that could take it is paused or switched off, or while a department has nobody who may. It does not run while one of them is at its limit. A leader is asked to route the work item again. Without a leader, it waits for a decision with the reason `unclaimed`.
+
+Every department has a leader, also one with `open` routing. So a leader is there whenever the work item is in an active department. Each return to the leader counts toward `max_returns`, except when an assignee went away before it began.
 
 An assignee may decline. With a leader, the work item goes back for routing with the reason. Without one, it waits for a decision that shows the reason.
 
@@ -110,7 +114,7 @@ A report is never refused because of a limit. A finished result that goes over a
 
 **A limit on a period.** These are runs and spend in each `period_seconds`. When one is used up, every work item under it is held with `limit`. A root's spend limit holds the queued work under that root in the same way. Guild sends one `limit.reached` event and one inbox entry, not one for each work item. Work continues when the period has room or someone raises the limit. If the limit is spend, the run that reported the excess also ends and waits for a decision. When a person chooses `continue`, that work item may go on to twice the limit. All others stay held.
 
-- **What counts.** Each run that starts, by an agent or a person, and each ask to an agent count as one. So does an ask to review a result, but Guild never refuses that one, so that finished work does not wait for the period. Spend counts when it is reported.
+- **What counts.** Each run that starts, by an agent or a person, and each ask to an agent count as one. An ask to choose a worker waits until the period has room. So does an ask to review a result, but Guild never refuses that one, so that finished work does not wait for the period. Spend counts when it is reported.
 - **Where it counts.** In the workspace, in the department of the work item and those of its ancestors, and in each of these work items that has a period limit of its own.
 - **No window has more.** Guild counts in 60 parts of the period, of at least one second each, and a part counts until all of it is over. So room can come back later than expected, by one part at most.
 - **When a limit changes.** A new limit acts for the next claim. Held work goes on, or queued work is held, within seconds. Nobody gets an event because a limit was lowered below what is already used. A longer `period_seconds` counts only what the old period still held. Work that already waits for a decision keeps waiting for it.
