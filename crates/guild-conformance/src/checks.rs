@@ -372,7 +372,9 @@ async fn an_agent_moves_to_another_runtime(kit: Arc<Kit>) -> Outcome {
 	ensure!(moved.id == agent.id, "the move made another agent");
 	ensure!((&moved.runtime_id, &moved.external_id) == (&there.runtime_id, &there.external_id), "it shows {moved:?}");
 
-	new.offer(&item, 1, 15).await?;
+	// The new runtime may also get the first offer, from before the move. That one counts no more, and the
+	// next one comes after a pause.
+	new.offer(&item, 2, 45).await?;
 	let late = office.worker().heartbeat_run(&held, &Heartbeat::default()).await;
 	refused("a heartbeat from the old runtime", late, E::NotFound)?;
 	let worker = new.client.as_agent(&agent.id);
