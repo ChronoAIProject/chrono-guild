@@ -59,6 +59,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - An agent can sign in with its own NyxID agent key. `putAgentKey` and `removeAgentKey` are served, and [the worker protocol](spec/workers.md#connect) has the rules
 - A run can go on while MongoDB is away. A heartbeat with `Prefer: respond-async` can get `202` with a `Confirmation`, which stores nothing. In Rust this is `keep_run`. It is off until [`GUILD_VALKEY_COPIES`](docs/deployment.md#let-runs-go-on-while-mongodb-is-away) is set
 - An event from NyxID takes effect at once, also while MongoDB is away
+- When many workers claim one work item at once, those who lose get `not_claimable` quickly. On a busy machine, the last ones could get `unavailable` after 10 seconds
 
 ## 1.0.0-draft.2
 

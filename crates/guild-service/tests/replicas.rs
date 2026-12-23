@@ -55,6 +55,33 @@ async fn many_claims_through_both_replicas_give_one_run() -> Outcome {
 	guild.clean().await
 }
 
+/// The database is so slow that the last one would wait too long if they looked one after the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn those_who_lose_a_claim_do_not_wait_for_each_other() -> Outcome {
+	let line = Line::to(mongodb_port()).await?;
+	let mut guild = Guild::start(0).await?;
+	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
+	guild.add().await?;
+	guild.add().await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 50).await?;
+	let item = office.assign(0).await?;
+	line.slow(Duration::from_millis(50));
+	let mut claims = JoinSet::new();
+	for _ in 0..20 {
+		let (worker, workspace, id) = (office.worker(0), office.workspace.id.clone(), item.id.clone());
+		claims.spawn(async move { worker.claim_work_item(&workspace, &id, &claim(None), &random()).await });
+	}
+	let (won, lost): (Vec<_>, Vec<_>) = claims.join_all().await.into_iter().partition(Result::is_ok);
+	line.slow(Duration::ZERO);
+	assert_eq!(won.len(), 1);
+	for refusal in lost {
+		let refusal = refusal.unwrap_err();
+		assert_eq!(refusal.code(), Some(ErrorCode::NotClaimable), "{refusal}");
+	}
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_never_holds_more_than_its_limit() -> Outcome {
 	let guild = Guild::start(2).await?;

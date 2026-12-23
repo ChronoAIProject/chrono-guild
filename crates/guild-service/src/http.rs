@@ -21,6 +21,7 @@ use guild_contract::{
 	operation::{Access, Method, OPERATIONS, Operation, Output, Repeat},
 	work::{Confirmation, RunState},
 };
+use tokio::sync::{MutexGuard, RwLockWriteGuard};
 
 use crate::{
 	app::Shared,
@@ -447,11 +448,13 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 		// A heartbeat seldom touches what others write, so it goes ahead of the queue once.
 		let queues = operation.method != Method::Get && (operation.id != "heartbeatRun" || wait > FIRST_WAIT);
 		if let Some(workspace) = call.path.get("workspace_id").filter(|_| queues && turn.is_none()) {
-			let in_time = tokio::time::timeout_at(gives_up.into(), app.turns.take(workspace)).await;
-			turn = Some(in_time.map_err(|_| unavailable("Too many changes are waiting. Try again."))?);
+			let in_time = tokio::time::timeout_at(gives_up.into(), take_turn(app, call, workspace)).await;
+			turn = in_time.map_err(|_| unavailable("Too many changes are waiting. Try again."))?;
 		}
-		let lost_before = queues && wait > FIRST_WAIT;
-		match attempt(app, call, replay.as_ref(), lost_before, &mut ends).await {
+		// A claim that lost once has most often lost its work item, and to see that it need not hold anything.
+		let small_loss = if operation.id == "claimWorkItem" { FIRST_WAIT * 2 } else { FIRST_WAIT };
+		let lost_before = turn.is_some() && wait > small_loss;
+		match attempt(app, call, replay.as_ref(), lost_before, &mut ends, &mut turn).await {
 			Err(Fault::Conflict | Fault::Unreachable) if Instant::now() < gives_up => {
 				let jitter = u64::from(random::<1>()[0]) * wait.as_micros() as u64 / 255;
 				tokio::time::sleep(Duration::from_micros(jitter)).await;
@@ -474,6 +477,22 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 			Ok(reply) => return Ok(reply),
 		}
 	}
+}
+
+/// A place in the queue of a workspace. A claim also goes first for its work item.
+struct Turn<'a> {
+	_lead: Option<RwLockWriteGuard<'a, ()>>,
+	_place: MutexGuard<'a, ()>,
+}
+
+/// None for a claim that waited for another one of the same work item. Most often it only has to see that
+/// the item is gone, and for that it needs no place in the queue.
+async fn take_turn<'a>(app: &'a Shared, call: &Call, workspace: &str) -> Option<Turn<'a>> {
+	let lead = match call.path.get("work_item_id").filter(|_| call.operation.id == "claimWorkItem") {
+		Some(item) => Some(app.turns.lead(item).await?),
+		None => None,
+	};
+	Some(Turn { _lead: lead, _place: app.turns.take(workspace).await })
 }
 
 struct ReplayKey {
@@ -519,6 +538,7 @@ async fn attempt(
 	replay: Option<&ReplayKey>,
 	lost_before: bool,
 	ends: &mut Vec<String>,
+	turn: &mut Option<Turn<'_>>,
 ) -> Result<Reply, Fault> {
 	let held = call.path.get("workspace_id").filter(|_| lost_before);
 	let mut held: Vec<Key> = held.map(|id| (WorkspaceDoc::NAME, id.clone())).into_iter().collect();
@@ -555,6 +575,8 @@ async fn attempt(
 		}
 		Err(Fault::Refused(refusal)) if refusal.code.status() < 429 => {
 			drop(cx);
+			// What follows touches nothing that others write.
+			*turn = None;
 			let needs_person = refusal.code == ErrorCode::PersonRequired;
 			let problem = refusal.problem(&call.request_id);
 			let body = serde_json::to_string(&problem).map_err(Fault::internal)?;

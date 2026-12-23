@@ -19,6 +19,8 @@ A database with members in several zones needs longer for each commit, so its li
 
 These writes were all small. A claim is larger when its agent has hundreds of queued work items, and the first to commit wins. So small writes on the other replica made such a claim lose every time, and after 10 seconds it was refused. Now a request that has lost once takes the workspace document first, and the others wait for it. Heartbeats do not write that document, and one that came often enough won against everyone who wanted to end its run. So the request then takes the runs that it ends as well. If its replica dies at that moment, the workspace waits until MongoDB ends the transaction. That is why we recommend a `transactionLifetimeLimitSeconds` of 10.
 
+Many workers can claim one work item at the same moment. When they all waited in that line, each loser held its place while it looked and while its refusal was stored. On a busy machine, the last one was told after 10 seconds that Guild is unavailable. Now one claim for each work item goes on in the line of a replica. The others wait only for its answer, and then they all look at the same time, outside the line. We also tried to let every claim try once without the line. That made it worse on a machine with little processor time, because all of them did the work of a winner first.
+
 A receiver that is slow for one workspace delays its own later events there. It does not delay other workspaces.
 
 **Alternatives.** An order for each work item allows more writes at once, but a subscriber would need a position for each work item, and events about departments and agents would have no place in it. Timestamps cannot give an order that is safe to continue from.
