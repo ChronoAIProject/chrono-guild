@@ -127,6 +127,10 @@ impl Mongo {
 		Ok(())
 	}
 
+	pub async fn close(&self) {
+		self.client.clone().shutdown().await;
+	}
+
 	pub async fn begin(&self) -> Result<MongoTx, Fault> {
 		let mut session = self.client.start_session().await.map_err(fault)?;
 		session

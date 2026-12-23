@@ -130,7 +130,7 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 async fn run(app: Shared, listener: TcpListener) -> Result<(), Failure> {
 	let (served, last_request) = oneshot::channel();
 	let worker = tokio::spawn(background::work(app.clone(), last_request));
-	let stop = app.clone();
+	let (stop, store) = (app.clone(), app.store.clone());
 	let server = axum::serve(listener, http::router(app)).with_graceful_shutdown(async move {
 		stop_signal().await;
 		tracing::info!("draining");
@@ -139,6 +139,9 @@ async fn run(app: Shared, listener: TcpListener) -> Result<(), Failure> {
 	server.await?;
 	let _ = served.send(());
 	let _ = tokio::time::timeout(Duration::from_secs(12), worker).await;
+	if tokio::time::timeout(Duration::from_secs(3), store.close()).await.is_err() {
+		tracing::warn!("a transaction may stay open for a minute");
+	}
 	Ok(())
 }
 

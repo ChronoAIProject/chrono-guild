@@ -10,7 +10,7 @@ use std::{
 	process::Stdio,
 	sync::{
 		Arc, Mutex, OnceLock,
-		atomic::{AtomicBool, AtomicUsize, Ordering},
+		atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 	},
 	time::Duration,
 };
@@ -161,6 +161,7 @@ pub struct Line {
 	open: tokio::sync::watch::Sender<bool>,
 	held: tokio::sync::watch::Sender<Stall>,
 	opened: Arc<AtomicUsize>,
+	late_ms: Arc<AtomicU64>,
 }
 
 impl Line {
@@ -171,12 +172,13 @@ impl Line {
 			open: tokio::sync::watch::Sender::new(true),
 			held: tokio::sync::watch::Sender::new(Stall::Nothing),
 			opened: Arc::default(),
+			late_ms: Arc::default(),
 		};
-		let Self { open, held, opened, .. } = line.clone();
+		let Self { open, held, opened, late_ms, .. } = line.clone();
 		tokio::spawn(async move {
 			while let Ok((here, _)) = listener.accept().await {
 				let this = opened.fetch_add(1, Ordering::Relaxed);
-				let (mut open, held) = (open.subscribe(), held.clone());
+				let (mut open, held, late_ms) = (open.subscribe(), held.clone(), late_ms.clone());
 				tokio::spawn(async move {
 					if !*open.borrow() {
 						return;
@@ -184,8 +186,8 @@ impl Line {
 					let Ok(there) = tokio::net::TcpStream::connect(("127.0.0.1", server)).await else { return };
 					let ((from_here, to_here), (from_there, to_there)) = (here.into_split(), there.into_split());
 					tokio::select! {
-						_ = carry(from_here, to_there, held.subscribe(), this) => {}
-						_ = carry(from_there, to_here, held.subscribe(), this) => {}
+						_ = carry(from_here, to_there, held.subscribe(), this, &late_ms) => {}
+						_ = carry(from_there, to_here, held.subscribe(), this, &late_ms) => {}
 						_ = open.wait_for(|open| !open) => {}
 					}
 				});
@@ -203,6 +205,11 @@ impl Line {
 		self.held.send_replace(held);
 	}
 
+	/// Everything arrives this much later, in both directions.
+	pub fn slow(&self, by: Duration) {
+		self.late_ms.store(by.as_millis() as u64, Ordering::Relaxed);
+	}
+
 	/// Holds the connections that are open now.
 	pub fn hold_open(&self) {
 		self.hold(Stall::Before(self.opened.load(Ordering::Relaxed)));
@@ -214,6 +221,7 @@ async fn carry(
 	mut to: tokio::net::tcp::OwnedWriteHalf,
 	mut held: tokio::sync::watch::Receiver<Stall>,
 	this: usize,
+	late_ms: &AtomicU64,
 ) -> Outcome {
 	let mut bytes = vec![0; 1 << 16];
 	loop {
@@ -222,6 +230,7 @@ async fn carry(
 		if count == 0 {
 			return Ok(());
 		}
+		tokio::time::sleep(Duration::from_millis(late_ms.load(Ordering::Relaxed))).await;
 		to.write_all(&bytes[..count]).await?;
 	}
 }

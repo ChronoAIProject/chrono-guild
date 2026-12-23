@@ -187,6 +187,14 @@ impl Store {
 		Ok(Self::Mongo(mongo::Mongo::connect(url, database, ring).await?))
 	}
 
+	/// Waits until every transaction has ended, also those that were given up. MongoDB keeps what an open one
+	/// wrote locked for up to a minute, and nobody else can write it then. Nothing works after this.
+	pub async fn close(&self) {
+		if let Self::Mongo(store) = self {
+			store.close().await;
+		}
+	}
+
 	pub async fn begin(&self) -> Result<Tx, Fault> {
 		let backend = match self {
 			Self::Memory(store) => Backend::Memory(store.begin().await),

@@ -228,6 +228,71 @@ async fn a_crashed_replica_does_not_put_off_the_deletion() -> Outcome {
 	guild.clean().await
 }
 
+/// MongoDB keeps what an open transaction wrote locked for a while, and nobody can seek then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_that_stops_in_a_deletion_leaves_nothing_locked() -> Outcome {
+	let stops = futures_util::future::try_join_all((0..5).map(|_| stop_in_a_deletion())).await?;
+	let stops = stops.into_iter().filter(|stopped| *stopped).count();
+	assert!(stops > 0, "no replica stopped at the right moment");
+	Ok(())
+}
+
+/// Returns whether the replica stopped between the deletion of an event and its commit.
+async fn stop_in_a_deletion() -> Outcome<bool> {
+	// Without Valkey, every replica looks at every workspace.
+	let mut guild = Guild::with(1, vec![("GUILD_VALKEY_URL", String::new())]).await?;
+	let office = open(&guild).await?;
+	skip_to(&office, newest(&guild).await?).await?;
+	guild.age_events(&office.workspace.id, 1..=1, YEAR + 1).await?;
+	let data = guild.data().await?;
+	let first = doc! { "_id": format!("{}/{:019}", office.workspace.id, 1) };
+	let write = async || {
+		let mut session = data.client().start_session().await?;
+		session.start_transaction().await?;
+		let events = data.collection::<Document>("events");
+		let change = doc! { "$set": { "other": 1 } };
+		let written = events.update_one(first.clone(), change).session(&mut session).await;
+		Outcome::Ok((session, written))
+	};
+
+	// The replica cannot delete the event yet, and tries again every 5 seconds.
+	let (mut session, written) = write().await?;
+	written?;
+	let line = Line::to(mongodb_port()).await?;
+	guild.settings.push(("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port)));
+	let mut other = guild.launch().await?;
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	line.slow(Duration::from_millis(20));
+	session.abort_transaction().await?;
+	let deletes = async || {
+		loop {
+			let (mut session, written) = write().await?;
+			session.abort_transaction().await?;
+			match written {
+				Ok(written) if written.matched_count == 1 => {}
+				Ok(_) => return Outcome::Ok(false),
+				Err(_) => return Ok(true),
+			}
+			// A look that never pauses would stop the deletion every time.
+			tokio::time::sleep(Duration::from_millis(10)).await;
+		}
+	};
+	let open = tokio::time::timeout(Duration::from_secs(60), deletes()).await??;
+	line.hold(Stall::Everything);
+	other.stop().await?;
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	assert!(!open || !other.ended(), "it ended before MongoDB knew that it gives up the deletion");
+	line.hold(Stall::Nothing);
+	until("the replica ends", 20, async || Ok(other.ended().then_some(()))).await?;
+	let seek = tokio::time::timeout(Duration::from_secs(5), skip_to(&office, 0)).await;
+	match seek.map_err(|_| "a replica that has ended still keeps the position locked")? {
+		Ok(_) => assert_eq!(stored(&guild).await?[0], 1),
+		Err(refused) => assert_eq!(refused.code(), Some(ErrorCode::EventsGone), "{refused}"),
+	}
+	guild.clean().await?;
+	Ok(open)
+}
+
 /// Moves the position back and forth over the first event until the event is gone, and says whether it is.
 async fn go_back_and_forth(
 	guild: &Guild,
@@ -238,21 +303,31 @@ async fn go_back_and_forth(
 ) -> Outcome<bool> {
 	let events = guild.data().await?.collection::<Document>("events");
 	let key = format!("{}/{first:019}", office.workspace.id);
+	// Under many changes a seek may give up, after 10 seconds. A service that always does is broken.
+	let seek = async |position: u64| {
+		for _ in 0..2 {
+			match skip_to(office, position).await {
+				Err(error) if error.code() == Some(ErrorCode::Unavailable) => eprintln!("again: {error}"),
+				done => return done,
+			}
+		}
+		skip_to(office, position).await
+	};
 	for pause in (0..16).step_by(5).cycle() {
 		if looked.load(Relaxed) {
 			break;
 		}
-		match skip_to(office, first - 1).await {
+		match seek(first - 1).await {
 			Ok(_) => {
 				// A deletion that began before this must not end after it.
 				tokio::time::sleep(Duration::from_millis(25)).await;
 				let there = events.find_one(doc! { "_id": &key }).await?.is_some();
 				assert!(there, "the runtime lost event {first}, which it went back for");
-				skip_to(office, last).await?;
+				seek(last).await?;
 				tokio::time::sleep(Duration::from_millis(pause)).await;
 			}
 			Err(refused) => {
-				assert_eq!(refused.code(), Some(ErrorCode::EventsGone));
+				assert_eq!(refused.code(), Some(ErrorCode::EventsGone), "{refused}");
 				return Ok(true);
 			}
 		}
