@@ -11,6 +11,7 @@ A workspace uses the default for each limit it does not set.
 | `max_descendants` | Every work item below one root, open or closed. | 100 | 500 |
 | `max_handoffs` | Hand-offs across a root and all its descendants. | 10 | 100 |
 | `max_messages` | Messages that agents send across a root, all its descendants and every root that follows from it. Those from people do not count. | 200 | 2000 |
+| `max_asks` | Questions that agents ask across a root, all its descendants and every root that follows from it. Those from people do not count. | 50 | 500 |
 | `max_follow_ups` | Root work items that follow from one first root, directly or through others. | 25 | 100 |
 | `max_revisions` | Times a reviewer may ask for changes on one work item. | 3 | 10 |
 | `max_attempts` | Failed, expired or released runs of one work item before a person decides. | 3 | 20 |

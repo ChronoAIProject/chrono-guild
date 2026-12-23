@@ -341,6 +341,16 @@
         },
         {
           "type": "string",
+          "const": "asks",
+          "description": "Agents asked as many questions under one root as they may. It refuses the next one and stops no work."
+        },
+        {
+          "type": "string",
+          "const": "open_asks",
+          "description": "As many questions from agents about one work item are open as may be. It refuses the next one until\none is answered or withdrawn, and stops no work."
+        },
+        {
+          "type": "string",
           "const": "follow_ups",
           "description": "As many root work items follow from one first root as may. It refuses the next one and stops no work."
         },

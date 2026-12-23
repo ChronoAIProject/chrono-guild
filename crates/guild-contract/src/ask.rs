@@ -20,6 +20,11 @@ pub enum StopReason {
 	SpendPerRoot,
 	/// Agents sent as many messages under one root as they may. It stops messages and no work.
 	Messages,
+	/// Agents asked as many questions under one root as they may. It refuses the next one and stops no work.
+	Asks,
+	/// As many questions from agents about one work item are open as may be. It refuses the next one until
+	/// one is answered or withdrawn, and stops no work.
+	OpenAsks,
 	/// As many root work items follow from one first root as may. It refuses the next one and stops no work.
 	FollowUps,
 	BlockerFailed,

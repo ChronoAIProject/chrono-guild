@@ -28,6 +28,6 @@
 | `guidance.taken` | The receiver has the message. | [guidance.taken.json](../events/guidance.taken.json) |
 | `comment.created` | A comment was added. It must not start an agent. | [comment.created.json](../events/comment.created.json) |
 | `artifact.created` | An artifact reference was added. | [artifact.created.json](../events/artifact.created.json) |
-| `limit.reached` | A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages and follow-ups stop only the next one. | [limit.reached.json](../events/limit.reached.json) |
+| `limit.reached` | A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages, questions and follow-ups stop only the next one. | [limit.reached.json](../events/limit.reached.json) |
 | `trigger.updated` | A trigger was created, changed, enabled or disabled. | [trigger.updated.json](../events/trigger.updated.json) |
 | `trigger.fired` | A trigger fired or skipped a firing. | [trigger.fired.json](../events/trigger.fired.json) |

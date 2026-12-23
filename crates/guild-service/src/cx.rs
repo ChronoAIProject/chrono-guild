@@ -19,6 +19,10 @@ use crate::{
 };
 
 pub const PAGE: usize = 50;
+/// A list looks at no more documents than this in one call, so that a caller who may see few of them does
+/// not make it read a whole workspace. It is more than the longest page.
+const SCAN: usize = 250;
+const SCAN_BATCH: usize = 50;
 
 /// The caller, as one workspace sees it.
 #[derive(Clone)]
@@ -336,6 +340,8 @@ impl<'a> Cx<'a> {
 pub struct Pages<D, T> {
 	query: Query,
 	limit: usize,
+	/// How many documents `next` gave.
+	looked: usize,
 	read: std::vec::IntoIter<D>,
 	/// Another read may find more.
 	more: bool,
@@ -351,6 +357,7 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 		Ok(Self {
 			query,
 			limit: limit.map_or(PAGE, |n| n as usize),
+			looked: 0,
 			read: vec![].into_iter(),
 			more: true,
 			last: cursor.map(|c| open_cursor(&c)).transpose()?,
@@ -365,12 +372,18 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 			return Ok(None);
 		}
 		if self.read.len() == 0 && self.more {
-			let docs = cx.tx.find(self.query.clone().after(self.last.clone()).limit(self.limit + 1)).await?;
-			self.more = docs.len() > self.limit;
+			let most = if self.looked == 0 { self.limit + 1 } else { SCAN_BATCH };
+			let docs = cx.tx.find(self.query.clone().after(self.last.clone()).limit(most)).await?;
+			self.more = docs.len() == most;
 			self.read = docs.into_iter();
+		}
+		if self.looked >= SCAN && self.read.len() > 0 {
+			self.next_cursor = self.last.as_deref().map(seal_cursor);
+			return Ok(None);
 		}
 		let doc = self.read.next();
 		if let Some(doc) = &doc {
+			self.looked += 1;
 			self.before = self.last.replace(doc.key());
 		}
 		Ok(doc)

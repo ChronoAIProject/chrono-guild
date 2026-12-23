@@ -792,7 +792,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"Ask an agent or person a question",
 	)
-	.notes("An agent may ask only about a work item it holds. It then pauses on the ask, or keeps working. At a period limit the ask is refused and the run goes on.")
+	.notes("An agent may ask only about a work item it holds. It then pauses on the ask, or keeps working. At most 20 questions from agents can be open on one work item. There, at `max_asks` and at a period limit, the ask is refused and the run goes on.")
 	.acting_run()
 	.body(of::<CreateAsk>)
 	.created(of::<Ask>)

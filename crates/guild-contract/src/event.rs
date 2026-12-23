@@ -248,7 +248,8 @@ pub struct LimitUsedUp {
 	/// Present when the department's own limit was used up.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub department_id: Option<DepartmentId>,
-	/// Present for a limit on a root. For messages and follow-ups, the first root of the line.
+	/// Present for a limit on a root. For messages, questions and follow-ups, the first root
+	/// of the line. For open questions, the root of the work item that the event is about.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub root_id: Option<WorkItemId>,
 	/// When the period has room again. Absent for a root's limit.
@@ -354,7 +355,7 @@ events! {
 	GuidanceTaken(GuidanceChanged) "guidance.taken" "The receiver has the message.";
 	CommentCreated(CommentAdded) "comment.created" "A comment was added. It must not start an agent.";
 	ArtifactCreated(ArtifactAdded) "artifact.created" "An artifact reference was added.";
-	LimitReached(LimitUsedUp) "limit.reached" "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages and follow-ups stop only the next one.";
+	LimitReached(LimitUsedUp) "limit.reached" "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages, questions and follow-ups stop only the next one.";
 	TriggerUpdated(TriggerChanged) "trigger.updated" "A trigger was created, changed, enabled or disabled.";
 	TriggerFiredEvent(TriggerFired) "trigger.fired" "A trigger fired or skipped a firing.";
 }

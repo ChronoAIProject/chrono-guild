@@ -51,6 +51,8 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | False `follows_id` | A work item that another agent created, or that does not exist, is refused in the same way |
 | Message to someone who is not beside, above or below | It looks the same as for a work item that does not exist |
 | Two agents that answer each other for ever | They stop at `max_messages`, both runs go on, and a person is told once |
+| Agent that asks without end | It has at most 20 open questions on a work item and stops at `max_asks` over the line, also through both replicas at once. Its run goes on, people are told once, and people can still ask |
+| Long list for a caller who may see little | Each call ends after a bounded number of records. Following `next_cursor` gives everything once |
 | Work that an agent gave away | Its creator gets every move and each new assignee. Without `creator_ref` they start nobody |
 | Offer that nobody takes | It repeats, reaches a candidate that has room, and then reaches a person |
 | Work that goes in circles, by short pauses, long pauses and questions between agents | It stops at `max_returns`, and other work continues |
@@ -70,4 +72,4 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Time from commit to send * | The target in [Event delivery](../spec/delivery.md#how-fast) is measured |
 | Write rate of one workspace * | The number is measured and written into [decision 4](decisions/0004-workspace-order.md) |
 
-`tests/streams.rs` proves the rows about replay, events between replicas and withdrawn permission for open streams. `tests/creators.rs` proves those about `creator_ref`, `follows_id` and work that an agent gave away. No operation moves an agent yet, so that test changes the record itself. `tests/messages.rs` proves those about messages. `tests/asks.rs` proves those about asks, without the ones on pauses. That an example worker continues a conversation once for each event is not proved yet, because it needs the runner.
+`tests/streams.rs` proves the rows about replay, events between replicas and withdrawn permission for open streams. `tests/creators.rs` proves those about `creator_ref`, `follows_id` and work that an agent gave away. No operation moves an agent yet, so that test changes the record itself. `tests/messages.rs` proves those about messages. `tests/asks.rs` proves those about asks, and `tests/pauses.rs` those about pauses and work that goes in circles. That an example worker continues a conversation once for each event is not proved yet, because it needs the runner.

@@ -6787,7 +6787,7 @@
           "Asks"
         ],
         "summary": "Ask an agent or person a question",
-        "description": "An agent may ask only about a work item it holds. It then pauses on the ask, or keeps working. At a period limit the ask is refused and the run goes on. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "An agent may ask only about a work item it holds. It then pauses on the ask, or keeps working. At most 20 questions from agents can be open on one work item. There, at `max_asks` and at a period limit, the ask is refused and the run goes on. Workspace members and above, and connected runtimes for an agent or for themselves.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -8972,6 +8972,16 @@
           },
           {
             "type": "string",
+            "const": "asks",
+            "description": "Agents asked as many questions under one root as they may. It refuses the next one and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "open_asks",
+            "description": "As many questions from agents about one work item are open as may be. It refuses the next one until\none is answered or withdrawn, and stops no work."
+          },
+          {
+            "type": "string",
             "const": "follow_ups",
             "description": "As many root work items follow from one first root as may. It refuses the next one and stops no work."
           },
@@ -9110,7 +9120,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -9422,6 +9432,16 @@
             "description": "Messages that agents send across a root, all its descendants and every root that follows from it.\nThose from people do not count.",
             "maximum": 2000
           },
+          "max_asks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Questions that agents ask across a root, all its descendants and every root that follows from it.\nThose from people do not count.",
+            "maximum": 500
+          },
           "max_follow_ups": {
             "type": [
               "integer",
@@ -9600,7 +9620,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -9687,7 +9707,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -9880,7 +9900,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -10075,6 +10095,16 @@
             "minimum": 0,
             "description": "Messages that agents send across a root, all its descendants and every root that follows from it.\nThose from people do not count.",
             "maximum": 2000
+          },
+          "max_asks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Questions that agents ask across a root, all its descendants and every root that follows from it.\nThose from people do not count.",
+            "maximum": 500
           },
           "max_follow_ups": {
             "type": [
@@ -10277,7 +10307,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -10486,7 +10516,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -10760,7 +10790,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -10927,7 +10957,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -11363,7 +11393,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -12170,7 +12200,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -13360,7 +13390,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -13798,7 +13828,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -13830,7 +13860,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -13926,7 +13956,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -13990,7 +14020,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -14091,7 +14121,7 @@
               "string",
               "null"
             ],
-            "description": "Pass as `cursor` to continue. Absent on the last page."
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
           },
           "as_of": {
             "anyOf": [
@@ -16115,7 +16145,7 @@
           },
           {
             "title": "limit.reached",
-            "description": "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages and follow-ups stop only the next one.",
+            "description": "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages, questions and follow-ups stop only the next one.",
             "type": "object",
             "properties": {
               "specversion": {
@@ -17000,7 +17030,7 @@
                 "type": "null"
               }
             ],
-            "description": "Present for a limit on a root. For messages and follow-ups, the first root of the line."
+            "description": "Present for a limit on a root. For messages, questions and follow-ups, the first root\nof the line. For open questions, the root of the work item that the event is about."
           },
           "resets_at": {
             "anyOf": [

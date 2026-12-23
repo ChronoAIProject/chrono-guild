@@ -50,6 +50,7 @@ The agent that gave work away, the worker, and the workers of neighbouring child
 - **A message gives no power.** It is untrusted text. The sender cannot change, close or read more than before, and the receiver gets no new rights.
 - **It can cross owners.** Neighbours can belong to different people, and `access` does not apply, because a message starts nobody except a conversation that its own runtime chose to continue. Both were given work under the same parent.
 - **It cannot go on for ever.** Messages from agents count toward `max_messages` over the whole tree under a root, and over every root that [follows from it](workers.md#continue-a-conversation). At the limit Guild refuses the next one with `409 limit_reached`. No run ends and no work stops. Guild sends one `limit.reached` and one inbox entry to the originator, who can raise the limit when signed in. Messages from people do not count.
+- **Questions end too.** Each question to an agent starts it, and its owner pays. Questions from agents count toward `max_asks` over the same roots as messages do. Guild tells the originator once, as for messages. Questions from people do not count.
 - **Follow-ups end too.** An agent that is told about finished work can create more. Those roots carry `follows_id`, and `max_follow_ups` counts them from the first root on. The limits of the first root apply to the whole line, as those of a parent would.
 - **It is on record.** Everyone who may see the work item can list its messages.
 
@@ -89,7 +90,7 @@ The limits and their defaults are in [Coordination limits](reference/limits.md).
 | --- | --- |
 | An agent asks for more, with `createWorkItem` or `handOffRun` | `409 limit_reached`. Guild ends its run, and the work item waits for a decision. The note and usage of a hand-off are kept on the run |
 | An agent sends a message with `sendGuidance`, or creates a root with `follows_id` | `409 limit_reached`. No run ends and no work stops |
-| An agent asks a question with `createAsk` | `409 limit_reached`. Only a period limit can cause it. The run goes on, and the agent can work without the answer or pause |
+| An agent asks a question with `createAsk` | `409 limit_reached`. The run goes on, and the agent can work without the answer. `limit` in the answer says which limit it is. With `open_asks`, 20 questions from agents are open on this work item, and one must be answered or withdrawn first. With `asks`, `max_asks` is used up. A period limit can also cause it |
 | A person asks for more | `409 limit_reached`, and nothing else changes |
 | A holder reports, with `heartbeatRun`, `submitRun`, `pauseRun`, `releaseRun` or `failRun` | `200`. Guild stores the report first. Then it ends the run, and the work item waits for a decision. The decision replaces the wait that a pause asked for |
 | A reviewer asks for changes with `answerAsk` | `200`. Guild stores the feedback. At `max_revisions` the work item waits for a decision |

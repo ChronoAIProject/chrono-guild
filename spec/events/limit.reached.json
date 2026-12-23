@@ -1,7 +1,7 @@
 {
   "type": "object",
   "title": "limit.reached",
-  "description": "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages and follow-ups stop only the next one.",
+  "description": "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages, questions and follow-ups stop only the next one.",
   "properties": {
     "specversion": {
       "const": "1.0"
@@ -94,7 +94,7 @@
               "type": "null"
             }
           ],
-          "description": "Present for a limit on a root. For messages and follow-ups, the first root of the line."
+          "description": "Present for a limit on a root. For messages, questions and follow-ups, the first root\nof the line. For open questions, the root of the work item that the event is about."
         },
         "resets_at": {
           "anyOf": [
@@ -136,6 +136,16 @@
           "type": "string",
           "const": "messages",
           "description": "Agents sent as many messages under one root as they may. It stops messages and no work."
+        },
+        {
+          "type": "string",
+          "const": "asks",
+          "description": "Agents asked as many questions under one root as they may. It refuses the next one and stops no work."
+        },
+        {
+          "type": "string",
+          "const": "open_asks",
+          "description": "As many questions from agents about one work item are open as may be. It refuses the next one until\none is answered or withdrawn, and stops no work."
         },
         {
           "type": "string",

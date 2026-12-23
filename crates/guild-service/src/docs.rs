@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use guild_contract::{
-	ask::{Ask, AskState},
+	ask::{Ask, AskBody, AskState},
 	common::*,
 	event::Event,
 	identity::ClearIdentity,
@@ -29,7 +29,7 @@ pub const INDEX_VERSION: &str = "v";
 pub const MEMBERS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 1;
 pub const ITEMS_VERSION: i64 = 1;
-pub const ASKS_VERSION: i64 = 1;
+pub const ASKS_VERSION: i64 = 2;
 
 /// The data keys of the sealed values in a document.
 pub const SEALED: &str = "sealed";
@@ -161,6 +161,11 @@ pub struct ItemDoc {
 	/// How long all outages were before that.
 	#[serde(default)]
 	pub outages_before_ms: i64,
+	/// The run that paused last, and when.
+	#[serde(default)]
+	pub paused_run: Option<RunId>,
+	#[serde(default)]
+	pub paused_ms: i64,
 	/// Its assignee went away. Someone must be told instead of letting it wait.
 	pub assignee_gone: bool,
 	/// Extra full allowances that people granted, by the reason that stopped it.
@@ -176,7 +181,8 @@ pub struct ItemDoc {
 	/// On a root with `follows_id`, the first root of the line.
 	#[serde(default)]
 	pub first_id: Option<WorkItemId>,
-	/// On the first root of a line, the limits that people were told are used up, and how high they were.
+	/// The limits that people were told are used up, and how high they were. Those of a line are on its first
+	/// root.
 	#[serde(default)]
 	pub told: BTreeMap<String, u32>,
 	/// What each holder last saved, by its id.
@@ -224,15 +230,27 @@ pub struct RunDoc {
 	/// The outage for which it got one more lease since its last heartbeat.
 	#[serde(default)]
 	pub extra_lease_for: Option<String>,
+	/// Someone ended its next pause before it began.
+	#[serde(default)]
+	pub resumed: Option<Resumed>,
 	/// When its progress was last sent as an event.
 	#[serde(default)]
 	pub progress_sent_ms: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct Resumed {
+	pub by_person: bool,
+	pub note: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AskDoc {
 	pub workspace_id: WorkspaceId,
 	pub ask: Ask,
+	/// The first root of the line, if an agent asked it. The limit counts these.
+	#[serde(default)]
+	pub line: Option<WorkItemId>,
 	/// How long all outages were before it, or before its time last moved.
 	#[serde(default)]
 	pub outages_before_ms: i64,
@@ -244,6 +262,14 @@ pub struct GuidanceDoc {
 	pub guidance: Guidance,
 	/// The first root of the line, if an agent sent it. The limit counts these.
 	pub line: Option<WorkItemId>,
+}
+
+impl AskDoc {
+	/// An agent waits for the answer.
+	fn is_open_question(&self) -> bool {
+		self.ask.state == AskState::Open
+			&& matches!((&self.ask.body, &self.ask.from), (AskBody::Question { .. }, Actor::Agent(_)))
+	}
 }
 
 impl GuidanceDoc {
@@ -467,6 +493,8 @@ docs! {
 		"item" => [d.ask.work_item_id.as_str()],
 		"state" => [word(d.ask.state)],
 		"to" => [party_id(&d.ask.to)],
+		"line" => d.line.as_ref().map(|id| id.as_str()),
+		"open_on" => d.is_open_question().then(|| d.ask.work_item_id.as_str()),
 		"open_to" => (d.ask.state == AskState::Open).then(|| party_id(&d.ask.to)),
 		"late" => (d.ask.state == AskState::Open).then(|| d.ask.escalates_at.map(|t| t.0.as_millisecond())).flatten(),
 		"shard" => [shard(&d.workspace_id)],

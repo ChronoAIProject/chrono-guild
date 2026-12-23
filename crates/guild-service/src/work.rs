@@ -25,7 +25,7 @@ use crate::{
 
 /// An offer that nobody claimed is sent again after this long.
 const REPEAT_OFFER_MS: i64 = 300_000;
-const RETURN_DELAY_SECONDS: i64 = 10;
+pub const RETURN_DELAY_SECONDS: i64 = 10;
 const DEFAULT_LEASE_SECONDS: u32 = 120;
 const MAX_JSON_BYTES: usize = 65_536;
 
@@ -243,6 +243,10 @@ impl Cx<'_> {
 		self.recheck.insert(crate::store::Doc::key(doc));
 		if to.is_terminal() {
 			self.close_rest(doc, note_below).await?;
+			if let Some(parent) = &doc.item.parent_id {
+				let mut parent = self.item(parent).await?;
+				self.look_at_wait(&mut parent).await?;
+			}
 			let waiting: Vec<ItemDoc> = self.tx.find(Query::default().is("blocker", doc.item.id.as_str())).await?;
 			self.recheck.extend(waiting.iter().map(crate::store::Doc::key));
 		}
@@ -307,8 +311,14 @@ impl Cx<'_> {
 			}
 			docs.sort_by_key(|d| (std::cmp::Reverse(d.item.priority), d.item.id.clone()));
 			for mut doc in docs {
-				if doc.item.status == Status::Queued {
-					self.settle(&mut doc).await?;
+				match doc.item.status {
+					Status::Queued => self.settle(&mut doc).await?,
+					Status::Waiting if doc.wake_ms.is_some_and(|wake| wake <= self.now_ms()) => {
+						doc.wake_ms = None;
+						self.tx.put(&doc).await?;
+						self.look_at_wait(&mut doc).await?;
+					}
+					_ => {}
 				}
 			}
 		}
@@ -404,7 +414,7 @@ impl Cx<'_> {
 	}
 
 	/// Stops the work item and asks a person. The active run, if any, has already ended.
-	async fn stop(
+	pub async fn stop(
 		&mut self,
 		doc: &mut ItemDoc,
 		cause: Cause,
@@ -435,7 +445,9 @@ impl Cx<'_> {
 			created_at: self.time(),
 			answered_at: None,
 		};
-		self.tx.put(&AskDoc { workspace_id: self.workspace_id(), ask: ask.clone(), outages_before_ms: 0 }).await?;
+		self.tx
+			.put(&AskDoc { workspace_id: self.workspace_id(), ask: ask.clone(), line: None, outages_before_ms: 0 })
+			.await?;
 		self.emit_about(doc, EventBody::AskCreated(ask_changed(&ask))).await?;
 		doc.item.waiting_for = Some(WaitFor::Decision { ask_id: ask.id });
 		if reason == StopReason::SpendPerRoot {
@@ -509,14 +521,16 @@ impl Cx<'_> {
 		Ok(limits.max_follow_ups.filter(|most| line.len() as u64 >= u64::from(*most)))
 	}
 
-	/// Tells people that a line is at a limit, once for each height of the limit. False if they know.
-	pub async fn tell_limit(&mut self, first: &mut ItemDoc, reason: StopReason, most: u32) -> Result<bool, Fault> {
-		if first.told.insert(word(reason), most) == Some(most) {
+	/// Tells people that a line or a work item is at a limit, once for each height of the limit. False if
+	/// they know.
+	pub async fn tell_limit(&mut self, about: &mut ItemDoc, reason: StopReason, most: u32) -> Result<bool, Fault> {
+		if about.told.insert(word(reason), most) == Some(most) {
 			return Ok(false);
 		}
-		let body = LimitUsedUp { reason, root_id: Some(first.item.id.clone()), department_id: None, resets_at: None };
-		self.emit_about(first, EventBody::LimitReached(body)).await?;
-		self.tx.put(first).await?;
+		let body =
+			LimitUsedUp { reason, root_id: Some(about.item.root_id.clone()), department_id: None, resets_at: None };
+		self.emit_about(about, EventBody::LimitReached(body)).await?;
+		self.tx.put(about).await?;
 		Ok(true)
 	}
 
@@ -540,7 +554,7 @@ impl Cx<'_> {
 	}
 
 	/// The run that the caller names and holds, with its fence.
-	async fn held(&mut self) -> Result<(Who, RunDoc, ItemDoc), Fault> {
+	pub async fn held(&mut self) -> Result<(Who, RunDoc, ItemDoc), Fault> {
 		let who = self.enter().await?;
 		let fence = self.header("fencing-token");
 		let fence = fence.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`Fencing-Token` is required."))?;
@@ -633,7 +647,7 @@ impl Cx<'_> {
 	}
 
 	/// Stores the last report of a run that is about to end.
-	async fn report(&mut self, doc: &mut ItemDoc, mut run: RunDoc, usage: Option<Usage>) -> Result<(), Fault> {
+	pub async fn report(&mut self, doc: &mut ItemDoc, mut run: RunDoc, usage: Option<Usage>) -> Result<(), Fault> {
 		Self::count(&mut doc.item, &mut run.run, usage);
 		self.tx.put(&run).await
 	}
@@ -672,7 +686,7 @@ impl Cx<'_> {
 		self.go(doc, cause, note).await
 	}
 
-	async fn item_reply(&mut self, status: u16, who: &Who, id: &WorkItemId) -> Result<Reply, Fault> {
+	pub async fn item_reply(&mut self, status: u16, who: &Who, id: &WorkItemId) -> Result<Reply, Fault> {
 		self.settle_all().await?;
 		let doc = self.item(id).await?;
 		Reply::json(status, &self.shown(who, doc).await?)
@@ -686,7 +700,7 @@ impl Cx<'_> {
 	}
 }
 
-fn passes(doc: &ItemDoc, reason: StopReason) -> u32 {
+pub fn passes(doc: &ItemDoc, reason: StopReason) -> u32 {
 	doc.passes.get(&word(reason)).copied().unwrap_or(0)
 }
 
@@ -743,6 +757,7 @@ macro_rules! each_limit {
 			max_descendants,
 			max_handoffs,
 			max_messages,
+			max_asks,
 			max_follow_ups,
 			max_revisions,
 			max_attempts,
@@ -758,6 +773,7 @@ macro_rules! each_limit {
 			$join($into.max_descendants.map(u64::from), max_descendants.map(u64::from)).map(|n| n as u32);
 		$into.max_handoffs = $join($into.max_handoffs.map(u64::from), max_handoffs.map(u64::from)).map(|n| n as u32);
 		$into.max_messages = $join($into.max_messages.map(u64::from), max_messages.map(u64::from)).map(|n| n as u32);
+		$into.max_asks = $join($into.max_asks.map(u64::from), max_asks.map(u64::from)).map(|n| n as u32);
 		$into.max_follow_ups =
 			$join($into.max_follow_ups.map(u64::from), max_follow_ups.map(u64::from)).map(|n| n as u32);
 		$into.max_revisions = $join($into.max_revisions.map(u64::from), max_revisions.map(u64::from)).map(|n| n as u32);
@@ -983,6 +999,8 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		wake_ms: None,
 		offered_since_ms: None,
 		outages_before_ms: 0,
+		paused_run: None,
+		paused_ms: 0,
 		assignee_gone: false,
 		passes: Default::default(),
 		spend_notices: 0,
@@ -1315,6 +1333,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			run: run.clone(),
 			lease_seconds: lease,
 			extra_lease_for: None,
+			resumed: None,
 			progress_sent_ms: 0,
 		})
 		.await?;

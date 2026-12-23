@@ -71,6 +71,8 @@ checks! {
 	follow_ups_end
 	messages_while_working
 	questions
+	questions_end
+	pauses
 	nyxid_events
 }
 
@@ -1059,6 +1061,91 @@ async fn questions(kit: Arc<Kit>) -> Outcome {
 	let ask = holding.create_ask(id, &item.id, &wanted, &key()).await?;
 	let withdrawn = holding.cancel_ask(id, &ask.id, &key()).await?;
 	ensure!(withdrawn.state == AskState::Canceled, "a withdrawn question is {:?}", withdrawn.state);
+	Ok(())
+}
+
+async fn questions_end(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker) = (&office.workspace.id, office.worker());
+	let expert = office.desk.hire("expert", &kit.person.0).await?;
+	let mut task = office.task();
+	task.limits.max_asks = Some(21);
+	let (item, held) = office.start(&task).await?;
+	let holding = worker.during(&held);
+	let wanted = CreateAsk {
+		to: Party::Agent(expert.id.clone()),
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+	};
+	let mut last = None;
+	for _ in 0..20 {
+		last = Some(holding.create_ask(id, &item.id, &wanted, &key()).await?);
+	}
+	for _ in 0..2 {
+		refused("open question 21", holding.create_ask(id, &item.id, &wanted, &key()).await, E::LimitReached)?;
+	}
+	for _ in 0..2 {
+		let ask = last.take().context("no question is open")?;
+		holding.cancel_ask(id, &ask.id, &key()).await?;
+		if let Ok(ask) = holding.create_ask(id, &item.id, &wanted, &key()).await {
+			last = Some(ask);
+		}
+	}
+	ensure!(last.is_none(), "agents asked more questions than `max_asks`");
+	office.person().create_ask(id, &item.id, &wanted, &key()).await?;
+	worker.heartbeat_run(&held, &Heartbeat::default()).await?;
+	let events = office.person().list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
+	let told: Vec<_> = events
+		.items
+		.iter()
+		.filter_map(|event| match &event.body {
+			EventBody::LimitReached(limit) => Some(limit.reason),
+			_ => None,
+		})
+		.collect();
+	ensure!(told == [StopReason::OpenAsks, StopReason::Asks], "people were told of {told:?}");
+	Ok(())
+}
+
+async fn pauses(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker) = (&office.workspace.id, office.worker());
+	let (item, held) = office.start(&office.task()).await?;
+	let runtime = office.desk.client.as_runtime(&office.desk.runtime.id);
+	let pause = |until| Pause { until, continuation: None, usage: None };
+	let resume = |run: Option<&Held>| Resume { run_id: run.map(|run| run.run_id.clone()), note: String::new() };
+	let sign_in = || WaitFor::Authorization { reason: "Sign in".into(), url: None };
+	let on_offer = |what: &str, item: WorkItem| {
+		ensure!(item.status == Status::Queued && item.holds.is_empty(), "{what}, it is {item:?}");
+		anyhow::Ok(())
+	};
+
+	let paused = worker.pause_run(&held, &pause(sign_in()), &key()).await?;
+	ensure!(paused.status == Status::Waiting, "after a pause it is {:?}", paused.status);
+	ensure!(paused.waiting_for == Some(sign_in()), "it waits for {:?}", paused.waiting_for);
+	refused("a heartbeat after the pause", worker.heartbeat_run(&held, &Heartbeat::default()).await, E::StaleFence)?;
+	let nameless = runtime.resume_work_item(id, &item.id, &resume(None), &key()).await;
+	refused("a runtime that names no run", nameless, E::InvalidRequest)?;
+	on_offer("resumed by a person", office.person().resume_work_item(id, &item.id, &resume(None), &key()).await?)?;
+
+	// The approval can arrive before the pause.
+	let next = Held::from(&worker.claim_work_item(id, &item.id, &claim(), &key()).await?);
+	let late = runtime.resume_work_item(id, &item.id, &resume(Some(&held)), &key()).await;
+	refused("an approval for an old run", late, E::StaleFence)?;
+	office.person().resume_work_item(id, &item.id, &resume(Some(&next)), &key()).await?;
+	on_offer("approved before the pause", worker.pause_run(&next, &pause(sign_in()), &key()).await?)?;
+
+	let held = Held::from(&worker.claim_work_item(id, &item.id, &claim(), &key()).await?);
+	let mut wanted = office.task();
+	wanted.parent_id = Some(item.id.clone());
+	let child = worker.during(&held).create_work_item(id, &wanted, &key()).await?;
+	worker.pause_run(&held, &pause(WaitFor::Children), &key()).await?;
+	let run = Held::from(&worker.claim_work_item(id, &child.id, &claim(), &key()).await?);
+	worker.submit_run(&run, &submit("Done"), &key()).await?;
+	let back = office.person().get_work_item(id, item.id.as_str()).await?;
+	ensure!(back.status == Status::Queued, "its last child closed and it is {:?}", back.status);
+	ensure!(back.returns == 0, "it counted {} returns", back.returns);
 	Ok(())
 }
 

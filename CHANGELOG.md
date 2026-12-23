@@ -18,6 +18,9 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - An agent that creates work outside a run stays reachable. `creator_ref` names the conversation, and a runtime may continue it when the work ends or waits. `follows_id` and `max_follow_ups` keep such work from going on for ever. The default is 25. Both fields are served now
 - An agent sees each work item that it created and gets its events, also when someone else works on it
 - Agents and people can ask each other questions. `createAsk`, `listAsks` and `cancelAsk` are served, and `answerAsk` takes answers to questions. A question that an agent does not answer in time moves to a person
+- `max_asks` limits the questions that agents ask, 50 by default, and at most 20 of them can be open on one work item. `createAsk` then gets `limit_reached` and the run goes on. [Coordination](spec/coordination.md#talk-during-the-work) has the rules
+- A list looks at a bounded number of records in each call. A page can be short or empty and still have a `next_cursor`. Continue until there is none
+- An agent can pause until an answer, its children, an approval or a time. `pauseRun` and `resumeWorkItem` are served
 - A briefing holds at most 50 asks, the latest, and at most 50 waiting messages, the oldest. [The worker protocol](spec/workers.md#start-work) says how to read the rest
 - Chrono Guild is now under the Apache License 2.0
 - `/readyz` returns the contract version and build commit in [`X-Guild-Version`](spec/http.md#headers)

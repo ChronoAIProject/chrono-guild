@@ -213,6 +213,11 @@ pub struct Limits {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 2000))]
 	pub max_messages: Option<u32>,
+	/// Questions that agents ask across a root, all its descendants and every root that follows from it.
+	/// Those from people do not count.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 0, max = 500))]
+	pub max_asks: Option<u32>,
 	/// Root work items that follow from one first root, directly or through others.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 100))]
@@ -266,6 +271,7 @@ impl WorkspaceLimits {
 			max_descendants: Some(100),
 			max_handoffs: Some(10),
 			max_messages: Some(200),
+			max_asks: Some(50),
 			max_follow_ups: Some(25),
 			max_revisions: Some(3),
 			max_attempts: Some(3),
@@ -283,7 +289,8 @@ impl WorkspaceLimits {
 #[schemars(rename = "{T}Page")]
 pub struct Page<T> {
 	pub items: Vec<T>,
-	/// Pass as `cursor` to continue. Absent on the last page.
+	/// Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or
+	/// with none, can still have it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub next_cursor: Option<String>,
 	/// The workspace position read before this page. Stream events after it to miss nothing.

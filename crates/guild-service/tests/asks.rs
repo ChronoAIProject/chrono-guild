@@ -10,6 +10,7 @@ use guild_client::{
 		common::{Limits, Party, Usage},
 		error::ErrorCode,
 		event::{AskChanged, AskKind, EventBody},
+		ids::WorkItemId,
 		lifecycle::Status,
 		operation::EventQuery,
 		org::{PutMember, Role},
@@ -306,5 +307,127 @@ async fn a_briefing_holds_the_latest_asks() -> Outcome {
 	assert_eq!(run.asks, asked[3..]);
 	let all = AskQuery { work_item_id: Some(item.id), limit: Some(200), ..Default::default() };
 	assert_eq!(office.worker(0).list_asks(id, &all).await?.items, asked);
+	guild.clean().await
+}
+
+fn told(events: Vec<guild_client::contract::event::Event>) -> Vec<(StopReason, Option<WorkItemId>, String)> {
+	let limits = events.into_iter().filter_map(|event| match event.body {
+		EventBody::LimitReached(limit) => Some((limit.reason, limit.root_id, event.subject)),
+		_ => None,
+	});
+	limits.collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_stop_asking_at_the_limits() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let id = &office.workspace.id;
+	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate] };
+	office.person.put_connection(id, &office.runtime_id, &scopes).await?;
+	let wanted = question(Party::Agent(office.agents[1].id.clone()));
+	let mut task = office.task(0);
+	task.limits = Limits { max_asks: Some(24), ..Default::default() };
+	let first = office.worker(0).create_work_item(id, &task, &random()).await?;
+	let mut next = office.task(0);
+	next.follows_id = Some(first.id.clone());
+	let second = office.worker(0).create_work_item(id, &next, &random()).await?;
+	let mut held = vec![];
+	for item in [&first, &second] {
+		let run = office.worker(0).claim_work_item(id, &item.id, &claim(None), &random()).await?;
+		held.push((office.worker(0).during(&Held::from(&run)), run));
+	}
+
+	// The questions of a person use up neither limit.
+	office.person.create_ask(id, &first.id, &wanted, &random()).await?;
+	let ask = |n: usize, times: usize| {
+		let (asker, item, wanted) = (&held[n].0, &held[n].1.work_item.id, &wanted);
+		join_all((0..times).map(move |_| async move {
+			let key = random();
+			loop {
+				match asker.create_ask(id, item, wanted, &key).await {
+					Err(error) if error.repeat().is_some() => tokio::time::sleep(error.repeat().unwrap()).await,
+					done => return done,
+				}
+			}
+		}))
+	};
+	let refused = |outcomes: Vec<Result<Ask, Error>>, reason: StopReason| -> Outcome<Vec<Ask>> {
+		let (asked, refusals): (Vec<_>, Vec<_>) = outcomes.into_iter().partition(Result::is_ok);
+		for refusal in refusals {
+			let error = refusal.unwrap_err();
+			assert!(!error.ends_run(), "the run goes on");
+			let Error::Refused(refusal) = error else { return Err(format!("no refusal: {error}").into()) };
+			assert_eq!((refusal.problem.code, refusal.problem.limit), (ErrorCode::LimitReached, Some(reason)));
+		}
+		Ok(asked.into_iter().map(Result::unwrap).collect())
+	};
+
+	// All at once and through both replicas.
+	let open = refused(ask(0, 26).await, StopReason::OpenAsks)?;
+	assert_eq!(open.len(), 20);
+	// An answer and a withdrawal make room again.
+	office.worker(1).answer_ask(id, &open[0].id, &text("red"), &random()).await?;
+	held[0].0.cancel_ask(id, &open[1].id, &random()).await?;
+	assert_eq!(refused(ask(0, 5).await, StopReason::OpenAsks)?.len(), 2);
+
+	// The other root of the line has room for more open questions, but the line has only two left.
+	assert_eq!(refused(ask(1, 8).await, StopReason::Asks)?.len(), 2);
+	assert!(refused(ask(1, 2).await, StopReason::Asks)?.is_empty());
+	office.person.create_ask(id, &second.id, &wanted, &random()).await?;
+
+	let events = office.person.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
+	let told = told(events);
+	let root = Some(first.id.clone());
+	assert_eq!(told.len(), 2, "{told:?}");
+	assert_eq!((told[0].0, &told[0].1), (StopReason::OpenAsks, &root));
+	assert_eq!((told[1].0, &told[1].1), (StopReason::Asks, &root));
+	assert!(told.iter().all(|(_, _, subject)| subject.contains(first.id.as_str())), "{told:?}");
+	for (_, run) in &held {
+		assert_eq!(office.person.get_run(id, &run.run.id).await?.state, RunState::Active);
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_reads_a_bounded_part_in_each_call() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let id = &office.workspace.id;
+	let hidden = office.assign(0).await?;
+	let wanted = question(Party::Member(office.person.get_me().await?.memberships[0].member_id.clone()));
+	// One call looks at 250. The last one that the second call looks at is the first that the agent may see.
+	for size in [100, 100, 100, 100, 99] {
+		let batch = (0..size).map(|_| {
+			let (person, item, wanted) = (&office.person, &hidden.id, &wanted);
+			async move { person.create_ask(id, item, wanted, &random()).await }
+		});
+		for asked in join_all(batch).await {
+			asked?;
+		}
+	}
+	let own = office.assign(1).await?;
+	let mut mine = vec![];
+	for _ in 0..3 {
+		mine.push(office.person.create_ask(id, &own.id, &wanted, &random()).await?);
+	}
+
+	let agent = office.worker(1);
+	let mut query = AskQuery { limit: Some(2), ..Default::default() };
+	let (mut found, mut sizes) = (vec![], vec![]);
+	loop {
+		let page = agent.list_asks(id, &query).await?;
+		sizes.push(page.items.len());
+		found.extend(page.items);
+		query.cursor = page.next_cursor;
+		if query.cursor.is_none() {
+			break;
+		}
+	}
+	assert_eq!(found, mine);
+	assert_eq!(sizes, [0, 1, 2]);
+	// Whoever may see everything gets full pages.
+	let all = AskQuery { limit: Some(200), ..Default::default() };
+	assert_eq!(office.person.list_asks(id, &all).await?.items.len(), 200);
 	guild.clean().await
 }

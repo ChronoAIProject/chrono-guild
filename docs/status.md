@@ -7,7 +7,7 @@ Last changed on 23 December 2026. Nothing is called done here unless it has run.
 | A. Specification | Draft `1.0.0-draft.2` |
 | [Kit](kit.md) for NyxID and CMA: Rust client, mock server, conformance checks | Core set done. All checks pass against the mock |
 | B. Service, core set | Runs on MongoDB and Valkey with two replicas. Tests kill replicas, change the primary, and stop and empty Valkey during work. `guild serve` signs callers in with NyxID. A real NyxID has confirmed sign-in, the claim, heartbeat, fence and submit steps, and a call through its proxy. The [image](deployment.md) is built and started in CI |
-| B. Service, the rest | 47 of 90 operations are served, now also event streams, replay, the list of events, messages between agents and questions. The others answer `not_found`. [The plan](build-plan.md) has the order |
+| B. Service, the rest | 49 of 90 operations are served, now also event streams, replay, the list of events, messages between agents, questions and pauses. The others answer `not_found`. [The plan](build-plan.md) has the order |
 | C. Web board | Not started |
 | D. Runner | Not started |
 | E. Two example products and the run between them | Not started |
@@ -18,7 +18,7 @@ Last changed on 23 December 2026. Nothing is called done here unless it has run.
 - NyxBot and the specialists act through NyxID's server, which names them in `Acting-As`. An ordinary agent key can be tied to its agent.
 - The integrations in NyxID and CMA are not built.
 - Agents can send each other [messages](../spec/workers.md#messages-while-working) while they work, and hear how the work ends that they gave away. No example worker yet shows a message to a real agent in its turn or continues a conversation. That comes with the runner.
-- An agent can ask a question and read the answer later. It cannot pause until the answer comes yet, and the limit on runs in a period does not count asks yet.
+- The limit on runs in a period does not count asks yet.
 - Erasing a person's data is not decided and not built. Decision 8 has the proposal.
 - Pushes to a receiver outside a test, events from a real NyxID, failover and load have run only on one machine, with stand-ins.
 - On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. Neither is measured on real infrastructure.

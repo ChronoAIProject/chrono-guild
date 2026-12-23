@@ -52,7 +52,7 @@ A field that is absent stays as it is. Null clears a field where the schema allo
 
 ## Lists
 
-Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They return `items` and, if there is more, `next_cursor`. A cursor is opaque. `as_of` is the workspace position from just before the page was read. Events and log entries use `after` and `through` instead, as [Delivery](delivery.md#streams) explains.
+Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They return `items` and, if there is more, `next_cursor`. A cursor is opaque. One call looks at a bounded number of records and leaves out those that you may not see. So a page can have fewer items than `limit`, or none, and still have a `next_cursor`. Only a page without `next_cursor` is the last one. `as_of` is the workspace position from just before the page was read. Events and log entries use `after` and `through` instead, as [Delivery](delivery.md#streams) explains.
 
 ## Formats
 

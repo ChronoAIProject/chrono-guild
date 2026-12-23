@@ -61,7 +61,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 		],
 	),
 	("runs", &["item", "active_holder", "active_runtime", "lease"]),
-	("asks", &["workspace", "item", "to", "open_to", "late", INDEX_VERSION]),
+	("asks", &["workspace", "item", "to", "line", "open_on", "open_to", "late", INDEX_VERSION]),
 	("guidance", &["item", "line", "for_item", "for_agent"]),
 	("artifacts", &["item"]),
 	("history", &["item"]),

@@ -1,5 +1,7 @@
 //! Questions that need one answer, and what happens when nobody gives it.
 
+use std::collections::BTreeMap;
+
 use guild_contract::{ask::*, common::*, error::ErrorCode, event::EventBody, org::*};
 
 use crate::{
@@ -8,10 +10,12 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	org::{forbidden, next},
 	store::Query,
-	work::ask_changed,
+	work::{ask_changed, at_limit},
 };
 
 const DEFAULT_ESCALATION_SECONDS: u32 = 3600;
+/// Questions from agents that can be open on one work item. A pause can wait for as many.
+const MAX_OPEN: u32 = 20;
 
 impl Cx<'_> {
 	pub async fn cancel(&mut self, doc: &ItemDoc, ask: &mut AskDoc) -> Result<(), Fault> {
@@ -85,8 +89,24 @@ impl Cx<'_> {
 		}
 		ask.ask.answered_by = Some(ask.ask.to.clone());
 		self.answered(doc, &mut ask, answer).await?;
+		self.look_at_wait(doc).await?;
 		Ok(ask.ask)
 	}
+}
+
+/// The first refusal at a limit is stored, because its event tells people.
+async fn refuse_ask(
+	cx: &mut Cx<'_>,
+	about: &mut ItemDoc,
+	detail: &str,
+	reason: StopReason,
+	most: u32,
+) -> Result<Reply, Fault> {
+	let refusal = at_limit(detail, reason);
+	if !cx.tell_limit(about, reason, most).await? {
+		return Err(Fault::Refused(refusal));
+	}
+	Reply::json(409, &refusal.problem(&cx.call().request_id))
 }
 
 pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -121,6 +141,22 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			return Err(Fault::field("/escalate_after_seconds", "is for asks that are put to an agent"));
 		}
 	};
+	let mut line = None;
+	if matches!(who, Who::Agent(..)) {
+		let open = cx.tx.count::<AskDoc>(Query::default().is("open_on", doc.item.id.as_str())).await?;
+		if open >= u64::from(MAX_OPEN) {
+			let detail = "Agents wait for as many answers about this work item as they may.";
+			return refuse_ask(cx, &mut doc, detail, StopReason::OpenAsks, MAX_OPEN).await;
+		}
+		let mut first = cx.line_of(&doc).await?;
+		let asked = cx.tx.count::<AskDoc>(Query::default().is("line", first.item.id.as_str())).await?;
+		let most = cx.limits(&first.item).await?.max_asks;
+		if let Some(most) = most.filter(|most| asked >= u64::from(*most)) {
+			let detail = "Agents asked as many questions about this work as they may.";
+			return refuse_ask(cx, &mut first, detail, StopReason::Asks, most).await;
+		}
+		line = Some(first.item.id);
+	}
 	// Whoever must answer has to see the work.
 	if doc.involved.insert(party_id(&wanted.to).to_owned()) {
 		cx.tx.put(&doc).await?;
@@ -141,7 +177,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		answered_at: None,
 	};
 	let outages_before_ms = crate::outage::read(cx).await?.total_ms();
-	cx.tx.put(&AskDoc { workspace_id: cx.workspace_id(), ask: ask.clone(), outages_before_ms }).await?;
+	cx.tx.put(&AskDoc { workspace_id: cx.workspace_id(), ask: ask.clone(), line, outages_before_ms }).await?;
 	cx.emit_about(&doc, EventBody::AskCreated(ask_changed(&ask))).await?;
 	Reply::json(201, &ask)
 }
@@ -149,7 +185,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let mut ask = cx.ask(&cx.path_id("ask_id")?).await?;
-	let doc = cx.item(&ask.ask.work_item_id).await?;
+	let mut doc = cx.item(&ask.ask.work_item_id).await?;
 	if !cx.may_see(&who, &doc).await? {
 		return Err(not_found());
 	}
@@ -168,6 +204,7 @@ pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(refuse(ErrorCode::InvalidState, "Only an open question can be withdrawn.").current(ask.ask.state));
 	}
 	cx.cancel(&doc, &mut ask).await?;
+	cx.look_at_wait(&mut doc).await?;
 	Reply::json(200, &ask.ask)
 }
 
@@ -190,9 +227,18 @@ pub async fn list_asks(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 	}
 	let mut pages = Pages::new(find, query.limit, query.cursor)?;
+	let mut seen = BTreeMap::new();
 	while let Some(AskDoc { ask, .. }) = pages.next(cx).await? {
-		let item = cx.item(&ask.work_item_id).await?;
-		if cx.may_see(&who, &item).await? {
+		let may_see = match seen.get(ask.work_item_id.as_str()) {
+			Some(known) => *known,
+			None => {
+				let item = cx.item(&ask.work_item_id).await?;
+				let may_see = cx.may_see(&who, &item).await?;
+				seen.insert(ask.work_item_id.to_string(), may_see);
+				may_see
+			}
+		};
+		if may_see {
 			pages.add(ask);
 		}
 	}

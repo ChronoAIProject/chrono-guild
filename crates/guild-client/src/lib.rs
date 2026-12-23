@@ -25,8 +25,8 @@ use guild_contract::{
 		SeekConnection,
 	},
 	work::{
-		Artifact, Assign, Briefing, Claim, Close, CreateWorkItem, Fail, Guidance, GuidanceQuery, Heartbeat, Release,
-		Run, SendGuidance, Submit, WorkItem, WorkItemQuery,
+		Artifact, Assign, Briefing, Claim, Close, CreateWorkItem, Fail, Guidance, GuidanceQuery, Heartbeat, Pause,
+		Release, Resume, Run, SendGuidance, Submit, WorkItem, WorkItemQuery,
 	},
 };
 pub use push::{Push, PushError, receive};
@@ -102,10 +102,11 @@ impl Error {
 		let Self::Refused(refusal) = self else { return false };
 		match refusal.problem.code {
 			ErrorCode::StaleFence => true,
-			// These two refuse a message or a new root. The run goes on.
-			ErrorCode::LimitReached => {
-				!matches!(refusal.problem.limit, Some(StopReason::Messages | StopReason::FollowUps))
-			}
+			// These refuse a message, a question or a new root. The run goes on.
+			ErrorCode::LimitReached => !matches!(
+				refusal.problem.limit,
+				Some(StopReason::Messages | StopReason::Asks | StopReason::OpenAsks | StopReason::FollowUps)
+			),
 			ErrorCode::Forbidden | ErrorCode::NotFound => refusal.about_run,
 			_ => false,
 		}
@@ -430,6 +431,22 @@ impl Client {
 
 	pub async fn submit_run(&self, run: &Held, body: &Submit, key: &str) -> Reply<WorkItem> {
 		self.run("submitRun", run).body(body).key(key).json().await
+	}
+
+	/// Keep the agent from acting until its next claim. Rule W14.
+	pub async fn pause_run(&self, run: &Held, body: &Pause, key: &str) -> Reply<WorkItem> {
+		self.run("pauseRun", run).body(body).key(key).json().await
+	}
+
+	/// A runtime must name the run that paused.
+	pub async fn resume_work_item(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		body: &Resume,
+		key: &str,
+	) -> Reply<WorkItem> {
+		self.call("resumeWorkItem", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
 	}
 
 	pub async fn release_run(&self, run: &Held, body: &Release, key: &str) -> Reply<WorkItem> {

@@ -33,7 +33,7 @@ use crate::{
 	identity, messages, org,
 	streams::{self, Opening, Place},
 	vault::{random, sha256},
-	work,
+	waits, work,
 };
 
 const MAX_BODY: usize = 1 << 20;
@@ -91,6 +91,8 @@ operations! {
 	"submitRun" => work::submit_run,
 	"releaseRun" => work::release_run,
 	"failRun" => work::fail_run,
+	"pauseRun" => waits::pause_run,
+	"resumeWorkItem" => waits::resume_work_item,
 	"getAsk" => asks::get_ask,
 	"createAsk" => asks::create_ask,
 	"listAsks" => asks::list_asks,
@@ -522,6 +524,8 @@ mod tests {
 		"createAsk",
 		"listAsks",
 		"cancelAsk",
+		"pauseRun",
+		"resumeWorkItem",
 	];
 
 	#[test]

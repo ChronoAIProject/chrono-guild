@@ -24,5 +24,6 @@ pub mod store;
 mod streams;
 mod turns;
 pub mod vault;
+mod waits;
 mod wakes;
 mod work;
