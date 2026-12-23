@@ -8,11 +8,11 @@ use mongodb::{
 	error::{Error, ErrorKind, TRANSIENT_TRANSACTION_ERROR, UNKNOWN_TRANSACTION_COMMIT_RESULT, WriteFailure},
 	options::{
 		Acknowledgment, ClientOptions, DeleteOneModel, IndexOptions, ReadConcern, ReadPreference, ReplaceOneModel,
-		SelectionCriteria, WriteConcern, WriteModel,
+		SelectionCriteria, UpdateOneModel, WriteConcern, WriteModel,
 	},
 };
 
-use super::{Query, Row, Scalar, Tables, Term};
+use super::{Key, Query, Row, Scalar, Tables, Term};
 use crate::{
 	docs::{INDEX_VERSION, SEALED},
 	fault::Fault,
@@ -144,14 +144,17 @@ impl Mongo {
 	}
 
 	/// The driver gives up a transaction that is dropped, but not while its first statement is on the way.
-	/// This one locks a document, so it runs to its end even when nobody waits for it any more.
-	pub async fn begin_holding(&self, name: &'static str, key: &str) -> Result<MongoTx, Fault> {
-		let (store, key) = (self.clone(), key.to_owned());
+	/// This one locks documents, so it runs to its end even when nobody waits for it any more.
+	pub async fn begin_holding(&self, held: &[Key]) -> Result<MongoTx, Fault> {
+		let (store, held) = (self.clone(), held.to_vec());
 		let begun = tokio::spawn(async move {
 			let mut tx = store.begin().await?;
-			let table = tx.table(name);
-			let held = table.update_one(doc! { "_id": key }, doc! { "$inc": { "held": 1_i64 } });
-			held.session(&mut tx.session).await.map_err(fault)?;
+			let hold = |(name, key): &Key| -> WriteModel {
+				let hold = UpdateOneModel::builder().namespace(tx.table(name).namespace());
+				hold.filter(doc! { "_id": key }).update(doc! { "$inc": { "held": 1_i64 } }).build().into()
+			};
+			let writes: Vec<_> = held.iter().map(hold).collect();
+			tx.client.bulk_write(writes).session(&mut tx.session).await.map_err(fault)?;
 			Ok(tx)
 		});
 		begun.await.map_err(Fault::internal)?

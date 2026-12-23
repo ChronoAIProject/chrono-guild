@@ -17,7 +17,7 @@ We measured it on 22 December 2026 with `tests/measure.rs`. Two replicas and Mon
 
 A database with members in several zones needs longer for each commit, so its limit will be lower. It has to be measured again on such a database. Each replica lets the writers of one workspace wait in line. Before that, 64 callers got 96 refusals in 8 seconds, and the slowest calls took 2 seconds.
 
-These writes were all small. A claim is larger when its agent has hundreds of queued work items, and the first to commit wins. So small writes on the other replica made such a claim lose every time, and after 10 seconds it was refused. Now a request that has lost once takes the workspace document first, and the others wait for it. If its replica dies at that moment, the workspace waits until MongoDB ends the transaction. That is why we recommend a `transactionLifetimeLimitSeconds` of 10.
+These writes were all small. A claim is larger when its agent has hundreds of queued work items, and the first to commit wins. So small writes on the other replica made such a claim lose every time, and after 10 seconds it was refused. Now a request that has lost once takes the workspace document first, and the others wait for it. Heartbeats do not write that document, and one that came often enough won against everyone who wanted to end its run. So the request then takes the runs that it ends as well. If its replica dies at that moment, the workspace waits until MongoDB ends the transaction. That is why we recommend a `transactionLifetimeLimitSeconds` of 10.
 
 A receiver that is slow for one workspace delays its own later events there. It does not delay other workspaces.
 

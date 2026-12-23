@@ -8,7 +8,7 @@ use guild_client::{
 	Error, Held,
 	contract::{ask::*, common::*, error::ErrorCode, ids::WorkItemId, lifecycle::Status, work::*},
 };
-use guild_service::store::{Doc, Scalar, Store};
+use guild_service::store::Store;
 use support::*;
 use tokio::task::JoinSet;
 
@@ -431,23 +431,6 @@ async fn a_receiver_that_answers_late_gets_the_same_batch_again() -> Outcome {
 	guild.clean().await
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Workspace;
-
-impl Doc for Workspace {
-	const NAME: &'static str = "workspaces";
-	const TOGETHER: bool = false;
-	const PLAIN: bool = true;
-
-	fn key(&self) -> String {
-		String::new()
-	}
-
-	fn index(&self) -> Vec<(&'static str, Scalar)> {
-		vec![]
-	}
-}
-
 /// A caller can go away at any moment, also while its request takes the workspace for itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_goes_away_leaves_the_workspace_free() -> Outcome {
@@ -457,13 +440,54 @@ async fn a_request_that_goes_away_leaves_the_workspace_free() -> Outcome {
 	let line = Line::to(mongodb_port()).await?;
 	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
 	let store = Store::mongodb(&url, Some(&guild.database), Default::default()).await?;
-	assert!(store.begin_holding::<Workspace>(id).await.is_ok());
+	let held = [("workspaces", id.to_owned())];
+	assert!(store.begin_holding(&held).await.is_ok());
 	// The connection is free again once MongoDB has given that up.
 	tokio::time::sleep(Duration::from_millis(500)).await;
 	line.slow(Duration::from_millis(200));
-	let gone = tokio::time::timeout(Duration::from_millis(300), store.begin_holding::<Workspace>(id)).await;
+	let gone = tokio::time::timeout(Duration::from_millis(300), store.begin_holding(&held)).await;
 	assert!(gone.is_err(), "it was too fast to go away in the middle");
 	tokio::time::sleep(Duration::from_secs(2)).await;
 	tokio::time::timeout(Duration::from_secs(5), office.assign(0)).await.map_err(|_| "the workspace is locked")??;
+	guild.clean().await
+}
+
+/// A heartbeat is small, and the first to commit wins. The database is far enough away that the next
+/// heartbeat always commits before a larger change of the same run.
+#[tokio::test(flavor = "multi_thread")]
+async fn heartbeats_hold_up_nobody_who_ends_the_run() -> Outcome {
+	let line = Line::to(mongodb_port()).await?;
+	let mut guild = Guild::start(0).await?;
+	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
+	guild.add().await?;
+	guild.add().await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 2, 1).await?;
+	let id = &office.workspace.id;
+	let mut runs = vec![];
+	let mut beating = JoinSet::new();
+	for agent in 0..2 {
+		let item = office.assign(agent).await?;
+		let run = Held::from(&office.worker(agent).claim_work_item(id, &item.id, &claim(Some(60)), &random()).await?);
+		for replica in &guild.replicas {
+			let worker = client(&replica.url, "dev-service-svc").as_agent(&office.agents[agent].id);
+			let run = run.clone();
+			beating.spawn(async move {
+				loop {
+					let _ = worker.heartbeat_run(&run, &beat()).await;
+					tokio::time::sleep(Duration::from_millis(20)).await;
+				}
+			});
+		}
+		runs.push((item, run));
+	}
+	line.slow(Duration::from_millis(5));
+	let submitted = office.worker(0).submit_run(&runs[0].1, &submission(), &random()).await?;
+	assert_eq!(submitted.status, Status::Completed);
+	let close = Close { outcome: CloseAs::Canceled, reason: String::new() };
+	let closed = office.person.close_work_item(id, &runs[1].0.id, &close, &random()).await?;
+	assert_eq!(closed.status, Status::Canceled);
+	assert!(beating.try_join_next().is_none());
+	line.slow(Duration::ZERO);
+	check_records(&guild).await?;
 	guild.clean().await
 }

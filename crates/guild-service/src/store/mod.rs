@@ -152,6 +152,9 @@ struct Row {
 	body: String,
 }
 
+/// The kind and the key of a document.
+pub type Key = (&'static str, String);
+
 /// None deletes the document.
 type Table = BTreeMap<String, Option<Row>>;
 type Tables = BTreeMap<&'static str, Table>;
@@ -202,12 +205,12 @@ impl Store {
 		}))
 	}
 
-	/// Takes a stored document before anything else. Everyone who writes it then has to wait, so a
+	/// Takes stored documents before anything else. Everyone who writes one then has to wait, so a
 	/// transaction that lost once can go first.
-	pub async fn begin_holding<D: Doc>(&self, key: &str) -> Result<Tx, Fault> {
+	pub async fn begin_holding(&self, held: &[Key]) -> Result<Tx, Fault> {
 		Ok(Tx::on(match self {
 			Self::Memory(store) => Backend::Memory(store.begin().await),
-			Self::Mongo(store) => Backend::Mongo(Box::new(store.begin_holding(D::NAME, key).await?)),
+			Self::Mongo(store) => Backend::Mongo(Box::new(store.begin_holding(held).await?)),
 		}))
 	}
 }

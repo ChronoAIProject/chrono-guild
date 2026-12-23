@@ -34,6 +34,7 @@ use crate::{
 	identity, inbox, invitations, logs,
 	memberships::{Check, Held, Missing, learn},
 	messages, org, plan, runtimes,
+	store::{Doc, Key},
 	streams::{self, Opening, Place},
 	talk, teams, triggers,
 	vault::{random, sha256},
@@ -441,6 +442,7 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 	let gives_up = Instant::now() + LONGEST_TRY;
 	let mut wait = FIRST_WAIT;
 	let mut turn = None;
+	let mut ends = vec![];
 	loop {
 		// A heartbeat seldom touches what others write, so it goes ahead of the queue once.
 		let queues = operation.method != Method::Get && (operation.id != "heartbeatRun" || wait > FIRST_WAIT);
@@ -449,7 +451,7 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 			turn = Some(in_time.map_err(|_| unavailable("Too many changes are waiting. Try again."))?);
 		}
 		let lost_before = queues && wait > FIRST_WAIT;
-		match attempt(app, call, replay.as_ref(), lost_before).await {
+		match attempt(app, call, replay.as_ref(), lost_before, &mut ends).await {
 			Err(Fault::Conflict | Fault::Unreachable) if Instant::now() < gives_up => {
 				let jitter = u64::from(random::<1>()[0]) * wait.as_micros() as u64 / 255;
 				tokio::time::sleep(Duration::from_micros(jitter)).await;
@@ -509,9 +511,19 @@ fn replay_key(call: &Call) -> Result<Option<ReplayKey>, Fault> {
 	}))
 }
 
-async fn attempt(app: &Shared, call: &Call, replay: Option<&ReplayKey>, lost_before: bool) -> Result<Reply, Fault> {
+/// `ends` names the runs that the attempt before wanted to end, and then those of this one. Heartbeats do
+/// not touch the workspace, so one that comes often enough would win against every such attempt.
+async fn attempt(
+	app: &Shared,
+	call: &Call,
+	replay: Option<&ReplayKey>,
+	lost_before: bool,
+	ends: &mut Vec<String>,
+) -> Result<Reply, Fault> {
 	let held = call.path.get("workspace_id").filter(|_| lost_before);
-	let mut cx = Cx::begin_holding(app, Some(call), held.map(String::as_str)).await?;
+	let mut held: Vec<Key> = held.map(|id| (WorkspaceDoc::NAME, id.clone())).into_iter().collect();
+	held.extend(ends.drain(..).map(|key| (RunDoc::NAME, key)));
+	let mut cx = Cx::begin_holding(app, Some(call), &held).await?;
 	if let Some(replay) = replay
 		&& let Some(stored) = cx.tx.get::<ReplayDoc>(&replay.key).await?
 		&& cx.now_ms() - stored.created_ms < REPLAY_MS
@@ -522,6 +534,7 @@ async fn attempt(app: &Shared, call: &Call, replay: Option<&ReplayKey>, lost_bef
 		return Ok(reply);
 	}
 	let outcome = handle(&mut cx).await;
+	ends.extend(cx.ended.iter().map(|id| within(&cx.workspace_id(), id)));
 	let Some(replay) = replay else {
 		let reply = outcome?;
 		record(&mut cx, AuditOutcome::Allowed).await?;

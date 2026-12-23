@@ -20,7 +20,7 @@ use crate::{
 	memberships::{self, Check, Held, Missing, Source, can_work, highest},
 	meters::MeterDoc,
 	nyxid::Profile,
-	store::{Query, Tx},
+	store::{Key, Query, Tx},
 	streams::Opening,
 	vault::{new_id, sha256},
 };
@@ -149,17 +149,17 @@ impl Reply {
 
 impl<'a> Cx<'a> {
 	pub async fn begin(app: &'a Shared, call: Option<&'a Call>) -> Result<Self, Fault> {
-		Self::begin_holding(app, call, None).await
+		Self::begin_holding(app, call, &[]).await
 	}
 
 	/// The first to commit wins, so small writes on other replicas can win over a large one every time.
-	/// With `held`, nobody else can write this workspace until the end.
-	pub async fn begin_holding(app: &'a Shared, call: Option<&'a Call>, held: Option<&str>) -> Result<Self, Fault> {
+	/// Nobody else can write what is `held` until the end.
+	pub async fn begin_holding(app: &'a Shared, call: Option<&'a Call>, held: &[Key]) -> Result<Self, Fault> {
 		// Before the transaction sees anything.
 		let list = app.agreement.list();
 		let tx = match held {
-			Some(workspace) => app.store.begin_holding::<WorkspaceDoc>(workspace).await?,
-			None => app.store.begin().await?,
+			[] => app.store.begin().await?,
+			held => app.store.begin_holding(held).await?,
 		};
 		Ok(Self {
 			app,

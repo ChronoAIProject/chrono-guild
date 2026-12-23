@@ -297,8 +297,8 @@ async fn go_through(app: &Shared, id: &str) -> Result<bool, Fault> {
 }
 
 async fn begin_step<'a>(app: &'a Shared, workspace: Option<&WorkspaceId>, again: bool) -> Result<Cx<'a>, Fault> {
-	let held = workspace.filter(|_| again).map(WorkspaceId::as_str);
-	let mut cx = Cx::begin_holding(app, None, held).await?;
+	let held = workspace.filter(|_| again).map(|id| (WorkspaceDoc::NAME, id.to_string()));
+	let mut cx = Cx::begin_holding(app, None, held.as_slice()).await?;
 	match workspace {
 		Some(id) => {
 			cx.load_workspace(id.as_str()).await?;

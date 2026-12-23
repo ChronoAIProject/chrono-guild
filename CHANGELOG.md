@@ -39,6 +39,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - Text from people and agents is encrypted at rest, in every document that can hold it. A new database does so from the start. For an existing one, [Seal the text of work](docs/deployment.md#seal-the-text-of-work) has the steps. `guild show` opens one document and writes an audit record
 - An offer to several candidates is sent again when someone new can take it, and not when one of them no longer can
 - A briefing holds at most 50 asks and 50 comments, the latest, and at most 50 waiting messages, the oldest. [The worker protocol](spec/workers.md#start-work) says how to read the rest
+- A worker that sends heartbeats very often no longer holds up whoever ends its run, for example a person who cancels the work
 - Chrono Guild is now under the Apache License 2.0
 - An admin can invite a person with a link that works once, for 7 days. `createInvitation`, `listInvitations`, `revokeInvitation`, `previewInvitation` and `acceptInvitation` are new and served. [The web board](spec/board.md#inviting-people) has the rules
 - People can use Guild in a browser. The [web board](spec/board.md) signs them in with NyxID and shows their workspaces. It is off until [its settings](docs/deployment.md#everything-else) are there
