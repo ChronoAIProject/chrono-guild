@@ -22,7 +22,7 @@ use crate::{
 	guild::{Guild, random},
 	lease::{Lease, over},
 	program::{Program, Said, Start},
-	prompt::Voice,
+	prompt::{Voice, with_first},
 	results::{Answered, Results},
 	secrets,
 	settings::{Agent, Failure, Settings},
@@ -102,15 +102,18 @@ pub struct Working<'a> {
 	shown: HashSet<GuidanceId>,
 	sent: usize,
 	took: usize,
+	/// The session of the program that runs now is on the disk. Nothing waits for Guild before that, because
+	/// this process can die meanwhile.
+	settled: bool,
 }
 
-/// Works until the run is over. `claimed` is when the claim was first sent. `ended` says that the run is
-/// not valid any more.
+/// Works until the run is over. `again` says that an earlier process began it. `claimed` is when the claim was
+/// first sent. `ended` says that the run is not valid any more.
 pub async fn work(
 	machine: &Machine,
 	agent: &Agent,
 	run: Run,
-	briefing: Option<Briefing>,
+	again: bool,
 	claimed: Instant,
 	ended: watch::Sender<bool>,
 	mut news: mpsc::UnboundedReceiver<News>,
@@ -123,9 +126,9 @@ pub async fn work(
 	let path = machine.folder.work(&item_id, agent.repository.as_deref());
 	let worktree = Worktree::new(path, agent.repository.as_deref(), &item_id);
 	let begin = async {
-		let item = match &briefing {
-			Some(briefing) => briefing.work_item.clone(),
-			None => {
+		let item = match &run.briefing {
+			Some(briefing) if !again => briefing.work_item.clone(),
+			_ => {
 				let (agent, id, item) = (&run.agent, &id, item_id.as_str());
 				let read = |client: Client| async move { client.as_agent(agent).get_work_item(id, item).await };
 				machine.guild.settle(Duration::from_secs(60), read).await?
@@ -178,44 +181,34 @@ pub async fn work(
 		shown: HashSet::new(),
 		sent: 0,
 		took: 0,
+		settled: false,
 	};
-	working.all(briefing, &ended, &mut news).await
+	working.all(again, &ended, &mut news).await
 }
 
 impl Working<'_> {
 	async fn all(
 		&mut self,
-		briefing: Option<Briefing>,
+		again: bool,
 		ended: &watch::Sender<bool>,
 		news: &mut mpsc::UnboundedReceiver<News>,
 	) -> Result<(), Failure> {
 		let same_program = format!("{:?}", self.agent.program).to_lowercase();
-		let earlier = briefing.as_ref().and_then(|briefing| briefing.continuation.as_deref());
+		let earlier = self.run.briefing.as_ref().and_then(|briefing| briefing.continuation.as_deref());
 		let earlier = earlier.and_then(|text| serde_json::from_str::<Continuation>(text).ok());
 		// It becomes an argument.
 		let earlier = earlier.filter(|earlier| is_name(&earlier.session));
 		if self.run.session.is_none() {
 			self.run.session = earlier.filter(|earlier| earlier.program == same_program).map(|earlier| earlier.session);
 		}
-		let first = match &briefing {
-			Some(briefing) => self.voice.work(briefing, self.run.session.is_some()),
-			None => {
-				"This machine started again while you worked. Look at what is in your folder, and go on.".to_owned()
-			}
-		};
-		// They are part of the first text.
-		let messages: Vec<_> = briefing.iter().flat_map(|briefing| &briefing.guidance).collect();
-		let with_first = messages.iter().map(|message| (1, message.work_item_id.clone(), message.id.clone()));
-		let with_first: VecDeque<_> = with_first.collect();
-		self.shown.extend(messages.iter().map(|message| message.id.clone()));
-		self.messages.clone_from(&with_first);
-		let mut end = self.session(first.clone(), ended, news).await;
+		let first = self.first(again);
+		let mut end = self.session(first, ended, news).await;
 		// The session may be on another machine or deleted.
 		if self.run.session.is_some() && self.sent == 1 && self.took == 0 && matches!(end, Ok(End::Broken(_))) {
 			tracing::info!(run = %self.run.held.run_id, "the earlier session cannot go on, so a new one starts");
 			self.run.session = None;
 			self.sent = 0;
-			self.messages = with_first;
+			let first = self.first(again);
 			end = self.session(first, ended, news).await;
 		}
 		let end = end.unwrap_or_else(|error| End::Broken(error.to_string()));
@@ -243,6 +236,15 @@ impl Working<'_> {
 		Ok(self.machine.folder.done_run(&run)?)
 	}
 
+	/// All that a program needs to begin, and more than one needs that has its session.
+	fn first(&mut self, again: bool) -> String {
+		let (briefing, knows) = (self.run.briefing.as_ref(), self.run.session.is_some());
+		let messages = with_first(briefing, again, knows);
+		self.shown.extend(messages.iter().map(|message| message.id.clone()));
+		self.messages = messages.iter().map(|message| (1, message.work_item_id.clone(), message.id.clone())).collect();
+		self.voice.work(&self.item, briefing, again, knows)
+	}
+
 	/// Starts the program and stays with it until the run ends in some way. The program is gone after it.
 	async fn session(
 		&mut self,
@@ -250,6 +252,7 @@ impl Working<'_> {
 		ended: &watch::Sender<bool>,
 		news: &mut mpsc::UnboundedReceiver<News>,
 	) -> Result<End, Failure> {
+		self.settled = false;
 		let instructions = self.voice.instructions(self.agent, false);
 		let tools = self.machine.tools.open(self.desk.clone());
 		let mut program = Program::start(Start {
@@ -294,16 +297,18 @@ impl Working<'_> {
 		loop {
 			let said = tokio::select! {
 				biased;
-				Some(news) = news.recv() => {
+				Some(news) = news.recv(), if self.settled => {
 					self.pass_on(news, program).await;
 					continue;
 				}
-				_ = flush.tick(), if !self.lines.is_empty() => {
+				_ = flush.tick(), if self.settled && !self.lines.is_empty() => {
 					self.send_lines().await;
 					continue;
 				}
 				said = program.said.recv() => said,
 			};
+			// A session that the program has not named by the end of a good turn does not come any more.
+			self.settled |= matches!(said, Some(Said::Turn(Ok(_))));
 			match said {
 				None => return Ok(End::Broken("The program ended before its turn did".into())),
 				Some(Said::Session(session)) => {
@@ -313,6 +318,8 @@ impl Working<'_> {
 					self.lease.say(|said| said.continuation = continuation);
 					// If this machine dies, the next run can go on with the session.
 					self.lease.now();
+					self.settled = true;
+					self.messages_taken().await;
 				}
 				Some(Said::Used(used)) => {
 					self.used = used;
@@ -328,7 +335,9 @@ impl Working<'_> {
 				}
 				Some(Said::Took(took)) => {
 					self.took = took;
-					self.messages_taken().await;
+					if self.settled {
+						self.messages_taken().await;
+					}
 				}
 				// It has not seen everything yet, so another turn follows.
 				Some(Said::Turn(_)) if self.took < self.sent => {}

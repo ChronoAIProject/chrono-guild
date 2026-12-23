@@ -153,6 +153,25 @@ impl Setup {
 		Ok(page.items.into_iter().map(|entry| entry.text).collect())
 	}
 
+	/// The file about the only run that the runner has.
+	fn kept_in(&self) -> Outcome<PathBuf> {
+		let files = fs::read_dir(self.folder.join("state/runs"))?.flatten().map(|entry| entry.path());
+		let mut runs = files.filter(|path| path.extension().is_some_and(|extension| extension == "json"));
+		Ok(runs.next().ok_or("there is no run on the disk")?)
+	}
+
+	fn kept(&self) -> Outcome<Value> {
+		Ok(serde_json::from_slice(&fs::read(self.kept_in()?)?)?)
+	}
+
+	async fn ends_in_one_run(&self, item: &WorkItemId, summary: &str) -> Outcome {
+		let done = self.reach(item, Status::Completed, 40).await?;
+		assert_eq!(done.result.unwrap().summary, summary);
+		assert_eq!((self.runs(item).await?.len(), done.attempts), (1, 0));
+		// The runner forgets it after Guild has the result.
+		until("the run is gone from the disk", 10, async || Ok(self.kept_in().is_err().then_some(()))).await
+	}
+
 	async fn clean(mut self) -> Outcome {
 		if let Some(mut runner) = self.runner.take() {
 			signal(&runner, "TERM").await?;
@@ -327,6 +346,139 @@ async fn a_runner_that_dies_goes_on_with_the_same_run() -> Outcome {
 		assert_eq!(setup.committed(&done, "again.txt"), "yes");
 		assert_eq!((setup.runs(&item.id).await?.len(), done.attempts), (1, 0));
 		assert!(!grows(beat).await, "a command of the dead runner still runs");
+	}
+	setup.clean().await
+}
+
+/// Guild is silent from the moment when the runner has the work. What the agent works in must be on the disk anyway.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_that_dies_while_guild_is_silent_goes_on_in_the_same_session() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let goal = json!({
+		"first": [["beat", "beat.txt"], ["sleep", 600]],
+		"again": [["tool", "finish", { "summary": "Went on" }]],
+	});
+	for agent in [0, 1] {
+		let item = setup.give(agent, goal.clone()).await?;
+		// The runner makes a folder and starts the program before it asks Guild for anything.
+		let given = Instant::now();
+		while setup.kept().is_err() {
+			assert!(given.elapsed() < Duration::from_secs(20), "it is not claimed");
+			tokio::time::sleep(Duration::from_millis(2)).await;
+		}
+		setup.line.hold(Stall::Everything);
+		setup.wait_for_file(&item.id, "beat.txt").await?;
+		// An older runner waits 10 seconds for messages first.
+		until("the session is on the disk", 7, async || Ok(setup.kept()?["session"].as_str().map(drop))).await?;
+		setup.runner.take().unwrap().kill().await?;
+		setup.line.hold(Stall::Nothing);
+		setup.run()?;
+		setup.ends_in_one_run(&item.id, "Went on").await?;
+	}
+	setup.clean().await
+}
+
+/// The agent has not begun when the runner dies, so the next one must be told the work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_that_dies_before_there_is_a_session_tells_the_work_again() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let goal = json!({ "first": [["tool", "finish", { "summary": "Began" }]], "again": [["last", "Went on"]] });
+	let [hold, held] = ["hold_programs", "program_is_held"].map(|name| setup.folder.join(name));
+	for agent in [0, 1] {
+		fs::write(&hold, "")?;
+		let item = setup.give(agent, goal.clone()).await?;
+		until("the program has started", 20, async || Ok(held.exists().then_some(()))).await?;
+		assert_eq!(setup.kept()?["session"], Value::Null);
+		setup.runner.take().unwrap().kill().await?;
+		fs::remove_file(&hold)?;
+		fs::remove_file(&held)?;
+		setup.run()?;
+		setup.ends_in_one_run(&item.id, "Began").await?;
+	}
+	// Now there is not even a folder yet, because the server with the files does not answer.
+	let repository = setup.repository();
+	git(&repository, &["config", "protocol.ext.allow", "always"]);
+	git(&repository, &["remote", "add", "far", "ext::sleep 600"]);
+	git(&repository, &["update-ref", "refs/remotes/far/main", "main"]);
+	setup.again(|settings| settings.replace("at_once = 2", "at_once = 2\nbase = \"far/main\"")).await?;
+	let item = setup.give(0, goal).await?;
+	until("the run is on the disk", 20, async || Ok(setup.kept().is_ok().then_some(()))).await?;
+	assert_eq!(setup.programs()?, 0);
+	setup.again(|settings| settings.replace("\nbase = \"far/main\"", "")).await?;
+	setup.ends_in_one_run(&item.id, "Began").await?;
+	setup.clean().await
+}
+
+/// A later run dies before its program says anything. The session of the first run must not be forgotten.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_that_dies_early_in_a_later_run_still_knows_the_first_session() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let goal = json!({ "first": [["beat", "beat.txt"], ["sleep", 600]], "again": [["last", "Went on"]] });
+	let [hold, held] = ["hold_programs", "program_is_held"].map(|name| setup.folder.join(name));
+	for agent in [0, 1] {
+		let item = setup.give(agent, goal.clone()).await?;
+		setup.wait_for_file(&item.id, "beat.txt").await?;
+		until("the session is on the disk", 20, async || Ok(setup.kept()?["session"].as_str().map(drop))).await?;
+		fs::write(&hold, "")?;
+		let mut runner = setup.runner.take().unwrap();
+		signal(&runner, "TERM").await?;
+		assert!(tokio::time::timeout(Duration::from_secs(20), runner.wait()).await??.success());
+		setup.run()?;
+		until("the next program has started", 40, async || Ok(held.exists().then_some(()))).await?;
+		setup.runner.take().unwrap().kill().await?;
+		fs::remove_file(&hold)?;
+		fs::remove_file(&held)?;
+		setup.run()?;
+		let done = setup.reach(&item.id, Status::Completed, 40).await?;
+		assert_eq!(done.result.unwrap().summary, "Went on");
+		assert_eq!((setup.runs(&item.id).await?.len(), done.attempts), (2, 0));
+	}
+	setup.clean().await
+}
+
+/// Guild gave the work, and the runner never heard of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_that_dies_before_it_knows_of_its_claim_gets_the_work_again() -> Outcome {
+	let mut setup = Setup::new().await?;
+	setup.line.slow(Duration::from_secs(3));
+	let item = setup.give(0, json!([["tool", "finish", { "summary": "Began" }]])).await?;
+	until("it is claimed", 30, async || Ok((!setup.runs(&item.id).await?.is_empty()).then_some(()))).await?;
+	setup.runner.take().unwrap().kill().await?;
+	assert!(setup.kept().is_err(), "the answer had arrived");
+	setup.line.slow(Duration::ZERO);
+	setup.run()?;
+	// The lease of the first run ends first.
+	let done = setup.reach(&item.id, Status::Completed, 90).await?;
+	assert_eq!((done.result.unwrap().summary.as_str(), setup.runs(&item.id).await?.len()), ("Began", 2));
+	setup.clean().await
+}
+
+/// The session was on the disk and cannot go on. A message waits as well, and must not get in the way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_with_a_session_that_is_gone_tells_the_work_again() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let goal = json!({
+		"first": [["beat", "beat.txt"], ["wait_for_file", "../../../go"], ["tool", "finish", { "summary": "Anew" }]],
+		"again": [["last", "Went on"]],
+	});
+	let go = setup.folder.join("go");
+	for agent in [0, 1] {
+		let item = setup.give(agent, goal.clone()).await?;
+		setup.wait_for_file(&item.id, "beat.txt").await?;
+		until("the session is on the disk", 20, async || Ok(setup.kept()?["session"].as_str().map(drop))).await?;
+		setup.runner.take().unwrap().kill().await?;
+		let mut run = setup.kept()?;
+		run["session"] = "gone".into();
+		fs::write(setup.kept_in()?, run.to_string())?;
+		let message = SendGuidance { text: "One more thing".into(), to: Recipient::Worker, restart: false };
+		let id = &setup.office.workspace.id.clone();
+		setup.office.person.send_guidance(id, &item.id, &message, &random()).await?;
+		fs::write(&go, "")?;
+		setup.run()?;
+		setup.ends_in_one_run(&item.id, "Anew").await?;
+		let messages = setup.office.person.list_guidance(id, &item.id, &Default::default()).await?.items;
+		assert_eq!(messages[0].state, GuidanceState::Taken);
+		fs::remove_file(&go)?;
 	}
 	setup.clean().await
 }
@@ -554,8 +706,12 @@ async fn a_runner_that_dies_while_it_answers_leaves_nothing_behind() -> Outcome 
 	cancelled?;
 	setup.run()?;
 	until("its command has ended", 20, async || Ok((!grows(&mark).await).then_some(()))).await?;
-	let left = fs::read_dir(setup.folder.join("state/work"))?.flatten();
-	assert_eq!(left.filter(|entry| entry.file_name().to_str().unwrap().starts_with("ask_")).count(), 0);
+	// The processes stand still first, and then their folder goes.
+	until("its folder is gone", 20, async || {
+		let mut left = fs::read_dir(setup.folder.join("state/work"))?.flatten();
+		Ok((!left.any(|entry| entry.file_name().to_str().unwrap().starts_with("ask_"))).then_some(()))
+	})
+	.await?;
 	setup.clean().await
 }
 

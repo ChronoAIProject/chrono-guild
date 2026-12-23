@@ -10,7 +10,7 @@ use std::{
 
 use guild_client::{
 	Held,
-	contract::{common::Usage, event::Event, ids::*},
+	contract::{common::Usage, event::Event, ids::*, work::Briefing},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -22,6 +22,9 @@ pub struct Run {
 	pub agent: AgentId,
 	pub held: Held,
 	pub work_item: WorkItemId,
+	/// What the claim brought, so that a program can be told its work again. Runs of older versions have none.
+	#[serde(default)]
+	pub briefing: Option<Briefing>,
 	/// Of the program, so that it can go on.
 	pub session: Option<String>,
 	/// The last number in the log.

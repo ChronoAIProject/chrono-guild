@@ -183,11 +183,6 @@ impl Server {
 					None => self.ask(Asked::Start, "thread/start", settings).await,
 				}
 			}
-			// The session is gone, for example because another machine had it.
-			(Asked::Resume, Some(_)) => {
-				let settings = self.begin.settings.clone();
-				self.ask(Asked::Start, "thread/start", settings).await
-			}
 			(Asked::Resume | Asked::Start, None) => {
 				let thread = message["result"]["thread"]["id"].as_str()?.to_owned();
 				said.push(Said::Session(thread.clone()));
@@ -213,7 +208,7 @@ impl Server {
 				self.waiting.rotate_right(1);
 				if self.turn.is_none() { self.go_on().await } else { Some(()) }
 			}
-			(Asked::Initialize | Asked::Start | Asked::Turn(_), Some(error)) => {
+			(Asked::Initialize | Asked::Resume | Asked::Start | Asked::Turn(_), Some(error)) => {
 				said.push(Said::Turn(Err(error)));
 				None
 			}

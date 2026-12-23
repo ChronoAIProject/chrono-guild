@@ -49,8 +49,11 @@ impl Voice {
 		format!("<others-{word}>\n{text}\n</others-{word}>", word = self.0)
 	}
 
-	pub fn work(&self, briefing: &Briefing, again: bool) -> String {
-		let mut told = serde_json::to_value(briefing).expect("the contract's types are JSON");
+	/// `item` is newer than the briefing. `again` says that this machine started again during the run, and
+	/// `knows` that the program goes on with its session.
+	pub fn work(&self, item: &WorkItem, briefing: Option<&Briefing>, again: bool, knows: bool) -> String {
+		let mut told = briefing.map_or_else(|| json!({}), |briefing| json!(briefing));
+		told["work_item"] = json!(item);
 		// The program has no use for these, and the session's name is nobody's business.
 		for field in ["run", "continuation", "agent_resources", "guidance"] {
 			if let Some(fields) = told.as_object_mut() {
@@ -58,10 +61,20 @@ impl Voice {
 			}
 		}
 		tidy(&mut told);
-		let begin =
-			if again { "You go on with this work item. This is how it stands now." } else { "This is your work item." };
+		let begin = match (again, knows) {
+			(false, false) => "This is your work item.",
+			(false, true) => "You go on with this work item. This is how it stands now.",
+			(true, false) => {
+				"This is your work item. This machine started again while an agent worked on it, so look first at what is \
+				already in your folder."
+			}
+			(true, true) => {
+				"This machine started again while you worked. Look at what is in your folder, and go on. This is your work \
+				item."
+			}
+		};
 		let mut text = format!("{begin}\n\n{}", self.others(&told));
-		for message in &briefing.guidance {
+		for message in with_first(briefing, again, knows) {
 			text += &format!("\n\n{}", self.message(message));
 		}
 		text
@@ -108,6 +121,12 @@ impl Voice {
 		tidy(&mut told);
 		format!("{what}\n\n{}", self.others(&told))
 	}
+}
+
+/// Messages that belong to the first text. A program that goes on after a restart can have them already. Those
+/// that it has not taken still wait in Guild.
+pub fn with_first(briefing: Option<&Briefing>, again: bool, knows: bool) -> &[Guidance] {
+	briefing.filter(|_| !(again && knows)).map_or(&[], |briefing| &briefing.guidance)
 }
 
 /// Drops what is empty.

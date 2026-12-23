@@ -155,6 +155,10 @@ def follow(steps):
 	return last
 
 
+# The test holds up the program before it says anything.
+if os.path.exists("../../../hold_programs"):
+	open("../../../program_is_held", "w").close()
+	time.sleep(600)
 # Files in the folder must not be able to give it more rights.
 if not CODEX and (argument("--setting-sources") != "user" or "--strict-mcp-config" not in sys.argv):
 	sys.exit("it would read settings from its folder")
@@ -168,20 +172,12 @@ if not CODEX:
 	if session == "gone":
 		sys.exit("No conversation found with session ID: gone")
 	send({"type": "system", "subtype": "init", "session_id": session})
-text = hear()
-if "<others-" in text:
-	found = told(text)
-	goal = found["work_item"]["goal"]
-	if "ask" not in found:
-		with open("goal.json", "w") as file:
-			file.write(goal)
-	elif "round" in found["ask"]["body"]:
-		goal = json.dumps(json.loads(goal)["review"][found["ask"]["body"]["round"] - 1])
-	else:
-		goal = found["ask"]["body"]["text"]
-else:
-	# Only an agent that was started again gets no goal.
-	goal = open("goal.json").read()
+# Without the work it could only guess, so a text that does not say it ends the program here.
+found = told(hear())
+goal = found["work_item"]["goal"]
+if "ask" in found:
+	body = found["ask"]["body"]
+	goal = json.dumps(json.loads(goal)["review"][body["round"] - 1]) if "round" in body else body["text"]
 steps = json.loads(goal) if goal[:1] in "[{" else []
 if isinstance(steps, dict):
 	steps = steps["again" if settings["again"] else "first"]

@@ -84,7 +84,7 @@ The runner reports the tokens that a program used. Claude Code also names the co
 | Guild cannot be reached until the lease ends | It stops the processes of the agent just before, and lets them go on once a heartbeat was accepted |
 | The run belongs to someone else now | It ends the processes. The folder stays for a later run |
 | An agent leaves a command running | It ends with the run. On macOS, a program of the system itself can escape if it leaves the folder |
-| The runner crashes | Its next start ends what is left of the old processes, and goes on with the same run if its lease is still there |
+| The runner crashes | Its next start ends what is left of the old processes, and goes on with the same run if its lease is still there. The agent goes on in its session. If there is none yet, or it is gone, a new one gets the whole work again |
 | The runner is stopped with `SIGTERM` | It releases its runs, which counts as no failed try. If an agent has already finished or given up, the runner keeps that on the disk instead and tells Guild now or after its next start |
 | The program ends without a word | The run fails, and Guild offers the work again |
 | The answer to a result was lost | The result is on disk and is sent again, also after a restart |

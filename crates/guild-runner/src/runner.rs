@@ -417,21 +417,23 @@ impl Runner {
 		// Guild may have it although no answer came. A repeat with the same key gets the same run.
 		let patience = Duration::from_secs(self.machine.settings.lease_seconds.into());
 		let briefing = self.machine.guild.settle(patience, claim).await?;
+		let key = briefing.work_item.key.clone();
 		let run = state::Run {
 			agent: agent.clone(),
 			held: Held::from(&briefing),
 			work_item: item.clone(),
+			briefing: Some(briefing),
 			session: None,
 			logged: 0,
 			used: Usage::default(),
 		};
 		self.machine.folder.put_run(&run)?;
-		tracing::info!(%agent, work_item = %item, key = briefing.work_item.key, run = %run.held.run_id, "claimed");
-		self.work(settings, run, Some(briefing), sent).await;
+		tracing::info!(%agent, work_item = %item, %key, run = %run.held.run_id, "claimed");
+		self.work(settings, run, false, sent).await;
 		Ok(())
 	}
 
-	async fn work(self: &Arc<Self>, settings: &Agent, run: state::Run, briefing: Option<Briefing>, sent: Instant) {
+	async fn work(self: &Arc<Self>, settings: &Agent, run: state::Run, again: bool, sent: Instant) {
 		let (news, inbox) = mpsc::unbounded_channel();
 		// One can have arrived between the claim and now.
 		let _ = news.send(News::Message(run.work_item.clone()));
@@ -439,7 +441,7 @@ impl Runner {
 		let (id, agent) = (run.held.run_id.clone(), run.agent.clone());
 		let active = Active { agent: agent.clone(), work_item: run.work_item.clone(), news, over: over.clone() };
 		lock(&self.active).insert(id.clone(), active);
-		if let Err(error) = work(&self.machine, settings, run, briefing, sent, over, inbox).await {
+		if let Err(error) = work(&self.machine, settings, run, again, sent, over, inbox).await {
 			tracing::error!(run = %id, %error, "the run broke");
 		}
 		lock(&self.active).remove(&id);
@@ -474,7 +476,7 @@ impl Runner {
 		let runner = self.clone();
 		self.spawn(async move {
 			let (agent, item) = (run.agent.clone(), run.work_item.clone());
-			runner.work(&settings, run, None, sent).await;
+			runner.work(&settings, run, true, sent).await;
 			runner.leave(&agent, &item);
 		});
 		Ok(())
