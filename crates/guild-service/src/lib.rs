@@ -22,6 +22,7 @@ mod reindex;
 pub mod sample;
 pub mod store;
 mod streams;
+mod talk;
 mod turns;
 pub mod vault;
 mod waits;

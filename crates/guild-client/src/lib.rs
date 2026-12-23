@@ -13,7 +13,7 @@ use std::time::Duration;
 pub use guild_contract as contract;
 use guild_contract::{
 	ask::{AnswerAsk, Ask, AskQuery, CreateAsk, StopReason},
-	common::{Fence, Page, PageQuery},
+	common::{Fence, NewArtifact, Page, PageQuery},
 	error::{ErrorCode, Problem},
 	event::EventSlice,
 	ids::{AgentId, AskId, GuidanceId, RunId, RuntimeId, WorkItemId, WorkspaceId},
@@ -25,8 +25,8 @@ use guild_contract::{
 		SeekConnection,
 	},
 	work::{
-		Artifact, Assign, Briefing, Claim, Close, CreateWorkItem, Fail, Guidance, GuidanceQuery, Heartbeat, Pause,
-		Release, Resume, Run, SendGuidance, Submit, WorkItem, WorkItemQuery,
+		Artifact, Assign, Briefing, Claim, Close, Comment, CreateComment, CreateWorkItem, Fail, Guidance,
+		GuidanceQuery, Heartbeat, Pause, Release, Resume, Run, SendGuidance, Submit, WorkItem, WorkItemQuery,
 	},
 };
 pub use push::{Push, PushError, receive};
@@ -409,6 +409,32 @@ impl Client {
 
 	pub async fn list_runs(&self, id: &WorkspaceId, item: &WorkItemId, query: &PageQuery) -> Reply<Page<Run>> {
 		self.call("listRuns", &[id.as_str(), item.as_str()]).query(query).json().await
+	}
+
+	/// An agent needs [`Client::during`] with the run, unless an open ask is put to it.
+	pub async fn create_comment(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		body: &CreateComment,
+		key: &str,
+	) -> Reply<Comment> {
+		self.call("createComment", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn list_comments(&self, id: &WorkspaceId, item: &WorkItemId, query: &PageQuery) -> Reply<Page<Comment>> {
+		self.call("listComments", &[id.as_str(), item.as_str()]).query(query).json().await
+	}
+
+	/// An agent needs [`Client::during`] with the run.
+	pub async fn create_artifact(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		body: &NewArtifact,
+		key: &str,
+	) -> Reply<Artifact> {
+		self.call("createArtifact", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
 	}
 
 	pub async fn list_artifacts(

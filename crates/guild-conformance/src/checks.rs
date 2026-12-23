@@ -73,6 +73,7 @@ checks! {
 	questions
 	questions_end
 	pauses
+	comments_and_artifacts
 	nyxid_events
 }
 
@@ -1157,6 +1158,43 @@ async fn pauses(kit: Arc<Kit>) -> Outcome {
 	let back = office.person().get_work_item(id, item.id.as_str()).await?;
 	ensure!(back.status == Status::Queued, "its last child closed and it is {:?}", back.status);
 	ensure!(back.returns == 0, "it counted {} returns", back.returns);
+	Ok(())
+}
+
+async fn comments_and_artifacts(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker, person) = (&office.workspace.id, office.worker(), office.person());
+	let item = office.assign(&office.task()).await?;
+	let say = |text: &str, reply_to| CreateComment { text: text.into(), reply_to, mentions: vec![] };
+	let first = person.create_comment(id, &item.id, &say("Look at page 2", None), &key()).await?;
+	office.desk.offer(&item, 1, 15).await?;
+	let briefing = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	ensure!(briefing.comments == [first.clone()], "the briefing has the comments {:?}", briefing.comments);
+	let held = Held::from(&briefing);
+	let holding = worker.during(&held);
+	let bare = worker.create_comment(id, &item.id, &say("Done", None), &key()).await;
+	refused("an agent's comment without `Acting-Run`", bare, E::PreconditionRequired)?;
+	let reply = holding.create_comment(id, &item.id, &say("Done", Some(first.id.clone())), &key()).await?;
+	let listed = person.list_comments(id, &item.id, &first_page()).await?.items;
+	ensure!(listed == [first, reply], "the list of comments is {listed:?}");
+
+	let artifact = |uri: &str| NewArtifact {
+		name: "Report".into(),
+		uri: uri.into(),
+		media_type: None,
+		size_bytes: None,
+		sha256: None,
+		extensions: Default::default(),
+	};
+	let good = artifact("https://example.com/report");
+	let added = holding.create_artifact(id, &item.id, &good, &key()).await?;
+	ensure!(added.run_id.as_ref() == Some(&held.run_id), "the artifact is from the run {:?}", added.run_id);
+	let password = artifact("https://user:password@example.com/report");
+	refused("a password", holding.create_artifact(id, &item.id, &password, &key()).await, E::InvalidRequest)?;
+	refused("no run", worker.create_artifact(id, &item.id, &good, &key()).await, E::PreconditionRequired)?;
+	worker.submit_run(&held, &submit("Done"), &key()).await?;
+	refused("after the end", person.create_artifact(id, &item.id, &good, &key()).await, E::InvalidState)?;
+	person.create_comment(id, &item.id, &say("Thanks", None), &key()).await?;
 	Ok(())
 }
 

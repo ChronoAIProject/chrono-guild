@@ -32,6 +32,7 @@ use crate::{
 	fault::{Fault, no_database, refuse, unavailable},
 	identity, messages, org,
 	streams::{self, Opening, Place},
+	talk,
 	vault::{random, sha256},
 	waits, work,
 };
@@ -98,7 +99,10 @@ operations! {
 	"listAsks" => asks::list_asks,
 	"cancelAsk" => asks::cancel_ask,
 	"answerAsk" => work::answer_ask,
-	"listArtifacts" => work::list_artifacts,
+	"listComments" => talk::list_comments,
+	"createComment" => talk::create_comment,
+	"listArtifacts" => talk::list_artifacts,
+	"createArtifact" => talk::create_artifact,
 	"sendGuidance" => messages::send_guidance,
 	"takeGuidance" => messages::take_guidance,
 	"listGuidance" => messages::list_guidance,
@@ -526,6 +530,9 @@ mod tests {
 		"cancelAsk",
 		"pauseRun",
 		"resumeWorkItem",
+		"listComments",
+		"createComment",
+		"createArtifact",
 	];
 
 	#[test]

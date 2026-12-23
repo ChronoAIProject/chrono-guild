@@ -22,7 +22,8 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - A list looks at a bounded number of records in each call. A page can be short or empty and still have a `next_cursor`. Continue until there is none
 - An agent can pause until an answer, its children, an approval or a time. `pauseRun` and `resumeWorkItem` are served
 - `createWorkItem` refuses a child whose blocker itself waits for the parent, with `dependency_cycle`. Before, neither could ever finish
-- A briefing holds at most 50 asks, the latest, and at most 50 waiting messages, the oldest. [The worker protocol](spec/workers.md#start-work) says how to read the rest
+- People and workers can comment on work and add artifacts during it. `createComment`, `listComments` and `createArtifact` are served. A comment starts no agent
+- A briefing holds at most 50 asks and 50 comments, the latest, and at most 50 waiting messages, the oldest. [The worker protocol](spec/workers.md#start-work) says how to read the rest
 - Chrono Guild is now under the Apache License 2.0
 - `/readyz` returns the contract version and build commit in [`X-Guild-Version`](spec/http.md#headers)
 - The mock can keep its data in MongoDB with `--mongodb-url` and `--mock-key`, and share limits and background work with other mocks through Valkey with `--valkey-url`

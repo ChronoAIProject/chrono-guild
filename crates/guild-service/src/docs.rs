@@ -279,6 +279,12 @@ impl GuidanceDoc {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct CommentDoc {
+	pub workspace_id: WorkspaceId,
+	pub comment: Comment,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ArtifactDoc {
 	pub workspace_id: WorkspaceId,
 	pub artifact: Artifact,
@@ -506,6 +512,7 @@ docs! {
 		"for_item" => (d.waits() && d.guidance.to.is_none()).then(|| d.guidance.work_item_id.as_str()),
 		"for_agent" => d.guidance.to.as_ref().filter(|_| d.waits()).map(|id| id.as_str())
 	];
+	CommentDoc "comments", |d| within(&d.workspace_id, &d.comment.id), ["item" => [d.comment.work_item_id.as_str()]];
 	ArtifactDoc "artifacts", |d| within(&d.workspace_id, &d.artifact.id), ["item" => [d.artifact.work_item_id.as_str()]];
 	HistoryDoc "history", |d| within(&d.workspace_id, format_args!("{}/{}/{:04}", d.work_item_id, String::from(d.entry.sequence), d.part)), [
 		"item" => [d.work_item_id.as_str()]

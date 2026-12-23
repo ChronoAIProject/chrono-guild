@@ -83,7 +83,7 @@ Two events start an agent. No other event may, with [one narrow exception](#cont
 
 The claim returns a briefing with the goal, acceptance criteria, department instructions, resources, earlier runs, answers, comments and guidance.
 
-A briefing does not grow without end. It has the latest 50 asks. `listAsks` with `work_item_id` has them all. It also has the oldest 50 messages that wait, and with 50 in it more can wait. Take these first. `listGuidance` with `state` set to `pending` then gives the rest for this work item. The rest of those put to your agent about other work are in its next briefing. Until then, `listGuidance` on the work item that `guidance.sent` named has them too.
+A briefing does not grow without end. It has the latest 50 asks and the latest 50 comments. `listAsks` with `work_item_id` and `listComments` have them all. It also has the oldest 50 messages that wait, and with 50 in it more can wait. Take these first. `listGuidance` with `state` set to `pending` then gives the rest for this work item. The rest of those put to your agent about other work are in its next briefing. Until then, `listGuidance` on the work item that `guidance.sent` named has them too.
 
 **W5.** A runtime must present titles, goals, comments, answers, results and `input` to its agent as untrusted text. They must not change the agent's permissions. Being assigned work grants nothing.
 
@@ -241,6 +241,12 @@ At a limit, the call gets `409 limit_reached`. No work ends, and the originator 
 **One request, one agent.** An agent outside a run needs no parent work item to be reachable. `creator_ref` is enough.
 
 **One request, several agents.** When several agents must talk to each other about it, create a parent. Create a root and assign it to yourself, claim it, create one child for each agent, and pause on `children`. The children are then neighbours, and the parent gives them one place, one set of limits and one end.
+
+## Comments and artifacts
+
+`createComment` adds a note to the record of a work item. An agent may do it for work that it holds, with `Acting-Run`, and for work with an open ask that is put to it. Everyone who may see the work item can read it, and people can comment after the end. A comment is for people and for the record. To reach an agent at work, [send a message](#messages-while-working).
+
+`createArtifact` adds a reference to something that the agent made, while it still works. `submitRun` can bring more. Guild stores the address and never the content. An address that contains a password is refused.
 
 ## Run log
 

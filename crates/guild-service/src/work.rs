@@ -1390,6 +1390,7 @@ async fn briefing(cx: &mut Cx<'_>, doc: &ItemDoc, run: Run, agent: Option<Agent>
 		related.push(cx.item(blocker).await?);
 	}
 	let asks: Vec<AskDoc> = cx.tx.find(by_item().newest(50)).await?;
+	let comments: Vec<CommentDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let runs: Vec<RunDoc> = cx.tx.find(by_item()).await?;
 	let mut earlier_runs: Vec<Run> = runs.into_iter().map(|d| d.run).filter(|r| r.state != RunState::Active).collect();
 	earlier_runs.sort_by_key(|r| r.fence);
@@ -1422,7 +1423,7 @@ async fn briefing(cx: &mut Cx<'_>, doc: &ItemDoc, run: Run, agent: Option<Agent>
 			})
 			.collect(),
 		asks: asks.into_iter().map(|d| d.ask).collect(),
-		comments: vec![],
+		comments: comments.into_iter().map(|d| d.comment).collect(),
 		guidance,
 		peers: peers.map(|i| Peer { work_item_id: i.id, key: i.key, title: i.title, assignee: i.assignee }).collect(),
 		earlier_runs,
@@ -1435,14 +1436,6 @@ pub async fn list_runs(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let doc = cx.visible_item(&who).await?;
 	let runs = Query::default().is("item", doc.item.id.as_str());
 	cx.page(runs, query.limit, query.cursor, |doc: RunDoc| Some(doc.run)).await
-}
-
-pub async fn list_artifacts(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let who = cx.enter().await?;
-	let query: PageQuery = cx.query()?;
-	let doc = cx.visible_item(&who).await?;
-	let artifacts = Query::default().is("item", doc.item.id.as_str());
-	cx.page(artifacts, query.limit, query.cursor, |doc: ArtifactDoc| Some(doc.artifact)).await
 }
 
 pub async fn get_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -1514,26 +1507,7 @@ pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	doc.item.result = Some(wanted.result.clone());
 	cx.tx.put(&doc).await?;
 	for artifact in wanted.artifacts {
-		let artifact = Artifact {
-			id: cx.id(),
-			work_item_id: doc.item.id.clone(),
-			run_id: Some(run_id.clone()),
-			added_by: who.actor(),
-			name: artifact.name,
-			uri: artifact.uri,
-			media_type: artifact.media_type,
-			size_bytes: artifact.size_bytes,
-			sha256: artifact.sha256,
-			extensions: artifact.extensions,
-			created_at: cx.time(),
-		};
-		let added = ArtifactAdded {
-			id: artifact.id.clone(),
-			work_item_id: doc.item.id.clone(),
-			run_id: artifact.run_id.clone(),
-		};
-		cx.tx.put(&ArtifactDoc { workspace_id: cx.workspace_id(), artifact }).await?;
-		cx.emit_about(&doc, EventBody::ArtifactCreated(added)).await?;
+		cx.add_artifact(&doc, Some(run_id.clone()), who.actor(), artifact).await?;
 	}
 	let over = wanted.usage.is_some() && cx.spent(&doc).await?;
 	cx.end_run(&mut doc, RunState::Submitted, |run| run.result = Some(wanted.result)).await?;

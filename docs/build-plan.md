@@ -54,6 +54,8 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Agent that asks without end | It has at most 20 open questions on a work item and stops at `max_asks` over the line, also through both replicas at once. Its run goes on, people are told once, and people can still ask |
 | Long list for a caller who may see little | Each call ends after a bounded number of records. Following `next_cursor` gives everything once |
 | Work that an agent gave away | Its creator gets every move and each new assignee. Without `creator_ref` they start nobody |
+| Comment | People and the holder add it, and people also after the end. It starts nobody, and the next briefing has the latest 50 |
+| Artifact during the work | Only the holder and people add it, and nobody after the end |
 | Offer that nobody takes | It repeats, reaches a candidate that has room, and then reaches a person |
 | Work that goes in circles, by short pauses, long pauses and questions between agents | It stops at `max_returns`, and other work continues |
 | Revoked and downgraded in NyxID, with the event * | Both replicas refuse within 5 seconds |
