@@ -114,6 +114,49 @@ pub struct PutMember {
 	pub role: Role,
 }
 
+/// An open invitation link. It works once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Invitation {
+	pub id: InvitationId,
+	/// What the person who accepts becomes.
+	pub role: Role,
+	pub created_by: MemberId,
+	pub created_at: Timestamp,
+	/// 7 days after it was made.
+	pub expires_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateInvitation {
+	/// Never `owner`. Only an owner can offer `admin`.
+	pub role: Role,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NewInvitation {
+	pub invitation: Invitation,
+	/// Whoever has it can accept. Guild keeps only its hash, so it is shown only here.
+	pub token: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvitationToken {
+	#[schemars(length(min = 1, max = 100))]
+	pub token: String,
+}
+
+/// What a person sees before they accept.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InvitationPreview {
+	pub workspace_name: String,
+	pub role: Role,
+	pub expires_at: Timestamp,
+	/// The caller's role, if they are in the workspace already. Then they cannot accept.
+	pub current_role: Option<Role>,
+}
+
 /// How work assigned to a department finds a worker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

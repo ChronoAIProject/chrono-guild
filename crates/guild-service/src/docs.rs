@@ -119,6 +119,14 @@ pub struct MemberDoc {
 	pub member: Member,
 }
 
+/// An invitation link that nobody has used yet.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct InvitationDoc {
+	pub workspace_id: WorkspaceId,
+	pub invitation: Invitation,
+	pub token_hash: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RuntimeDoc {
 	pub runtime: Runtime,
@@ -594,6 +602,11 @@ docs! {
 		"id" => [d.member.id.as_str()],
 		"subject" => d.member.active.then_some(d.member.subject.as_str()),
 		"v" => [MEMBERS_VERSION]
+	];
+	InvitationDoc "invitations" together, |d| within(&d.workspace_id, &d.invitation.id), [
+		"workspace" => [d.workspace_id.as_str()],
+		"by" => [d.invitation.created_by.as_str()],
+		"expires" => [Scalar::Time(d.invitation.expires_at.0.as_millisecond())]
 	];
 	RuntimeDoc "runtimes", |d| d.runtime.id.to_string(), [
 		"for" => d.listed_for(),

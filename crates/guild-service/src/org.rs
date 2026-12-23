@@ -20,6 +20,7 @@ use crate::{
 	docs::*,
 	erasure::ERASED,
 	fault::{Fault, not_found, refuse},
+	invitations::{end_all, end_beyond},
 	store::Query,
 	teams::{frozen, take},
 	work::clean_address,
@@ -257,6 +258,9 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.change_workspace().workspace = changed;
 		cx.changed_fields.extend(fields.iter().map(|f| (*f).to_owned()));
 		workspace_changed(cx, &fields).await?;
+		if wanted.state == Some(Lifecycle::Archived) {
+			end_all(cx).await?;
+		}
 		if fields.contains(&"limits") {
 			cx.look_at_queue_again().await?;
 		}
@@ -301,37 +305,45 @@ pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if held == Some(Role::Owner) && wanted.role != Role::Owner && another_owner(cx, &subject).await?.is_none() {
 		return Err(refuse(ErrorCode::InvalidState, "The last owner must stay an owner."));
 	}
+	if let Some(doc) = &existing
+		&& doc.member.active
+		&& (doc.member.role, &doc.member.display_name) == (wanted.role, &wanted.display_name)
+	{
+		return Reply::json(200, &doc.member);
+	}
+	let member = seat(cx, existing, subject, wanted).await?;
+	end_beyond(cx, &member).await?;
+	Reply::json(200, &member)
+}
+
+/// Gives the person this role, also if they are new or were here before.
+pub async fn seat(
+	cx: &mut Cx<'_>,
+	existing: Option<MemberDoc>,
+	subject: String,
+	wanted: PutMember,
+) -> Result<Member, Fault> {
+	let PutMember { role, display_name } = wanted;
 	let (member, fields): (Member, &[&str]) = match existing {
-		Some(doc)
-			if doc.member.active
-				&& doc.member.role == wanted.role
-				&& doc.member.display_name == wanted.display_name =>
-		{
-			return Reply::json(200, &doc.member);
-		}
 		Some(doc) => {
 			let revision = next(doc.member.revision);
-			let changed =
-				Member { role: wanted.role, display_name: wanted.display_name, active: true, revision, ..doc.member };
+			let changed = Member { role, display_name, active: true, revision, ..doc.member };
 			(changed, &["role", "display_name", "active"])
 		}
 		None => {
-			let member = Member {
-				id: cx.id(),
-				revision: first(),
-				subject,
-				display_name: wanted.display_name,
-				role: wanted.role,
-				active: true,
-				created_at: cx.time(),
-			};
-			(member, &[])
+			let created_at = cx.time();
+			let new = Member { id: cx.id(), revision: first(), subject, display_name, role, active: true, created_at };
+			(new, &[])
 		}
 	};
 	cx.tx.put(&MemberDoc { workspace_id: cx.workspace_id(), member: member.clone() }).await?;
+	if cx.actor == Actor::System {
+		// Nobody gave them the role in this request, so they came in by themselves.
+		cx.actor = Actor::Member(member.id.clone());
+	}
 	member_changed(cx, &member, fields).await?;
 	cx.recheck_teams_of(member.id.as_str()).await?;
-	Reply::json(200, &member)
+	Ok(member)
 }
 
 pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -366,6 +378,7 @@ pub async fn leave(cx: &mut Cx<'_>, mut doc: MemberDoc, successor: Option<Member
 		workspace_changed(cx, &["escalation_contact"]).await?;
 	}
 	member_changed(cx, &doc.member, &["active"]).await?;
+	end_beyond(cx, &doc.member).await?;
 	let agents: Vec<AgentDoc> = cx.tx.find(Query::default().is("owner", doc.member.id.as_str())).await?;
 	for agent in agents {
 		cx.archive_agent(agent).await?;

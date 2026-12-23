@@ -21,6 +21,7 @@
 | Stored responses for `Idempotency-Key` | Gone after 7 days in any case |
 | Inbox entries of the person | Deleted |
 | Private runtimes of the person | Disconnected from the workspace. When the person is active in no other workspace, they are archived and lose their name, owner, address and secrets |
+| Invitation links that the person made | Deleted when the person is removed from the workspace, which comes before an erasure |
 | Sessions of the person on the web board | Deleted when the person is active in no other workspace |
 | Backups | They end by their own time limit. The erasure is applied again after a restore |
 

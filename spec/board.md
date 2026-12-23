@@ -50,14 +50,26 @@ sequenceDiagram
 
 These addresses belong to the board. They are not part of the contract and can change.
 
+## Inviting people
+
+An admin or owner makes an invitation link and sends it to one person, by any means they like. Guild never looks people up by email, because that would tell anyone who has an account. The person signs in, sees the name of the workspace and their role there, and decides.
+
+1. **What a link gives.** An admin's link gives at most `member` and an owner's at most `admin`. No link gives `owner`. Whoever is in the workspace already keeps their role, and the link stays unused.
+2. **A link works once**, for 7 days. A workspace has at most 50 open links. Its admins and owners see all of them and can revoke each.
+3. **The token is a secret.** Guild keeps only its hash and shows it only when the link is made. In a link it stands after the `#`, which a browser sends to nobody, so it is in no log and no `Referer` header. The board takes it out of the address at once and keeps it in that one tab until the person has decided. It goes to Guild only in the body of a request. Audit records name the link by its id.
+4. **One answer for every link that does not work.** An unknown, used, revoked or expired link, a wrong token and an unknown workspace all get the same `not_found`. Someone who is not signed in gets `unauthenticated` for every link, also for one that works.
+5. **A link ends with the right to make it.** When a person is removed from the workspace, or their role no longer allows the link, it ends in the same moment. Archiving the workspace ends all its links. An ended link never works again, also when the person gets the role back or the workspace is used again.
+6. **In a workspace of an organization**, the role that a person has in the organization also limits what a link gives. Guild asks for it when someone accepts, for that person and for the maker of the link. While Guild cannot ask, nobody joins such a workspace with a link.
+7. **An erasure** leaves no link of the person, because they are removed from the workspace before it. With a whole workspace, its links go too.
+
 ## The order
 
 Each step is one or more pull requests, and each is useful by itself.
 
-1. **Sign in, and personal workspaces.** Create, open, rename, archive and restore a workspace, and see who is in it.
+1. **Sign in, and personal workspaces.** Create, open, rename, archive and restore a workspace, see who is in it, and invite people with a link.
 2. **Work.** A list and a board, a page for one work item with its history, results and comments, and live updates that go on after a lost connection.
 3. **Decisions.** The inbox, questions, reviews and approvals.
-4. **People and agents.** Invite and remove people, change roles, connect products, and see and pause agents. Workspaces of an organization come here, as soon as Guild can read who belongs to it.
+4. **People and agents.** Remove people, change roles, connect products, and see and pause agents. Workspaces of an organization come here, as soon as Guild can read who belongs to it.
 5. **Structure and rules.** Departments, projects, limits, triggers and the audit record.
 
 ## How it is built

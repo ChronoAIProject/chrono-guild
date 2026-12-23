@@ -204,7 +204,9 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	assert!(refused.contains("Remove the person"), "{refused}");
 	let whole = CreateErasure { erase_workspace: true, ..erase(&office, "alice") };
 	assert_eq!(code(root.create_erasure(&whole, &random()).await), Some(ErrorCode::InvalidState));
+	alice.create_invitation(id, &CreateInvitation { role: Role::Member }, &random()).await?;
 	bob.remove_member(id, "alice").await?;
+	assert_eq!(guild.all("invitations").await?, Vec::<Value>::new());
 	assert_eq!(holding(&guild, "alice").await?, ["agents", "audit", "inbox", "members", "runtimes", "workspaces"]);
 	let answers = async || {
 		let answers = guild.all("replays").await?;
@@ -335,6 +337,7 @@ async fn a_workspace_goes_with_its_only_person_also_after_a_crash() -> Outcome {
 	office.person.create_work_item(id, &to_carol, &random()).await?;
 	assert_eq!(carol.list_inbox(&InboxQuery::default()).await?.items.len(), 1);
 	office.person.remove_member(id, "carol").await?;
+	office.person.create_invitation(id, &CreateInvitation { role: Role::Member }, &random()).await?;
 	for _ in 0..150 {
 		office.assign(0).await?;
 	}

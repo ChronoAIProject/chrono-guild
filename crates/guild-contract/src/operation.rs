@@ -311,6 +311,68 @@ pub const OPERATIONS: &[Operation] = &[
 
 	.notes("Archives their agents, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed.")
 	.errors(&[E::InvalidState]),
+	op(
+		"listInvitations",
+		Get,
+		"/v1/workspaces/{workspace_id}/invitations",
+		WORKSPACES,
+		A::Admin,
+		R::Safe,
+		"List open invitation links",
+	)
+	.query(of::<PageQuery>)
+	.ok(of::<Page<Invitation>>),
+	op(
+		"createInvitation",
+		Post,
+		"/v1/workspaces/{workspace_id}/invitations",
+		WORKSPACES,
+		A::Admin,
+		R::Key,
+		"Make an invitation link",
+	)
+	.notes("The link works once, for 7 days. No link gives `owner`, and only an owner's link gives `admin`. A workspace can have 50 open links. A repeat with the same key gets a new `token`, and the earlier one stops working.")
+	.person()
+	.body(of::<CreateInvitation>)
+	.created(of::<NewInvitation>)
+	.errors(&[E::InvalidState]),
+	op(
+		"revokeInvitation",
+		Delete,
+		"/v1/workspaces/{workspace_id}/invitations/{invitation_id}",
+		WORKSPACES,
+		A::Admin,
+		R::Natural,
+		"Revoke an invitation link",
+	)
+	.notes("Also works for a link that is used, expired or revoked already.")
+	.person(),
+	op(
+		"previewInvitation",
+		Post,
+		"/v1/workspaces/{workspace_id}/invitations/{invitation_id}/preview",
+		WORKSPACES,
+		A::Subject,
+		R::Natural,
+		"See what an invitation link offers",
+	)
+	.notes("Changes nothing. The token is in the body, so that it is in no address. An unknown, used, revoked or expired link always gets the same `not_found`.")
+	.body(of::<InvitationToken>)
+	.ok(of::<InvitationPreview>),
+	op(
+		"acceptInvitation",
+		Post,
+		"/v1/workspaces/{workspace_id}/invitations/{invitation_id}/accept",
+		WORKSPACES,
+		A::Subject,
+		R::Key,
+		"Join a workspace with an invitation link",
+	)
+	.notes("Uses the link up. The caller's name comes from their sign-in. Someone who is in the workspace already gets `already_exists`, keeps their role and leaves the link unused. An unknown, used, revoked or expired link always gets the same `not_found`.")
+	.person()
+	.body(of::<InvitationToken>)
+	.ok(of::<Member>)
+	.errors(&[E::AlreadyExists]),
 	op("listAudit", Get, "/v1/workspaces/{workspace_id}/audit", WORKSPACES, A::Admin, R::Safe, "List audit records, newest first")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<AuditRecord>>),

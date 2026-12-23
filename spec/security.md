@@ -63,7 +63,7 @@ A limit is only hard if an agent cannot lift it. These need a signed-in person, 
 - Decisions, and any change to work that waits for one
 - Every other answer to an ask that was put to a person, such as a review
 - Switching an agent off or on
-- Members, roles, departments, workspace settings and limits
+- Members, invitation links, roles, departments, workspace settings and limits
 - Raising a limit or changing a review that is already set
 - Moving an agent to another runtime, and tying a key to an agent
 - Registering a runtime, changing it, connecting it and replacing its secret
@@ -112,6 +112,7 @@ Titles, goals, comments, messages, answers, results, `input` and `extensions` ca
 - The keys for this are data keys. MongoDB holds them only wrapped by a key from outside, which can stay in a cloud key service. In that case no master key is in Guild's environment. A replica unwraps the data keys when it starts and keeps them in memory.
 - The encryption protects a copy of the database, such as a backup. It does not protect against someone who controls a running replica or who may use the outside key.
 - Signing secrets are shown only to the request that created them.
+- Guild keeps only a hash of the token in an [invitation link](board.md#inviting-people), also in the answers for repeated requests. A repeated `createInvitation` gets a new token.
 - The NyxID tokens of someone who is signed in on the web board are sealed in the same way and never reach the browser. They are deleted when the session ends.
 - Artifact and resource addresses that contain a user name or password are refused.
 - Logs, traces and metrics hold ids, operation names, status codes and durations. They never hold tokens, bodies, titles or text.
@@ -123,7 +124,7 @@ Push is the only outgoing request that a user can aim. [Delivery](delivery.md#ad
 
 ## Audit
 
-Every change to members, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. It never holds content.
+Every change to members, invitation links, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. It never holds content.
 
 ## Erase a person
 

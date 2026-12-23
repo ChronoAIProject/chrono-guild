@@ -24,6 +24,7 @@ This page is for people who build, deploy and operate Guild. It describes the de
 | Clears that have not finished | Authority | Never |
 | Signing secrets, idempotency results | Encrypted | Never |
 | Sessions of the web board, with their NyxID tokens | Encrypted. The key is a hash of the cookie | Never |
+| Invitation links | Authority. Only a hash of the token | Never |
 | Titles, goals, messages, comments, results and names | Encrypted, as a part of their documents | Never |
 | Data keys | Wrapped | Never |
 | Rate limit counters | Never | Authority. Losing them allows one extra burst |

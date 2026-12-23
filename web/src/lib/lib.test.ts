@@ -4,6 +4,7 @@ import { en } from '../i18n/en.ts'
 import { pickLanguage } from '../i18n/index.ts'
 import { zh } from '../i18n/zh.ts'
 import { localPath } from './back.ts'
+import { linkTo, readLink } from './invitation.ts'
 import { isCode, suggestCode } from './code.ts'
 
 test('a short code comes from the name', () => {
@@ -38,6 +39,17 @@ test('someone who signs in returns only to a page of the board', () => {
 		'/sign-in',
 	])
 		expect(at(wanted), wanted).toBe('/')
+})
+
+test('an invitation link holds everything after the #', () => {
+	const id = '01jgfj0000e8g9q8q8q8q8q8q8'
+	const link = { workspace: `wsp_${id}`, invitation: `inv_${id}`, token: 'aB3-_'.padEnd(43, 'x') }
+	const url = new URL(linkTo(link, 'https://guild.test'))
+	expect(url.pathname + url.search).toBe('/invite')
+	expect(readLink(url.hash.slice(1))).toEqual(link)
+	const text = url.hash.slice(1)
+	for (const wrong of ['', 'x', text.slice(1), text.slice(0, -1), `${text}x`, text.replaceAll('.', '/')])
+		expect(readLink(wrong), wrong).toBeUndefined()
 })
 
 test('the first known language of the browser is used until someone chooses', () => {
@@ -78,7 +90,11 @@ test('both languages have a text for everything', () => {
 		Object.values(value).flatMap((item: unknown) =>
 			typeof item === 'object' && item
 				? texts(item)
-				: [typeof item === 'function' ? String((item as (word: string) => unknown)('X')) : String(item)],
+				: [
+						typeof item === 'function'
+							? String((item as (...words: string[]) => unknown)('X', 'Y'))
+							: String(item),
+					],
 		)
 	expect(texts(zh).every((text) => text.trim() !== '')).toBe(true)
 	expect(texts(zh)).toHaveLength(texts(en).length)

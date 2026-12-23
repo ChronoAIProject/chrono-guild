@@ -6,6 +6,7 @@ import {
 	queryOptions,
 	useQueryClient,
 } from '@tanstack/react-query'
+import type { InvitationLink } from '../lib/invitation.ts'
 import { api, ApiError, board, take, type Workspace } from './client.ts'
 
 export interface Session {
@@ -49,6 +50,32 @@ export const membersQuery = (id: string) =>
 		},
 		initialPageParam: undefined as string | undefined,
 		getNextPageParam: (page) => page.next_cursor ?? undefined,
+	})
+
+/** A workspace has at most 50 open links, so one page holds them all. */
+export const invitationsQuery = (id: string) =>
+	queryOptions({
+		queryKey: ['workspace', id, 'invitations'],
+		queryFn: ({ signal }) => {
+			const params = { path: { workspace_id: id }, query: { limit: 200 } }
+			return take(api.GET('/v1/workspaces/{workspace_id}/invitations', { params, signal }))
+		},
+	})
+
+export const previewQuery = ({ workspace, invitation, token }: InvitationLink) =>
+	queryOptions({
+		queryKey: ['invitation', invitation],
+		queryFn: ({ signal }) => {
+			const params = { path: { workspace_id: workspace, invitation_id: invitation } }
+			const body = { token }
+			return take(
+				api.POST('/v1/workspaces/{workspace_id}/invitations/{invitation_id}/preview', {
+					params,
+					body,
+					signal,
+				}),
+			)
+		},
 	})
 
 /** Shows a changed workspace at once, also in the list of workspaces. */

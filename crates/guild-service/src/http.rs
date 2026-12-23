@@ -31,7 +31,7 @@ use crate::{
 	docs::*,
 	erasure, events,
 	fault::{Fault, no_database, refuse, unavailable},
-	identity, inbox, messages, org, plan,
+	identity, inbox, invitations, messages, org, plan,
 	streams::{self, Opening, Place},
 	talk, teams,
 	vault::{random, sha256},
@@ -76,6 +76,11 @@ operations! {
 	"listMembers" => org::list_members,
 	"putMember" => org::put_member,
 	"removeMember" => org::remove_member,
+	"listInvitations" => invitations::list_invitations,
+	"createInvitation" => invitations::create_invitation,
+	"revokeInvitation" => invitations::revoke_invitation,
+	"previewInvitation" => invitations::preview_invitation,
+	"acceptInvitation" => invitations::accept_invitation,
 	"listDepartments" => teams::list_departments,
 	"createDepartment" => teams::create_department,
 	"getDepartment" => teams::get_department,
@@ -421,7 +426,12 @@ async fn attempt(app: &Shared, call: &Call, replay: Option<&ReplayKey>, lost_bef
 	};
 	match outcome {
 		Ok(reply) => {
-			remember(&mut cx, replay, reply.status, reply.body.as_deref(), reply.run_id.clone()).await?;
+			let token_free = match call.operation.id {
+				"createInvitation" => reply.body.as_deref().map(invitations::without_token).transpose()?,
+				_ => None,
+			};
+			let body = token_free.as_deref().or(reply.body.as_deref());
+			remember(&mut cx, replay, reply.status, body, reply.run_id.clone()).await?;
 			record(&mut cx, AuditOutcome::Allowed).await?;
 			cx.commit().await?;
 			Ok(reply)
@@ -482,6 +492,9 @@ async fn repeat(cx: &mut Cx<'_>, replay: &ReplayKey, stored: ReplayDoc) -> Resul
 		}
 	}
 	let body = cx.app.keys.open::<ReplayDoc>(&cx.app.store, &stored.key, &stored.sealed_body).await?;
+	if cx.call().operation.id == "createInvitation" && stored.status < 300 {
+		return invitations::with_new_token(cx, &body).await;
+	}
 	Ok(Reply { status: stored.status, body: Some(body).filter(|b| !b.is_empty()), run_id: None, stream: None })
 }
 
@@ -496,10 +509,19 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		return Ok(());
 	}
 	let workspace_id = call.path.get("workspace_id").and_then(|id| WorkspaceId::try_from(id.clone()).ok());
-	let names =
-		["subject", "external_id", "agent_id", "runtime_id", "department_id", "ask_id", "work_item_id", "workspace_id"];
-	let target = names.iter().find_map(|name| call.path.get(*name)).cloned();
-	let target = target.or_else(|| cx.target.clone()).unwrap_or_default();
+	let names = [
+		"invitation_id",
+		"subject",
+		"external_id",
+		"agent_id",
+		"runtime_id",
+		"department_id",
+		"ask_id",
+		"work_item_id",
+		"workspace_id",
+	];
+	let in_path = || names.iter().find_map(|name| call.path.get(*name)).cloned();
+	let target = cx.target.clone().or_else(in_path).unwrap_or_default();
 	let record = AuditRecord {
 		// A second run of the same request replaces the record of the first.
 		id: call.audit_id.clone(),
@@ -604,6 +626,11 @@ mod tests {
 		"unwatchWorkItem",
 		"listAudit",
 		"listOperatorAudit",
+		"listInvitations",
+		"createInvitation",
+		"revokeInvitation",
+		"previewInvitation",
+		"acceptInvitation",
 		"listDepartments",
 		"createDepartment",
 		"getDepartment",

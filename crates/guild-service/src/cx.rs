@@ -12,7 +12,7 @@ use crate::{
 	app::Shared,
 	auth::Caller,
 	docs::*,
-	fault::{Fault, not_found, refuse},
+	fault::{Fault, not_found, refuse, unavailable},
 	meters::MeterDoc,
 	store::{Query, Tx},
 	streams::Opening,
@@ -85,7 +85,7 @@ pub struct Cx<'a> {
 	pub(crate) meters: BTreeMap<String, MeterDoc>,
 	/// Runtimes whose streams must look at this change.
 	pub(crate) told: BTreeSet<String>,
-	/// What the audit record names, if the path does not.
+	/// What the audit record names, if it is not what the path names.
 	pub(crate) target: Option<String>,
 	/// What the audit record names as changed.
 	pub(crate) changed_fields: Vec<String>,
@@ -289,6 +289,15 @@ impl<'a> Cx<'a> {
 		let runtime: Option<RuntimeDoc> = self.tx.get(id.as_str()).await?;
 		let runtime = runtime.map(|d| d.runtime).filter(|r| r.principal == self.call().caller.subject);
 		runtime.filter(|r| r.state == Lifecycle::Active).ok_or_else(not_found)
+	}
+
+	/// The highest role that this person may have in the loaded workspace. None means no access.
+	pub fn role_ceiling(&self, _subject: &str) -> Result<Option<Role>, Fault> {
+		match self.workspace().workspace.owner {
+			Owner::Person(_) => Ok(Some(Role::Owner)),
+			// Nobody gets in unchecked.
+			Owner::Organization(_) => Err(unavailable("Guild cannot check yet who belongs to this organization.")),
+		}
 	}
 
 	pub async fn member(&mut self, id: &MemberId) -> Result<Option<Member>, Fault> {

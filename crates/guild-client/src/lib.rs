@@ -18,14 +18,15 @@ use guild_contract::{
 	error::{ErrorCode, Problem},
 	event::{EventSlice, EventsGone},
 	ids::{
-		AgentId, AskId, DepartmentId, ErasureId, GuidanceId, InboxEntryId, ProjectId, RunId, RuntimeId, WorkItemId,
-		WorkspaceId,
+		AgentId, AskId, DepartmentId, ErasureId, GuidanceId, InboxEntryId, InvitationId, ProjectId, RunId, RuntimeId,
+		WorkItemId, WorkspaceId,
 	},
 	inbox::{AuditRecord, InboxEntry, InboxQuery, InboxState, Me, Readiness, UpdateInboxEntry},
 	operation::{EventQuery, Method, OPERATIONS},
 	org::{
-		CreateDepartment, CreateProject, CreateWorkspace, Department, Member, Project, PutMember, UpdateDepartment,
-		UpdateProject, UpdateWorkspace, Workspace,
+		CreateDepartment, CreateInvitation, CreateProject, CreateWorkspace, Department, Invitation, InvitationPreview,
+		InvitationToken, Member, NewInvitation, Project, PutMember, UpdateDepartment, UpdateProject, UpdateWorkspace,
+		Workspace,
 	},
 	runtime::{
 		Acknowledge, Agent, Connection, CreateRuntime, PutAgent, PutConnection, Runtime, RuntimeAndSecret,
@@ -338,6 +339,42 @@ impl Client {
 
 	pub async fn remove_member(&self, id: &WorkspaceId, subject: &str) -> Reply<()> {
 		self.call("removeMember", &[id.as_str(), subject]).empty().await
+	}
+
+	pub async fn list_invitations(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Invitation>> {
+		self.call("listInvitations", &[id.as_str()]).query(query).json().await
+	}
+
+	pub async fn create_invitation(
+		&self,
+		id: &WorkspaceId,
+		body: &CreateInvitation,
+		key: &str,
+	) -> Reply<NewInvitation> {
+		self.call("createInvitation", &[id.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn revoke_invitation(&self, id: &WorkspaceId, invitation: &InvitationId) -> Reply<()> {
+		self.call("revokeInvitation", &[id.as_str(), invitation.as_str()]).empty().await
+	}
+
+	pub async fn preview_invitation(
+		&self,
+		id: &WorkspaceId,
+		invitation: &InvitationId,
+		body: &InvitationToken,
+	) -> Reply<InvitationPreview> {
+		self.call("previewInvitation", &[id.as_str(), invitation.as_str()]).body(body).json().await
+	}
+
+	pub async fn accept_invitation(
+		&self,
+		id: &WorkspaceId,
+		invitation: &InvitationId,
+		body: &InvitationToken,
+		key: &str,
+	) -> Reply<Member> {
+		self.call("acceptInvitation", &[id.as_str(), invitation.as_str()]).body(body).key(key).json().await
 	}
 
 	pub async fn list_departments(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Department>> {

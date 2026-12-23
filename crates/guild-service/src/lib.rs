@@ -15,6 +15,7 @@ mod feeds;
 pub mod http;
 mod identity;
 mod inbox;
+mod invitations;
 pub mod keys;
 pub mod kms;
 mod leaders;

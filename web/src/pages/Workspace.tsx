@@ -11,11 +11,19 @@ import {
 	type Role,
 	type Workspace as Shape,
 } from '../api/client.ts'
-import { membersQuery, meQuery, sessionQuery, useShowWorkspace, workspaceQuery } from '../api/queries.ts'
+import {
+	invitationsQuery,
+	membersQuery,
+	meQuery,
+	sessionQuery,
+	useShowWorkspace,
+	workspaceQuery,
+} from '../api/queries.ts'
 import { useText, useTitle } from '../i18n/index.ts'
 import { Button, mainLink } from '../ui/Button.tsx'
 import { Field } from '../ui/Field.tsx'
 import { Loading, Problem } from '../ui/Problem.tsx'
+import { Invitations } from './Invitations.tsx'
 
 const route = getRouteApi('/shell/w/$workspaceId')
 const section = 'grid gap-5 border-t border-line pt-8'
@@ -40,7 +48,9 @@ function Person({ member, me }: { member: Member; me: Me }) {
 	)
 }
 
-function People({ id, me }: { id: string; me: Me }) {
+function People({ workspace, me, role }: { workspace: Shape; me: Me; role: Role }) {
+	const { id } = workspace
+	const invites = workspace.state === 'active' && (role === 'owner' || role === 'admin')
 	const text = useText()
 	const members = useInfiniteQuery(membersQuery(id))
 	const all = members.data?.pages.flatMap((page) => page.items) ?? []
@@ -72,6 +82,7 @@ function People({ id, me }: { id: string; me: Me }) {
 					{text.workspace.more}
 				</Button>
 			)}
+			{invites && <Invitations id={id} role={role} members={all} />}
 		</section>
 	)
 }
@@ -93,7 +104,11 @@ function useChange(workspace: Shape) {
 		onSettled: (_, error) => {
 			key.settle(error)
 		},
-		onSuccess: show,
+		onSuccess: async (changed) => {
+			// Archiving ended all links.
+			await client.invalidateQueries({ queryKey: invitationsQuery(workspace.id).queryKey })
+			await show(changed)
+		},
 		onError: (error) => {
 			if (error instanceof ApiError && ['revision_mismatch', 'invalid_state'].includes(error.code))
 				return client.invalidateQueries({ queryKey: workspaceQuery(workspace.id).queryKey, exact: true })
@@ -272,7 +287,7 @@ function Open({ workspace, me }: { workspace: Shape; me: Me }) {
 					</p>
 				)}
 			</div>
-			<People id={workspace.id} me={me} />
+			<People workspace={workspace} me={me} role={role} />
 			<Settings workspace={workspace} role={role} />
 		</div>
 	)
