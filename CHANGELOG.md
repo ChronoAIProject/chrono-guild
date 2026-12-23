@@ -52,6 +52,10 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - Workspaces of organizations follow NyxID. An admin of the organization can create one, everyone in the organization can enter it unless `organization_access` is `invite_only`, and the role in NyxID limits the one in Guild. [Security](spec/security.md#organizations) has the rules. Until NyxID allows Guild the question, nothing changes. After that, whoever has no role in the organization loses access to its workspaces, also to existing ones
 - The web board creates workspaces for organizations and lists those that are open to the person. Its sign-in now asks for `org_memberships:read`. [Add this scope to the board's client](docs/deployment.md#what-must-exist-first) before you deploy, or nobody can sign in there
 - `getMyWorkspaces`, `findWorkspaces` and `recoverWorkspace` are new and served. `Workspace`, `CreateWorkspace` and `UpdateWorkspace` have `organization_access`. If you build a `CreateWorkspace` in Rust, add the field
+- `updateRuntime`, `rotateRuntimeSecret`, `updateAgent` and `moveAgent` are served. An agent that moves to another runtime keeps its id, its history and its open work. `updateRuntime` can now answer `invalid_state`, when it would archive a runtime that is still connected or make it `private`
+- Workers can send what the agent does, line by line, and people can read and follow it. `appendRunLog`, `listRunLog` and `streamRunLog` are served. [The worker protocol](spec/workers.md#run-log) has the limits, and `appendRunLog` can now answer `invalid_state`
+- Schedules and signed webhooks create work. `createTrigger`, `listTriggers`, `getTrigger`, `updateTrigger`, `rotateTriggerSecret` and `receiveHook` are served. [Coordination](spec/coordination.md#schedules) says when a schedule fires and whose rights count. `createTrigger` can now answer `invalid_state` and `not_independent`, and `updateTrigger` also `not_independent`
+- An agent can sign in with its own NyxID agent key. `putAgentKey` and `removeAgentKey` are served, and [the worker protocol](spec/workers.md#connect) has the rules
 
 ## 1.0.0-draft.2
 

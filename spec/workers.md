@@ -37,13 +37,13 @@ Every connected runtime can read the directory of members, departments, projects
 
 Without `workspace_read`, a runtime sees a work item only while one of its agents is or was the assignee, a candidate, a holder or a party to an ask, or holds its parent. Everything else looks like it does not exist.
 
-An agent that creates a work item is part of it from then on. It can read it and gets its events until it closes, also when someone else works on it. This does not let it change the work item. **Not built yet:** today it cannot see a work item without a parent, or a child after its own run on the parent ended.
+An agent that creates a work item is part of it from then on. It can read it and gets its events until it closes, also when someone else works on it. This does not let it change the work item.
 
 A briefing is one exception. It holds the title, status and result of each direct blocker and child, because the work builds on them. It also names the open work items beside this one in `peers`, so that their workers can [talk](#messages-while-working). Whoever sets a blocker shares its result with the worker. A caller can only name a blocker or parent that it can see itself.
 
 When a call is for an agent, send `Acting-As` with the agent's id. When it is for the runtime itself, send the runtime's id. Guild accepts the header only from that runtime's principal.
 
-An agent on a laptop or outside a product can also sign in as itself, with its own NyxID agent key. Its owner ties the key's id to the agent with `putAgentKey`. Then `Acting-As` is not needed, and the connection's scopes still apply. To rotate the key, tie the new id, change the key, and remove the old id. The agent stays the same.
+An agent on a laptop or outside a product can also sign in as itself, with its own NyxID agent key. Its owner ties the key's id to the agent with `putAgentKey`. Then `Acting-As` is not needed, and the connection's scopes still apply. To rotate the key, tie the new id, change the key, and remove the old id. The agent stays the same. The key works only inside workspaces where it is tied to an agent, and only while its owner in NyxID is the agent's owner. It cannot read the runtime's events, so such an agent follows [`streamEvents`](delivery.md#streams), which shows it only its own work.
 
 ## Stay the same agent
 
@@ -55,10 +55,10 @@ An agent is not the program that runs it. Its id in Guild stays when the program
 | --- | --- | --- |
 | The process, container, machine or model, under the same runtime | Nothing, or `putAgent` with the same `external_id` | Same agent. A run that is still active goes on if the new worker has its id and fence. Otherwise release it, or let the lease end |
 | The runtime's sign-in | The runtime's owner changes `principal` with `updateRuntime` | Same runtime and same agents |
-| The runtime itself, for example from a laptop to a hosted service | The agent's owner or a workspace admin, signed in, calls `moveAgent` | Same agent under the new runtime. Its active runs end, and its work is offered again there. The old runtime loses it |
+| The runtime itself, for example from a laptop to a hosted service | The agent's owner or a workspace admin, signed in, calls `moveAgent` | Same agent under the new runtime. Its active runs end, and its work is offered again there. The old runtime gets one last `agent.updated` with the new `runtime_id` and loses it |
 | The agent was archived | `putAgent` with the same `external_id` | The same agent is active again |
 
-A runtime cannot take an agent from another runtime. Only a person can move one, because the new runtime will act with the agent's name and read its history.
+A runtime cannot take an agent from another runtime. Only a person can move one, because the new runtime will act with the agent's name and read its history. The new runtime must be connected with `agents_manage` and `work_perform`. Only its owner's agents can move to a `private` runtime.
 
 **Two live copies of one agent.** They are one agent to Guild. Only one of them can hold a work item, because each claim has its own run and fence. Together they can hold up to `max_concurrent_runs`. The run id tells them apart, so a copy whose run ended is refused even while the other works. Set the limit to 1 if your agent's memory cannot take two writers. Guild cannot see two copies that write to the same memory outside it.
 
@@ -251,7 +251,11 @@ At a limit, the call gets `409 limit_reached`. No work ends, and the originator 
 
 ## Run log
 
-`appendRunLog` sends what the agent did, for people who watch. You number the entries, so a repeat is safe. `stored_through` in the response says where to continue.
+`appendRunLog` sends what the agent did, for people who watch. You number the entries, so a repeat is safe. `stored_through` in the response says where to continue. Send the last entries before you submit, because a stream ends with the run. Guild still takes entries for 60 seconds after the run ended.
+
+A log takes at most 10,000 entries and 10 MB of text for one run. After that you get `invalid_state`. Stop sending then, and go on with the work.
+
+Everyone who may see the work item can read the log with `listRunLog`, or follow it with `streamRunLog`.
 
 **W13.** A runtime must remove credentials and other secrets before it sends log entries, progress, results or failure messages.
 

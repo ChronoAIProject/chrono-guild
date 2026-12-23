@@ -1,0 +1,341 @@
+//! Changing a runtime, and moving an agent to another one.
+
+mod support;
+
+use std::{sync::atomic::Ordering::Relaxed, time::Duration};
+
+use guild_client::{
+	Error,
+	contract::{
+		common::{PageQuery, Party, Sequence},
+		error::ErrorCode,
+		event::{Event, EventBody},
+		ids::{Id, WorkItemId},
+		org::*,
+		runtime::*,
+		work::*,
+	},
+};
+use support::{nyxid::NyxId, *};
+
+const LONG: u64 = 20;
+
+fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
+	outcome.expect_err("it must be refused").code()
+}
+
+fn all_scopes() -> PutConnection {
+	PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] }
+}
+
+/// Another runtime of Alice, connected to the office.
+async fn another(office: &Office, principal: &str, scopes: &PutConnection) -> Outcome<Runtime> {
+	let wanted = CreateRuntime {
+		name: "Another".into(),
+		principal: Some(principal.into()),
+		visibility: None,
+		delivery: Delivery::Stream,
+	};
+	let runtime = office.person.create_runtime(&wanted, &random()).await?.runtime;
+	office.person.put_connection(&office.workspace.id, &runtime.id, scopes).await?;
+	Ok(runtime)
+}
+
+fn to(runtime: &Runtime, external_id: &str) -> MoveAgent {
+	MoveAgent { runtime_id: runtime.id.clone(), external_id: external_id.into() }
+}
+
+fn about_work(event: &Event) -> bool {
+	event.subject.starts_with(WorkItemId::PREFIX)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_agent_goes_on_as_the_same_one() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	// There is room for more than one, so the second is on offer already when the agent moves.
+	let office = Office::open_as(callers, Delivery::Stream, 2, 2).await?;
+	let (id, agent) = (&office.workspace.id, &office.agents[0]);
+	let hosted = another(&office, "hosted", &all_scopes()).await?;
+	let new = client(&guild.url, "dev-service-hosted");
+	let mut old_stream = office.runtime.stream_runtime_events(&office.runtime_id).await?;
+	let mut new_stream = new.stream_runtime_events(&hosted.id).await?;
+
+	let started = office.assign(0).await?;
+	let old_worker = office.runtime.as_agent(&agent.id);
+	let held = old_worker.claim_work_item(id, &started.id, &claim(None), &random()).await?;
+	let held = guild_client::Held::from(&held);
+	let waiting = office.assign(0).await?;
+
+	let moved = office.person.move_agent(id, &agent.id, &to(&hosted, "lasting"), &random()).await?;
+	assert_eq!((&moved.id, &moved.runtime_id, &*moved.external_id), (&agent.id, &hosted.id, "lasting"));
+	assert_eq!((moved.active_runs, moved.created_at), (0, agent.created_at));
+
+	// The old runtime can no longer act for it, and hears only that it is gone.
+	assert!(old_worker.heartbeat_run(&held, &Heartbeat::default()).await.is_err());
+	assert_eq!(code(old_worker.get_work_item(id, waiting.id.as_str()).await), Some(ErrorCode::NotFound));
+	loop {
+		let event = next(&mut old_stream, LONG).await?.ok_or("the old stream ended")?;
+		if matches!(&event.body, EventBody::AgentUpdated(change) if change.runtime_id == hosted.id) {
+			break;
+		}
+	}
+	let later = office.assign(0).await?;
+	let own = office.assign(1).await?;
+	loop {
+		let event = next(&mut old_stream, LONG).await?.ok_or("the old stream ended")?;
+		if event.subject == own.id.as_str() {
+			break;
+		}
+		assert!(!about_work(&event), "the old runtime still hears of the agent's work: {event:?}");
+	}
+
+	// The new one gets everything on offer, and the agent has its past.
+	let mut open = vec![started.id.to_string(), waiting.id.to_string(), later.id.to_string()];
+	while !open.is_empty() {
+		let event = next(&mut new_stream, LONG).await?.ok_or("the new stream ended")?;
+		if matches!(event.body, EventBody::WorkItemOffered(_)) {
+			open.retain(|item| *item != event.subject);
+		}
+	}
+	let worker = new.as_agent(&agent.id);
+	let briefing = worker.claim_work_item(id, &started.id, &claim(None), &random()).await?;
+	assert_eq!(briefing.run.holder, Party::Agent(agent.id.clone()));
+	assert!(briefing.run.fence > held.fence);
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_moves_only_where_it_may() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 2, 1).await?;
+	let (id, agent, alice) = (&office.workspace.id, &office.agents[0].id, &office.person);
+	let hosted = another(&office, "hosted", &all_scopes()).await?;
+	let person = |role| PutMember { display_name: "someone".into(), role };
+	alice.put_member(id, "bob", &person(Role::Member)).await?;
+	alice.put_member(id, "dan", &person(Role::Admin)).await?;
+	let [bob, dan] = ["bob", "dan"].map(|name| client(&guild.url, &format!("dev-person-{name}")));
+
+	assert_eq!(code(bob.move_agent(id, agent, &to(&hosted, "a"), &random()).await), Some(ErrorCode::Forbidden));
+	let by_runtime = office.runtime.as_runtime(&office.runtime_id);
+	let refused = by_runtime.move_agent(id, agent, &to(&hosted, "a"), &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::PersonRequired));
+
+	for scope in [Scope::AgentsManage, Scope::WorkPerform] {
+		let weak = another(&office, "weak", &PutConnection { scopes: vec![scope] }).await?;
+		let refused = alice.move_agent(id, agent, &to(&weak, "a"), &random()).await;
+		assert_eq!(code(refused), Some(ErrorCode::InvalidState), "it has only {scope:?}");
+	}
+	let wanted = CreateRuntime { name: "Far".into(), principal: None, visibility: None, delivery: Delivery::Stream };
+	let far = alice.create_runtime(&wanted, &random()).await?.runtime;
+	assert_eq!(code(alice.move_agent(id, agent, &to(&far, "a"), &random()).await), Some(ErrorCode::InvalidRequest));
+	// Bob's private runtime would act with the name of Alice's agent.
+	let his = bob.create_runtime(&wanted, &random()).await?.runtime;
+	dan.put_connection(id, &his.id, &all_scopes()).await?;
+	assert_eq!(code(alice.move_agent(id, agent, &to(&his, "a"), &random()).await), Some(ErrorCode::Forbidden));
+
+	let other = &office.agents[1].id;
+	dan.move_agent(id, other, &to(&hosted, "a"), &random()).await?;
+	assert_eq!(code(alice.move_agent(id, agent, &to(&hosted, "a"), &random()).await), Some(ErrorCode::AlreadyExists));
+	let key = random();
+	let first = alice.move_agent(id, agent, &to(&hosted, "b"), &key).await?;
+	assert_eq!(alice.move_agent(id, agent, &to(&hosted, "b"), &key).await?, first);
+	assert_eq!(alice.move_agent(id, agent, &to(&hosted, "b"), &random()).await?.revision, first.revision);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_that_failed_does_not_tell_of_an_agent_that_left() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let receiver = Receiver::start().await?;
+	let office = Office::open(&guild, &receiver, 1, 1).await?;
+	let hosted = another(&office, "hosted", &all_scopes()).await?;
+	// Otherwise the first refused push is an older one, without the work.
+	let caught_up = async || {
+		let newest = guild.all("workspaces").await?[0]["sequence"].as_u64();
+		let connections = office.person.list_connections(&office.workspace.id, &PageQuery::default()).await?.items;
+		let mut own = connections.iter().filter(|one| one.runtime_id == office.runtime_id);
+		Ok(own.any(|one| Some(one.acknowledged.get()) == newest).then_some(()))
+	};
+	until("everything before is delivered", LONG, caught_up).await?;
+	receiver.accepts.store(false, Relaxed);
+	let item = office.assign(0).await?;
+	let refused = async || {
+		let attempts = receiver.attempts(&office.secret)?;
+		let mut refused = attempts.iter().filter(|(_, _, accepted)| !accepted);
+		Ok(refused.any(|(_, body, _)| String::from_utf8_lossy(body).contains(item.id.as_str())).then_some(()))
+	};
+	until("a push with the work is refused", LONG, refused).await?;
+	office.person.move_agent(&office.workspace.id, &office.agents[0].id, &to(&hosted, "a"), &random()).await?;
+	receiver.accepts.store(true, Relaxed);
+	let gone = async || {
+		let attempts = receiver.attempts(&office.secret)?;
+		let mut accepted = attempts.iter().filter(|(_, _, accepted)| *accepted);
+		Ok(accepted.any(|(_, body, _)| String::from_utf8_lossy(body).contains(hosted.id.as_str())).then_some(()))
+	};
+	until("it hears that the agent is gone", 40, gone).await?;
+	for (_, body, accepted) in receiver.attempts(&office.secret)? {
+		assert!(!accepted || !String::from_utf8_lossy(&body).contains(item.id.as_str()), "it still hears of the work");
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_is_switched_off_gets_no_work() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 1).await?;
+	let (id, agent, alice) = (&office.workspace.id, &office.agents[0], &office.person);
+	let off = alice.update_agent(id, &agent.id, agent.revision, &UpdateAgent { enabled: false }, &random()).await?;
+	assert!(!off.enabled);
+	let item = office.assign(0).await?;
+	assert_eq!(item.holds, [Hold::Capacity]);
+	let worker = office.runtime.as_agent(&agent.id);
+	assert!(worker.claim_work_item(id, &item.id, &claim(None), &random()).await.is_err());
+	let stale = alice.update_agent(id, &agent.id, agent.revision, &UpdateAgent { enabled: true }, &random()).await;
+	assert_eq!(code(stale), Some(ErrorCode::RevisionMismatch));
+	alice.update_agent(id, &agent.id, off.revision, &UpdateAgent { enabled: true }, &random()).await?;
+	worker.claim_work_item(id, &item.id, &claim(None), &random()).await?;
+	guild.clean().await
+}
+
+/// Ends when the stream does.
+async fn ends(stream: &mut guild_client::Events) -> Outcome {
+	let end = async {
+		loop {
+			match stream.next().await {
+				Ok(Some(_)) => {}
+				_ => return,
+			}
+		}
+	};
+	Ok(tokio::time::timeout(Duration::from_secs(LONG), end).await.map_err(|_| "the stream stays open")?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_keeps_its_agents_when_its_sign_in_and_delivery_change() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
+	let (id, runtime, alice) = (&office.workspace.id, &office.runtime_id, &office.person);
+	let mut stream = office.runtime.stream_runtime_events(runtime).await?;
+	let old = alice.get_runtime(runtime).await?;
+	let to = |principal: &str| UpdateRuntime { principal: Some(principal.into()), ..Default::default() };
+	// Whoever acts for a runtime may not change it, also as a person.
+	let old = alice.update_runtime(runtime, old.revision, &to("bob"), &random()).await?.runtime;
+	let bob = client(&guild.url, "dev-person-bob");
+	assert_eq!(
+		code(bob.update_runtime(runtime, old.revision, &to("svc2"), &random()).await),
+		Some(ErrorCode::NotFound)
+	);
+	// The stream from before stays closed, although its caller is back.
+	let old = alice.update_runtime(runtime, old.revision, &to("svc"), &random()).await?.runtime;
+	let position = Acknowledge {
+		stream_id: stream.stream_id().ok_or("a stream has an id")?.clone(),
+		workspace_id: id.clone(),
+		through: Sequence::default(),
+	};
+	assert_eq!(code(office.runtime.acknowledge_events(runtime, &position).await), Some(ErrorCode::InvalidState));
+	ends(&mut stream).await?;
+	let mut stream = office.runtime.stream_runtime_events(runtime).await?;
+	let changed = alice.update_runtime(runtime, old.revision, &to("svc2"), &random()).await?;
+	assert_eq!((&*changed.runtime.principal, changed.signing_secret), ("svc2", None));
+	ends(&mut stream).await?;
+	let item = office.assign(0).await?;
+	let agent = &office.agents[0].id;
+	let before = office.runtime.as_agent(agent).claim_work_item(id, &item.id, &claim(None), &random()).await;
+	assert_eq!(code(before), Some(ErrorCode::NotFound));
+	let new = client(&guild.url, "dev-service-svc2");
+	new.as_agent(agent).claim_work_item(id, &item.id, &claim(None), &random()).await?;
+
+	// From a stream to pushes, then to another address.
+	let first = Receiver::start().await?;
+	let push = |receiver: &Receiver| UpdateRuntime {
+		delivery: Some(Delivery::Push { url: receiver.url.clone(), max_batch: None }),
+		..Default::default()
+	};
+	let changed = alice.update_runtime(runtime, changed.runtime.revision, &push(&first), &random()).await?;
+	let secret = changed.signing_secret.ok_or("a new push needs a secret")?.secret;
+	let hears = async |receiver: &Receiver, secret: &str, item: &WorkItem| {
+		let look = async || {
+			let mut found = receiver.attempts(secret)?.into_iter();
+			Ok(found.any(|(_, body, _)| String::from_utf8_lossy(&body).contains(item.id.as_str())).then_some(()))
+		};
+		until("it is pushed", LONG, look).await
+	};
+	hears(&first, &secret, &office.assign(0).await?).await?;
+	let second = Receiver::start().await?;
+	let changed = alice.update_runtime(runtime, changed.runtime.revision, &push(&second), &random()).await?;
+	assert_eq!(changed.signing_secret, None, "the secret stays");
+	hears(&second, &secret, &office.assign(0).await?).await?;
+
+	let end = UpdateRuntime { state: Some(Lifecycle::Archived), ..Default::default() };
+	let refused = alice.update_runtime(runtime, changed.runtime.revision, &end, &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::InvalidState), "it is still connected");
+	alice.remove_connection(id, runtime).await?;
+	let ended = alice.update_runtime(runtime, changed.runtime.revision, &end, &random()).await?;
+	assert_eq!(ended.runtime.state, Lifecycle::Archived);
+	assert_eq!(code(alice.put_connection(id, runtime, &all_scopes()).await), Some(ErrorCode::NotFound));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_operator_makes_a_runtime_public() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.add().await?;
+	let ann = client(&guild.url, &nyxid.person("ann"));
+	let wanted = CreateRuntime { name: "Own".into(), principal: None, visibility: None, delivery: Delivery::Stream };
+	let own = ann.create_runtime(&wanted, &random()).await?.runtime;
+	let public = UpdateRuntime { visibility: Some(RuntimeVisibility::Public), ..Default::default() };
+	let refused = ann.update_runtime(&own.id, own.revision, &public, &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::Forbidden));
+	nyxid.make_operator("ann");
+	let made = until("the new role counts", 10, async || {
+		Ok(ann.update_runtime(&own.id, own.revision, &public, &random()).await.ok())
+	})
+	.await?;
+	assert_eq!(made.runtime.visibility, RuntimeVisibility::Public);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_secrets_count_until_the_old_one_ends() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let receiver = Receiver::start().await?;
+	let office = Office::open(&guild, &receiver, 1, 9).await?;
+	let (runtime, alice) = (&office.runtime_id, &office.person);
+	let turn = |overlap_seconds| RotateSecret { overlap_seconds };
+	let key = random();
+	let second = alice.rotate_runtime_secret(runtime, &turn(None), &key).await?;
+	assert_eq!(alice.rotate_runtime_secret(runtime, &turn(None), &key).await?, second, "a repeat");
+	assert!(second.secret != office.secret && second.previous_expires_at.is_some());
+	let by_runtime = office.runtime.rotate_runtime_secret(runtime, &turn(None), &random()).await;
+	assert_eq!(code(by_runtime), Some(ErrorCode::PersonRequired));
+
+	// A new address for each step shows only the pushes after it.
+	let fresh = async |secret: &str| -> Outcome<Receiver> {
+		let receiver = Receiver::start().await?;
+		let now = alice.get_runtime(runtime).await?.revision;
+		let delivery = Delivery::Push { url: receiver.url.clone(), max_batch: None };
+		let change = UpdateRuntime { delivery: Some(delivery), ..Default::default() };
+		alice.update_runtime(runtime, now, &change, &random()).await?;
+		let item = office.assign(0).await?;
+		let look = async || {
+			let mut found = receiver.attempts(secret)?.into_iter();
+			Ok(found.any(|(_, body, _)| String::from_utf8_lossy(&body).contains(item.id.as_str())).then_some(()))
+		};
+		until("it is pushed", LONG, look).await?;
+		Ok(receiver)
+	};
+	let during = fresh(&second.secret).await?;
+	assert!(!during.attempts(&office.secret)?.is_empty(), "the old secret still counts");
+
+	let third = alice.rotate_runtime_secret(runtime, &turn(Some(0)), &random()).await?;
+	assert_eq!(third.previous_expires_at, None);
+	let after = fresh(&third.secret).await?;
+	assert!(after.attempts(&second.secret).is_err() && after.attempts(&office.secret).is_err());
+	guild.clean().await
+}

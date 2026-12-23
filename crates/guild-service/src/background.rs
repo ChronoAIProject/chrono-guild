@@ -10,7 +10,7 @@ use std::{
 
 use guild_contract::{
 	error::ErrorCode,
-	ids::{DeliveryId, Id, RuntimeId},
+	ids::{DeliveryId, Id, RunId, RuntimeId},
 	runtime::{Delivery, DeliveryState},
 	signing::{ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER},
 	work::RunState,
@@ -133,7 +133,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 async fn announce(app: &Shared, sender: &Sender, workspaces: BTreeSet<String>) {
 	for name in workspaces {
 		app.feeds.tell(&name);
-		if name.starts_with(RuntimeId::PREFIX) {
+		if name.starts_with(RuntimeId::PREFIX) || name.starts_with(RunId::PREFIX) {
 			app.shards.tell_streams(&name).await;
 		} else if !elsewhere(app, &name) {
 			let ((), pushed) = tokio::join!(app.shards.tell_streams(&name), push(app, sender, Due::In(&name)));
@@ -155,7 +155,7 @@ pub(crate) fn interval(every: Duration) -> tokio::time::Interval {
 	interval
 }
 
-/// Leases that run out, asks that nobody answered, and work items that wait for a time.
+/// Leases that run out, asks that nobody answered, schedules, and work items that wait for a time.
 async fn watch_clock(app: Shared) {
 	let mut draining = app.draining.subscribe();
 	let mut tick = interval(TICK);
@@ -168,13 +168,20 @@ async fn watch_clock(app: Shared) {
 		if app.keys.waits_for().is_some() {
 			continue;
 		}
-		let (leases, wakes, asks, overdue, sweeps) =
-			tokio::join!(leases(&app), wakes(&app), late_asks(&app), overdue(&app), sweeps(&app));
+		let (leases, wakes, asks, overdue, sweeps, schedules) = tokio::join!(
+			leases(&app),
+			wakes(&app),
+			late_asks(&app),
+			overdue(&app),
+			sweeps(&app),
+			crate::triggers::schedules(&app)
+		);
 		report("leases", leases);
 		report("wakes", wakes);
 		report("asks", asks);
 		report("overdue", overdue);
 		report("sweeps", sweeps);
+		report("schedules", schedules);
 	}
 }
 
@@ -194,7 +201,7 @@ pub(crate) fn elsewhere(app: &Shared, workspace: &str) -> bool {
 }
 
 /// Narrows a search to this replica's share.
-fn own(app: &Shared, query: Query) -> Query {
+pub(crate) fn own(app: &Shared, query: Query) -> Query {
 	match app.shards.held() {
 		Some(held) => query.one_of("shard", held.into_iter().map(i64::from)),
 		None => query,
@@ -433,7 +440,11 @@ async fn deliver(app: &Shared, client: &Client, key: &str) -> Result<bool, Fault
 	let id = ready.batch.id.as_str();
 	let mut signatures = vec![];
 	for sealed in &ready.secrets {
-		signatures.push(app.secret(&ready.runtime, sealed).await?.sign(id, at, ready.batch.body.as_bytes()));
+		signatures.push(app.secret::<RuntimeDoc>(&ready.runtime, sealed).await?.sign(
+			id,
+			at,
+			ready.batch.body.as_bytes(),
+		));
 	}
 	let signatures = signatures.join(" ");
 	let sent = client

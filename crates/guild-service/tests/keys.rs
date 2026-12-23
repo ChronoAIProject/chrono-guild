@@ -12,7 +12,7 @@ use aes_gcm::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use guild_client::{
 	Client,
-	contract::{org::*, runtime::*},
+	contract::{ids::WorkspaceId, org::*, runtime::*, trigger::*},
 };
 use mongodb::bson::{DateTime, Document, doc};
 use serde_json::{Value, json};
@@ -72,6 +72,26 @@ async fn create_runtime(person: &Client) -> Outcome<(String, String)> {
 	Ok((made.runtime.id.to_string(), made.signing_secret.ok_or("no secret")?.secret))
 }
 
+async fn create_hook(person: &Client, workspace: &str) -> Outcome<(String, String)> {
+	let template = WorkTemplate {
+		title: "Test".into(),
+		goal: "Test".into(),
+		acceptance_criteria: vec![],
+		priority: Default::default(),
+		labels: vec![],
+		department_id: None,
+		project_id: None,
+		assignee: None,
+		review: Default::default(),
+		resources: vec![],
+		limits: Default::default(),
+	};
+	let wanted = CreateTrigger { name: "Test".into(), source: TriggerSource::Webhook, template };
+	let workspace: WorkspaceId = workspace.to_owned().try_into()?;
+	let made = person.create_trigger(&workspace, &wanted, &random()).await?;
+	Ok((format!("{workspace}/{}", made.trigger.id), made.signing_secret.ok_or("no secret")?.secret))
+}
+
 /// Starts replicas at the same moment.
 async fn start_together(guild: &mut Guild, count: usize) -> Outcome {
 	let started = futures_util::future::try_join_all((0..count).map(|_| guild.launch())).await?;
@@ -100,8 +120,8 @@ async fn values(guild: &Guild) -> Outcome<Vec<String>> {
 	for replay in guild.all("replays").await? {
 		all.push(replay["sealed_body"].as_str().unwrap().into());
 	}
-	for runtime in guild.all("runtimes").await? {
-		all.extend(runtime["secrets"].as_array().unwrap().iter().map(|s| s["sealed"].as_str().unwrap().to_owned()));
+	for holder in [guild.all("runtimes").await?, guild.all("triggers").await?].concat() {
+		all.extend(holder["secrets"].as_array().unwrap().iter().map(|s| s["sealed"].as_str().unwrap().to_owned()));
 	}
 	Ok(all)
 }
@@ -273,11 +293,12 @@ async fn values_move_to_the_key_service_without_a_pause_and_through_a_crash() ->
 	let (person, key) = (client(&guild.url, &nyxid.person("alice")), random());
 	let first = create(&person, &key).await?;
 	let (runtime, secret) = create_runtime(&person).await?;
+	let (hook, hook_secret) = create_hook(&person, &first).await?;
 	assert!(values(&guild).await?.iter().all(|value| value.starts_with("1.") && value.split('.').count() == 3));
 	assert!(guild.all("data_keys").await?.is_empty());
 	assert!(kms.calls("encrypt") > 0 && kms.calls("decrypt") > 0, "the first deploy did not try the key service");
 	let (clean, text) = guild.check_keys().await?;
-	assert!(!clean && text.contains("itself: 603"), "{text}");
+	assert!(!clean && text.contains("itself: 605"), "{text}");
 
 	// Without the old keys, a replica must not take part yet.
 	let settings = guild.settings.clone();
@@ -299,11 +320,11 @@ async fn values_move_to_the_key_service_without_a_pause_and_through_a_crash() ->
 	assert!(values(&guild).await?.iter().all(|value| value.starts_with("1.")));
 	begin(&guild, "000001").await?;
 	let left =
-		until("some are sealed again", 40, async || Ok(Some(old_left(&guild).await?).filter(|left| *left < 603))).await;
+		until("some are sealed again", 40, async || Ok(Some(old_left(&guild).await?).filter(|left| *left < 605))).await;
 	let left = left?;
 	guild.replicas[0].kill().await;
 	guild.replicas[1].kill().await;
-	println!("{left} of 603 values were left at the crash");
+	println!("{left} of 605 values were left at the crash");
 	assert!(values(&guild).await?.iter().all(|value| value.starts_with("1.") || value.starts_with("v2.000001.")));
 	guild.add().await?;
 	until("all are sealed again", 40, async || Ok((old_left(&guild).await? == 0).then_some(()))).await?;
@@ -322,6 +343,9 @@ async fn values_move_to_the_key_service_without_a_pause_and_through_a_crash() ->
 	let sealed = guild.all("runtimes").await?[0]["secrets"][0]["sealed"].as_str().unwrap().to_owned();
 	let place = ["runtimes", &runtime, "secrets", "signing secret"];
 	assert_eq!(open(&guild, &kms, "one", place, &sealed).await?, secret);
+	let sealed = guild.all("triggers").await?[0]["secrets"][0]["sealed"].as_str().unwrap().to_owned();
+	let place = ["triggers", &hook, "secrets", "webhook secret"];
+	assert_eq!(open(&guild, &kms, "one", place, &sealed).await?, hook_secret);
 	assert_quiet(&guild.log());
 	guild.clean().await
 }

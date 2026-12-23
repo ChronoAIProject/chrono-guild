@@ -13,7 +13,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
 	app::Shared,
-	auth::Caller,
+	auth::{AgentKey, Caller},
 	docs::*,
 	fault::{Fault, not_found, refuse},
 	memberships::{self, Check, Held, Missing, Source, can_work, highest},
@@ -74,6 +74,8 @@ pub struct Call {
 	/// Only for the operation that shows it.
 	pub profile: Option<Profile>,
 	pub received: Instant,
+	/// Whether a limit counted it that the operation itself applies.
+	pub counted: std::sync::atomic::AtomicBool,
 	pub request_id: String,
 	pub audit_id: AuditId,
 }
@@ -259,6 +261,11 @@ impl<'a> Cx<'a> {
 	/// Loads the workspace in the path and finds out who the caller is in it. Someone with no place in
 	/// it learns nothing, not even that it exists.
 	pub async fn enter(&mut self) -> Result<Who, Fault> {
+		if let Some(key) = &self.call().caller.agent_key {
+			let who = self.by_key(key).await?;
+			self.actor = who.actor();
+			return Ok(who);
+		}
 		self.load_workspace(self.segment("workspace_id")).await?;
 		let who = self.who().await?;
 		self.actor = who.actor();
@@ -283,6 +290,41 @@ impl<'a> Cx<'a> {
 			.map_err(|_| Fault::field("Acting-As", "is not an agent or runtime id"))?;
 		let agent: AgentDoc = self.tx.get(&within(&workspace, &id)).await?.ok_or_else(not_found)?;
 		let connection = self.connection_of_caller(&agent.agent.runtime_id).await?;
+		self.may_act(agent, connection).await
+	}
+
+	/// The agent that this key stands for here. Every other key learns nothing, not even that the workspace
+	/// exists.
+	async fn by_key(&mut self, key: &AgentKey) -> Result<Who, Fault> {
+		let unknown = || refuse(ErrorCode::Unauthenticated, "This key belongs to no agent in this workspace.");
+		let workspace: Option<WorkspaceDoc> = self.tx.get(self.segment("workspace_id")).await?;
+		self.workspace = Some(workspace.ok_or_else(unknown)?);
+		let query = Query::default().is("key", within(&self.workspace_id(), &key.id));
+		let agent = self.tx.find::<AgentDoc>(query).await?.into_iter().next().ok_or_else(unknown)?;
+		// The agent can have another owner by now.
+		if self.owner_subject(&agent.agent).await?.as_deref() != Some(key.owner.as_str()) {
+			return Err(unknown());
+		}
+		if self.header("acting-as").is_some_and(|id| id != agent.agent.id.as_str()) {
+			return Err(refuse(ErrorCode::Forbidden, "This key can only act as its own agent."));
+		}
+		let runtime: Option<RuntimeDoc> = self.tx.get(agent.agent.runtime_id.as_str()).await?;
+		let runtime = runtime.map(|doc| doc.runtime).filter(|runtime| runtime.state == Lifecycle::Active);
+		let connection = self.connection_of(&runtime.ok_or_else(unknown)?).await?;
+		self.may_act(agent, connection).await
+	}
+
+	/// The subject in NyxID that answers for the agent.
+	pub async fn owner_subject(&mut self, agent: &Agent) -> Result<Option<String>, Fault> {
+		Ok(match &agent.owner {
+			AgentOwner::Member(id) => self.member(id).await?.map(|owner| owner.subject),
+			AgentOwner::Workspace => Some(match &self.workspace().workspace.owner {
+				Owner::Person(id) | Owner::Organization(id) => id.clone(),
+			}),
+		})
+	}
+
+	async fn may_act(&mut self, agent: AgentDoc, connection: Connection) -> Result<Who, Fault> {
 		if !connection.scopes.contains(&Scope::WorkPerform) {
 			return Err(refuse(ErrorCode::Forbidden, "The connection has no `work_perform` scope."));
 		}
@@ -294,12 +336,16 @@ impl<'a> Cx<'a> {
 	}
 
 	async fn connection_of_caller(&mut self, runtime: &RuntimeId) -> Result<Connection, Fault> {
-		let runtime_doc = self.own_runtime(runtime).await?;
-		if !self.may_connect(&self.workspace().workspace.owner, &runtime_doc)? {
+		let runtime = self.own_runtime(runtime).await?;
+		self.connection_of(&runtime).await
+	}
+
+	async fn connection_of(&mut self, runtime: &Runtime) -> Result<Connection, Fault> {
+		if !self.may_connect(&self.workspace().workspace.owner, runtime)? {
 			let why = "The runtime's owner has no access, by their role in the organization.";
 			return Err(refuse(ErrorCode::Forbidden, why));
 		}
-		let key = within(&self.workspace_id(), runtime);
+		let key = within(&self.workspace_id(), &runtime.id);
 		let doc: Option<ConnectionDoc> = self.tx.get(&key).await?;
 		doc.filter(|d| d.connected).map(|d| d.connection).ok_or_else(not_found)
 	}

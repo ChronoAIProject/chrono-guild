@@ -8,7 +8,7 @@ use guild_client::{
 	Client, Held,
 	contract::{
 		ask::*, common::*, erasure::*, error::ErrorCode, event::*, ids::*, inbox::*, operation::EventQuery, org::*,
-		runtime::*, work::*,
+		runtime::*, trigger::*, work::*,
 	},
 };
 use mongodb::bson::{Document, doc};
@@ -111,6 +111,14 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 			..Default::default()
 		};
 		worker.heartbeat_run(&run, &beat).await?;
+		let entry = LogEntry {
+			number: 1,
+			at: Timestamp(jiff::Timestamp::now()),
+			kind: LogKind::ToolCall,
+			text: said(THEIRS, "line"),
+			tool: Some(said(THEIRS, "tool")),
+		};
+		worker.append_run_log(&run, &AppendLog { entries: vec![entry] }).await?;
 		let holding = worker.during(&run);
 		for (caller, whose) in [(alice, THEIRS), (bob, OTHERS)] {
 			let comment = CreateComment { text: said(whose, "comment"), reply_to: None, mentions: vec![] };
@@ -162,6 +170,24 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 			worker.submit_run(&run, &submit, &random()).await?;
 		}
 	}
+	let news = CreateTrigger {
+		name: said(THEIRS, "trigger"),
+		source: TriggerSource::Webhook,
+		template: WorkTemplate {
+			title: said(THEIRS, "title of the trigger"),
+			goal: said(THEIRS, "goal of the trigger"),
+			acceptance_criteria: vec![said(THEIRS, "criterion of the trigger")],
+			priority: Default::default(),
+			labels: vec![THEIRS.into()],
+			department_id: None,
+			project_id: None,
+			assignee: None,
+			review: Default::default(),
+			resources: vec![],
+			limits: Default::default(),
+		},
+	};
+	alice.create_trigger(id, &news, &random()).await?;
 	Ok(items.try_into().unwrap())
 }
 
@@ -284,7 +310,19 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let copy = json!({ "id": "dlv_01jgfj0000e8g9q8q8q8q8q8q8", "through": "0000000000000000003", "scopes": [], "body": THEIRS });
 	guild.edit("connections", &format!("{id}/{}", office.runtime_id), |doc| doc["batch"] = copy).await?;
 	let before = holding(&guild, THEIRS).await?;
-	let kinds = ["artifacts", "asks", "comments", "connections", "events", "guidance", "history", "runs", "work_items"];
+	let kinds = [
+		"artifacts",
+		"asks",
+		"comments",
+		"connections",
+		"events",
+		"guidance",
+		"history",
+		"logs",
+		"runs",
+		"triggers",
+		"work_items",
+	];
 	assert_eq!(before, kinds);
 	let others = async || {
 		let mut count = 0;
@@ -297,7 +335,7 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 
 	let plain = root.create_erasure(&erase(&office, "alice"), &random()).await?;
 	done(&root, &plain.id).await?;
-	assert!(holding(&guild, THEIRS).await?.len() >= 8, "the text went although nobody asked");
+	assert!(holding(&guild, THEIRS).await?.len() >= 10, "the text went although nobody asked");
 	let wanted = CreateErasure { erase_text: true, ..erase(&office, plain.member_id.as_str()) };
 	let begun = root.create_erasure(&wanted, &random()).await?;
 	assert_ne!(begun.id, plain.id);

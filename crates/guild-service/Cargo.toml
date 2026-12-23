@@ -30,7 +30,7 @@ guild-client = { path = "../guild-client", optional = true }
 guild-contract = { path = "../guild-contract", features = ["spec"] }
 guild-valkey = { path = "../guild-valkey" }
 hmac = "0.13"
-jiff = { version = "1", features = ["serde"] }
+jiff = { version = "1", features = ["serde", "tzdb-bundle-always"] }
 jsonschema = { version = "0.67", default-features = false }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 metrics = "0.25"

@@ -39,6 +39,8 @@ struct Known {
 	slow: Duration,
 	/// Single tokens that were withdrawn.
 	revoked_tokens: BTreeSet<String>,
+	/// The id and the owner of each agent key.
+	agent_keys: BTreeMap<String, (String, String)>,
 	/// Every question about a token gets this status and body instead of an answer.
 	instead: Option<(u16, String)>,
 	/// Codes that a browser brings back to the web board.
@@ -105,6 +107,7 @@ impl NyxId {
 			silent: false,
 			slow: Duration::ZERO,
 			revoked_tokens: BTreeSet::new(),
+			agent_keys: BTreeMap::new(),
 			instead: None,
 			codes: BTreeMap::new(),
 			refresh: BTreeMap::new(),
@@ -331,6 +334,13 @@ impl NyxId {
 		self.state.lock().unwrap().checks.clone()
 	}
 
+	/// A new agent key of this person, and its id.
+	pub fn agent_key(&self, owner: &str) -> (String, String) {
+		let (key, id) = (format!("nyxid_ag_{}", random()), random());
+		self.state.lock().unwrap().agent_keys.insert(key.clone(), (id.clone(), owner.to_owned()));
+		(key, id)
+	}
+
 	pub fn service(&self, account: &str) -> String {
 		let mut claims = Self::claims(None, account);
 		claims["sa"] = true.into();
@@ -388,6 +398,7 @@ struct Question {
 	token: String,
 	client_id: String,
 	client_secret: String,
+	service_id: Option<String>,
 }
 
 async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> axum::response::Response {
@@ -404,6 +415,14 @@ async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> 
 		let withdrawn = known.revoked.contains(subject) || known.revoked_tokens.contains(&asked.token);
 		let answer = if !trusted || withdrawn {
 			json!({ "active": false })
+		} else if asked.token.starts_with("nyxid_ag_") {
+			let key = known.agent_keys.get(&asked.token).filter(|_| asked.service_id.as_deref() == Some(SERVICE));
+			match key.filter(|(_, owner)| !known.revoked.contains(owner)) {
+				Some((id, owner)) => {
+					json!({ "active": true, "sub": owner, "token_type": "api_key", "aud": SERVICE, "jti": id })
+				}
+				None => json!({ "active": false }),
+			}
 		} else {
 			let roles: &[&str] = if known.operators.contains(subject) { &["guild-operator"] } else { &[] };
 			json!({ "active": true, "sub": subject, "token_type": claims["token_type"], "roles": roles })

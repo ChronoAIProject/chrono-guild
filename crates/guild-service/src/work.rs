@@ -338,6 +338,7 @@ impl Cx<'_> {
 		run.run.ended_at = Some(self.time());
 		change(&mut run.run);
 		self.tx.put(&run).await?;
+		self.told.insert(run.run.id.to_string());
 		if let Party::Agent(id) = &run.run.holder {
 			self.count_run(id, |active| active.saturating_sub(1)).await?;
 		}
@@ -671,6 +672,11 @@ impl Cx<'_> {
 
 	/// The run that the caller names and holds, with its fence.
 	pub async fn held(&mut self) -> Result<(Who, RunDoc, ItemDoc), Fault> {
+		self.held_until(0).await
+	}
+
+	/// The same, also for a run that ended at most this many seconds ago.
+	pub async fn held_until(&mut self, seconds: i64) -> Result<(Who, RunDoc, ItemDoc), Fault> {
 		let who = self.enter().await?;
 		let fence = self.header("fencing-token");
 		let fence = fence.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`Fencing-Token` is required."))?;
@@ -681,7 +687,9 @@ impl Cx<'_> {
 			let seen = self.may_see(&who, &item).await?;
 			return Err(if seen { forbidden("Someone else holds this run.") } else { not_found() });
 		}
-		if run.run.state != RunState::Active || run.run.fence.0 != fence {
+		let ended = run.run.ended_at.map_or(0, |at| at.0.as_millisecond());
+		let over = run.run.state != RunState::Active && ended + seconds * 1000 <= self.now_ms();
+		if over || run.run.fence.0 != fence {
 			return Err(stale(&run.run));
 		}
 		Ok((who, run, item))
@@ -699,6 +707,141 @@ impl Cx<'_> {
 			return Err(stale(&run.run));
 		}
 		Ok(Some(self.item(&run.run.work_item_id).await?))
+	}
+
+	/// The department, the project and the texts of new work. Work for a department is also in it.
+	pub async fn check_parts(&mut self, wanted: &mut CreateWorkItem) -> Result<(), Fault> {
+		if let Some(id) = &wanted.department_id {
+			self.open_department(id, "/department_id").await?;
+		}
+		if let Some(Assignee::Department(id)) = &wanted.assignee {
+			if wanted.department_id.as_ref().is_some_and(|other| other != id) {
+				return Err(Fault::field("/department_id", "is not the department that gets the work"));
+			}
+			wanted.department_id = Some(id.clone());
+		}
+		if let Some(id) = &wanted.project_id {
+			self.open_project(id, "/project_id").await?;
+		}
+		small("input", wanted.input.as_ref())?;
+		for (i, resource) in wanted.resources.iter().enumerate() {
+			clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
+		}
+		Ok(())
+	}
+
+	/// Whether the caller may give this work to its assignee and its reviewer, for the originator.
+	pub async fn check_people(
+		&mut self,
+		who: &Who,
+		originator: &MemberId,
+		wanted: &CreateWorkItem,
+	) -> Result<(), Fault> {
+		if let Some(assignee) = &wanted.assignee {
+			self.check_assignee(who, originator, assignee).await?;
+			self.not_the_reviewer(assignee, &wanted.review, wanted.parent_id.as_ref()).await?;
+		}
+		self.check_review(who, originator, &wanted.review, None, wanted.department_id.is_some()).await
+	}
+
+	/// Stores new work after every check, as the current actor's.
+	pub async fn create(
+		&mut self,
+		wanted: CreateWorkItem,
+		originator: MemberId,
+		parent: Option<&ItemDoc>,
+		first_id: Option<WorkItemId>,
+		place: Option<Place>,
+	) -> Result<ItemDoc, Fault> {
+		let number = {
+			let workspace = self.change_workspace();
+			workspace.items += 1;
+			format!("{}-{}", workspace.workspace.key_prefix, workspace.items)
+		};
+		let id: WorkItemId = self.id();
+		let item = WorkItem {
+			id: id.clone(),
+			key: number,
+			workspace_id: self.workspace_id(),
+			revision: Revision(1),
+			title: wanted.title,
+			goal: wanted.goal,
+			acceptance_criteria: wanted.acceptance_criteria,
+			status: if wanted.start { Status::Queued } else { Status::Backlog },
+			holds: vec![],
+			waiting_for: None,
+			priority: wanted.priority,
+			labels: wanted.labels,
+			department_id: wanted.department_id,
+			project_id: wanted.project_id,
+			parent_id: wanted.parent_id,
+			root_id: parent.map_or(id.clone(), |p| p.item.root_id.clone()),
+			depth: parent.map_or(0, |p| p.item.depth + 1),
+			blocked_by: wanted.blocked_by,
+			assignee: wanted.assignee,
+			originator,
+			created_by: self.actor.clone(),
+			creator_ref: None,
+			follows_id: wanted.follows_id,
+			review: wanted.review,
+			due_at: wanted.due_at,
+			not_before: wanted.not_before,
+			resources: wanted.resources,
+			input: wanted.input,
+			limits: wanted.limits,
+			run_id: None,
+			fence: None,
+			attempts: 0,
+			revisions_requested: 0,
+			returns: 0,
+			handoffs: 0,
+			usage: Usage::default(),
+			result: None,
+			failure: None,
+			extensions: wanted.extensions,
+			created_at: self.time(),
+			updated_at: self.time(),
+			closed_at: None,
+		};
+		let agent_blockers = match &self.actor {
+			Actor::Agent(_) => item.blocked_by.iter().map(ToString::to_string).collect(),
+			_ => Default::default(),
+		};
+		let mut involved: BTreeSet<String> = item.assignee.iter().map(|a| assignee_id(a).to_owned()).collect();
+		if let Some(leader) = self.leader_of(&item).await? {
+			involved.insert(party_id(&leader).to_owned());
+		}
+		let doc = ItemDoc {
+			item,
+			offer: 0,
+			candidates: vec![],
+			ready_ms: 0,
+			wake_ms: None,
+			offered_since_ms: None,
+			outages_before_ms: 0,
+			paused_run: None,
+			paused_ms: 0,
+			short_waits: 0,
+			assignee_gone: false,
+			back: None,
+			route_ask: None,
+			given_by: Some(self.actor.clone()),
+			passes: Default::default(),
+			spend_notices: 0,
+			involved,
+			place,
+			first_id,
+			overdue: None,
+			told: Default::default(),
+			agent_blockers,
+			continuations: Default::default(),
+		};
+		self.tx.put(&doc).await?;
+		let notice = WorkItemNotice { work_item: Cx::state_of(&doc.item) };
+		let sequence = self.emit_about(&doc, EventBody::WorkItemCreated(notice)).await?;
+		self.record(&doc, sequence, 0, HistoryChange::Created, None).await?;
+		self.recheck.insert(crate::store::Doc::key(&doc));
+		Ok(doc)
 	}
 
 	pub async fn check_assignee(&mut self, who: &Who, originator: &MemberId, assignee: &Assignee) -> Result<(), Fault> {
@@ -957,25 +1100,9 @@ pub fn clean_address(field: &str, uri: &str) -> Result<(), Fault> {
 
 pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
-	let wanted: CreateWorkItem = cx.body()?;
+	let mut wanted: CreateWorkItem = cx.body()?;
 	cx.open_workspace()?;
-	let mut department_id = wanted.department_id;
-	if let Some(id) = &department_id {
-		cx.open_department(id, "/department_id").await?;
-	}
-	if let Some(Assignee::Department(id)) = &wanted.assignee {
-		if department_id.as_ref().is_some_and(|other| other != id) {
-			return Err(Fault::field("/department_id", "is not the department that gets the work"));
-		}
-		department_id = Some(id.clone());
-	}
-	if let Some(id) = &wanted.project_id {
-		cx.open_project(id, "/project_id").await?;
-	}
-	small("input", wanted.input.as_ref())?;
-	for (i, resource) in wanted.resources.iter().enumerate() {
-		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
-	}
+	cx.check_parts(&mut wanted).await?;
 	let parent = match &wanted.parent_id {
 		Some(id) => Some(cx.seen(&who, id, "/parent_id").await?),
 		None => None,
@@ -1027,11 +1154,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			member.ok_or_else(|| Fault::field("/originator_subject", "is not an active member"))?.member.id
 		}
 	};
-	if let Some(assignee) = &wanted.assignee {
-		cx.check_assignee(&who, &originator, assignee).await?;
-		cx.not_the_reviewer(assignee, &wanted.review, wanted.parent_id.as_ref()).await?;
-	}
-	cx.check_review(&who, &originator, &wanted.review, None, department_id.is_some()).await?;
+	cx.check_people(&who, &originator, &wanted).await?;
 	if let Some(parent) = &parent {
 		if parent.item.status.is_terminal() {
 			return Err(refuse(ErrorCode::InvalidState, "The parent is closed.").current(parent.item.status));
@@ -1064,109 +1187,21 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		first_id = Some(first.item.id);
 	}
-	let mut blocked_by = wanted.blocked_by.clone();
-	blocked_by.dedup();
-	for (i, blocker) in blocked_by.iter().enumerate() {
+	wanted.blocked_by.dedup();
+	for (i, blocker) in wanted.blocked_by.iter().enumerate() {
 		let field = format!("/blocked_by/{i}");
 		let blocker = cx.seen(&who, blocker, &field).await?;
 		if let Some(parent) = &parent {
 			cx.no_loop(blocker, &parent.item.id).await?;
 		}
 	}
-	let number = {
-		let workspace = cx.change_workspace();
-		workspace.items += 1;
-		format!("{}-{}", workspace.workspace.key_prefix, workspace.items)
-	};
-	let id: WorkItemId = cx.id();
-	let item = WorkItem {
-		id: id.clone(),
-		key: number,
-		workspace_id: cx.workspace_id(),
-		revision: Revision(1),
-		title: wanted.title,
-		goal: wanted.goal,
-		acceptance_criteria: wanted.acceptance_criteria,
-		status: if wanted.start { Status::Queued } else { Status::Backlog },
-		holds: vec![],
-		waiting_for: None,
-		priority: wanted.priority,
-		labels: wanted.labels,
-		department_id,
-		project_id: wanted.project_id,
-		parent_id: wanted.parent_id,
-		root_id: parent.as_ref().map_or(id.clone(), |p| p.item.root_id.clone()),
-		depth: parent.as_ref().map_or(0, |p| p.item.depth + 1),
-		blocked_by,
-		assignee: wanted.assignee,
-		originator,
-		created_by: who.actor(),
-		creator_ref: None,
-		follows_id: wanted.follows_id,
-		review: wanted.review,
-		due_at: wanted.due_at,
-		not_before: wanted.not_before,
-		resources: wanted.resources,
-		input: wanted.input,
-		limits: wanted.limits,
-		run_id: None,
-		fence: None,
-		attempts: 0,
-		revisions_requested: 0,
-		returns: 0,
-		handoffs: 0,
-		usage: Usage::default(),
-		result: None,
-		failure: None,
-		extensions: wanted.extensions,
-		created_at: cx.time(),
-		updated_at: cx.time(),
-		closed_at: None,
-	};
-	let place = match (&who, wanted.creator_ref) {
+	let place = match (&who, wanted.creator_ref.take()) {
 		(Who::Agent(agent, connection), Some(creator_ref)) => {
 			Some(Place { runtime_id: connection.runtime_id.clone(), agent_id: agent.id.clone(), creator_ref })
 		}
 		_ => None,
 	};
-	let agent_blockers = match &who {
-		Who::Agent(..) => item.blocked_by.iter().map(ToString::to_string).collect(),
-		_ => Default::default(),
-	};
-	let mut involved: BTreeSet<String> = item.assignee.iter().map(|a| assignee_id(a).to_owned()).collect();
-	if let Some(leader) = cx.leader_of(&item).await? {
-		involved.insert(party_id(&leader).to_owned());
-	}
-	let doc = ItemDoc {
-		item,
-		offer: 0,
-		candidates: vec![],
-		ready_ms: 0,
-		wake_ms: None,
-		offered_since_ms: None,
-		outages_before_ms: 0,
-		paused_run: None,
-		paused_ms: 0,
-		short_waits: 0,
-		assignee_gone: false,
-		back: None,
-		route_ask: None,
-		given_by: Some(who.actor()),
-		passes: Default::default(),
-		spend_notices: 0,
-		involved,
-		place,
-		first_id,
-		overdue: None,
-		told: Default::default(),
-		agent_blockers,
-		continuations: Default::default(),
-	};
-	cx.tx.put(&doc).await?;
-	let notice = WorkItemNotice { work_item: Cx::state_of(&doc.item) };
-	let sequence = cx.emit_about(&doc, EventBody::WorkItemCreated(notice)).await?;
-	cx.record(&doc, sequence, 0, HistoryChange::Created, None).await?;
-	cx.recheck.insert(crate::store::Doc::key(&doc));
+	let id = cx.create(wanted, originator, parent.as_ref(), first_id, place).await?.item.id;
 	cx.item_reply(201, &who, &id).await
 }
 

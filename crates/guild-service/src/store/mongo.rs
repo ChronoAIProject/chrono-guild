@@ -47,9 +47,10 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("replays", &[SEALED, "workspace", "by"]),
 	("board_sessions", &[SEALED, "subject"]),
 	("connections", &["runtime", "deliver", "open", "retry", "stream"]),
-	("agents", &["workspace", "runtime", "external", "owner"]),
+	("agents", &["workspace", "runtime", "external", "owner", "key"]),
 	("departments", &["workspace", "member"]),
 	("projects", &["workspace"]),
+	("triggers", &["workspace", "originator", "hook", "fire", SEALED]),
 	("meters", &["sweep"]),
 	(
 		"work_items",
@@ -76,6 +77,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("guidance", &["item", "line", "for_item", "for_agent"]),
 	("comments", &["item"]),
 	("inbox", &["for", "for_state", "ask"]),
+	("logs", &["holder"]),
 	("watches", &["item"]),
 	("artifacts", &["item"]),
 	("history", &["item"]),
@@ -119,7 +121,7 @@ impl Mongo {
 		self.data.collection::<Document>("workspaces").create_index(prefix).await?;
 		let expires = IndexOptions::builder().expire_after(Duration::ZERO).build();
 		let expires = IndexModel::builder().keys(doc! { "i.expires": 1 }).options(expires).build();
-		for name in ["replays", "identity_clears", "board_sessions", "invitations"] {
+		for name in ["replays", "identity_clears", "board_sessions", "invitations", "firings"] {
 			self.data.collection::<Document>(name).create_index(expires.clone()).await?;
 		}
 		Ok(())

@@ -47,6 +47,8 @@ const CLEARED_MS: i64 = 90_000;
 const AT_ONCE: usize = 100;
 /// One work item brings all its records along.
 const ITEMS_AT_ONCE: usize = 10;
+/// Parts of a log can hold a lot of text.
+const LOGS_AT_ONCE: usize = 4;
 const TRIES: u32 = 10;
 /// Requests go first.
 const BREATH: Duration = Duration::from_millis(10);
@@ -471,6 +473,30 @@ impl Job<'_> {
 		let own = Own(agents.chain(runtimes.iter().map(ToString::to_string)).chain([id.to_string()]).collect());
 		let items = Query::default().is("workspace", here.as_str());
 		each!(self, Some(here), items, ITEMS_AT_ONCE, |cx, doc: ItemDoc| own.forget_item(cx, doc).await?);
+		for id in &own.0 {
+			let logs = Query::default().is("holder", id.as_str()).starting(format!("{here}/"));
+			each!(self, None, logs, LOGS_AT_ONCE, |cx, doc: LogDoc| {
+				change(cx, doc, |doc| {
+					for entry in &mut doc.entries {
+						entry.text = GONE.into();
+						entry.tool = None;
+					}
+				})
+				.await?;
+			});
+		}
+		let triggers = Query::default().is("originator", id.as_str());
+		each!(self, Some(here), triggers, AT_ONCE, |cx, doc: TriggerDoc| {
+			change(cx, doc, |doc| {
+				doc.trigger.name = GONE.into();
+				let template = &mut doc.trigger.template;
+				(template.title, template.goal) = (GONE.into(), GONE.into());
+				template.acceptance_criteria.clear();
+				template.labels.clear();
+				template.resources.clear();
+			})
+			.await?;
+		});
 		let events = Query::default().starting(format!("{here}/"));
 		each!(self, None, events.clone(), AT_ONCE, |cx, doc: EventDoc| {
 			change(cx, doc, |doc| {

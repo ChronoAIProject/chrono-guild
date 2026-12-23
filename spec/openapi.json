@@ -2540,7 +2540,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -6549,7 +6549,7 @@
           "Runs"
         ],
         "summary": "Append to the run's log",
-        "description": "Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that. The run's holder, with the run's fence.",
+        "description": "Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that. A log takes at most 10,000 entries and 10 MB of text. `invalid_state` says that it is full, and the run goes on. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6622,7 +6622,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`stale_fence`"
+            "description": "`invalid_state`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -6766,7 +6766,7 @@
           "Runs"
         ],
         "summary": "Follow a run's log",
-        "description": "The SSE `id` is the entry number. Reconnect with `Last-Event-ID`. The stream ends when the run does. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "description": "The SSE `id` is the entry number. Its `event` is `log`. Reconnect with `Last-Event-ID`. The stream ends when the run does. `listRunLog` has the entries that come after that. Workspace viewers and above. A connected runtime sees what its scopes allow.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -8334,7 +8334,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `not_independent`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -8528,7 +8528,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `not_independent`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -15354,7 +15354,7 @@
           },
           "originator": {
             "$ref": "#/components/schemas/MemberId",
-            "description": "The member each work item is for. Guild disables the trigger if this member is removed."
+            "description": "The member each work item is for. Guild disables the trigger if this member is removed or their role\nfalls below `member`."
           },
           "next_fire_at": {
             "anyOf": [

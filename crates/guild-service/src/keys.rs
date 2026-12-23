@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 use crate::{
 	app::Shared,
 	background::{in_time, report},
-	docs::{DataKeyDoc, ReplayDoc, RuntimeDoc, SEALED, SealingDoc, SessionDoc, WorkspaceDoc},
+	docs::{DataKeyDoc, ReplayDoc, RuntimeDoc, SEALED, SealingDoc, SessionDoc, TriggerDoc, WorkspaceDoc},
 	fault::{Fault, unavailable},
 	kms::{KeyFault, KeyProvider, Local, RawKey},
 	ring::{Bodies, DataKey, Ring, place},
@@ -338,6 +338,14 @@ async fn is_new(tx: &mut Tx) -> Result<bool, Fault> {
 		&& tx.find::<ReplayDoc>(one()).await?.is_empty())
 }
 
+/// How many documents with values that are sealed on their own match this.
+async fn count_values(tx: &mut Tx, query: Query) -> Result<u64, Fault> {
+	Ok(tx.count::<RuntimeDoc>(query.clone()).await?
+		+ tx.count::<ReplayDoc>(query.clone()).await?
+		+ tx.count::<TriggerDoc>(query.clone()).await?
+		+ tx.count::<SessionDoc>(query).await?)
+}
+
 /// What still needs a key other than the current one.
 #[derive(Debug)]
 pub struct Leftovers {
@@ -366,15 +374,10 @@ impl Leftovers {
 	}
 
 	/// Counts in every kind of document that seals values of its own.
-	async fn sealed_alone(tx: &mut Tx, query: Query) -> Result<u64, Fault> {
-		let known = tx.count::<RuntimeDoc>(query.clone()).await? + tx.count::<ReplayDoc>(query.clone()).await?;
-		Ok(known + tx.count::<SessionDoc>(query).await?)
-	}
-
 	async fn old_format(tx: &mut Tx) -> Result<u64, Fault> {
 		let mut count = 0;
 		for query in [Query::default().without(SEALED), Query::default().is(SEALED, OLD_FORMAT)] {
-			count += Self::sealed_alone(tx, query).await?;
+			count += count_values(tx, query).await?;
 		}
 		Ok(count)
 	}
@@ -385,7 +388,7 @@ impl Leftovers {
 		let values = Query::default().one_of(SEALED, foreign);
 		Ok(Self {
 			old_format: Self::old_format(tx).await?,
-			values: Self::sealed_alone(tx, values).await?,
+			values: count_values(tx, values).await?,
 			data_keys: stored.iter().filter(|doc| doc.by != current).count() as u64,
 			documents: match tx.get::<SealingDoc>(SealingDoc::KEY).await? {
 				None => Documents::Plain,
@@ -450,6 +453,7 @@ async fn seal_again(app: &Shared, clean: &mut bool) -> Result<(), Fault> {
 			app.keys.ring.keys().iter().filter(|(_, key)| key.origin != current).map(|(id, _)| id.clone()).collect();
 		all::<RuntimeDoc>(app, &foreign).await?;
 		all::<ReplayDoc>(app, &foreign).await?;
+		all::<TriggerDoc>(app, &foreign).await?;
 		all::<SessionDoc>(app, &foreign).await?;
 		bodies(app).await?;
 	}

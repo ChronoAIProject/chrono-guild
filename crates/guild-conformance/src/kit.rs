@@ -247,6 +247,14 @@ impl Desk {
 		Ok(events)
 	}
 
+	/// From now on a push needs this secret.
+	pub fn only_trust(&self, secret: &str) -> anyhow::Result<()> {
+		let secret = Secret::parse(secret)?;
+		let mut inboxes = self.receiver.inboxes.lock().unwrap();
+		inboxes.get_mut(&self.inbox).context("the runtime has no inbox")?.secrets = vec![secret];
+		Ok(())
+	}
+
 	/// The delivery id and body of each attempt, and whether it was accepted.
 	pub fn attempts(&self) -> Vec<(String, Bytes, bool)> {
 		self.receiver.inboxes.lock().unwrap()[&self.inbox].attempts.clone()

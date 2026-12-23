@@ -172,15 +172,21 @@ A schedule has five cron fields and an IANA time zone. It can fire at most once 
 
 - When clocks go forward and the local time does not exist, it fires at the first moment after the gap.
 - When clocks go back and the local time happens twice, it fires the first time.
-- `missed` says what happens to times that passed while Guild was down. `skip` ignores them. `fire_once` fires once for the latest.
+- A firing that is up to 5 minutes late is on time. Everything later was missed.
+- `missed` says what happens to times that were missed because Guild or NyxID was down. `skip` creates nothing for them and records one skipped firing. `fire_once` fires once for the latest.
+- If both the day of the month and the day of the week are named, either is enough. `SUN` to `SAT` and `JAN` to `DEC` work too, and Sunday is 0 or 7.
 - `overlap` says what happens when the previous work item is still open. `skip` records a skipped firing. `allow` creates another.
 
-The person who created the trigger is the originator of everything it creates. If that person leaves the workspace, Guild disables the trigger. Creating a trigger, changing it and replacing its secret all need a signed-in person.
+The person who created the trigger is the originator of everything it creates, also after an admin changes the trigger. Each firing has only the rights that this person has at that moment. If the person leaves the workspace, or their role falls below `member`, Guild disables the trigger. Somebody must enable it again. If only the assignee can no longer take the work, Guild still creates it, and the leader of its department or a person decides who gets it.
+
+Creating a trigger, changing it and replacing its secret all need a signed-in person. Only the originator and admins can change one. Everyone who may read all work in the workspace can read its triggers. A workspace has at most 200.
 
 ## Inbound webhooks
 
 A webhook trigger has the address `/v1/hooks/{trigger_id}` and its own secret. The sender signs with the scheme in [Delivery](delivery.md#verify-the-signature). The body becomes the work item's `input`.
 
-Every accepted message creates a work item. If a period limit is used up, the work item is held with `limit`. Nothing is dropped after a `200`. A repeated `webhook-id` within 7 days returns the first firing.
+Every accepted message creates a work item. If a period limit is used up, the work item is held with `limit`. Nothing is dropped after a `200`. A repeated `webhook-id` within 7 days returns the first firing, whatever its body is.
+
+A disabled trigger answers `not_found`. A trigger takes 60 messages at once and one more each second, and then answers `rate_limited`. Only messages with a valid signature count.
 
 Services with their own signature format, such as GitHub, need something in front that checks it and signs again. The products' event gateways can do that.

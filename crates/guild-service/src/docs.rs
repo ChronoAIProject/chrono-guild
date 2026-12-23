@@ -13,6 +13,7 @@ use guild_contract::{
 	lifecycle::Status,
 	org::*,
 	runtime::*,
+	trigger::*,
 	work::*,
 };
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,7 @@ use crate::{
 	meters::MeterDoc,
 	outage::Outages,
 	store::{Doc, Scalar},
+	vault::sha256,
 };
 
 /// Counts the changes to the search fields of one kind of document. When a field is added, raise the
@@ -133,6 +135,34 @@ pub struct RuntimeDoc {
 	pub runtime: Runtime,
 	/// Encrypted. The newest is first.
 	pub secrets: Vec<SealedSecret>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TriggerDoc {
+	pub workspace_id: WorkspaceId,
+	pub trigger: Trigger,
+	/// Encrypted. The newest is first. A schedule has none.
+	pub secrets: Vec<SealedSecret>,
+	/// What the last firing created.
+	pub last_item: Option<WorkItemId>,
+}
+
+/// How long the id of a message to a webhook is remembered.
+const FIRING_MS: i64 = 7 * 24 * 3_600_000;
+
+/// The first answer to a message that arrived at a webhook.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct FiringDoc {
+	pub key: String,
+	pub firing: Firing,
+	pub received_ms: i64,
+}
+
+impl FiringDoc {
+	/// The sender chooses the id, so it is stored only as a digest.
+	pub fn key_of(workspace: &WorkspaceId, trigger: &TriggerId, message: &str) -> String {
+		within(workspace, format_args!("{trigger}/{}", sha256(&[message.as_bytes()])))
+	}
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -392,6 +422,33 @@ pub struct HistoryDoc {
 	pub entry: HistoryEntry,
 }
 
+/// Consecutive entries of a run's log, as one request brought them.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LogDoc {
+	pub workspace_id: WorkspaceId,
+	pub run_id: RunId,
+	pub holder: String,
+	/// The number of the first entry.
+	pub first: u64,
+	pub entries: Vec<LogEntry>,
+}
+
+impl LogDoc {
+	pub fn key_at(workspace: &WorkspaceId, run: &RunId, first: u64) -> String {
+		within(workspace, format_args!("{run}/{first:019}"))
+	}
+}
+
+/// Two requests that extend the same log both write this, so only one of them can succeed.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LogEndDoc {
+	pub workspace_id: WorkspaceId,
+	pub run_id: RunId,
+	/// The number of the last entry.
+	pub through: u64,
+	pub bytes: u64,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct EventDoc {
 	pub event: Event,
@@ -544,8 +601,7 @@ impl RuntimeDoc {
 
 	/// A runtime without a secret still says so, because a missing field stands for the older format.
 	fn data_keys(&self) -> BTreeSet<&str> {
-		let used: BTreeSet<_> = self.secrets.iter().map(|secret| data_key(&secret.sealed)).collect();
-		if used.is_empty() { BTreeSet::from(["none"]) } else { used }
+		used_keys(&self.secrets)
 	}
 
 	fn listed_for(&self) -> BTreeSet<String> {
@@ -565,6 +621,20 @@ impl Sealed for RuntimeDoc {
 	fn sealed(&mut self) -> Vec<&mut String> {
 		self.secrets.iter_mut().map(|secret| &mut secret.sealed).collect()
 	}
+}
+
+impl Sealed for TriggerDoc {
+	const FIELD: &'static str = "secrets";
+	const PURPOSE: &'static str = "webhook secret";
+
+	fn sealed(&mut self) -> Vec<&mut String> {
+		self.secrets.iter_mut().map(|secret| &mut secret.sealed).collect()
+	}
+}
+
+fn used_keys(secrets: &[SealedSecret]) -> BTreeSet<&str> {
+	let used: BTreeSet<_> = secrets.iter().map(|secret| data_key(&secret.sealed)).collect();
+	if used.is_empty() { BTreeSet::from(["none"]) } else { used }
 }
 
 impl Sealed for ReplayDoc {
@@ -642,6 +712,7 @@ docs! {
 		"workspace" => [d.workspace_id.as_str()],
 		"runtime" => [within(&d.workspace_id, &d.agent.runtime_id)],
 		"external" => [within(&d.workspace_id, format_args!("{}/{}", d.agent.runtime_id, d.agent.external_id))],
+		"key" => d.agent.key_ids.iter().map(|id| within(&d.workspace_id, id)),
 		"owner" => match &d.agent.owner { AgentOwner::Member(id) => Some(id.as_str()), AgentOwner::Workspace => None }
 	];
 	DepartmentDoc "departments" together, |d| within(&d.workspace_id, &d.department.id), [
@@ -651,6 +722,17 @@ docs! {
 	MeterDoc "meters" together, |d| within(&d.workspace_id, &d.of), [
 		"sweep" => d.sweep.is_some().then_some(1),
 		"shard" => [shard(&d.workspace_id)]
+	];
+	TriggerDoc "triggers" together, |d| within(&d.workspace_id, &d.trigger.id), [
+		"workspace" => [d.workspace_id.as_str()],
+		"originator" => [d.trigger.originator.as_str()],
+		"hook" => (d.trigger.source == TriggerSource::Webhook).then(|| d.trigger.id.as_str()),
+		"fire" => d.trigger.next_fire_at.map(|at| at.0.as_millisecond()),
+		"sealed" => used_keys(&d.secrets),
+		"shard" => [shard(&d.workspace_id)]
+	];
+	FiringDoc "firings" plain, |d| d.key.clone(), [
+		"expires" => [Scalar::Time(d.received_ms + FIRING_MS)]
 	];
 	ProjectDoc "projects" together, |d| within(&d.workspace_id, &d.project.id), [
 		"workspace" => [d.workspace_id.as_str()]
@@ -706,6 +788,8 @@ docs! {
 		"for_state" => [format!("{}/{}", subject_key(&d.subject), word(d.entry.state))],
 		"ask" => d.entry.ask_id.as_ref().map(|id| id.as_str())
 	];
+	LogDoc "logs", |d| Self::key_at(&d.workspace_id, &d.run_id, d.first), ["holder" => [d.holder.as_str()]];
+	LogEndDoc "log_ends" plain, |d| within(&d.workspace_id, &d.run_id), [];
 	WatchDoc "watches", |d| within(&d.workspace_id, format_args!("{}/{}", d.work_item_id, d.member_id)), [
 		"item" => d.active.then_some(d.work_item_id.as_str())
 	];

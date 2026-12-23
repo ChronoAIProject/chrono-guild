@@ -8,7 +8,7 @@ use std::{
 };
 
 use axum::body::{Body, Bytes};
-use guild_contract::{error::ErrorCode, event::Event, ids::*};
+use guild_contract::{error::ErrorCode, event::Event, ids::*, work::LogSlice};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -37,8 +37,20 @@ const RETRY: Duration = Duration::from_secs(1);
 const MOST: usize = 100;
 
 pub enum Opening {
-	Workspace { id: WorkspaceId, after: u64, item: Option<WorkItemId> },
-	Runtime { id: RuntimeId, stream_id: StreamId },
+	Workspace {
+		id: WorkspaceId,
+		after: u64,
+		item: Option<WorkItemId>,
+	},
+	Runtime {
+		id: RuntimeId,
+		stream_id: StreamId,
+	},
+	/// The run is in the workspace that the path names. `after` moves with what was sent.
+	Log {
+		id: RunId,
+		after: u64,
+	},
 }
 
 impl Opening {
@@ -46,6 +58,7 @@ impl Opening {
 		match self {
 			Self::Workspace { id, .. } => id.as_str(),
 			Self::Runtime { id, .. } => id.as_str(),
+			Self::Log { id, .. } => id.as_str(),
 		}
 	}
 }
@@ -128,13 +141,14 @@ pub fn start(app: Shared, call: Call, opening: Opening, place: Place) -> Body {
 		let mut stream =
 			Stream { bell: Arc::default(), lines: BTreeMap::new(), checked: None, seen: None, app, call, opening, out };
 		let why = tokio::select! {
-			fault = stream.follow() => match fault {
-				Fault::Refused(refusal) => refusal.code.as_str(),
-				Fault::Internal(why) => {
+			ended = stream.follow() => match ended {
+				Ok(()) => "complete",
+				Err(Fault::Refused(refusal)) => refusal.code.as_str(),
+				Err(Fault::Internal(why)) => {
 					tracing::error!(operation, request_id, why, "a stream failed");
 					"internal"
 				}
-				_ => "unavailable",
+				Err(_) => "unavailable",
 			},
 			() = expiry(expires) => "expired",
 			() = drained(&mut draining) => "draining",
@@ -173,18 +187,23 @@ fn sse(id: &str, kind: &str, data: &str) -> String {
 }
 
 impl Stream {
-	async fn follow(&mut self) -> Fault {
+	/// Returns without a fault when nothing more can come.
+	async fn follow(&mut self) -> Result<(), Fault> {
 		match &self.opening {
 			Opening::Workspace { id, after, .. } => {
 				let (id, after) = (id.to_string(), *after);
 				self.add(id, after);
 			}
 			Opening::Runtime { id, .. } => drop(self.app.feeds.follow(id.as_str(), &self.bell)),
+			Opening::Log { id, .. } => {
+				drop(self.app.feeds.follow(id.as_str(), &self.bell));
+				self.bell.add(id.as_str());
+			}
 		}
 		let bell = self.bell.clone();
 		let mut comment = interval(COMMENT);
 		loop {
-			let done = tokio::select! {
+			tokio::select! {
 				_ = comment.tick() => match self.still_open().await {
 					Err(fault) if !passes(&fault) => Err(fault),
 					checked => {
@@ -193,30 +212,71 @@ impl Stream {
 						}
 						self.send(": open\n\n".into()).await
 					}
+				}?,
+				names = bell.take() => if self.answer(names).await? {
+					return Ok(());
 				},
-				names = bell.take() => self.answer(names).await,
-			};
-			if let Err(fault) = done {
-				return fault;
 			}
 		}
 	}
 
-	async fn answer(&mut self, names: std::collections::BTreeSet<String>) -> Result<(), Fault> {
+	/// Whether nothing more can come.
+	async fn answer(&mut self, names: std::collections::BTreeSet<String>) -> Result<bool, Fault> {
 		for name in names {
 			let done = match &self.opening {
-				Opening::Runtime { id, .. } if name == id.as_str() => self.check().await,
-				_ => self.pass_on(&name).await,
+				Opening::Runtime { id, .. } if name == id.as_str() => self.check().await.map(|()| false),
+				Opening::Log { after, .. } => self.pass_on_log(*after).await,
+				_ => self.pass_on(&name).await.map(|()| false),
 			};
 			match done {
 				Err(fault) if passes(&fault) => {
 					tokio::time::sleep(RETRY).await;
 					self.bell.add(&name);
 				}
-				other => other?,
+				Ok(false) => {}
+				other => return other,
 			}
 		}
-		Ok(())
+		Ok(false)
+	}
+
+	/// Sends the next entries of the log. Each read also checks that the caller may see the run.
+	async fn pass_on_log(&mut self, position: u64) -> Result<bool, Fault> {
+		if self.checked.is_none_or(|at| at.elapsed() > FRESH) {
+			self.check().await?;
+		}
+		let (slice, over) = self.log_after(position, AT_ONCE).await?;
+		if !slice.items.is_empty() {
+			let mut text = String::new();
+			for entry in &slice.items {
+				let data = serde_json::to_string(entry).map_err(Fault::internal)?;
+				text.push_str(&sse(&entry.number.to_string(), "log", &data));
+			}
+			self.send(text).await?;
+		}
+		if let Opening::Log { id, after } = &mut self.opening {
+			*after = slice.through;
+			if slice.more {
+				self.bell.add(id.as_str());
+			}
+		}
+		Ok(over && !slice.more)
+	}
+
+	async fn log_after(&self, position: u64, limit: usize) -> Result<(LogSlice, bool), Fault> {
+		let mut rounds = Rounds::default();
+		loop {
+			let read = async {
+				let mut cx = Cx::begin(&self.app, Some(&self.call)).await?;
+				let read = cx.log_after(position, limit).await?;
+				cx.commit().await?;
+				Ok(read)
+			};
+			match in_time(read).await {
+				Err(Fault::Membership(checks)) => rounds.learn(&self.app, Some(&self.call), &checks).await?,
+				read => return read,
+			}
+		}
 	}
 
 	fn add(&mut self, workspace: String, position: u64) {
@@ -230,8 +290,10 @@ impl Stream {
 	/// A workspace that was erased sends no last event.
 	async fn still_open(&mut self) -> Result<(), Fault> {
 		self.check().await?;
-		if let Opening::Workspace { id, .. } = &self.opening {
-			self.look(id.as_str()).await?;
+		match &self.opening {
+			Opening::Workspace { id, .. } => drop(self.look(id.as_str()).await?),
+			Opening::Log { after, .. } => drop(self.log_after(*after, 0).await?),
+			Opening::Runtime { .. } => {}
 		}
 		Ok(())
 	}
@@ -299,6 +361,7 @@ impl Stream {
 				let sight = cx.sight_of_runtime(&doc.connection).await?;
 				(sight, doc.connection.acknowledged.get(), doc.closing.map(|last| last.get()))
 			}
+			Opening::Log { .. } => return Ok(None),
 		};
 		let newest = cx.workspace().sequence;
 		cx.commit().await?;
@@ -366,7 +429,7 @@ impl Stream {
 		Ok(match &self.opening {
 			Opening::Workspace { .. } => sse(&String::from(event.sequence), kind, &data.to_string()),
 			// Sequences of several workspaces say nothing next to each other.
-			Opening::Runtime { .. } => sse(event.id.as_str(), kind, &data.to_string()),
+			_ => sse(event.id.as_str(), kind, &data.to_string()),
 		})
 	}
 

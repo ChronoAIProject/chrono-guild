@@ -17,6 +17,8 @@ use guild_client::{
 		org::*,
 		request::Received,
 		runtime::*,
+		signing::{ID_HEADER, SIGNATURE_HEADER, Secret, TIMESTAMP_HEADER},
+		trigger::*,
 		work::*,
 	},
 };
@@ -50,6 +52,8 @@ checks! {
 	requests_are_checked
 	connecting_and_signed_events
 	agents_keep_their_id
+	an_agent_moves_to_another_runtime
+	an_owner_changes_a_runtime
 	work_from_offer_to_result
 	w3_a_failed_push_comes_again
 	w4_one_claim_wins
@@ -84,6 +88,8 @@ checks! {
 	a_leader_routes
 	a_workspace_changes
 	a_limit_on_a_period
+	the_log_of_a_run
+	a_schedule_and_a_webhook
 	nyxid_events
 }
 
@@ -351,6 +357,55 @@ async fn agents_keep_their_id(kit: Arc<Kit>) -> Outcome {
 	let all = office.person().list_agents(id, &first_page()).await?.items;
 	ensure!(all == [back], "`listAgents` does not hold exactly this agent");
 	Ok(())
+}
+
+async fn an_agent_moves_to_another_runtime(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (old, id, agent) = (&office.desk, &office.workspace.id, &office.agent);
+	let new = kit.desk(&office.workspace, &kit.other_runtime, 0).await?;
+	let (item, held) = office.start(&office.task()).await?;
+
+	let there = MoveAgent { runtime_id: new.runtime.id.clone(), external_id: "worker-here".into() };
+	let itself = old.client.move_agent(id, &agent.id, &there, &key()).await;
+	refused("a runtime that moves an agent", itself, E::PersonRequired)?;
+	let moved = office.person().move_agent(id, &agent.id, &there, &key()).await?;
+	ensure!(moved.id == agent.id, "the move made another agent");
+	ensure!((&moved.runtime_id, &moved.external_id) == (&there.runtime_id, &there.external_id), "it shows {moved:?}");
+
+	new.offer(&item, 1, 15).await?;
+	let late = office.worker().heartbeat_run(&held, &Heartbeat::default()).await;
+	refused("a heartbeat from the old runtime", late, E::NotFound)?;
+	let worker = new.client.as_agent(&agent.id);
+	let next = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	ensure!(next.run.fence > held.fence, "the new run has no higher fence");
+	ensure!(next.run.holder == Party::Agent(agent.id.clone()), "the work went to {:?}", next.run.holder);
+
+	let off = UpdateAgent { enabled: false };
+	let paused = office.person().update_agent(id, &agent.id, moved.revision, &off, &key()).await?;
+	ensure!(!paused.enabled && paused.revision > moved.revision, "`updateAgent` changed nothing");
+	let stale = office.person().update_agent(id, &agent.id, moved.revision, &off, &key()).await;
+	refused("an old revision", stale, E::RevisionMismatch)
+}
+
+async fn an_owner_changes_a_runtime(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (owner, desk) = (office.person(), &office.desk);
+	let (id, revision) = (&desk.runtime.id, desk.runtime.revision);
+	let named = UpdateRuntime { name: Some("Another name".into()), ..Default::default() };
+	let itself = desk.client.update_runtime(id, revision, &named, &key()).await;
+	refused("a runtime that changes itself", itself, E::PersonRequired)?;
+	let changed = owner.update_runtime(id, revision, &named, &key()).await?;
+	ensure!(changed.runtime.name == "Another name" && changed.runtime.revision > revision, "it shows {changed:?}");
+	ensure!(changed.signing_secret.is_none(), "a new name gave a new secret");
+	let away = UpdateRuntime { state: Some(Lifecycle::Archived), ..Default::default() };
+	let away = owner.update_runtime(id, changed.runtime.revision, &away, &key()).await;
+	refused("archiving a connected runtime", away, E::InvalidState)?;
+
+	// The old secret ends at once, so the next push is signed with the new one alone.
+	let rotated = owner.rotate_runtime_secret(id, &RotateSecret { overlap_seconds: Some(0) }, &key()).await?;
+	desk.only_trust(&rotated.secret)?;
+	let item = office.assign(&office.task()).await?;
+	desk.offer(&item, 1, 15).await
 }
 
 async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
@@ -1575,6 +1630,113 @@ async fn a_limit_on_a_period(kit: Arc<Kit>) -> Outcome {
 	// Work outside it is not affected.
 	let other = office.assign(&office.task()).await?;
 	worker.claim_work_item(id, &other.id, &claim(), &key()).await?;
+	Ok(())
+}
+
+async fn the_log_of_a_run(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person, worker) = (&office.workspace.id, office.person(), office.worker());
+	let (_, held) = office.start(&office.task()).await?;
+	let entries = |numbers: std::ops::RangeInclusive<u64>| AppendLog {
+		entries: numbers
+			.map(|number| LogEntry {
+				number,
+				at: Timestamp(jiff::Timestamp::now()),
+				kind: LogKind::Message,
+				text: format!("step {number}"),
+				tool: None,
+			})
+			.collect(),
+	};
+	let mut stream = person.stream_run_log(id, &held.run_id, 0).await?;
+	for (numbers, stored) in [(1..=2, 2), (1..=3, 3), (5..=5, 3), (4..=4, 4)] {
+		let answer = worker.append_run_log(&held, &entries(numbers.clone())).await?;
+		ensure!(answer.stored_through == stored, "after {numbers:?} it has {}", answer.stored_through);
+	}
+	let part = person.list_run_log(id, &held.run_id, &LogQuery { after: Some(1), limit: Some(2) }).await?;
+	let numbers: Vec<u64> = part.items.iter().map(|entry| entry.number).collect();
+	ensure!((numbers.as_slice(), part.through, part.more) == (&[2, 3], 3, true), "a part of the log is {part:?}");
+	worker.submit_run(&held, &submit("Done"), &key()).await?;
+	let mut heard = vec![];
+	loop {
+		let next = tokio::time::timeout(Duration::from_secs(20), stream.next()).await;
+		match next.context("the log was silent for 20 seconds")?? {
+			Some(entry) => heard.extend(entry.map(|entry| entry.number)),
+			None => break,
+		}
+	}
+	ensure!(heard == [1, 2, 3, 4], "the stream brought {heard:?}");
+	let old = Held { fence: Fence(held.fence.0 + 1), ..held.clone() };
+	let forged = worker.append_run_log(&old, &entries(5..=5)).await;
+	refused("a log entry with another fence", forged, E::StaleFence)
+}
+
+async fn a_schedule_and_a_webhook(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let template = WorkTemplate {
+		title: "From a trigger".into(),
+		goal: "Show that it fired".into(),
+		acceptance_criteria: vec![],
+		priority: Priority::default(),
+		labels: vec![],
+		department_id: None,
+		project_id: None,
+		assignee: Some(Assignee::Agent(office.agent.id.clone())),
+		review: ReviewPolicy::default(),
+		resources: vec![],
+		limits: Limits::default(),
+	};
+	let schedule = |cron: &str| CreateTrigger {
+		name: "Trigger".into(),
+		source: TriggerSource::Schedule {
+			cron: cron.into(),
+			time_zone: "Asia/Singapore".into(),
+			missed: Missed::Skip,
+			overlap: Overlap::Skip,
+		},
+		template: template.clone(),
+	};
+	let often = person.create_trigger(id, &schedule("* * * * *"), &key()).await;
+	refused("a schedule that fires every minute", often, E::InvalidRequest)?;
+	let daily = person.create_trigger(id, &schedule("30 9 * * *"), &key()).await?.trigger;
+	let next = daily.next_fire_at.context("a schedule has no next time")?.0.to_string();
+	ensure!(next.ends_with("T01:30:00Z"), "9:30 in Singapore is {next}");
+	let off = UpdateTrigger { enabled: Some(false), ..Default::default() };
+	let off = person.update_trigger(id, &daily.id, daily.revision, &off, &key()).await?;
+	ensure!(!off.enabled && off.next_fire_at.is_none(), "a disabled schedule is {off:?}");
+
+	let wanted = CreateTrigger { source: TriggerSource::Webhook, ..schedule("") };
+	let itself = office.desk.client.create_trigger(id, &wanted, &key()).await;
+	refused("a trigger that a service creates", itself, E::PersonRequired)?;
+	let made = person.create_trigger(id, &wanted, &key()).await?;
+	let trigger = &made.trigger.id;
+	let url = format!("{}/v1/hooks/{trigger}", kit.url.trim_end_matches('/'));
+	let send = async |secret: &str, message: &str| {
+		let (at, body) = (jiff::Timestamp::now().as_second(), r#"{"news":true}"#);
+		let request = reqwest::Client::new().post(&url).header("content-type", "application/json");
+		let request = request.header(ID_HEADER, message).header(TIMESTAMP_HEADER, at);
+		let signature = Secret::parse(secret)?.sign(message, at, body.as_bytes());
+		let answer = request.header(SIGNATURE_HEADER, signature).body(body).send().await?;
+		anyhow::Ok((answer.status().as_u16(), answer.bytes().await?))
+	};
+	let secret = made.signing_secret.context("a webhook has no secret")?.secret;
+	let message = key();
+	let (status, first) = send(&secret, &message).await?;
+	ensure!(status == 200, "a signed message got {status}");
+	let firing: Firing = serde_json::from_slice(&first)?;
+	let created = firing.work_item_id.context("a message created no work")?;
+	let item = person.get_work_item(id, created.as_str()).await?;
+	ensure!(item.input == Some(json!({ "news": true })), "its input is {:?}", item.input);
+	ensure!(item.created_by == Actor::Trigger(trigger.clone()), "it was created by {:?}", item.created_by);
+	office.desk.offer(&item, 1, 15).await?;
+	ensure!(send(&secret, &message).await? == (200, first), "a repeat got another answer");
+	let rotated = person.rotate_trigger_secret(id, trigger, &RotateSecret { overlap_seconds: Some(0) }, &key()).await?;
+	let old = send(&secret, &key()).await?.0;
+	let new = send(&rotated.secret, &key()).await?.0;
+	ensure!((old, new) == (401, 200), "the old secret got {old} and the new one {new}");
+	let all = person.list_triggers(id, &first_page()).await?.items;
+	ensure!(all.len() == 2 && person.get_trigger(id, trigger).await?.enabled, "the triggers are {all:?}");
 	Ok(())
 }
 

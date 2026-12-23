@@ -469,7 +469,8 @@ pub const OPERATIONS: &[Operation] = &[
 		.person()
 		.notes("Changing from `stream` to `push` creates a signing secret, and the response holds it.")
 		.body(of::<UpdateRuntime>)
-		.ok(of::<RuntimeAndSecret>),
+		.ok(of::<RuntimeAndSecret>)
+		.errors(&[E::InvalidState]),
 	op(
 		"rotateRuntimeSecret",
 		Post,
@@ -822,14 +823,15 @@ pub const OPERATIONS: &[Operation] = &[
 		.body(of::<Fail>)
 		.ok(of::<WorkItem>),
 	op("appendRunLog", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/log", RUNS, A::Holder, R::Natural, "Append to the run's log")
-		.notes("Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that.")
+		.notes("Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that. A log takes at most 10,000 entries and 10 MB of text. `invalid_state` says that it is full, and the run goes on.")
 		.body(of::<AppendLog>)
-		.ok(of::<LogPosition>),
+		.ok(of::<LogPosition>)
+		.errors(&[E::InvalidState]),
 	op("listRunLog", Get, "/v1/workspaces/{workspace_id}/runs/{run_id}/log", RUNS, A::Viewer, R::Safe, "Read a run's log")
 		.query(of::<LogQuery>)
 		.ok(of::<LogSlice>),
 	op("streamRunLog", Get, "/v1/workspaces/{workspace_id}/runs/{run_id}/log/stream", RUNS, A::Viewer, R::Safe, "Follow a run's log")
-		.notes("The SSE `id` is the entry number. Reconnect with `Last-Event-ID`. The stream ends when the run does.")
+		.notes("The SSE `id` is the entry number. Its `event` is `log`. Reconnect with `Last-Event-ID`. The stream ends when the run does. `listRunLog` has the entries that come after that.")
 		.stream(of::<LogEntry>),
 	op(
 		"sendGuidance",
@@ -952,7 +954,8 @@ pub const OPERATIONS: &[Operation] = &[
 		.notes("The caller becomes the originator of every work item it creates.")
 		.person()
 		.body(of::<CreateTrigger>)
-		.created(of::<CreatedTrigger>),
+		.created(of::<CreatedTrigger>)
+		.errors(&[E::InvalidState, E::NotIndependent]),
 	op("getTrigger", Get, "/v1/workspaces/{workspace_id}/triggers/{trigger_id}", TRIGGERS, A::Viewer, R::Safe, "Read a trigger")
 		.ok(of::<Trigger>),
 	op(
@@ -968,7 +971,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("Only the originator or an admin may call this.")
 	.body(of::<UpdateTrigger>)
 	.ok(of::<Trigger>)
-	.errors(&[E::InvalidState]),
+	.errors(&[E::InvalidState, E::NotIndependent]),
 	op(
 		"rotateTriggerSecret",
 		Post,

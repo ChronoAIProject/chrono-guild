@@ -1,0 +1,224 @@
+//! An agent that signs in with a key of its own.
+
+mod support;
+
+use std::time::Duration;
+
+use guild_client::{
+	Client, Error,
+	contract::{common::*, error::ErrorCode, event::EventBody, operation::EventQuery, org::*, runtime::*, work::*},
+};
+use serde_json::json;
+use support::{nyxid::NyxId, *};
+
+fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
+	outcome.expect_err("it must be refused").code()
+}
+
+fn new_workspace() -> CreateWorkspace {
+	CreateWorkspace {
+		organization_access: None,
+		owner: Owner::Person("alice".into()),
+		name: "Test".into(),
+		key_prefix: format!("T{}", &random().to_uppercase()[..8]),
+		spend_unit: None,
+		limits: WorkspaceLimits::default(),
+		extensions: Default::default(),
+	}
+}
+
+fn agent_of(owner: &str) -> PutAgent {
+	serde_json::from_value(json!({ "name": owner, "owner": { "type": "person", "id": owner } })).unwrap()
+}
+
+struct Setup {
+	nyxid: NyxId,
+	guild: Guild,
+	alice: Client,
+	robot: Client,
+	workspace: Workspace,
+	runtime: Runtime,
+	agent: Agent,
+}
+
+impl Setup {
+	/// Alice's workspace and runtime, with one agent of hers.
+	async fn new(replicas: usize) -> Outcome<Self> {
+		let nyxid = NyxId::start().await?;
+		let mut guild = Guild::serve(&nyxid).await?;
+		for _ in 0..replicas {
+			guild.add().await?;
+		}
+		let alice = client(&guild.url, &nyxid.person("alice"));
+		let robot = client(&guild.url, &nyxid.service("robot"));
+		let workspace = alice.create_workspace(&new_workspace(), &random()).await?;
+		let wanted = CreateRuntime {
+			name: "Laptop".into(),
+			principal: Some("robot".into()),
+			visibility: None,
+			delivery: Delivery::Stream,
+		};
+		let runtime = alice.create_runtime(&wanted, &random()).await?.runtime;
+		let scopes = vec![Scope::AgentsManage, Scope::WorkPerform];
+		alice.put_connection(&workspace.id, &runtime.id, &PutConnection { scopes }).await?;
+		let agent = robot.put_agent(&workspace.id, &runtime.id, "first", &agent_of("alice")).await?;
+		Ok(Self { nyxid, guild, alice, robot, workspace, runtime, agent })
+	}
+
+	/// Signs in with this key through each replica.
+	fn with(&self, key: &str) -> Vec<Client> {
+		self.guild.replicas.iter().map(|replica| client(&replica.url, key)).collect()
+	}
+
+	async fn assign(&self) -> Outcome<WorkItem> {
+		let assignee = Assignee::Agent(self.agent.id.clone());
+		let task = json!({ "title": "Test", "goal": "Hold", "start": true, "assignee": assignee });
+		let task: CreateWorkItem = serde_json::from_value(task)?;
+		Ok(self.alice.create_work_item(&self.workspace.id, &task, &random()).await?)
+	}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_acts_as_its_agent_and_as_nobody_else() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, agent) = (&setup.workspace.id, &setup.agent.id);
+	let (key, key_id) = setup.nyxid.agent_key("alice");
+	let own = setup.with(&key).remove(0);
+	let item = setup.assign().await?;
+	assert_eq!(code(own.get_work_item(id, item.id.as_str()).await), Some(ErrorCode::Unauthenticated), "it is not tied");
+
+	let tied = setup.alice.put_agent_key(id, agent, &key_id).await?;
+	assert_eq!(tied.key_ids, std::slice::from_ref(&key_id));
+	assert_eq!(setup.alice.put_agent_key(id, agent, &key_id).await?, tied, "it can be repeated");
+	let run = own.claim_work_item(id, &item.id, &claim(None), &random()).await?.run;
+	assert_eq!(run.holder, Party::Agent(agent.clone()));
+	own.as_agent(agent).get_work_item(id, item.id.as_str()).await?;
+
+	// Alice can do all of this, and her agent's key cannot.
+	let second = setup.robot.put_agent(id, &setup.runtime.id, "second", &agent_of("alice")).await?;
+	assert_eq!(code(own.as_agent(&second.id).get_work_item(id, item.id.as_str()).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(own.get_me().await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(own.get_runtime(&setup.runtime.id).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(own.stream_runtime_events(&setup.runtime.id).await.map(drop)), Some(ErrorCode::Forbidden));
+	assert_eq!(code(own.put_agent_key(id, &second.id, "other").await), Some(ErrorCode::PersonRequired));
+	assert_eq!(code(own.create_workspace(&new_workspace(), &random()).await), Some(ErrorCode::PersonRequired));
+	assert!(own.put_agent(id, &setup.runtime.id, "third", &agent_of("alice")).await.is_err());
+	let hidden = own.get_agent(id, &second.id).await?;
+	assert_eq!(hidden.key_ids, Vec::<String>::new());
+
+	// It learns nothing about another workspace of its owner, not even that it exists.
+	let other = setup.alice.create_workspace(&new_workspace(), &random()).await?;
+	let there = own.get_workspace(&other.id).await.unwrap_err();
+	let nowhere = own.get_workspace(&guild_service::vault::new_id(jiff::Timestamp::now())).await.unwrap_err();
+	assert_eq!((there.code(), there.to_string()), (Some(ErrorCode::Unauthenticated), nowhere.to_string()));
+
+	// A key for another service does not count here, whatever else is right about it.
+	let (stray, stray_id) = setup.nyxid.agent_key("alice");
+	setup.alice.put_agent_key(id, agent, &stray_id).await?;
+	let stray = setup.with(&stray).remove(0);
+	let said = json!({ "active": true, "token_type": "api_key", "sub": "alice", "jti": stray_id, "aud": "other" });
+	setup.nyxid.answer_instead(Some((200, &said.to_string())));
+	assert_eq!(code(stray.get_work_item(id, item.id.as_str()).await), Some(ErrorCode::Unauthenticated));
+	setup.nyxid.answer_instead(None);
+	stray.get_work_item(id, item.id.as_str()).await?;
+
+	check_records(&setup.guild).await?;
+	// Without the scope, the key gives nothing either.
+	let none = PutConnection { scopes: vec![Scope::AgentsManage] };
+	setup.alice.put_connection(id, &setup.runtime.id, &none).await?;
+	assert_eq!(code(own.get_work_item(id, item.id.as_str()).await), Some(ErrorCode::Forbidden));
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_outlives_its_key() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, agent) = (&setup.workspace.id, &setup.agent.id);
+	let ((old, old_id), (new, new_id)) = (setup.nyxid.agent_key("alice"), setup.nyxid.agent_key("alice"));
+	let [old, new] = [old, new].map(|key| setup.with(&key).remove(0));
+	setup.alice.put_agent_key(id, agent, &old_id).await?;
+	let mut events = old.stream_events(id, &EventQuery::default()).await?;
+	let item = setup.assign().await?;
+	// It hears of its work without the runtime.
+	loop {
+		let event = next(&mut events, 20).await?.ok_or("the stream ended")?;
+		if matches!(event.body, EventBody::WorkItemOffered(_)) && event.subject == item.id.as_str() {
+			break;
+		}
+	}
+	let held = guild_client::Held::from(&old.claim_work_item(id, &item.id, &claim(None), &random()).await?);
+
+	setup.alice.put_agent_key(id, agent, &new_id).await?;
+	new.heartbeat_run(&held, &Heartbeat::default()).await?;
+	setup.alice.remove_agent_key(id, agent, &old_id).await?;
+	setup.alice.remove_agent_key(id, agent, &old_id).await?;
+	assert_eq!(code(old.heartbeat_run(&held, &Heartbeat::default()).await), Some(ErrorCode::Unauthenticated));
+	new.heartbeat_run(&held, &Heartbeat::default()).await?;
+	assert_eq!(setup.alice.get_agent(id, agent).await?.key_ids, [new_id]);
+	check_records(&setup.guild).await?;
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_key_of_the_agents_owner_counts() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, agent) = (&setup.workspace.id, &setup.agent.id);
+	let (key, key_id) = setup.nyxid.agent_key("bob");
+	let own = setup.with(&key).remove(0);
+	setup.alice.put_agent_key(id, agent, &key_id).await?;
+	assert_eq!(code(own.get_workspace(id).await), Some(ErrorCode::Unauthenticated));
+
+	// One key is one agent here, and only its owner or an admin says which.
+	let second = setup.robot.put_agent(id, &setup.runtime.id, "second", &agent_of("alice")).await?;
+	assert_eq!(code(setup.alice.put_agent_key(id, &second.id, &key_id).await), Some(ErrorCode::AlreadyExists));
+	let member = PutMember { display_name: "Bob".into(), role: Role::Member };
+	setup.alice.put_member(id, "bob", &member).await?;
+	let bob = client(&setup.guild.url, &setup.nyxid.person("bob"));
+	assert_eq!(code(bob.put_agent_key(id, &second.id, "another").await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(bob.remove_agent_key(id, agent, &key_id).await), Some(ErrorCode::Forbidden));
+
+	// Someone may send the key instead of its id. Nothing keeps it.
+	assert_eq!(code(setup.alice.put_agent_key(id, &second.id, &key).await), Some(ErrorCode::InvalidRequest));
+	for name in setup.guild.data().await?.list_collection_names().await? {
+		assert!(!format!("{:?}", setup.guild.all(&name).await?).contains(&key), "{name} holds the key");
+	}
+	for n in 1..10 {
+		setup.alice.put_agent_key(id, agent, &format!("key-{n}")).await?;
+	}
+	assert_eq!(code(setup.alice.put_agent_key(id, agent, "key-10").await), Some(ErrorCode::InvalidState));
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_key_stops_on_every_replica() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let id = &setup.workspace.id;
+	let (key, key_id) = setup.nyxid.agent_key("alice");
+	setup.alice.put_agent_key(id, &setup.agent.id, &key_id).await?;
+	let own = setup.with(&key);
+	// Each replica learns whose key it is, and then they share the answer.
+	for own in own.iter().chain(&own) {
+		own.get_workspace(id).await?;
+	}
+	let before = setup.nyxid.questions();
+	for _ in 0..5 {
+		for own in &own {
+			own.get_workspace(id).await?;
+		}
+	}
+	assert_eq!(setup.nyxid.questions(), before, "it remembers the answer");
+
+	setup.nyxid.revoke_token(&key);
+	let data = json!({ "user_id": "alice", "key_id": key_id });
+	assert_eq!(setup.nyxid.tell(&setup.guild.replicas[0].url, "agent_key.revoked", data).await?, 204);
+	for own in &own {
+		let refused = async || Ok(own.get_workspace(id).await.err());
+		let refused = until("the key is refused", 5, refused).await?;
+		assert_eq!(refused.code(), Some(ErrorCode::Unauthenticated));
+	}
+	tokio::time::sleep(Duration::from_secs(1)).await;
+	for own in &own {
+		assert_eq!(code(own.get_workspace(id).await), Some(ErrorCode::Unauthenticated));
+	}
+	setup.guild.clean().await
+}

@@ -171,7 +171,7 @@ A platform administrator removes who a person was from one workspace with `creat
 
 - **The identity goes.** The member record keeps its id. Its name becomes "Erased person" and its subject becomes `erased:` with the member id. Audit records name the member id instead of the subject. The person's inbox entries and private runtimes here are gone too.
 - **Their agents** are archived and lose their name, description, external id, resources, keys and all other details. They never come back. `putAgent` with the old `external_id` is refused while the erasure runs, and registers a new agent without that history after it.
-- **The text stays**, because it belongs to the owner of the workspace. With `erase_text`, everything that the person, their agents and their private runtimes wrote goes as well. Text of others stays, also in a work item that both changed. Departments and projects stay as they are, because they describe the workspace and not a person.
+- **The text stays**, because it belongs to the owner of the workspace. With `erase_text`, everything that the person, their agents and their private runtimes wrote goes as well. Text of others stays, also in a work item that both changed. Departments and projects stay as they are, because they describe the workspace and not a person. The triggers that the person created are disabled, and their texts count as the person's own.
 - **The order of events stays whole.** Events hold ids, which stay. Only the message in `run.progressed` goes, with the text.
 - **Products hear of it** through `member.updated` with the field `subject`, `agent.updated` and `work_item.updated`. They remove their own copies. What Guild sent before stays with them.
 

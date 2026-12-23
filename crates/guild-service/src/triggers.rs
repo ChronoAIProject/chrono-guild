@@ -1,0 +1,413 @@
+//! Schedules and inbound webhooks that create work items for the person who set them up.
+
+use std::sync::atomic::Ordering;
+
+use guild_contract::{
+	common::*,
+	error::ErrorCode,
+	event::*,
+	ids::*,
+	org::*,
+	runtime::{IssuedSecret, RotateSecret, Scope},
+	signing::{self, ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER},
+	trigger::*,
+	work::*,
+};
+use jiff::Timestamp as Moment;
+use serde_json::Value;
+
+use crate::{
+	app::Shared,
+	background::{in_time, own, report},
+	cx::{Cx, Reply, Who},
+	docs::*,
+	fault::{Fault, not_found, refuse},
+	memberships::Rounds,
+	org::{forbidden, next},
+	runtimes::rotate,
+	schedule::Schedule,
+	store::{Doc, Query},
+	teams::take,
+	work::small,
+};
+
+/// In one workspace.
+const MOST: usize = 200;
+/// A firing that is no later than this counts as on time. The next one cannot be due before.
+const ON_TIME_MS: i64 = 300_000;
+const LONGEST_HOOK_ID: usize = 255;
+const AT_ONCE: usize = 100;
+
+fn schedule_of(source: &TriggerSource, now: Moment) -> Result<Option<Schedule>, Fault> {
+	match source {
+		TriggerSource::Schedule { cron, time_zone, .. } => Schedule::parse(cron, time_zone, now).map(Some),
+		TriggerSource::Webhook => Ok(None),
+		TriggerSource::Unknown => Err(Fault::field("/source/type", "is not a kind of trigger")),
+	}
+}
+
+fn next_fire(source: &TriggerSource, now: Moment) -> Result<Option<Timestamp>, Fault> {
+	Ok(schedule_of(source, now)?.and_then(|schedule| schedule.after(now)).map(Timestamp))
+}
+
+/// The same work as if someone had asked for it.
+fn work(template: WorkTemplate, input: Option<Value>) -> CreateWorkItem {
+	CreateWorkItem {
+		title: template.title,
+		goal: template.goal,
+		acceptance_criteria: template.acceptance_criteria,
+		priority: template.priority,
+		labels: template.labels,
+		department_id: template.department_id,
+		project_id: template.project_id,
+		parent_id: None,
+		blocked_by: vec![],
+		assignee: template.assignee,
+		originator_subject: None,
+		creator_ref: None,
+		follows_id: None,
+		review: template.review,
+		due_at: None,
+		not_before: None,
+		resources: template.resources,
+		input,
+		limits: template.limits,
+		start: true,
+		extensions: Extensions::default(),
+	}
+}
+
+impl Cx<'_> {
+	/// Whoever may read all work here may read what triggers create.
+	async fn reads_triggers(&mut self) -> Result<(), Fault> {
+		let who = self.enter().await?;
+		match who.connection() {
+			Some(connection) if !connection.scopes.contains(&Scope::WorkspaceRead) => {
+				Err(forbidden("The connection has no `workspace_read` scope."))
+			}
+			_ => Ok(()),
+		}
+	}
+
+	async fn trigger(&mut self) -> Result<TriggerDoc, Fault> {
+		let id: TriggerId = self.path_id("trigger_id")?;
+		self.tx.get(&within(&self.workspace_id(), &id)).await?.ok_or_else(not_found)
+	}
+
+	/// The trigger in the path, for its originator or an admin.
+	async fn own_trigger(&mut self) -> Result<(Who, TriggerDoc), Fault> {
+		let who = self.enter().await?;
+		let doc = self.trigger().await?;
+		let Who::Member(member) = &who else { return Err(forbidden("Only a person can do this.")) };
+		let own = member.role >= Role::Member && member.id == doc.trigger.originator;
+		if !own && member.role < Role::Admin {
+			return Err(forbidden("Only the trigger's originator or an admin can do this."));
+		}
+		Ok((who, doc))
+	}
+
+	/// Whether both the caller and the originator could give this work.
+	async fn check_template(&mut self, who: &Who, originator: &MemberId, template: &WorkTemplate) -> Result<(), Fault> {
+		let mut wanted = work(template.clone(), None);
+		let checked = async {
+			self.check_parts(&mut wanted).await?;
+			self.check_people(who, originator, &wanted).await
+		};
+		checked.await.map_err(|fault: Fault| fault.under("/template"))
+	}
+
+	async fn trigger_changed(&mut self, trigger: &Trigger, fields: &[&str]) -> Result<(), Fault> {
+		let change = Changed {
+			id: trigger.id.clone(),
+			revision: trigger.revision,
+			fields: fields.iter().map(|field| (*field).to_owned()).collect(),
+		};
+		let body = EventBody::TriggerUpdated(TriggerChanged { change, enabled: trigger.enabled });
+		self.emit(trigger.id.as_str(), Default::default(), body).await.map(drop)
+	}
+
+	async fn disable(&mut self, doc: &mut TriggerDoc) -> Result<(), Fault> {
+		let trigger = &mut doc.trigger;
+		(trigger.enabled, trigger.next_fire_at) = (false, None);
+		trigger.revision = next(trigger.revision);
+		trigger.updated_at = self.time();
+		self.tx.put(doc).await?;
+		self.trigger_changed(&doc.trigger, &["enabled"]).await
+	}
+
+	pub async fn disable_triggers_of(&mut self, member: &MemberId) -> Result<(), Fault> {
+		let theirs = Query::default().is("originator", member.as_str());
+		for mut doc in self.tx.find::<TriggerDoc>(theirs).await? {
+			if doc.trigger.enabled {
+				self.disable(&mut doc).await?;
+			}
+		}
+		Ok(())
+	}
+
+	/// Creates the work item, with the rights that the originator has now. If they have none any more, it
+	/// disables the trigger and returns nothing.
+	async fn fire(
+		&mut self,
+		doc: &mut TriggerDoc,
+		input: Option<Value>,
+		fired_for: Timestamp,
+	) -> Result<Option<Firing>, Fault> {
+		let originator = doc.trigger.originator.clone();
+		let owner = self.workspace().workspace.owner.clone();
+		let member = match self.member(&originator).await? {
+			Some(member) => self.here(&owner, member)?,
+			None => None,
+		};
+		let Some(member) = member.filter(|member| member.role >= Role::Member) else {
+			self.disable(doc).await?;
+			return Ok(None);
+		};
+		self.actor = Actor::Trigger(doc.trigger.id.clone());
+		let mut wanted = work(doc.trigger.template.clone(), input);
+		if let Some(Assignee::Department(id)) = &wanted.assignee {
+			wanted.department_id = Some(id.clone());
+		}
+		let gone = match &wanted.assignee {
+			Some(assignee) => match self.check_assignee(&Who::Member(member), &originator, assignee).await {
+				Err(Fault::Refused(refusal)) if refusal.code.status() < 429 => true,
+				checked => checked.map(|()| false)?,
+			},
+			None => false,
+		};
+		let item = self.create(wanted, originator, None, None, None).await?;
+		let id = item.item.id.clone();
+		if gone {
+			// As if it had been given before the assignee went away. A leader or a person hears of it.
+			self.take_away(vec![item], "The assignee of the trigger can no longer take the work.").await?;
+		}
+		doc.last_item = Some(id.clone());
+		doc.trigger.last_fired_at = Some(fired_for);
+		self.fired(&doc.trigger.id, FiringOutcome::Created, Some(id), fired_for).await.map(Some)
+	}
+
+	async fn fired(
+		&mut self,
+		id: &TriggerId,
+		outcome: FiringOutcome,
+		work_item_id: Option<WorkItemId>,
+		fired_for: Timestamp,
+	) -> Result<Firing, Fault> {
+		self.actor = Actor::Trigger(id.clone());
+		let body = TriggerFired { id: id.clone(), outcome, work_item_id: work_item_id.clone(), fired_for };
+		self.emit(id.as_str(), Default::default(), EventBody::TriggerFiredEvent(body)).await?;
+		Ok(Firing { trigger_id: id.clone(), outcome, work_item_id, fired_for })
+	}
+
+	/// Fires a schedule for the last moment that has come, and moves it to the next one.
+	async fn fire_schedule(&mut self, mut doc: TriggerDoc) -> Result<(), Fault> {
+		let TriggerSource::Schedule { missed, overlap, .. } = doc.trigger.source else { return Ok(()) };
+		let Some(due) = doc.trigger.next_fire_at.filter(|due| doc.trigger.enabled && due.0 <= self.now) else {
+			return Ok(());
+		};
+		let Some(schedule) = schedule_of(&doc.trigger.source, self.now)? else { return Ok(()) };
+		doc.trigger.next_fire_at = schedule.after(self.now).map(Timestamp);
+		if self.open_workspace().is_err() {
+			return self.tx.put(&doc).await;
+		}
+		let latest = Timestamp(schedule.latest(due.0, self.now));
+		let late = self.now_ms() - latest.0.as_millisecond() > ON_TIME_MS;
+		let id = doc.trigger.id.clone();
+		if missed == Missed::Skip && (late || latest != due) {
+			// One event stands for all that were missed.
+			let last = if late { latest } else { Timestamp(schedule.before(due.0, latest.0)) };
+			self.fired(&id, FiringOutcome::SkippedMissed, None, last).await?;
+			if late {
+				return self.tx.put(&doc).await;
+			}
+		}
+		let previous = match &doc.last_item {
+			Some(id) if overlap == Overlap::Skip => Some(self.item(id).await?),
+			_ => None,
+		};
+		if let Some(open) = previous.filter(|doc| !doc.item.status.is_terminal()) {
+			self.fired(&id, FiringOutcome::SkippedOverlap, Some(open.item.id), latest).await?;
+			return self.tx.put(&doc).await;
+		}
+		if self.fire(&mut doc, None, latest).await?.is_some() {
+			self.tx.put(&doc).await?;
+		}
+		Ok(())
+	}
+}
+
+pub async fn list_triggers(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.reads_triggers().await?;
+	let query: PageQuery = cx.query()?;
+	let all = Query::default().is("workspace", cx.workspace_id().as_str());
+	cx.page(all, query.limit, query.cursor, |doc: TriggerDoc| Some(doc.trigger)).await
+}
+
+pub async fn get_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.reads_triggers().await?;
+	Reply::json(200, &cx.trigger().await?.trigger)
+}
+
+pub async fn create_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let wanted: CreateTrigger = cx.body()?;
+	let Who::Member(member) = &who else { return Err(forbidden("Only a person can do this.")) };
+	if member.role < Role::Member {
+		return Err(forbidden("This needs the role `member` or higher."));
+	}
+	cx.open_workspace()?;
+	let originator = member.id.clone();
+	let all = Query::default().is("workspace", cx.workspace_id().as_str());
+	if cx.tx.count::<TriggerDoc>(all).await? >= MOST as u64 {
+		return Err(refuse(ErrorCode::InvalidState, format!("A workspace has at most {MOST} triggers.")));
+	}
+	let next_fire_at = next_fire(&wanted.source, cx.now)?;
+	cx.check_template(&who, &originator, &wanted.template).await?;
+	let id: TriggerId = cx.id();
+	let trigger = Trigger {
+		id: id.clone(),
+		revision: Revision(1),
+		name: wanted.name,
+		enabled: true,
+		source: wanted.source,
+		template: wanted.template,
+		originator,
+		next_fire_at,
+		last_fired_at: None,
+		created_at: cx.time(),
+		updated_at: cx.time(),
+	};
+	let mut doc =
+		TriggerDoc { workspace_id: cx.workspace_id(), trigger: trigger.clone(), secrets: vec![], last_item: None };
+	let mut signing_secret = None;
+	if trigger.source == TriggerSource::Webhook {
+		let secret = cx.app.new_signing_secret();
+		doc.secrets
+			.push(SealedSecret { sealed: cx.app.keys.seal::<TriggerDoc>(&doc.key(), &secret)?, expires_ms: None });
+		signing_secret = Some(IssuedSecret { secret, previous_expires_at: None });
+	}
+	cx.target = Some(id.to_string());
+	cx.tx.put(&doc).await?;
+	cx.trigger_changed(&trigger, &[]).await?;
+	Reply::json(201, &CreatedTrigger { trigger, signing_secret })
+}
+
+pub async fn update_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let (who, mut doc) = cx.own_trigger().await?;
+	cx.if_match(doc.trigger.revision)?;
+	let wanted: UpdateTrigger = cx.body()?;
+	let originator = doc.trigger.originator.clone();
+	if let Some(source) = &wanted.source
+		&& std::mem::discriminant(source) != std::mem::discriminant(&doc.trigger.source)
+	{
+		return Err(refuse(ErrorCode::InvalidState, "A trigger keeps the type of its source. Create another one."));
+	}
+	if wanted.enabled == Some(true) && !doc.trigger.enabled {
+		cx.open_workspace()?;
+		if !cx.able(&originator).await? {
+			return Err(refuse(ErrorCode::InvalidState, "The trigger's originator can no longer give work here."));
+		}
+	}
+	if let Some(template) = &wanted.template {
+		if !cx.able(&originator).await? {
+			return Err(refuse(ErrorCode::InvalidState, "The trigger's originator can no longer give work here."));
+		}
+		cx.check_template(&who, &originator, template).await?;
+	}
+	let old = &mut doc.trigger;
+	let fields = take!(wanted into old, name enabled source template);
+	if !fields.is_empty() {
+		if fields.contains(&"source") || fields.contains(&"enabled") {
+			let next = next_fire(&old.source, cx.now)?;
+			old.next_fire_at = next.filter(|_| old.enabled);
+		}
+		old.revision = next(old.revision);
+		old.updated_at = cx.time();
+		cx.tx.put(&doc).await?;
+		cx.trigger_changed(&doc.trigger, &fields).await?;
+		cx.changed_fields.extend(fields.into_iter().map(str::to_owned));
+	}
+	Reply::json(200, &doc.trigger)
+}
+
+pub async fn rotate_trigger_secret(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let (_, mut doc) = cx.own_trigger().await?;
+	let wanted: RotateSecret = cx.body()?;
+	if doc.trigger.source != TriggerSource::Webhook {
+		return Err(refuse(ErrorCode::InvalidState, "Only a webhook has a secret."));
+	}
+	let record = doc.key();
+	let issued = rotate::<TriggerDoc>(cx, &record, &mut doc.secrets, wanted.overlap_seconds)?;
+	cx.tx.put(&doc).await?;
+	Reply::json(200, &issued)
+}
+
+pub async fn receive_hook(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let refused = || refuse(ErrorCode::SignatureInvalid, "The signature or timestamp did not verify.");
+	let id: TriggerId = cx.path_id("trigger_id")?;
+	let found: Vec<TriggerDoc> = cx.tx.find(Query::default().is("hook", id.as_str())).await?;
+	let mut doc = found.into_iter().next().ok_or_else(not_found)?;
+	let header = |name: &str| cx.header(name).ok_or_else(refused);
+	let (message, sent, signatures) = (header(ID_HEADER)?, header(TIMESTAMP_HEADER)?, header(SIGNATURE_HEADER)?);
+	if message.is_empty() || message.len() > LONGEST_HOOK_ID {
+		return Err(Fault::field(ID_HEADER, "is 1 to 255 characters"));
+	}
+	let mut secrets = vec![];
+	for secret in doc.secrets.iter().filter(|secret| secret.expires_ms.is_none_or(|at| at > cx.now_ms())) {
+		secrets.push(cx.app.secret::<TriggerDoc>(&doc.key(), &secret.sealed).await?);
+	}
+	signing::verify(&secrets, message, sent, signatures, &cx.call().body, cx.now.as_second()).map_err(|_| refused())?;
+	// Only a sender with the secret uses up the limit, and a transaction that runs again counts once.
+	if !cx.call().counted.swap(true, Ordering::Relaxed) {
+		cx.app.hooks.take(&[id.as_str()]).await.map_err(Fault::Limited)?;
+	}
+	let key = FiringDoc::key_of(&doc.workspace_id, &id, message);
+	if let Some(first) = cx.tx.get::<FiringDoc>(&key).await? {
+		return Reply::json(200, &first.firing);
+	}
+	cx.load_workspace(doc.workspace_id.as_str()).await?;
+	if !doc.trigger.enabled || cx.open_workspace().is_err() {
+		return Err(not_found());
+	}
+	let HookPayload(input) = cx.body()?;
+	small("input", Some(&input))?;
+	let Some(firing) = cx.fire(&mut doc, Some(input), cx.time()).await? else {
+		// It is disabled now, and that must be stored.
+		let Fault::Refused(refusal) = not_found() else { return Err(not_found()) };
+		return Reply::json(404, &refusal.problem(&cx.call().request_id));
+	};
+	cx.tx.put(&doc).await?;
+	cx.tx.put(&FiringDoc { key, firing: firing.clone(), received_ms: cx.now_ms() }).await?;
+	Reply::json(200, &firing)
+}
+
+/// Fires every schedule whose time has come.
+pub async fn schedules(app: &Shared) -> Result<(), Fault> {
+	let mut look = Cx::begin(app, None).await?;
+	let due = own(app, Query::default().at_most("fire", look.now_ms())).limit(AT_ONCE);
+	let due: Vec<TriggerDoc> = in_time(look.tx.find(due)).await?;
+	drop(look);
+	for doc in due {
+		report("schedule", one(app, &doc).await);
+	}
+	Ok(())
+}
+
+async fn one(app: &Shared, seen: &TriggerDoc) -> Result<(), Fault> {
+	let mut rounds = Rounds::default();
+	loop {
+		let once = async {
+			let _turn = app.turns.take(seen.workspace_id.as_str()).await;
+			let mut cx = Cx::begin(app, None).await?;
+			cx.load_workspace(seen.workspace_id.as_str()).await?;
+			if let Some(doc) = cx.tx.get::<TriggerDoc>(&seen.key()).await? {
+				cx.fire_schedule(doc).await?;
+			}
+			cx.commit().await
+		};
+		match in_time(once).await {
+			Err(Fault::Membership(checks)) => rounds.learn(app, None, &checks).await?,
+			done => return done,
+		}
+	}
+}

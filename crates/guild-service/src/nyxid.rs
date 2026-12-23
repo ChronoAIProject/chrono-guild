@@ -18,7 +18,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use tokio::sync::{OnceCell, Semaphore};
 
 use crate::{
-	auth::{ASSERTION_HEADER, Caller},
+	auth::{ASSERTION_HEADER, AgentKey, Caller},
 	fault::{Fault, refuse},
 	memberships::Memberships,
 	vault::sha256,
@@ -32,6 +32,9 @@ const UNKNOWN_KEY: Duration = Duration::from_secs(30);
 const QUESTIONS_AT_ONCE: usize = 64;
 /// How far NyxID's clock may be ahead when a token starts to count.
 const CLOCK_SKEW: f64 = 5.0;
+/// How NyxID's agent keys start.
+pub const AGENT_KEYS: [&str; 2] = ["nyxid_ag_", "nyx_"];
+const KNOWN_KEYS: usize = 10_000;
 
 pub struct Settings {
 	/// Where NyxID answers, without a slash at the end.
@@ -63,6 +66,8 @@ pub struct NyxId {
 	keys: Keys,
 	/// One question at a time about one token.
 	asking: Mutex<HashMap<String, Question>>,
+	/// Whose each agent key is, by its hash. This never changes, and it does not say that the key still counts.
+	agent_keys: Mutex<HashMap<String, (AgentKey, Option<i64>)>>,
 	room: Semaphore,
 	heard: Mutex<Heard>,
 	/// Some replica finds NyxID away.
@@ -145,6 +150,18 @@ pub struct Belongs {
 	pub name: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct Introspection {
+	active: bool,
+	sub: Option<String>,
+	token_type: Option<String>,
+	roles: Option<Vec<String>>,
+	aud: Option<String>,
+	/// The id of an agent key.
+	jti: Option<String>,
+	exp: Option<i64>,
+}
+
 /// NyxID did not answer.
 #[derive(Clone, Copy, Debug)]
 struct Silent;
@@ -172,6 +189,7 @@ impl NyxId {
 			answers: valkey.map(Answers::new),
 			keys: Keys::default(),
 			asking: Mutex::default(),
+			agent_keys: Mutex::default(),
 			room: Semaphore::new(QUESTIONS_AT_ONCE),
 			heard: Mutex::default(),
 			away: AtomicBool::new(false),
@@ -251,12 +269,23 @@ impl NyxId {
 		let Some(authorization) = authorization else {
 			let claims = asserted.ok_or_else(|| refused("No NyxID token was sent."))?;
 			let expires = Some(claims.exp);
-			return Ok(Caller { subject: claims.sub, name: None, person_present: false, operator: false, expires });
+			return Ok(Caller {
+				subject: claims.sub,
+				name: None,
+				person_present: false,
+				operator: false,
+				expires,
+				agent_key: None,
+			});
 		};
 		let token = authorization.strip_prefix("Bearer ").ok_or_else(|| refused("Only bearer tokens count."))?;
-		let mut caller = self.access(token, everything.as_ref(), changes).await?;
+		let mut caller = if AGENT_KEYS.iter().any(|start| token.starts_with(start)) {
+			self.agent_key(token, everything.as_ref()).await?
+		} else {
+			self.access(token, everything.as_ref(), changes).await?
+		};
 		if let Some(claims) = asserted {
-			if claims.sub != caller.subject {
+			if claims.sub != *caller.agent_key.as_ref().map_or(&caller.subject, |key| &key.owner) {
 				return Err(refused("The two tokens name different subjects."));
 			}
 			caller.expires = caller.expires.min(Some(claims.exp));
@@ -307,6 +336,7 @@ impl NyxId {
 			person_present,
 			operator: person && operator,
 			expires: Some(claims.exp),
+			agent_key: None,
 		})
 	}
 
@@ -389,22 +419,24 @@ impl NyxId {
 
 	/// Asks NyxID now.
 	async fn ask(&self, token: &str, subject: &str) -> Result<Answer, Silent> {
-		#[derive(Deserialize)]
-		struct Introspection {
-			active: bool,
-			sub: Option<String>,
-			token_type: Option<String>,
-			#[serde(default)]
-			roles: Option<Vec<String>>,
+		let said = self.introspect(token, &[("token_type_hint", "access_token")]).await?;
+		if !said.active || said.sub.as_deref() != Some(subject) || said.token_type.as_deref() != Some("access") {
+			return Ok(Answer::Refused);
 		}
+		let role = self.settings.operator_role.as_ref();
+		let operator = role.is_some_and(|role| said.roles.unwrap_or_default().contains(role));
+		Ok(Answer::Active { operator })
+	}
+
+	async fn introspect(&self, token: &str, more: &[(&str, &str)]) -> Result<Introspection, Silent> {
 		let question = async {
 			let _room = self.room.acquire().await.map_err(|_| Silent)?;
-			let form = [
+			let mut form = vec![
 				("token", token),
-				("token_type_hint", "access_token"),
 				("client_id", &self.settings.client_id),
 				("client_secret", &self.settings.client_secret),
 			];
+			form.extend(more);
 			let body = serde_urlencoded::to_string(form).map_err(|_| Silent)?;
 			let request = self.http.post(format!("{}/oauth/introspect", self.settings.url));
 			let request = request.header("content-type", "application/x-www-form-urlencoded").body(body);
@@ -419,13 +451,57 @@ impl NyxId {
 		self.heard(About::Token, said.is_ok());
 		let result = said.as_ref().map_or("silent", |said| if said.active { "active" } else { "refused" });
 		metrics::counter!("guild_identity_checks_total", "result" => result).increment(1);
-		let said = said?;
-		if !said.active || said.sub.as_deref() != Some(subject) || said.token_type.as_deref() != Some("access") {
-			return Ok(Answer::Refused);
+		said
+	}
+
+	/// An agent that signs in with a key of its own. Which agent it is depends on the workspace.
+	async fn agent_key(&self, token: &str, everything: Option<&Everything>) -> Result<Caller, Fault> {
+		let hash = sha256(&[token.as_bytes()]);
+		let known = self.agent_keys.lock().expect("no holder panics").get(&hash).cloned();
+		let mut kept = None;
+		if let (Some((key, expires)), Some(answers), Some(all)) = (known, &self.answers, everything)
+			&& let Ok((place, stored)) = answers.get(all, &key.owner, token).await
+		{
+			let hit = stored.is_some();
+			let result = if hit { "hit" } else { "miss" };
+			metrics::counter!("guild_cache_requests_total", "cache" => "token", "result" => result).increment(1);
+			if hit {
+				return Ok(Caller::with_key(key, expires));
+			}
+			kept = Some((answers, place));
 		}
-		let role = self.settings.operator_role.as_ref();
-		let operator = role.is_some_and(|role| said.roles.unwrap_or_default().contains(role));
-		Ok(Answer::Active { operator })
+		let asked = Instant::now();
+		let (key, expires) = self.ask_key(token).await?;
+		self.know(hash, &key, expires);
+		if let Some((answers, place)) = kept {
+			let active = Answer::Active { operator: false };
+			if !self.remember(answers, &place, active, expires.unwrap_or(i64::MAX), asked).await {
+				// The owner was cleared during the question, so the answer may be from before that.
+				let (key, expires) = self.ask_key(token).await?;
+				return Ok(Caller::with_key(key, expires));
+			}
+		}
+		Ok(Caller::with_key(key, expires))
+	}
+
+	async fn ask_key(&self, token: &str) -> Result<(AgentKey, Option<i64>), Fault> {
+		let service: &str = &self.settings.service_id;
+		let said = self.introspect(token, &[("token_type_hint", "api_key"), ("service_id", service)]).await?;
+		let here = said.active && said.token_type.as_deref() == Some("api_key") && said.aud.as_deref() == Some(service);
+		match (said.sub, said.jti) {
+			(Some(owner), Some(id)) if here && !owner.is_empty() && !id.is_empty() => {
+				Ok((AgentKey { id, owner }, said.exp))
+			}
+			_ => Err(refused("NyxID says that the agent key does not count here.")),
+		}
+	}
+
+	fn know(&self, hash: String, key: &AgentKey, expires: Option<i64>) {
+		let mut known = self.agent_keys.lock().expect("no holder panics");
+		if known.len() >= KNOWN_KEYS {
+			known.clear();
+		}
+		known.insert(hash, (key.clone(), expires));
 	}
 
 	fn heard(&self, about: About, answered: bool) {

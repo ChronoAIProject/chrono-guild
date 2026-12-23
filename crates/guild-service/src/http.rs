@@ -31,11 +31,11 @@ use crate::{
 	docs::*,
 	erasure, events,
 	fault::{Fault, no_database, refuse, unavailable},
-	identity, inbox, invitations,
+	identity, inbox, invitations, logs,
 	memberships::{Missing, learn},
-	messages, org, plan,
+	messages, org, plan, runtimes,
 	streams::{self, Opening, Place},
-	talk, teams,
+	talk, teams, triggers,
 	vault::{random, sha256},
 	waits, work,
 };
@@ -65,6 +65,18 @@ macro_rules! operations {
 }
 
 operations! {
+	"listTriggers" => triggers::list_triggers,
+	"createTrigger" => triggers::create_trigger,
+	"getTrigger" => triggers::get_trigger,
+	"updateTrigger" => triggers::update_trigger,
+	"rotateTriggerSecret" => triggers::rotate_trigger_secret,
+	"receiveHook" => triggers::receive_hook,
+	"updateRuntime" => runtimes::update_runtime,
+	"rotateRuntimeSecret" => runtimes::rotate_runtime_secret,
+	"updateAgent" => runtimes::update_agent,
+	"moveAgent" => runtimes::move_agent,
+	"putAgentKey" => runtimes::put_agent_key,
+	"removeAgentKey" => runtimes::remove_agent_key,
 	"listInbox" => inbox::list_inbox,
 	"updateInboxEntry" => inbox::update_inbox_entry,
 	"watchWorkItem" => inbox::watch_work_item,
@@ -123,6 +135,9 @@ operations! {
 	"listRuns" => work::list_runs,
 	"getRun" => work::get_run,
 	"heartbeatRun" => work::heartbeat_run,
+	"appendRunLog" => logs::append_run_log,
+	"listRunLog" => logs::list_run_log,
+	"streamRunLog" => logs::stream_run_log,
 	"submitRun" => work::submit_run,
 	"releaseRun" => work::release_run,
 	"failRun" => work::fail_run,
@@ -307,9 +322,14 @@ async fn run(
 ) -> Result<(Reply, Option<Opened>), Fault> {
 	let received = Instant::now();
 	let caller = match operation.access {
-		Access::Public | Access::Signed => {
-			Caller { subject: String::new(), name: None, person_present: false, operator: false, expires: None }
-		}
+		Access::Public | Access::Signed => Caller {
+			subject: String::new(),
+			name: None,
+			person_present: false,
+			operator: false,
+			expires: None,
+			agent_key: None,
+		},
 		_ => {
 			// `getMe` says whether a person is signed in, and only a fresh answer from NyxID shows that.
 			let name = board::sign_in_by_cookie(app, &mut headers, operation.method != Method::Get).await?;
@@ -329,7 +349,19 @@ async fn run(
 	};
 	let audit_id = crate::vault::new_id(jiff::Timestamp::now());
 	let request_id = request_id.to_owned();
-	let call = Call { operation, path, query, headers, body, caller, profile, received, request_id, audit_id };
+	let call = Call {
+		operation,
+		path,
+		query,
+		headers,
+		body,
+		caller,
+		profile,
+		received,
+		counted: Default::default(),
+		request_id,
+		audit_id,
+	};
 	let reply = tokio::time::timeout(LONGEST_REQUEST, perform(app, &call)).await;
 	let reply = reply.unwrap_or(Err(Fault::Unreachable));
 	if matches!(reply, Err(Fault::Unreachable)) {
@@ -340,7 +372,7 @@ async fn run(
 	let opened = reply.stream.take().zip(place).map(|(opening, place)| Opened {
 		id: match &opening {
 			Opening::Runtime { stream_id, .. } => Some(stream_id.to_string()),
-			Opening::Workspace { .. } => None,
+			Opening::Workspace { .. } | Opening::Log { .. } => None,
 		},
 		body: streams::start(app.clone(), call, opening, place),
 	});
@@ -371,6 +403,9 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 		let refusal = refuse(ErrorCode::PersonRequired, "Sign in as a person to do this.");
 		record_denial(app, call).await?;
 		return Err(refusal);
+	}
+	if call.caller.agent_key.is_some() && !call.path.contains_key("workspace_id") {
+		return Err(refuse(ErrorCode::Forbidden, "An agent key works only inside a workspace."));
 	}
 	let replay = replay_key(call)?;
 	let gives_up = Instant::now() + LONGEST_TRY;
@@ -561,6 +596,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		"agent_id",
 		"runtime_id",
 		"department_id",
+		"trigger_id",
 		"ask_id",
 		"work_item_id",
 		"workspace_id",
@@ -638,6 +674,21 @@ mod tests {
 
 	/// Served although the core profile does not ask for them.
 	const BEYOND_CORE: &[&str] = &[
+		"listTriggers",
+		"createTrigger",
+		"getTrigger",
+		"updateTrigger",
+		"rotateTriggerSecret",
+		"receiveHook",
+		"appendRunLog",
+		"listRunLog",
+		"streamRunLog",
+		"updateRuntime",
+		"rotateRuntimeSecret",
+		"updateAgent",
+		"moveAgent",
+		"putAgentKey",
+		"removeAgentKey",
 		"clearIdentity",
 		"createErasure",
 		"listErasures",

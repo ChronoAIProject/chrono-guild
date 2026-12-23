@@ -137,7 +137,7 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 | --- | --- |
 | Send push batches | The batch is stored before the first attempt. Each attempt is claimed in the connection for 12 seconds, which is longer than an attempt may take. So two replicas never send one batch at the same time, with or without Valkey. After a crash, another replica repeats the batch with the same `webhook-id` |
 | End expired leases | An update that matches the fence and an expiry in the past. It stops during an [outage](#when-mongodb-is-down) of MongoDB or NyxID |
-| Fire schedules | A unique index on the trigger and its scheduled time |
+| Fire schedules | One transaction moves the trigger to its next time and creates the work item. So each time fires once, however many replicas try. NyxID says first whether the originator still has their role, in a workspace of an organization |
 | Repeat offers and end unclaimed ones | An update that matches the offer number. Ending them stops during such an outage |
 | Pauses, start times, deadlines, escalations | An update that matches the state it expects. Escalations stop during such an outage |
 

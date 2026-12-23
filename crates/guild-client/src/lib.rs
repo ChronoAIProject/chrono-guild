@@ -19,7 +19,7 @@ use guild_contract::{
 	event::{EventSlice, EventsGone},
 	ids::{
 		AgentId, AskId, DepartmentId, ErasureId, GuidanceId, InboxEntryId, InvitationId, ProjectId, RunId, RuntimeId,
-		WorkItemId, WorkspaceId,
+		TriggerId, WorkItemId, WorkspaceId,
 	},
 	inbox::{AuditRecord, InboxEntry, InboxQuery, InboxState, Me, Readiness, UpdateInboxEntry},
 	operation::{EventQuery, Method, OPERATIONS},
@@ -29,19 +29,20 @@ use guild_contract::{
 		PutMember, UpdateDepartment, UpdateProject, UpdateWorkspace, Workspace,
 	},
 	runtime::{
-		Acknowledge, Agent, Connection, CreateRuntime, PutAgent, PutConnection, Runtime, RuntimeAndSecret,
-		SeekConnection,
+		Acknowledge, Agent, Connection, CreateRuntime, IssuedSecret, MoveAgent, PutAgent, PutConnection, RotateSecret,
+		Runtime, RuntimeAndSecret, SeekConnection, UpdateAgent, UpdateRuntime,
 	},
+	trigger::{CreateTrigger, CreatedTrigger, Trigger, UpdateTrigger},
 	work::{
-		Artifact, Assign, Briefing, Claim, Close, Comment, CreateComment, CreateWorkItem, Decline, Fail, Guidance,
-		GuidanceQuery, HandOff, Heartbeat, HistoryEntry, Pause, Release, Resume, Run, SendGuidance, Submit,
-		UpdateWorkItem, WorkItem, WorkItemQuery,
+		AppendLog, Artifact, Assign, Briefing, Claim, Close, Comment, CreateComment, CreateWorkItem, Decline, Fail,
+		Guidance, GuidanceQuery, HandOff, Heartbeat, HistoryEntry, LogPosition, LogQuery, LogSlice, Pause, Release,
+		Resume, Run, SendGuidance, Submit, UpdateWorkItem, WorkItem, WorkItemQuery,
 	},
 };
 pub use push::{Push, PushError, receive};
 use reqwest::{RequestBuilder, Response, StatusCode, header::HeaderValue};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-pub use stream::{Events, Heard};
+pub use stream::{Events, Heard, LogEntries};
 
 /// Guild said no.
 #[derive(Debug)]
@@ -455,6 +456,21 @@ impl Client {
 		self.call("getRuntime", &[id.as_str()]).json().await
 	}
 
+	/// For the runtime's owner. A change from `stream` to `push` returns a signing secret.
+	pub async fn update_runtime(
+		&self,
+		id: &RuntimeId,
+		revision: Revision,
+		body: &UpdateRuntime,
+		key: &str,
+	) -> Reply<RuntimeAndSecret> {
+		self.call("updateRuntime", &[id.as_str()]).revision(revision).body(body).key(key).json().await
+	}
+
+	pub async fn rotate_runtime_secret(&self, id: &RuntimeId, body: &RotateSecret, key: &str) -> Reply<IssuedSecret> {
+		self.call("rotateRuntimeSecret", &[id.as_str()]).body(body).key(key).json().await
+	}
+
 	pub async fn list_connections(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Connection>> {
 		self.call("listConnections", &[id.as_str()]).query(query).json().await
 	}
@@ -501,7 +517,9 @@ impl Client {
 	/// of the last event. If later events are deleted, it goes on from the newest one, and the first thing
 	/// you hear is [`Heard::ReadAgain`].
 	pub async fn stream_events(&self, id: &WorkspaceId, query: &EventQuery) -> Reply<Events> {
-		let open = async |query: &EventQuery| self.call("streamEvents", &[id.as_str()]).query(query).stream().await;
+		let open = async |query: &EventQuery| {
+			self.call("streamEvents", &[id.as_str()]).query(query).stream().await.map(Events::new)
+		};
 		let refused = match open(query).await {
 			Err(refused) => refused,
 			opened => return opened,
@@ -513,7 +531,7 @@ impl Client {
 
 	/// Follows every workspace that this runtime is connected to. It closes the runtime's older stream.
 	pub async fn stream_runtime_events(&self, runtime: &RuntimeId) -> Reply<Events> {
-		self.call("streamRuntimeEvents", &[runtime.as_str()]).stream().await
+		self.call("streamRuntimeEvents", &[runtime.as_str()]).stream().await.map(Events::new)
 	}
 
 	/// Call this after the events are stored. A stream that is closed cannot acknowledge.
@@ -527,6 +545,31 @@ impl Client {
 
 	pub async fn get_agent(&self, id: &WorkspaceId, agent: &AgentId) -> Reply<Agent> {
 		self.call("getAgent", &[id.as_str(), agent.as_str()]).json().await
+	}
+
+	pub async fn update_agent(
+		&self,
+		id: &WorkspaceId,
+		agent: &AgentId,
+		revision: Revision,
+		body: &UpdateAgent,
+		key: &str,
+	) -> Reply<Agent> {
+		self.call("updateAgent", &[id.as_str(), agent.as_str()]).revision(revision).body(body).key(key).json().await
+	}
+
+	/// The agent keeps its id, history and open work. Its active runs end.
+	pub async fn move_agent(&self, id: &WorkspaceId, agent: &AgentId, body: &MoveAgent, key: &str) -> Reply<Agent> {
+		self.call("moveAgent", &[id.as_str(), agent.as_str()]).body(body).key(key).json().await
+	}
+
+	/// `key_id` is NyxID's id of the key, never the key itself.
+	pub async fn put_agent_key(&self, id: &WorkspaceId, agent: &AgentId, key_id: &str) -> Reply<Agent> {
+		self.call("putAgentKey", &[id.as_str(), agent.as_str(), key_id]).json().await
+	}
+
+	pub async fn remove_agent_key(&self, id: &WorkspaceId, agent: &AgentId, key_id: &str) -> Reply<()> {
+		self.call("removeAgentKey", &[id.as_str(), agent.as_str(), key_id]).empty().await
 	}
 
 	/// `external_id` is your lasting id for the agent, never the id of a session or process. Rule W15.
@@ -683,6 +726,23 @@ impl Client {
 		self.run("heartbeatRun", run).body(body).json().await
 	}
 
+	/// Number the entries from 1 without a gap. After an unclear answer, send the same ones again. Go on after
+	/// `stored_through`.
+	pub async fn append_run_log(&self, run: &Held, body: &AppendLog) -> Reply<LogPosition> {
+		self.run("appendRunLog", run).body(body).json().await
+	}
+
+	pub async fn list_run_log(&self, id: &WorkspaceId, run: &RunId, query: &LogQuery) -> Reply<LogSlice> {
+		self.call("listRunLog", &[id.as_str(), run.as_str()]).query(query).json().await
+	}
+
+	/// Follows the log until the run ends. `after` is the number of the last entry that you have, or 0.
+	pub async fn stream_run_log(&self, id: &WorkspaceId, run: &RunId, after: u64) -> Reply<LogEntries> {
+		let call = self.call("streamRunLog", &[id.as_str(), run.as_str()]);
+		let call = Call { request: call.request.header("last-event-id", after), ..call };
+		call.stream().await.map(LogEntries::new)
+	}
+
 	pub async fn submit_run(&self, run: &Held, body: &Submit, key: &str) -> Reply<WorkItem> {
 		self.run("submitRun", run).body(body).key(key).json().await
 	}
@@ -761,6 +821,42 @@ impl Client {
 		self.call("cancelAsk", &[id.as_str(), ask.as_str()]).key(key).json().await
 	}
 
+	pub async fn list_triggers(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Trigger>> {
+		self.call("listTriggers", &[id.as_str()]).query(query).json().await
+	}
+
+	/// The signed-in person becomes the originator of everything that it creates. The secret of a webhook is
+	/// only in this answer.
+	pub async fn create_trigger(&self, id: &WorkspaceId, body: &CreateTrigger, key: &str) -> Reply<CreatedTrigger> {
+		self.call("createTrigger", &[id.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn get_trigger(&self, id: &WorkspaceId, trigger: &TriggerId) -> Reply<Trigger> {
+		self.call("getTrigger", &[id.as_str(), trigger.as_str()]).json().await
+	}
+
+	pub async fn update_trigger(
+		&self,
+		id: &WorkspaceId,
+		trigger: &TriggerId,
+		revision: Revision,
+		body: &UpdateTrigger,
+		key: &str,
+	) -> Reply<Trigger> {
+		let call = self.call("updateTrigger", &[id.as_str(), trigger.as_str()]);
+		call.revision(revision).body(body).key(key).json().await
+	}
+
+	pub async fn rotate_trigger_secret(
+		&self,
+		id: &WorkspaceId,
+		trigger: &TriggerId,
+		body: &RotateSecret,
+		key: &str,
+	) -> Reply<IssuedSecret> {
+		self.call("rotateTriggerSecret", &[id.as_str(), trigger.as_str()]).body(body).key(key).json().await
+	}
+
 	pub async fn answer_ask(&self, id: &WorkspaceId, ask: &AskId, body: &AnswerAsk, key: &str) -> Reply<Ask> {
 		self.call("answerAsk", &[id.as_str(), ask.as_str()]).body(body).key(key).json().await
 	}
@@ -829,9 +925,9 @@ impl Call {
 	}
 
 	/// The client's own timeout is for whole answers, and a stream has no end.
-	async fn stream(mut self) -> Reply<Events> {
+	async fn stream(mut self) -> Reply<Response> {
 		self.request = self.request.timeout(LONGEST_STREAM);
-		self.answer().await.map(Events::new)
+		self.answer().await
 	}
 
 	async fn json<T: DeserializeOwned>(self) -> Reply<T> {

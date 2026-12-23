@@ -129,7 +129,7 @@ impl Cx<'_> {
 		self.pass_on_asks(assignee).await
 	}
 
-	async fn take_away(&mut self, items: Vec<ItemDoc>, why: &str) -> Result<(), Fault> {
+	pub async fn take_away(&mut self, items: Vec<ItemDoc>, why: &str) -> Result<(), Fault> {
 		for mut item in items {
 			item.item.assignee = self.department_for(&item.item).await?;
 			if item.item.assignee.is_some() {
@@ -150,7 +150,7 @@ impl Cx<'_> {
 	}
 
 	/// Ends a run on work that was given to a department, so someone else there can take it.
-	async fn interrupt(&mut self, mut item: ItemDoc, why: &str) -> Result<(), Fault> {
+	pub async fn interrupt(&mut self, mut item: ItemDoc, why: &str) -> Result<(), Fault> {
 		self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
 		self.again(&mut item, Cause::Restart, false, Some(why.to_owned())).await
 	}
@@ -514,6 +514,7 @@ pub async fn leave(cx: &mut Cx<'_>, mut doc: MemberDoc, successor: Option<Member
 	for agent in agents {
 		cx.archive_agent(agent).await?;
 	}
+	cx.disable_triggers_of(&doc.member.id).await?;
 	cx.orphan(doc.member.id.as_str(), "The person left the workspace.").await
 }
 
@@ -616,7 +617,8 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	wanted.scopes.dedup();
 	let runtime_id: RuntimeId = cx.path_id("runtime_id")?;
 	let runtime: Option<RuntimeDoc> = cx.tx.get(runtime_id.as_str()).await?;
-	let runtime = runtime.ok_or_else(not_found)?.runtime;
+	let runtime = runtime.map(|doc| doc.runtime).filter(|runtime| runtime.state == Lifecycle::Active);
+	let runtime = runtime.ok_or_else(not_found)?;
 	if runtime.visibility == RuntimeVisibility::Private {
 		let owner: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), &runtime.owner_subject)).await?;
 		owner.filter(|d| d.member.active).ok_or_else(not_found)?;

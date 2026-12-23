@@ -24,6 +24,23 @@ pub struct Caller {
 	pub operator: bool,
 	/// When the first of the caller's tokens expires, in seconds since 1970.
 	pub expires: Option<i64>,
+	/// The caller is an agent with a key of its own.
+	pub agent_key: Option<AgentKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentKey {
+	pub id: String,
+	/// Whose key it is in NyxID.
+	pub owner: String,
+}
+
+impl Caller {
+	/// Its subject is that of nobody, so nothing can take the key for its owner.
+	pub fn with_key(key: AgentKey, expires: Option<i64>) -> Self {
+		let subject = format!("agent-key/{}", key.id);
+		Self { subject, name: None, person_present: false, operator: false, expires, agent_key: Some(key) }
+	}
 }
 
 pub enum Identity {
@@ -34,7 +51,8 @@ pub enum Identity {
 	///
 	/// Every signed-in person is a platform administrator here.
 	/// `Authorization: Bearer dev-person-<subject>` is a signed-in person,
-	/// `Authorization: Bearer dev-service-<subject>` is a service account, and
+	/// `Authorization: Bearer dev-service-<subject>` is a service account,
+	/// `Authorization: Bearer dev-agent-key-<key id>.<subject>` is an agent key of that person, and
 	/// `X-NyxID-Identity-Token: dev-<subject>` is what the NyxID proxy would add.
 	#[cfg(feature = "mock")]
 	Development(Box<Memberships>),
@@ -119,9 +137,13 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 			person_present: false,
 			operator: false,
 			expires: None,
+			agent_key: None,
 		});
 	};
 	let token = authorization.strip_prefix("Bearer ").unwrap_or_default();
+	if let Some((id, owner)) = token.strip_prefix("dev-agent-key-").and_then(|key| key.split_once('.')) {
+		return Ok(Caller::with_key(AgentKey { id: id.to_owned(), owner: owner.to_owned() }, None));
+	}
 	let (subject, person_present) = match (token.strip_prefix("dev-person-"), token.strip_prefix("dev-service-")) {
 		(Some(subject), _) => (subject, true),
 		(_, Some(subject)) => (subject, false),
@@ -133,5 +155,12 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	if assertion.is_some_and(|other| other != subject) {
 		return Err(unauthenticated("The two tokens name different subjects."));
 	}
-	Ok(Caller { subject: subject.to_owned(), name: None, person_present, operator: person_present, expires: None })
+	Ok(Caller {
+		subject: subject.to_owned(),
+		name: None,
+		person_present,
+		operator: person_present,
+		expires: None,
+		agent_key: None,
+	})
 }

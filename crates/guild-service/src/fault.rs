@@ -46,6 +46,18 @@ impl Fault {
 		}
 	}
 
+	/// The same about a part of the request that is below this place.
+	pub fn under(self, place: &str) -> Self {
+		match self {
+			Self::Refused(mut refusal) if !refusal.errors.is_empty() => {
+				refusal.detail = format!("{place}{}", refusal.detail);
+				refusal.errors.iter_mut().for_each(|error| error.field.insert_str(0, place));
+				Self::Refused(refusal)
+			}
+			other => other,
+		}
+	}
+
 	pub fn field(field: impl Into<String>, message: impl Into<String>) -> Self {
 		let message = message.into();
 		let error = FieldError { field: field.into(), message: message.clone() };

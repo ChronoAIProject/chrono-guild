@@ -92,7 +92,8 @@ pub struct Trigger {
 	pub enabled: bool,
 	pub source: TriggerSource,
 	pub template: WorkTemplate,
-	/// The member each work item is for. Guild disables the trigger if this member is removed.
+	/// The member each work item is for. Guild disables the trigger if this member is removed or their role
+	/// falls below `member`.
 	pub originator: MemberId,
 	pub next_fire_at: Option<Timestamp>,
 	pub last_fired_at: Option<Timestamp>,

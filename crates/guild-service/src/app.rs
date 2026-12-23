@@ -14,16 +14,18 @@ use zeroize::Zeroizing;
 use crate::{
 	auth::Identity,
 	board::Board,
-	docs::RuntimeDoc,
 	fault::Fault,
 	feeds::Feeds,
-	keys::Keys,
+	keys::{Keys, Sealed},
 	store::Store,
 	streams::Places,
 	turns::Turns,
 	vault::{random, signing_secret},
 	wakes::Wakes,
 };
+
+/// 60 a minute for each webhook trigger, and as many at once.
+const HOOKS: Rate = Rate { per_second: 1, burst: 60 };
 
 pub struct App {
 	pub store: Store,
@@ -41,6 +43,8 @@ pub struct App {
 	pub checks: Checks,
 	pub valkey: Option<Valkey>,
 	pub limiter: Limiter,
+	/// For each webhook trigger.
+	pub hooks: Limiter,
 	pub shards: Shards,
 	pub wakes: Wakes,
 	pub feeds: Feeds,
@@ -98,6 +102,7 @@ impl App {
 			checks: Checks::from_contract(),
 			valkey: None,
 			limiter: Limiter::new(None, Rate { per_second: 50, burst: 200 }, 1),
+			hooks: Limiter::new(None, HOOKS, 1),
 			shards: Shards::new(None, String::new()),
 			wakes: Wakes::default(),
 			feeds: Feeds::default(),
@@ -111,6 +116,7 @@ impl App {
 	pub fn share(&mut self, valkey: Option<Valkey>, rate: Rate, replicas: u32) {
 		let replica = random::<8>().iter().map(|byte| format!("{byte:02x}")).collect();
 		self.limiter = Limiter::new(valkey.clone(), rate, replicas);
+		self.hooks = Limiter::new(valkey.clone(), HOOKS, replicas);
 		self.shards = Shards::new(valkey.clone(), replica);
 		self.valkey = valkey;
 	}
@@ -119,8 +125,8 @@ impl App {
 		self.fixed_signing_secret.clone().unwrap_or_else(signing_secret)
 	}
 
-	pub async fn secret(&self, runtime: &str, sealed: &str) -> Result<Secret, Fault> {
-		let text = Zeroizing::new(self.keys.open::<RuntimeDoc>(&self.store, runtime, sealed).await?);
+	pub async fn secret<D: Sealed>(&self, record: &str, sealed: &str) -> Result<Secret, Fault> {
+		let text = Zeroizing::new(self.keys.open::<D>(&self.store, record, sealed).await?);
 		Secret::parse(&text).map_err(Fault::internal)
 	}
 }

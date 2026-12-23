@@ -55,7 +55,7 @@ What moves into the new `agt_…`, such as memory and files, is CMA's part. A fi
 
 **When CMA creates a new id.** The agent has another owner, or goes to another workspace. The owner deleted the agent and creates another one. The owner's data was erased. Never use the old id after an erasure.
 
-Start with the share id. `putAgent` with another `external_id` registers a second agent, and the history does not follow. `moveAgent` changes the id and keeps the history, but a person must call it for each agent, and Guild does not serve it yet.
+Start with the share id. `putAgent` with another `external_id` registers a second agent, and the history does not follow. `moveAgent` changes the id and keeps the history, but a person must call it for each agent.
 
 ## What CMA must build
 
