@@ -482,3 +482,87 @@ async fn a_person_who_lets_work_go_on_does_not_get_past_the_day() -> Outcome {
 	held(&office, &item).await?;
 	guild.clean().await
 }
+
+fn part(of: &PeriodUse, reason: StopReason, department: Option<&DepartmentId>) -> Option<PeriodLimit> {
+	let fits = |limit: &&PeriodLimit| limit.reason == reason && limit.department_id.as_ref() == department;
+	of.limits.iter().find(fits).cloned()
+}
+
+/// The read says that there is room exactly when a claim gets it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_shows_what_a_claim_looks_at() -> Outcome {
+	let guild = Guild::start(2).await?;
+	// The length leaves a slow machine enough time to look at a full period.
+	let office = open(&guild, 2, most(Some(3), Some(1_000)), Some(60)).await?;
+	let id = &office.workspace.id;
+	let there = client(&guild.replicas[1].url, "dev-person-alice");
+	let everything = PeriodUseQuery::default();
+	let none = there.get_period_use(id, &everything).await?;
+	assert_eq!((none.limits.len(), none.used_up, none.resets_at), (4, false, None), "{none:?}");
+	assert!(none.limits.iter().all(|limit| limit.used == Some(0) && limit.next_room_at.is_none()), "{none:?}");
+
+	let department = CreateDepartment {
+		name: "Research".into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: Party::Agent(office.agents[1].id.clone()),
+		members: vec![Party::Agent(office.agents[0].id.clone())],
+		routing: Routing::Open,
+		max_concurrent_runs: None,
+		limits: most(Some(1), None),
+		extensions: Default::default(),
+	};
+	let department = office.person.create_department(id, &department, &random()).await?.id;
+	let of_department = PeriodUseQuery { department_id: Some(department.clone()) };
+	let inside = create(&office, |task| task.department_id = Some(department.clone())).await?;
+	let first = Held::from(&take(&office, &inside).await?);
+	spends(&office, &first, 400).await?;
+
+	let whole = there.get_period_use(id, &everything).await?;
+	let runs = part(&whole, StopReason::RunsPerPeriod, None).ok_or("no limit on runs")?;
+	assert_eq!((runs.limit, runs.used, runs.used_up, runs.period_seconds), (3, Some(1), false, 60));
+	assert!(runs.next_room_at.is_some() && runs.resets_at.is_none(), "{runs:?}");
+	assert_eq!(part(&whole, StopReason::SpendPerPeriod, None).ok_or("no limit on spend")?.used, Some(400));
+	let day = part(&whole, StopReason::RunsPerDay, None).ok_or("no limit for a day")?;
+	assert_eq!((day.used, day.period_seconds), (Some(1), 86_400));
+	assert!(!whole.used_up);
+	// The department is full while the workspace is not.
+	let there_too = there.get_period_use(id, &of_department).await?;
+	let own = part(&there_too, StopReason::RunsPerPeriod, Some(&department)).ok_or("no limit of the department")?;
+	assert_eq!((own.limit, own.used, own.used_up), (1, Some(1), true));
+	assert_eq!((there_too.used_up, there_too.resets_at), (true, own.resets_at));
+	let second = create(&office, |task| task.department_id = Some(department.clone())).await?;
+	assert_eq!(code(take(&office, &second).await), Some(ErrorCode::NotClaimable));
+
+	// The spend of the period is used up later than the runs of the department, so it ends the wait.
+	tokio::time::sleep(Duration::from_secs(2)).await;
+	spends(&office, &first, 1_400).await?;
+	let both = there.get_period_use(id, &of_department).await?;
+	let spend = part(&both, StopReason::SpendPerPeriod, None).ok_or("no limit on spend")?;
+	assert!(spend.used_up && spend.resets_at > own.resets_at, "{both:?}");
+	assert_eq!(both.resets_at, spend.resets_at);
+
+	// A member and a viewer see the runs, and that the spend stops work, and not how much was spent.
+	for (name, role) in [("bob", Role::Member), ("vera", Role::Viewer)] {
+		office.person.put_member(id, name, &PutMember { role, display_name: name.into() }).await?;
+		let seen = client(&guild.url, &format!("dev-person-{name}")).get_period_use(id, &of_department).await?;
+		let spend = part(&seen, StopReason::SpendPerPeriod, None).ok_or("no limit on spend")?;
+		assert_eq!((spend.used, spend.used_up), (None, true), "{name}");
+		assert_eq!(part(&seen, StopReason::SpendPerDay, None).ok_or("no limit for a day")?.used, None, "{name}");
+		assert_eq!(part(&seen, StopReason::RunsPerPeriod, None).ok_or("no limit on runs")?.used, Some(1), "{name}");
+		assert_eq!((seen.used_up, seen.resets_at), (both.used_up, both.resets_at), "{name}");
+	}
+	assert_eq!(code(office.worker(0).get_period_use(id, &everything).await), Some(ErrorCode::Forbidden));
+	let stranger = client(&guild.url, "dev-person-mallory");
+	assert_eq!(code(stranger.get_period_use(id, &everything).await), Some(ErrorCode::NotFound));
+	let unknown = PeriodUseQuery { department_id: Some(guild_service::vault::new_id(jiff::Timestamp::now())) };
+	assert_eq!(code(there.get_period_use(id, &unknown).await), Some(ErrorCode::NotFound));
+
+	// When it says that there is room, there is.
+	let now = jiff::Timestamp::now();
+	let wait = both.resets_at.ok_or("it never ends")?.0.duration_since(now);
+	tokio::time::sleep(Duration::try_from(wait)? + Duration::from_millis(500)).await;
+	assert!(!there.get_period_use(id, &of_department).await?.used_up);
+	take(&office, &second).await?;
+	guild.clean().await
+}

@@ -6,6 +6,7 @@ use crate::{
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
+	labels::mark_labels,
 	org::forbidden,
 	store::Query,
 	work::{at_limit, clean_address, open_decision, passes, raises},
@@ -65,6 +66,9 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		)*};
 	}
 	set!(title goal acceptance_criteria priority labels project_id due_at not_before resources limits review extensions);
+	if fields.contains(&"labels") {
+		mark_labels(cx.app, &mut cx.tx, &mut doc).await?;
+	}
 	if !fields.is_empty() {
 		cx.edited(&mut doc, &fields).await?;
 		if fields.contains(&"review") && doc.item.status == Status::InReview {

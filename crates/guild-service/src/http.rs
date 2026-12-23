@@ -34,7 +34,7 @@ use crate::{
 	fault::{Fault, no_database, not_found, refuse, unavailable},
 	identity, inbox, invitations, logs,
 	memberships::{Check, Held, Missing, learn},
-	messages, org, plan, runtimes,
+	messages, meters, org, plan, runtimes,
 	store::{Doc, Key},
 	streams::{self, Opening, Place},
 	talk, teams, triggers,
@@ -92,6 +92,7 @@ operations! {
 	"getWorkspace" => org::get_workspace,
 	"updateWorkspace" => org::update_workspace,
 	"recoverWorkspace" => org::recover_workspace,
+	"getPeriodUse" => meters::get_period_use,
 	"listMembers" => org::list_members,
 	"putMember" => org::put_member,
 	"removeMember" => org::remove_member,
@@ -758,84 +759,15 @@ fn refused(code: ErrorCode, why: &str) -> Box<crate::fault::Refusal> {
 
 #[cfg(test)]
 mod tests {
-	use guild_contract::operation::CORE_OPERATIONS;
-
 	use super::*;
 
-	/// Served although the core profile does not ask for them.
-	const BEYOND_CORE: &[&str] = &[
-		"listTriggers",
-		"createTrigger",
-		"getTrigger",
-		"updateTrigger",
-		"rotateTriggerSecret",
-		"receiveHook",
-		"appendRunLog",
-		"listRunLog",
-		"streamRunLog",
-		"updateRuntime",
-		"rotateRuntimeSecret",
-		"updateAgent",
-		"moveAgent",
-		"putAgentKey",
-		"removeAgentKey",
-		"clearIdentity",
-		"findPersonRecords",
-		"createErasure",
-		"listErasures",
-		"getErasure",
-		"seekConnection",
-		"listEvents",
-		"streamEvents",
-		"streamRuntimeEvents",
-		"acknowledgeEvents",
-		"sendGuidance",
-		"takeGuidance",
-		"listGuidance",
-		"createAsk",
-		"listAsks",
-		"cancelAsk",
-		"pauseRun",
-		"resumeWorkItem",
-		"listComments",
-		"createComment",
-		"createArtifact",
-		"updateWorkItem",
-		"startWorkItem",
-		"shelveWorkItem",
-		"declineWorkItem",
-		"putBlocker",
-		"removeBlocker",
-		"listWorkItemHistory",
-		"handOffRun",
-		"listInbox",
-		"updateInboxEntry",
-		"watchWorkItem",
-		"unwatchWorkItem",
-		"listAudit",
-		"listOperatorAudit",
-		"listInvitations",
-		"createInvitation",
-		"revokeInvitation",
-		"previewInvitation",
-		"acceptInvitation",
-		"listDepartments",
-		"createDepartment",
-		"getDepartment",
-		"updateDepartment",
-		"updateWorkspace",
-		"recoverWorkspace",
-		"getMyWorkspaces",
-		"findWorkspaces",
-		"listProjects",
-		"createProject",
-		"getProject",
-		"updateProject",
-	];
+	/// Operations of the contract that no Guild serves yet, and so the mock neither. Name each with its reason.
+	const NOT_SERVED: &[&str] = &[];
 
 	#[test]
-	fn every_core_operation_is_served_and_only_named_ones_beyond() {
-		let sorted = |ids: &[&'static str]| ids.iter().copied().collect::<BTreeSet<_>>();
-		assert_eq!(sorted(SERVED), sorted(&[CORE_OPERATIONS, BEYOND_CORE].concat()));
+	fn every_operation_of_the_contract_is_served() {
+		let served: BTreeSet<_> = SERVED.iter().chain(NOT_SERVED).copied().collect();
+		assert_eq!(served, OPERATIONS.iter().map(|operation| operation.id).collect());
+		assert_eq!(served.len(), SERVED.len() + NOT_SERVED.len(), "an operation is named twice");
 	}
 }

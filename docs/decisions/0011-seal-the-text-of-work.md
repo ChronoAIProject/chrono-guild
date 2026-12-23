@@ -45,6 +45,7 @@ A need to search inside goals or messages. Or a rule that each customer brings a
 ## As built
 
 - **No hashes of words are stored.** `q` compares titles after Guild has read and opened them, as it did before. So a reader of the database cannot count equal words either. If lists of many work items get slow, the hashes described above can come later.
+- **Labels are found by keyed hashes.** The filter `label` came later. Its key is random, is stored once and is sealed like the text. The hash includes the workspace. So a reader of the database can count equal labels within one workspace, as the consequences below accept for words.
 - **Names of departments and projects are no search fields any more.** Guild reads those of the workspace to find a name that is taken.
 - **The background job looks at every document once,** and again only after the outside key changed. So no search field is needed for it.
 - **A new database seals from the start.** An existing one needs a setting, because an older replica cannot open a sealed document.

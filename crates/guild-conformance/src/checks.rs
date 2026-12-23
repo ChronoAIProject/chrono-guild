@@ -88,6 +88,8 @@ checks! {
 	a_leader_routes
 	a_workspace_changes
 	a_limit_on_a_period
+	a_link_lets_a_person_join
+	labels_find_work
 	the_log_of_a_run
 	a_schedule_and_a_webhook
 	nyxid_events
@@ -1533,6 +1535,11 @@ async fn a_workspace_changes(kit: Arc<Kit>) -> Outcome {
 	office.worker().release_run(&Held::from(&briefing), &release(None), &key()).await?;
 	let over = office.worker().claim_work_item(id, &second.id, &claim(), &key()).await;
 	refused("a claim over the limit", over, E::NotClaimable)?;
+	let use_now = person.get_period_use(id, &PeriodUseQuery::default()).await?;
+	let runs = use_now.limits.iter().find(|limit| limit.reason == StopReason::RunsPerPeriod);
+	let runs = runs.context("the limit on runs is missing")?;
+	ensure!((runs.limit, runs.used, runs.used_up) == (1, Some(1), true), "the limit on runs says {runs:?}");
+	ensure!(use_now.used_up && use_now.resets_at.is_some(), "nobody knows how long it takes: {use_now:?}");
 	let more = UpdateWorkspace { limits: Some(WorkspaceLimits::default()), ..Default::default() };
 	person.update_workspace(id, changed.revision, &more, &key()).await?;
 	for _ in 0..60 {
@@ -1581,6 +1588,9 @@ async fn departments_and_projects(kit: Arc<Kit>) -> Outcome {
 	refused("a department by an agent", by_agent, E::PersonRequired)?;
 	let department = person.create_department(id, &wanted, &key()).await?;
 	ensure!(department.members.len() == 2, "the leader is not a member: {department:?}");
+	ensure!(person.get_department(id, &department.id).await? == department, "it reads differently");
+	let all = person.list_departments(id, &first_page()).await?.items;
+	ensure!(all == [department.clone()], "the departments are {all:?}");
 	let task = CreateWorkItem {
 		assignee: Some(Assignee::Department(department.id.clone())),
 		project_id: Some(project.id.clone()),
@@ -1607,6 +1617,49 @@ async fn departments_and_projects(kit: Arc<Kit>) -> Outcome {
 		"nobody is asked: {:?}",
 		stopped.waiting_for
 	);
+	Ok(())
+}
+
+async fn a_link_lets_a_person_join(kit: Arc<Kit>) -> Outcome {
+	let (alice, bob) = (&kit.person.1, &kit.other_person.1);
+	let id = &alice.create_workspace(&kit.new_workspace(), &key()).await?.id;
+	let wanted = CreateInvitation { role: Role::Member };
+	let link = alice.create_invitation(id, &wanted, &key()).await?;
+	let token = InvitationToken { token: link.token.clone() };
+	let open = alice.list_invitations(id, &first_page()).await?.items;
+	ensure!(open == [link.invitation.clone()], "the open invitations are {open:?}");
+	let seen = bob.preview_invitation(id, &link.invitation.id, &token).await?;
+	ensure!((seen.role, seen.current_role) == (Role::Member, None), "the preview says {seen:?}");
+	refused("a look before joining", bob.get_workspace(id).await, E::NotFound)?;
+	let member = bob.accept_invitation(id, &link.invitation.id, &token, &key()).await?;
+	ensure!(member.subject == kit.other_person.0.subject && member.active, "the new member is {member:?}");
+	bob.get_workspace(id).await?;
+	let again = bob.accept_invitation(id, &link.invitation.id, &token, &key()).await;
+	refused("a used link", again, E::NotFound)?;
+
+	let link = alice.create_invitation(id, &wanted, &key()).await?;
+	alice.revoke_invitation(id, &link.invitation.id).await?;
+	let token = InvitationToken { token: link.token };
+	refused("a link that was withdrawn", bob.preview_invitation(id, &link.invitation.id, &token).await, E::NotFound)?;
+	refused("a link from a member", bob.create_invitation(id, &wanted, &key()).await, E::Forbidden)?;
+	Ok(())
+}
+
+async fn labels_find_work(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let labeled = |labels: &[&str]| CreateWorkItem {
+		labels: labels.iter().map(|&label| label.to_owned()).collect(),
+		..office.task()
+	};
+	let wanted = office.assign(&labeled(&["example.com/news", "urgent"])).await?;
+	office.assign(&labeled(&["example.com/new"])).await?;
+	let query = WorkItemQuery { label: Some("example.com/news".into()), ..Default::default() };
+	let found: Vec<_> = person.list_work_items(id, &query).await?.items.into_iter().map(|item| item.id).collect();
+	ensure!(found == [wanted.id], "the label finds {found:?}");
+	let query = WorkItemQuery { status: Some(Status::Completed), ..query };
+	let found = person.list_work_items(id, &query).await?.items;
+	ensure!(found.is_empty(), "the filters do not combine: {found:?}");
 	Ok(())
 }
 
@@ -1796,12 +1849,13 @@ async fn nyxid_events(kit: Arc<Kit>) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-	use guild_client::contract::operation::CORE_OPERATIONS;
+	use guild_client::contract::operation::{CORE_OPERATIONS, PEOPLE_OPERATIONS};
 
 	#[test]
-	fn every_core_operation_is_checked() {
+	fn every_operation_of_the_two_promised_sets_is_checked() {
 		let source = concat!(include_str!("checks.rs"), include_str!("kit.rs"));
-		for id in CORE_OPERATIONS.iter().filter(|id| **id != "receiveIdentityEvent") {
+		let promised = CORE_OPERATIONS.iter().chain(PEOPLE_OPERATIONS);
+		for id in promised.filter(|id| **id != "receiveIdentityEvent") {
 			let mut method = String::from(".");
 			for letter in id.chars() {
 				if letter.is_ascii_uppercase() {

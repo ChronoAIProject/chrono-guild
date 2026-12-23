@@ -1,4 +1,5 @@
 api_key
+api_key_id
 at_once
 auth_method
 awaiting_review
@@ -16,6 +17,8 @@ nyx_service_id
 offered_by
 org_id
 org_memberships
+owner_sub
+principal_kind
 readWrite
 serde_json
 service_account

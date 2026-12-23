@@ -705,6 +705,7 @@ impl Own {
 		}
 		if theirs("labels") {
 			item.labels.clear();
+			doc.label_marks = Some(vec![]);
 		}
 		if theirs("resources") {
 			item.resources.clear();

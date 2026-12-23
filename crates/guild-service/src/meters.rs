@@ -5,10 +5,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use guild_contract::{ask::StopReason, common::*, event::*, ids::*, work::*};
+use guild_contract::{
+	ask::StopReason,
+	common::*,
+	event::*,
+	ids::*,
+	org::{PeriodLimit, PeriodUse, PeriodUseQuery, Role},
+	runtime::Scope as AgentScope,
+	work::*,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::{cx::Cx, docs::*, fault::Fault, work::passes};
+use crate::{
+	cx::{Cx, Reply, Who},
+	docs::*,
+	fault::Fault,
+	org::forbidden,
+	work::passes,
+};
 
 /// A period is counted in so many parts. One counts until all of it is over, so that no window of
 /// `period_seconds` ever has more than the limit. Room can come back late by one part.
@@ -86,6 +100,12 @@ impl MeterDoc {
 		None
 	}
 
+	/// When the oldest of what counts now stops counting.
+	fn next_room_at(&self, kind: Kind, now: i64, period: i64) -> Option<i64> {
+		let mut counted = self.parts.iter().filter(|part| part.end_ms + period > now && kind.of(part) > 0);
+		counted.next().map(|part| part.end_ms + period)
+	}
+
 	/// The clocks of replicas differ a little, so a part can begin in the future. It counts all the same.
 	fn add(&mut self, runs: u64, spend: u64, now: i64, period: i64) {
 		self.parts.retain(|part| part.end_ms + period > now);
@@ -147,10 +167,60 @@ pub struct UsedUp {
 }
 
 impl UsedUp {
+	/// The last one to have room decides. None is never.
+	fn lasts_longer_than(&self, other: &Self) -> bool {
+		other.until_ms.is_some() && self.until_ms.is_none_or(|at| Some(at) > other.until_ms)
+	}
+
 	/// Missing if waiting alone never makes room.
 	pub fn resets_at(&self) -> Option<Timestamp> {
-		self.until_ms.and_then(|at| jiff::Timestamp::from_millisecond(at).ok()).map(Timestamp)
+		self.until_ms.and_then(moment)
 	}
+}
+
+fn moment(at_ms: i64) -> Option<Timestamp> {
+	jiff::Timestamp::from_millisecond(at_ms).ok().map(Timestamp)
+}
+
+pub async fn get_period_use(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	if who.connection().is_some_and(|connection| !connection.scopes.contains(&AgentScope::WorkspaceRead)) {
+		return Err(forbidden("The connection has no `workspace_read` scope."));
+	}
+	let sees_spend = matches!(&who, Who::Member(member) if member.role >= Role::Admin);
+	let query: PeriodUseQuery = cx.query()?;
+	let mut scopes = cx.common_scopes();
+	if let Some(id) = &query.department_id {
+		scopes.push(cx.department_scope(id).await?);
+	}
+	let now = cx.now_ms();
+	let (mut limits, mut longest) = (vec![], None::<UsedUp>);
+	for scope in scopes {
+		let meter = cx.meter(&scope.key).await?;
+		let period = scope.period_ms;
+		for kind in Kind::ALL {
+			let Some(most) = scope.most(kind) else { continue };
+			let (reason, used) = (kind.reason(scope.daily), meter.used(kind, now, period));
+			let stop = (used >= most).then(|| UsedUp { reason, until_ms: meter.room_at(kind, most, now, period) });
+			limits.push(PeriodLimit {
+				reason,
+				department_id: scope.department_id.clone(),
+				period_seconds: u32::try_from(period / 1000).unwrap_or(u32::MAX),
+				limit: most,
+				used: (sees_spend || matches!(kind, Kind::Runs)).then_some(used),
+				used_up: stop.is_some(),
+				next_room_at: meter.next_room_at(kind, now, period).and_then(moment),
+				resets_at: stop.as_ref().and_then(UsedUp::resets_at),
+			});
+			if let Some(stop) = stop
+				&& longest.as_ref().is_none_or(|old| stop.lasts_longer_than(old))
+			{
+				longest = Some(stop);
+			}
+		}
+	}
+	let resets_at = longest.as_ref().and_then(UsedUp::resets_at);
+	Reply::json(200, &PeriodUse { limits, used_up: longest.is_some(), resets_at })
 }
 
 impl Cx<'_> {
@@ -159,13 +229,12 @@ impl Cx<'_> {
 		i64::from(own.or(WorkspaceLimits::DEFAULTS.period_seconds).unwrap_or(86_400)) * 1000
 	}
 
-	/// The workspace, and the departments and limited work items that this one is in or below.
-	async fn scopes(&mut self, item: &WorkItem) -> Result<Vec<Scope>, Fault> {
+	/// What limits all work of the workspace.
+	fn common_scopes(&self) -> Vec<Scope> {
 		let mut own = self.workspace().workspace.limits.ceilings.clone();
 		let defaults = WorkspaceLimits::DEFAULTS.ceilings;
 		own.max_runs_per_period = own.max_runs_per_period.or(defaults.max_runs_per_period);
 		own.max_spend_micros_per_period = own.max_spend_micros_per_period.or(defaults.max_spend_micros_per_period);
-		let period = self.period_ms();
 		let allowed = &self.app.limits;
 		let daily = Scope {
 			key: "day".into(),
@@ -176,15 +245,24 @@ impl Cx<'_> {
 			department_id: None,
 			item: None,
 		};
-		let mut scopes = vec![Scope::new("workspace", &own, period), daily];
+		vec![Scope::new("workspace", &own, self.period_ms()), daily]
+	}
+
+	async fn department_scope(&mut self, id: &DepartmentId) -> Result<Scope, Fault> {
+		let limits = self.department(id).await?.department.limits;
+		Ok(Scope { department_id: Some(id.clone()), ..Scope::new(id.as_str(), &limits, self.period_ms()) })
+	}
+
+	/// The workspace, and the departments and limited work items that this one is in or below.
+	async fn scopes(&mut self, item: &WorkItem) -> Result<Vec<Scope>, Fault> {
+		let period = self.period_ms();
+		let mut scopes = self.common_scopes();
 		let mut at = Some(item.clone());
 		while let Some(item) = at {
 			if let Some(id) =
 				item.department_id.clone().filter(|id| scopes.iter().all(|scope| scope.key != id.as_str()))
 			{
-				let limits = self.department(&id).await?.department.limits;
-				let key = id.to_string();
-				scopes.push(Scope { department_id: Some(id), ..Scope::new(&key, &limits, period) });
+				scopes.push(self.department_scope(&id).await?);
 			}
 			let scope = Scope::new(item.id.as_str(), &item.limits, period);
 			let parent = item.parent_id.clone();
@@ -284,10 +362,9 @@ impl Cx<'_> {
 					continue;
 				}
 				let until_ms = meter.room_at(kind, most, now, period);
-				// The last one to have room decides. None is never.
-				let later = |old: &UsedUp| old.until_ms.is_some() && until_ms.is_none_or(|at| Some(at) > old.until_ms);
-				if found.as_ref().is_none_or(later) {
-					found = Some(UsedUp { reason: kind.reason(scope.daily), until_ms });
+				let new = UsedUp { reason: kind.reason(scope.daily), until_ms };
+				if found.as_ref().is_none_or(|old| new.lasts_longer_than(old)) {
+					found = Some(new);
 				}
 			}
 		}

@@ -1,6 +1,6 @@
 use std::{
 	collections::{BTreeSet, HashMap},
-	sync::Arc,
+	sync::{Arc, OnceLock},
 };
 
 use guild_contract::{openapi, operation::OPERATIONS, runtime::Delivery, signing::Secret};
@@ -18,6 +18,7 @@ use crate::{
 	fault::Fault,
 	feeds::Feeds,
 	keys::{Keys, Sealed},
+	kms::RawKey,
 	limits::{self, Limits},
 	store::Store,
 	streams::Places,
@@ -50,6 +51,8 @@ pub struct App {
 	pub places: Places,
 	pub draining: watch::Sender<bool>,
 	pub turns: Turns,
+	/// Known once it was read from the store.
+	pub label_key: OnceLock<RawKey>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,6 +112,7 @@ impl App {
 			places: Places::default(),
 			draining: watch::Sender::new(false),
 			turns: Turns::default(),
+			label_key: OnceLock::new(),
 		}
 	}
 

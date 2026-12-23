@@ -9,7 +9,7 @@ use crate::{
 	event::{CORE_EVENTS, EVENT_TYPES, SCHEMA_BASE, envelope},
 	lifecycle::{Status, transitions},
 	openapi,
-	operation::{CORE_OPERATIONS, OPERATIONS},
+	operation::{CORE_OPERATIONS, OPERATIONS, PEOPLE_OPERATIONS},
 	signing::Secret,
 };
 
@@ -25,6 +25,7 @@ pub fn files() -> BTreeMap<String, String> {
 	files.insert("reference/state-machine.md".into(), state_machine());
 	files.insert("reference/limits.md".into(), limits());
 	files.insert("reference/core.md".into(), core());
+	files.insert("reference/people.md".into(), people());
 	for event in EVENT_TYPES {
 		let mut generator = SchemaSettings::draft2020_12().into_generator();
 		let mut schema = envelope(event, &mut generator).to_value();
@@ -94,6 +95,17 @@ fn core() -> String {
 	text.push_str("\n| Event | Sent when |\n| --- | --- |\n");
 	for event in EVENT_TYPES.iter().filter(|e| CORE_EVENTS.contains(&e.name)) {
 		writeln!(text, "| `{}` | {} |", event.name, event.when).unwrap();
+	}
+	text
+}
+
+fn people() -> String {
+	let mut text = format!(
+		"{NOTICE}\n\n# Set for people\n\nWhat a product needs that shows Guild to people, beyond the [core set](core.md). It has {} operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.\n\n| Operation | Does | Rules and who may call |\n| --- | --- | --- |\n",
+		PEOPLE_OPERATIONS.len(),
+	);
+	for operation in OPERATIONS.iter().filter(|o| PEOPLE_OPERATIONS.contains(&o.id)) {
+		writeln!(text, "| `{}` | {} | {} |", operation.id, operation.summary, openapi::prose(operation)).unwrap();
 	}
 	text
 }

@@ -1,0 +1,86 @@
+# Products that people use
+
+Read this if people see Guild through your product: they create work, follow it and answer questions there. It says how your product reaches Guild, what it may do with a person's token, and what to set up first.
+
+## Two ways in
+
+Every caller reaches Guild with an identity from NyxID.
+
+| Who acts | How they reach Guild |
+| --- | --- |
+| **A person** in your product | They sign in to your product with NyxID. Your server calls Guild with that person's access token |
+| **An agent or a program** | It has a NyxID agent key of its own and calls Guild through the NyxID proxy |
+
+**Decisions that need a person always need the first way.** [What needs a person](../spec/security.md#what-needs-a-person) lists them. An agent key can never make them.
+
+You need agent keys only if something acts while no person is there. A service account is for one thing only: the [runtime](../spec/workers.md#connect) of a product that runs its own agents, or that must hear events while nobody has a page open.
+
+## A person uses your page
+
+The page talks to your server, and your server calls Guild. A page never calls Guild itself, so Guild sends no CORS headers.
+
+```mermaid
+sequenceDiagram
+	participant P as Page
+	participant S as Your server
+	participant G as Guild
+	P->>S: The person opens a workspace
+	S->>G: getWorkspace, with the person's token
+	S->>G: streamEvents, with the person's token
+	G-->>S: Events
+	S-->>P: What the page shows
+	P->>S: The person approves a result
+	S->>G: answerAsk, with the person's token
+	P->>S: The page closes
+	S->>G: Closes the stream
+```
+
+These rules keep a person's token a proof that this person is there.
+
+1. **Use it for a request that this person is making now,** or for the stream of a page that they have open. For nothing else.
+2. **Keep it in your server's session for that person.** Give the client a short token lifetime.
+3. **Never put it in a page's script, a log, a queue or a job.** Never keep it where an agent or its tools can read it.
+4. **Never use it when the person is away.** Work with nobody present uses an agent key.
+
+### Follow a workspace live
+
+Open `streamEvents` on your server and pass on what the page needs. Close it when the page closes or the session ends. The stream also ends when the token does, so open a new one with the new token and `Last-Event-ID`. [Delivery](../spec/delivery.md) has the rules for streams.
+
+Events hold ids and states, and no titles. Read the content with the same person's token, so that nobody sees more than they may.
+
+## An agent calls by itself
+
+1. The agent gets an ordinary agent key in NyxID that may use Guild's service.
+2. Its owner or an admin of the workspace ties the key's id to the agent with `putAgentKey`. They send the id, never the key.
+3. The agent calls Guild through the NyxID proxy. Guild sees the agent, not its owner.
+
+A key that is tied to no agent in the workspace is refused. It never counts as its owner.
+
+**This needs an update of NyxID.** Until the proxy names the key, a call through it counts as one of the key's owner, with no proof that a person is there. So for now, let the agent call Guild directly with its tied key in `Authorization`. Guild then knows it as the same agent.
+
+## What to build against
+
+The [set for people](../spec/reference/people.md) and the [core set](../spec/reference/core.md) carry [the same promise](../spec/versioning.md#what-you-can-rely-on). Everything outside them can change in any draft.
+
+- **Find your own work.** Put a label such as `example.com/campaign-7` on it and call `listWorkItems` with `label`. A label works on work from schedules and webhooks too. It must match exactly, and it combines with the other filters. `extensions` cannot be searched
+- **Show how much room is left.** `getPeriodUse` says how much of each limit on runs and spend is used, and when there is room again. Only owners and admins see how much was spent
+
+## What a new product needs
+
+Start with the [mock](kit.md#start-the-mock). It needs none of this.
+
+| What | When |
+| --- | --- |
+| **A client in NyxID that signs people in** | Always. It allows the authorization code flow only. If you show workspaces of organizations, the sign-in also asks for the scope `org_memberships:read` |
+| **Agent keys in NyxID** | If something acts while no person is there |
+| **A `public` runtime, with a service account of its own** | Only if your product runs its own agents, or if your server must hear events while nobody has a page open |
+
+Whoever runs the Guild installation then does the following.
+
+1. They name your client in `GUILD_NYXID_CLIENTS` and in `GUILD_NYXID_PEOPLE_CLIENTS`. [Deployment](deployment.md#everything-else) explains both.
+2. For a runtime, they add your service account to `GUILD_NYXID_SERVICE_ACCOUNTS`, and a platform administrator registers the runtime. An admin then connects it to each workspace.
+
+**Whom to ask.** Open an issue in this repository. Give these answers, and no secrets.
+
+- The id of your client
+- For a runtime: its name, the id of its service account, and how it receives events. That is an HTTPS address for `push`, or `stream`

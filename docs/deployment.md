@@ -78,7 +78,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_NYXID_ASSERTION_AUDIENCE` | Yes | `aud` of the assertion that NyxID's proxy adds, as set for Guild's service. It must differ from `GUILD_NYXID_SERVICE_ID` |
 | `GUILD_NYXID_CLIENT_ID` | Yes | The id of the confidential client |
 | `GUILD_NYXID_CLIENTS` | To let people sign in | Ids of the clients whose access tokens count, separated by commas |
-| `GUILD_NYXID_PEOPLE_CLIENTS` | To let people make changes | Those of them that only a person in a browser can use. They must allow the authorization code flow only |
+| `GUILD_NYXID_PEOPLE_CLIENTS` | To let people make changes | Those of them that sign people in to a product with pages. They must allow the authorization code flow only, and the product keeps to [the rules for a person's token](../spec/security.md#what-proves-that-a-person-is-there) |
 | `GUILD_NYXID_SERVICE_ACCOUNTS` | For products | Ids of the service accounts whose tokens count, separated by commas |
 | `GUILD_NYXID_DIRECTORY_ACCOUNTS` | No | Those of the service accounts that may ask in which workspaces a named person can work, such as the one of NyxID. [Security](../spec/security.md#find-a-persons-workspaces) has the rules |
 | `GUILD_NYXID_OPERATOR_ROLE` | No | The NyxID role of a platform administrator. Without it there is none, and nobody can register a public runtime |

@@ -53,7 +53,7 @@ pub fn document() -> Value {
 					"type": "apiKey",
 					"in": "header",
 					"name": "X-NyxID-Identity-Token",
-					"description": "The signed assertion NyxID adds to a proxied request to Guild's own service. It does not prove that a person is present.",
+					"description": "The signed assertion NyxID adds to a proxied request to Guild's own service. It does not prove that a person is present. If it names an agent key, the caller is the agent that the key is tied to.",
 				},
 				"nyxidAccessToken": {
 					"type": "http",
@@ -83,6 +83,9 @@ fn describe(operation: &Operation, generator: &mut SchemaGenerator) -> Value {
 	});
 	if CORE_OPERATIONS.contains(&operation.id) {
 		value["x-core"] = json!(true);
+	}
+	if PEOPLE_OPERATIONS.contains(&operation.id) {
+		value["x-people"] = json!(true);
 	}
 	if matches!(operation.access, Access::Public | Access::Signed) {
 		value["security"] = json!([]);

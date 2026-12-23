@@ -270,6 +270,10 @@ pub struct WorkItemQuery {
 	/// Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on.
 	/// An agent finds its own past work with its own id.
 	pub involves_id: Option<String>,
+	/// Only work items with exactly this label. It combines with the other filters. Right after an update of Guild
+	/// it can answer `unavailable`, because it never gives a list that may lack work.
+	#[schemars(length(min = 1, max = 50))]
+	pub label: Option<String>,
 	/// Only work items that can be claimed now by the caller, or by its `Acting-As` agent.
 	pub claimable: Option<bool>,
 	/// Matches words in the title, and the exact key.

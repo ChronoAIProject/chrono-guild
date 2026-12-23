@@ -70,6 +70,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 			"first",
 			"wake",
 			"due",
+			"label",
 			INDEX_VERSION,
 		],
 	),

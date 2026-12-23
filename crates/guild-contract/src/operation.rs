@@ -266,6 +266,38 @@ pub const CORE_OPERATIONS: &[&str] = &[
 	"getReadiness",
 ];
 
+/// What a product needs that shows Guild to people, beyond the core set.
+pub const PEOPLE_OPERATIONS: &[&str] = &[
+	"getMyWorkspaces",
+	"updateWorkspace",
+	"getPeriodUse",
+	"listInvitations",
+	"createInvitation",
+	"revokeInvitation",
+	"previewInvitation",
+	"acceptInvitation",
+	"listDepartments",
+	"createDepartment",
+	"getDepartment",
+	"updateDepartment",
+	"updateWorkItem",
+	"startWorkItem",
+	"resumeWorkItem",
+	"streamRunLog",
+	"listRunLog",
+	"listAsks",
+	"listComments",
+	"createComment",
+	"listInbox",
+	"updateInboxEntry",
+	"listTriggers",
+	"createTrigger",
+	"getTrigger",
+	"updateTrigger",
+	"listEvents",
+	"streamEvents",
+];
+
 pub const OPERATIONS: &[Operation] = &[
 	op("getMe", Get, "/v1/me", PEOPLE, A::Subject, R::Safe, "Show who the caller is").ok(of::<Me>),
 	op("getMyWorkspaces", Get, "/v1/me/workspaces", PEOPLE, A::Subject, R::Safe, "List where the signed-in person can work")
@@ -315,6 +347,18 @@ pub const OPERATIONS: &[Operation] = &[
 	.person()
 	.notes("For when nobody who can answer for the workspace is left. The caller must be an admin of the organization in NyxID. They become an owner, also if they were removed before. If the escalation contact can no longer work here, the caller takes its place and gets its open asks.")
 	.ok(of::<Member>),
+	op(
+		"getPeriodUse",
+		Get,
+		"/v1/workspaces/{workspace_id}/period-use",
+		WORKSPACES,
+		A::Viewer,
+		R::Safe,
+		"Read how much of each period limit is used",
+	)
+	.notes("Counts the same numbers as a claim. Work can also wait for a limit of its own, of work above it, or of another department above it. A runtime needs the `workspace_read` scope.")
+	.query(of::<PeriodUseQuery>)
+	.ok(of::<PeriodUse>),
 	op("listMembers", Get, "/v1/workspaces/{workspace_id}/members", WORKSPACES, A::Directory, R::Safe, "List members")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Member>>),

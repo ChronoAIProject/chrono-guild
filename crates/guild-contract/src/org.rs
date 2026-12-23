@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{common::*, ids::*};
+use crate::{ask::StopReason, common::*, ids::*};
 
 /// The organization or person that a workspace belongs to, by NyxID subject id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -105,6 +105,52 @@ pub struct CreateWorkspace {
 	pub organization_access: Option<OrganizationAccess>,
 	#[serde(default)]
 	pub extensions: Extensions,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PeriodUseQuery {
+	/// Also the limits of this department.
+	pub department_id: Option<DepartmentId>,
+}
+
+/// How much of each limit on a period is used now. A claim looks at the same numbers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PeriodUse {
+	/// The limits of the workspace, those of the deployment for a day, and those of the department if one was
+	/// named. A limit that is not set is not here.
+	pub limits: Vec<PeriodLimit>,
+	/// At least one of them is used up, so no new run starts under them. A person can let one work item go on
+	/// all the same.
+	pub used_up: bool,
+	/// When the last of those that are used up has room again, which ends the wait. Absent if none is used up, or
+	/// if waiting never makes room.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub resets_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PeriodLimit {
+	/// `runs_per_period`, `spend_per_period`, `runs_per_day` or `spend_per_day`.
+	pub reason: StopReason,
+	/// Present for a limit of the department.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub department_id: Option<DepartmentId>,
+	/// The length of its rolling window.
+	pub period_seconds: u32,
+	/// Runs, or spend in millionths of the workspace's `spend_unit`.
+	pub limit: u64,
+	/// What counts now, in the same unit. Absent for spend unless the caller is an owner or admin of the
+	/// workspace.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub used: Option<u64>,
+	pub used_up: bool,
+	/// When the oldest part of what is used stops counting. Absent if nothing is used.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub next_room_at: Option<Timestamp>,
+	/// When less than the limit is used again. Absent if it is not used up, or if waiting never makes room.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub resets_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

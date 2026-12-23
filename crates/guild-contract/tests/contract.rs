@@ -7,7 +7,7 @@ use guild_contract::{
 	inbox::*,
 	lifecycle::{Cause, Status, next},
 	openapi,
-	operation::{Access, CORE_OPERATIONS, OPERATIONS},
+	operation::{Access, CORE_OPERATIONS, OPERATIONS, PEOPLE_OPERATIONS},
 	org::*,
 	request::{Received, parse, parse_patch},
 	runtime::*,
@@ -363,9 +363,11 @@ fn the_documented_event_is_valid() {
 
 #[test]
 fn every_core_name_exists() {
-	for name in CORE_OPERATIONS {
+	for name in CORE_OPERATIONS.iter().chain(PEOPLE_OPERATIONS) {
 		assert!(OPERATIONS.iter().any(|o| o.id == *name), "{name} is not an operation");
 	}
+	let both: HashSet<_> = CORE_OPERATIONS.iter().chain(PEOPLE_OPERATIONS).collect();
+	assert_eq!(both.len(), CORE_OPERATIONS.len() + PEOPLE_OPERATIONS.len(), "a name is in both sets or twice in one");
 	for name in CORE_EVENTS {
 		assert!(EVENT_TYPES.iter().any(|e| e.name == *name), "{name} is not an event type");
 	}

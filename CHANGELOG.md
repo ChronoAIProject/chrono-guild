@@ -66,6 +66,11 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - `findPersonRecords` is new and served. It tells a platform administrator which workspaces still hold a record of a person, so that each can be erased
 - A person has a limit on requests over all workspaces, and so has a product's service account and the whole deployment. `rate_limited` now names the limit in `limit`. [Sizes and rates](spec/http.md#sizes-and-rates) has the list
 - The deployment limits how many active workspaces an owner has, how many active private runtimes a person has, and the runs and spend of any workspace in a day. The first two answer `limit_reached` from `createWorkspace`, `updateWorkspace`, `createRuntime` and `updateRuntime`. A claim that a limit on a period refuses now names it in `limit`, with `resets_at` in `current`
+- **A second set carries the promise of core.** The [set for people](spec/reference/people.md) has 28 operations for products that show Guild to people. Each has `x-people` in `openapi.json`
+- [Products that people use](docs/products-for-people.md) is a new page. A page reaches Guild through its product's own server, also for `streamEvents`. The rule that a client for people runs only in a browser was too narrow, and [Security](spec/security.md#what-proves-that-a-person-is-there) now says what counts
+- `listWorkItems` takes `label` and finds work with exactly that label, also work from before this version. During an update of Guild it can answer `unavailable` for a short time
+- `getPeriodUse` says how much of each limit on runs and spend in a period is used and when there is room again, for a workspace and a department
+- Guild accepts the agent key that the assertion of NyxID's proxy names, as if the agent had sent the key itself. An assertion without the new claims means what it did
 
 ## 1.0.0-draft.2
 

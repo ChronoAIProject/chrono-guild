@@ -18,6 +18,7 @@ use guild_contract::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 use crate::{
 	agreement::Members,
@@ -34,7 +35,9 @@ pub const INDEX_VERSION: &str = "v";
 pub const WORKSPACES_VERSION: i64 = 2;
 pub const MEMBERS_VERSION: i64 = 2;
 pub const RUNTIMES_VERSION: i64 = 2;
-pub const ITEMS_VERSION: i64 = 3;
+pub const ITEMS_VERSION: i64 = 4;
+/// Before work was found by its labels.
+const ITEMS_WITHOUT_LABELS: i64 = 3;
 pub const ASKS_VERSION: i64 = 2;
 
 /// The data keys of the sealed values in a document.
@@ -291,6 +294,9 @@ pub struct ItemDoc {
 	pub agent_blockers: BTreeSet<String>,
 	/// What each holder last saved, by its id.
 	pub continuations: BTreeMap<String, String>,
+	/// Stands for the labels in the search fields. None if an older version wrote this.
+	#[serde(default)]
+	pub label_marks: Option<Vec<String>>,
 }
 
 /// How a work item came back to its department.
@@ -579,6 +585,16 @@ impl SealingDoc {
 	pub const KEY: &str = "all";
 }
 
+/// Makes the hashes that stand for labels in the search fields. It is made once and never changes.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LabelKeyDoc {
+	pub key: Zeroizing<String>,
+}
+
+impl LabelKeyDoc {
+	pub const KEY: &str = "all";
+}
+
 /// An order to forget something that NyxID said. The answer to whoever gave it comes after this is stored.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ClearDoc {
@@ -795,7 +811,8 @@ docs! {
 		"wake" => d.wake_ms,
 		"due" => d.due().map(|t| t.0.as_millisecond()),
 		"shard" => [shard(&d.item.workspace_id)],
-		"v" => [ITEMS_VERSION]
+		"label" => d.label_marks.clone().unwrap_or_default(),
+		"v" => [if d.label_marks.is_some() { ITEMS_VERSION } else { ITEMS_WITHOUT_LABELS }]
 	];
 	RunDoc "runs", |d| within(&d.workspace_id, &d.run.id), [
 		"item" => [d.run.work_item_id.as_str()],
@@ -863,6 +880,7 @@ docs! {
 	StreamDoc "streams", |d| d.runtime_id.to_string(), [];
 	DataKeyDoc "data_keys" plain, |d| d.id.clone(), [];
 	SealingDoc "sealing" plain, |_d| Self::KEY.to_owned(), [];
+	LabelKeyDoc "label_keys", |_d| Self::KEY.to_owned(), [];
 	ClearDoc "identity_clears", |d| d.key.clone(), [
 		"unfinished" => (!d.done).then_some(1),
 		// Negative, so that `at_most` finds the newest.

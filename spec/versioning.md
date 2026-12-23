@@ -2,9 +2,11 @@
 
 The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.2`, is in `openapi.json`.
 
+## What you can rely on
+
 After `1.0.0`, the rules below hold for everything. Until then there are two promises.
 
-**The core set.** You can build against it now. For the operations, events, fields, errors and rules of the [core set](reference/core.md):
+**The core set and the set for people.** You can build against them now. The [core set](reference/core.md) is for products that run agents. The [set for people](reference/people.md) is for products that show Guild to people, who also use parts of core. For the operations, events, fields, errors and rules of both:
 
 - A breaking change always raises the draft number, for example from `1.0.0-draft.2` to `1.0.0-draft.3`. The list under [Changes that need v2](#changes-that-need-v2) says what is breaking.
 - It is listed in the [changelog](../CHANGELOG.md) with what to change on your side.
@@ -43,4 +45,4 @@ If v2 comes, v1 keeps working for at least 6 months after v2 is available. Opera
 
 ## How this is enforced
 
-The types live in `crates/guild-contract`. `scripts/check.sh` generates the files again and fails if one differs. CI runs it on every pull request. From the first stable version, CI will also compare `openapi.json` with the last release and fail on a breaking change. For the core set, this check starts with the draft after the first tag, because it needs one to compare with.
+The types live in `crates/guild-contract`. `scripts/check.sh` generates the files again and fails if one differs. CI runs it on every pull request. From the first stable version, CI will also compare `openapi.json` with the last release and fail on a breaking change. For the two promised sets, this check starts with the draft after the first tag, because it needs one to compare with.

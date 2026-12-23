@@ -192,6 +192,8 @@ async fn a_signed_message_creates_work_once() -> Outcome {
 		(item.title.as_str(), item.status, item.input),
 		("Look at the news", Status::Queued, Some(json!({ "story": 7 })))
 	);
+	let labeled = WorkItemQuery { label: Some("news".into()), ..Default::default() };
+	assert_eq!(alice.list_work_items(id, &labeled).await?.items[0].id, item.id);
 	assert_eq!((item.created_by, &item.originator), (Actor::Trigger(trigger.clone()), &made.trigger.originator));
 	// The agent takes it like any other work.
 	office.worker(0).claim_work_item(id, &item.id, &claim(None), &random()).await?;

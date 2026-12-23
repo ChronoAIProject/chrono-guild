@@ -19,6 +19,7 @@ mod inbox;
 mod invitations;
 pub mod keys;
 pub mod kms;
+mod labels;
 mod leaders;
 pub mod limits;
 mod logs;

@@ -410,6 +410,10 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	assert_ne!(begun.id, plain.id);
 	done(&root, &begun.id).await?;
 	assert_eq!(holding(&guild, THEIRS).await?, Vec::<String>::new());
+	for (label, found) in [(THEIRS, false), (OTHERS, true)] {
+		let query = WorkItemQuery { label: Some(label.into()), ..Default::default() };
+		assert_eq!(!bob.list_work_items(id, &query).await?.items.is_empty(), found, "{label}");
+	}
 	assert_eq!(others().await?, count, "text of someone else went or came");
 
 	let hers = bob.get_work_item(id, first.as_str()).await?;

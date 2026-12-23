@@ -65,7 +65,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 ## Product data
 
-`extensions` holds data that belongs to one product. Keys look like `example.com/name`. Guild stores it, returns it and never acts on it. Everyone who can read the resource can read it, so it must not hold secrets.
+`extensions` holds data that belongs to one product. Keys look like `example.com/name`. Guild stores it, returns it and never acts on it. Everyone who can read the resource can read it, so it must not hold secrets. It cannot be searched. To find work again, give it a label and call `listWorkItems` with `label`.
 
 ## Sizes and rates
 

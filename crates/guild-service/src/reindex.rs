@@ -8,6 +8,7 @@ use crate::{
 	background::{in_time, report},
 	docs::*,
 	fault::Fault,
+	labels::mark_labels,
 	store::{Doc, Query},
 };
 
@@ -28,10 +29,29 @@ pub async fn watch_old_documents(app: Shared) {
 		}
 		report("search fields of workspaces", all::<WorkspaceDoc>(&app, WORKSPACES_VERSION).await);
 		report("search fields of members", all::<MemberDoc>(&app, MEMBERS_VERSION).await);
-		report("search fields of work items", all::<ItemDoc>(&app, ITEMS_VERSION).await);
+		report("search fields of work items", all_items(&app).await);
 		report("search fields of asks", all::<AskDoc>(&app, ASKS_VERSION).await);
 		report("search fields of runtimes", all::<RuntimeDoc>(&app, RUNTIMES_VERSION).await);
 	}
+}
+
+async fn all_items(app: &Shared) -> Result<(), Fault> {
+	while in_time(some_items(app)).await? == AT_ONCE {}
+	Ok(())
+}
+
+async fn some_items(app: &Shared) -> Result<usize, Fault> {
+	let mut tx = app.store.begin().await?;
+	let mut old: Vec<ItemDoc> = tx.find(Query::default().before(INDEX_VERSION, ITEMS_VERSION).limit(AT_ONCE)).await?;
+	for doc in &mut old {
+		mark_labels(app, &mut tx, doc).await?;
+		tx.put(doc).await?;
+	}
+	if !old.is_empty() {
+		tx.commit().await?;
+		tracing::info!(kind = ItemDoc::NAME, count = old.len(), "brought search fields up to date");
+	}
+	Ok(old.len())
 }
 
 async fn all<D: Doc>(app: &Shared, version: i64) -> Result<(), Fault> {

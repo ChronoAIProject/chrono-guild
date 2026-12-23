@@ -14,6 +14,7 @@ A workspace is the tenant. A caller who is not a member, or not a connected runt
 | --- | --- | --- |
 | Person at the keyboard | Interactive NyxID access token | What their role allows |
 | Something that holds a person's NyxID identity | NyxID assertion | What the role allows, except operations that need a person |
+| Agent with a key of its own | Its NyxID agent key, sent to Guild or named in the assertion of the proxy | What that agent may do in this workspace, and nothing of its owner's |
 | Runtime | Its `principal` and `Acting-As` | What its connection's scopes allow, for its own agents |
 
 ### Which tokens count
@@ -24,8 +25,8 @@ Guild checks each token's signature against NyxID's published keys, and its issu
 | --- | --- |
 | Access token of a client | `token_type` is `access`. `client_id` is in the deployment's list of clients, which holds the web board, the runner and any product client that an administrator adds. NyxID says that the token still counts |
 | Access token with no `client_id` | Refused, with one exception. A service account's token has `sa` set and counts if the deployment lists that service account. |
-| Assertion from the proxy | `nyx_service_id` is the id of Guild's own service in NyxID. An assertion made for another service is refused. Guild accepts only identity assertions |
-| Agent key | NyxID's introspection says that it is active for Guild's service, and its id is tied to an agent in this workspace. Any other key is refused, and never counts as its owner |
+| Assertion from the proxy | `nyx_service_id` is the id of Guild's own service in NyxID. An assertion made for another service is refused. Guild accepts only identity assertions. If it says that an agent called, it must name the agent key and its owner, and then the rules for an agent key hold. Without them it is refused, and never counts as the owner |
+| Agent key | NyxID's introspection says that it is active for Guild's service, or the proxy's assertion names it. Its id is tied to an agent in this workspace. Any other key is refused, and never counts as its owner. If a request has both an assertion that names a key and an access token or key, they must be the same key |
 | Refresh, id, relay and forwarded tokens | Always refused |
 
 Every refusal is `unauthenticated`. The list of clients is a setting and has no default. An empty list accepts no access token of a client.
@@ -44,7 +45,15 @@ Guild removes spaces at both ends and keeps the first 100 characters. A name tha
 
 ### What proves that a person is there
 
-The deployment marks some of the listed clients as being for people. The web board is one. Such a client runs only in a person's browser and gets tokens only by the authorization code flow. The runner is not one, although a person signs it in. Its token lies on the same machine as its agents, so an agent could use it.
+The deployment marks some of the listed clients as being for people. The web board is one. Such a client signs people in and gets tokens only by the authorization code flow. The runner is not one, although a person signs it in. Its token lies on the same machine as its agents, so an agent could use it.
+
+The server of the product may hold the token. It follows these rules, because Guild cannot see whether it does.
+
+- It uses the token only for a request that this person is making now, or for the stream of a page that they have open
+- It keeps the token in its session for that person. The token is never in a page's script, a log, a queue or a job, and never where an agent can read it
+- Work with nobody present never uses it
+
+[Products that people use](../docs/products-for-people.md) shows the whole flow.
 
 An access token counts as a signed-in person only if all of this holds.
 
@@ -157,7 +166,7 @@ Titles, goals, comments, messages, answers, results, `input` and `extensions` ca
 
 ## Secrets
 
-- Titles, goals, messages, comments, results, names and all other text of people and agents are encrypted at rest with AES-256-GCM. So are signing secrets, and the first answers that Guild keeps for repeated requests. Each value is bound to its record, so it does not open after someone copied it to another one. Ids, states, times and the relations between records stay readable in the database. An installation from before this was built [turns it on](../docs/deployment.md#seal-the-text-of-work).
+- Titles, goals, messages, comments, results, names and all other text of people and agents are encrypted at rest with AES-256-GCM. So are signing secrets, and the first answers that Guild keeps for repeated requests. Each value is bound to its record, so it does not open after someone copied it to another one. Ids, states, times and the relations between records stay readable in the database. Labels do not. For the filter by label, Guild stores a keyed hash of each one, which differs between workspaces. A reader of the database can count how often a label appears in one workspace, and not read it. An installation from before this was built [turns it on](../docs/deployment.md#seal-the-text-of-work).
 - The keys for this are data keys. MongoDB holds them only wrapped by a key from outside, which can stay in a cloud key service. In that case no master key is in Guild's environment. A replica unwraps the data keys when it starts and keeps them in memory.
 - The encryption protects a copy of the database, such as a backup. It does not protect against someone who controls a running replica or who may use the outside key.
 - Signing secrets are shown only to the request that created them.

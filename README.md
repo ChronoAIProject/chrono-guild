@@ -6,7 +6,7 @@ Products run their own agents. Guild tells them when there is work, makes sure o
 
 NyxID, CMA and later ChronoAI products use the same Guild, the same contract and the same kit. No product gets its own version.
 
-**Status.** The specification is a draft, and NyxID and CMA have not agreed to all of it yet. You can build against a mock server today. The service itself is not ready. [Status](docs/status.md) says what has been built and run.
+**Status.** The service is built and serves every operation of the contract. It has not been used in production. The specification is a draft, and [two parts of it](spec/versioning.md#what-you-can-rely-on) are safe to build on today. Start with the mock server. [Status](docs/status.md) says what has run, and what is still missing.
 
 ## If your team wants to use Guild
 
@@ -14,7 +14,7 @@ Read in this order. The first two take about 20 minutes.
 
 1. [What Guild is and how work moves through it](spec/README.md)
 2. [The core set](spec/reference/core.md), the smallest part you can build and still be correct
-3. The guide for your product: [NyxID](spec/integrations/nyxid.md) or [CMA](spec/integrations/cma.md). It maps your concepts, lists what you must build, and ends with the questions we need you to answer
+3. The guide for your product. [Products that people use](docs/products-for-people.md) is for every product with pages of its own, and lists [what a new product needs](docs/products-for-people.md#what-a-new-product-needs). [NyxID](spec/integrations/nyxid.md) and [CMA](spec/integrations/cma.md) have guides of their own, which map their concepts and list what they must build
 4. [Worker protocol](spec/workers.md), the numbered rules your code must follow
 5. [The kit](docs/kit.md), to start a mock server with one command and call it from Rust, and [two example products](docs/examples.md) that use it
 6. [Event delivery](spec/delivery.md) and [HTTP rules](spec/http.md), when you write the code

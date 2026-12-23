@@ -18,7 +18,8 @@ use serde_json::Value;
 use crate::{
 	cx::{Cx, Reply, Who},
 	docs::*,
-	fault::{Fault, Refusal, not_found, refuse},
+	fault::{Fault, Refusal, not_found, refuse, unavailable},
+	labels::{mark_labels, sought},
 	org::{forbidden, next},
 	store::Query,
 	teams::Teams,
@@ -836,7 +837,7 @@ impl Cx<'_> {
 		if let Some(leader) = self.leader_of(&item).await? {
 			involved.insert(party_id(&leader).to_owned());
 		}
-		let doc = ItemDoc {
+		let mut doc = ItemDoc {
 			item,
 			offer: 0,
 			candidates: vec![],
@@ -860,7 +861,9 @@ impl Cx<'_> {
 			told: Default::default(),
 			agent_blockers,
 			continuations: Default::default(),
+			label_marks: None,
 		};
+		mark_labels(self.app, &mut self.tx, &mut doc).await?;
 		self.tx.put(&doc).await?;
 		let notice = WorkItemNotice { work_item: Cx::state_of(&doc.item) };
 		let sequence = self.emit_about(&doc, EventBody::WorkItemCreated(notice)).await?;
@@ -1283,6 +1286,16 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		if let Some(value) = value {
 			find = find.is(field, value);
 		}
+	}
+	if let Some(label) = &query.label {
+		let old = Query::default().before(INDEX_VERSION, ITEMS_VERSION).starting(cx.workspace_id().as_str());
+		if !cx.tx.find::<ItemDoc>(old.limit(1)).await?.is_empty() {
+			return Err(unavailable("Guild still prepares older work for this search. Try again."));
+		}
+		// Without a key nothing has a label, and no mark is empty.
+		let workspace = cx.workspace_id();
+		let mark = sought(cx.app, &mut cx.tx, &workspace, label).await?;
+		find = find.is("label", mark.unwrap_or_default());
 	}
 	if query.claimable == Some(true) {
 		let party = who.party().ok_or_else(|| Fault::field("claimable", "needs an agent or a person"))?;

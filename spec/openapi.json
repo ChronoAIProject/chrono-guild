@@ -165,7 +165,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       }
     },
     "/v1/people/workspaces": {
@@ -308,7 +309,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       }
     },
     "/v1/me/inbox/{inbox_entry_id}": {
@@ -375,6 +377,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -639,6 +642,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -711,6 +715,87 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/period-use": {
+      "get": {
+        "operationId": "getPeriodUse",
+        "tags": [
+          "Workspaces"
+        ],
+        "summary": "Read how much of each period limit is used",
+        "description": "Counts the same numbers as a claim. Work can also wait for a limit of its own, of work above it, or of another department above it. A runtime needs the `workspace_read` scope. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "department_id",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/DepartmentId"
+            },
+            "description": "Also the limits of this department."
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeriodUse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "x-people": true
       }
     },
     "/v1/workspaces/{workspace_id}/members": {
@@ -1042,7 +1127,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       },
       "post": {
         "operationId": "createInvitation",
@@ -1125,6 +1211,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -1199,7 +1286,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       }
     },
     "/v1/workspaces/{workspace_id}/invitations/{invitation_id}/preview": {
@@ -1276,6 +1364,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -1380,6 +1469,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -1561,7 +1651,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       },
       "post": {
         "operationId": "createDepartment",
@@ -1644,6 +1735,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -1735,7 +1827,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       },
       "patch": {
         "operationId": "updateDepartment",
@@ -1842,6 +1935,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -3922,6 +4016,16 @@
             "description": "Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on.\nAn agent finds its own past work with its own id."
           },
           {
+            "name": "label",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 50,
+              "minLength": 1
+            },
+            "description": "Only work items with exactly this label. It combines with the other filters. Right after an update of Guild\nit can answer `unavailable`, because it never gives a list that may lack work."
+          },
+          {
             "name": "claimable",
             "in": "query",
             "schema": {
@@ -4331,6 +4435,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -4551,7 +4656,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       }
     },
     "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/shelve": {
@@ -4995,6 +5101,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -6776,7 +6883,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       }
     },
     "/v1/workspaces/{workspace_id}/runs/{run_id}/log/stream": {
@@ -6871,7 +6979,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       }
     },
     "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/guidance": {
@@ -7324,7 +7433,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       }
     },
     "/v1/workspaces/{workspace_id}/asks/{ask_id}": {
@@ -7857,7 +7967,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       },
       "post": {
         "operationId": "createComment",
@@ -7970,6 +8081,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -8294,7 +8406,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       },
       "post": {
         "operationId": "createTrigger",
@@ -8377,6 +8490,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -8468,7 +8582,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       },
       "patch": {
         "operationId": "updateTrigger",
@@ -8575,6 +8690,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-people": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -8895,7 +9011,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       }
     },
     "/v1/workspaces/{workspace_id}/events/stream": {
@@ -9012,7 +9129,8 @@
             "$ref": "#/components/responses/Problem",
             "description": "`identity_unavailable`, `unavailable`"
           }
-        }
+        },
+        "x-people": true
       }
     },
     "/v1/runtimes/{runtime_id}/events/stream": {
@@ -10824,6 +10942,115 @@
           "created_at"
         ]
       },
+      "DepartmentId": {
+        "type": "string",
+        "description": "Identifies a department.",
+        "pattern": "^dep_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "PeriodUse": {
+        "type": "object",
+        "properties": {
+          "limits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PeriodLimit"
+            },
+            "description": "The limits of the workspace, those of the deployment for a day, and those of the department if one was\nnamed. A limit that is not set is not here."
+          },
+          "used_up": {
+            "type": "boolean",
+            "description": "At least one of them is used up, so no new run starts under them. A person can let one work item go on\nall the same."
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the last of those that are used up has room again, which ends the wait. Absent if none is used up, or\nif waiting never makes room."
+          }
+        },
+        "required": [
+          "limits",
+          "used_up"
+        ],
+        "description": "How much of each limit on a period is used now. A claim looks at the same numbers."
+      },
+      "PeriodLimit": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/StopReason",
+            "description": "`runs_per_period`, `spend_per_period`, `runs_per_day` or `spend_per_day`."
+          },
+          "department_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DepartmentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present for a limit of the department."
+          },
+          "period_seconds": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "description": "The length of its rolling window."
+          },
+          "limit": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Runs, or spend in millionths of the workspace's `spend_unit`."
+          },
+          "used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "What counts now, in the same unit. Absent for spend unless the caller is an owner or admin of the\nworkspace."
+          },
+          "used_up": {
+            "type": "boolean"
+          },
+          "next_room_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the oldest part of what is used stops counting. Absent if nothing is used."
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When less than the limit is used again. Absent if it is not used up, or if waiting never makes room."
+          }
+        },
+        "required": [
+          "reason",
+          "period_seconds",
+          "limit",
+          "used_up"
+        ]
+      },
       "MemberPage": {
         "type": "object",
         "properties": {
@@ -11308,11 +11535,6 @@
           "created_at",
           "updated_at"
         ]
-      },
-      "DepartmentId": {
-        "type": "string",
-        "description": "Identifies a department.",
-        "pattern": "^dep_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "Party": {
         "oneOf": [
@@ -19077,7 +19299,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-NyxID-Identity-Token",
-        "description": "The signed assertion NyxID adds to a proxied request to Guild's own service. It does not prove that a person is present."
+        "description": "The signed assertion NyxID adds to a proxied request to Guild's own service. It does not prove that a person is present. If it names an agent key, the caller is the agent that the key is tied to."
       },
       "nyxidAccessToken": {
         "type": "http",

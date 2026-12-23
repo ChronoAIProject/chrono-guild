@@ -102,7 +102,9 @@ For direct calls by an agent, Guild needs four claims in the assertion that the 
 | Owner | The subject id of the person or organization that answers for it | Guild checks who may give it work |
 | Organization | The id of the organization it acts in, if any | Guild refuses it in another organization's workspace |
 
-The names are NyxID's choice. The agent id must be the one that NyxID uses as `external_id` in Guild. A key's own id is not enough, because it changes when the key is replaced.
+**What Guild reads today.** The assertion of the proxy may say `principal_kind`. With `agent` it must also have `api_key_id`, the id of the agent key, and `owner_sub`, whose key it is. Both are the same values that introspection gives in `jti` and `sub`. Guild then treats the call like one with the key itself. An assertion that says `agent` and lacks one of them is refused. One without `principal_kind` keeps its meaning of today.
+
+Guild does not read an agent id yet. It must be the one that NyxID uses as `external_id` in Guild. A key's own id changes when the key is replaced, so `putAgentKey` must tie the new one.
 
 Without these claims, NyxID's server names the agent in `Acting-As`, and Guild trusts it for NyxID's own agents.
 

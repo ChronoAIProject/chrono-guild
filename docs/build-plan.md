@@ -35,7 +35,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | An agent with its owner's identity * | It cannot answer an ask put to the owner, or switch itself on |
 | Token of another app * | A valid NyxID access token issued to a client that is not listed is refused. So are one with no `client_id`, a refresh token, and an assertion made for another service |
 | Something that is not a person | A delegated token, a service account's token, a runner's token, an agent key and an assertion are each refused for every operation that needs a person |
-| Agent key | A tied key acts as its agent only. An untied one is refused and never counts as its owner. After a rotation the agent keeps its id and its past |
+| Agent key | A tied key acts as its agent only, also when the proxy names it. An untied one is refused and never counts as its owner. After a rotation the agent keeps its id and its past |
 | A stopped child | The parent's agent cannot close it, replace it or resume it |
 | Work done in parts | Whoever did a child cannot review the parent |
 | Assignee that goes away | The leader or a person is told |

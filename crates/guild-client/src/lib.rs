@@ -25,8 +25,8 @@ use guild_contract::{
 	operation::{EventQuery, Method, OPERATIONS},
 	org::{
 		CreateDepartment, CreateInvitation, CreateProject, CreateWorkspace, Department, FindWorkspaces,
-		FoundWorkspaces, Invitation, InvitationPreview, InvitationToken, Member, MyWorkspaces, NewInvitation, Project,
-		PutMember, UpdateDepartment, UpdateProject, UpdateWorkspace, Workspace,
+		FoundWorkspaces, Invitation, InvitationPreview, InvitationToken, Member, MyWorkspaces, NewInvitation,
+		PeriodUse, PeriodUseQuery, Project, PutMember, UpdateDepartment, UpdateProject, UpdateWorkspace, Workspace,
 	},
 	runtime::{
 		Acknowledge, Agent, Connection, CreateRuntime, IssuedSecret, MoveAgent, PutAgent, PutConnection, RotateSecret,
@@ -360,6 +360,11 @@ impl Client {
 
 	pub async fn remove_member(&self, id: &WorkspaceId, subject: &str) -> Reply<()> {
 		self.call("removeMember", &[id.as_str(), subject]).empty().await
+	}
+
+	/// How much of each period limit is used, of the workspace or as work in one department meets them.
+	pub async fn get_period_use(&self, id: &WorkspaceId, query: &PeriodUseQuery) -> Reply<PeriodUse> {
+		self.call("getPeriodUse", &[id.as_str()]).query(query).json().await
 	}
 
 	pub async fn list_invitations(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Invitation>> {
@@ -992,7 +997,7 @@ fn escape(segment: &str) -> String {
 mod tests {
 	use std::io::{Read, Write};
 
-	use guild_contract::operation::CORE_OPERATIONS;
+	use guild_contract::operation::{CORE_OPERATIONS, PEOPLE_OPERATIONS};
 
 	use super::*;
 
@@ -1000,7 +1005,7 @@ mod tests {
 	#[test]
 	fn every_core_operation_has_a_method() {
 		let source = include_str!("lib.rs");
-		for id in CORE_OPERATIONS.iter().filter(|id| **id != "receiveIdentityEvent") {
+		for id in CORE_OPERATIONS.iter().chain(PEOPLE_OPERATIONS).filter(|id| **id != "receiveIdentityEvent") {
 			assert!(source.contains(&format!("(\"{id}\", ")), "{id} has no method");
 		}
 	}

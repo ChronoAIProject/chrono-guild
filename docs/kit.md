@@ -5,10 +5,10 @@ The kit lets your team write and test an integration now. NyxID, CMA and later p
 | Part | What it is |
 | --- | --- |
 | `guild` | The mock server. It is the real service with its data in memory and a sign-in that believes everyone |
-| `guild-client` | A Rust crate with the types, one method for each core operation that a product calls, and the check for pushed events. Only NyxID signs and sends `receiveIdentityEvent` |
-| `guild-conformance` | Checks a running Guild against the rules of the core set and of event streams and work given away, from outside |
+| `guild-client` | A Rust crate with the types, one method for each operation that a product calls, and the check for pushed events. Only NyxID signs and sends `receiveIdentityEvent` |
+| `guild-conformance` | Checks a running Guild from outside. It calls every operation of the two promised sets and most of the others |
 
-The kit covers the [core set](../spec/reference/core.md) and nothing else yet.
+The mock serves every operation of the contract. [Versioning](../spec/versioning.md#what-you-can-rely-on) says which of them you can rely on. The methods of the client carry the same promise as their operations.
 
 ## Start the mock
 
@@ -22,13 +22,15 @@ It creates a workspace, a runtime, an agent and one work item. It prints their i
 
 Leave `--push-to` out to start empty. Add `--signing-secret` to choose the secret yourself, for example one from [the signing vectors](../spec/signing/vectors.json). Everything is gone when the mock stops. `--help` lists the other options.
 
-Three tokens work, for any name you like.
+These tokens work, for any name you like.
 
 | Send | To be |
 | --- | --- |
 | `Authorization: Bearer dev-person-<name>` | A person who is signed in |
 | `Authorization: Bearer dev-service-<name>` | A service account |
 | `X-NyxID-Identity-Token: dev-<name>` | Someone who came through the NyxID proxy, with no proof that a person is there |
+| `Authorization: Bearer dev-agent-key-<key id>.<name>` | An agent key of that person. `putAgentKey` ties its id to an agent |
+| `X-NyxID-Identity-Token: dev-agent-key-<key id>.<name>` | The same key, through the proxy |
 
 Any person can create a workspace for any organization, and nobody asks about roles in it until you name the first one.
 
