@@ -787,10 +787,25 @@ async fn a_storm_leads_to_no_two_holders() -> Outcome {
 		// Mostly everyone, so that runs go on, and one of them comes back first.
 		let alive = setup.alive();
 		let first = alive[pick(alive.len())];
+		let unstored = || beliefs.unstored.load(Ordering::Relaxed);
+		let (before, cut) = (unstored(), Instant::now());
+		let everyone = before == 0 || pick(5) > 0;
 		for (n, line) in setup.database.iter().enumerate() {
-			line.hold(if n != first || pick(5) > 0 { Stall::Everything } else { Stall::Nothing });
+			line.hold(if n != first || everyone { Stall::Everything } else { Stall::Nothing });
 		}
-		tokio::time::sleep(Duration::from_millis(14_000 + pick(8000) as u64)).await;
+		if before == 0 {
+			// Whether a run goes on in the rounds after this one is up to chance.
+			until("a run goes on without the database", 40, async || Ok((unstored() > 0).then_some(()))).await?;
+		}
+		let least = Duration::from_millis(14_000 + pick(8000) as u64);
+		tokio::time::sleep(least.saturating_sub(cut.elapsed())).await;
+		println!(
+			"after {:?}: {} replicas, everyone cut off: {everyone}, for {:?}, {} heartbeats without the database",
+			begun.elapsed(),
+			alive.len(),
+			cut.elapsed(),
+			unstored() - before
+		);
 		if alive.len() == 4 && begun.elapsed() > Duration::from_secs(50) {
 			setup.guild.replicas[alive[pick(4)]].crash().await?;
 		}
