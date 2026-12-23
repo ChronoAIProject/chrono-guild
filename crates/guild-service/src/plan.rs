@@ -67,7 +67,7 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	set!(title goal acceptance_criteria priority labels project_id due_at not_before resources limits review extensions);
 	if fields.contains(&"labels") {
-		mark_labels(cx.app, &mut cx.tx, &mut doc).await?;
+		mark_labels(&mut cx.tx, &mut doc).await?;
 	}
 	if !fields.is_empty() {
 		cx.edited(&mut doc, &fields).await?;

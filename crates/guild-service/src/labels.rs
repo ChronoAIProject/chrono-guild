@@ -10,7 +10,6 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use crate::{
-	app::App,
 	docs::{ItemDoc, LabelKeyDoc},
 	fault::Fault,
 	kms::RawKey,
@@ -26,30 +25,26 @@ fn mark(key: &RawKey, workspace: &WorkspaceId, label: &str) -> String {
 	STANDARD.encode(mac.finalize().into_bytes())
 }
 
-/// None if nothing ever had a label.
-async fn stored_key(app: &App, tx: &mut Tx) -> Result<Option<RawKey>, Fault> {
-	if let Some(key) = app.label_key.get() {
-		return Ok(Some(key.clone()));
-	}
+/// None if nothing ever had a label. The process does not remember it: this transaction may have made the
+/// key itself and may still fail, and marks made with a key that nobody stored are never found.
+async fn stored_key(tx: &mut Tx) -> Result<Option<RawKey>, Fault> {
 	let Some(doc) = tx.get::<LabelKeyDoc>(LabelKeyDoc::KEY).await? else { return Ok(None) };
 	let bytes = STANDARD.decode(&*doc.key).map_err(Fault::internal)?;
-	let key = RawKey::new(bytes.try_into().map_err(|_| Fault::Internal("the key for labels is damaged".into()))?);
-	let _ = app.label_key.set(key.clone());
-	Ok(Some(key))
+	let damaged = |_| Fault::Internal("the key for labels is damaged".into());
+	Ok(Some(RawKey::new(bytes.try_into().map_err(damaged)?)))
 }
 
 /// What to look for. None if nothing can have this label.
-pub async fn sought(app: &App, tx: &mut Tx, workspace: &WorkspaceId, label: &str) -> Result<Option<String>, Fault> {
-	Ok(stored_key(app, tx).await?.map(|key| mark(&key, workspace, label)))
+pub async fn sought(tx: &mut Tx, workspace: &WorkspaceId, label: &str) -> Result<Option<String>, Fault> {
+	Ok(stored_key(tx).await?.map(|key| mark(&key, workspace, label)))
 }
 
 /// Must follow every change of the labels.
-pub async fn mark_labels(app: &App, tx: &mut Tx, doc: &mut ItemDoc) -> Result<(), Fault> {
+pub async fn mark_labels(tx: &mut Tx, doc: &mut ItemDoc) -> Result<(), Fault> {
 	let mut marks = vec![];
 	if !doc.item.labels.is_empty() {
-		let key = match stored_key(app, tx).await? {
+		let key = match stored_key(tx).await? {
 			Some(key) => key,
-			// This transaction may still fail, so the key counts only once it was read.
 			None => {
 				let key = RawKey::new(random());
 				tx.put(&LabelKeyDoc { key: STANDARD.encode(*key).into() }).await?;

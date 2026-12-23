@@ -863,7 +863,7 @@ impl Cx<'_> {
 			continuations: Default::default(),
 			label_marks: None,
 		};
-		mark_labels(self.app, &mut self.tx, &mut doc).await?;
+		mark_labels(&mut self.tx, &mut doc).await?;
 		self.tx.put(&doc).await?;
 		let notice = WorkItemNotice { work_item: Cx::state_of(&doc.item) };
 		let sequence = self.emit_about(&doc, EventBody::WorkItemCreated(notice)).await?;
@@ -1294,7 +1294,7 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		// Without a key nothing has a label, and no mark is empty.
 		let workspace = cx.workspace_id();
-		let mark = sought(cx.app, &mut cx.tx, &workspace, label).await?;
+		let mark = sought(&mut cx.tx, &workspace, label).await?;
 		find = find.is("label", mark.unwrap_or_default());
 	}
 	if query.claimable == Some(true) {

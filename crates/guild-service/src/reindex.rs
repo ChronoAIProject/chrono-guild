@@ -44,7 +44,7 @@ async fn some_items(app: &Shared) -> Result<usize, Fault> {
 	let mut tx = app.store.begin().await?;
 	let mut old: Vec<ItemDoc> = tx.find(Query::default().before(INDEX_VERSION, ITEMS_VERSION).limit(AT_ONCE)).await?;
 	for doc in &mut old {
-		mark_labels(app, &mut tx, doc).await?;
+		mark_labels(&mut tx, doc).await?;
 		tx.put(doc).await?;
 	}
 	if !old.is_empty() {

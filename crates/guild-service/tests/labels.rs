@@ -2,11 +2,14 @@
 
 mod support;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use guild_client::{
 	Client, Error,
 	contract::{error::ErrorCode, lifecycle::Status, runtime::Delivery, work::*},
 };
+use hmac::{Hmac, KeyInit, Mac};
 use mongodb::bson::{Bson, Document, doc};
+use sha2::Sha256;
 use support::*;
 
 const NEWS: &str = "team:news";
@@ -135,5 +138,56 @@ async fn work_from_before_the_filter_is_found() -> Outcome {
 	// A replica of the old version writes beside the new one. A list that lacks the work never comes.
 	store_as_before(&guild, &first).await?;
 	assert_eq!(until("the work is found again", 20, find).await?, [&*first.key]);
+	guild.clean().await
+}
+
+/// Both replicas make a key for the labels in a transaction that fails after more than one work item used it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_was_never_stored_marks_nothing() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let (first, second) = (labeled(&office, &[NEWS]).await?, labeled(&office, &[NEWS]).await?);
+	guild.replicas.remove(0).kill().await;
+	for item in [&first, &second] {
+		store_as_before(&guild, item).await?;
+	}
+	let data = guild.data().await?;
+	data.collection::<Document>("label_keys").delete_many(doc! {}).await?;
+
+	let mut held = data.client().start_session().await?;
+	held.start_transaction().await?;
+	let last = format!("{}/{}", second.workspace_id, std::cmp::max(&first.id, &second.id));
+	let items = data.collection::<Document>("work_items");
+	let hold = items.update_one(doc! { "_id": last }, doc! { "$inc": { "held": 1 } }).session(&mut held);
+	assert_eq!(hold.await?.matched_count, 1);
+	let runtimes = data.collection::<Document>("runtimes");
+	for _ in 0..2 {
+		// A replica comes to the runtimes right after it tried the work items.
+		runtimes.update_many(doc! {}, doc! { "$set": { "i.v": 1_i64 } }).await?;
+		guild.add().await?;
+		let tried = async || Ok((runtimes.count_documents(doc! { "i.v": 1_i64 }).await? == 0).then_some(()));
+		until("the replica has tried", 20, tried).await?;
+	}
+	assert_eq!(marks(&guild).await?, Vec::<Bson>::new(), "no batch went through");
+	held.abort_transaction().await?;
+
+	for replica in &guild.replicas {
+		let person = client(&replica.url, "dev-person-alice");
+		let find = async || match keys(&person, &office, &by(NEWS)).await {
+			Err(error) if error.code() == Some(ErrorCode::Unavailable) => Ok(None),
+			done => Ok(Some(done?)),
+		};
+		let mut found = until("this replica finds the work", 60, find).await?;
+		found.sort();
+		assert_eq!(found, [&*first.key, &*second.key]);
+	}
+	let stored = guild.all("label_keys").await?;
+	assert_eq!(stored.len(), 1);
+	let mut mac = Hmac::<Sha256>::new_from_slice(&STANDARD.decode(stored[0]["key"].as_str().unwrap())?)?;
+	mac.update(format!("{}/{NEWS}", office.workspace.id).as_bytes());
+	let mark = STANDARD.encode(mac.finalize().into_bytes());
+	for found in marks(&guild).await? {
+		assert_eq!(found, Bson::from(mark.clone()), "a mark is not made with the stored key");
+	}
 	guild.clean().await
 }
