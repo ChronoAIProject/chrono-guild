@@ -34,6 +34,7 @@ mod org;
 mod outage;
 mod plan;
 mod questions;
+mod queues;
 mod reindex;
 mod retention;
 mod review;

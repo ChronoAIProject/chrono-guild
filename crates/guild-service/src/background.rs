@@ -182,12 +182,13 @@ async fn watch_clock(app: Shared) {
 		if app.keys.waits_for().is_some() {
 			continue;
 		}
-		let (leases, wakes, asks, overdue, sweeps, schedules) = tokio::join!(
+		let (leases, wakes, asks, overdue, sweeps, queues, schedules) = tokio::join!(
 			leases(&app),
 			wakes(&app),
 			late_asks(&app),
 			overdue(&app),
 			sweeps(&app),
+			crate::queues::go_on(&app),
 			crate::triggers::schedules(&app)
 		);
 		report("leases", leases);
@@ -195,6 +196,7 @@ async fn watch_clock(app: Shared) {
 		report("asks", asks);
 		report("overdue", overdue);
 		report("sweeps", sweeps);
+		report("queues", queues);
 		report("schedules", schedules);
 	}
 }

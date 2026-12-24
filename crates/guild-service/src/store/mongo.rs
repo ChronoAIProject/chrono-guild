@@ -53,6 +53,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("projects", &["workspace"]),
 	("triggers", &["workspace", "originator", "hook", "fire", SEALED]),
 	("meters", &["sweep"]),
+	("queues", &["due"]),
 	(
 		"work_items",
 		&[

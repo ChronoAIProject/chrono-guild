@@ -131,6 +131,8 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 **Stopping a replica** closes its streams at once, and each client opens another one elsewhere. One caller can have 100 open streams on a replica. A reader that takes nothing for 30 seconds loses its stream.
 
+**Long queues.** A request looks at up to 100 work items of a queue in its own transaction. The background work looks at the rest in steps of 100, for example after an agent became full or its runtime was disconnected. Until then such work can still look as if it were on offer. A claim checks it again, so nobody gets more than their limits allow.
+
 **Background work.** Work is split into 64 shards. A replica holds a shard through a key with a TTL of 15 seconds, renews it every 5 and releases it on shutdown. After a crash, the others take over within 20 seconds. A replica that does not know what it holds does everything. A replica that is asked to stop gives its shards back at once. It still announces the events of the requests that it finishes, and it waits for its running pushes before it ends.
 
 | Work | What makes it correct in MongoDB |

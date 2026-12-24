@@ -381,13 +381,6 @@ impl Cx<'_> {
 		Ok(doc.agent)
 	}
 
-	/// The queue of an agent, a person or a department.
-	pub async fn recheck_queue_of(&mut self, whose: &str) -> Result<(), Fault> {
-		let queued: Vec<ItemDoc> = self.tx.find(Query::default().is("queued_for", whose)).await?;
-		self.recheck.extend(queued.iter().map(crate::store::Doc::key));
-		Ok(())
-	}
-
 	/// Decides for every touched work item whether it is on offer. Higher priority goes first.
 	pub async fn settle_all(&mut self) -> Result<(), Fault> {
 		let mut round = Round::default();
@@ -1618,6 +1611,11 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let party = who.party().ok_or_else(|| forbidden("A runtime claims for one of its agents."))?;
 	if matches!(&who, Who::Member(member) if member.role < Role::Member) {
 		return Err(forbidden("This needs the role `member` or higher."));
+	}
+	if cx.waits_for_a_look(&doc).await? {
+		cx.recheck.insert(crate::store::Doc::key(&doc));
+		boxed(|| cx.settle_all()).await?;
+		doc = cx.item(&doc.item.id).await?;
 	}
 	if !guild_rules::may_claim(doc.item.status == Status::Queued, doc.candidates.contains(&party)) {
 		let refusal = refuse(ErrorCode::NotClaimable, "This work item is not on offer to you.");

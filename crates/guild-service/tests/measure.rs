@@ -166,3 +166,41 @@ async fn delivery_of_an_event() -> Outcome {
 	);
 	guild.clean().await
 }
+
+/// One agent that takes one work item at a time, with a long queue. What does each step cost?
+#[ignore = "a measurement"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_queue() -> Outcome {
+	let guild = Guild::start(1).await?;
+	for most in [100, 500, 1500] {
+		let people = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+		let office = Office::limited(people, Delivery::Stream, 1, 1, WorkspaceLimits::default()).await?;
+		let id = &office.workspace.id;
+		let mut queue = vec![];
+		while queue.len() < most {
+			queue.extend(futures_util::future::join_all((0..16).map(|_| office.assign(0))).await);
+		}
+		let first = queue.into_iter().next().ok_or("none")??;
+		let took =
+			async |what: &str, call: std::pin::Pin<Box<dyn Future<Output = Result<(), guild_client::Error>> + '_>>| {
+				let started = Instant::now();
+				let ended = call.await.map_err(|error| error.to_string().chars().take(160).collect::<String>());
+				println!("{most:>5} queued, {what:<8} {:>6.0} ms {ended:?}", started.elapsed().as_secs_f64() * 1000.0);
+			};
+		let worker = office.worker(0);
+		let key = random();
+		let mut run = None;
+		took(
+			"claim",
+			Box::pin(async { worker.claim_work_item(id, &first.id, &claim(None), &key).await.map(|b| run = Some(b)) }),
+		)
+		.await;
+		if let Some(run) = &run {
+			let held = guild_client::Held::from(run);
+			let release = serde_json::from_value(serde_json::json!({ "reason": "Later" }))?;
+			took("release", Box::pin(async { worker.release_run(&held, &release, &random()).await.map(drop) })).await;
+		}
+		took("leave", Box::pin(async { office.person.remove_connection(id, &office.runtime_id).await })).await;
+	}
+	guild.clean().await
+}

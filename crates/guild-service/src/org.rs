@@ -124,12 +124,16 @@ impl Cx<'_> {
 
 	/// Takes open work away from an assignee that is gone. Settling then tells someone.
 	async fn orphan(&mut self, assignee: &str, why: &str) -> Result<(), Fault> {
-		let items: Vec<ItemDoc> = self.tx.find(Query::default().is("assignee", assignee).is("open", 1)).await?;
-		self.take_away(items, why).await?;
+		// What is running comes first, however much more there is.
 		for run in self.tx.find::<RunDoc>(Query::default().is("active_holder", assignee)).await? {
 			let item = self.item(&run.run.work_item_id).await?;
-			self.interrupt(item, why).await?;
+			if item.item.assignee.as_ref().map(assignee_id) == Some(assignee) {
+				self.take_away(vec![item], why).await?;
+			} else {
+				self.interrupt(item, why).await?;
+			}
 		}
+		self.empty_queue_of(assignee, why).await?;
 		self.recheck_teams_of(assignee).await?;
 		self.pass_on_asks(assignee).await
 	}

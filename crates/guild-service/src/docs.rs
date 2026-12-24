@@ -27,6 +27,7 @@ use crate::{
 	keys::{Sealed, data_key},
 	meters::MeterDoc,
 	outage::Outages,
+	queues::QueueDoc,
 	store::{Doc, Scalar},
 	totals::{Counted, TotalDoc},
 	vault::sha256,
@@ -330,7 +331,7 @@ pub struct Back {
 
 impl ItemDoc {
 	/// Whose queue it is in. A department also limits work that it gave to one agent.
-	fn queued_for(&self) -> BTreeSet<&str> {
+	pub fn queued_for(&self) -> BTreeSet<&str> {
 		let assignee = self.item.assignee.as_ref().map(assignee_id);
 		let department = self.item.department_id.as_ref().map(|id| id.as_str());
 		assignee.into_iter().chain(department).filter(|_| self.item.status == Status::Queued).collect()
@@ -837,6 +838,10 @@ docs! {
 	];
 	MeterDoc "meters" together, |d| within(&d.workspace_id, &d.of), [
 		"sweep" => d.sweep.is_some().then_some(1),
+		"shard" => [shard(&d.workspace_id)]
+	];
+	QueueDoc "queues" together, |d| within(&d.workspace_id, &d.of), [
+		"due" => [1],
 		"shard" => [shard(&d.workspace_id)]
 	];
 	TotalDoc "totals" together, |d| d.key_of(), [

@@ -114,6 +114,8 @@ pub struct Cx<'a> {
 	deleted: bool,
 	/// Queued work items whose holds may have changed.
 	pub(crate) recheck: BTreeSet<String>,
+	/// How many work items this transaction took away from those who are gone.
+	pub(crate) taken_away: usize,
 	/// The counts of the period that this transaction has read.
 	pub(crate) meters: BTreeMap<String, MeterDoc>,
 	/// Runs that end with this transaction.
@@ -187,6 +189,7 @@ impl<'a> Cx<'a> {
 			workspace_changed: false,
 			deleted: false,
 			recheck: BTreeSet::new(),
+			taken_away: 0,
 			meters: BTreeMap::new(),
 			ended: vec![],
 			events: vec![],
