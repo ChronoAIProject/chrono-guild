@@ -1,10 +1,10 @@
-# 13. Check claim and lease decisions with Verus
+# 13. Check the steps of work, claims and leases with Verus
 
 **Decision.** Put the decisions that need no I/O in [guild-rules](../../crates/guild-rules/src/lib.rs).
 The service calls these functions. [Verus](https://github.com/verus-lang/verus) checks their Rust bodies against the conditions above them.
 
 **Why.** A race test can show that one worker won a claim.
-It can miss an equality at the end of a lease or a fence near the largest integer.
+It can miss an equality at the end of a lease, a fence near the largest integer, or an order of steps that nobody tried.
 Verus uses Z3 to check every input that meets the stated conditions, including whether the arithmetic fits.
 There is one implementation to review and to ship.
 
@@ -12,8 +12,12 @@ There is one implementation to review and to ship.
 
 - [Claims](../../crates/guild-service/src/work.rs) pass the first check exactly when the item is queued and the caller is a candidate.
   An item already in progress fails this check. Other checks can still refuse a claim.
-- With zero for no prior fence, the next fence is exactly one higher. The previous value must be below the largest `u64`.
-  The [contract](../../crates/guild-contract/src/common.rs) limits a fence to 53 bits.
+- [The steps of a work item](../../crates/guild-rules/src/steps.rs) hold for every status and cause, and for any number of steps in any order:
+  - Closed work stays closed. The one exception is failed work that someone starts again, which goes back to the queue.
+  - A run holds the item exactly while it is `working`. Only a claim from the queue makes it so.
+  - Fences only grow. After any further step, an item never belongs again to the fence it had, or to an earlier one.
+  - New work can reach every status, so each row of the table can happen. Whatever is open can be canceled or rejected.
+  - If no fence is left, a claim is refused. The [contract](../../crates/guild-contract/src/common.rs) limits a fence to 53 bits, so this never happens in practice.
 - After the holder check, a [run call](../../spec/workers.md#hold-the-lease) needs the exact fence and an active run or time left in the grace period.
   The service passes zero seconds for ordinary calls and 60 for the run log. Equality at the deadline is too late.
   The proof takes a grace period of 0 to 60 seconds and an end time no later than year 9999.
@@ -24,11 +28,19 @@ There is one implementation to review and to ship.
   If another outage already gave extra time, a possible heartbeat confirmation is required.
   Both database timestamps must be between the Unix epoch and the last millisecond of year 9999.
 
+There is one table of steps. The [contract](../../crates/guild-contract/src/lifecycle.rs) publishes where each step leads from this function,
+and adds who may take it. A test compares the published rows with every status and cause.
+[The service](../../crates/guild-service/src/work.rs) takes each step with the proven function. It writes the status, the holder and the fence that come back.
+It refuses to store a step if the run does not agree, because the calls of a worker are checked against the run.
+
 ## What still needs tests
 
 The callers supply the inputs. The proofs do not check that callers meet the conditions, that clocks agree,
 or that two replicas see the same data. They do not cover MongoDB, the network, Valkey, Lua, the compiler, Verus, or its solver.
 In particular, the guard against a second claim depends on the first transaction moving the item out of the queue.
+So the proof of the steps speaks about one item whose steps come one after the other. MongoDB has to put them in that order.
+The proofs also do not say that a row leads to the right place if another place would break none of the properties above.
+A changed row shows as a difference in [the published states](../../spec/reference/state-machine.md), which CI refuses until someone generates it again.
 [The replica tests](../../crates/guild-service/tests/replicas.rs) race actual claims.
 [Agreement](../../crates/guild-service/tests/agreement.rs) and [outage](../../crates/guild-service/tests/outage.rs) test failures and recovery.
 

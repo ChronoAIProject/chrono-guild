@@ -25,6 +25,7 @@ name = "contract"
 required-features = ["spec"]
 
 [dependencies]
+guild-rules = { path = "../guild-rules" }
 base64 = "0.23"
 hmac = { version = "0.13", features = ["zeroize"] }
 jiff = { version = "1", features = ["serde"] }

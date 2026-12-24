@@ -1,7 +1,11 @@
 //! Decisions made inside the service. Verus checks the contracts on these same functions.
 
+mod steps;
+
 #[cfg(verus_only)]
 use vstd::prelude::*;
+
+pub use steps::{Cause, Status, Work, next, step};
 
 /// A working item cannot be claimed, even by a previous candidate.
 #[cfg_attr(verus_only, verus_spec(allowed =>
@@ -9,15 +13,6 @@ use vstd::prelude::*;
 ))]
 pub fn may_claim(queued: bool, offered: bool) -> bool {
 	queued && offered
-}
-
-/// Zero stands for an item with no previous claim. Wire fences fit in 53 bits.
-#[cfg_attr(verus_only, verus_spec(next =>
-	requires previous < u64::MAX,
-	ensures next == previous + 1, next > previous,
-))]
-pub fn next_fence(previous: u64) -> u64 {
-	previous + 1
 }
 
 /// Only the run log has a grace period. The fence still applies during it.

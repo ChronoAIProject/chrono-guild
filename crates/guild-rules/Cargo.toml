@@ -1,9 +1,10 @@
 [package]
 name = "guild-rules"
-description = "Decisions about claims, fences and leases"
+description = "The steps of work, and decisions about claims, fences and leases"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# As `guild-contract`, which uses it.
+rust-version = "1.96"
 license.workspace = true
 publish.workspace = true
 

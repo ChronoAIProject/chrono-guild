@@ -5,27 +5,82 @@ import re
 import sys
 from pathlib import Path
 
-source = Path("crates/guild-rules/src/lib.rs").read_text()
-source = re.sub(r"//.*", "", source)
-# Only the prelude and contracts may differ between Cargo and Verus.
-source = source.replace("#[cfg(verus_only)]\nuse vstd::prelude::*;", "")
-source = source.replace("#[cfg_attr(verus_only, verus_spec(", "")
-# --no-cheating rejects assumptions and trusted bodies. Also forbid opting out
-# of verification altogether, including an unannotated Rust function.
-skip = re.search(
-    r"\b(assume\w*|admit|axiom|external\w*|verifier|verus_verify|unimplemented|todo|cfg|cfg_attr|include|mod)\b",
-    source,
+root = Path("crates/guild-rules/src")
+# Everything here gives a way around the proofs. A macro could hide a function from this check.
+SKIP = (
+    r"\b(assume\w*|admit|axiom|external\w*|verifier|verus_verify|unimplemented|todo|cfg|cfg_attr|include\w*|path"
+    r"|macro_rules|unsafe|exec|uninterp)\b"
 )
-if skip:
-    sys.exit(f"forbidden in guild-rules: {skip[0]}")
+FUNCTION = r"\bfn\s+(\w+)"
+
+
+def end_of_block(text, start):
+    depth = 0
+    for at in range(start, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[at], 0)
+        if depth == 0:
+            return at + 1
+    sys.exit("a proof block has no end")
+
+
+def functions(file, module):
+    """The names in this file as Verus reports them: those that the service runs, and the proofs."""
+    text = re.sub(r"//.*", "", file.read_text())
+    if '"' in text:
+        sys.exit(f"{file}: a text could hide a brace from this check")
+    # Only the prelude, the contracts and the proofs may differ between Cargo and Verus.
+    text = text.replace("#[cfg(verus_only)]\nuse vstd::prelude::*;", "")
+    proofs = []
+    opening = "#[cfg(verus_only)]\nverus! {"
+    while opening in text:
+        start = text.index(opening)
+        end = end_of_block(text, start + len(opening) - 1)
+        block = text[start + len(opening) : end - 1]
+        if skip := re.search(SKIP, block):
+            sys.exit(f"{file}: forbidden in a proof: {skip[0]}")
+        proofs += re.findall(r"\bproof\s+fn\s+(\w+)", block)
+        # Cargo never sees this block, so a function in it would be proved and not used.
+        if len(re.findall(FUNCTION, block)) != len(re.findall(r"\b(?:spec|proof)\s+fn\s+\w+", block)):
+            sys.exit(f"{file}: a function that runs belongs outside the proofs")
+        text = text[:start] + text[end:]
+    rules = []
+    before = 0
+    for found in re.finditer(FUNCTION, text):
+        # Without a promise, Verus would only check that nothing overflows.
+        if not re.search(r"cfg_attr\(verus_only, verus_spec\(.*\bensures\b", text[before : found.start()], re.S):
+            sys.exit(f"{file}: {found[1]} promises nothing")
+        rules.append(found[1])
+        before = end_of_block(text, text.index("{", found.end()))
+    # A type has to be marked, and a function can lend its body to the proofs. Anything else could be a way out.
+    text = text.replace("#[cfg_attr(verus_only, verus_verify)]", "")
+    text = re.sub(r"#\[cfg_attr\(verus_only, verus_verify\(dual_spec\(\w+\)\)\)\]", "", text)
+    text = text.replace("#[cfg_attr(verus_only, verus_spec(", "")
+    if skip := re.search(SKIP, text):
+        sys.exit(f"{file}: forbidden in guild-rules: {skip[0]}")
+    prefix = "::".join(["guild_rules", *module])
+    names = ({f"{prefix}::{name}" for name in rules}, {f"{prefix}::{name}" for name in proofs})
+    for name in re.findall(r"\bmod\s+(\w+)", text):
+        if module or f"mod {name};" not in text:
+            sys.exit(f"{file}: give the module {name} a file of its own next to lib.rs")
+        inner = functions(root / f"{name}.rs", [name])
+        names = (names[0] | inner[0], names[1] | inner[1])
+    return names
+
+
+rules, proofs = functions(root / "lib.rs", [])
+files = {file.name for file in root.rglob("*.rs")}
+named = {f"{name.split('::')[1]}.rs" for name in rules | proofs if name.count("::") == 2}
+if files != named | {"lib.rs"}:
+    sys.exit(f"not every file is part of the crate or has a rule: {sorted(files)}")
 
 report = json.loads(Path(sys.argv[1]).read_text())
 result = report["verification-results"]
-rules = re.findall(r"\bfn\s+(\w+)", source)
-checked = {name for name in report["func-details"] if name.startswith("guild_rules::")}
-expected = {f"guild_rules::{name}" for name in rules}
-if not result["success"] or not result["is-verifying-entire-crate"] or not rules:
+if not result["success"] or result["errors"] or not result["is-verifying-entire-crate"] or not rules:
     sys.exit("Verus must check the whole rules crate")
-if checked != expected or result["verified"] != len(rules):
-    sys.exit(f"expected proofs for {sorted(expected)}, got {sorted(checked)}")
-print(f"Verus checked {len(rules)} rules: {', '.join(rules)}")
+if missing := (rules | proofs) - set(report["func-details"]):
+    sys.exit(f"Verus did not check {sorted(missing)}")
+if result["verified"] < len(rules | proofs):
+    sys.exit(f"Verus proved only {result['verified']} of {len(rules | proofs)}")
+short = lambda names: ", ".join(sorted(name.removeprefix("guild_rules::") for name in names))
+print(f"Verus checked {len(rules)} rules: {short(rules)}")
+print(f"and {len(proofs)} proofs about them: {short(proofs)}")

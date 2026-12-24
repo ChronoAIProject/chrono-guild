@@ -1,17 +1,39 @@
 //! Check the boundaries in the ordinary Rust build.
 
-use guild_rules::{accepts_run, database_away, extra_lease_ms, may_claim, next_fence};
+use guild_rules::{Cause, Status, Work, accepts_run, database_away, extra_lease_ms, may_claim, step};
+
+const NEW: Work = Work { status: Status::Queued, held: false, fence: 0 };
 
 #[test]
 fn a_new_holder_gets_a_new_fence() {
 	assert!(may_claim(true, true));
 	assert!(!may_claim(false, true));
 	assert!(!may_claim(true, false));
-	let first = next_fence(0);
-	let second = next_fence(first);
-	assert_eq!((first, second), (1, 2));
-	assert!(!accepts_run(second, first, true, 0, 0, 1000));
-	assert!(accepts_run(second, second, true, 0, 0, 1000));
+	let first = step(NEW, Cause::Claim).unwrap();
+	assert_eq!(first, Work { status: Status::Working, held: true, fence: 1 });
+	let free = step(first, Cause::LeaseExpired).unwrap();
+	assert_eq!(free, Work { fence: 1, ..NEW });
+	let second = step(free, Cause::Claim).unwrap();
+	assert_eq!(second.fence, 2);
+	assert!(!accepts_run(second.fence, first.fence, true, 0, 0, 1000));
+	assert!(accepts_run(second.fence, second.fence, true, 0, 0, 1000));
+}
+
+#[test]
+fn a_step_that_the_table_lacks_changes_nothing() {
+	assert_eq!(step(step(NEW, Cause::Claim).unwrap(), Cause::Claim), None);
+	assert_eq!(step(NEW, Cause::Submit), None);
+	let done = Work { status: Status::Completed, held: false, fence: 3 };
+	assert_eq!(step(done, Cause::Start), None);
+	assert_eq!(step(done, Cause::Cancel), None);
+	let failed = Work { status: Status::Failed, ..done };
+	assert_eq!(step(failed, Cause::Start), Some(Work { fence: 3, ..NEW }));
+}
+
+#[test]
+fn without_a_fence_left_nobody_can_claim() {
+	assert_eq!(step(Work { fence: u64::MAX, ..NEW }, Cause::Claim), None);
+	assert!(step(Work { fence: u64::MAX, ..NEW }, Cause::Shelve).is_some());
 }
 
 #[test]

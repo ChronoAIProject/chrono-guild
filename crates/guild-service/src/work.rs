@@ -8,11 +8,12 @@ use guild_contract::{
 	error::ErrorCode,
 	event::*,
 	ids::*,
-	lifecycle::{self, Cause, Status},
+	lifecycle::{Cause, Status},
 	org::*,
 	runtime::*,
 	work::*,
 };
+use guild_rules::Work;
 use serde_json::Value;
 
 use crate::{
@@ -246,17 +247,31 @@ impl Cx<'_> {
 
 	/// Moves the work item, tells everyone, and lines up whatever depends on it.
 	pub async fn go(&mut self, doc: &mut ItemDoc, cause: Cause, note: Option<String>) -> Result<(), Fault> {
-		let from = doc.item.status;
-		let to = lifecycle::next(from, cause).map_err(|code| {
-			refuse(code, format!("A work item that is `{}` cannot do this.", word(from))).current(from)
-		})?;
-		// The run that ended or began is still in place while the event is made.
+		let next = next_step(&doc.item, cause)?;
+		self.take_step(doc, cause, next, note).await
+	}
+
+	/// Goes on to what [`next_step`] said. The run that ended or began is still named while the event is made.
+	async fn take_step(
+		&mut self,
+		doc: &mut ItemDoc,
+		cause: Cause,
+		next_work: Work,
+		note: Option<String>,
+	) -> Result<(), Fault> {
+		let (from, to) = (doc.item.status, Status::from(next_work.status));
 		let run = match &doc.item.run_id {
 			Some(id) => Some(self.run(id).await?.run),
 			None => None,
 		};
+		// The proof is about the work item. Its run has to say the same, because calls are checked against it.
+		let holds = run.as_ref().is_some_and(|run| run.state == RunState::Active);
+		if holds != next_work.held || (holds && run.as_ref().is_some_and(|run| run.fence.0 != next_work.fence)) {
+			return Err(Fault::Internal("the run does not fit the next step of its work item".into()));
+		}
 		let item = &mut doc.item;
 		item.status = to;
+		item.fence = Some(next_work.fence).filter(|fence| *fence > 0).map(Fence);
 		item.revision = next(item.revision);
 		item.updated_at = Timestamp(self.now);
 		item.closed_at = to.is_terminal().then_some(Timestamp(self.now));
@@ -294,7 +309,7 @@ impl Cx<'_> {
 		let sequence = self.emit_also(doc, coordinator, EventBody::WorkItemMoved(moved)).await?;
 		let note_below = note.clone();
 		self.record(doc, sequence, 0, HistoryChange::Moved { from, cause, to }, note).await?;
-		if to != Status::Working {
+		if !next_work.held {
 			doc.item.run_id = None;
 		}
 		self.tx.put(doc).await?;
@@ -1042,6 +1057,19 @@ impl Cx<'_> {
 	}
 }
 
+/// What the rules make of this cause now.
+fn next_step(item: &WorkItem, cause: Cause) -> Result<Work, Fault> {
+	let from = item.status;
+	let next = from.rule().zip(cause.rule()).and_then(|(status, cause)| {
+		let now = Work { status, held: item.run_id.is_some(), fence: item.fence.map_or(0, |fence| fence.0) };
+		guild_rules::step(now, cause)
+	});
+	next.ok_or_else(|| {
+		let detail = format!("A work item that is `{}` cannot do this.", word(from));
+		refuse(ErrorCode::InvalidState, detail).current(from)
+	})
+}
+
 /// Whether it is on offer to people of its department and to no agent.
 fn open_to_people(item: &WorkItem, candidates: &[Party]) -> bool {
 	matches!(item.assignee, Some(Assignee::Department(_)))
@@ -1638,6 +1666,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		};
 		return Reply::json(409, &refusal.problem(&cx.call().request_id));
 	}
+	let next_work = next_step(&doc.item, Cause::Claim)?;
 	let bills = cx.bill_run(&party).await?;
 	let counted = cx.count_start(Some(&doc.item), &party).await?;
 	if matches!(party, Party::Agent(_)) {
@@ -1647,7 +1676,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let run = Run {
 		id: cx.id(),
 		work_item_id: doc.item.id.clone(),
-		fence: Fence(guild_rules::next_fence(doc.item.fence.map_or(0, |f| f.0))),
+		fence: Fence(next_work.fence),
 		holder: party.clone(),
 		runtime_id: who.connection().map(|c| c.runtime_id.clone()),
 		state: RunState::Active,
@@ -1680,9 +1709,8 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		own = Some(cx.count_run(id, |active| active + 1).await?);
 	}
 	doc.item.run_id = Some(run.id.clone());
-	doc.item.fence = Some(run.fence);
 	doc.involved.insert(party_id(&party).to_owned());
-	cx.go(&mut doc, Cause::Claim, None).await?;
+	cx.take_step(&mut doc, Cause::Claim, next_work, None).await?;
 	let briefing = briefing(cx, &who, doc, run, own).await?;
 	let mut reply = Reply::json(201, &briefing)?;
 	reply.run_id = Some((cx.workspace_id(), briefing.run.id));

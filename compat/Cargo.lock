@@ -342,6 +342,7 @@ name = "guild-contract"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "guild-rules",
  "hmac 0.13.0",
  "jiff",
  "schemars",
@@ -351,6 +352,10 @@ dependencies = [
  "thiserror",
  "zeroize",
 ]
+
+[[package]]
+name = "guild-rules"
+version = "0.1.0"
 
 [[package]]
 name = "h2"

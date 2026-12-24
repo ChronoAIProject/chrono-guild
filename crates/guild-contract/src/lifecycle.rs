@@ -27,19 +27,37 @@ pub enum Status {
 	Unknown,
 }
 
-impl Status {
-	pub const ALL: [Self; 9] = [
-		Self::Backlog,
-		Self::Queued,
-		Self::Working,
-		Self::Waiting,
-		Self::InReview,
-		Self::Completed,
-		Self::Failed,
-		Self::Canceled,
-		Self::Rejected,
-	];
+/// The same names in `guild_rules`, where the table is. Naming each once keeps the two from being mixed up.
+macro_rules! as_in_the_rules {
+	($name:ident: $count:literal, $($value:ident)*) => {
+		impl $name {
+			pub const ALL: [Self; $count] = [$(Self::$value),*];
 
+			/// Nothing for a value that this build does not know.
+			pub fn rule(self) -> Option<guild_rules::$name> {
+				match self {
+					$(Self::$value => Some(guild_rules::$name::$value),)*
+					Self::Unknown => None,
+				}
+			}
+		}
+
+		impl From<guild_rules::$name> for $name {
+			fn from(value: guild_rules::$name) -> Self {
+				match value {
+					$(guild_rules::$name::$value => Self::$value,)*
+				}
+			}
+		}
+	};
+}
+
+as_in_the_rules!(Status: 9, Backlog Queued Working Waiting InReview Completed Failed Canceled Rejected);
+as_in_the_rules!(Cause: 24, Start Shelve Claim Submit SubmitForReview Approve RequestChanges Pause Resume HandOff
+	Release LeaseExpired RetryableFailure PermanentFailure Reassign LimitReached BlockerFailed Declined Unclaimed
+	AssigneeGone NoReviewer Restart Cancel Reject);
+
+impl Status {
 	pub fn is_terminal(self) -> bool {
 		matches!(self, Self::Completed | Self::Failed | Self::Canceled | Self::Rejected)
 	}
@@ -109,67 +127,55 @@ const PLANNER: &str = "The originator, the department leader or an admin";
 const DECIDER: &str = "The originator, the department leader or an admin. A signed-in person if a decision is open";
 const REVIEWER: &str = "The reviewer, by answering the review ask";
 
-const fn go(from: Status, cause: Cause, to: Status, by: &'static str) -> Transition {
-	Transition { from, cause, to, by }
-}
-
-/// `Cancel` and `Reject` are absent. They apply to every status that is not terminal, so
-/// [`transitions`] generates them.
-const MOVES: &[Transition] = &[
-	go(Status::Backlog, Cause::Start, Status::Queued, PLANNER),
-	go(
-		Status::Failed,
-		Cause::Start,
-		Status::Queued,
-		"The originator, the department leader or an admin, as a signed-in person",
-	),
-	go(Status::Queued, Cause::Shelve, Status::Backlog, PLANNER),
-	go(Status::Queued, Cause::Claim, Status::Working, "The assignee, or a member of the assigned `open` department"),
-	go(
+/// Who may take each step, in the order of the published table. `Cancel` and `Reject` are absent. They apply
+/// to every status that is not terminal, so [`transitions`] adds them.
+const WHO: &[(Status, Cause, &str)] = &[
+	(Status::Backlog, Cause::Start, PLANNER),
+	(Status::Failed, Cause::Start, "The originator, the department leader or an admin, as a signed-in person"),
+	(Status::Queued, Cause::Shelve, PLANNER),
+	(Status::Queued, Cause::Claim, "The assignee, or a member of the assigned `open` department"),
+	(
 		Status::Queued,
 		Cause::Reassign,
-		Status::Queued,
 		"The originator, the department leader or an admin. Also the assignee who declines, or Guild, when it goes back to the leader",
 	),
-	go(Status::Queued, Cause::BlockerFailed, Status::Waiting, GUILD),
-	go(Status::Queued, Cause::Declined, Status::Waiting, "The assignee, when no leader can route the work item again"),
-	go(Status::Queued, Cause::Unclaimed, Status::Waiting, "Guild, when no leader can route the work item again"),
-	go(Status::Queued, Cause::AssigneeGone, Status::Waiting, "Guild, when no leader can route the work item again"),
-	go(Status::Queued, Cause::LimitReached, Status::Waiting, GUILD),
-	go(Status::Working, Cause::Submit, Status::Completed, HOLDER),
-	go(Status::Working, Cause::SubmitForReview, Status::InReview, HOLDER),
-	go(Status::Working, Cause::Pause, Status::Waiting, HOLDER),
-	go(Status::Working, Cause::HandOff, Status::Queued, HOLDER),
-	go(Status::Working, Cause::Release, Status::Queued, HOLDER),
-	go(Status::Working, Cause::LeaseExpired, Status::Queued, GUILD),
-	go(Status::Working, Cause::RetryableFailure, Status::Queued, HOLDER),
-	go(Status::Working, Cause::PermanentFailure, Status::Failed, HOLDER),
-	go(Status::Working, Cause::Reassign, Status::Queued, PLANNER),
-	go(Status::Working, Cause::Restart, Status::Queued, "Whoever may send guidance, move the agent or remove it"),
-	go(Status::Working, Cause::LimitReached, Status::Waiting, GUILD),
-	go(
-		Status::Waiting,
-		Cause::Resume,
-		Status::Queued,
-		"Guild when the wait ends, the runtime that paused, or a signed-in person",
-	),
-	go(Status::Waiting, Cause::Reassign, Status::Queued, DECIDER),
-	go(Status::Waiting, Cause::Approve, Status::Completed, "The person who accepts the last result when Guild stopped"),
-	go(Status::InReview, Cause::Approve, Status::Completed, REVIEWER),
-	go(Status::InReview, Cause::RequestChanges, Status::Queued, REVIEWER),
-	go(Status::InReview, Cause::LimitReached, Status::Waiting, GUILD),
-	go(Status::InReview, Cause::NoReviewer, Status::Waiting, GUILD),
+	(Status::Queued, Cause::BlockerFailed, GUILD),
+	(Status::Queued, Cause::Declined, "The assignee, when no leader can route the work item again"),
+	(Status::Queued, Cause::Unclaimed, "Guild, when no leader can route the work item again"),
+	(Status::Queued, Cause::AssigneeGone, "Guild, when no leader can route the work item again"),
+	(Status::Queued, Cause::LimitReached, GUILD),
+	(Status::Working, Cause::Submit, HOLDER),
+	(Status::Working, Cause::SubmitForReview, HOLDER),
+	(Status::Working, Cause::Pause, HOLDER),
+	(Status::Working, Cause::HandOff, HOLDER),
+	(Status::Working, Cause::Release, HOLDER),
+	(Status::Working, Cause::LeaseExpired, GUILD),
+	(Status::Working, Cause::RetryableFailure, HOLDER),
+	(Status::Working, Cause::PermanentFailure, HOLDER),
+	(Status::Working, Cause::Reassign, PLANNER),
+	(Status::Working, Cause::Restart, "Whoever may send guidance, move the agent or remove it"),
+	(Status::Working, Cause::LimitReached, GUILD),
+	(Status::Waiting, Cause::Resume, "Guild when the wait ends, the runtime that paused, or a signed-in person"),
+	(Status::Waiting, Cause::Reassign, DECIDER),
+	(Status::Waiting, Cause::Approve, "The person who accepts the last result when Guild stopped"),
+	(Status::InReview, Cause::Approve, REVIEWER),
+	(Status::InReview, Cause::RequestChanges, REVIEWER),
+	(Status::InReview, Cause::LimitReached, GUILD),
+	(Status::InReview, Cause::NoReviewer, GUILD),
 ];
 
+/// The published table. Where a step leads comes from [`next`], and a test says that none is missing.
 pub fn transitions() -> impl Iterator<Item = Transition> {
-	let closes = Status::ALL.into_iter().filter(|s| !s.is_terminal()).flat_map(|from| {
-		[go(from, Cause::Cancel, Status::Canceled, PLANNER), go(from, Cause::Reject, Status::Rejected, PLANNER)]
-	});
-	MOVES.iter().map(|t| go(t.from, t.cause, t.to, t.by)).chain(closes)
+	let closes =
+		Status::ALL.into_iter().flat_map(|from| [(from, Cause::Cancel, PLANNER), (from, Cause::Reject, PLANNER)]);
+	let rows = WHO.iter().copied().chain(closes);
+	rows.filter_map(|(from, cause, by)| next(from, cause).ok().map(|to| Transition { from, cause, to, by }))
 }
 
+/// `guild_rules::next`, which is proved. The service takes its steps there too.
 pub fn next(from: Status, cause: Cause) -> Result<Status, ErrorCode> {
-	transitions().find(|t| t.from == from && t.cause == cause).map(|t| t.to).ok_or(ErrorCode::InvalidState)
+	let to = from.rule().zip(cause.rule()).and_then(|(from, cause)| guild_rules::next(from, cause));
+	to.map(Status::from).ok_or(ErrorCode::InvalidState)
 }
 
 #[cfg(test)]
@@ -184,6 +190,16 @@ mod tests {
 		for t in transitions() {
 			assert!(seen.insert((t.from, t.cause)), "{:?} on {:?} is listed twice", t.from, t.cause);
 		}
+	}
+
+	#[test]
+	fn the_table_has_every_step_that_the_rules_allow_and_no_other() {
+		let allowed = Status::ALL.into_iter().flat_map(|from| Cause::ALL.map(|cause| (from, cause)));
+		let allowed: HashSet<_> = allowed.filter(|(from, cause)| next(*from, *cause).is_ok()).collect();
+		let listed: HashSet<_> = transitions().map(|t| (t.from, t.cause)).collect();
+		assert_eq!(listed, allowed);
+		// A row that the rules refuse would only disappear.
+		assert!(WHO.iter().all(|(from, cause, _)| allowed.contains(&(*from, *cause))));
 	}
 
 	#[test]

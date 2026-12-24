@@ -1121,6 +1121,7 @@ name = "guild-contract"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "guild-rules",
  "hmac",
  "jiff 1.1.1",
  "jsonschema",
