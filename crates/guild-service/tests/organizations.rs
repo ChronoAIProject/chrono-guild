@@ -701,3 +701,25 @@ async fn pushes_leave_out_the_agent_of_someone_who_left() -> Outcome {
 	assert_eq!(heard(&hidden)?, None, "it was skipped, and is found in the list of waiting work");
 	guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_from_outside_learns_and_writes_nothing() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (ann, eve, id) = (setup.person("ann"), setup.person("eve"), &setup.workspace.id);
+	let audit = async || ann.list_audit(id, &PageQuery { limit: Some(200), cursor: None }).await;
+	let runtime = CreateRuntime {
+		name: "Mine".into(),
+		principal: None,
+		visibility: Some(RuntimeVisibility::Private),
+		delivery: Delivery::Stream,
+	};
+	let runtime = eve.create_runtime(&runtime, &random()).await?.runtime;
+	let before = audit().await?.items.len();
+	let url = format!("{}/v1/workspaces/{id}/members/eve", setup.guild.url);
+	let request = reqwest::Client::new().put(url).bearer_auth(setup.nyxid.person("eve"));
+	let request = request.header("content-type", "application/json").header("acting-as", runtime.id.as_str());
+	let request = request.body(serde_json::to_string(&member(Role::Owner))?);
+	assert_eq!(request.send().await?.status(), 404);
+	assert_eq!(audit().await?.items.len(), before);
+	setup.clean().await
+}

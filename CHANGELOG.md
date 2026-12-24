@@ -15,6 +15,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - The audit records of `putMember`, `removeMember`, `putConnection`, `putAgent`, `resumeConnection`, `seekConnection` and `recoverWorkspace` name the fields that changed. A refused `putAgent`, `resumeConnection`, `seekConnection` or change of `limits` writes a record too
 - The audit record of `putAgent` has the agent's id as its `target`, and no longer the `external_id`
 - A refused request of someone who never was in the workspace writes no audit record there
+- A runtime from outside the workspace gets `not_found` there in every case, also when its owner is not in the organization
 - At most five secrets of a runtime or a trigger count at once. One more is refused with `invalid_state` until an earlier one has expired. `overlap_seconds` 0 always works
 - When another coordinator takes over an open question after the limit of runs is used up, a person gets the question. Before, it started one more run
 - The audit record of `moveAgent` has the new field `moved` with the old and the new runtime

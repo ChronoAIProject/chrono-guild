@@ -454,6 +454,30 @@ async fn the_audit_names_what_changed_and_what_was_refused() -> Outcome {
 	let eve = client(&guild.url, "dev-person-eve");
 	assert_eq!(code(eve.put_member(id, "eve", &bob(Role::Owner)).await), Some(ErrorCode::NotFound));
 	client(&guild.url, "dev-service-eve").put_member(id, "eve", &bob(Role::Owner)).await.unwrap_err();
+	// Also not with a request that is refused for its form, before or after Guild looks at who sends it.
+	let (http, base) = (reqwest::Client::new(), format!("{}/v1/workspaces/{id}", guild.url));
+	let member = (reqwest::Method::PUT, format!("{base}/members/eve"));
+	let work = (reqwest::Method::PATCH, format!("{base}/work-items/{}", item.id));
+	let large = format!(r#"{{"limits":{{}},"extensions":{{"a.b/c":"{}"}}}}"#, "x".repeat(20_000));
+	let mut codes = vec![];
+	for ((method, url), headers, body) in [
+		(&member, vec![], "{}"),
+		(&member, vec![("acting-as", "nobody")], "{}"),
+		(&work, vec![("if-match", "\"1\"")], r#"{"limits":3}"#),
+		(&work, vec![("if-match", "\"1\"")], large.as_str()),
+		(&work, vec![("if-match", "wrong")], r#"{"limits":{}}"#),
+		(&work, vec![], r#"{"limits":{}}"#),
+	] {
+		let request = http.request(method.clone(), url).bearer_auth("dev-person-eve").body(body.to_owned());
+		let request = request.header("content-type", "application/json").header("idempotency-key", random());
+		let request = headers.into_iter().fold(request, |request, (name, value)| request.header(name, value));
+		let problem: serde_json::Value = serde_json::from_str(&request.send().await?.text().await?)?;
+		codes.push(problem["code"].as_str().unwrap_or_default().to_owned());
+	}
+	assert_eq!(
+		codes,
+		["not_found", "invalid_request", "invalid_request", "payload_too_large", "not_found", "not_found"]
+	);
 	assert_eq!(newest(200).await?.len(), before);
 	// The one who was removed has one, as far as the record goes.
 	client(&guild.url, "dev-person-bob").put_member(id, "bob", &bob(Role::Owner)).await.unwrap_err();

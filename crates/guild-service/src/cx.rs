@@ -441,13 +441,15 @@ impl<'a> Cx<'a> {
 	}
 
 	async fn connection_of(&mut self, runtime: &Runtime) -> Result<Connection, Fault> {
+		// First, because a runtime from outside may not learn that the workspace exists.
+		let key = within(&self.workspace_id(), &runtime.id);
+		let doc: Option<ConnectionDoc> = self.tx.get(&key).await?;
+		let connection = doc.filter(|d| d.connected).map(|d| d.connection).ok_or_else(not_found)?;
 		if !self.may_connect(&self.workspace().workspace.owner, runtime)? {
 			let why = "The runtime's owner has no access, by their role in the organization.";
 			return Err(refuse(ErrorCode::Forbidden, why));
 		}
-		let key = within(&self.workspace_id(), &runtime.id);
-		let doc: Option<ConnectionDoc> = self.tx.get(&key).await?;
-		doc.filter(|d| d.connected).map(|d| d.connection).ok_or_else(not_found)
+		Ok(connection)
 	}
 
 	/// What NyxID says about this person. None if it has no say in a workspace of this owner.

@@ -792,8 +792,9 @@ async fn has_a_place(cx: &mut Cx<'_>) -> Result<bool, Fault> {
 
 async fn record_denial(app: &Shared, call: &Call, code: ErrorCode) -> Result<(), Fault> {
 	let mut cx = Cx::begin(app, Some(call)).await?;
-	// A stranger learns nothing about the workspace, and writes nothing into it.
-	if matches!(code, ErrorCode::NotFound | ErrorCode::PersonRequired) && !has_a_place(&mut cx).await? {
+	// A stranger learns nothing about the workspace, and writes nothing into it. Only `forbidden` says that
+	// Guild knows the caller here. Every other refusal can come before Guild looks at who asks.
+	if code != ErrorCode::Forbidden && !has_a_place(&mut cx).await? {
 		return Ok(());
 	}
 	record(&mut cx, AuditOutcome::Denied).await?;
