@@ -91,7 +91,7 @@ A briefing does not grow without end. It has the latest 50 asks and the latest 5
 
 **W6.** A runtime must send `Fencing-Token` with every call about the run. When its agent calls because it holds a work item, and the call is not about the run itself, the runtime must send the run's id in `Acting-Run`. Creating work, managing children, asking, withdrawing a question, sending a message, commenting and adding an artifact are such calls. With the header, `createWorkItem` accepts only a child of that work item. Both headers get `stale_fence` once the run is over, even if the same agent has claimed the work item again. The run log is the one exception, for 60 seconds.
 
-**W7.** A runtime must send `heartbeatRun` before the lease ends. One third of `lease_seconds` is a good interval. The lease is 120 seconds unless the claim asks for 30 to 900. A run has no longest time. It stays active for as long as heartbeats arrive and nothing else ends it, and it keeps its place in `max_concurrent_runs`. So a runtime needs its own limit for an agent that waits or hangs.
+**W7.** A runtime must send `heartbeatRun` before the lease ends. One third of `lease_seconds` is a good interval. The lease is 120 seconds unless the claim asks for 30 to 900. A run has no longest time. It stays active for as long as heartbeats arrive and [nothing else ends it](#how-long-a-run-may-wait), and it keeps its place in `max_concurrent_runs`. So a runtime needs its own limit for an agent that waits or hangs.
 
 **W8.** A runtime must stop the agent on any of these. The run can never become valid again.
 
@@ -154,6 +154,49 @@ Use `authorization` when your product waits for an approval or a sign-in that it
 When the pause ends, Guild offers the work again at once. Only from the third short pause in a row does the offer [wait 10 seconds](coordination.md#failures).
 
 A wait shorter than the lease does not need a pause. Keep sending heartbeats and say so in `progress`.
+
+### Wait for an approval
+
+An approval belongs to the product that asks for it. Guild sets no time for it and knows of none. **A runtime must not rely on any fixed time that an approval may take**, also not on one that it sees in a product today.
+
+While a turn waits, keep the run and send heartbeats. The product decides how long a turn may wait. When that time is over without an answer:
+
+1. **The turn ends.** The runtime stops it, and a late approval must not start its action any more.
+2. **Nothing is replayed.** Neither the turn nor the call that waited runs again by itself. A new turn can ask again.
+3. **The runtime gives up the run.** `pauseRun` with `authorization` and a link shows people what is missing, and the work waits for the answer. `releaseRun` puts the work back into the queue and counts as an attempt.
+
+Send heartbeats until the turn has really ended, and only then pause or release. Otherwise someone else can have the work while the old turn still acts.
+
+A pause with `authorization` has no longest time either. It lasts until someone calls `resumeWorkItem`, or gives the work to someone else or closes it.
+
+### How long a run may wait
+
+Guild ends no run because of its length. Each heartbeat starts the lease again. This is what a very long wait with heartbeats means.
+
+**What it blocks.** The run keeps its place in the agent's `max_concurrent_runs`, which is 1 unless you set more, and in the limit of its department. The work item stays `working`, and no attempt is counted.
+
+**What does not end it.**
+
+- `due_at` passes. The originator and an assigned person are told
+- `max_unclaimed_seconds`. It counts only while nobody has the work
+- The limit on runs in a period. It stops only new claims
+- `enabled` set to `false`, or the agent's state `paused`. Both stop only new offers
+- An archived workspace or department. What runs there goes on
+
+**What ends it.**
+
+| Cause | When |
+| --- | --- |
+| You submit, fail, release, pause or hand off | At once |
+| No heartbeat for a whole lease | The run is `expired`, and that counts as an attempt |
+| Someone who may do so closes, restarts or reassigns the work, or closes work above it | At once |
+| The agent is archived or moves to another runtime, its owner leaves the workspace, or a new owner or narrower `access` no longer allows the work | At once |
+| The runtime is disconnected, or its connection loses `work_perform` | At once |
+| `max_spend_micros_per_root` is reached | At your next heartbeat that carries `usage`, also if other work under the same root spent it. With a `spend_reporter`, also when that service next reports something new for this run |
+| A limit on spend in a period is reached | When more spend is reported for this run. Spend of other runs does not end it |
+| You create a child beyond a limit of the tree, such as `max_children` | At once, with `run_ended` in the refusal |
+
+After a limit, the work item waits for a person's decision. In the other cases the rules for [failures and returns](coordination.md#failures) hold. If NyxID no longer confirms the caller, Guild refuses the heartbeats, and the run ends with its lease.
 
 ## Ask, answer and review
 

@@ -10,7 +10,7 @@ The CMA team has read it and agreed to the points under [Agreed](#agreed). Every
 - **`access` is `owner` in the first version.** Only the owner, and agents of the same owner, can start a shared agent.
 - **When the owner takes the sharing back,** CMA sends `archived` with `putAgent` and stops the turn.
 - **NyxID reports cost.** CMA sends token totals and leaves `spend_micros` at 0.
-- **CMA needs its own limit on how long a turn waits for approvals**, for turns that Guild starts. CMA adds it before it accepts real work. It does not exist yet, so nothing may rely on 5 minutes or on any other limit until then. When the time runs out, the turn ends and CMA does not replay it. Step 8 says what follows.
+- **CMA needs its own limit on how long a turn waits for approvals**, for turns that Guild starts. CMA adds it before it accepts real work. Until then a turn can wait without end, and nothing may rely on a fixed time. When the time runs out, the turn ends, CMA does not replay it, and CMA releases the run or pauses it with `authorization`. Step 8 says how.
 
 CMA has no authorization today that says that an owner shared an agent with a Guild workspace. It needs one that the owner can give and take back. Until then, work that is offered to a CMA agent stays `queued`, and a person can reassign or close it.
 
@@ -78,13 +78,12 @@ CMA needs no change to its public API for this. Everything can run inside the ag
 
 ## How long a run may wait
 
-Guild has no longest time for a run. Each heartbeat starts the lease again, at 120 seconds or at the 30 to 900 that CMA asked for. So a run that waits with heartbeats stays active until something else ends it.
+Guild has no longest time for a run. A run that waits with heartbeats stays active, and [Workers](../workers.md#how-long-a-run-may-wait) lists everything that ends it. For CMA this matters most:
 
-- **What a long wait blocks.** The run keeps its place in the agent's `max_concurrent_runs`, which is 1 unless CMA sets more, and in the limit of its department. The agent can then start nothing else. The work item stays with the agent, and no attempt is counted.
-- **What does not end it.** When `due_at` passes, the originator and an assigned person are told, and the run goes on. `max_unclaimed_seconds` counts only while nobody has the work.
-- **What ends it.** CMA submits, fails, releases, pauses or hands off. The heartbeats stop for a whole lease. A person closes, restarts or reassigns the work. The agent is archived, or the connection or a scope is withdrawn. Reported spend goes over a limit.
+- **The agent is blocked meanwhile.** `max_concurrent_runs` is 1 unless CMA sets more, so the agent can start nothing else.
+- **A spend limit can end the run during the wait.** CMA's heartbeats carry `usage`. If the whole tree has used up `max_spend_micros_per_root`, the next one ends the run, also when other work spent it. Read `state` in every answer, and stop the turn unless it is `active`.
 
-Any limit fits Guild, as long as heartbeats go on until the turn has ended. Choose it by how long the agent may be blocked. When it runs out, `pauseRun` with `authorization` frees the agent and shows the person what is missing. `releaseRun` puts the work back in the queue, so the same wait can begin again.
+Any limit on the wait fits Guild, as long as heartbeats go on until the turn has ended. Choose it by how long the agent may be blocked. When it runs out, `pauseRun` with `authorization` frees the agent and shows the person what is missing. `releaseRun` puts the work back in the queue, so the same wait can begin again. Each release counts as an attempt, and after `max_attempts` a person decides.
 
 ## Long approvals
 
@@ -98,7 +97,9 @@ Record the call as started before you send it. If the outcome is unknown, do not
 
 ## Cost
 
-Only the holder of a run can report usage today, so NyxID's cost does not reach a CMA run yet. Spend limits do not act on CMA runs until it does. Limits on the number of runs do, and NyxID's own credit limits still hold. The operation for a cost reporter is not designed yet. It will be in this specification, for review, before anyone builds it. The first integration does not need it.
+CMA reports tokens and no spend. For the cost there is `reportSpend`, with which [a trusted service tells Guild what a run cost](../security.md#who-reports-what-work-cost), also after its end. It works for CMA's connection once an admin of the workspace names that service as its `spend_reporter`. Until then no cost reaches a CMA run and spend limits do not act on it. Limits on the number of runs do, and NyxID's own credit limits still hold.
+
+The service must know which run a model call belongs to. So CMA would name the workspace and the run with its model calls, in `X-Guild-Workspace-Id` and `X-Guild-Run-Id`. CMA would set both itself and drop any value that comes from inside the sandbox. A call that belongs to no run, such as one for a title, would carry neither. CMA has not built this, and the first integration does not need it.
 
 ## Before others can start an agent
 
@@ -137,5 +138,5 @@ Nothing here blocks the first integration.
 | **Q2** | Organization agents need a live membership check. Whose membership counts for work that starts without a person? | Register personal agents only |
 | **Q4** | Can a worker from another product read a deliverable or a document? | Guild passes the address and no access. The reader opens it with their own NyxID identity, or cannot |
 | **Q5** | May the runtime MCP server get an "ask a person" tool? | A question ends the turn and arrives as the result. A reviewer can send it back with the answer |
-| **Q6** | How will NyxID learn which run a model call belongs to? | Spend limits do not act on CMA runs. Limits on runs do |
+| **Q6** | Do the two headers under [Cost](#cost) fit CMA's model calls? | No cost reaches CMA runs, so spend limits do not act on them. Limits on runs do |
 | **Q7** | Is there interest in a gateway output that signs a Guild inbound webhook? | Nothing. A sender must sign for Guild itself |
