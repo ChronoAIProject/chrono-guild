@@ -16,6 +16,9 @@ pub enum InboxReason {
 	Overdue,
 	/// Nobody was asked to do the work item for `max_unclaimed_seconds`. For the originator, once.
 	Unrouted,
+	/// The work item was on offer to people of its department and to no agent, and nobody claimed it for
+	/// `max_unclaimed_seconds`. It stays on offer. For the originator, once.
+	Unclaimed,
 	/// A period limit or a limit on a root was used up. Sent once for each limit and period.
 	LimitReached,
 	/// A runtime's delivery was suspended. For admins.

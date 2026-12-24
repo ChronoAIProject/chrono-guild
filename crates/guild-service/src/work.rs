@@ -452,7 +452,7 @@ impl Cx<'_> {
 		if used_up.is_some() || self.is_spent(doc, spent).await? {
 			holds.push(Hold::Limit);
 		}
-		let mut switched_off = false;
+		let (mut switched_off, mut busy) = (false, false);
 		let mut candidates = vec![];
 		let full = match &doc.item.department_id {
 			Some(id) => self.is_full(id, &mut round.teams).await?,
@@ -480,6 +480,7 @@ impl Cx<'_> {
 					switched_off = !takers.busy;
 					holds.push(Hold::Capacity);
 				}
+				busy = takers.busy;
 				candidates = takers.candidates;
 			}
 			Some(Assignee::Member(id)) => candidates.push(Party::Member(id.clone())),
@@ -502,9 +503,15 @@ impl Cx<'_> {
 		let due = doc.wake_ms.is_some_and(|wake| wake <= now);
 		let unclaimed_after = i64::from(self.limits(&doc.item).await?.max_unclaimed_seconds.unwrap_or(u32::MAX)) * 1000;
 		let runs_out = agents_only && !candidates.is_empty() || switched_off && holds == [Hold::Capacity];
-		// Without a coordinator nobody is asked, so whoever wants the work has to hear that it waits.
-		let mut unheard = holds == [Hold::Unrouted] && led.is_none() && doc.route_ask.is_none() && !doc.unrouted_told;
-		let mut unclaimed_until = doc.offered_since_ms.unwrap_or(now) + unclaimed_after;
+		// Without a coordinator nobody is asked, so whoever wants the work has to hear that it waits. People in a
+		// department are not asked one by one either. An agent that is only busy still takes the work later.
+		let unrouted = holds == [Hold::Unrouted] && led.is_none() && doc.route_ask.is_none();
+		let to_people = open_to_people(&doc.item, &candidates) && !busy;
+		let mut unheard = unrouted && !doc.unrouted_told || to_people && !doc.unclaimed_told;
+		// Agents get their whole time, also if only people were asked before them.
+		let same = to_people == open_to_people(&doc.item, &doc.candidates);
+		let since = doc.offered_since_ms.filter(|_| same);
+		let mut unclaimed_until = since.unwrap_or(now) + unclaimed_after;
 		if (runs_out || unheard) && unclaimed_until <= now {
 			let outages = crate::outage::read(self).await?;
 			unclaimed_until += outages.total_ms() - doc.outages_before_ms;
@@ -513,24 +520,29 @@ impl Cx<'_> {
 				return self.send_back(doc, Back { declined_reason: None, unclaimed: true }).await;
 			}
 			if over {
-				(doc.unrouted_told, unheard) = (true, false);
+				unheard = false;
 				let notice = WorkItemNotice { work_item: Self::state_of(&doc.item) };
-				self.emit_about(doc, EventBody::WorkItemUnrouted(notice)).await?;
+				let notice = if to_people {
+					doc.unclaimed_told = true;
+					EventBody::WorkItemUnclaimed(notice)
+				} else {
+					doc.unrouted_told = true;
+					EventBody::WorkItemUnrouted(notice)
+				};
+				self.emit_about(doc, notice).await?;
 			}
 		}
 		let on_the_clock = runs_out || unheard;
 		let look_again = now + REPEAT_OFFER_MS.min(unclaimed_after);
-		// Nobody hears again of an offer because someone else can no longer take it.
-		let offer = !candidates.is_empty() && (candidates.iter().any(|c| !doc.candidates.contains(c)) || due);
+		// Nobody hears again of an offer because someone else can no longer take it. Only agents hear it repeated.
+		let offer = candidates.iter().any(|c| !doc.candidates.contains(c)) || due && agents > 0;
 		let changed = offer || doc.item.holds != holds || doc.candidates != candidates;
 		let wake = if holds.contains(&Hold::NotBefore) {
 			Some(not_before)
 		} else if let Some(used_up) = used_up {
 			used_up.until_ms
-		} else if candidates.is_empty() {
-			on_the_clock.then_some(if unclaimed_until > now { unclaimed_until } else { look_again })
 		} else if agents == 0 {
-			None
+			on_the_clock.then_some(if unclaimed_until > now { unclaimed_until } else { look_again })
 		} else {
 			let again = if offer { look_again } else { doc.wake_ms.unwrap_or(look_again) };
 			Some(if runs_out && unclaimed_until > now { unclaimed_until.min(again) } else { again })
@@ -544,13 +556,13 @@ impl Cx<'_> {
 		}
 		doc.wake_ms = wake;
 		doc.item.holds = holds;
-		if on_the_clock && doc.offered_since_ms.is_none() {
+		if on_the_clock && since.is_none() {
 			doc.outages_before_ms = match round.outages_ms {
 				Some(total) => total,
 				None => *round.outages_ms.insert(crate::outage::read(self).await?.total_ms()),
 			};
 		}
-		doc.offered_since_ms = if on_the_clock { doc.offered_since_ms.or(Some(now)) } else { None };
+		doc.offered_since_ms = if on_the_clock { since.or(Some(now)) } else { None };
 		doc.involved.extend(candidates.iter().map(|c| party_id(c).to_owned()));
 		doc.candidates = candidates.clone();
 		if offer {
@@ -865,6 +877,7 @@ impl Cx<'_> {
 			wake_ms: None,
 			offered_since_ms: None,
 			unrouted_told: false,
+			unclaimed_told: false,
 			outages_before_ms: 0,
 			paused_run: None,
 			paused_ms: 0,
@@ -1034,6 +1047,13 @@ impl Cx<'_> {
 		self.end_run(&mut doc, RunState::Expired, |_| {}).await?;
 		self.again(&mut doc, Cause::LeaseExpired, true, None).await
 	}
+}
+
+/// Whether it is on offer to people of its department and to no agent.
+fn open_to_people(item: &WorkItem, candidates: &[Party]) -> bool {
+	matches!(item.assignee, Some(Assignee::Department(_)))
+		&& !candidates.is_empty()
+		&& candidates.iter().all(|candidate| matches!(candidate, Party::Member(_)))
 }
 
 pub fn passes(doc: &ItemDoc, reason: StopReason) -> u32 {

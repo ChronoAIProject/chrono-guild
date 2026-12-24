@@ -6,8 +6,16 @@ use futures_util::future::join_all;
 use guild_client::{
 	Client, Error, Held,
 	contract::{
-		ask::*, common::*, error::ErrorCode, event::EventBody, inbox::AuditOutcome, lifecycle::Status,
-		operation::EventQuery, org::*, runtime::*, work::*,
+		ask::*,
+		common::*,
+		error::ErrorCode,
+		event::EventBody,
+		inbox::{AuditOutcome, InboxQuery, InboxReason},
+		lifecycle::Status,
+		operation::EventQuery,
+		org::*,
+		runtime::*,
+		work::*,
 	},
 };
 use support::*;
@@ -505,6 +513,98 @@ async fn work_that_a_department_cannot_do_reaches_a_person() -> Outcome {
 	alice.update_department(id, &research.id, research.revision, &archive, &random()).await?;
 	assert_eq!(stopped(&office, &next).await?, StopReason::AssigneeGone);
 	assert_eq!(read(&office, &running).await?.status, Status::Working);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_originator_hears_once_that_no_person_took_the_work_of_a_department() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2, 1).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let role = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let member = alice.put_member(id, "bob", &role).await?;
+	let him = Party::Member(member.id.clone());
+	let bob = client(&guild.url, "dev-person-bob");
+	let state = |state| move |agent: &mut PutAgent| agent.state = Some(state);
+	register(&office, "w0", "alice", state(AgentState::Paused)).await?;
+	let people = founded(&office, &team("People", vec![agent(&office, 0), him.clone()])).await?;
+	let mixed = founded(&office, &team("Mixed", vec![agent(&office, 1), him.clone()])).await?;
+
+	let limits = Limits { max_unclaimed_seconds: Some(60), ..Default::default() };
+	let wanted = |department| {
+		let limits = limits.clone();
+		move |task: &mut CreateWorkItem| (task.assignee, task.limits) = (given(department), limits)
+	};
+	let started = std::time::Instant::now();
+	let waits = create(&office, alice, wanted(&people)).await?;
+	assert_eq!(offers(&office, &waits).await?, [vec![him.clone()]]);
+	let other = create(&office, alice, wanted(&people)).await?;
+	// An agent can take this one.
+	let shared = create(&office, alice, wanted(&mixed)).await?;
+	assert_eq!(offers(&office, &shared).await?[0].len(), 2);
+	let direct = create(&office, alice, |task| {
+		(task.assignee, task.limits) = (Some(Assignee::Member(member.id.clone())), limits.clone());
+	});
+	let direct = direct.await?;
+	let told = async || {
+		let events = alice.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
+		let events = events.into_iter().filter(|event| matches!(event.body, EventBody::WorkItemUnclaimed(_)));
+		let events: Vec<_> = events.map(|event| event.subject).collect();
+		Outcome::Ok(events)
+	};
+	let entries = async || {
+		let entries = alice.list_inbox(&InboxQuery { limit: Some(200), ..Default::default() }).await?.items;
+		let entries = entries.into_iter().filter(|entry| entry.reason == InboxReason::Unclaimed);
+		Outcome::Ok(entries.filter_map(|entry| entry.work_item_id).map(|id| id.to_string()).collect::<Vec<_>>())
+	};
+	let stored = async |item: &WorkItem| {
+		let docs = guild.all("work_items").await?;
+		Outcome::Ok(docs.into_iter().find(|doc| doc["item"]["id"] == item.id.as_str()).ok_or("it is not stored")?)
+	};
+	let age = async |item: &WorkItem| {
+		guild.edit("work_items", &format!("{id}/{}", item.id), |doc| doc["offered_since_ms"] = 1.into()).await
+	};
+	assert!(stored(&shared).await?["offered_since_ms"].is_null(), "an agent can take it");
+	assert!(stored(&direct).await?["offered_since_ms"].is_null(), "a person who was given the work was told");
+
+	// An agent that comes in place of the people gets its whole time.
+	let fresh = founded(&office, &team("Fresh", vec![agent(&office, 0), him.clone()])).await?;
+	let passed_on = create(&office, alice, wanted(&fresh)).await?;
+	age(&passed_on).await?;
+	let instead = UpdateDepartment {
+		leader: Some(agent(&office, 1)),
+		members: Some(vec![agent(&office, 1)]),
+		..Default::default()
+	};
+	alice.update_department(id, &fresh.id, fresh.revision, &instead, &random()).await?;
+	assert_eq!(offers(&office, &passed_on).await?, [vec![him.clone()], vec![agent(&office, 1)]]);
+	assert!(stored(&passed_on).await?["offered_since_ms"].as_i64() > Some(1));
+
+	// While an agent is only busy, the time does not run.
+	take(&office, 1, &shared).await?;
+	let queued = create(&office, alice, wanted(&mixed)).await?;
+	assert_eq!(offers(&office, &queued).await?, [vec![him.clone()]]);
+	assert!(stored(&queued).await?["offered_since_ms"].is_null());
+
+	tokio::time::sleep(std::time::Duration::from_secs(50).saturating_sub(started.elapsed())).await;
+	assert!(told().await?.is_empty(), "it is told too early");
+	until("the time is over", 40, async || Ok((entries().await?.len() >= 2).then_some(()))).await?;
+	let mut both = [waits.id.to_string(), other.id.to_string()];
+	both.sort();
+	for mut told in [told().await?, entries().await?] {
+		told.sort();
+		assert_eq!(told, both);
+	}
+
+	// It is on offer as before, and the offer is not repeated.
+	let now = read(&office, &waits).await?;
+	assert_eq!((now.status, now.holds.len(), now.returns, &now.assignee), (Status::Queued, 0, 0, &given(&people)));
+	assert_eq!(offers(&office, &waits).await?.len(), 1);
+	age(&waits).await?;
+	let urgent = UpdateWorkItem { priority: Some(Priority::Urgent), ..Default::default() };
+	alice.update_work_item(id, &waits.id, now.revision, &urgent, &random()).await?;
+	assert_eq!((told().await?.len(), entries().await?.len()), (2, 2), "it is told twice");
+	bob.claim_work_item(id, &waits.id, &claim(None), &random()).await?;
 	guild.clean().await
 }
 

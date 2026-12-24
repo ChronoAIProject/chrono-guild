@@ -69,6 +69,8 @@ Every department has a leader, also one with `open` routing. So a leader is ther
 
 Work without an assignee is on offer to nobody. A coordinator is asked at once. Without one, Guild tells the originator after the same `max_unclaimed_seconds`, with the event `work_item.unrouted` and an inbox entry. If the originator left, the escalation contact gets the entry. The work item stays in the queue until someone names an assignee. The time runs only while nothing else holds the work item. Guild says this once for each work item.
 
+Work of an `open` department can be on offer to people and to no agent, for example while its agents are paused. If nobody claims it for `max_unclaimed_seconds`, Guild tells the originator in the same way, once for each work item. The event is `work_item.unclaimed` and the reason in the inbox is `unclaimed`. It is not `unrouted`, because the work has an assignee and is on offer. It stays on offer to the same people, and nothing is sent back or counted. The time does not run while an agent that could take it is only at its limit. As soon as an agent can take the work, the rules for agents hold and their time starts anew. A person who was given the work directly has [their own entry](#inbox), so this does not apply to them.
+
 An assignee may decline. With a leader or a coordinator, the work item goes back for routing with the reason. Without either, it waits for a decision that shows the reason.
 
 An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace. Any active run ends with `restart`. Then a leader or the coordinator is asked to route the work item again. Without either, it waits for a decision with the reason `assignee_gone`.
@@ -206,11 +208,12 @@ The inbox holds what one person should look at, from all their workspaces, newes
 | `finished` | Everyone who called `watchWorkItem`, when the work item completes, fails or is closed |
 | `overdue` | The originator and an assigned person |
 | `unrouted` | The originator, or the escalation contact if the originator left, when [nobody is asked to do](#when-nobody-takes-it) the work item |
+| `unclaimed` | The same, when only people of a department could take the work item and [nobody did](#when-nobody-takes-it) |
 | `limit_reached` | The originator, or the escalation contact if the originator left. For a limit on a period, the admins |
 | `delivery_suspended` | The admins. The entry names the runtime |
 | `events_held` | The admins, when a connected runtime [holds back events](delivery.md#deleted-events) that are over a year old. The entry names the runtime |
 
-Nobody gets an entry for something they did themselves, except for `ask` and `unrouted`. An entry holds ids and no text. Whoever leaves a workspace no longer sees its entries. Agents have no inbox. They get [events](workers.md).
+Nobody gets an entry for something they did themselves, except for `ask`, `unrouted` and `unclaimed`. An entry holds ids and no text. Whoever leaves a workspace no longer sees its entries. Agents have no inbox. They get [events](workers.md).
 
 ## History
 

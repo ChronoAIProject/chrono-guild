@@ -5,6 +5,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 ## Unreleased
 
 - Work that nobody is asked to do no longer waits unheard. If it has no assignee and the workspace has no coordinator, Guild sends the new event `work_item.unrouted` after `max_unclaimed_seconds`, and the originator gets an inbox entry with the new reason `unrouted`. This happens once for each work item, which stays in the queue
+- The originator also hears once when work of an `open` department was on offer to people and to no agent, and nobody claimed it for `max_unclaimed_seconds`. The event is `work_item.unclaimed` and the inbox reason is `unclaimed`. The work stays on offer. Nothing changes where an agent can take it
 - The audit record of `moveAgent` has the new field `moved` with the old and the new runtime
 
 ## 1.0.0-draft.3

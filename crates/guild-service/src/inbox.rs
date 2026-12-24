@@ -62,6 +62,10 @@ impl Cx<'_> {
 				let item = &notice.work_item;
 				self.tell_originator(&item.originator, InboxReason::Unrouted, on(&item.id)).await
 			}
+			EventBody::WorkItemUnclaimed(notice) => {
+				let item = &notice.work_item;
+				self.tell_originator(&item.originator, InboxReason::Unclaimed, on(&item.id)).await
+			}
 			EventBody::CommentCreated(comment) => {
 				for id in &comment.mentions {
 					self.tell(id, InboxReason::Mentioned, on(&comment.work_item_id)).await?;
@@ -122,9 +126,11 @@ impl Cx<'_> {
 	}
 
 	/// Nobody hears of what they did themselves, except of an ask, which they still have to answer. That work
-	/// waits for someone to be named is nobody's doing, and any request can be the one that finds out.
+	/// waits for someone is nobody's doing, and any request can be the one that finds out.
 	async fn tell(&mut self, id: &MemberId, reason: InboxReason, about: About) -> Result<(), Fault> {
-		if !matches!(reason, InboxReason::Ask | InboxReason::Unrouted) && self.actor == Actor::Member(id.clone()) {
+		if !matches!(reason, InboxReason::Ask | InboxReason::Unrouted | InboxReason::Unclaimed)
+			&& self.actor == Actor::Member(id.clone())
+		{
 			return Ok(());
 		}
 		let Some(member) = self.member(id).await?.filter(|member| member.active) else { return Ok(()) };

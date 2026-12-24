@@ -9505,6 +9505,7 @@
                 "work_item.moved",
                 "work_item.overdue",
                 "work_item.unrouted",
+                "work_item.unclaimed",
                 "work_item.blockers_changed",
                 "run.progressed",
                 "ask.created",
@@ -9680,6 +9681,7 @@
                 "work_item.moved",
                 "work_item.overdue",
                 "work_item.unrouted",
+                "work_item.unclaimed",
                 "work_item.blockers_changed",
                 "run.progressed",
                 "ask.created",
@@ -11178,6 +11180,11 @@
           },
           {
             "type": "string",
+            "const": "unclaimed",
+            "description": "The work item was on offer to people of its department and to no agent, and nobody claimed it for\n`max_unclaimed_seconds`. It stays on offer. For the originator, once."
+          },
+          {
+            "type": "string",
             "const": "limit_reached",
             "description": "A period limit or a limit on a root was used up. Sent once for each limit and period."
           },
@@ -11426,7 +11433,7 @@
             ],
             "format": "uint32",
             "minimum": 60,
-            "description": "Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.\nAfter the same time, the originator is told of work that nobody was asked to do.",
+            "description": "Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.\nAfter the same time, the originator is told of work that nobody was asked to do, and of work of a\ndepartment that only people could take and nobody did.",
             "maximum": 604800
           },
           "max_runs_per_period": {
@@ -12875,7 +12882,7 @@
             ],
             "format": "uint32",
             "minimum": 60,
-            "description": "Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.\nAfter the same time, the originator is told of work that nobody was asked to do.",
+            "description": "Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.\nAfter the same time, the originator is told of work that nobody was asked to do, and of work of a\ndepartment that only people could take and nobody did.",
             "maximum": 604800
           },
           "max_runs_per_period": {
@@ -18612,6 +18619,74 @@
               },
               "dataschema": {
                 "const": "https://spec.chrono-ai.fun/coordination/v1/events/work_item.unrouted.json"
+              },
+              "workspaceid": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              },
+              "sequence": {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              "actortype": {
+                "$ref": "#/components/schemas/ActorType"
+              },
+              "actorid": {
+                "description": "Absent when `actortype` is `system`.",
+                "type": "string"
+              },
+              "traceparent": {
+                "description": "W3C Trace Context of the request that caused the event.",
+                "type": "string"
+              },
+              "data": {
+                "$ref": "#/components/schemas/WorkItemNotice"
+              }
+            },
+            "required": [
+              "specversion",
+              "id",
+              "source",
+              "type",
+              "subject",
+              "time",
+              "datacontenttype",
+              "dataschema",
+              "workspaceid",
+              "sequence",
+              "actortype",
+              "data"
+            ]
+          },
+          {
+            "title": "work_item.unclaimed",
+            "description": "For `max_unclaimed_seconds`, the work item was on offer to people of its department and to no agent, and nobody claimed it. It stays on offer. Sent once for each work item.",
+            "type": "object",
+            "properties": {
+              "specversion": {
+                "const": "1.0"
+              },
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "source": {
+                "description": "The workspace, as a path relative to the API root.",
+                "type": "string",
+                "pattern": "^/v1/workspaces/wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+              },
+              "type": {
+                "const": "work_item.unclaimed"
+              },
+              "subject": {
+                "description": "The id of the resource the event is about.",
+                "type": "string"
+              },
+              "time": {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              "datacontenttype": {
+                "const": "application/json"
+              },
+              "dataschema": {
+                "const": "https://spec.chrono-ai.fun/coordination/v1/events/work_item.unclaimed.json"
               },
               "workspaceid": {
                 "$ref": "#/components/schemas/WorkspaceId"
