@@ -13,7 +13,6 @@ use crate::{
 	erasure::ERASED,
 	fault::{Fault, not_found, refuse},
 	keys::Sealed,
-	nyxid::AGENT_KEYS,
 	org::{forbidden, next},
 	store::Query,
 	teams::{frozen, take},
@@ -207,7 +206,7 @@ pub async fn put_agent_key(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	{
 		return Err(Fault::field("key_id", "is not an id of a NyxID agent key"));
 	}
-	if AGENT_KEYS.iter().any(|start| id.starts_with(start)) {
+	if nyxid_client::is_agent_key(&id) {
 		return Err(Fault::field("key_id", "is the key itself. Send the id of the key, and replace this key"));
 	}
 	if doc.agent.external_id.starts_with(ERASED) {

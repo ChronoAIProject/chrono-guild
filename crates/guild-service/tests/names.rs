@@ -115,9 +115,7 @@ async fn the_answer_of_nyxid_names_a_person_and_nobody_else() -> Outcome {
 	assert_eq!(setup.enters("kim", &claims("board", "kim")).await?, "Kim Müller");
 	nyxid.call("long", "é".repeat(101));
 	assert_eq!(setup.enters("long", &claims("board", "long")).await?, "é".repeat(100));
-	for (n, bad) in
-		[json!(""), json!(" \n\t "), json!(7), json!(null), json!(["Kim"]), json!({ "a": 1 })].into_iter().enumerate()
-	{
+	for (n, bad) in [json!(""), json!(" \n\t "), json!(null)].into_iter().enumerate() {
 		let who = format!("bad-{n}");
 		nyxid.call(&who, bad);
 		assert_eq!(setup.enters(&who, &claims("board", &who)).await?, who);

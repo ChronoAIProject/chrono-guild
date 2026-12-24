@@ -379,8 +379,8 @@ async fn only_events_that_nyxid_signed_just_now_clear_anything() -> Outcome {
 	for answer in &answers {
 		println!("  {answer:?}");
 	}
-	// A kind that Guild does not know is accepted and stores nothing, and a field that it does not know
-	// changes nothing. The same event a second time is accepted and stores nothing.
+	// A kind that Guild does not know clears everything, and a field that it does not know changes nothing.
+	// The same event a second time is accepted and stores nothing.
 	let expected = [
 		(401, 0),
 		(401, 0),
@@ -389,11 +389,11 @@ async fn only_events_that_nyxid_signed_just_now_clear_anything() -> Outcome {
 		(401, 0),
 		(401, 0),
 		(400, 0),
-		(204, 0),
 		(204, 1),
 		(204, 2),
 		(204, 3),
-		(204, 3),
+		(204, 4),
+		(204, 4),
 	];
 	let got: Vec<(u16, usize)> = answers.iter().map(|(_, status, stored)| (*status, *stored)).collect();
 	assert_eq!(got, expected);

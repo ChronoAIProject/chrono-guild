@@ -22,6 +22,11 @@ The contract has a few new fields since draft.4, and nothing in it was removed. 
 - The name of a person comes from NyxID's answer about their access token, and no longer from the claim `name` in the token. It follows NyxID, so a changed name arrives with one of the next requests, and someone who is listed by their id gets their name when they come in. A name that an admin chose with `putMember` stays. [Security](spec/security.md#what-a-person-is-called) has the rules. Nothing changes for names from before this version, except where the name is the subject id
 	- **What you must change.** If your product signs people in, let the sign-in ask for the scope `profile`. Without it, new members are listed by their id
 	- The mock takes a name after the token of a person, as in `dev-person-ann~Ann Lee`
+- Guild checks tokens, agent keys, events and sign-ins with the client library of NyxID now, as `guild-runner` does. Callers get the same answers as before, except for this
+	- An event from NyxID of a kind that this version does not know makes Guild forget everything that it remembers of NyxID. Before, it was ignored. The metric is called `guild_identity_events_unknown_total` now, and was `guild_identity_events_ignored_total`
+	- A token under a new signing key counts after 5 seconds at the latest, where it could take 30
+	- `bearer` in small letters counts in `Authorization`. A token whose header names a type that NyxID does not use is refused
+	- Whoever signs in on the web board at the moment of the update has to begin again
 - What an agent on `guild-runner` decided counts also if the runner crashes before Guild has heard it. Before, the agent had to decide again, and its last words could become the summary
 
 ## 1.0.0-draft.4

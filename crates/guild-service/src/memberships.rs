@@ -12,13 +12,12 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use axum::body::Bytes;
 use guild_contract::{
 	error::ErrorCode,
 	org::{OrganizationRole, Role},
 };
 use guild_valkey::{Answers, Place};
-use reqwest::StatusCode;
+use nyxid_client::{Client, Error, NyxId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -40,11 +39,11 @@ const NO_ROLE_LIVES: Duration = Duration::from_secs(5);
 /// How long an answer waits in memory for the transaction that needs it.
 const CARRIED: Duration = Duration::from_secs(2);
 const CHECKS_AT_ONCE: usize = 100;
-/// It has the form of an id, so that NyxID can read the question.
+/// It has the form of an id, and nobody has it.
 const NOBODY: &str = "00000000-0000-0000-0000-000000000000";
 const QUESTIONS_AT_ONCE: usize = 4;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Check {
 	pub organization_id: String,
 	pub subject: String,
@@ -52,6 +51,14 @@ pub struct Check {
 
 /// None if NyxID knows no such membership.
 pub type Held = Option<OrganizationRole>;
+
+pub fn role(said: nyxid_client::Role) -> OrganizationRole {
+	match said {
+		nyxid_client::Role::Admin => OrganizationRole::Admin,
+		nyxid_client::Role::Member => OrganizationRole::Member,
+		nyxid_client::Role::Viewer => OrganizationRole::Viewer,
+	}
+}
 
 /// The highest role in Guild that someone with this role in the organization can have. None is no access.
 pub fn highest(held: Held) -> Option<Role> {
@@ -100,6 +107,15 @@ pub enum Missing {
 	Unapproved,
 }
 
+impl From<Error> for Missing {
+	fn from(error: Error) -> Self {
+		match error {
+			Error::Misconfigured => Self::Unapproved,
+			Error::Unavailable | Error::Refused(_) => Self::Silent,
+		}
+	}
+}
+
 impl From<Missing> for Fault {
 	fn from(_: Missing) -> Self {
 		refuse(ErrorCode::IdentityUnavailable, "NyxID does not say who belongs to the organization. Try again.")
@@ -135,13 +151,8 @@ pub struct Memberships {
 }
 
 impl Memberships {
-	pub fn new(
-		url: String,
-		(client_id, client_secret): (String, String),
-		http: reqwest::Client,
-		answers: Option<Answers>,
-	) -> Self {
-		Self::of(Way::NyxId { url, client_id, client_secret, http }, Source::Unread, answers)
+	pub fn new(nyxid: NyxId, client: Client, answers: Option<Answers>) -> Self {
+		Self::of(Way::NyxId(nyxid, client), Source::Unread, answers)
 	}
 
 	fn of(way: Way, source: Source, answers: Option<Answers>) -> Self {
@@ -191,8 +202,7 @@ impl Memberships {
 	pub async fn learn_people(&self, people: &BTreeSet<String>) -> Result<(), Missing> {
 		let asked = Instant::now();
 		for some in people.iter().collect::<Vec<_>>().chunks(CHECKS_AT_ONCE) {
-			let said = tokio::time::timeout(QUESTION, self.asker.about_people(some));
-			let said = said.await.unwrap_or(Err(Missing::Silent))?;
+			let said = self.asker.about_people(some).await?;
 			let mut known = self.people.lock().expect("no holder panics");
 			known.retain(|_, (_, asked)| asked.elapsed() < CARRIED + QUESTION);
 			known.extend(some.iter().zip(said).map(|(subject, yes)| ((*subject).clone(), (yes, asked))));
@@ -295,12 +305,7 @@ type Answered = Result<Said, Missing>;
 
 /// Who answers.
 enum Way {
-	NyxId {
-		url: String,
-		client_id: String,
-		client_secret: String,
-		http: reqwest::Client,
-	},
+	NyxId(NyxId, Client),
 	/// Whatever a developer said. For the local mock and for tests.
 	#[cfg(feature = "mock")]
 	Local(Mutex<BTreeMap<Check, OrganizationRole>>),
@@ -391,7 +396,7 @@ impl Asker {
 				batch
 			};
 			let checks: Vec<&Check> = batch.keys().collect();
-			let said = tokio::time::timeout(QUESTION, self.question(&checks)).await.unwrap_or(Err(Missing::Silent));
+			let said = self.question(&checks).await;
 			self.heard(said.as_ref().err() == Some(&Missing::Silent));
 			let result = match &said {
 				Ok(_) => "answered",
@@ -426,82 +431,33 @@ impl Asker {
 
 	/// The answers are in the order of the checks.
 	async fn question(&self, checks: &[&Check]) -> Result<Vec<Held>, Missing> {
-		#[derive(Deserialize)]
-		struct Membership {
-			organization_id: String,
-			subject: String,
-			/// A field that is missing is no answer, and not a role that is missing.
-			#[serde(deserialize_with = "Option::deserialize")]
-			role: Held,
-		}
-		#[derive(Deserialize)]
-		struct Reply {
-			memberships: Vec<Membership>,
-		}
-		#[cfg(feature = "mock")]
-		if let Way::Local(all) = &self.way {
-			let all = all.lock().expect("no holder panics");
-			return Ok(checks.iter().map(|check| all.get(*check).copied()).collect());
-		}
-		let said = match self.post(&serde_json::json!({ "checks": checks })).await? {
-			(StatusCode::OK, bytes) => {
-				serde_json::from_slice::<Reply>(&bytes).map_err(|_| Missing::Silent)?.memberships
+		match &self.way {
+			Way::NyxId(nyxid, client) => {
+				let ask = |check: &&Check| nyxid_client::Check {
+					organization_id: check.organization_id.clone(),
+					subject: check.subject.clone(),
+				};
+				let said = nyxid.memberships(client, &checks.iter().map(ask).collect::<Vec<_>>()).await?;
+				Ok(said.into_iter().map(|held| held.map(role)).collect())
 			}
-			_ => return Err(Missing::Silent),
-		};
-		let same = said.len() == checks.len()
-			&& said.iter().zip(checks).all(|(m, c)| m.organization_id == c.organization_id && m.subject == c.subject);
-		if !same {
-			tracing::error!("NyxID answered other membership checks than it was asked");
-			return Err(Missing::Silent);
+			#[cfg(feature = "mock")]
+			Way::Local(all) => {
+				let all = all.lock().expect("no holder panics");
+				Ok(checks.iter().map(|check| all.get(*check).copied()).collect())
+			}
 		}
-		// A role that this version does not know gives nothing.
-		Ok(said.into_iter().map(|m| m.role.filter(|role| *role != OrganizationRole::Unknown)).collect())
 	}
 
 	/// The answers are in the order of the people.
 	async fn about_people(&self, people: &[&String]) -> Result<Vec<bool>, Missing> {
-		#[derive(Deserialize)]
-		struct Person {
-			subject: String,
-			active: bool,
-		}
-		#[derive(Deserialize)]
-		struct Reply {
-			people: Option<Vec<Person>>,
-		}
-		#[cfg(feature = "mock")]
-		if matches!(self.way, Way::Local(_)) {
-			return Ok(vec![true; people.len()]);
-		}
-		let said = match self.post(&serde_json::json!({ "checks": [], "people": people })).await? {
-			(StatusCode::OK, bytes) => serde_json::from_slice::<Reply>(&bytes).map_err(|_| Missing::Silent)?.people,
-			// A version that knows only the other question.
-			(StatusCode::BAD_REQUEST, _) => None,
-			_ => return Err(Missing::Silent),
-		};
-		let said = said.ok_or(Missing::Unapproved)?;
-		if said.len() != people.len() || said.iter().zip(people).any(|(person, asked)| person.subject != **asked) {
-			tracing::error!("NyxID answered about other people than it was asked");
-			return Err(Missing::Silent);
-		}
-		Ok(said.into_iter().map(|person| person.active).collect())
-	}
-
-	async fn post(&self, question: &serde_json::Value) -> Result<(StatusCode, Bytes), Missing> {
-		let (url, client_id, client_secret, http) = match &self.way {
-			Way::NyxId { url, client_id, client_secret, http } => (url, client_id, client_secret, http),
+		match &self.way {
+			Way::NyxId(nyxid, client) => {
+				let people: Vec<&str> = people.iter().map(|subject| subject.as_str()).collect();
+				Ok(nyxid.can_sign_in(client, &people).await?)
+			}
 			#[cfg(feature = "mock")]
-			Way::Local(_) => return Err(Missing::Unapproved),
-		};
-		let request = http.post(format!("{url}/oauth/organization-memberships"));
-		let request = request.basic_auth(client_id, Some(client_secret)).header("content-type", "application/json");
-		let response = request.body(question.to_string()).send().await.map_err(|_| Missing::Silent)?;
-		let status = response.status();
-		if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
-			return Err(Missing::Unapproved);
+			Way::Local(_) => Ok(vec![true; people.len()]),
 		}
-		Ok((status, response.bytes().await.map_err(|_| Missing::Silent)?))
 	}
 }
 

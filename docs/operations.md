@@ -76,7 +76,7 @@ Guild's own roles, scopes and settings are not cached. Each request reads them f
 
 An assertion from the NyxID proxy is checked on every request and never cached. It proves who the subject is and carries its own short expiry.
 
-Refusals are not cached. An unknown key id makes a replica ask for the keys again, at most every 30 seconds.
+Refusals are not cached. An unknown key id makes a replica ask for the keys again, at most every 5 seconds.
 
 ### How a clear works
 
@@ -93,7 +93,7 @@ Token entries use the SHA-256 of the token as the key. A user's entries and gene
 
 ### Where clears come from
 
-- **NyxID.** `receiveIdentityEvent` checks the signature, clears Valkey, stores the clear in MongoDB and answers. Every replica looks for unfinished clears in MongoDB once a second and does them in Valkey, 100 at a time. This is not split by shards and needs no lock in Valkey. So a replica that lost only its own way to Valkey cannot hold up a clear. A late event only clears again, and a repeated one changes nothing. An event of an unknown kind is answered with `204` and counted, and unknown fields are ignored. Guild never reads a role or status from it.
+- **NyxID.** `receiveIdentityEvent` checks the signature, clears Valkey, stores the clear in MongoDB and answers. Every replica looks for unfinished clears in MongoDB once a second and does them in Valkey, 100 at a time. This is not split by shards and needs no lock in Valkey. So a replica that lost only its own way to Valkey cannot hold up a clear. A late event only clears again, and a repeated one changes nothing. An event of an unknown kind clears everything and is counted, because nobody knows what it is about. Unknown fields are ignored. Guild never reads a role or status from an event.
 - **An operator.** `clearIdentity` takes the same path and writes an audit record.
 
 ### When NyxID or Valkey is down
@@ -236,7 +236,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_cache_requests_total`, by cache and result | Hits and misses of remembered sign-ins |
 | `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer |
 | `guild_board_sign_ins_total`, by result | Sign-ins on the web board. `refused` rises when the settings of its NyxID client are wrong |
-| `guild_identity_events_ignored_total` | Events from NyxID of a kind that this version does not know |
+| `guild_identity_events_unknown_total` | Events from NyxID of a kind that this version does not know. Each one clears everything, so update Guild when it rises |
 | `guild_identity_clear_seconds` | How long a clear took from the order to this replica |
 | `guild_key_service_calls_total`, by call and result | Calls to the cloud key service |
 | `guild_older_keys_needed` | 1 while a stored value or data key needs a key other than the current one |

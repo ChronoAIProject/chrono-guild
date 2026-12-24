@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use guild_contract::{
 	error::ErrorCode,
-	identity::{ClearIdentity, IdentityChange, IdentityEvent},
-	signing::TOLERANCE_SECONDS,
+	identity::{ClearIdentity, Subject},
 };
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
+use nyxid_client::{
+	Secret,
+	events::{self, Change, EventError},
+};
 
 use crate::{
 	app::Shared,
@@ -22,56 +23,41 @@ use crate::{
 
 pub async fn receive_identity_event(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let refused = || refuse(ErrorCode::SignatureInvalid, "The signature or timestamp did not verify.");
-	let secret = cx.app.identity_secret.as_deref().ok_or_else(refused)?;
-	let timestamp = cx.header("x-nyxid-timestamp").ok_or_else(refused)?;
-	let signature = cx.header("x-nyxid-signature").and_then(|s| s.strip_prefix("sha256=")).ok_or_else(refused)?;
-	let sent: i64 = timestamp.parse().map_err(|_| refused())?;
-	if cx.now.as_second().abs_diff(sent) > TOLERANCE_SECONDS as u64 {
-		return Err(refused());
-	}
-	let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(Fault::internal)?;
-	mac.update(timestamp.as_bytes());
-	mac.update(b".");
-	mac.update(&cx.call().body);
-	mac.verify_slice(&unhex(signature).ok_or_else(refused)?).map_err(|_| refused())?;
-	#[derive(serde::Deserialize)]
-	struct Kind {
-		event_type: String,
-	}
-	// NyxID may add fields and kinds later. A refusal would lose an event that Guild understands, and
-	// NyxID would repeat one that it does not.
-	let body: &[u8] = &cx.call().body;
-	let malformed = |error: serde_json::Error| Fault::field("", error.to_string());
-	let kind: Kind = serde_json::from_slice(body).map_err(malformed)?;
-	if !IdentityChange::KINDS.contains(&kind.event_type.as_str()) {
-		metrics::counter!("guild_identity_events_ignored_total").increment(1);
-		tracing::warn!("NyxID sent an event of a kind that this version does not know");
-		return Ok(Reply::empty());
-	}
-	let event: IdentityEvent = serde_json::from_slice(body).map_err(malformed)?;
-	if event.event_id.is_empty() || event.event_id.len() > 128 {
+	let secret = Secret::new(cx.app.identity_secret.as_deref().ok_or_else(refused)?);
+	let event = events::read(&secret, &cx.call().headers, &cx.call().body).map_err(|error| match error {
+		EventError::Signature => refused(),
+		EventError::Malformed => Fault::field(
+			"",
+			"is not an event of NyxID. `event_id` must equal `X-NyxID-Delivery-Id`, and `data` must have the ids that \
+			 this `event_type` needs",
+		),
+	})?;
+	if event.id.len() > 128 {
 		return Err(Fault::field("event_id", "is 1 to 128 characters"));
 	}
-	if cx.header("x-nyxid-delivery-id") != Some(event.event_id.as_str()) {
-		return Err(Fault::field("X-NyxID-Delivery-Id", "must equal `event_id`"));
-	}
 	let clear = match event.change {
-		IdentityChange::SessionRevoked { user_id, .. }
-		| IdentityChange::TokensRevoked { user_id }
-		| IdentityChange::UserDisabled { user_id }
-		| IdentityChange::ConsentRevoked { user_id, .. }
-		| IdentityChange::AgentKeyRevoked { user_id, .. }
-		| IdentityChange::AgentKeyRotated { user_id, .. }
-		| IdentityChange::MemberRemoved { user_id, .. }
-		| IdentityChange::MemberRoleChanged { user_id, .. } => ClearIdentity::User(user_id),
-		IdentityChange::OrganizationDeleted { organization_id } => ClearIdentity::Organization(organization_id),
-		IdentityChange::SigningKeysChanged {} => ClearIdentity::Everything,
+		Change::SessionRevoked { user }
+		| Change::TokensRevoked { user }
+		| Change::UserDisabled { user }
+		| Change::ConsentRevoked { user, .. }
+		| Change::AgentKeyEnded { user, .. }
+		| Change::MembershipChanged { user, .. } => ClearIdentity::User(Subject(user)),
+		Change::OrganizationDeleted { organization } => ClearIdentity::Organization(Subject(organization)),
+		Change::SigningKeysChanged => ClearIdentity::Everything,
+		// Nobody knows what it is about, so nothing that Guild remembers is safe from it.
+		_ => {
+			metrics::counter!("guild_identity_events_unknown_total").increment(1);
+			tracing::warn!(
+				"NyxID sent an event of a kind that this version does not know, so Guild forgets everything"
+			);
+			ClearIdentity::Everything
+		}
 	};
 	// Also when the database is away. Then NyxID hears of an error and sends the event again.
 	if let Some(nyxid) = cx.app.identity.nyxid() {
 		forget(nyxid, &clear).await;
 	}
-	order(cx, format!("event/{}", event.event_id), clear).await
+	order(cx, format!("event/{}", event.id), clear).await
 }
 
 pub async fn clear_identity(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -158,11 +144,4 @@ async fn clear_some(app: &Shared, nyxid: &crate::nyxid::NyxId) -> Result<bool, F
 	// If another replica was faster, the next look finds what is left.
 	cx.commit().await?;
 	Ok(more)
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-	if !text.len().is_multiple_of(2) || !text.is_ascii() {
-		return None;
-	}
-	(0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }

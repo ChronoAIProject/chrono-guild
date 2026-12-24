@@ -1285,7 +1285,7 @@ async fn a_person_signs_in_once_and_the_runner_stays_signed_in() -> Outcome {
 	setup.says("nobody is signed in. Run `guild-runner sign-in --settings ").await?;
 	let (page, said) = setup.sign_in(&nyxid, "alice").await?;
 	assert_eq!(page, "You are signed in. You can close this page.");
-	assert!(said.contains("Someone who signed in") && said.contains("`alice`"), "{said}");
+	assert!(said.contains("Alice") && said.contains("`alice`"), "{said}");
 	let file = setup.folder.join("state/sign-in.json");
 	assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
 

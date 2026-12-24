@@ -18,19 +18,19 @@ use guild_contract::{
 	request,
 	runtime::*,
 };
+use nyxid_client::AgentKey;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
 	agreement::{self, Ended},
 	app::Shared,
-	auth::{AgentKey, Called, Caller, Named},
+	auth::{Called, Caller, Named, Profile},
 	boxed::boxed,
 	docs::*,
 	events::about,
 	fault::{Fault, not_found, refuse},
 	memberships::{self, Check, Held, Missing, Source, can_work, highest},
 	meters::MeterDoc,
-	nyxid::Profile,
 	store::{Doc, Key, Query, Tx},
 	streams::Opening,
 	vault::{new_id, sha256},

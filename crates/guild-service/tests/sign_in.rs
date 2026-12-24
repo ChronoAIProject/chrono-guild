@@ -463,3 +463,23 @@ async fn a_product_has_more_room_than_a_person() -> Outcome {
 	assert_eq!(limited(&client(&guild.url, &nyxid.person("bob")), 5).await?, []);
 	guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_assertion_counts_again_when_the_proxy_repeats_a_request() -> Outcome {
+	let setup = Setup::new().await?;
+	let http = reqwest::Client::new();
+	let task = json!({ "title": "Test", "goal": "Once" }).to_string();
+	let (key, assertion) = (random(), setup.nyxid.sign(&NyxId::assertion_claims("alice")));
+	let mut answers = vec![];
+	for replica in &setup.guild.replicas {
+		let items = format!("{}/v1/workspaces/{}/work-items", replica.url, setup.workspace);
+		let read = http.get(&items).header("x-nyxid-identity-token", &assertion);
+		assert_eq!(read.send().await?.status(), StatusCode::OK);
+		let write = http.post(&items).header("content-type", "application/json");
+		let write = write.header("x-nyxid-identity-token", &assertion).header("idempotency-key", &key);
+		let response = write.body(task.clone()).send().await?;
+		answers.push((response.status(), response.text().await?));
+	}
+	assert_eq!((answers[0].0, &answers[0]), (StatusCode::CREATED, &answers[1]));
+	setup.guild.clean().await
+}

@@ -46,30 +46,6 @@ pub enum IdentityChange {
 	SigningKeysChanged {},
 }
 
-impl IdentityChange {
-	/// Every `event_type` that this version knows.
-	pub const KINDS: [&str; 10] = [
-		"session.revoked",
-		"user.tokens_revoked",
-		"user.disabled",
-		"oauth_consent.revoked",
-		"agent_key.revoked",
-		"agent_key.rotated",
-		"organization_member.removed",
-		"organization_member.role_changed",
-		"organization.deleted",
-		"signing_keys.changed",
-	];
-}
-
-#[cfg(test)]
-#[test]
-fn the_list_of_kinds_is_complete() {
-	let error = serde_json::from_str::<IdentityChange>(r#"{"event_type":"none","data":{}}"#).unwrap_err();
-	let listed = IdentityChange::KINDS.map(|kind| format!("`{kind}`")).join(", ");
-	assert!(error.to_string().contains(&format!("expected one of {listed} at")), "{error}");
-}
-
 /// A NyxID subject id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]

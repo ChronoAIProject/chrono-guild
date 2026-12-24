@@ -33,11 +33,11 @@ guild-valkey = { path = "../guild-valkey" }
 hmac = "0.13"
 jiff = { version = "1", features = ["serde", "tzdb-bundle-always"] }
 jsonschema = { version = "0.67", default-features = false }
-jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 mongodb = { version = "3.11", default-features = false, features = ["bson-3", "compat-3-3-0", "dns-resolver", "rustls-tls"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+nyxid-client = { git = "https://github.com/ChronoAIProject/NyxID", rev = "addc66012ad217de31d652c08b86d9668ab84187" }
 reqwest = { version = "0.12", default-features = false, features = ["http2", "rustls-tls"] }
 rustix = { version = "1.1", default-features = false, features = ["time"] }
 serde = { version = "1", features = ["derive"] }
@@ -53,4 +53,4 @@ zeroize = { version = "1", features = ["serde"] }
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["form", "json"] }
 guild-client = { path = "../guild-client" }
-jsonwebtoken = { version = "12", default-features = false, features = ["use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }

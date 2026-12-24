@@ -14,15 +14,14 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use guild_contract::error::ErrorCode;
+use nyxid_client::{Callback, Client, Error, IDENTITY_HEADER, Refusal, Secret, SignInMemory, SignInRequest};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
-use tokio::sync::Semaphore;
 use url::{Position, Url};
 use zeroize::Zeroizing;
 
 use crate::{
 	app::Shared,
-	auth::Caller,
+	auth::{Caller, display_name},
 	background::in_time,
 	docs::SessionDoc,
 	fault::{Fault, refuse, unavailable},
@@ -47,8 +46,6 @@ const RENEWAL_MS: i64 = 8_000;
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 /// How long a request waits for new tokens.
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
-/// Anyone can ask to finish a sign-in, and each one is a question to NyxID.
-const SIGN_INS_AT_ONCE: usize = 16;
 const LONGEST_RETURN: usize = 1500;
 
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; \
@@ -58,15 +55,12 @@ const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; i
 pub struct Settings {
 	/// Where people open the board, without a slash at the end.
 	pub origin: String,
-	pub client_id: String,
-	/// None for a public client.
-	pub client_secret: Option<Zeroizing<String>>,
+	pub client: Client,
 }
 
 pub struct Board {
 	settings: Settings,
 	files: BTreeMap<String, File>,
-	room: Semaphore,
 }
 
 struct File {
@@ -79,26 +73,10 @@ struct File {
 /// What a session seals.
 #[derive(Serialize, Deserialize)]
 struct Tokens {
-	access: Zeroizing<String>,
-	refresh: Option<Zeroizing<String>>,
+	access: Secret,
+	refresh: Option<Secret>,
 	/// What NyxID calls the person.
 	name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Granted {
-	access_token: Zeroizing<String>,
-	refresh_token: Option<Zeroizing<String>>,
-	expires_in: i64,
-}
-
-enum Grant {
-	Given(Granted),
-	/// The code or token does not count, or no longer.
-	Over,
-	/// NyxID refuses for a reason that lies in the settings.
-	Wrong,
-	Silent,
 }
 
 /// Why someone is not signed in. The page has a text for each.
@@ -146,7 +124,7 @@ impl Board {
 		if !files.contains_key("/index.html") {
 			return Err("the files of the board have no index.html".into());
 		}
-		Ok(Self { settings, files, room: Semaphore::new(SIGN_INS_AT_ONCE) })
+		Ok(Self { settings, files })
 	}
 
 	fn return_address(&self) -> String {
@@ -175,29 +153,10 @@ impl Board {
 		}
 		Err(refuse(ErrorCode::Forbidden, "This request did not come from a page of the board."))
 	}
+}
 
-	async fn ask(&self, nyxid: &NyxId, fields: &[(&str, &str)]) -> Grant {
-		let mut form = vec![("client_id", self.settings.client_id.as_str())];
-		form.extend(self.settings.client_secret.as_ref().map(|secret| ("client_secret", secret.as_str())));
-		form.extend(fields);
-		let Some((status, body)) = nyxid.send_form("/oauth/token", &form).await else { return Grant::Silent };
-		if status.is_success() {
-			return serde_json::from_slice(&body).map_or(Grant::Silent, Grant::Given);
-		}
-		#[derive(Deserialize)]
-		struct Refusal {
-			error: String,
-		}
-		let error = serde_json::from_slice::<Refusal>(&body).map(|refusal| refusal.error).unwrap_or_default();
-		match status.as_u16() {
-			_ if error == "invalid_grant" => Grant::Over,
-			408 | 429 | 500.. => Grant::Silent,
-			_ => {
-				tracing::warn!(%status, "NyxID refuses the client of the board. Check its id, secret and address");
-				Grant::Wrong
-			}
-		}
-	}
+fn wrong_client() {
+	tracing::warn!("NyxID refuses the client of the board. Check its id, secret and address");
 }
 
 fn read(folder: &Path, at: &str, files: &mut BTreeMap<String, File>) -> std::io::Result<()> {
@@ -250,25 +209,23 @@ fn secret() -> String {
 	URL_SAFE_NO_PAD.encode(random::<32>())
 }
 
-/// `state` and the PKCE verifier both come from the one secret in the sign-in cookie.
-fn derive(purpose: &str, secret: &str) -> String {
-	sha256(&[purpose.as_bytes(), secret.as_bytes()])
-}
-
 /// Adds the session's access token to a request that has the cookie and no other sign-in.
 pub async fn sign_in_by_cookie(app: &Shared, headers: &mut HeaderMap, changes: bool) -> Result<(), Fault> {
 	let Some(board) = &app.board else { return Ok(()) };
-	if headers.contains_key(header::AUTHORIZATION) || headers.contains_key(crate::auth::ASSERTION_HEADER) {
+	if headers.contains_key(header::AUTHORIZATION) || headers.contains_key(IDENTITY_HEADER) {
 		return Ok(());
 	}
 	let Some(key) = session_key(headers) else { return Ok(()) };
 	board.check_sender(headers, changes)?;
 	let tokens = current(app, &key).await?;
-	let bearer = Zeroizing::new(format!("Bearer {}", *tokens.access));
-	let mut bearer = HeaderValue::from_str(&bearer).map_err(|_| signed_out())?;
-	bearer.set_sensitive(true);
-	headers.insert(header::AUTHORIZATION, bearer);
+	headers.insert(header::AUTHORIZATION, bearer(&tokens.access).ok_or_else(signed_out)?);
 	Ok(())
+}
+
+fn bearer(token: &Secret) -> Option<HeaderValue> {
+	let mut value = HeaderValue::from_str(&Zeroizing::new(format!("Bearer {}", token.expose()))).ok()?;
+	value.set_sensitive(true);
+	Some(value)
 }
 
 async fn load(app: &Shared, key: &str) -> Result<Option<(SessionDoc, Tokens)>, Fault> {
@@ -348,15 +305,14 @@ async fn renew(app: Shared, key: String, seen: SessionDoc, tokens: Tokens) -> Re
 		tx.commit().await
 	})
 	.await?;
-	let silent = || refuse(ErrorCode::IdentityUnavailable, "NyxID does not answer. Try again.");
-	match board.ask(nyxid, &[("grant_type", "refresh_token"), ("refresh_token", refresh)]).await {
-		Grant::Given(granted) => {
-			let refresh = granted.refresh_token.or(tokens.refresh);
-			let new = Tokens { access: granted.access_token, refresh, name: tokens.name };
+	match nyxid.library.refresh(&board.settings.client, refresh).await {
+		Ok(granted) => {
+			let access_expires_ms = ends(asked_ms, granted.expires_in);
+			let new = Tokens { access: granted.access, refresh: granted.refresh.or(tokens.refresh), name: tokens.name };
 			let sealed = seal(&app, &key, &new)?;
 			let kept = change(&app, &key, |doc| {
 				doc.sealed_tokens.clone_from(&sealed);
-				doc.access_expires_ms = asked_ms + granted.expires_in.saturating_mul(1000);
+				doc.access_expires_ms = access_expires_ms;
 				doc.expires_ms = (asked_ms + UNUSED_MS).min(doc.created_ms + LONGEST_MS);
 				doc.renewing_until_ms = 0;
 			});
@@ -366,19 +322,23 @@ async fn renew(app: Shared, key: String, seen: SessionDoc, tokens: Tokens) -> Re
 			}
 			Ok(kept)
 		}
-		Grant::Over => {
+		Err(Error::Refused(_)) => {
 			end(&app, &key).await?;
 			Ok(false)
 		}
-		Grant::Wrong => {
+		Err(error) => {
 			change(&app, &key, |doc| doc.renewing_until_ms = 0).await?;
-			Ok(false)
-		}
-		Grant::Silent => {
-			change(&app, &key, |doc| doc.renewing_until_ms = 0).await?;
-			Err(silent())
+			if error == Error::Misconfigured {
+				wrong_client();
+				return Ok(false);
+			}
+			Err(refuse(ErrorCode::IdentityUnavailable, "NyxID does not answer. Try again."))
 		}
 	}
+}
+
+fn ends(asked_ms: i64, lives: Duration) -> i64 {
+	asked_ms.saturating_add(i64::try_from(lives.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Ends a session and forgets its tokens. The database deletes the rest soon after.
@@ -396,10 +356,7 @@ async fn end(app: &Shared, key: &str) -> Result<(), Fault> {
 /// is lost anyway, because Guild was the only one that had it.
 async fn withdraw(board: &Board, nyxid: &NyxId, tokens: &Tokens) {
 	let Some(refresh) = &tokens.refresh else { return };
-	let mut form = vec![("client_id", board.settings.client_id.as_str()), ("token", refresh.as_str())];
-	form.push(("token_type_hint", "refresh_token"));
-	form.extend(board.settings.client_secret.as_ref().map(|secret| ("client_secret", secret.as_str())));
-	if nyxid.send_form("/oauth/revoke", &form).await.is_none_or(|(status, _)| !status.is_success()) {
+	if nyxid.library.revoke(&board.settings.client, refresh).await.is_err() {
 		tracing::info!("NyxID did not confirm a sign-out");
 	}
 }
@@ -420,7 +377,7 @@ fn go_to(address: &str) -> Response {
 
 /// What Guild asks to know about the person. NyxID refuses the whole sign-in if the client may not have one of
 /// these.
-const SCOPES: &str = "openid profile org_memberships:read";
+const SCOPES: &[&str] = &["profile", "org_memberships:read"];
 
 /// Sends the browser to NyxID.
 pub async fn sign_in(State(app): State<Shared>, uri: Uri) -> Response {
@@ -430,30 +387,20 @@ pub async fn sign_in(State(app): State<Shared>, uri: Uri) -> Response {
 	}
 	let (Some(board), Some(nyxid)) = (&app.board, app.identity.nyxid()) else { return crate::http::unknown().await };
 	let back = board.local(query::<Wanted>(&uri).return_to.as_deref());
-	let secret = secret();
-	let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(derive("verifier", &secret)));
-	let fields = [
-		("response_type", "code"),
-		("client_id", &board.settings.client_id),
-		("redirect_uri", &board.return_address()),
-		("scope", SCOPES),
-		("state", &derive("state", &secret)),
-		("code_challenge", &challenge),
-		("code_challenge_method", "S256"),
-	];
-	let fields = serde_urlencoded::to_string(fields).unwrap_or_default();
-	let mut response = go_to(&format!("{}/oauth/authorize?{fields}", nyxid.url()));
-	let value = format!("{secret}.{}", URL_SAFE_NO_PAD.encode(back));
+	let request = SignInRequest { redirect_uri: &board.return_address(), scopes: SCOPES };
+	let begun = nyxid.library.start_sign_in(&board.settings.client, &request).ok();
+	let begun = begun.and_then(|begun| Some((begun.address, serde_json::to_vec(&begun.memory).ok()?)));
+	let Some((address, memory)) = begun else { return not_signed_in(Problem::Unavailable, &back) };
+	let mut response = go_to(address.as_str());
+	let value = format!("{}.{}", URL_SAFE_NO_PAD.encode(Zeroizing::new(memory)), URL_SAFE_NO_PAD.encode(back));
 	// NyxID sends the browser back from another site, and a strict cookie would stay behind.
 	set_cookie(&mut response, SIGN_IN, &value, SIGN_IN_SECONDS.into(), "Lax");
 	response
 }
 
-#[derive(Deserialize, Default)]
-struct Answer {
-	code: Option<Zeroizing<String>>,
-	state: Option<String>,
-	error: Option<String>,
+fn not_signed_in(problem: Problem, back: &str) -> Response {
+	let fields = [("problem", problem.word()), ("return_to", back)];
+	go_to(&format!("/sign-in?{}", serde_urlencoded::to_string(fields).unwrap_or_default()))
 }
 
 /// NyxID sends the browser back to here.
@@ -462,20 +409,17 @@ pub async fn callback(State(app): State<Shared>, uri: Uri, headers: HeaderMap) -
 	let started = cookie(&headers, SIGN_IN).and_then(|value| value.split_once('.'));
 	let back = started.and_then(|(_, back)| String::from_utf8(URL_SAFE_NO_PAD.decode(back).ok()?).ok());
 	let back = board.local(back.as_deref());
-	let answer: Answer = query(&uri);
-	let outcome = match started {
-		Some((secret, _)) if answer.state.as_deref() == Some(&*derive("state", secret)) => {
-			match (answer.error.as_deref(), answer.code) {
-				(Some("access_denied"), _) => Err(Problem::Canceled),
-				(None, Some(code)) => {
-					let task = tokio::spawn(begin(app.clone(), code, derive("verifier", secret)));
-					task.await.unwrap_or(Err(Problem::Unavailable))
-				}
-				_ => Err(Problem::Refused),
-			}
+	let memory = started.and_then(|(memory, _)| {
+		serde_json::from_slice::<SignInMemory>(&Zeroizing::new(URL_SAFE_NO_PAD.decode(memory).ok()?)).ok()
+	});
+	let outcome = match memory {
+		// It goes on when the browser leaves, because NyxID takes a code only once.
+		Some(memory) => {
+			let task = tokio::spawn(begin(app.clone(), memory, uri));
+			task.await.unwrap_or(Err(Problem::Unavailable))
 		}
-		// It took too long, or another sign-in began since, or someone else sent this address.
-		_ => Err(Problem::Expired),
+		// It took too long, or it began in another browser.
+		None => Err(Problem::Expired),
 	};
 	let result = outcome.as_ref().map_or_else(|problem| problem.word(), |_| "signed_in");
 	metrics::counter!("guild_board_sign_ins_total", "result" => result).increment(1);
@@ -485,42 +429,49 @@ pub async fn callback(State(app): State<Shared>, uri: Uri, headers: HeaderMap) -
 			set_cookie(&mut response, SESSION, &token, LONGEST_MS / 1000, "Strict");
 			response
 		}
-		Err(problem) => {
-			let fields = [("problem", problem.word()), ("return_to", &back)];
-			go_to(&format!("/sign-in?{}", serde_urlencoded::to_string(fields).unwrap_or_default()))
-		}
+		Err(problem) => not_signed_in(problem, &back),
 	};
 	set_cookie(&mut response, SIGN_IN, "", 0, "Lax");
 	response
 }
 
+#[derive(Deserialize, Default)]
+struct Declined {
+	error: Option<String>,
+}
+
 /// Trades the code for tokens and stores a session. Returns the value of its cookie.
-async fn begin(app: Shared, code: Zeroizing<String>, verifier: String) -> Result<String, Problem> {
+async fn begin(app: Shared, memory: SignInMemory, uri: Uri) -> Result<String, Problem> {
 	let (Some(board), Some(nyxid)) = (&app.board, app.identity.nyxid()) else { return Err(Problem::Unavailable) };
-	let _room = board.room.try_acquire().map_err(|_| Problem::Unavailable)?;
 	let asked_ms = now_ms();
-	let address = board.return_address();
-	let fields = [
-		("grant_type", "authorization_code"),
-		("code", &*code),
-		("redirect_uri", &address),
-		("code_verifier", &verifier),
-	];
-	let granted = match board.ask(nyxid, &fields).await {
-		Grant::Given(granted) => granted,
-		Grant::Over => return Err(Problem::Expired),
-		Grant::Wrong => return Err(Problem::Refused),
-		Grant::Silent => return Err(Problem::Unavailable),
-	};
+	let signed_in = nyxid.library.finish_sign_in(&board.settings.client, memory, query::<Callback>(&uri)).await;
+	let signed_in = signed_in.map_err(|error| match error {
+		Error::Unavailable => Problem::Unavailable,
+		Error::Misconfigured => {
+			wrong_client();
+			Problem::Refused
+		}
+		// Another sign-in began since, or someone else sent this address.
+		Error::Refused(Refusal::State) => Problem::Expired,
+		Error::Refused(Refusal::Declined) => match query::<Declined>(&uri).error.as_deref() {
+			Some("access_denied") => Problem::Canceled,
+			Some(_) => Problem::Refused,
+			None => Problem::Expired,
+		},
+		Error::Refused(why) => {
+			tracing::warn!(%why, "a sign-in on the board does not count");
+			Problem::Refused
+		}
+	})?;
+	let (person, granted) = (signed_in.person, signed_in.tokens);
 	let mut headers = HeaderMap::new();
-	let bearer = Zeroizing::new(format!("Bearer {}", *granted.access_token));
-	headers.insert(header::AUTHORIZATION, HeaderValue::from_str(&bearer).map_err(|_| Problem::Refused)?);
+	headers.insert(header::AUTHORIZATION, bearer(&granted.access).ok_or(Problem::Refused)?);
 	let caller: Caller = nyxid.verify(&headers, true).await?;
-	if !caller.person_present {
+	if !caller.person_present || caller.subject != person.subject {
 		return Err(Problem::Refused);
 	}
-	let name = nyxid.name(&granted.access_token, &caller.subject).await;
-	let tokens = Tokens { access: granted.access_token, refresh: granted.refresh_token, name };
+	let name = person.name.and_then(|name| display_name(&name));
+	let tokens = Tokens { access: granted.access, refresh: granted.refresh, name };
 	let token = secret();
 	let key = sha256(&[b"board session", token.as_bytes()]);
 	let doc = SessionDoc {
@@ -528,7 +479,7 @@ async fn begin(app: Shared, code: Zeroizing<String>, verifier: String) -> Result
 		key,
 		subject: caller.subject,
 		created_ms: asked_ms,
-		access_expires_ms: asked_ms + granted.expires_in.saturating_mul(1000),
+		access_expires_ms: ends(asked_ms, granted.expires_in),
 		expires_ms: asked_ms + UNUSED_MS,
 		renewing_until_ms: 0,
 		ended: false,
@@ -626,8 +577,8 @@ mod tests {
 	use super::*;
 
 	fn board() -> Board {
-		let settings = Settings { origin: "https://guild.test".into(), client_id: "board".into(), client_secret: None };
-		Board { settings, files: BTreeMap::new(), room: Semaphore::new(1) }
+		let settings = Settings { origin: "https://guild.test".into(), client: Client::public("board") };
+		Board { settings, files: BTreeMap::new() }
 	}
 
 	#[test]

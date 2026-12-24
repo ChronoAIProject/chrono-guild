@@ -14,6 +14,7 @@ interface Code {
 	name: string
 	scope: string
 	challenge: string
+	nonce: string
 	back: string
 }
 
@@ -50,13 +51,14 @@ export function startNyxId(url: string, issuer: string) {
 	const silent = new Set<string>()
 	const revoked = new Set<string>()
 
-	const access = (name: string, scope: string, of: object = { client_id: CLIENT }) => {
+	const signed = (name: string, rest: object) => {
 		const now = Math.floor(Date.now() / 1000)
-		const claims = { sub: name.toLowerCase(), name, iss: issuer, aud: issuer, iat: now, exp: now + LIFETIME }
-		const rest = { jti: randomUUID(), scope, token_type: 'access', ...of }
-		const signed = `${encode({ alg: 'RS256', kid: 'one', typ: 'JWT' })}.${encode({ ...claims, ...rest })}`
-		return `${signed}.${sign('RSA-SHA256', Buffer.from(signed), keys.privateKey).toString('base64url')}`
+		const claims = { sub: name.toLowerCase(), name, iss: issuer, iat: now, exp: now + LIFETIME, ...rest }
+		const text = `${encode({ alg: 'RS256', kid: 'one', typ: 'JWT' })}.${encode(claims)}`
+		return `${text}.${sign('RSA-SHA256', Buffer.from(text), keys.privateKey).toString('base64url')}`
 	}
+	const access = (name: string, scope: string, of: object = { client_id: CLIENT }) =>
+		signed(name, { aud: issuer, jti: randomUUID(), scope, token_type: 'access', ...of })
 
 	const token = (asked: URLSearchParams): [number, object] => {
 		const field = (name: string) => asked.get(name) ?? ''
@@ -65,7 +67,7 @@ export function startNyxId(url: string, issuer: string) {
 			from.delete(key)
 			return value
 		}
-		let known: { name: string; scope: string } | undefined
+		let known: { name: string; scope: string; nonce?: string } | undefined
 		if (field('grant_type') === 'refresh_token') {
 			known = take(refreshTokens, field('refresh_token'))
 		} else {
@@ -74,7 +76,7 @@ export function startNyxId(url: string, issuer: string) {
 			if (code?.challenge === proof && code.back === field('redirect_uri')) known = code
 		}
 		if (!known || revoked.has(known.name.toLowerCase())) return [400, { error: 'invalid_grant' }]
-		const { name, scope } = known
+		const { name, scope, nonce } = known
 		if (silent.has(name.toLowerCase())) return [503, {}]
 		const refresh = randomUUID()
 		refreshTokens.set(refresh, { name, scope })
@@ -83,6 +85,8 @@ export function startNyxId(url: string, issuer: string) {
 			{
 				access_token: access(name, scope),
 				refresh_token: refresh,
+				// Only a sign-in has one. It names the person to the client that began it.
+				...(nonce === undefined ? {} : { id_token: signed(name, { aud: CLIENT, nonce }) }),
 				expires_in: LIFETIME,
 				token_type: 'Bearer',
 			},
@@ -115,7 +119,7 @@ export function startNyxId(url: string, issuer: string) {
 					const challenge = query.get('code_challenge') ?? ''
 					const field = (name: string) => query.get(name) ?? ''
 					const known = { name: field('name'), scope: field('scope'), back: field('redirect_uri') }
-					codes.set(code, { ...known, challenge })
+					codes.set(code, { ...known, challenge, nonce: field('nonce') })
 					back.searchParams.set('code', code)
 				} else back.searchParams.set('error', 'access_denied')
 				return response.writeHead(303, { location: back.href }).end()

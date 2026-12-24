@@ -217,11 +217,11 @@ async fn nobody_else_can_be_named_and_nothing_changes_then() -> Outcome {
 	assert!(code == Some(ErrorCode::IdentityUnavailable) && text.contains("Try again"), "{text}");
 	setup.nyxid.silence_organizations(false);
 	setup.nyxid.knows_people(false);
-	let (code, text) = refused(&wanted).await?;
-	assert!(code == Some(ErrorCode::IdentityUnavailable) && text.contains("does not tell"), "{text}");
+	assert_eq!(refused(&wanted).await?.0, Some(ErrorCode::IdentityUnavailable));
 	setup.nyxid.knows_people(true);
 	setup.nyxid.allow_roles(false);
-	assert_eq!(refused(&wanted).await?.0, Some(ErrorCode::IdentityUnavailable));
+	let (code, text) = refused(&wanted).await?;
+	assert!(code == Some(ErrorCode::IdentityUnavailable) && text.contains("does not tell"), "{text}");
 	setup.nyxid.allow_roles(true);
 
 	// Another owner can do it.

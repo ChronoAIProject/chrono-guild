@@ -577,12 +577,13 @@ async fn token(
 		"access_token": access, "refresh_token": refresh, "expires_in": lifetime, "token_type": "Bearer",
 	});
 	if let Some(nonce) = nonce {
-		answer["id_token"] = nyxid
-			.sign(&json!({
-				"iss": nyxid.url, "aud": client, "sub": subject, "nonce": nonce, "name": "Someone who signed in",
-				"iat": now, "exp": now + 300,
-			}))
-			.into();
+		// The runner is told one address for NyxID, which is then the issuer too.
+		let issuer = if client == "runner" { &*nyxid.url } else { ISSUER };
+		let name = nyxid.state.lock().unwrap().name(&subject);
+		let claims = json!({
+			"iss": issuer, "aud": client, "sub": subject, "nonce": nonce, "name": name, "iat": now, "exp": now + 300,
+		});
+		answer["id_token"] = nyxid.sign(&claims).into();
 	}
 	tokio::time::sleep(slow).await;
 	Ok(Json(answer))
@@ -615,7 +616,8 @@ fn roles(nyxid: &NyxId, headers: &axum::http::HeaderMap, asked: &Value) -> axum:
 		return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid_client" }))).into_response();
 	}
 	if !known.approved {
-		return StatusCode::FORBIDDEN.into_response();
+		let status = if known.silent { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::FORBIDDEN };
+		return status.into_response();
 	}
 	let checks = asked["checks"].as_array().cloned().unwrap_or_default();
 	let whole = checks.iter().all(|check| ["organization_id", "subject"].iter().all(|name| check[*name] != ""));

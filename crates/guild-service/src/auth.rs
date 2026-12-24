@@ -1,17 +1,17 @@
 //! Who is calling.
 
 use axum::http::HeaderMap;
-use guild_contract::error::ErrorCode;
-
+use guild_contract::{error::ErrorCode, org::MyOrganization};
 #[cfg(feature = "mock")]
-use crate::nyxid::Belongs;
+use nyxid_client::IDENTITY_HEADER;
+use nyxid_client::{AgentKey, bearer};
+
 use crate::{
 	fault::{Fault, refuse},
 	memberships::Memberships,
-	nyxid::{NyxId, Profile},
+	nyxid::NyxId,
 };
 
-pub const ASSERTION_HEADER: &str = "x-nyxid-identity-token";
 const LONGEST_NAME: usize = 100;
 
 #[derive(Clone, Debug)]
@@ -28,13 +28,6 @@ pub struct Caller {
 	pub expires: Option<i64>,
 	/// The caller is an agent with a key of its own.
 	pub agent_key: Option<AgentKey>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentKey {
-	pub id: String,
-	/// Whose key it is in NyxID.
-	pub owner: String,
 }
 
 impl Caller {
@@ -74,6 +67,13 @@ impl Called {
 	pub fn by(name: Option<String>, asked_ms: i64) -> Self {
 		name.map_or(Self::Nothing, |name| Self::By(Named { name, asked_ms }))
 	}
+}
+
+/// What NyxID says of a person to show it to them.
+pub struct Profile {
+	pub name: Option<String>,
+	/// None if NyxID does not tell this client.
+	pub organizations: Option<Vec<MyOrganization>>,
 }
 
 /// What Guild keeps of a name that NyxID says. None if nothing is left of it.
@@ -128,31 +128,29 @@ impl Identity {
 	}
 
 	/// What NyxID calls the person now, by their own token. None also if it does not answer.
-	pub async fn name(&self, headers: &HeaderMap, subject: &str) -> Option<Named> {
-		self.nyxid()?.named(bearer(headers)?, subject).await
+	pub async fn name(&self, headers: &HeaderMap) -> Option<Named> {
+		self.nyxid()?.named(bearer(headers).ok()??).await
 	}
 
 	/// Of a signed-in person, by their own token.
-	pub async fn profile(&self, headers: &HeaderMap, subject: &str) -> Result<Option<Profile>, Fault> {
+	pub async fn profile(&self, headers: &HeaderMap) -> Result<Option<Profile>, Fault> {
 		match self {
 			Self::NyxId(nyxid) => match bearer(headers) {
-				Some(token) => nyxid.profile(token, subject).await,
-				None => Ok(None),
+				Ok(Some(token)) => nyxid.profile(token).await,
+				_ => Ok(None),
 			},
 			Self::Nobody => Ok(None),
 			#[cfg(feature = "mock")]
 			Self::Development(memberships) => {
-				let all = memberships.pretended(subject).into_iter();
-				let all =
-					all.map(|(org_id, role)| Belongs { name: Some(format!("Organization {org_id}")), org_id, role });
-				Ok(Some(Profile {
-					sub: subject.to_owned(),
-					name: match development(headers)?.name {
-						Called::By(named) => Some(named.name),
-						_ => Some(subject.to_owned()),
-					},
-					org_memberships: Some(all.collect()),
-				}))
+				let Caller { subject, name, .. } = development(headers)?;
+				let all = memberships.pretended(&subject).into_iter();
+				let all = all.map(|(id, role)| MyOrganization { name: Some(format!("Organization {id}")), id, role });
+				let organizations = Some(all.collect());
+				let name = match name {
+					Called::By(named) => named.name,
+					_ => subject,
+				};
+				Ok(Some(Profile { name: Some(name), organizations }))
 			}
 		}
 	}
@@ -163,15 +161,11 @@ impl Identity {
 	}
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-	headers.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ")
-}
-
 #[cfg(feature = "mock")]
 fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	let unauthenticated = |why: &str| refuse(ErrorCode::Unauthenticated, why);
 	let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-	let assertion = match text(ASSERTION_HEADER) {
+	let assertion = match text(IDENTITY_HEADER) {
 		Some(token) => {
 			let subject = token.strip_prefix("dev-").filter(|s| !s.is_empty());
 			Some(subject.ok_or_else(|| unauthenticated("The assertion is not `dev-<subject>`."))?)

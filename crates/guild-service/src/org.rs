@@ -234,12 +234,7 @@ async fn places(cx: &mut Cx<'_>, subject: &str, organizations: &[String]) -> Res
 pub async fn get_my_workspaces(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let call = cx.call();
 	let subject = call.caller.subject.clone();
-	let said = call.profile.as_ref().and_then(|profile| profile.org_memberships.as_ref());
-	let organizations = said.map(|all| {
-		let known = all.iter().filter(|one| one.role != OrganizationRole::Unknown);
-		known.map(|one| MyOrganization { id: one.org_id.clone(), name: one.name.clone(), role: one.role }).collect()
-	});
-	let organizations: Option<Vec<MyOrganization>> = organizations;
+	let organizations = call.profile.as_ref().and_then(|profile| profile.organizations.clone());
 	let ids: Vec<String> = organizations.iter().flatten().map(|one| one.id.clone()).collect();
 	let workspaces = places(cx, &subject, &ids).await?;
 	let name = call.profile.as_ref().and_then(|profile| profile.name.clone());

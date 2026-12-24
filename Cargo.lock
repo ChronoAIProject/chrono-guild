@@ -1195,6 +1195,7 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "mongodb",
+ "nyxid-client",
  "reqwest 0.12.28",
  "rustix",
  "serde",
@@ -2284,7 +2285,7 @@ dependencies = [
 [[package]]
 name = "nyxid-client"
 version = "0.1.0"
-source = "git+https://github.com/ChronoAIProject/NyxID?rev=3e93d031714a0df1ba60ec740929b2fcf4282c14#3e93d031714a0df1ba60ec740929b2fcf4282c14"
+source = "git+https://github.com/ChronoAIProject/NyxID?rev=addc66012ad217de31d652c08b86d9668ab84187#addc66012ad217de31d652c08b86d9668ab84187"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",

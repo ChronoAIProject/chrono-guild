@@ -18,6 +18,7 @@ use guild_service::{
 	vault::{self, Vault},
 };
 use guild_valkey::{Rate, Valkey};
+use nyxid_client::{Accepted, Client, Service};
 use zeroize::Zeroizing;
 
 /// Longer than a load balancer usually needs to notice that a replica stops.
@@ -391,8 +392,8 @@ impl BoardSettings {
 			return Err("GUILD_NYXID_PEOPLE_CLIENTS does not name the client in GUILD_BOARD_CLIENT_ID".into());
 		}
 		let folder = self.board_files.ok_or("GUILD_BOARD_FILES is not set")?;
-		let client_secret = some(self.board_client_secret).map(Zeroizing::new);
-		let settings = board::Settings { origin: url.origin().ascii_serialization(), client_id, client_secret };
+		let client = Client { id: client_id, secret: some(self.board_client_secret).map(Into::into) };
+		let settings = board::Settings { origin: url.origin().ascii_serialization(), client };
 		Board::open(settings, &folder).map(Some)
 	}
 }
@@ -463,16 +464,18 @@ impl Serve {
 			return Err("GUILD_NYXID_ASSERTION_AUDIENCE must differ from GUILD_NYXID_SERVICE_ID".into());
 		}
 		let nyxid = nyxid::Settings {
-			audience: some(self.nyxid_audience).unwrap_or_else(|| issuer.clone()),
-			url,
-			issuer,
-			assertion_audience,
-			service_id,
-			client_id: filled("GUILD_NYXID_CLIENT_ID", self.nyxid_client_id)?,
-			client_secret: filled("GUILD_NYXID_CLIENT_SECRET", self.nyxid_client_secret)?,
-			clients,
+			nyxid: nyxid_client::Settings {
+				audience: some(self.nyxid_audience).unwrap_or_else(|| issuer.clone()),
+				url,
+				issuer,
+			},
+			service: Service { id: service_id, audience: assertion_audience },
+			client: Client::confidential(
+				filled("GUILD_NYXID_CLIENT_ID", self.nyxid_client_id)?,
+				filled("GUILD_NYXID_CLIENT_SECRET", self.nyxid_client_secret)?,
+			),
+			accepted: Accepted { clients, service_accounts },
 			people_clients,
-			service_accounts,
 			operator_role: some(self.nyxid_operator_role),
 		};
 		let ring = Arc::default();

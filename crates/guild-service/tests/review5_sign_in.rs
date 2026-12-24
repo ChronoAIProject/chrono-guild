@@ -171,7 +171,7 @@ async fn headers_in_odd_shapes_name_nobody_else() -> Outcome {
 			vec![("authorization", not_text), asserted(&says_alice)],
 			refused(),
 		),
-		("`bearer` in small letters", vec![("authorization", format!("bearer {alice}").into_bytes())], refused()),
+		("`bearer` in small letters", vec![("authorization", format!("bearer {alice}").into_bytes())], person()),
 		("two spaces after Bearer", vec![("authorization", format!("Bearer  {alice}").into_bytes())], refused()),
 		("a tab after Bearer", vec![("authorization", format!("Bearer\t{alice}").into_bytes())], refused()),
 		("an assertion with Bearer before it", vec![asserted(&format!("Bearer {says_alice}"))], refused()),
@@ -256,9 +256,9 @@ async fn only_nyxids_own_key_and_rs256_count() -> Outcome {
 		("NyxID's key, `rs256` in small letters", vec![bearer(&own(json!({ "alg": "rs256", "kid": kid })))], refused()),
 		("NyxID's key, RS256, key id as a number", vec![bearer(&own(json!({ "alg": "RS256", "kid": 7 })))], refused()),
 		(
-			"NyxID's key, RS256, the type `at+jwt`",
+			"NyxID's key, RS256, a type that NyxID does not give its tokens",
 			vec![bearer(&own(json!({ "alg": "RS256", "kid": kid, "typ": "at+jwt" })))],
-			person(),
+			refused(),
 		),
 	];
 	let wrong = run(&setup, "Algorithm and key id", cases).await?;

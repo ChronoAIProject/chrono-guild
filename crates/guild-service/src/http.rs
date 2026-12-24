@@ -9,7 +9,7 @@ use axum::{
 	Router,
 	body::{Body, Bytes, to_bytes},
 	extract::{RawPathParams, Request, State},
-	http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+	http::{HeaderName, HeaderValue, StatusCode, header, request::Parts},
 	response::Response,
 	routing::{MethodFilter, get, on, post},
 };
@@ -310,8 +310,7 @@ async fn serve(
 		let body = tokio::time::timeout(LONGEST_BODY, to_bytes(body, MAX_BODY)).await;
 		let body = body.map_err(|_| refuse(ErrorCode::InvalidRequest, "The body did not arrive in 30 seconds."))?;
 		let body = body.map_err(|_| refuse(ErrorCode::PayloadTooLarge, "The body is over 1 MiB."))?;
-		let query = parts.uri.query().unwrap_or_default().to_owned();
-		boxed(|| run(&app, operation, path, query, parts.headers, body, &request_id)).await
+		boxed(|| run(&app, operation, path, parts, body, &request_id)).await
 	};
 	let outcome = outcome.await;
 	if let Err(Fault::Internal(why)) = &outcome {
@@ -351,12 +350,13 @@ async fn run(
 	app: &Shared,
 	operation: &'static Operation,
 	path: BTreeMap<String, String>,
-	query: String,
-	mut headers: HeaderMap,
+	parts: Parts,
 	body: Bytes,
 	request_id: &str,
 ) -> Result<(Reply, Option<Opened>), Fault> {
 	let received = Instant::now();
+	let query = parts.uri.query().unwrap_or_default().to_owned();
+	let mut headers = parts.headers;
 	let caller = match operation.access {
 		Access::Public | Access::Signed => Caller {
 			subject: String::new(),
@@ -383,7 +383,7 @@ async fn run(
 	let streams = matches!(operation.output, Output::Stream(_));
 	let place = streams.then(|| Place::take(app, &caller.subject)).transpose()?;
 	let profile = match operation.id {
-		"getMyWorkspaces" if caller.person_present => app.identity.profile(&headers, &caller.subject).await?,
+		"getMyWorkspaces" if caller.person_present => app.identity.profile(&headers).await?,
 		_ => None,
 	};
 	let arrived = jiff::Timestamp::now().round(jiff::Unit::Millisecond).map_err(Fault::internal)?;
@@ -528,7 +528,7 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 			}
 			Err(Fault::People(people)) if Instant::now() < gives_up => learn_people(app, &people).await?,
 			Err(Fault::Name) if call.asked_name.get().is_none() => {
-				let _ = call.asked_name.set(app.identity.name(&call.headers, &call.caller.subject).await);
+				let _ = call.asked_name.set(app.identity.name(&call.headers).await);
 			}
 			Err(Fault::Membership(_) | Fault::People(_) | Fault::Name) => return Err(Missing::Silent.into()),
 			Err(Fault::Conflict) => return Err(unavailable("Too many changes happened at once. Try again.")),

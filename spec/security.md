@@ -42,7 +42,7 @@ Each member has a `display_name`. It is only for people to read and gives no rig
 
 A person without a name is listed by their subject id, and gets their name the next time they come in. If NyxID says no name, the one that is there stays.
 
-Guild removes spaces at both ends and keeps the first 100 characters. A name that is empty or not text counts as missing, and the request goes on. A name in a token, a header or an assertion never counts.
+Guild removes spaces at both ends and keeps the first 100 characters. A name that is empty counts as missing, and the request goes on. A name in a token, a header or an assertion never counts.
 
 Guild keeps no name in its cache. For most requests it takes a recent answer of NyxID from there and learns no name. Only when such a request brings someone into a workspace, Guild asks NyxID once more. If NyxID does not answer then, they come in without a name.
 
