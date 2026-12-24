@@ -1,7 +1,7 @@
 //! Keeps the connection to Guild, and starts what its events ask for.
 
 use std::{
-	collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+	collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
 	sync::{Arc, Mutex},
 	time::Duration,
 };
@@ -56,7 +56,9 @@ pub struct Runner {
 	active: Mutex<HashMap<RunId, Active>>,
 	/// Work that an agent has or tries to get.
 	busy: Mutex<HashSet<(AgentId, WorkItemId)>>,
-	asks: Mutex<HashSet<AskId>>,
+	/// The questions that are being answered, and which agent was asked again meanwhile. A question can go to another
+	/// agent and come back.
+	asks: Mutex<HashMap<AskId, Option<AgentId>>>,
 	answering: Semaphore,
 	tasks: Mutex<JoinSet<()>>,
 	/// Runs of an earlier process whose agents are not registered yet.
@@ -509,17 +511,32 @@ impl Runner {
 	}
 
 	fn answer(self: &Arc<Self>, agent: &AgentId, ask: &AskId) {
-		let (Some(settings), Some(workspace)) = (self.settings(agent), self.workspace(agent)) else { return };
-		if !lock(&self.asks).insert(ask.clone()) {
+		if self.settings(agent).is_none() {
 			return;
 		}
+		match lock(&self.asks).entry(ask.clone()) {
+			Entry::Occupied(mut again) => {
+				again.insert(Some(agent.clone()));
+				return;
+			}
+			Entry::Vacant(new) => new.insert(None),
+		};
 		let (runner, agent, ask) = (self.clone(), agent.clone(), ask.clone());
 		self.spawn(async move {
 			let _turn = runner.answering.acquire().await;
-			if let Err(error) = answer::answer(&runner.machine, &workspace, &settings, &agent, &ask).await {
-				tracing::warn!(%agent, %ask, %error, "no answer");
+			let mut next = Some(agent);
+			while let Some(agent) = next {
+				if let (Some(settings), Some(workspace)) = (runner.settings(&agent), runner.workspace(&agent))
+					&& let Err(error) = answer::answer(&runner.machine, &workspace, &settings, &agent, &ask).await
+				{
+					tracing::warn!(%agent, %ask, %error, "no answer");
+				}
+				let mut asks = lock(&runner.asks);
+				next = asks.get_mut(&ask).and_then(Option::take);
+				if next.is_none() {
+					asks.remove(&ask);
+				}
 			}
-			lock(&runner.asks).remove(&ask);
 		});
 	}
 

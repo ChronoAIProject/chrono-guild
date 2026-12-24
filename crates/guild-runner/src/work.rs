@@ -526,7 +526,7 @@ impl Working<'_> {
 				let hand_off = HandOff { to, note: cut(&note, LONGEST_SUMMARY), usage };
 				Outcome::Direct("hand_off", Direct::HandOff(hand_off))
 			}
-			Decision::Answer(_) => return Err("an answer does not end a run".into()),
+			Decision::Answer(_) | Decision::PassOn(_) => return Err("an answer does not end a run".into()),
 		})
 	}
 

@@ -1068,6 +1068,73 @@ async fn the_coordinator_reads_the_team_and_all_work_before_it_answers() -> Outc
 	setup.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_cannot_answer_passes_the_question_on() -> Outcome {
+	let setup = Setup::new().await?;
+	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
+	let item = setup.give(1, json!([["sleep", 600]])).await?;
+	let contact = Party::Member(setup.office.workspace.escalation_contact.clone());
+	// Claude Code is the first agent here and Codex the second.
+	for (n, steps, reason) in [
+		(0, json!([["tool", "pass_on", { "why": "cannot_judge" }]]), PassReason::CannotJudge),
+		(1, json!([["tool", "pass_on", { "why": "needs_person" }]]), PassReason::NeedsPerson),
+		// It says no more than that something went wrong, and nobody waits an hour.
+		(0, json!([["die"]]), PassReason::Other),
+	] {
+		let to = Party::Agent(setup.office.agents[n].id.clone());
+		let ask = CreateAsk { to: to.clone(), text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+		let ask = person.create_ask(me, &item.id, &ask, &random()).await?;
+		let moved = until("a person has the question", 30, async || {
+			Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.to == contact))
+		});
+		let moved = moved.await?;
+		assert_eq!((moved.escalated_from, moved.pass_reason, moved.state), (Some(to), Some(reason), AskState::Open));
+	}
+	person
+		.close_work_item(me, &item.id, &Close { outcome: CloseAs::Canceled, reason: "Done".into() }, &random())
+		.await?;
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_moves_while_an_agent_answers_is_answered_anew() -> Outcome {
+	let setup = Setup::new().await?;
+	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
+	let appoint = async |n: usize| {
+		let coordinator = Some(Some(setup.office.agents[n].id.clone()));
+		let wanted = UpdateWorkspace { coordinator, coordinator_reads_all: true, ..Default::default() };
+		person.update_workspace(me, person.get_workspace(me).await?.revision, &wanted, &random()).await?;
+		Outcome::Ok(())
+	};
+	// The question goes to these one after another, and the last one answers.
+	for (round, path) in [vec![0, 1, 0], vec![0, 1]].into_iter().enumerate() {
+		appoint(path[0]).await?;
+		let (begun, go) = (setup.folder.join(format!("begun-{round}")), setup.folder.join(format!("go-{round}")));
+		let steps = json!([
+			["write", begun.to_str().unwrap(), "x"],
+			["wait_for_file", go.to_str().unwrap()],
+			["tool", "answer", { "text": "All is well" }],
+		]);
+		let ask = person.ask_coordinator(me, &AskCoordinator { text: steps.to_string() }, &random()).await?;
+		until("the first one works on it", 30, async || Ok(begun.exists().then_some(()))).await?;
+		for next in &path[1..] {
+			appoint(*next).await?;
+		}
+		let moved = person.get_ask(me, &ask.id).await?;
+		// The runner hears of it before the first one answers.
+		seconds(3).await;
+		fs::write(&go, "")?;
+		let done = until("somebody answers", 30, async || {
+			Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.state == AskState::Answered))
+		});
+		let done = done.await?;
+		let last = Party::Agent(setup.office.agents[*path.last().unwrap()].id.clone());
+		assert_eq!((moved.to, done.answered_by), (last.clone(), Some(last)));
+		assert_eq!(fs::read_to_string(&begun)?, "xx", "the first one read the question before it moved");
+	}
+	setup.clean().await
+}
+
 /// A crash while an agent answers a question.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_runner_that_dies_while_it_answers_leaves_nothing_behind() -> Outcome {

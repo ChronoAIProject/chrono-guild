@@ -126,7 +126,7 @@ impl Voice {
 		};
 		let mut told = json!({ "ask": { "from": from, "body": ask.body }, "work_item": item });
 		tidy(&mut told);
-		format!("{what}\n\n{}", self.others(&told))
+		format!("{what} If you cannot, call `pass_on` instead.\n\n{}", self.others(&told))
 	}
 }
 

@@ -44,11 +44,22 @@ pub struct Place {
 /// How the agent wants to end its turn. The last one counts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Decision {
-	Finish { summary: String, values: Option<Map<String, Value>> },
-	Fail { reason: String, another_try_may_help: bool },
+	Finish {
+		summary: String,
+		values: Option<Map<String, Value>>,
+	},
+	Fail {
+		reason: String,
+		another_try_may_help: bool,
+	},
 	Wait(WaitFor),
-	HandOff { to: Assignee, note: String },
+	HandOff {
+		to: Assignee,
+		note: String,
+	},
 	Answer(Answer),
+	/// It has no answer.
+	PassOn(PassReason),
 }
 
 /// What the agent of a session is there for.
@@ -340,6 +351,17 @@ fn offered(task: &Task) -> Vec<Value> {
 			&["to"],
 		)),
 	}
+	if let Task::Answer(_) = task {
+		tools.push(tool(
+			"pass_on",
+			"Say that you cannot do what you are asked here. A person gets it at once.",
+			json!({ "why": {
+				"enum": ["needs_person", "cannot_judge"],
+				"description": "`needs_person` if only a person can know or decide it, and `cannot_judge` if you cannot tell what is right",
+			} }),
+			&["why"],
+		));
+	}
 	tools
 }
 
@@ -370,6 +392,7 @@ struct Fields {
 	#[serde(default)]
 	approve: bool,
 	feedback: Option<String>,
+	why: Option<PassReason>,
 	status: Option<Status>,
 	next: Option<String>,
 }
@@ -490,6 +513,10 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			let note = given(f.note, "").unwrap_or_default();
 			desk.decide(Decision::Answer(Answer::Routing { assignee: assignee(f.to)?, note }))
 		}
+		"pass_on" => match f.why {
+			Some(why @ (PassReason::NeedsPerson | PassReason::CannotJudge)) => desk.decide(Decision::PassOn(why)),
+			_ => Err("`why` must be `needs_person` or `cannot_judge`".into()),
+		},
 		"ask" => {
 			let body = &CreateAsk {
 				to: party(f.to)?,

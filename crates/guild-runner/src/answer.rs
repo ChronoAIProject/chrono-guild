@@ -18,7 +18,7 @@ use crate::{
 	worktree::Worktree,
 };
 
-/// Guild gives the question to a person after an hour.
+/// Guild gives the question to a person after an hour. The rest is for the call that passes it on before.
 const LONGEST: Duration = Duration::from_secs(50 * 60);
 
 pub async fn answer(
@@ -72,9 +72,8 @@ pub async fn answer(
 			let mut stopping = machine.stopping.clone();
 			let decided = tokio::select! {
 				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, item.as_ref()))) => {
-					decided.unwrap_or_else(|_| Err("the agent took too long".into()))
+					decided.unwrap_or(Ok(Err(PassReason::TookTooLong)))
 				}
-				// The question stays open, and the next process finds it.
 				() = stop(&mut stopping) => Err("this program stops".into()),
 			};
 			program.end().await;
@@ -83,10 +82,38 @@ pub async fn answer(
 		Err(error) => Err(error),
 	};
 	worktree.forget().await?;
-	let (body, key) = (&AnswerAsk { answer: decided?, usage: None }, &random());
-	let send = |c: Client| async move { c.as_agent(id).answer_ask(workspace, ask, body, key).await };
-	machine.guild.settle(LONGEST, send).await.map(drop)
+	let decided = match decided {
+		Ok(decided) => decided,
+		Err(error) => {
+			// The question stays open if this program stops, and the next process finds it. When the whole machine
+			// goes down, the agent can end a moment earlier.
+			if tokio::time::timeout(Duration::from_secs(1), stop(&mut machine.stopping.clone())).await.is_ok() {
+				return Err(error);
+			}
+			tracing::warn!(agent = %id, %ask, %error, "the agent could not answer");
+			Err(PassReason::Other)
+		}
+	};
+	let (revision, key) = (asked.revision, &random());
+	match decided {
+		Ok(answer) => {
+			let body = &AnswerAsk { answer, usage: None };
+			let send =
+				|c: Client| async move { c.as_agent(id).answer_ask_at(workspace, ask, revision, body, key).await };
+			machine.guild.settle(LONGEST, send).await?;
+		}
+		Err(reason) => {
+			let body = &PassAsk { reason, usage: None };
+			let send = |c: Client| async move { c.as_agent(id).pass_ask(workspace, ask, revision, body, key).await };
+			machine.guild.settle(LONGEST, send).await?;
+			tracing::info!(agent = %id, %ask, ?reason, "a person has the question now");
+		}
+	}
+	Ok(())
 }
+
+/// The answer, or why the agent has none.
+type Decided = Result<Answer, PassReason>;
 
 async fn decide(
 	program: &mut Program,
@@ -94,16 +121,18 @@ async fn decide(
 	desk: &Desk,
 	kind: AskKind,
 	text: String,
-) -> Result<Answer, Failure> {
+) -> Result<Decided, Failure> {
 	let _ = program.tell.send(text);
 	let mut reminded = false;
 	while let Some(said) = program.said.recv().await {
 		let Said::Turn(ended) = said else { continue };
 		let last = ended?;
 		match desk.take() {
-			Some(Decision::Answer(answer)) => return Ok(answer),
+			Some(Decision::Answer(answer)) => return Ok(Ok(answer)),
+			Some(Decision::PassOn(reason)) => return Ok(Err(reason)),
 			_ if matches!(kind, AskKind::Question | AskKind::Overview) && !last.trim().is_empty() => {
-				return Ok(Answer::Question { text: secrets::remove(last.trim()).chars().take(8000).collect() });
+				let text = secrets::remove(last.trim()).chars().take(8000).collect();
+				return Ok(Ok(Answer::Question { text }));
 			}
 			_ if reminded => return Err("the agent gave no answer".into()),
 			_ => {

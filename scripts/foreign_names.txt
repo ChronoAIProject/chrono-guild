@@ -23,6 +23,7 @@ offline_access
 org_id
 org_memberships
 owner_sub
+pass_on
 personal_settings
 principal_kind
 readWrite

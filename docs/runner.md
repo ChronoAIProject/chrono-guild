@@ -183,6 +183,10 @@ Whoever has this file can call Guild as you until you sign out. They cannot do w
 4. When the agent ends the run, the runner commits what is in the folder and names the branch and the commit in the result. The commit goes to the branch of the work item, whatever the agent did with Git. The runner never pushes a branch. Filters that you installed in Git, such as Git LFS, also run on files from the agent's folder.
 5. When the work item is closed, the folder goes and the branch stays. Files that Git ignores go with the folder. A folder that holds another repository is committed without looking into it. So the runner's branch names the commit of that repository, and changes inside it that nobody committed are not on any branch. A folder stays if it holds another repository, or if the agent has no `repository`, because nothing else has those files. Delete it when you do not need it.
 
+### What an agent is asked
+
+An agent also gets questions, reviews and choices of a worker that others put to it. It answers in a session of its own, can only read files, and has 50 minutes. **If it cannot answer, a person gets the ask at once.** The agent says so with its `pass_on` tool, when only a person can know the answer or it cannot tell what is right. The runner says it for the agent when the program ends without an answer or takes too long. [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) then shows which of these it was. This needs a Guild from after `1.0.0-draft.4`. With an older one, the ask stays with the agent until its time runs out.
+
 ### Get values that a program can read
 
 An agent ends its work with a summary, which is text for people. If a product must read something out of the result, ask the agent for named values too. The agent then gives them to its `finish` tool, and the product reads them [from the result](products-for-people.md#read-values-from-a-result).
