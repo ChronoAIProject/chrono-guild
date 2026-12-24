@@ -1,4 +1,4 @@
-name: Mock
+name: Downloads
 
 on:
   push:
@@ -28,11 +28,11 @@ jobs:
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "This commit has the contract $version." >&2; exit 1; }
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -qqy --no-install-recommends musl-tools
-      - run: scripts/mock-archive.sh "$RUNNER_TEMP/archive"
+      - run: scripts/archives.sh "$RUNNER_TEMP/archives"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: guild-mock-${{ matrix.machine }}
-          path: ${{ runner.temp }}/archive/*.tar.gz
+          name: programs-${{ matrix.machine }}
+          path: ${{ runner.temp }}/archives/*.tar.gz
           if-no-files-found: error
           overwrite: true
           retention-days: 7
@@ -50,7 +50,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: guild-mock-*
+          pattern: programs-*
           merge-multiple: true
           path: ${{ runner.temp }}/archives
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: guild-mock-*
+          pattern: programs-*
           merge-multiple: true
           path: ${{ runner.temp }}/archives
       - name: Check the signatures and publish
@@ -77,14 +77,17 @@ jobs:
         shell: bash
         run: |
           cd "$RUNNER_TEMP/archives"
-          for machine in linux-x86_64 linux-arm64 macos-arm64; do
-            gh attestation verify "guild-mock-$GITHUB_REF_NAME-$machine.tar.gz" --repo "$GH_REPO" \
-              --signer-workflow "$GH_REPO/.github/workflows/mock.yml" \
-              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          for program in guild-mock guild-runner; do
+            for machine in linux-x86_64 linux-arm64 macos-arm64; do
+              gh attestation verify "$program-$GITHUB_REF_NAME-$machine.tar.gz" --repo "$GH_REPO" \
+                --signer-workflow "$GH_REPO/.github/workflows/downloads.yml" \
+                --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+            done
           done
-          sha256sum guild-mock-*.tar.gz | tee SHA256SUMS
+          sha256sum guild-*.tar.gz | tee SHA256SUMS
           # It refuses a tag that has a release already, so nobody gets another file under the same address.
-          gh release create "$GITHUB_REF_NAME" guild-mock-*.tar.gz SHA256SUMS --verify-tag --prerelease \
-            --title "Contract ${GITHUB_REF_NAME#v}" --notes "The mock server of this version of the contract, for tests. \
-          [The kit](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/kit.md#get-the-mock-without-rust) says how to check and start it, \
-          and the [changelog](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/CHANGELOG.md) what changed."
+          gh release create "$GITHUB_REF_NAME" guild-*.tar.gz SHA256SUMS --verify-tag --prerelease \
+            --title "Contract ${GITHUB_REF_NAME#v}" --notes "\`guild-runner\` runs agents on your own machine. \
+          [Its guide](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/runner.md) says how to check and start it. \
+          \`guild-mock\` is the mock server for tests, and [the kit](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/kit.md#get-the-mock-without-rust) \
+          says the same for it. The [changelog](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/CHANGELOG.md) says what changed."

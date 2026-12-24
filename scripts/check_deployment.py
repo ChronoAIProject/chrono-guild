@@ -13,6 +13,8 @@ import urllib.error, urllib.request, uuid
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+# The folder of built programs to check, instead of those from `cargo build`.
+PROGRAMS = os.environ.get("GUILD_PROGRAMS")
 STAND_IN = ROOT / "crates/guild-service/tests/support/agent.py"
 
 
@@ -367,7 +369,7 @@ def viewer(settings):
 def mock():
 	"""A mock on this machine, whose stand-in for NyxID believes what it is told."""
 	url = "http://127.0.0.1:%s" % os.environ.get("GUILD_TEST_CHECK_PORT", "28288")
-	process = subprocess.Popen([TARGET / "debug/guild", "mock", "--listen", url[7:]], env={**os.environ, "GUILD_LOG": "warn"})
+	process = subprocess.Popen([pathlib.Path(PROGRAMS or TARGET / "debug", "guild"), "mock", "--listen", url[7:]], env={**os.environ, "GUILD_LOG": "warn"})
 	for _ in range(50):
 		try:
 			urllib.request.urlopen(url + "/readyz", timeout=5)
@@ -450,7 +452,8 @@ def main():
 			viewers = token("GUILD_CHECK_VIEWER_TOKEN") or parser.error("GUILD_CHECK_VIEWER_TOKEN is missing")
 			settings.viewer = Caller(settings.url, viewers)
 		settings.key, settings.proxy_token = token("GUILD_CHECK_AGENT_KEY"), token("GUILD_CHECK_PROXY_TOKEN")
-		settings.runner = [TARGET / kind / "guild-runner" for kind in (["debug"] if settings.mock else ["release", "debug"])]
+		folders = [TARGET / kind for kind in (["debug"] if settings.mock else ["release", "debug"])]
+		settings.runner = [pathlib.Path(folder, "guild-runner") for folder in ([PROGRAMS] if PROGRAMS else folders)]
 		bad = 0
 		for part in settings.parts:
 			print(part, flush=True)

@@ -15,17 +15,22 @@ mod tools;
 mod work;
 mod worktree;
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{path::PathBuf, process::ExitCode, sync::LazyLock};
 
 use clap::Parser;
+use guild_client::contract::CONTRACT_VERSION;
 use settings::{Failure, Settings};
 use tokio::{
 	signal::unix::{SignalKind, signal},
 	sync::watch,
 };
 
+/// The same two words as in `X-Guild-Version`, so that a problem report names the build.
+static VERSION: LazyLock<String> =
+	LazyLock::new(|| format!("{CONTRACT_VERSION} {}", option_env!("GUILD_COMMIT").unwrap_or("unknown")));
+
 #[derive(Parser)]
-#[command(version, about = "Runs Codex and Claude Code on work from Guild")]
+#[command(version = VERSION.as_str(), about = "Runs Codex and Claude Code on work from Guild")]
 struct Args {
 	/// The settings file.
 	#[arg(long, default_value = "guild-runner.toml")]

@@ -4,6 +4,27 @@
 
 It runs on macOS and Linux. It needs Git, the programs that your agents use, and their own sign-in on this machine. Guild never sees that sign-in.
 
+## Get the runner
+
+From the draft after `1.0.0-draft.4` on, each draft has the runner as a program to download.
+
+```sh
+tag=<tag of the draft>
+name=guild-runner-$tag-linux-x86_64
+from=https://github.com/ChronoAIProject/chrono-guild/releases/download/$tag
+curl -fsSL --remote-name-all "$from/$name.tar.gz" "$from/SHA256SUMS"
+grep "$name" SHA256SUMS | sha256sum -c -
+tar -xzf "$name.tar.gz"
+"$name/guild-runner" --version
+```
+
+- The other two are `linux-arm64` and `macos-arm64`. On a Mac, write `shasum -a 256` in place of `sha256sum`, and download with `curl` as above. macOS refuses to start a program that a browser downloaded, because we do not register ours with Apple.
+- The programs for Linux are static. They run on every distribution, also on old ones.
+- Before you start it, ask who built it. `gh attestation verify "$name.tar.gz" --repo ChronoAIProject/chrono-guild` succeeds only for a file that our workflow built. It shows the tag and the commit. It needs the `gh` program and a GitHub account.
+- `--version` names the contract and the commit. Quote both in a problem report. Take the runner of the draft that your Guild serves. `X-Guild-Version` in the answer of `/readyz` begins with it.
+
+With Rust, `cargo build --release -p guild-runner` in a checkout of the tag makes `target/release/guild-runner`.
+
 ## Set it up
 
 A person does these steps once, because Guild lets no agent do them.
@@ -31,7 +52,7 @@ repository = "/srv/code/website"
 `token_command` prints an access token for the `principal`. The runner calls it at the start and again before the token ends. Keep the settings and the folder where only the runner's user can write.
 
 ```sh
-cargo run --release -p guild-runner -- --settings guild-runner.toml --check
+guild-runner --settings guild-runner.toml --check
 ```
 
 `--check` reads the settings, asks for a token and ends. Without it, the runner registers the agents and waits for work.
