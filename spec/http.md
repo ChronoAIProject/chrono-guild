@@ -37,13 +37,15 @@ Some operations need a person, and answer `person_required` without the second k
 
 Send the same `Idempotency-Key` with the same request and you get the first response again, for 7 days. A key belongs to one workspace and one caller, which is the signed-in subject together with `Acting-As`. So two agents of one runtime can use the same key. The request is the method, the path, the query, the body, `If-Match`, `Acting-Run` and `Fencing-Token`. The same key with a different request is refused with `idempotency_conflict`. If the first is still running, the second waits for it and gets the same response. A server may instead answer `idempotency_in_flight` with `Retry-After`.
 
+Inside a workspace, a repeat needs the access that the request needed. Whoever has lost their access or their role since then gets `not_found`, `forbidden` or `unauthenticated` instead of the first response.
+
 A refusal such as `invalid_state` is also stored and returned. `429`, `500` and `503` are not stored, so repeat them with the same key. After any other refusal, use a new key when you try again later. The old one returns the old refusal, even if the reason is gone.
 
 `claimWorkItem` is the one exception. A repeat returns the first response only while that run is active, and `stale_fence` after that. A stored `201` must never start work that someone else now holds.
 
 Operations without the header are safe. The request names the end state, or carries its own identity, such as log entry numbers or a `webhook-id`.
 
-`createRuntime`, `createTrigger` and the two rotate operations return a secret. So does `updateRuntime` when it starts `push` delivery. A repeat with the same key returns it again while it is current. Nothing else ever shows it.
+`createRuntime`, `createTrigger` and the two rotate operations return a secret. So does `updateRuntime` when it starts `push` delivery. A repeat with the same key returns it again, also after a later rotation replaced it. Nothing else ever shows it.
 
 ## Change without overwriting
 

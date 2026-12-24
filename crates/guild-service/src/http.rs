@@ -19,6 +19,7 @@ use guild_contract::{
 	ids::{RunId, WorkspaceId},
 	inbox::{AuditOutcome, AuditRecord, Readiness, ReadinessStatus},
 	operation::{Access, Method, OPERATIONS, Operation, Output, Repeat},
+	org::Role,
 	work::{Confirmation, RunState},
 };
 use tokio::sync::{MutexGuard, RwLockWriteGuard};
@@ -29,7 +30,7 @@ use crate::{
 	auth::Caller,
 	bills, board,
 	boxed::boxed,
-	cx::{Call, Cx, Reply},
+	cx::{Call, Cx, Reply, Who},
 	docs::*,
 	erasure, events,
 	fault::{Fault, no_database, not_found, refuse, unavailable},
@@ -654,6 +655,9 @@ async fn repeat(cx: &mut Cx<'_>, replay: &ReplayKey, stored: ReplayDoc) -> Resul
 	if stored.fingerprint != replay.fingerprint {
 		return Err(refuse(ErrorCode::IdempotencyConflict, "This key was used for a different request."));
 	}
+	if stored.status < 300 && cx.call().path.contains_key("workspace_id") {
+		may_still(cx).await?;
+	}
 	if let Some((workspace, run)) = &stored.run_id {
 		let run: Option<RunDoc> = cx.tx.get(&within(workspace, run)).await?;
 		if run.is_none_or(|d| d.run.state != RunState::Active) {
@@ -665,6 +669,25 @@ async fn repeat(cx: &mut Cx<'_>, replay: &ReplayKey, stored: ReplayDoc) -> Resul
 		return invitations::with_new_token(cx, &body).await;
 	}
 	Ok(Reply { status: stored.status, body: Some(body).filter(|b| !b.is_empty()), run_id: None, stream: None })
+}
+
+/// Whoever lost their access or their role since then does not get the first answer again.
+async fn may_still(cx: &mut Cx<'_>) -> Result<(), Fault> {
+	let operation = cx.call().operation;
+	let least = match operation.access {
+		// It makes the caller a member, and tells no more than the workspace that they joined.
+		Access::Subject => return Ok(()),
+		_ if ["resumeConnection", "seekConnection"].contains(&operation.id) => {
+			return org::managed_connection(cx).await.map(drop);
+		}
+		Access::Admin => Role::Admin,
+		Access::Member => Role::Member,
+		_ => Role::Viewer,
+	};
+	match cx.enter().await? {
+		Who::Member(member) if member.role < least => Err(org::forbidden("Your role no longer allows this.")),
+		_ => Ok(()),
+	}
 }
 
 /// Writes who changed access, in the transaction that changed it.

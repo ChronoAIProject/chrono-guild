@@ -771,7 +771,7 @@ pub async fn disconnect(cx: &mut Cx<'_>, runtime_id: &RuntimeId) -> Result<(), F
 }
 
 /// The connection in the path, for the runtime's own principal or a signed-in admin.
-async fn managed_connection(cx: &mut Cx<'_>) -> Result<ConnectionDoc, Fault> {
+pub async fn managed_connection(cx: &mut Cx<'_>) -> Result<ConnectionDoc, Fault> {
 	cx.load_workspace(cx.segment("workspace_id")).await?;
 	let runtime_id: RuntimeId = cx.path_id("runtime_id")?;
 	if cx.own_runtime(&runtime_id).await.is_err() {

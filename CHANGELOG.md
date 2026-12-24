@@ -8,6 +8,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - The originator also hears once when work of an `open` department was on offer to people and to no agent, and nobody claimed it for `max_unclaimed_seconds`. The event is `work_item.unclaimed` and the inbox reason is `unclaimed`. The work stays on offer. Nothing changes where an agent can take it
 - When a person leaves a workspace, Guild also disconnects their `private` runtimes there. An admin can connect them again if the person comes back
 - Every call in the name of an archived agent is refused with `forbidden`. A call for a run that it held still gets `stale_fence`
+- A repeat with the same `Idempotency-Key` needs the access that the request needed. Whoever lost it since then is refused and does not get the first answer again
 - The audit record of `moveAgent` has the new field `moved` with the old and the new runtime
 
 ## 1.0.0-draft.3

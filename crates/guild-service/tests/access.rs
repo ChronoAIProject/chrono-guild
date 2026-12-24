@@ -257,3 +257,48 @@ async fn a_new_owner_does_not_go_on_with_work_of_the_last_one() -> Outcome {
 	assert!(!shared.goes_on(&his_run).await);
 	guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_needs_the_access_that_the_request_needed() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let shared = Shared::open(&guild).await?;
+	let (office, bob) = (&shared.office, &shared.bob);
+	let (id, person) = (&office.workspace.id, &office.person);
+	let role = async |role| person.put_member(id, "bob", &PutMember { role, display_name: "Bob".into() }).await;
+
+	let department: CreateDepartment = serde_json::from_value(
+		serde_json::json!({ "name": "Desk", "routing": "open", "leader": Party::Agent(shared.agent.id.clone()) }),
+	)?;
+	let task = CreateWorkItem { assignee: Some(shared.itself()), ..office.task(0) };
+	let keys = [random(), random(), random(), random()];
+	let made = bob.create_department(id, &department, &keys[0]).await?;
+	let item = bob.create_work_item(id, &task, &keys[1]).await?;
+	let refused = bob.create_work_item(id, &task, &keys[0]).await;
+	assert_eq!(code(refused), Some(ErrorCode::IdempotencyConflict));
+	assert_eq!(bob.create_department(id, &department, &keys[0]).await?, made);
+
+	role(Role::Member).await?;
+	assert_eq!(code(bob.create_department(id, &department, &keys[0]).await), Some(ErrorCode::Forbidden));
+	assert_eq!(bob.create_work_item(id, &task, &keys[1]).await?.id, item.id);
+	person.remove_member(id, "bob").await?;
+	assert_eq!(code(bob.create_work_item(id, &task, &keys[1]).await), Some(ErrorCode::NotFound));
+	role(Role::Admin).await?;
+	assert_eq!(bob.create_department(id, &department, &keys[0]).await?, made, "the first answer is still there");
+
+	// The same for the agents of a runtime, and for the runtime's own calls.
+	let (worker, runtime) = (&shared.worker, &office.runtime_id);
+	let own = worker.create_work_item(id, &task, &keys[2]).await?;
+	let sent = person.get_runtime(runtime).await?;
+	let from = SeekConnection { acknowledged: guild_client::contract::common::Sequence::default() };
+	let moved = office.runtime.seek_connection(id, runtime, &from, &keys[3]).await?;
+	assert_eq!(office.runtime.seek_connection(id, runtime, &from, &keys[3]).await?, moved);
+	let connect = async |scopes| person.put_connection(id, &sent.id, &PutConnection::new(scopes)).await;
+	connect(vec![Scope::AgentsManage]).await?;
+	assert_eq!(code(worker.create_work_item(id, &task, &keys[2]).await), Some(ErrorCode::Forbidden));
+	connect(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]).await?;
+	assert_eq!(worker.create_work_item(id, &task, &keys[2]).await?.id, own.id);
+	person.remove_connection(id, runtime).await?;
+	assert_eq!(code(worker.create_work_item(id, &task, &keys[2]).await), Some(ErrorCode::NotFound));
+	assert_eq!(code(office.runtime.seek_connection(id, runtime, &from, &keys[3]).await), Some(ErrorCode::NotFound));
+	guild.clean().await
+}
