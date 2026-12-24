@@ -94,6 +94,7 @@ Token entries use the SHA-256 of the token as the key. A user's entries and gene
 ### Where clears come from
 
 - **NyxID.** `receiveIdentityEvent` checks the signature, clears Valkey, stores the clear in MongoDB and answers. Every replica looks for unfinished clears in MongoDB once a second and does them in Valkey, 100 at a time. This is not split by shards and needs no lock in Valkey. So a replica that lost only its own way to Valkey cannot hold up a clear. A late event only clears again, and a repeated one changes nothing. An event of an unknown kind clears everything and is counted, because nobody knows what it is about. Unknown fields are ignored. Guild never reads a role or status from an event.
+  When all tokens of a person were ended, or the person was disabled, the same transaction deletes their sessions on the web board.
 - **An operator.** `clearIdentity` takes the same path and writes an audit record.
 
 ### When NyxID or Valkey is down

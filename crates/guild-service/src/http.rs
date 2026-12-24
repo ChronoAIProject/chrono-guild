@@ -357,6 +357,7 @@ async fn run(
 	let received = Instant::now();
 	let query = parts.uri.query().unwrap_or_default().to_owned();
 	let mut headers = parts.headers;
+	let mut session = None;
 	let caller = match operation.access {
 		Access::Public | Access::Signed => Caller {
 			subject: String::new(),
@@ -369,7 +370,7 @@ async fn run(
 		},
 		_ => {
 			// `getMe` says whether a person is signed in, and only a fresh answer from NyxID shows that.
-			board::sign_in_by_cookie(app, &mut headers, operation.method != Method::Get).await?;
+			session = board::sign_in_by_cookie(app, &mut headers, operation.method != Method::Get).await?;
 			let fresh = operation.method != Method::Get || operation.person || operation.id == "getMe";
 			app.identity.verify(&headers, fresh).await?
 		}
@@ -396,6 +397,7 @@ async fn run(
 		body,
 		caller,
 		asked_name: Default::default(),
+		session,
 		profile,
 		received,
 		counted: Default::default(),

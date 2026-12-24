@@ -85,6 +85,8 @@ pub struct Call {
 	pub caller: Caller,
 	/// What NyxID calls the caller, if it had to be asked for that alone.
 	pub asked_name: std::sync::OnceLock<Option<Named>>,
+	/// The session of the web board that signed the caller in.
+	pub session: Option<String>,
 	/// Only for the operation that shows it.
 	pub profile: Option<Profile>,
 	pub received: Instant,

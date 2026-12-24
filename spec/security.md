@@ -101,12 +101,14 @@ Guild remembers what NyxID said for a short time, because asking on every reques
 
 | Withdrawn in NyxID | With an event | If the event is lost |
 | --- | --- | --- |
-| Session, token, consent or user status | Within 5 seconds after Guild receives it | 30 seconds |
+| User status, or the consent for a client | Within 5 seconds after Guild receives it | 30 seconds |
+| All sign-ins of a person | Their sessions on the web board end within 5 seconds after Guild receives it. A token that another product holds counts until it expires | When the token expires |
+| One sign-in | When the token expires. The person can be signed in on the web board and signed out of NyxID | When the token expires |
 | Organization membership or role | Within 5 seconds after Guild receives it | 60 seconds |
 | Agent key | Within 5 seconds after Guild receives it, where the credential names the key | When the assertion expires |
 | Signing key | Within 5 seconds after Guild receives it | 60 seconds |
 
-These are the longest times that v1 allows. They count from the moment Guild asked NyxID, not from when the answer came. They hold on every replica. Nothing is remembered past the token's own expiry, and no time is added to it for clocks that differ. When NyxID or the shared cache is down, the times do not grow. Guild refuses with `identity_unavailable` instead. If the cache fails over and loses a clear that it had confirmed, the last column applies.
+These are the longest times that v1 allows. An access token counts for NyxID until it expires, also after a sign-out, so a product must end its own sessions. The times count from the moment Guild asked NyxID, not from when the answer came. They hold on every replica. Nothing is remembered past the token's own expiry, and no time is added to it for clocks that differ. When NyxID or the shared cache is down, the times do not grow. Guild refuses with `identity_unavailable` instead. If the cache fails over and loses a clear that it had confirmed, the last column applies.
 
 | Withdrawn in Guild | Takes effect |
 | --- | --- |

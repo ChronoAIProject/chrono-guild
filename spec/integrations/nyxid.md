@@ -155,7 +155,7 @@ Guild accepts these events.
 - Send it to `POST /v1/identity/events`. The schema is `IdentityEvent` in [openapi.json](../openapi.json).
 - **Repeat it when the outcome is unknown.** Guild is safe with repeats and with any order, because an event only makes it forget and ask again.
 
-An event of a kind that Guild does not know makes it forget everything.
+After `user.tokens_revoked` and `user.disabled`, Guild also ends the sessions of the person on its web board. After `session.revoked` it does not, because that is one sign-in in one browser. An event of a kind that Guild does not know makes it forget everything.
 
 Guild needs no other NyxID change. NyxID keeps working when Guild is down, except for work that comes from Guild.
 

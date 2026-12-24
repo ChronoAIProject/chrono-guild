@@ -305,6 +305,9 @@ impl Stream {
 	async fn check(&mut self) -> Result<(), Fault> {
 		let started = Instant::now();
 		self.app.identity.verify(&self.call.headers, false).await?;
+		if let Some(session) = &self.call.session {
+			crate::board::still_signed_in(&self.app, session).await?;
+		}
 		if let Opening::Runtime { id, stream_id } = &self.opening {
 			let due = self.seen.is_none_or(|at| at.elapsed() > SEEN);
 			let connections = in_time(async {

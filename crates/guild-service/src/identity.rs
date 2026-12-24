@@ -15,7 +15,7 @@ use crate::{
 	app::Shared,
 	background::{in_time, report},
 	cx::{Cx, Reply},
-	docs::ClearDoc,
+	docs::{ClearDoc, SessionDoc},
 	fault::{Fault, refuse},
 	org::forbidden,
 	store::Query,
@@ -35,13 +35,18 @@ pub async fn receive_identity_event(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if event.id.len() > 128 {
 		return Err(Fault::field("event_id", "is 1 to 128 characters"));
 	}
+	let mut signed_out = None;
 	let clear = match event.change {
+		// This is one browser or app at NyxID, and the session here is another one.
 		Change::SessionRevoked { user }
-		| Change::TokensRevoked { user }
-		| Change::UserDisabled { user }
 		| Change::ConsentRevoked { user, .. }
 		| Change::AgentKeyEnded { user, .. }
 		| Change::MembershipChanged { user, .. } => ClearIdentity::User(Subject(user)),
+		// An access token counts until its end also after this, so the sessions must end here.
+		Change::TokensRevoked { user } | Change::UserDisabled { user } => {
+			signed_out = Some(user.clone());
+			ClearIdentity::User(Subject(user))
+		}
 		Change::OrganizationDeleted { organization } => ClearIdentity::Organization(Subject(organization)),
 		Change::SigningKeysChanged => ClearIdentity::Everything,
 		// Nobody knows what it is about, so nothing that Guild remembers is safe from it.
@@ -57,7 +62,15 @@ pub async fn receive_identity_event(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(nyxid) = cx.app.identity.nyxid() {
 		forget(nyxid, &clear).await;
 	}
-	order(cx, format!("event/{}", event.id), clear).await
+	if order(cx, format!("event/{}", event.id), clear).await?
+		&& let Some(subject) = signed_out
+	{
+		// Only the first time. When NyxID sends the event again, the person may have signed in since.
+		for doc in cx.tx.find::<SessionDoc>(Query::default().is("subject", subject.as_str())).await? {
+			cx.tx.delete::<SessionDoc>(&doc.key);
+		}
+	}
+	Ok(Reply::empty())
 }
 
 pub async fn clear_identity(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -66,14 +79,17 @@ pub async fn clear_identity(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let clear = cx.body()?;
 	let key = format!("operator/{}", cx.call().request_id);
-	order(cx, key, clear).await
+	order(cx, key, clear).await?;
+	Ok(Reply::empty())
 }
 
-async fn order(cx: &mut Cx<'_>, key: String, clear: ClearIdentity) -> Result<Reply, Fault> {
-	if cx.tx.get::<ClearDoc>(&key).await?.is_none() {
+/// Returns false if this was ordered before.
+async fn order(cx: &mut Cx<'_>, key: String, clear: ClearIdentity) -> Result<bool, Fault> {
+	let new = cx.tx.get::<ClearDoc>(&key).await?.is_none();
+	if new {
 		cx.tx.put(&ClearDoc { key, clear, received_ms: cx.now_ms(), done: false }).await?;
 	}
-	Ok(Reply::empty())
+	Ok(new)
 }
 
 const LOOK: Duration = Duration::from_secs(1);

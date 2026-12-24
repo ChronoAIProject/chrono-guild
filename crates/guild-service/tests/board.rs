@@ -399,3 +399,43 @@ async fn an_erased_person_is_signed_out_when_they_are_active_nowhere_else() -> O
 	assert_eq!((alice.status().await?, bob.status().await?), (401, 200));
 	setup.done().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nyxid_ends_every_session_of_a_person() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let [here, there] = [setup.sign_in("alice").await?, setup.sign_in("alice").await?];
+	let bob = setup.sign_in("bob").await?;
+	let (status, made) = here.send(Method::POST, "/v1/workspaces", &[("origin", ORIGIN)]).await?;
+	assert_eq!(status, StatusCode::CREATED);
+	let feed = format!("/v1/workspaces/{}/events/stream", made["id"].as_str().ok_or("no id")?);
+	let mut stream = setup.get(&feed, &[("cookie", &here.cookie)]).await?;
+	assert_eq!(stream.status(), StatusCode::OK);
+	let all = async || -> Outcome<[u16; 3]> { Ok([here.status().await?, there.status().await?, bob.status().await?]) };
+
+	// Alice signed out of NyxID in one browser, which says nothing about this one.
+	let signed_out = json!({ "user_id": "alice", "session_id": "s-1" });
+	assert_eq!(setup.nyxid.tell(&setup.guild.url, "session.revoked", signed_out).await?, StatusCode::NO_CONTENT);
+	assert_eq!(all().await?, [200, 200, 200]);
+
+	// NyxID still calls their access tokens active, as it does until they expire.
+	let tell = async |id: &str, kind: &str| -> Outcome<StatusCode> {
+		setup.nyxid.tell_as(&setup.guild.url, id, kind, json!({ "user_id": "alice" })).await
+	};
+	assert_eq!(tell("all-of-them", "user.tokens_revoked").await?, StatusCode::NO_CONTENT);
+	assert_eq!(all().await?, [401, 401, 200]);
+	let over = async {
+		while let Some(piece) = stream.chunk().await? {
+			assert!(!piece.is_empty());
+		}
+		Ok::<_, reqwest::Error>(())
+	};
+	tokio::time::timeout(Duration::from_secs(60), over).await.map_err(|_| "the stream goes on")??;
+
+	// The same event again ends no session that began since.
+	let again = setup.sign_in("alice").await?;
+	assert_eq!(tell("all-of-them", "user.tokens_revoked").await?, StatusCode::NO_CONTENT);
+	assert_eq!(again.status().await?, 200);
+	assert_eq!(tell("closed", "user.disabled").await?, StatusCode::NO_CONTENT);
+	assert_eq!((again.status().await?, bob.status().await?), (401, 200));
+	setup.done().await
+}

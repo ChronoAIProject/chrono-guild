@@ -23,6 +23,7 @@ The contract has a few new fields since draft.4, and nothing in it was removed. 
 	- **What you must change.** If your product signs people in, let the sign-in ask for the scope `profile`. Without it, new members are listed by their id
 	- The mock takes a name after the token of a person, as in `dev-person-ann~Ann Lee`
 - Guild checks tokens, agent keys, events and sign-ins with the client library of NyxID now, as `guild-runner` does. Callers get the same answers as before, except for this
+	- When all sign-ins of a person are ended in NyxID, or the person is disabled, their sessions on the web board end too. [Security](spec/security.md#when-access-is-withdrawn) says what ends when
 	- An event from NyxID of a kind that this version does not know makes Guild forget everything that it remembers of NyxID. Before, it was ignored. The metric is called `guild_identity_events_unknown_total` now, and was `guild_identity_events_ignored_total`
 	- A token under a new signing key counts after 5 seconds at the latest, where it could take 30
 	- `bearer` in small letters counts in `Authorization`. A token whose header names a type that NyxID does not use is refused

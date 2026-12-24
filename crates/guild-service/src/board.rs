@@ -209,17 +209,17 @@ fn secret() -> String {
 	URL_SAFE_NO_PAD.encode(random::<32>())
 }
 
-/// Adds the session's access token to a request that has the cookie and no other sign-in.
-pub async fn sign_in_by_cookie(app: &Shared, headers: &mut HeaderMap, changes: bool) -> Result<(), Fault> {
-	let Some(board) = &app.board else { return Ok(()) };
+/// Adds the session's access token to a request that has the cookie and no other sign-in. Returns the session.
+pub async fn sign_in_by_cookie(app: &Shared, headers: &mut HeaderMap, changes: bool) -> Result<Option<String>, Fault> {
+	let Some(board) = &app.board else { return Ok(None) };
 	if headers.contains_key(header::AUTHORIZATION) || headers.contains_key(IDENTITY_HEADER) {
-		return Ok(());
+		return Ok(None);
 	}
-	let Some(key) = session_key(headers) else { return Ok(()) };
+	let Some(key) = session_key(headers) else { return Ok(None) };
 	board.check_sender(headers, changes)?;
 	let tokens = current(app, &key).await?;
 	headers.insert(header::AUTHORIZATION, bearer(&tokens.access).ok_or_else(signed_out)?);
-	Ok(())
+	Ok(Some(key))
 }
 
 fn bearer(token: &Secret) -> Option<HeaderValue> {
@@ -228,9 +228,18 @@ fn bearer(token: &Secret) -> Option<HeaderValue> {
 	Some(value)
 }
 
-async fn load(app: &Shared, key: &str) -> Result<Option<(SessionDoc, Tokens)>, Fault> {
+/// For a request that goes on after its answer has begun.
+pub async fn still_signed_in(app: &Shared, session: &str) -> Result<(), Fault> {
+	open_session(app, session).await?.map(drop).ok_or_else(signed_out)
+}
+
+async fn open_session(app: &Shared, key: &str) -> Result<Option<SessionDoc>, Fault> {
 	let doc = in_time(async { app.store.begin().await?.get::<SessionDoc>(key).await }).await?;
-	let Some(doc) = doc.filter(|doc| !doc.ended && doc.expires_ms > now_ms()) else { return Ok(None) };
+	Ok(doc.filter(|doc| !doc.ended && doc.expires_ms > now_ms()))
+}
+
+async fn load(app: &Shared, key: &str) -> Result<Option<(SessionDoc, Tokens)>, Fault> {
+	let Some(doc) = open_session(app, key).await? else { return Ok(None) };
 	let text = Zeroizing::new(app.keys.open::<SessionDoc>(&app.store, key, &doc.sealed_tokens).await?);
 	let tokens = serde_json::from_str(&text).map_err(Fault::internal)?;
 	Ok(Some((doc, tokens)))

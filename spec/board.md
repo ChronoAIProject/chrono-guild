@@ -45,7 +45,7 @@ sequenceDiagram
 3. **A request with the cookie passes every check that a token passes.** Guild adds the session's access token to it, and NyxID still confirms the person at that moment for [what needs a person](security.md#what-needs-a-person). An `Authorization` header in the request counts instead of the cookie.
 4. **Another site cannot use the cookie.** A change needs an `Origin` that is exactly the board's address. A request that the browser marks as coming from another site is refused, also for reading.
 5. **Guild renews the access token** 30 seconds before it ends. Only one replica at a time does so for a session, because NyxID takes each refresh token once.
-6. **A session ends** when the person signs out, when NyxID no longer renews it, after 7 days without use, and after 30 days in any case. It also ends when the person is [erased](../docs/decisions/0008-erase-a-person.md) and is active in no other workspace. Signing out also withdraws the refresh token at NyxID. It does not sign the person out of NyxID.
+6. **A session ends** when the person signs out, when NyxID no longer renews it, after 7 days without use, and after 30 days in any case. It ends when NyxID says that all sign-ins of the person were ended, or that the person was disabled. It also ends when the person is [erased](../docs/decisions/0008-erase-a-person.md) and is active in no other workspace. Signing out also withdraws the refresh token at NyxID. It does not sign the person out of NyxID.
 7. **The page may load only its own files.** Its content policy allows no script or style from elsewhere, none inside the page, no frame around it, and no text that turns into HTML.
 
 | Address | What it does |
