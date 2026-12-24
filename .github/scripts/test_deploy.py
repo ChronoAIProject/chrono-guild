@@ -240,7 +240,8 @@ class DeploymentTests(unittest.TestCase):
 
     def test_ref_restrictions(self):
         for env, ref in (("production", "refs/heads/main"), ("staging", "refs/pull/1/merge"),
-                         ("staging", "refs/tags/v1"), ("production", "refs/tags/latest")):
+                         ("staging", "refs/tags/v1"), ("production", "refs/tags/latest"),
+                         ("production", "refs/tags/v1.0.0-draft.3")):
             self.env["GITHUB_REF"] = ref
             with self.assertRaises(Refused):
                 self.run_step(env)

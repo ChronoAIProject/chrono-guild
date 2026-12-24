@@ -335,7 +335,7 @@ jobs:
     name: staging ${{ needs.publish-image.outputs.digest }}
     environment: staging
     concurrency:
-      group: guild-deployment
+      group: guild-staging
       queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 30

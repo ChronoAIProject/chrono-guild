@@ -217,7 +217,7 @@ def main(environment):
     if not re.fullmatch(COMMIT, sha) or os.environ.get("GITHUB_EVENT_NAME") != "push":
         raise Refused("Invalid deployment event or commit.")
     ref = os.environ["GITHUB_REF"]
-    if environment == "production" and ref.startswith("refs/tags/v"):
+    if environment == "production" and ref.startswith("refs/tags/v") and "-draft." not in ref:
         digest = promoted(sha)
     elif environment == "staging" and ref == "refs/heads/main":
         digest = os.getenv("GUILD_DIGEST", "")

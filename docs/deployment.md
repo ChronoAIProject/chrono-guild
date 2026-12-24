@@ -27,7 +27,17 @@ Restrict the `staging` environment to the `main` branch. Restrict `production` t
 
 Set the first Guild image by hand in the deployment platform. Automation replaces only a pinned image from this repository, and writes only attested ones.
 
-A push to `main` that changes more than documentation publishes `main-<12 hex digits>` after CI passes. Staging applies its digest and checks the running commit, readiness, contract version and unauthenticated `/v1/me`. A failed update restores and checks the previous verified Guild digest. To release, push a `v*` tag on the same commit and approve the production job. It takes the digest from the successful `staging sha256:…` job in Actions. Keep that run available. An empty production environment does nothing.
+A push to `main` that changes more than documentation publishes `main-<12 hex digits>` after CI passes. Staging applies its digest and checks the running commit, readiness, contract version and unauthenticated `/v1/me`. A failed update restores and checks the previous verified Guild digest.
+
+**To release to production:**
+
+1. Choose a commit of `main` whose `staging sha256:…` job in Actions was successful. Keep that run available, because the release takes the image digest from it.
+2. Push a tag on that commit that starts with `v` and has no `-draft.` in it. We suggest the date, such as `v2027.01.15`, because the contract has its own version.
+3. Approve the `production` job of the Release workflow. It checks the staging job and the image again, refuses a commit older than the one that runs, and then makes the same checks as staging.
+
+A tag with `-draft.`, such as `v1.0.0-draft.3`, names a version of the contract. It deploys nothing and asks for no approval.
+
+Staging and production wait in groups of their own, so a release that waits for approval does not hold up staging. It does hold up later releases. Reject it if you no longer want it. An empty production environment does nothing.
 
 To roll back by hand, pause deployments and wait for active updates to finish. In the deployment platform set only the service image to `ghcr.io/chronoaiproject/chrono-guild@sha256:<digest>` from a known good staging job. Check that `/readyz` reports `ready` and [`X-Guild-Version`](../spec/http.md#headers) matches that commit three times in a row. Check that `/v1/me` without a token returns 401. Land a revert or fix on `main` before resuming.
 

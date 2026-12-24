@@ -14,7 +14,7 @@ After `1.0.0`, the rules below hold for everything. Until then there are two pro
 
 **Everything else.** It can change in any draft. The changelog lists each change.
 
-Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.3`. Depend on a tag and never on a branch.
+Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.3`. Depend on a tag and never on a branch. Other tags that start with `v` mark releases of our own service and say nothing about the contract.
 
 ## Changes that keep v1
 

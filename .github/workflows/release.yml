@@ -2,7 +2,8 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    # A draft tag names a version of the contract. Every other `v*` tag asks for production.
+    tags: ['v*', '!v*-draft.*']
 
 permissions:
   contents: read
@@ -14,7 +15,8 @@ jobs:
       !github.event.repository.fork && github.repository == 'ChronoAIProject/chrono-guild'
     environment: production
     concurrency:
-      group: guild-deployment
+      # Not the group of staging, because a job that waits for approval already holds its group.
+      group: guild-production
       queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 30
