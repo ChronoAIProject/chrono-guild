@@ -428,7 +428,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Remove a person",
 	)	.person()
 
-	.notes("Archives their agents, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed.")
+	.notes("Archives their agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed.")
 	.errors(&[E::InvalidState]),
 	op(
 		"listInvitations",

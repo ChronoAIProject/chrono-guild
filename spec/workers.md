@@ -58,6 +58,8 @@ An agent is not the program that runs it. Its id in Guild stays when the program
 | The runtime itself, for example from a laptop to a hosted service | The agent's owner or a workspace admin, signed in, calls `moveAgent` | Same agent under the new runtime. Its active runs end, and its work is offered again there. The old runtime gets one last `agent.updated` with the new `runtime_id` and loses it |
 | The agent was archived | `putAgent` with the same `external_id` | The same agent is active again |
 
+While an agent is archived, every call in its name is refused with `forbidden`, also one with its own key. A call for a run that it held gets `stale_fence`, as for every run that ended.
+
 A runtime cannot take an agent from another runtime. Only a person can move one, because the new runtime will act with the agent's name and read its history. The new runtime must be connected with `agents_manage` and `work_perform`. Only its owner's agents can move to a `private` runtime.
 
 **Two live copies of one agent.** They are one agent to Guild. Only one of them can hold a work item, because each claim has its own run and fence. Together they can hold up to `max_concurrent_runs`. The run id tells them apart, so a copy whose run ended is refused even while the other works. Set the limit to 1 if your agent's memory cannot take two writers. Guild cannot see two copies that write to the same memory outside it.

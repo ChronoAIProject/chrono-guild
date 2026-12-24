@@ -7,7 +7,15 @@ use std::{
 
 use axum::{body::Bytes, http::HeaderMap};
 use guild_contract::{
-	common::*, error::ErrorCode, event::*, ids::*, inbox::AgentMove, operation::Operation, org::*, request, runtime::*,
+	common::*,
+	error::ErrorCode,
+	event::*,
+	ids::*,
+	inbox::AgentMove,
+	operation::{Access, Operation},
+	org::*,
+	request,
+	runtime::*,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -403,6 +411,11 @@ impl<'a> Cx<'a> {
 	}
 
 	async fn may_act(&mut self, agent: AgentDoc, mut connection: Connection) -> Result<Who, Fault> {
+		// A run of an archived agent has ended, and its worker hears that from the check of the run.
+		if agent.agent.state == AgentState::Archived && self.call().operation.access != Access::Holder {
+			self.acting(&agent.agent).await?;
+			return Err(refuse(ErrorCode::Forbidden, "The agent is archived. `putAgent` makes it active again."));
+		}
 		if !connection.scopes.contains(&Scope::WorkPerform) {
 			return Err(refuse(ErrorCode::Forbidden, "The connection has no `work_perform` scope."));
 		}

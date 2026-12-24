@@ -11,7 +11,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 | `getWorkspace` | Read a workspace | Workspace viewers and above, and every connected runtime. |
 | `listMembers` | List members | Workspace viewers and above, and every connected runtime. |
 | `putMember` | Add a person or change their role | `subject` is the person's NyxID subject id. Only an owner may grant or remove `owner`. Workspace admins and above. Must be signed in as a person. |
-| `removeMember` | Remove a person | Archives their agents, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed. Workspace admins and above. Must be signed in as a person. |
+| `removeMember` | Remove a person | Archives their agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed. Workspace admins and above. Must be signed in as a person. |
 | `listRuntimes` | List runtimes the caller owns or may connect | These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id. Any verified caller. |
 | `createRuntime` | Register a runtime | For `push`, the response holds the signing secret. It is not shown again. Only a platform administrator can create a `public` runtime. Any verified caller. Must be signed in as a person. |
 | `getRuntime` | Read a runtime | A runtime that the caller may not see looks like one that does not exist. Any verified caller. |

@@ -299,3 +299,76 @@ async fn a_key_acts_as_its_agent_through_the_proxy_too() -> Outcome {
 	assert_eq!(code(own.get_workspace(id).await), Some(ErrorCode::Unauthenticated), "the tie is gone");
 	setup.guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_leaves_takes_their_private_runtimes_along() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	let member = PutMember { display_name: "Bob".into(), role: Role::Member };
+	setup.alice.put_member(id, "bob", &member).await?;
+	let bob = client(&setup.guild.url, &setup.nyxid.person("bob"));
+	let robot = &setup.robot;
+	let wanted = json!({ "name": "Laptop", "principal": "robot", "delivery": { "type": "stream" } });
+	let runtime = bob.create_runtime(&serde_json::from_value(wanted)?, &random()).await?.runtime;
+	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkspaceRead];
+	setup.alice.put_connection(id, &runtime.id, &PutConnection::new(scopes)).await?;
+	let agent = robot.put_agent(id, &runtime.id, "helper", &agent_of("bob")).await?;
+	let (key, key_id) = setup.nyxid.agent_key("bob");
+	bob.put_agent_key(id, &agent.id, &key_id).await?;
+	let (own, reader) = (setup.with(&key).remove(0), robot.as_runtime(&runtime.id));
+	own.get_workspace(id).await?;
+	assert!(!reader.list_events(id, &EventQuery::default()).await?.items.is_empty());
+	let mut events = reader.stream_events(id, &EventQuery::default()).await?;
+
+	setup.alice.remove_member(id, "bob").await?;
+	assert_eq!(code(reader.list_events(id, &EventQuery::default()).await), Some(ErrorCode::NotFound));
+	assert_eq!(code(robot.put_agent(id, &runtime.id, "other", &agent_of("alice")).await), Some(ErrorCode::NotFound));
+	assert!(own.get_workspace(id).await.is_err(), "the agent's key still works");
+	let left = setup.alice.list_connections(id, &PageQuery::default()).await?.items;
+	assert_eq!(left.iter().map(|one| &one.runtime_id).collect::<Vec<_>>(), [&setup.runtime.id]);
+	// Nothing that happens from now on reaches a stream that was open.
+	let item = setup.assign().await?;
+	while let Ok(Ok(Some(event))) = tokio::time::timeout(Duration::from_secs(5), next(&mut events, 5)).await {
+		assert_ne!(event.subject, item.id.as_str());
+	}
+	check_records(&setup.guild).await?;
+
+	// Who comes back starts without them.
+	setup.alice.put_member(id, "bob", &member).await?;
+	assert_eq!(code(reader.get_workspace(id).await), Some(ErrorCode::NotFound));
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archived_agent_acts_no_more() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, agent) = (&setup.workspace.id, &setup.agent.id);
+	let (key, key_id) = setup.nyxid.agent_key("alice");
+	setup.alice.put_agent_key(id, agent, &key_id).await?;
+	let item = setup.assign().await?;
+	let own = setup.with(&key).remove(0);
+	let held = guild_client::Held::from(&own.claim_work_item(id, &item.id, &claim(None), &random()).await?);
+	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate];
+	setup.alice.put_connection(id, &setup.runtime.id, &PutConnection::new(scopes)).await?;
+
+	let put = async |state| {
+		let wanted = PutAgent { state: Some(state), ..agent_of("alice") };
+		setup.robot.put_agent(id, &setup.runtime.id, "first", &wanted).await
+	};
+	put(AgentState::Archived).await?;
+	let task: CreateWorkItem = serde_json::from_value(json!({ "title": "More", "goal": "Hold", "start": true }))?;
+	for caller in [&own, &setup.robot.as_agent(agent)] {
+		assert_eq!(code(caller.create_work_item(id, &task, &random()).await), Some(ErrorCode::Forbidden));
+		assert_eq!(code(caller.get_work_item(id, item.id.as_str()).await), Some(ErrorCode::Forbidden));
+		assert_eq!(code(caller.list_events(id, &EventQuery::default()).await), Some(ErrorCode::Forbidden));
+		// Its worker still learns that the run is over.
+		let late = caller.heartbeat_run(&held, &Heartbeat::default()).await.unwrap_err();
+		assert_eq!((late.code(), late.ends_run()), (Some(ErrorCode::StaleFence), true));
+		let child = CreateWorkItem { parent_id: Some(item.id.clone()), ..task.clone() };
+		let late = caller.during(&held).create_work_item(id, &child, &random()).await.unwrap_err();
+		assert_eq!((late.code(), late.ends_run()), (Some(ErrorCode::StaleFence), true));
+	}
+	put(AgentState::Active).await?;
+	own.create_work_item(id, &task, &random()).await?;
+	setup.guild.clean().await
+}

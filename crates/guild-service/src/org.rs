@@ -557,6 +557,12 @@ pub async fn leave(cx: &mut Cx<'_>, mut doc: MemberDoc, successor: Option<Member
 	for agent in agents {
 		cx.archive_agent(agent).await?;
 	}
+	let runtimes: Vec<RuntimeDoc> = cx.tx.find(Query::default().is("for", subject_key(&doc.member.subject))).await?;
+	for RuntimeDoc { runtime, .. } in runtimes {
+		if runtime.visibility == RuntimeVisibility::Private && runtime.owner_subject == doc.member.subject {
+			disconnect(cx, &runtime.id).await?;
+		}
+	}
 	cx.disable_triggers_of(&doc.member.id).await?;
 	cx.orphan(doc.member.id.as_str(), "The person left the workspace.").await
 }

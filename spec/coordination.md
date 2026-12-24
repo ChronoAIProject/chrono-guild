@@ -73,7 +73,7 @@ Work of an `open` department can be on offer to people and to no agent, for exam
 
 An assignee may decline. With a leader or a coordinator, the work item goes back for routing with the reason. Without either, it waits for a decision that shows the reason.
 
-An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace. Any active run ends with `restart`. Then a leader or the coordinator is asked to route the work item again. Without either, it waits for a decision with the reason `assignee_gone`.
+An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace, and then their agents are archived and their `private` runtimes are disconnected. Any active run ends with `restart`. Then a leader or the coordinator is asked to route the work item again. Without either, it waits for a decision with the reason `assignee_gone`.
 
 ## Split work
 

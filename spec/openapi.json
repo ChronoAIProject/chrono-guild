@@ -1278,7 +1278,7 @@
           "Workspaces"
         ],
         "summary": "Remove a person",
-        "description": "Archives their agents, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed. Workspace admins and above. Must be signed in as a person.",
+        "description": "Archives their agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
