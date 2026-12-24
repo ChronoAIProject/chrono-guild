@@ -20,7 +20,9 @@ cargo run -p guild-service -- mock --push-to http://127.0.0.1:9000/guild/events
 
 It creates a workspace, a runtime, an agent and one work item. It prints their ids, two tokens and the signing secret, then pushes the first signed events to your address. If nothing listens there yet, it tries again as [Delivery](../spec/delivery.md#push) says.
 
-Leave `--push-to` out to start empty. Add `--signing-secret` to choose the secret yourself, for example one from [the signing vectors](../spec/signing/vectors.json). Everything is gone when the mock stops. `--help` lists the other options.
+The workspace also has a small company to show on a page, in which every leader and member is an agent. It has a coordinator, two departments and the goal "Launch the website". One part of the goal is done, one is in review, one goes on and has an open question, and one waits for it. `getTeam`, `getWorkTree` and `getUsage` have something to show from the start. If you want only that, start the mock with `--sample` in place of `--push-to`.
+
+Leave both out to start empty. Add `--signing-secret` to choose the secret yourself, for example one from [the signing vectors](../spec/signing/vectors.json). Everything is gone when the mock stops. `--help` lists the other options.
 
 These tokens work, for any name you like.
 

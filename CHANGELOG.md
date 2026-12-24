@@ -82,6 +82,7 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - `getUsage` is new and served. It adds up runs, tokens and spend for the workspace, each department, each root or each agent, for up to 92 days, and says how many runs have an unknown cost. [Coordination](spec/coordination.md#what-was-used) says what counts
 - **A trusted service can report what a run cost.** `reportSpend` is new and served. An admin names the service with `spend_reporter` in `putConnection`, and whoever runs Guild lists it in `GUILD_NYXID_SPEND_REPORTERS`. A run and an ask then have `spend_reporter`, and their worker must send `spend_micros` as 0. Any other value gets `invalid_request`. Nothing changes until an admin names a service. [Security](spec/security.md#who-reports-what-work-cost) has the rules
 - `Run` has `spend_source`, which is `reporter`, `holder` or `unknown`. In Rust, build a `PutConnection` with `PutConnection::new(scopes)`
+- The sample workspace of the mock shows a company at work, with a coordinator, two departments and a goal in parts. `--sample` creates it without an address for events
 
 ## 1.0.0-draft.2
 

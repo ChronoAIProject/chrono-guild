@@ -116,10 +116,13 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 	let url = format!("http://{}", listener.local_addr()?);
 	println!("Guild mock on {url}");
 	tracing::info!(target: LISTENS, listen = %listener.local_addr()?, "ready for requests");
-	if let Some(push_to) = settings.push_to {
+	if settings.sample || settings.push_to.is_some() {
 		tokio::spawn(async move {
-			match sample::create(&url, push_to).await {
-				Ok(settings) => println!("{settings}"),
+			match sample::create(&url, settings.push_to).await {
+				Ok((settings, runs)) => {
+					println!("{settings}");
+					sample::keep(runs).await;
+				}
 				Err(error) => eprintln!("the sample was not created: {error}"),
 			}
 		});

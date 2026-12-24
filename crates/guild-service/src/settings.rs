@@ -376,8 +376,10 @@ pub struct Mock {
 	/// Give every new runtime this signing secret. `spec/signing/vectors.json` has one for tests.
 	#[arg(long, env = "GUILD_MOCK_SIGNING_SECRET", hide_env_values = true)]
 	pub signing_secret: Option<String>,
-	/// Create a sample workspace with an agent and one work item, and push its events to this address
-	/// on this machine.
+	/// Create a sample workspace: a company of agents at work, and one agent with a work item for you.
+	#[arg(long, env = "GUILD_MOCK_SAMPLE")]
+	pub sample: bool,
+	/// The same, and push the events of that one agent to this address on this machine.
 	#[arg(long, env = "GUILD_MOCK_PUSH_TO")]
 	pub push_to: Option<String>,
 	/// The key that signs NyxID's events.
