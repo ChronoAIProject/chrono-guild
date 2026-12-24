@@ -162,9 +162,9 @@ A runtime that is connected and does not take its events keeps them for ever. `g
 
 A backup is older than some erasures, so a restored database knows people again who were erased. Keep a list of the erasures outside the database, and apply it before the database serves.
 
-1. **Every day, and after each erasure**, run `guild erasures export` and store its output apart from the database. It has one JSON object on each line, with ids and times. It has no names and no text, so it needs no protection beyond that of a log.
+1. **Every day, and after each erasure**, run `guild erasures export --file <file>` and store the file apart from the database. The command replaces an older file only when the new list is whole. The list has one JSON object on each line, with ids and times. It has no names and no text, so it needs no protection beyond that of a log.
 2. **Restore the database**, together with access to the key that wraps its data keys. Start no replica yet. If others use the cluster too, restore into a separate one, because a restore in place also sets their data back.
-3. **Run `guild erasures apply < list`** with the settings for the database and the keys. It repeats each erasure and ends when all are done. If it stops halfway, run it again. Running it twice does no harm.
+3. **Run `guild erasures apply --file <file>`** with the settings for the database and the keys. Without `--file`, it reads the list from the standard input. It repeats each erasure and ends when all are done. If it stops halfway, run it again. Running it twice does no harm.
 4. **Read what it printed.** If the person was the only owner in the backup, the member with the highest role becomes an owner, and the command names them. If a workspace has no active member left, it says so.
 5. If you restored into a separate cluster, let Guild use that one, or copy Guild's database back with `mongodump` and `mongorestore --drop`.
 6. Empty Valkey or change `GUILD_ENVIRONMENT`, because event numbers can repeat. Then start the replicas.

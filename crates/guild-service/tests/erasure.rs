@@ -703,12 +703,34 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	for word in ["alice", "dora", THEIRS] {
 		assert!(!list.contains(word), "{list}");
 	}
+	let folder = std::env::temp_dir().join(format!("guild-erasures-{}", random()));
+	std::fs::create_dir(&folder)?;
+	let file = folder.join("list");
+	let name = file.to_str().ok_or("not UTF-8")?;
+	std::fs::write(&file, "the list of yesterday")?;
+	let mut export = guild.stored_command(&["erasures", "export", "--file", name]);
+	let other = base64::engine::general_purpose::STANDARD.encode(guild_service::vault::mock_key("other"));
+	assert!(!export.env("GUILD_MASTER_KEYS", format!("1:{other}")).output().await?.status.success());
+	assert_eq!(std::fs::read_to_string(&file)?, "the list of yesterday");
+	assert_eq!(guild.command(&["erasures", "export", "--file", name]).await?, (true, String::new()));
+	assert_eq!(std::fs::read_to_string(&file)?, list);
+	assert_eq!(std::fs::read_dir(&folder)?.count(), 1);
 
 	guild.replicas[0].kill().await;
 	restore(&guild, &old).await?;
 	assert!(!holding(&guild, "alice").await?.is_empty() && !holding(&guild, "dora").await?.is_empty());
+	let from_file = async || guild.stored_command(&["erasures", "apply", "--file", name]).output().await;
+	std::fs::write(&file, &list[..list.len() - 9])?;
+	let half = from_file().await?;
+	assert!(!half.status.success() && String::from_utf8(half.stderr)?.contains("erasure 2 cannot be read"));
+	assert!(!holding(&guild, "alice").await?.is_empty(), "half a list was applied");
+	std::fs::remove_file(&file)?;
+	let none = from_file().await?;
+	assert!(!none.status.success() && String::from_utf8(none.stderr)?.contains(name));
+	std::fs::write(&file, &list)?;
 	for round in 0..2 {
-		let text = apply(&guild, &list).await?;
+		let text =
+			if round == 0 { String::from_utf8(from_file().await?.stdout)? } else { apply(&guild, &list).await? };
 		assert!(text.contains("erasures repeated: 2"), "{text}");
 		// Bob was not an owner yet when the backup was made.
 		assert_eq!(text.contains("is now an owner of"), round == 0, "{text}");
@@ -732,6 +754,7 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	assert_eq!(bob.list_connections(id, &PageQuery::default()).await?.items, []);
 	let known: Vec<Value> = guild.all("erasures").await?;
 	assert_eq!(known.len(), 2);
+	std::fs::remove_dir_all(&folder)?;
 	check_records(&guild).await?;
 	guild.clean().await
 }

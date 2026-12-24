@@ -36,6 +36,7 @@ The contract has a few new fields since draft.4, and nothing in it was removed. 
 	- Whoever signs in on the web board at the moment of the update has to begin again
 - One address may send only some agent keys that NyxID does not accept, if the new setting `GUILD_ADDRESS_POSITION` says how Guild knows the address. [Deployment](docs/deployment.md#limits) says how to choose it
 - What an agent on `guild-runner` decided counts also if the runner crashes before Guild has heard it. Before, the agent had to decide again, and its last words could become the summary
+- `guild erasures apply` reads its list from a file with `--file`, and `guild erasures export` writes one. An export that fails leaves the older list as it is. Without `--file`, both work as before
 
 ## 1.0.0-draft.4
 

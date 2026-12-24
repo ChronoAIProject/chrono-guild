@@ -1,6 +1,13 @@
 //! Every setting of the program. A name here is part of what an operator relies on.
 
-use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+	collections::BTreeSet,
+	io::Write,
+	net::SocketAddr,
+	path::{Path, PathBuf},
+	sync::Arc,
+	time::Duration,
+};
 
 use clap::{Args, Subcommand, ValueEnum};
 use guild_service::{
@@ -214,22 +221,46 @@ impl Show {
 #[derive(Subcommand)]
 pub enum Erasures {
 	/// Print every erasure, one JSON object on each line. It holds ids and times, no names and no text.
-	Export(Box<Stored>),
+	Export {
+		/// Write the list to this file instead. An older list stays until the new one is whole.
+		#[arg(long)]
+		file: Option<PathBuf>,
+		#[command(flatten)]
+		stored: Box<Stored>,
+	},
 	/// Read what `export` printed and do each erasure again. Do this before a restored database serves.
-	Apply(Box<Stored>),
+	Apply {
+		/// Read the list from this file and not from the standard input.
+		#[arg(long)]
+		file: Option<PathBuf>,
+		#[command(flatten)]
+		stored: Box<Stored>,
+	},
 }
 
 impl Erasures {
 	pub async fn run(self) -> Result<(), String> {
 		match self {
-			Self::Export(stored) => {
+			Self::Export { file, stored } => {
+				let mut list = String::new();
 				for erasure in erasure::list(&stored.app().await?).await? {
-					println!("{}", serde_json::to_string(&erasure).map_err(|why| why.to_string())?);
+					list += &serde_json::to_string(&erasure).map_err(|why| why.to_string())?;
+					list.push('\n');
+				}
+				match file {
+					Some(file) => {
+						replace(&file, &list).map_err(|why| format!("cannot write {}: {why}", file.display()))?
+					}
+					None => print!("{list}"),
 				}
 			}
-			Self::Apply(stored) => {
-				let lines = std::io::stdin().lines().collect::<Result<Vec<_>, _>>().map_err(|why| why.to_string())?;
-				let lines = lines.iter().filter(|line| !line.trim().is_empty()).enumerate();
+			Self::Apply { file, stored } => {
+				let list = match file {
+					Some(file) => std::fs::read_to_string(&file)
+						.map_err(|why| format!("cannot read {}: {why}", file.display()))?,
+					None => std::io::read_to_string(std::io::stdin()).map_err(|why| why.to_string())?,
+				};
+				let lines = list.lines().filter(|line| !line.trim().is_empty()).enumerate();
 				let read = lines.map(|(n, line)| {
 					serde_json::from_str(line).map_err(|why| format!("erasure {} cannot be read: {why}", n + 1))
 				});
@@ -243,6 +274,15 @@ impl Erasures {
 		}
 		Ok(())
 	}
+}
+
+/// A failure on the way leaves the old file as it is.
+fn replace(file: &Path, text: &str) -> std::io::Result<()> {
+	let new = file.with_added_extension("new");
+	let mut out = std::fs::File::create(&new)?;
+	out.write_all(text.as_bytes())?;
+	out.sync_all()?;
+	std::fs::rename(&new, file)
 }
 
 impl Stored {

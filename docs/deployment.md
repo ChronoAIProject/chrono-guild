@@ -287,7 +287,7 @@ The next parts explain rows 8, 10, 11 and 12.
 - **In a cluster that others use too, the schedule holds for their data as well.** Agree on it with them, or give Guild a cluster of its own.
 - **Check each schedule.** In MongoDB Atlas, each frequency has a retention of its own. [By default](https://www.mongodb.com/docs/atlas/backup/cloud-backup/configure-backup-policy/), monthly and yearly snapshots live for a year, so remove those two. A shorter retention does not change older snapshots unless you select that. The window for restores to a point in time is a separate setting.
 - **A rule that forbids shorter retention also keeps mistakes.** Set the numbers first, and then turn on such a protection.
-- **Store the list of erasures every day,** apart from the database and for longer than the oldest backup. `guild erasures export` prints it.
+- **Store the list of erasures every day,** apart from the database and for longer than the oldest backup. `guild erasures export --file <file>` writes it, and leaves the older file alone if it fails.
 
 ### Test a restore
 
@@ -296,15 +296,15 @@ Do this before the first use and then every few months. [Restore a backup](opera
 1. Restore the newest backup into an **empty, separate** database or cluster.
 2. **Start no replica on it.** `guild serve` would send pushes to real products, fire schedules and end leases a second time. The commands below start nothing.
 3. Give a shell the settings for the restored database and for the key. These are `GUILD_MONGODB_URL`, `GUILD_KEY_PROVIDER`, and `GUILD_KMS_KEY` or `GUILD_MASTER_KEYS`. **Check that the address is not the one of the live database.** Check the name of the database too. The commands take an empty database for a new one and report no mistake, and only step 6 shows that the data is there.
-4. Run `guild erasures apply < list`. It opens every data key first, so it fails if the key does not fit the backup. It ends with `erasures repeated:` and the length of the list. An empty list tests the key alone.
+4. Run `guild erasures apply --file <file>`. It opens every data key first, so it fails if the key does not fit the backup. It ends with `erasures repeated:` and the length of the list. An empty list tests the key alone.
 5. Run `guild keys`. It must say `sealed with the current key`.
 6. Take the `_id` of a work item from the restored database and run `guild show --kind work_items --key <_id> --by <your name>`. It must print the title as readable text.
 7. Note how old the newest document was and how long all this took. That is what you lose and how long you are away in a real restore. Then delete the copy.
 
-With the image, the commands look like this. `restore.env` holds the settings.
+With the image, the commands look like this. `restore.env` holds the settings. The user 65532 must be able to read the list.
 
 ```sh
-docker run --rm -i --env-file restore.env <image> erasures apply < list
+docker run --rm --env-file restore.env -v "$PWD/list:/list:ro" <image> erasures apply --file /list
 docker run --rm --env-file restore.env <image> keys
 ```
 
