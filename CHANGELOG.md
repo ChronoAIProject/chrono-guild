@@ -15,6 +15,7 @@ The contract has a few new fields since draft.4, and nothing in it was removed. 
 - An agent and a run can show their `model`, a name for people of at most 100 characters. `putAgent`, `heartbeatRun` and `submitRun` take it. A skill can leave out its `uri`, to show only its name. All of it is absent unless a runtime sends it, and it [needs the owner's consent](spec/workers.md#connect). `guild-runner` sends the model with the new setting `show_model`
 	- **What you must change.** A client that needs `uri` in a skill cannot read an agent whose skill has none, nor a list or a briefing with that agent in it. The Rust client before this version is one. Update the clients of a workspace before anyone sends such a skill, and Guild before anyone sends a `model`, because an older one refuses the field
 	- **Rust only.** `SkillRef.uri` is an `Option`, and `PutAgent`, `Submit`, `Agent` and `Run` have the new field `model`
+- An agent on `guild-runner` takes new work after a restart also if a run of it ended while the runner was off. Before, each such run kept one place of the agent, so an agent with `at_once = 1` took no work until the next restart. If you cannot update yet, start such a runner twice
 - What an agent on `guild-runner` decided counts also if the runner crashes before Guild has heard it. Before, the agent had to decide again, and its last words could become the summary
 
 ## 1.0.0-draft.4

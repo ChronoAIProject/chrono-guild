@@ -632,6 +632,26 @@ async fn a_runner_that_dies_while_guild_is_silent_goes_on_in_the_same_session() 
 	setup.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_ended_without_the_runner_leaves_its_agent_free() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let wait = json!([["write", "ready.txt", "yes"], ["wait_for_file", "never"]]);
+	// As many as the agent may do at the same time.
+	let items = [setup.give(0, wait.clone()).await?, setup.give(0, wait).await?];
+	for item in &items {
+		setup.wait_for_file(&item.id, "ready.txt").await?;
+	}
+	setup.runner.take().unwrap().kill().await?;
+	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
+	for item in &items {
+		setup.office.person.close_work_item(&setup.office.workspace.id, &item.id, &close, &random()).await?;
+	}
+	setup.run()?;
+	let next = setup.give(0, json!([finish()])).await?;
+	setup.reach(&next.id, Status::Completed, 30).await?;
+	setup.clean().await
+}
+
 /// The agent has not begun when the runner dies, so the next one must be told the work.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_runner_that_dies_before_there_is_a_session_tells_the_work_again() -> Outcome {

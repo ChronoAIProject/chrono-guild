@@ -492,9 +492,9 @@ impl Runner {
 			Ok(Kept::Unstored(_)) => true,
 			Err(_) => false,
 		};
-		let settings =
-			self.settings(&run.agent).filter(|settings| self.take_room(settings, &run.agent, &run.work_item));
-		let (true, Some(settings)) = (active, settings) else {
+		// Only a run that goes on takes room, because nobody gives back the room of one that is over.
+		let settings = self.settings(&run.agent).filter(|_| active);
+		let Some(settings) = settings.filter(|settings| self.take_room(settings, &run.agent, &run.work_item)) else {
 			tracing::info!(run = %run.held.run_id, "this run of an earlier process is over");
 			return Ok(self.machine.folder.done_run(&run.held.run_id)?);
 		};
