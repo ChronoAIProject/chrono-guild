@@ -35,7 +35,7 @@ A push to `main` that changes more than documentation publishes `main-<12 hex di
 2. Push a tag on that commit that starts with `v` and has no `-draft.` in it. We suggest the date, such as `v2027.01.15`, because the contract has its own version.
 3. Approve the `production` job of the Release workflow. It checks the staging job and the image again, refuses a commit older than the one that runs, and then makes the same checks as staging.
 
-A tag with `-draft.`, such as `v1.0.0-draft.3`, names a version of the contract. It deploys nothing and asks for no approval.
+A tag with `-draft.`, such as `v1.0.0-draft.3`, names a version of the contract. It deploys nothing and asks for no approval. The Mock workflow builds [the mock](kit.md#get-the-mock-without-rust) for it, signs it and publishes it as a prerelease. The tag must have the version of the contract in its commit. To try the build before you push the tag, start that workflow by hand. It then publishes nothing.
 
 Staging and production wait in groups of their own, so a release that waits for approval does not hold up staging. It does hold up later releases. Reject it if you no longer want it. An empty production environment does nothing.
 

@@ -1,11 +1,12 @@
 #!/bin/sh
-# Starts the mock and runs every conformance check against it.
+# Starts the mock and runs every conformance check against it. With GUILD_PROGRAMS it builds nothing and takes the
+# two programs from that folder, and with GUILD_EXPECTED the mock must be of that contract and commit.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build -q --locked -p guild-service -p guild-conformance
+[ -n "${GUILD_PROGRAMS:-}" ] || cargo build -q --locked -p guild-service -p guild-conformance
 port=${GUILD_TEST_CONFORMANCE_PORT:-28289}
-target=${CARGO_TARGET_DIR:-target}/debug
-GUILD_LOG=warn "$target/guild" mock --listen 127.0.0.1:$port &
+programs=${GUILD_PROGRAMS:-${CARGO_TARGET_DIR:-target}/debug}
+GUILD_LOG=warn "$programs/guild" mock --listen 127.0.0.1:$port &
 mock=$!
 trap 'kill $mock 2>/dev/null || true' EXIT
 for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -14,4 +15,6 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 # Another process on this port would be tested instead.
 kill -0 $mock 2>/dev/null || { echo "the mock did not start" >&2; exit 1; }
-"$target/guild-conformance" --url http://127.0.0.1:$port "$@"
+curl -fsSi http://127.0.0.1:$port/readyz | grep -iF "x-guild-version: ${GUILD_EXPECTED:-}" ||
+	{ echo "the mock is not of the contract and commit ${GUILD_EXPECTED:-}" >&2; exit 1; }
+"$programs/guild-conformance" --url http://127.0.0.1:$port "$@"

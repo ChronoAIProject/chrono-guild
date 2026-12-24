@@ -12,7 +12,7 @@ The mock serves every operation of the contract. [Versioning](../spec/versioning
 
 ## Start the mock
 
-You need Rust 1.100 or later. From a checkout of the tag you build against, run one command. Give it the address where your code receives events.
+You need Rust 1.100 or later, or [the program without Rust](#get-the-mock-without-rust). From a checkout of the tag you build against, run one command. Give it the address where your code receives events.
 
 ```sh
 cargo run -p guild-service -- mock --push-to http://127.0.0.1:9000/guild/events
@@ -44,6 +44,26 @@ curl -X PUT http://127.0.0.1:28280/mock/organization-memberships -H 'Content-Typ
 `role` is `admin`, `member`, `viewer` or `null`. From then on, all workspaces of organizations follow these roles, as [Security](../spec/security.md#organizations) says. The service account `directory` may call `findWorkspaces`. The service accounts `costs` and `other-costs` may call `reportSpend` for connections that name them.
 
 The mock never belongs on a network that others can reach. It accepts pushes only to your own machine over HTTP, or to a public HTTPS address.
+
+## Get the mock without Rust
+
+From `v1.0.0-draft.4` on, each draft has the mock as a program to download. This is all that a CI on Linux needs.
+
+```sh
+tag=v1.0.0-draft.4
+name=guild-mock-$tag-linux-x86_64
+from=https://github.com/ChronoAIProject/chrono-guild/releases/download/$tag
+curl -fsSL --remote-name-all "$from/$name.tar.gz" "$from/SHA256SUMS"
+grep "$name" SHA256SUMS | sha256sum -c -
+tar -xzf "$name.tar.gz"
+"$name/guild" mock --sample &
+curl -fsS --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:28280/readyz
+```
+
+- The other two are `linux-arm64` and `macos-arm64`. On a Mac, write `shasum -a 256` in place of `sha256sum`.
+- The programs for Linux are static. They take nothing from the distribution, so they also run on old ones and on Alpine.
+- To know that nobody replaced the file, keep its checksum in your own repository. You can also ask who built it. `gh attestation verify "$name.tar.gz" --repo ChronoAIProject/chrono-guild` succeeds only for a file that our workflow built, and it shows the tag and the commit. It needs the `gh` program with a token, as every job of GitHub Actions has.
+- On a Mac, download it with `curl` as above. We do not register the program with Apple, so macOS refuses to start one that a browser downloaded.
 
 ## What is the same as the real service
 
