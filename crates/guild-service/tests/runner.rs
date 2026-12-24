@@ -422,7 +422,8 @@ async fn guild_says_what_the_settings_leave_out() -> Outcome {
 	let second = made.id;
 	let (fine, said) = setup.check(|settings| settings).await?;
 	assert!(!fine && said.contains("name the runtime"), "{said}");
-	assert!(said.contains(&format!("{runtime} (Test)")) && said.contains(&format!("{second} (Second)")), "{said}");
+	assert!(said.contains(&format!("{runtime} (Test) in {workspace}")), "{said}");
+	assert!(said.contains(&format!("{second} (Second) in no workspace")), "{said}");
 	let with = |runtime: &RuntimeId| format!("runtime = \"{runtime}\"\n");
 	let (fine, said) = setup.check(|settings| with(&second) + &settings).await?;
 	assert!(!fine && said.contains(&format!("{second} is connected to no workspace")), "{said}");
@@ -449,6 +450,27 @@ async fn guild_says_what_the_settings_leave_out() -> Outcome {
 	// A runtime of somebody else does not count, although it is in the list of its owner.
 	let (fine, said) = setup.check(|settings| settings.replace("dev-service-svc", "dev-person-alice")).await?;
 	assert!(!fine && said.contains("no runtime has the principal `alice`"), "{said}");
+
+	// With one name for all of them, only the workspaces tell them apart. A member knows those by name.
+	let as_alice = |settings: String| settings.replace("dev-service-svc", "dev-person-alice");
+	let mut laptops = vec![];
+	for places in [vec![&workspace], vec![&workspace, &other]] {
+		let delivery = Delivery::Stream;
+		let wanted = CreateRuntime { name: "Laptop".into(), principal: None, visibility: None, delivery };
+		let laptop = person.create_runtime(&wanted, &random()).await?.runtime.id;
+		for place in places {
+			person.put_connection(place, &laptop, &PutConnection::new(vec![Scope::AgentsManage])).await?;
+		}
+		laptops.push(laptop);
+	}
+	let [here, there] = [format!("{workspace} (Test)"), format!("{other} (Other)")];
+	let (fine, said) = setup.check(as_alice).await?;
+	assert!(!fine && said.contains("name the runtime"), "{said}");
+	let of = |laptop: &RuntimeId| said.split("; ").find(|part| part.contains(&format!("{laptop} (Laptop) in ")));
+	assert!(of(&laptops[0]).is_some_and(|part| part.contains(&here) && !part.contains(&there)), "{said}");
+	assert!(of(&laptops[1]).is_some_and(|part| part.contains(&here) && part.contains(&there)), "{said}");
+	let (fine, said) = setup.check(|settings| with(&laptops[1]) + &as_alice(settings)).await?;
+	assert!(!fine && said.contains("name the workspace") && said.contains(&here) && said.contains(&there), "{said}");
 	setup.clean().await
 }
 

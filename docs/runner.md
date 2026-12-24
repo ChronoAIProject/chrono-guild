@@ -62,7 +62,7 @@ guild-runner --check
 guild-runner
 ```
 
-`--check` says in which runtime and workspace the agents will work, and which of them get [your personal settings](#what-an-agent-brings-along). Without it, the runner registers the agents and waits for work. It asks Guild for the ids of the runtime and the workspace. Write them down if there is more than one, because the runner then ends at its start and names them.
+`--check` says in which runtime and workspace the agents will work, and which of them get [your personal settings](#what-an-agent-brings-along). Without it, the runner registers the agents and waits for work. It asks Guild for the ids of the runtime and the workspace. Write them down if there is more than one, because the runner then ends at its start and names them. It also says in which workspaces each runtime works, because all of them can have the same name.
 
 Every command reads `guild-runner.toml` in the current folder. `--settings` names another file.
 

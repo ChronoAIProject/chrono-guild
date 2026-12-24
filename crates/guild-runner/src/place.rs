@@ -7,6 +7,7 @@ use guild_client::{
 	contract::{
 		common::PageQuery,
 		ids::{RuntimeId, WorkspaceId},
+		inbox::Me,
 		org::Lifecycle,
 		runtime::{NewAgentOwner, PutAgent, Runtime, RuntimeVisibility},
 	},
@@ -66,7 +67,7 @@ async fn runtime(guild: &Guild, id: &RuntimeId) -> Result<Runtime, Failure> {
 
 /// The one that signs in as this runner does.
 async fn only_runtime(guild: &Guild) -> Result<Runtime, Failure> {
-	let me = guild.settle(PATIENCE, |c: Client| async move { c.get_me().await }).await?;
+	let me = me(guild).await?;
 	let mut mine = vec![];
 	for id in &me.runtimes {
 		let runtime = runtime(guild, id).await?;
@@ -74,28 +75,56 @@ async fn only_runtime(guild: &Guild) -> Result<Runtime, Failure> {
 			mine.push(runtime);
 		}
 	}
-	let names = mine.iter().map(|runtime| format!("{} ({})", runtime.id, runtime.name)).collect();
+	let mut names = vec![];
+	// All of them can have the same name, so it also says where each one works.
+	for runtime in mine.iter().filter(|_| mine.len() > 1) {
+		let connected = connected(guild, &runtime.id).await?;
+		let places: Vec<_> = connected.iter().map(|workspace| named(workspace, &me)).collect();
+		let places = if places.is_empty() { "no workspace".into() } else { places.join(" and ") };
+		names.push(format!("{} ({}) in {places}", runtime.id, runtime.name));
+	}
 	only(mine, names, "runtime", || {
 		format!("no runtime has the principal `{}`, so a person must create one with createRuntime", me.subject)
 	})
 }
 
 async fn only_workspace(guild: &Guild, runtime: &RuntimeId) -> Result<WorkspaceId, Failure> {
-	let query = &PageQuery { limit: Some(200), cursor: None };
-	let read = |c: Client| async move { c.list_runtime_connections(runtime, query).await };
-	let connected: Vec<_> =
-		guild.settle(PATIENCE, read).await?.items.into_iter().map(|connection| connection.workspace_id).collect();
-	let names = connected.iter().map(WorkspaceId::to_string).collect();
+	let connected = connected(guild, runtime).await?;
+	let names = match connected.len() {
+		0 | 1 => vec![],
+		_ => {
+			let me = me(guild).await?;
+			connected.iter().map(|workspace| named(workspace, &me)).collect()
+		}
+	};
 	only(connected, names, "workspace", || {
 		format!("{runtime} is connected to no workspace, so an admin of one must connect it with putConnection")
 	})
+}
+
+async fn me(guild: &Guild) -> Result<Me, Failure> {
+	guild.settle(PATIENCE, |c: Client| async move { c.get_me().await }).await
+}
+
+async fn connected(guild: &Guild, runtime: &RuntimeId) -> Result<Vec<WorkspaceId>, Failure> {
+	let query = &PageQuery { limit: Some(200), cursor: None };
+	let read = |c: Client| async move { c.list_runtime_connections(runtime, query).await };
+	Ok(guild.settle(PATIENCE, read).await?.items.into_iter().map(|connection| connection.workspace_id).collect())
+}
+
+/// Guild tells the name only if the runner signs in as a member.
+fn named(workspace: &WorkspaceId, me: &Me) -> String {
+	match me.memberships.iter().find(|membership| membership.workspace_id == *workspace) {
+		Some(known) => format!("{workspace} ({})", known.workspace_name),
+		None => workspace.to_string(),
+	}
 }
 
 fn only<T>(mut found: Vec<T>, names: Vec<String>, what: &str, none: impl Fn() -> String) -> Result<T, Failure> {
 	match found.len() {
 		0 => Err(none().into()),
 		1 => Ok(found.remove(0)),
-		_ => Err(format!("name the {what} in the settings, because there are several: {}", names.join(", ")).into()),
+		_ => Err(format!("name the {what} in the settings, because there are several: {}", names.join("; ")).into()),
 	}
 }
 
