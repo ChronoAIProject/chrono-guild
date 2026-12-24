@@ -1,7 +1,6 @@
 //! The settings file. It alone decides what an agent may do on this machine.
 
 use std::{
-	collections::BTreeSet,
 	fs,
 	path::{Path, PathBuf},
 };
@@ -19,7 +18,8 @@ pub type Failure = Box<dyn std::error::Error + Send + Sync>;
 pub struct Settings {
 	/// The address of Guild.
 	pub url: String,
-	pub runtime: RuntimeId,
+	/// Without one, the runner looks for the only runtime that signs in as it does.
+	pub runtime: Option<RuntimeId>,
 	/// Prints an access token for the runtime's `principal`. It runs again before the token ends.
 	pub token_command: Vec<String>,
 	/// For everything that must survive a restart, and for the worktrees.
@@ -69,13 +69,15 @@ pub enum Access {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
-	pub workspace: WorkspaceId,
+	/// Without one, the runner takes the only workspace that the runtime is connected to.
+	pub workspace: Option<WorkspaceId>,
 	/// Your lasting id for the agent. Guild knows it by this id. Rule W15.
 	pub id: String,
 	pub name: String,
 	#[serde(default)]
 	pub description: String,
-	/// The NyxID subject of the owner. Without one, the agent belongs to the workspace.
+	/// The NyxID subject of the owner. Without one, the agent belongs to the owner of a `private` runtime, and
+	/// otherwise to the workspace.
 	pub owner: Option<String>,
 	/// Who may give it work.
 	pub offered_by: Option<AgentAccess>,
@@ -135,11 +137,7 @@ impl Settings {
 		if self.agents.is_empty() {
 			return Err("there is no agent".into());
 		}
-		let mut seen = BTreeSet::new();
 		for agent in &self.agents {
-			if !seen.insert((agent.workspace.as_str(), &agent.id)) {
-				return Err(format!("the agent `{}` is there twice", agent.id).into());
-			}
 			if agent.at_once == 0 {
 				return Err(format!("the agent `{}` has at_once = 0", agent.id).into());
 			}
@@ -154,11 +152,11 @@ impl Settings {
 }
 
 impl Agent {
-	pub fn registration(&self) -> PutAgent {
+	pub fn registration(&self, usual_owner: &NewAgentOwner) -> PutAgent {
 		PutAgent {
 			name: self.name.clone(),
 			description: self.description.clone(),
-			owner: self.owner.clone().map_or(NewAgentOwner::Workspace, NewAgentOwner::Person),
+			owner: self.owner.clone().map_or_else(|| usual_owner.clone(), NewAgentOwner::Person),
 			access: self.offered_by,
 			state: None,
 			max_concurrent_runs: Some(self.at_once),

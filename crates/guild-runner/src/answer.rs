@@ -21,8 +21,14 @@ use crate::{
 /// Guild gives the question to a person after an hour.
 const LONGEST: Duration = Duration::from_secs(50 * 60);
 
-pub async fn answer(machine: &Machine, agent: &Agent, id: &AgentId, ask: &AskId) -> Result<(), Failure> {
-	let (workspace, patience) = (&agent.workspace, Duration::from_secs(60));
+pub async fn answer(
+	machine: &Machine,
+	workspace: &WorkspaceId,
+	agent: &Agent,
+	id: &AgentId,
+	ask: &AskId,
+) -> Result<(), Failure> {
+	let patience = Duration::from_secs(60);
 	let asked =
 		machine.guild.settle(patience, |c: Client| async move { c.as_agent(id).get_ask(workspace, ask).await }).await?;
 	let kind = match asked.body {

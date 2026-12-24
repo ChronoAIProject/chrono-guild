@@ -23,14 +23,16 @@ folder = "state"
 workspace = "wsp_01kd0000000000000000000000"
 id = "one"
 name = "One"
+owner = "alice"
 program = "codex"
 "#;
 
 #[test]
 fn settings_are_checked_before_anything_starts() {
 	let (works, said) = check("good", GOOD);
-	assert!(works && said.contains("1 agents"), "{said}");
-	let twice = "[[agents]]\nworkspace = \"wsp_01kd0000000000000000000000\"\nid = \"one\"\nname = \"Two\"\nprogram = \"claude\"\n[[agents]]";
+	// Nothing listens at the address, and it need not, because the settings leave nothing out.
+	assert!(works && said.contains("`one` works in wsp_01kd0000000000000000000000"), "{said}");
+	let twice = "[[agents]]\nworkspace = \"wsp_01kd0000000000000000000000\"\nid = \"one\"\nname = \"Two\"\nowner = \"alice\"\nprogram = \"claude\"\n[[agents]]";
 	for (name, from, to, why) in [
 		("unknown", "folder =", "foldr =", "foldr"),
 		("program", "\"codex\"", "\"other\"", "other"),

@@ -21,6 +21,7 @@ use tokio::{
 use crate::{
 	guild::{Guild, random},
 	lease::{Lease, over},
+	place::Place,
 	program::{Program, Said, Start},
 	prompt::{Voice, with_first},
 	results::{Answered, Results},
@@ -51,6 +52,7 @@ pub enum News {
 /// What every run and every answer needs.
 pub struct Machine {
 	pub settings: Settings,
+	pub place: Place,
 	pub guild: Arc<Guild>,
 	pub folder: Folder,
 	pub tools: Arc<Tools>,

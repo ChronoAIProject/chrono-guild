@@ -10,7 +10,13 @@ use std::{
 };
 
 use guild_client::contract::{
-	ask::*, common::*, ids::*, lifecycle::Status, org::UpdateWorkspace, runtime::Delivery, work::*,
+	ask::*,
+	common::*,
+	ids::*,
+	lifecycle::Status,
+	org::{CreateWorkspace, Lifecycle, Owner, UpdateWorkspace},
+	runtime::{CreateRuntime, Delivery, PutConnection, Scope, UpdateRuntime},
+	work::*,
 };
 use serde_json::{Value, json};
 use support::*;
@@ -91,6 +97,15 @@ impl Setup {
 		let path = self.folder.join("guild-runner.toml");
 		fs::write(&path, change(fs::read_to_string(&path)?))?;
 		self.run()
+	}
+
+	/// What `--check` says to other settings, and whether it is content.
+	async fn check(&self, change: impl Fn(String) -> String) -> Outcome<(bool, String)> {
+		let path = self.folder.join("check.toml");
+		fs::write(&path, change(fs::read_to_string(self.folder.join("guild-runner.toml"))?))?;
+		let program = Path::new(env!("CARGO_BIN_EXE_guild")).with_file_name("guild-runner");
+		let said = Command::new(program).arg("--settings").arg(path).arg("--check").output().await?;
+		Ok((said.status.success(), String::from_utf8([said.stdout, said.stderr].concat())?))
 	}
 
 	/// How many programs the runner has on record.
@@ -245,6 +260,64 @@ async fn both_programs_work_in_folders_of_their_own() -> Outcome {
 }
 
 /// A product reads them, so they arrive as the agent gave them, or the agent hears why not.
+/// Settings without the lines that have these names.
+fn without(settings: &str, names: &[&str]) -> String {
+	let named = |line: &str| names.iter().any(|name| line.starts_with(&format!("{name} =")));
+	settings.lines().filter(|line| !named(line)).map(|line| format!("{line}\n")).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guild_says_what_the_settings_leave_out() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (person, runtime, workspace) =
+		(setup.office.person.clone(), setup.office.runtime_id.clone(), setup.office.workspace.id.clone());
+	setup.again(|settings| without(&settings, &["runtime", "workspace", "owner"])).await?;
+	let item = setup.give(0, json!([["tool", "finish", { "summary": "Done" }]])).await?;
+	setup.reach(&item.id, Status::Completed, 40).await?;
+	let (fine, said) = setup.check(|settings| settings).await?;
+	assert!(fine && said.contains(runtime.as_str()) && said.contains(workspace.as_str()), "{said}");
+
+	let (fine, said) =
+		setup.check(|settings| settings.replace("\"w1\"", &format!("\"w0\"\nworkspace = \"{workspace}\""))).await?;
+	assert!(!fine && said.contains("the agent `w0` is there twice"), "{said}");
+
+	// Nobody can know which of several is meant, and the names help to choose.
+	let delivery = Delivery::Stream;
+	let wanted = CreateRuntime { name: "Second".into(), principal: Some("svc".into()), visibility: None, delivery };
+	let made = person.create_runtime(&wanted, &random()).await?.runtime;
+	let second = made.id;
+	let (fine, said) = setup.check(|settings| settings).await?;
+	assert!(!fine && said.contains("name the runtime"), "{said}");
+	assert!(said.contains(&format!("{runtime} (Test)")) && said.contains(&format!("{second} (Second)")), "{said}");
+	let with = |runtime: &RuntimeId| format!("runtime = \"{runtime}\"\n");
+	let (fine, said) = setup.check(|settings| with(&second) + &settings).await?;
+	assert!(!fine && said.contains(&format!("{second} is connected to no workspace")), "{said}");
+	assert!(setup.check(|settings| with(&runtime) + &settings).await?.0);
+	let archived = UpdateRuntime { state: Some(Lifecycle::Archived), ..Default::default() };
+	person.update_runtime(&second, made.revision, &archived, &random()).await?;
+	assert!(setup.check(|settings| settings).await?.0, "an archived runtime counts");
+
+	let other = CreateWorkspace {
+		organization_access: None,
+		owner: Owner::Person("alice".into()),
+		name: "Other".into(),
+		key_prefix: format!("T{}", &random().to_uppercase()[..8]),
+		spend_unit: None,
+		limits: Default::default(),
+		extensions: Default::default(),
+	};
+	let other = person.create_workspace(&other, &random()).await?.id;
+	person.put_connection(&other, &runtime, &PutConnection::new(vec![Scope::AgentsManage])).await?;
+	let (fine, said) = setup.check(|settings| with(&runtime) + &settings).await?;
+	assert!(!fine && said.contains("name the workspace"), "{said}");
+	assert!(said.contains(workspace.as_str()) && said.contains(other.as_str()), "{said}");
+
+	// A runtime of somebody else does not count, although it is in the list of its owner.
+	let (fine, said) = setup.check(|settings| settings.replace("dev-service-svc", "dev-person-alice")).await?;
+	assert!(!fine && said.contains("no runtime has the principal `alice`"), "{said}");
+	setup.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn values_arrive_beside_the_branch_or_go_back_to_the_agent() -> Outcome {
 	let mut setup = Setup::new().await?;

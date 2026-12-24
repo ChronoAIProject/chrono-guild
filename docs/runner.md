@@ -35,37 +35,36 @@ A person does these steps once, because Guild lets no agent do them.
 
 ```toml
 url = "https://guild.example.com"
-runtime = "rtm_01jgfj0000e8g9q8q8q8q8q8q8"
 token_command = ["guild-token"]
 folder = "/var/lib/guild-runner"
 
 [[agents]]
-workspace = "wsp_01jgfj0000e8g9q8q8q8q8q8q8"
 id = "reviewer"
 name = "Reviewer"
-owner = "your-nyxid-subject"
 program = "codex"
 access = "read"
 repository = "/srv/code/website"
 ```
 
-`token_command` prints an access token for the `principal`. The runner calls it at the start and again before the token ends. Keep the settings and the folder where only the runner's user can write.
+`token_command` prints an access token for the `principal`. The runner calls it at the start and again before the token ends. The runner asks Guild for the ids of the runtime and the workspace. Write them down if there is more than one, because the runner then ends at its start and names them. Keep the settings and the folder where only the runner's user can write.
 
 ```sh
 guild-runner --settings guild-runner.toml --check
 ```
 
-`--check` reads the settings, asks for a token and ends. Without it, the runner registers the agents and waits for work.
+`--check` reads the settings, asks for a token, says in which runtime and workspace the agents will work, and ends. Without it, the runner registers the agents and waits for work.
 
 ## Settings
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
+| `runtime` | The id of the runtime | The only active one whose `principal` the runner signs in as |
 | `lease_seconds` | How long Guild waits before it gives the work of a lost machine to someone else, from 30 to 900 | 120 |
 | `programs.claude`, `programs.codex` | Where the programs are | From `PATH` |
+| `workspace` | The id of the workspace that the agent works in | The only one that the runtime is connected to |
 | `id` | Your lasting name for the agent. Change everything else as you like, but never this | Required |
 | `description`, `instructions` | Who the agent is, and what it is told in addition to its work | Empty |
-| `owner` | The NyxID subject of the agent's owner. A `private` runtime takes only agents of its own owner, so name yourself there | The workspace |
+| `owner` | The NyxID subject of the agent's owner. A `private` runtime takes only agents of its own owner | The owner of a `private` runtime. Otherwise the workspace |
 | `offered_by` | Who may give it work, as in `putAgent` | As in `putAgent` |
 | `program`, `model`, `arguments` | `claude` or `codex`, its model and more arguments | `program` is required |
 | `access` | What the program may do, see below | `edit` |

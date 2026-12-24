@@ -26,7 +26,8 @@ use tokio::{
 
 use crate::{
 	answer,
-	guild::{Guild, random},
+	guild::{Guild, NoAnswer, random},
+	place::Place,
 	results::Results,
 	settings::{Agent, Failure, Settings},
 	state::{self, Folder},
@@ -74,10 +75,15 @@ pub async fn run(settings: Settings, stopping: watch::Receiver<bool>) -> Result<
 		}
 	}
 	let guild = Arc::new(Guild::new(&settings.url, settings.token_command.clone())?);
+	let mut waits = stopping.clone();
+	let place = tokio::select! {
+		place = find(&guild, &settings) => place?,
+		() = stop(&mut waits) => return Ok(()),
+	};
 	let results = Results::open(folder.outbox(), guild.clone()).await?;
 	let tools = Tools::serve(guild.clone()).await?;
 	let machine =
-		Machine { settings, guild, folder, tools, results, folders: Locks::new(), stopping: stopping.clone() };
+		Machine { settings, place, guild, folder, tools, results, folders: Locks::new(), stopping: stopping.clone() };
 	let runner = Arc::new(Runner {
 		machine,
 		agents: Mutex::default(),
@@ -89,7 +95,6 @@ pub async fn run(settings: Settings, stopping: watch::Receiver<bool>) -> Result<
 		earlier: Mutex::new(runs),
 	});
 	let sender = runner.clone();
-	let mut waits = stopping.clone();
 	let ended = tokio::select! {
 		ended = runner.clone().connected() => ended,
 		() = async { sender.machine.results.send().await } => unreachable!("it never ends"),
@@ -115,6 +120,17 @@ pub async fn run(settings: Settings, stopping: watch::Receiver<bool>) -> Result<
 	}
 	tracing::warn!("results stay in the folder until the next start");
 	Ok(())
+}
+
+/// Waits for Guild for as long as it does not answer.
+async fn find(guild: &Guild, settings: &Settings) -> Result<Place, Failure> {
+	loop {
+		match Place::find(guild, settings).await {
+			Err(error) if error.is::<NoAnswer>() => tracing::warn!(%error, "this is tried again"),
+			found => return found,
+		}
+		tokio::time::sleep(Duration::from_secs(5)).await;
+	}
 }
 
 /// Ends every program that is still on record.
@@ -200,10 +216,9 @@ impl Runner {
 
 	/// How many agents Guild knows now. Rule W16 is kept by the person who wrote the settings.
 	async fn register(&self) -> usize {
-		for (n, agent) in self.machine.settings.agents.iter().enumerate() {
-			let runtime = &self.machine.settings.runtime;
-			let wanted = &agent.registration();
-			let put = |c: Client| async move { c.put_agent(&agent.workspace, runtime, &agent.id, wanted).await };
+		let Place { runtime, agents } = &self.machine.place;
+		for (n, (agent, at)) in self.machine.settings.agents.iter().zip(agents).enumerate() {
+			let put = |c: Client| async move { c.put_agent(&at.workspace, runtime, &agent.id, &at.agent).await };
 			match self.machine.guild.settle(Duration::from_secs(5), put).await {
 				Ok(known) => {
 					tracing::info!(agent = %known.id, name = agent.name, "registered");
@@ -216,7 +231,7 @@ impl Runner {
 	}
 
 	async fn listen(self: &Arc<Self>) -> Result<(), Failure> {
-		let runtime = &self.machine.settings.runtime;
+		let runtime = &self.machine.place.runtime;
 		let mut stream = self.machine.guild.client().await?.stream_runtime_events(runtime).await?;
 		let id = stream.stream_id().cloned().ok_or("the stream has no id")?;
 		tracing::info!("connected");
@@ -346,6 +361,11 @@ impl Runner {
 		Some(self.machine.settings.agents[place].clone())
 	}
 
+	fn workspace(&self, agent: &AgentId) -> Option<WorkspaceId> {
+		let place = *lock(&self.agents).get(agent)?;
+		Some(self.machine.place.agents[place].workspace.clone())
+	}
+
 	/// Looks for work and questions that wait for the agents.
 	fn look(self: &Arc<Self>) {
 		let agents: Vec<_> = lock(&self.agents).keys().cloned().collect();
@@ -360,8 +380,8 @@ impl Runner {
 	}
 
 	async fn look_for(self: &Arc<Self>, agent: &AgentId) -> Result<(), Failure> {
-		let Some(settings) = self.settings(agent) else { return Ok(()) };
-		let (workspace, patience) = (&settings.workspace, Duration::from_secs(60));
+		let Some(workspace) = &self.workspace(agent) else { return Ok(()) };
+		let patience = Duration::from_secs(60);
 		let query = &WorkItemQuery { claimable: Some(true), limit: Some(50), ..Default::default() };
 		let read = |c: Client| async move { c.as_agent(agent).list_work_items(workspace, query).await };
 		for item in self.machine.guild.settle(patience, read).await?.items {
@@ -490,14 +510,14 @@ impl Runner {
 	}
 
 	fn answer(self: &Arc<Self>, agent: &AgentId, ask: &AskId) {
-		let Some(settings) = self.settings(agent) else { return };
+		let (Some(settings), Some(workspace)) = (self.settings(agent), self.workspace(agent)) else { return };
 		if !lock(&self.asks).insert(ask.clone()) {
 			return;
 		}
 		let (runner, agent, ask) = (self.clone(), agent.clone(), ask.clone());
 		self.spawn(async move {
 			let _turn = runner.answering.acquire().await;
-			if let Err(error) = answer::answer(&runner.machine, &settings, &agent, &ask).await {
+			if let Err(error) = answer::answer(&runner.machine, &workspace, &settings, &agent, &ask).await {
 				tracing::warn!(%agent, %ask, %error, "no answer");
 			}
 			lock(&runner.asks).remove(&ask);
@@ -509,8 +529,8 @@ impl Runner {
 		let items = self.machine.folder.works().unwrap_or_default();
 		for item in items {
 			for agent in self.agents_with_folder(&item) {
-				let Some(settings) = self.settings(&agent) else { continue };
-				let (agent, workspace, item) = (&agent, &settings.workspace, &item);
+				let Some(workspace) = &self.workspace(&agent) else { continue };
+				let (agent, item) = (&agent, &item);
 				let read = |c: Client| async move { c.as_agent(agent).get_work_item(workspace, item.as_str()).await };
 				if let Ok(found) = self.machine.guild.settle(Duration::from_secs(5), read).await
 					&& found.status.is_terminal()

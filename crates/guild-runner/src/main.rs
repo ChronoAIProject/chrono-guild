@@ -3,6 +3,7 @@
 mod answer;
 mod guild;
 mod lease;
+mod place;
 mod process;
 mod program;
 mod prompt;
@@ -35,7 +36,7 @@ struct Args {
 	/// The settings file.
 	#[arg(long, default_value = "guild-runner.toml")]
 	settings: PathBuf,
-	/// Read the settings and ask for a token, and then end.
+	/// Read the settings, ask Guild where the agents belong, and end.
 	#[arg(long)]
 	check: bool,
 }
@@ -56,8 +57,13 @@ async fn main() -> ExitCode {
 async fn start(args: Args) -> Result<(), Failure> {
 	let settings = Settings::read(&args.settings)?;
 	if args.check {
-		guild::Guild::new(&settings.url, settings.token_command.clone())?.client().await?;
-		println!("The settings are fine. {} agents are listed.", settings.agents.len());
+		let guild = guild::Guild::new(&settings.url, settings.token_command.clone())?;
+		guild.client().await?;
+		let place = place::Place::find(&guild, &settings).await?;
+		println!("The settings are fine. The runtime is {}.", place.runtime);
+		for (agent, at) in settings.agents.iter().zip(place.agents) {
+			println!("`{}` works in {}.", agent.id, at.workspace);
+		}
 		return Ok(());
 	}
 	let (stop, stopping) = watch::channel(false);
