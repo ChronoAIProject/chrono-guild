@@ -611,6 +611,11 @@ impl Client {
 		self.call("putAgent", &[id.as_str(), runtime.as_str(), external_id]).body(body).json().await
 	}
 
+	/// For a product that no longer knows the agent's owner. It also succeeds if there is no such agent.
+	pub async fn archive_agent(&self, id: &WorkspaceId, runtime: &RuntimeId, external_id: &str) -> Reply<()> {
+		self.call("archiveAgent", &[id.as_str(), runtime.as_str(), external_id]).empty().await
+	}
+
 	/// An agent needs [`Client::during`] with the run of the parent.
 	pub async fn create_work_item(&self, id: &WorkspaceId, body: &CreateWorkItem, key: &str) -> Reply<WorkItem> {
 		self.call("createWorkItem", &[id.as_str()]).body(body).key(key).json().await

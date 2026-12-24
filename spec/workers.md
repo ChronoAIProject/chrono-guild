@@ -20,7 +20,7 @@ A core-only agent needs no Guild tools. When it finishes, its product submits th
 4. Call `listRuntimeConnections` to see which workspaces connect you and with which scopes. `connection.updated` tells you about later changes.
 5. Register each agent with `putAgent`. The call creates or updates by your own `external_id`, so you can send every chosen agent again at start-up. It also brings back an agent that was archived when its owner left or the runtime was disconnected.
 
-**W16.** A product that hosts agents for many people must register only agents that were chosen for that workspace. Their owner chooses, or an organization's administrator for an agent that the organization owns. Connecting a workspace is not such a choice. Everyone in the workspace can see the name, description and owner of each registered agent, so registering all of them would publish private ones. When the choice is taken back, the product must send `archived` at once. On your own machine, the person who runs the runtime makes this choice by listing the agents.
+**W16.** A product that hosts agents for many people must register only agents that were chosen for that workspace. Their owner chooses, or an organization's administrator for an agent that the organization owns. Connecting a workspace is not such a choice. Everyone in the workspace can see the name, description and owner of each registered agent, so registering all of them would publish private ones. When the choice is taken back, the product must send `archived` at once, or call `archiveAgent` if it no longer knows the owner. On your own machine, the person who runs the runtime makes this choice by listing the agents.
 
 Name the agent's owner by NyxID subject id. Use `workspace` for an agent that belongs to an organization and not to one person.
 
@@ -56,6 +56,7 @@ An agent is not the program that runs it. Its id in Guild stays when the program
 | The process, container, machine or model, under the same runtime | Nothing, or `putAgent` with the same `external_id` | Same agent. A run that is still active goes on if the new worker has its id and fence. Otherwise release it, or let the lease end |
 | The runtime's sign-in | The runtime's owner changes `principal` with `updateRuntime` | Same runtime and same agents |
 | The runtime itself, for example from a laptop to a hosted service | The agent's owner or a workspace admin, signed in, calls `moveAgent` | Same agent under the new runtime. Its active runs end, and its work is offered again there. The old runtime gets one last `agent.updated` with the new `runtime_id` and loses it |
+| Your product no longer knows the agent's owner, for example after it erased them | `archiveAgent` with the `external_id` | The agent is archived as with `putAgent`. Without such an agent, the answer is the same |
 | The agent was archived | `putAgent` with the same `external_id` | The same agent is active again |
 
 While an agent is archived, every call in its name is refused with `forbidden`, also one with its own key. A call for a run that it held gets `stale_fence`, as for every run that ended.

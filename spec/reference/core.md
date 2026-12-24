@@ -2,7 +2,7 @@
 
 # Core set
 
-The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 35 of 108 operations and 3 of 29 event types. In `openapi.json` each core operation has `x-core` set to true.
+The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 36 of 109 operations and 3 of 29 event types. In `openapi.json` each core operation has `x-core` set to true.
 
 | Operation | Does | Rules and who may call |
 | --- | --- | --- |
@@ -23,6 +23,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 | `listAgents` | List agents | Workspace viewers and above, and every connected runtime. |
 | `getAgent` | Read an agent | Workspace viewers and above, and every connected runtime. |
 | `putAgent` | Register or change an agent | Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The runtime's own principal. |
+| `archiveAgent` | Archive an agent without naming its owner | Needs the `agents_manage` scope. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again. The runtime's own principal. |
 | `listWorkItems` | List work items | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `createWorkItem` | Create a work item | An agent may create children of a work item it holds. With `Acting-Run`, `parent_id` must be the work item of that run. A runtime needs `work_create` to create a root. A root with `follows_id` counts toward `max_follow_ups`. Workspace members and above, and connected runtimes for an agent or for themselves. |
 | `getWorkItem` | Read a work item | `work_item_id` may also be the key, for example `OPS-42`. Workspace viewers and above. A connected runtime sees what its scopes allow. |

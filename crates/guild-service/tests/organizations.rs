@@ -551,6 +551,11 @@ async fn an_agent_needs_an_owner_who_may_work() -> Outcome {
 	setup.nyxid.set_role(ORG, "bob", None);
 	assert_eq!(code(put("helper", agent_of("bob")).await), Some(ErrorCode::InvalidRequest), "it asks at that moment");
 	let withdrawn = PutAgent { state: Some(AgentState::Archived), ..agent_of("bob") };
+	assert_eq!(put("helper", withdrawn.clone()).await?.state, AgentState::Archived);
+	setup.nyxid.set_role(ORG, "bob", Some("member"));
+	assert_eq!(put("helper", agent_of("bob")).await?.state, AgentState::Active);
+	setup.nyxid.set_role(ORG, "bob", None);
+	robot.archive_agent(id, &runtime.id, "helper").await?;
 	assert_eq!(put("helper", withdrawn).await?.state, AgentState::Archived);
 	setup.clean().await
 }

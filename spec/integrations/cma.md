@@ -8,7 +8,7 @@ The CMA team has read it and agreed to the points under [Agreed](#agreed). Every
 
 - **The lasting agent is a share.** CMA keeps one record with a random id for each combination of owner, agent and Guild workspace. That id is the `external_id`. It stays when the owner shares the same agent again. CMA does not have this record yet.
 - **`access` is `owner` in the first version.** Only the owner, and agents of the same owner, can start a shared agent.
-- **When the owner takes the sharing back,** CMA sends `archived` with `putAgent` and stops the turn.
+- **When the owner takes the sharing back,** CMA sends `archived` with `putAgent` and stops the turn. If CMA no longer knows the owner, it calls `archiveAgent`.
 - **NyxID reports cost.** CMA sends token totals and leaves `spend_micros` at 0.
 - **CMA needs its own limit on how long a turn waits for approvals**, for turns that Guild starts. CMA adds it before it accepts real work. Until then a turn can wait without end, and nothing may rely on a fixed time. When the time runs out, the turn ends, CMA does not replay it, and CMA releases the run or pauses it with `authorization`. Step 8 says how.
 
@@ -53,7 +53,11 @@ What moves into the new `agt_…`, such as memory and files, is CMA's part. A fi
 
 **When the id stays.** An owner takes the sharing back, and later shares the same agent with the same workspace again. `putAgent` with the same id makes the agent active again, with its history. Its earlier runs stay ended, and new work arrives as new offers. If someone had set `enabled` to `false`, that stays too. Store the owner's authorization before you call `putAgent`, because an offer can follow at once.
 
-**When CMA creates a new id.** The agent has another owner, or goes to another workspace. The owner deleted the agent and creates another one. The owner's data was erased. Never use the old id after an erasure.
+**When CMA creates a new id.** The agent has another owner, or goes to another workspace. The owner deleted the agent and creates another one. The owner's data was erased. Never use the old id for a new agent after an erasure.
+
+**When CMA has erased the owner.** `putAgent` needs an owner who is an active member, and CMA may keep only the share id and the workspace id. `archiveAgent` needs nothing else. It ends the agent's runs and returns its open work, as `putAgent` with `archived` does. Repeat it until Guild has answered `204` or `not_found`. `204` does not say whether there was such an agent. With the runtime's own sign-in, `not_found` means that the workspace is gone or your runtime is no longer connected there. In both cases the agent was archived or deleted before.
+
+Most often there is nothing left to do. When a person leaves a workspace, Guild archives their agents there by itself. CMA cannot rely on that, because a person can end their account in CMA and stay in the workspace.
 
 Start with the share id. `putAgent` with another `external_id` registers a second agent, and the history does not follow. `moveAgent` changes the id and keeps the history, but a person must call it for each agent.
 

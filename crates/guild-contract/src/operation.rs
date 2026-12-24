@@ -248,6 +248,7 @@ pub const CORE_OPERATIONS: &[&str] = &[
 	"listAgents",
 	"getAgent",
 	"putAgent",
+	"archiveAgent",
 	"createWorkItem",
 	"getWorkItem",
 	"listWorkItems",
@@ -662,6 +663,16 @@ pub const OPERATIONS: &[Operation] = &[
 	.body(of::<PutAgent>)
 	.ok(of::<Agent>)
 	.errors(&[E::LimitReached, E::InvalidState]),
+	op(
+		"archiveAgent",
+		Delete,
+		"/v1/workspaces/{workspace_id}/runtimes/{runtime_id}/agents/{external_id}",
+		AGENTS,
+		A::Runtime,
+		R::Natural,
+		"Archive an agent without naming its owner",
+	)
+	.notes("Needs the `agents_manage` scope. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again."),
 	op(
 		"updateAgent",
 		Patch,

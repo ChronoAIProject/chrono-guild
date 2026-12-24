@@ -133,6 +133,7 @@ operations! {
 	"listAgents" => org::list_agents,
 	"getAgent" => org::get_agent,
 	"putAgent" => org::put_agent,
+	"archiveAgent" => org::archive_agent,
 	"listWorkItems" => work::list_work_items,
 	"createWorkItem" => work::create_work_item,
 	"getWorkItem" => work::get_work_item,
@@ -732,7 +733,12 @@ fn manages_access(operation: &Operation) -> bool {
 	operation.person
 		|| matches!(
 			operation.id,
-			"putAgent" | "resumeConnection" | "seekConnection" | "findWorkspaces" | "findPersonRecords"
+			"putAgent"
+				| "archiveAgent"
+				| "resumeConnection"
+				| "seekConnection"
+				| "findWorkspaces"
+				| "findPersonRecords"
 		)
 }
 

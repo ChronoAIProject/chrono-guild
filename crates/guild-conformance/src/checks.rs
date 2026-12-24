@@ -53,6 +53,7 @@ checks! {
 	requests_are_checked
 	connecting_and_signed_events
 	agents_keep_their_id
+	a_runtime_archives_an_agent_by_its_id
 	an_agent_moves_to_another_runtime
 	an_owner_changes_a_runtime
 	work_from_offer_to_result
@@ -361,6 +362,38 @@ async fn agents_keep_their_id(kit: Arc<Kit>) -> Outcome {
 	ensure!(office.person().get_agent(id, &first.id).await? == back, "`getAgent` differs");
 	let all = office.person().list_agents(id, &first_page()).await?.items;
 	ensure!(all == [back], "`listAgents` does not hold exactly this agent");
+	Ok(())
+}
+
+/// For a product that no longer knows whose agent it was.
+async fn a_runtime_archives_an_agent_by_its_id(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (desk, id, runtime) = (&office.desk, &office.workspace.id, &office.desk.runtime.id);
+	let (item, held) = office.start(&office.task()).await?;
+	let stranger = kit.other_runtime.1.archive_agent(id, runtime, "worker").await;
+	refused("another runtime", stranger, E::NotFound)?;
+	desk.client.archive_agent(id, runtime, "nobody").await?;
+	ensure!(
+		office.person().get_agent(id, &office.agent.id).await?.state == AgentState::Active,
+		"the wrong agent ended"
+	);
+
+	desk.client.archive_agent(id, runtime, "worker").await?;
+	let archived = |body: &EventBody| match body {
+		EventBody::AgentUpdated(change) if change.state == AgentState::Archived => Some(()),
+		_ => None,
+	};
+	desk.event("the archived agent", office.agent.id.as_str(), 15, archived).await?;
+	let run = office.person().get_run(id, &held.run_id).await?;
+	ensure!(run.state == RunState::Revoked, "the run of an archived agent is {:?}", run.state);
+	let left = office.person().get_work_item(id, item.id.as_str()).await?;
+	ensure!(left.assignee.is_none() && left.status == Status::Waiting, "its work is {:?}", left.status);
+
+	let before = office.person().get_agent(id, &office.agent.id).await?;
+	desk.client.archive_agent(id, runtime, "worker").await?;
+	ensure!(office.person().get_agent(id, &office.agent.id).await? == before, "archiving it again changed it");
+	let back = desk.hire("worker", &kit.person.0).await?;
+	ensure!(back.id == office.agent.id && back.state == AgentState::Active, "it came back as {back:?}");
 	Ok(())
 }
 
@@ -857,6 +890,7 @@ async fn another_tenant_learns_nothing(kit: Arc<Kit>) -> Outcome {
 			not_found("heartbeatRun", stranger.heartbeat_run(&held, &Heartbeat::default()).await.map(drop))?;
 			not_found("submitRun", stranger.submit_run(&held, &submit("Stolen"), &key()).await.map(drop))?;
 			not_found("putAgent", stranger.put_agent(id, runtime, "worker", &described).await.map(drop))?;
+			not_found("archiveAgent", stranger.archive_agent(id, runtime, "worker").await)?;
 			not_found("as the agent", stranger.as_agent(agent).get_workspace(id).await.map(drop))?;
 		}
 	}

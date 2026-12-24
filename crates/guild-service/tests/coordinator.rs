@@ -413,3 +413,115 @@ async fn the_coordinator_reviews_for_a_leader_who_cannot() -> Outcome {
 	assert_eq!(asked(&office, &second).await?.ok_or("nobody reviews")?.to, contact(&office));
 	guild.clean().await
 }
+
+/// Archives the coordinator while it works, and says what happened: the events, the work, and the record.
+async fn what_archiving_does(guild: &Guild, by_its_id_alone: bool) -> Outcome<(Vec<String>, String)> {
+	let office = open(guild, 2).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, &office.agents[0]);
+	let research = department(&office, 0, 1, Routing::Leader).await?;
+	appoint(&office, Some(worker)).await?;
+	let active = office.person.create_work_item(id, &office.task(0), &random()).await?;
+	let held = take(&office, 0, &active).await?;
+	let waits = office.assign(0).await?;
+	let led = create(&office, |task| task.department_id = Some(research.id.clone())).await?;
+	let ask = asked_of(&office, &led, &agent(&office, 0)).await?;
+	let all = async || {
+		let events = person.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
+		Outcome::Ok(events.items)
+	};
+	let before = all().await?.len();
+	let archive_it = async || {
+		if by_its_id_alone {
+			office.runtime.archive_agent(id, &office.runtime_id, &worker.external_id).await?;
+			return Ok(());
+		}
+		archive(&office, 0).await
+	};
+	archive_it().await?;
+
+	let mut told = vec![];
+	for event in all().await?.split_off(before) {
+		let event = serde_json::to_value(event)?;
+		told.push(format!("{} {}", event["type"], event["data"]["fields"]));
+	}
+	let gone = person.get_agent(id, &worker.id).await?;
+	assert_eq!((gone.state, gone.active_runs), (AgentState::Archived, 0));
+	assert_eq!(person.get_workspace(id).await?.coordinator, None);
+	assert_eq!(person.get_run(id, &held.run_id).await?.state, RunState::Revoked);
+	let mut left = vec![];
+	for item in [&active, &waits, &led] {
+		let now = read(&office, item).await?;
+		let asked = asked(&office, item).await?.map(|ask| ask.body);
+		left.push(format!("{:?} {:?} {asked:?} {}", now.status, now.holds, now.returns));
+		assert_eq!(now.assignee, None);
+	}
+	left.push(format!("{:?}", person.get_ask(id, &ask.id).await?.to == contact(&office)));
+
+	let newest = async || {
+		let page = person.list_audit(id, &PageQuery { limit: Some(1), cursor: None }).await?;
+		Outcome::Ok(page.items.into_iter().next().ok_or("there is no record")?)
+	};
+	let record = newest().await?;
+	assert_eq!((record.fields, record.target), (vec!["state".to_owned()], worker.id.to_string()));
+	assert_eq!(record.actor, Some(Actor::Runtime(office.runtime_id.clone())));
+	assert_eq!(record.operation, if by_its_id_alone { "archiveAgent" } else { "putAgent" });
+
+	// Again, it changes nothing.
+	let count = all().await?.len();
+	archive_it().await?;
+	assert_eq!((all().await?.len(), person.get_agent(id, &worker.id).await?), (count, gone));
+	assert_eq!(newest().await?.fields, Vec::<String>::new());
+	Ok((told, left.join("\n")))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_that_forgot_the_owner_archives_an_agent_as_put_agent_does() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let (usual, alone) = tokio::join!(what_archiving_does(&guild, false), what_archiving_does(&guild, true));
+	let (usual, alone) = (usual?, alone?);
+	assert_eq!(usual, alone);
+	assert_eq!(alone.0[..2], [r#""agent.updated" ["state"]"#, r#""workspace.updated" ["coordinator"]"#]);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_archives_only_its_own_agents() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 2).await?;
+	let (id, person, mine) = (&office.workspace.id, &office.person, &office.runtime_id);
+	let other = client(&guild.url, "dev-service-other");
+	let wanted = CreateRuntime {
+		name: "Other".into(),
+		principal: Some("other".into()),
+		visibility: None,
+		delivery: Delivery::Stream,
+	};
+	let theirs = person.create_runtime(&wanted, &random()).await?.runtime.id;
+	let not_yet = other.archive_agent(id, &theirs, "w0").await;
+	assert_eq!(code(not_yet), Some(ErrorCode::NotFound), "it is not connected");
+	let connect = async |scopes| person.put_connection(id, &theirs, &PutConnection::new(scopes)).await;
+	connect(vec![Scope::AgentsManage, Scope::WorkPerform]).await?;
+
+	// The same id under another runtime is another agent, and one that moved away is no longer here.
+	let there = MoveAgent { runtime_id: theirs.clone(), external_id: "w0".into() };
+	person.move_agent(id, &office.agents[1].id, &there, &random()).await?;
+	for external_id in ["w1", "nobody", "erased:w0"] {
+		office.runtime.archive_agent(id, mine, external_id).await?;
+	}
+	for (who, caller) in [("another runtime", &other), ("the owner", person)] {
+		assert_eq!(code(caller.archive_agent(id, mine, "w0").await), Some(ErrorCode::NotFound), "{who}");
+	}
+	let states = async || {
+		let agents = person.list_agents(id, &PageQuery::default()).await?.items;
+		let state = |one: &Agent| agents.iter().find(|agent| agent.id == one.id).map(|agent| agent.state);
+		Outcome::Ok((agents.len(), state(&office.agents[0]), state(&office.agents[1])))
+	};
+	assert_eq!(states().await?, (2, Some(AgentState::Active), Some(AgentState::Active)));
+
+	connect(vec![Scope::WorkPerform]).await?;
+	assert_eq!(code(other.archive_agent(id, &theirs, "w0").await), Some(ErrorCode::Forbidden));
+	connect(vec![Scope::AgentsManage]).await?;
+	other.archive_agent(id, &theirs, "w0").await?;
+	assert_eq!(states().await?, (2, Some(AgentState::Active), Some(AgentState::Archived)));
+	guild.clean().await
+}

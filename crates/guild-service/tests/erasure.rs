@@ -523,6 +523,8 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 	bob.remove_member(id, "alice").await?;
 	let begun = root.create_erasure(&erase(&office, "alice"), &random()).await?;
 	for n in (0..40).rev() {
+		// A product that has forgotten her archives by the id alone. The erasure goes on.
+		office.runtime.archive_agent(id, &product, &format!("share-{n}")).await?;
 		match put(&format!("share-{n}"), "bob").await {
 			Ok(agent) => assert!(!hers.contains(&agent.id), "{n}"),
 			Err(refused) => assert_eq!(refused.code(), Some(ErrorCode::InvalidState), "{refused}"),
@@ -534,6 +536,8 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 		assert_eq!((left.state, left.name.as_str()), (AgentState::Archived, "Erased agent"));
 		assert_eq!(code(put(&left.external_id, "bob").await), Some(ErrorCode::InvalidRequest));
 		assert_ne!(put(&format!("share-{n}"), "bob").await?.id, *erased);
+		office.runtime.archive_agent(id, &product, &left.external_id).await?;
+		assert_eq!(bob.get_agent(id, erased).await?, left);
 	}
 	guild.clean().await
 }

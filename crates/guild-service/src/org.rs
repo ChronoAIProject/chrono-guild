@@ -863,7 +863,8 @@ fn differences<T: serde::Serialize>(old: &T, new: &T) -> Vec<String> {
 	names.into_iter().filter(|name| old.get(*name) != new.get(*name)).cloned().collect()
 }
 
-pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+/// The runtime in the path, for its own principal and only while it may manage its agents here.
+async fn agents_runtime(cx: &mut Cx<'_>) -> Result<Runtime, Fault> {
 	cx.load_workspace(cx.segment("workspace_id")).await?;
 	let runtime_id: RuntimeId = cx.path_id("runtime_id")?;
 	let runtime = cx.own_runtime(&runtime_id).await?;
@@ -872,7 +873,34 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !connection.connection.scopes.contains(&Scope::AgentsManage) {
 		return Err(forbidden("The connection has no `agents_manage` scope."));
 	}
-	cx.actor = Actor::Runtime(runtime_id.clone());
+	cx.actor = Actor::Runtime(runtime_id);
+	Ok(runtime)
+}
+
+/// The agent that this runtime registered under the `external_id` in the path.
+async fn registered(cx: &mut Cx<'_>, runtime: &RuntimeId) -> Result<Option<AgentDoc>, Fault> {
+	let external_id = cx.segment("external_id");
+	let key = within(&cx.workspace_id(), format_args!("{runtime}/{external_id}"));
+	let found: Vec<AgentDoc> = cx.tx.find(Query::default().is("external", key)).await?;
+	Ok(found.into_iter().next())
+}
+
+/// The runtime may have forgotten everything about the agent but its id. So it hears nothing else here, not
+/// even whether there was one.
+pub async fn archive_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let runtime = agents_runtime(cx).await?;
+	if let Some(doc) = registered(cx, &runtime.id).await? {
+		cx.target = Some(doc.agent.id.to_string());
+		if doc.agent.state != AgentState::Archived {
+			cx.changed_fields.push("state".into());
+		}
+		cx.archive_agent(doc).await?;
+	}
+	Ok(Reply::empty())
+}
+
+pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let runtime = agents_runtime(cx).await?;
 	let wanted: PutAgent = cx.body()?;
 	for (i, resource) in wanted.resources.iter().enumerate() {
 		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
@@ -907,9 +935,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if external_id.starts_with(ERASED) {
 		return Err(Fault::field("external_id", "stands for an agent that was erased"));
 	}
-	let key = within(&cx.workspace_id(), format_args!("{runtime_id}/{external_id}"));
-	let old: Vec<AgentDoc> = cx.tx.find(Query::default().is("external", key)).await?;
-	let old = old.into_iter().next();
+	let old = registered(cx, &runtime.id).await?;
 	// With another owner, the erasure would not find it any more.
 	if let Some(AgentOwner::Member(id)) = old.as_ref().map(|doc| &doc.agent.owner)
 		&& cx.member(id).await?.is_some_and(|owner| owner.subject.starts_with(ERASED))
@@ -923,7 +949,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut agent = Agent {
 		id: old.as_ref().map_or_else(|| cx.id(), |d| d.agent.id.clone()),
 		revision: old.as_ref().map_or(first(), |d| d.agent.revision),
-		runtime_id,
+		runtime_id: runtime.id,
 		external_id,
 		name: wanted.name,
 		description: wanted.description,
