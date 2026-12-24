@@ -49,7 +49,7 @@ async fn open(guild: &Guild) -> Outcome<Office> {
 
 fn erase(office: &Office, member: &str) -> CreateErasure {
 	let (workspace_id, member) = (office.workspace.id.clone(), member.to_owned());
-	CreateErasure { workspace_id, member, erase_text: false, erase_workspace: false }
+	CreateErasure { workspace_id, member, erase_text: false, erase_workspace: false, new_owner: None }
 }
 
 async fn done(root: &Client, id: &ErasureId) -> Outcome<Erasure> {
@@ -224,7 +224,7 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	assert_eq!(code(service.list_erasures(&PageQuery::default()).await), Some(ErrorCode::Forbidden));
 	assert_eq!(code(root.create_erasure(&erase(&office, "carol"), &random()).await), Some(ErrorCode::NotFound));
 	let refused = root.create_erasure(&erase(&office, "alice"), &random()).await.unwrap_err().to_string();
-	assert!(refused.contains("Name another owner"), "{refused}");
+	assert!(refused.contains(&format!("{id} needs a new owner")), "{refused}");
 	alice.put_member(id, "bob", &role(Role::Owner)).await?;
 	let refused = root.create_erasure(&erase(&office, "alice"), &random()).await.unwrap_err().to_string();
 	assert!(refused.contains("Remove the person"), "{refused}");
@@ -353,7 +353,7 @@ async fn every_workspace_that_knows_a_person_is_found() -> Outcome {
 	let mut begun = vec![];
 	for record in root.find_person_records(&all).await?.items {
 		let (workspace_id, member) = (record.workspace_id, record.member_id.to_string());
-		let wanted = CreateErasure { workspace_id, member, erase_text: false, erase_workspace: false };
+		let wanted = CreateErasure { workspace_id, member, erase_text: false, erase_workspace: false, new_owner: None };
 		begun.push(root.create_erasure(&wanted, &random()).await?.id);
 	}
 	for id in begun {
@@ -589,6 +589,49 @@ async fn restore(guild: &Guild, backup: &[(String, Vec<Document>)]) -> Outcome {
 	Ok(())
 }
 
+async fn apply(guild: &Guild, list: &str) -> Outcome<String> {
+	let mut command = guild.stored_command(&["erasures", "apply"]);
+	let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+	child.stdin.take().ok_or("no input")?.write_all(list.as_bytes()).await?;
+	let output = child.wait_with_output().await?;
+	let text = String::from_utf8(output.stdout)?;
+	assert!(output.status.success(), "{text}");
+	Ok(text)
+}
+
+/// Whoever was named owns the workspace again, and not whoever has the highest role in the backup.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_backup_gets_the_same_owner() -> Outcome {
+	use base64::Engine;
+	let key = base64::engine::general_purpose::STANDARD.encode(guild_service::vault::mock_key("test"));
+	let mut guild = Guild::with(1, vec![("GUILD_MASTER_KEYS", format!("1:{key}"))]).await?;
+	let office = open(&guild).await?;
+	let id = &office.workspace.id;
+	for (name, role) in [("bob", Role::Member), ("cara", Role::Admin)] {
+		office.person.put_member(id, name, &PutMember { role, display_name: name.into() }).await?;
+	}
+	let old = backup(&guild).await?;
+	let wanted = CreateErasure { new_owner: Some("bob".into()), ..erase(&office, "alice") };
+	person(&guild, "root").create_erasure(&wanted, &random()).await?;
+	let (well, list) = guild.command(&["erasures", "export"]).await?;
+	assert!(well && !list.contains("bob") && !list.contains("alice"), "{list}");
+
+	guild.replicas[0].kill().await;
+	restore(&guild, &old).await?;
+	for round in 0..2 {
+		let text = apply(&guild, &list).await?;
+		assert_eq!(text.contains("is now an owner of"), round == 0, "{text}");
+		assert_eq!(holding(&guild, "alice").await?, Vec::<String>::new());
+		assert_eq!(guild.all("workspaces").await?[0]["workspace"]["owner"], json!({ "type": "person", "id": "bob" }));
+		let members = guild.all("members").await?;
+		let of =
+			|who: &str| members.iter().find(|doc| doc["member"]["subject"] == who).map(|doc| &doc["member"]["role"]);
+		assert_eq!((of("bob"), of("cara")), (Some(&json!("owner")), Some(&json!("admin"))));
+	}
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_backup_forgets_them_again() -> Outcome {
 	use base64::Engine;
@@ -620,6 +663,7 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 		member: "dora".into(),
 		erase_text: false,
 		erase_workspace: true,
+		new_owner: None,
 	};
 	let second = root.create_erasure(&whole, &random()).await?;
 	let ended = done(&root, &first.id).await?;
@@ -635,12 +679,8 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	restore(&guild, &old).await?;
 	assert!(!holding(&guild, "alice").await?.is_empty() && !holding(&guild, "dora").await?.is_empty());
 	for round in 0..2 {
-		let mut command = guild.stored_command(&["erasures", "apply"]);
-		let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-		child.stdin.take().ok_or("no input")?.write_all(list.as_bytes()).await?;
-		let output = child.wait_with_output().await?;
-		let text = String::from_utf8(output.stdout)?;
-		assert!(output.status.success() && text.contains("erasures repeated: 2"), "{text}");
+		let text = apply(&guild, &list).await?;
+		assert!(text.contains("erasures repeated: 2"), "{text}");
 		// Bob was not an owner yet when the backup was made.
 		assert_eq!(text.contains("is now an owner of"), round == 0, "{text}");
 		for word in ["alice", "dora", THEIRS] {
@@ -692,7 +732,13 @@ async fn someone_in_no_workspace_can_be_erased() -> Outcome {
 	let desk = root.create_workspace(&own, &random()).await?.id;
 	root.put_member(&desk, THEIRS, &them_in).await?;
 	root.remove_member(&desk, THEIRS).await?;
-	let wanted = CreateErasure { workspace_id: desk, member: THEIRS.into(), erase_text: false, erase_workspace: false };
+	let wanted = CreateErasure {
+		workspace_id: desk,
+		member: THEIRS.into(),
+		erase_text: false,
+		erase_workspace: false,
+		new_owner: None,
+	};
 	let erasure = root.create_erasure(&wanted, &random()).await?;
 	done(&root, &erasure.id).await?;
 	assert_eq!(holding(&guild, THEIRS).await?, Vec::<String>::new());

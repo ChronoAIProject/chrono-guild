@@ -10252,7 +10252,7 @@
           "Service"
         ],
         "summary": "List the workspaces that hold a record of a person",
-        "description": "Finds the person also where they were removed long ago. A workspace leaves the list when its erasure begins, so an empty list and no erasure that is `running` mean that nothing is left. It only reads. Each call is counted in the audit records of platform administrators. Right after an update of Guild it can answer `unavailable`, because it never gives a list that may lack a workspace. Platform administrators. Must be signed in as a person.",
+        "description": "Finds the person also where they were removed long ago. A workspace leaves the list when its erasure begins, so an empty list and no erasure that is `running` mean that nothing is left. `needs` says what each erasure needs. It only reads. Each call is counted in the audit records of platform administrators. Right after an update of Guild it can answer `unavailable`, because it never gives a list that may lack a workspace. Platform administrators. Must be signed in as a person.",
         "parameters": [],
         "responses": {
           "200": {
@@ -10317,7 +10317,7 @@
           "Service"
         ],
         "summary": "Erase a person from a workspace",
-        "description": "The person must have been removed from the workspace first. If nobody else is active in it, only the whole workspace can be erased, with `erase_workspace`. A person who was erased before gets the same erasure again. It works on after the answer, so read it until `state` is `done`. Platform administrators. Must be signed in as a person.",
+        "description": "The person must have been removed from the workspace first. There are two exceptions, and `findPersonRecords` says which workspace needs one. If the person is the only owner and others are active, name one of them in `new_owner`. If nobody else is active, only the whole workspace can be erased, with `erase_workspace`. A person who was erased before gets the same erasure again. It works on after the answer, so read it until `state` is `done`. Platform administrators. Must be signed in as a person.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -12584,6 +12584,17 @@
               }
             ],
             "description": "Where the agent ran before and where it runs now. Only for a `moveAgent` that changed something."
+          },
+          "owner_change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OwnerChange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for a `createErasure` that named a new owner."
           }
         },
         "required": [
@@ -12712,6 +12723,35 @@
           "to_runtime_id"
         ],
         "description": "An agent's change from one runtime to another. Both are the same if only its `external_id` changed."
+      },
+      "OwnerChange": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          },
+          "erasure_id": {
+            "$ref": "#/components/schemas/ErasureId"
+          },
+          "from_member_id": {
+            "$ref": "#/components/schemas/MemberId"
+          },
+          "to_member_id": {
+            "$ref": "#/components/schemas/MemberId"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "erasure_id",
+          "from_member_id",
+          "to_member_id"
+        ],
+        "description": "The owner who was erased, and the one who took their place in the same step."
+      },
+      "ErasureId": {
+        "type": "string",
+        "description": "Identifies one erasure of a person or a workspace.",
+        "pattern": "^ers_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "DepartmentPage": {
         "type": "object",
@@ -20894,7 +20934,18 @@
           },
           "active": {
             "type": "boolean",
-            "description": "False for someone who was removed. Someone who is active has to be removed before the erasure, or goes\nwith the whole workspace."
+            "description": "False for someone who was removed."
+          },
+          "needs": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErasureNeed"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What an erasure from this workspace needs. It is missing if it needs nothing, because the person was\nremoved."
           }
         },
         "required": [
@@ -20903,6 +20954,25 @@
           "active"
         ],
         "description": "A workspace that knows who the person is. It needs an erasure of its own."
+      },
+      "ErasureNeed": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "removal",
+            "description": "Another owner removes the person first. In a workspace of an organization, one of its administrators can\nbecome an owner for that with `recoverWorkspace`. In a workspace of a person, `new_owner` helps if no\nother owner can sign in to NyxID any more."
+          },
+          {
+            "type": "string",
+            "const": "new_owner",
+            "description": "The person is the only owner, and others are active. Name one of them in `new_owner`."
+          },
+          {
+            "type": "string",
+            "const": "whole_workspace",
+            "description": "Nobody else is active. Only the whole workspace can be erased, with `erase_workspace`."
+          }
+        ]
       },
       "FindPersonRecords": {
         "type": "object",
@@ -20955,6 +21025,17 @@
           "erase_workspace": {
             "type": "boolean"
           },
+          "new_owner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who became the owner with this erasure."
+          },
           "state": {
             "$ref": "#/components/schemas/ErasureState"
           },
@@ -20982,11 +21063,6 @@
           "created_at"
         ],
         "description": "One erasure. It holds no name and no text, so it can be kept to repeat the erasure on a restored\nbackup."
-      },
-      "ErasureId": {
-        "type": "string",
-        "description": "Identifies one erasure of a person or a workspace.",
-        "pattern": "^ers_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "ErasureState": {
         "oneOf": [
@@ -21025,6 +21101,15 @@
             "type": "boolean",
             "description": "Erases the whole workspace with all its work. It is needed when nobody else is active in the\nworkspace, and refused when someone is.",
             "default": false
+          },
+          "new_owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Another active member who becomes an owner, by their NyxID subject id or member id. The person leaves\nthe workspace in the same step. It is needed when the person is the only owner and others are active.\nIt is refused when another owner can still sign in to NyxID, when the named member cannot, and in a\nworkspace of an organization.",
+            "minLength": 1,
+            "maxLength": 128
           }
         },
         "required": [

@@ -132,6 +132,10 @@ pub struct WorkspaceDoc {
 	/// again after that.
 	#[serde(default)]
 	pub counted_since: Option<Timestamp>,
+	/// Its owner already had a workspace with this `key_prefix` when they took it over in an erasure. The prefix
+	/// never changes, so this one leaves it to the other.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub same_prefix: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -794,9 +798,16 @@ pub fn party_id(party: &Party) -> &str {
 	}
 }
 
+/// No two workspaces have the same one.
+pub fn prefix_key(doc: &WorkspaceDoc) -> String {
+	let Workspace { id, owner, key_prefix, .. } = &doc.workspace;
+	let key = format!("{}/{key_prefix}", owner_key(owner));
+	if doc.same_prefix { format!("{key}/{id}") } else { key }
+}
+
 docs! {
 	WorkspaceDoc "workspaces", |d| d.workspace.id.to_string(), [
-		"prefix" => [format!("{}/{}", owner_key(&d.workspace.owner), d.workspace.key_prefix)],
+		"prefix" => [prefix_key(d)],
 		"organization" => match &d.workspace.owner { Owner::Organization(id) => Some(id.as_str()), _ => None },
 		"owner" => (d.workspace.state == Lifecycle::Active).then(|| owner_key(&d.workspace.owner)),
 		"v" => [WORKSPACES_VERSION]

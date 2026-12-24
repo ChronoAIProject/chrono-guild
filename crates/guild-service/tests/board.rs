@@ -377,7 +377,7 @@ async fn an_erased_person_is_signed_out_when_they_are_active_nowhere_else() -> O
 		let mut ids = vec![];
 		for (workspace_id, member, erase_workspace) in of.iter().copied() {
 			let (workspace_id, member) = (workspace_id.clone(), member.to_owned());
-			let wanted = CreateErasure { workspace_id, member, erase_text: false, erase_workspace };
+			let wanted = CreateErasure { workspace_id, member, erase_text: false, erase_workspace, new_owner: None };
 			ids.push(root.create_erasure(&wanted, &random()).await?.id);
 		}
 		for id in ids {

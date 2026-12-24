@@ -116,6 +116,18 @@ pub struct AuditRecord {
 	/// Where the agent ran before and where it runs now. Only for a `moveAgent` that changed something.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub moved: Option<AgentMove>,
+	/// Only for a `createErasure` that named a new owner.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub owner_change: Option<OwnerChange>,
+}
+
+/// The owner who was erased, and the one who took their place in the same step.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OwnerChange {
+	pub workspace_id: WorkspaceId,
+	pub erasure_id: ErasureId,
+	pub from_member_id: MemberId,
+	pub to_member_id: MemberId,
 }
 
 /// An agent's change from one runtime to another. Both are the same if only its `external_id` changed.

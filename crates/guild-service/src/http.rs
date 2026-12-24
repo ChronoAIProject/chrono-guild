@@ -35,7 +35,7 @@ use crate::{
 	erasure, events,
 	fault::{Fault, no_database, not_found, refuse, unavailable},
 	identity, inbox, invitations, logs,
-	memberships::{Check, Held, Missing, learn},
+	memberships::{Check, Held, Missing, learn, learn_people},
 	messages, meters, org, plan, questions, runtimes,
 	store::{Doc, Key},
 	streams::{self, Opening, Place},
@@ -526,7 +526,8 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 				turn = None;
 				learn(app, Some(call), &checks).await?;
 			}
-			Err(Fault::Membership(_)) => return Err(Missing::Silent.into()),
+			Err(Fault::People(people)) if Instant::now() < gives_up => learn_people(app, &people).await?,
+			Err(Fault::Membership(_) | Fault::People(_)) => return Err(Missing::Silent.into()),
 			Err(Fault::Conflict) => return Err(unavailable("Too many changes happened at once. Try again.")),
 			Err(Fault::Unreachable) => return Err(Fault::Unreachable),
 			Err(fault) => {
@@ -787,6 +788,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		outcome,
 		fields: cx.changed_fields.clone(),
 		moved: cx.moved.clone(),
+		owner_change: cx.owner_change.clone(),
 	};
 	cx.tx.put(&AuditDoc { workspace_id, record }).await
 }
@@ -839,7 +841,9 @@ fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
 		let refusal = match fault {
 			Fault::Refused(refusal) => refusal,
 			Fault::Unreachable => refused(ErrorCode::Unavailable, "The database does not answer."),
-			Fault::Membership(_) => refused(ErrorCode::IdentityUnavailable, "NyxID did not say who belongs here."),
+			Fault::Membership(_) | Fault::People(_) => {
+				refused(ErrorCode::IdentityUnavailable, "NyxID did not say who belongs here.")
+			}
 			Fault::Limited { limit, why, .. } => {
 				let mut refusal = refused(ErrorCode::RateLimited, why);
 				refusal.limit = Some(limit);

@@ -17,7 +17,7 @@ Last changed on 24 December 2026. Nothing is called done here unless it has run.
 
 The code has what [decision 8](decisions/0008-erase-a-person.md) and [decision 11](decisions/0011-seal-the-text-of-work.md) ask for, and each part has run in a test. An operator still has to go through [the list before the first production use](deployment.md#before-the-first-production-use). These points are open:
 
-- If the person who is to be erased is the only owner while others still work in the workspace, someone has to name another owner first.
+- An administrator can [name a new owner](../spec/security.md#erase-the-only-owner) while erasing the only one. Guild asks NyxID whether that person can still sign in. NyxID does not answer this [question](../spec/integrations/nyxid.md#organization-membership) yet, so the request is refused until it does. It has run only with a stand-in.
 - The cloud key service, backups of a managed database and NyxID have to be checked on the real installation.
 
 ## Known gaps

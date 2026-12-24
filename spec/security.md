@@ -206,13 +206,13 @@ Push is the only outgoing request that a user can aim. [Delivery](delivery.md#ad
 
 ## Audit
 
-Every change to members, invitation links, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change, if whoever asked is or was in the workspace or runs a runtime that is connected to it. Someone else gets `not_found` and leaves no record there. What Guild changes by itself is in the events and not in the audit, for example when it suspends a connection. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. It never holds content.
+Every change to members, invitation links, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change, if whoever asked is or was in the workspace or runs a runtime that is connected to it. Someone else gets `not_found` and leaves no record there. What Guild changes by itself is in the events and not in the audit, for example when it suspends a connection. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. For an erasure that named a new owner, it holds both members, the workspace and the erasure in `owner_change`. It never holds content.
 
 ## Erase a person
 
-A platform administrator removes who a person was from one workspace with `createErasure`. The person must have been removed from the workspace first. `getErasure` says when it is done, usually within a minute.
+A platform administrator removes who a person was from one workspace with `createErasure`. The person must have been removed from the workspace first, unless they are its [only owner](#erase-the-only-owner) or its only person. `getErasure` says when it is done, usually after two to three minutes.
 
-One erasure covers one workspace. `findPersonRecords` lists every workspace that still holds a record of the person, also those that they left long ago. Each needs an erasure of its own. A workspace leaves the list when its erasure begins. So nothing is left when the list is empty and no erasure is `running`.
+One erasure covers one workspace. `findPersonRecords` lists every workspace that still holds a record of the person, also those that they left long ago. Each needs an erasure of its own, and `needs` says what that erasure asks for first. A workspace leaves the list when its erasure begins. So nothing is left when the list is empty and no erasure is `running`.
 
 - **The identity goes.** The member record keeps its id. Its name becomes "Erased person" and its subject becomes `erased:` with the member id. Audit records name the member id instead of the subject. The person's inbox entries and private runtimes here are gone too.
 - **Their agents** are archived and lose their name, description, external id, resources, keys and all other details. They never come back. `putAgent` with the old `external_id` is refused while the erasure runs, and registers a new agent without that history after it. `archiveAgent` succeeds at any time and changes nothing here.
@@ -223,6 +223,26 @@ One erasure covers one workspace. `findPersonRecords` lists every workspace that
 If nobody else is active in the workspace, it can only go as a whole. The administrator must say so with `erase_workspace`. Then all its work, text, events, agents, connections, audit records and stored answers are deleted, and every call to it gets `not_found`. Its runtimes hear nothing more.
 
 Some records belong to no workspace. These are the person's runtimes, their sign-ins to Guild's page and the audit records of what they did outside a workspace. They stop naming the person when the person is active in no other workspace, and the runtimes also lose their address. [Operations](../docs/operations.md#erase-someone-who-is-in-no-workspace) says how to erase someone who never was in a workspace. Someone who comes back later is a new member with a new id.
+
+### Erase the only owner
+
+A workspace always has an owner. If the only one is to be erased while others are active there, the administrator names one of the others in `new_owner`. In one step the named member becomes an owner, the person is out and the erasure begins. The workspace then belongs to the new owner, if it belonged to the person, and so does the text of the work in it.
+
+This exists only as a part of an erasure. Guild refuses it in these cases:
+
+| Case | Answer |
+| --- | --- |
+| No `new_owner`, and the person is the only owner | `invalid_state`. The text names the workspace |
+| The named person is no active member | `invalid_request` for `/new_owner` |
+| The named person can no longer sign in to NyxID | `invalid_request` for `/new_owner` |
+| The person to be erased is not an active owner | `invalid_state` |
+| Another owner can still sign in to NyxID | `invalid_state`. They remove the person |
+| An organization owns the workspace | `invalid_state`. One of its administrators uses [`recoverWorkspace`](#organizations) |
+| NyxID does not say who can still sign in | `identity_unavailable`. Guild asks during each request and never uses an earlier answer |
+
+`listOperatorAudit` shows who did it, with the member ids of both people. Members hear of it through `workspace.updated` and `member.updated`.
+
+### What ends later
 
 Three things end by their own time: answers that Guild keeps for repeated requests of agents after 7 days, the external ids of the agents in old events after a year, and backups. [Operations](../docs/operations.md#restore-a-backup) says how a restored backup forgets the person again.
 

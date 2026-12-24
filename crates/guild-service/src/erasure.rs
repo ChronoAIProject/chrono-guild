@@ -16,6 +16,7 @@ use guild_contract::{
 	error::ErrorCode,
 	event::{EventBody, WorkUpdated},
 	ids::*,
+	inbox::OwnerChange,
 	org::*,
 	runtime::*,
 	work::*,
@@ -26,7 +27,7 @@ use sha2::{Digest, Sha256};
 use crate::{
 	app::{App, Shared},
 	background::{ATTEMPT_MS, drained, elsewhere, in_time, interval, report},
-	cx::{Cx, Reply},
+	cx::{Cx, Pages, Reply},
 	docs::*,
 	fault::{Fault, not_found, refuse, unavailable},
 	org::{disconnect, forbidden, leave, member_changed, next, workspace_changed},
@@ -127,11 +128,84 @@ pub async fn find_person_records(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !cx.tx.find::<MemberDoc>(of(&wanted.subject).limit(1)).await?.is_empty() {
 		cx.target = Some(wanted.subject.clone());
 	}
-	let record = |doc: MemberDoc| {
-		let MemberDoc { workspace_id, member } = doc;
-		Some(PersonRecord { workspace_id, member_id: member.id, active: member.active })
+	let mut pages = Pages::new(of(&wanted.subject), wanted.limit, wanted.cursor)?;
+	while let Some(MemberDoc { workspace_id, member }) = pages.next(cx).await? {
+		let owner = cx.owner_of(&workspace_id).await?;
+		let needs = need(&owner, &member, &others(cx, &workspace_id, &member.id).await?);
+		pages.add(PersonRecord { workspace_id, member_id: member.id, active: member.active, needs });
+	}
+	pages.reply(cx)
+}
+
+/// Everyone else who is active there.
+async fn others(cx: &mut Cx<'_>, workspace: &WorkspaceId, person: &MemberId) -> Result<Vec<MemberDoc>, Fault> {
+	let active: Vec<MemberDoc> = cx.tx.find(Query::default().is("active", workspace.as_str())).await?;
+	Ok(active.into_iter().filter(|doc| doc.member.id != *person).collect())
+}
+
+fn need(owner: &Owner, person: &Member, others: &[MemberDoc]) -> Option<ErasureNeed> {
+	let is_owner = |member: &Member| member.role == Role::Owner;
+	if others.is_empty() {
+		Some(ErasureNeed::WholeWorkspace)
+	} else if !person.active {
+		None
+	} else if matches!(owner, Owner::Person(_)) && is_owner(person) && !others.iter().any(|doc| is_owner(&doc.member)) {
+		Some(ErasureNeed::NewOwner)
+	} else {
+		Some(ErasureNeed::Removal)
+	}
+}
+
+/// The member who becomes the owner, if there may be one and it may be them.
+fn heir(cx: &Cx<'_>, named: &str, person: &Member, others: &[MemberDoc]) -> Result<MemberDoc, Fault> {
+	let refused = |why: &str| Err(refuse(ErrorCode::InvalidState, why));
+	if !matches!(cx.workspace().workspace.owner, Owner::Person(_)) {
+		return refused("An organization owns this workspace, so its administrators say who is an owner here.");
+	}
+	if !person.active || person.role != Role::Owner {
+		return refused("The person is not an owner of this workspace, so it needs no new one.");
+	}
+	let is_named = |doc: &&MemberDoc| doc.member.subject == named || doc.member.id.as_str() == named;
+	let Some(heir) = others.iter().find(is_named) else {
+		return Err(Fault::field("/new_owner", "is no other active member of this workspace"));
 	};
-	cx.page(of(&wanted.subject), wanted.limit, wanted.cursor, record).await
+	let owners = others.iter().map(|doc| &doc.member).filter(|member| member.role == Role::Owner);
+	let owners: BTreeSet<String> = owners.map(|member| member.subject.clone()).collect();
+	let here = cx.can_sign_in(owners.iter().chain([&heir.member.subject]).cloned().collect())?;
+	if !here.is_disjoint(&owners) {
+		return refused("Another owner can still sign in, so they remove the person. It needs no new one.");
+	}
+	if !here.contains(&heir.member.subject) {
+		return Err(Fault::field("/new_owner", "cannot sign in to NyxID any more"));
+	}
+	Ok(heir.clone())
+}
+
+/// Makes someone else the owner and takes the person out. Returns the person's record as it is then.
+async fn hand_over(cx: &mut Cx<'_>, person: MemberDoc, mut to: MemberDoc) -> Result<MemberDoc, Fault> {
+	if to.member.role != Role::Owner {
+		to.member.role = Role::Owner;
+		to.member.revision = next(to.member.revision);
+		cx.tx.put(&to).await?;
+		member_changed(cx, &to.member, &["role"]).await?;
+		cx.recheck_teams_of(to.member.id.as_str()).await?;
+	}
+	let id = cx.workspace_id();
+	// It can belong to someone who is not an owner any more. Then it still does.
+	let theirs = |owner: &str| owner == person.member.subject || owner.starts_with(ERASED);
+	if matches!(&cx.workspace().workspace.owner, Owner::Person(owner) if theirs(owner)) {
+		let doc = cx.change_workspace();
+		doc.workspace.owner = Owner::Person(to.member.subject.clone());
+		doc.same_prefix = false;
+		let prefix = prefix_key(doc);
+		let taken: Vec<WorkspaceDoc> = cx.tx.find(Query::default().is("prefix", prefix).limit(1)).await?;
+		cx.change_workspace().same_prefix = taken.iter().any(|doc| doc.workspace.id != id);
+		workspace_changed(cx, &["owner"]).await?;
+		cx.changed_fields.push("owner".into());
+	}
+	let person_id = person.member.id.clone();
+	leave(cx, person, Some(to.member.id)).await?;
+	member(cx, &id, &person_id).await?.ok_or_else(not_found)
 }
 
 pub async fn create_erasure(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -153,33 +227,51 @@ pub async fn create_erasure(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let doc = doc.ok_or_else(not_found)?;
 	cx.load_workspace(workspace.as_str()).await?;
-	let members: Vec<MemberDoc> = cx.tx.find(Query::default().is("workspace", workspace.as_str())).await?;
-	let others: Vec<_> = members.iter().map(|doc| &doc.member).filter(|m| m.active && m.id != id).collect();
+	let others = others(cx, workspace, &id).await?;
 	let refused = |why: &str| Err(refuse(ErrorCode::InvalidState, why));
+	if wanted.erase_workspace && wanted.new_owner.is_some() {
+		return Err(Fault::field("/new_owner", "is not possible together with `erase_workspace`"));
+	}
 	if wanted.erase_workspace && !others.is_empty() {
 		return refused("Other people are active in this workspace, so it cannot be erased with this person.");
 	}
-	if !wanted.erase_workspace && others.is_empty() {
-		return refused(
-			"Nobody else is active in this workspace. Set `erase_workspace` to erase the whole workspace with all its work.",
-		);
-	}
-	if !wanted.erase_workspace && doc.member.active {
-		return refused(if others.iter().any(|m| m.role == Role::Owner) {
-			"Remove the person from the workspace first."
-		} else {
-			"Name another owner and remove the person from the workspace first."
-		});
-	}
+	let need = need(&cx.workspace().workspace.owner, &doc.member, &others);
+	let heir = match (&wanted.new_owner, need) {
+		(_, Some(ErasureNeed::WholeWorkspace)) if wanted.erase_workspace => None,
+		(_, Some(ErasureNeed::WholeWorkspace)) => {
+			return refused(
+				"Nobody else is active in this workspace. Set `erase_workspace` to erase the whole workspace with all its work.",
+			);
+		}
+		(Some(named), _) => Some(heir(cx, named, &doc.member, &others)?),
+		(None, None) => None,
+		(None, Some(ErasureNeed::NewOwner)) => {
+			return refused(&format!("{workspace} needs a new owner. Name one of its active members in `new_owner`."));
+		}
+		(None, Some(_)) => return refused("Remove the person from the workspace first."),
+	};
 	let erasure = Erasure {
 		id: cx.id(),
 		workspace_id: workspace.clone(),
-		member_id: id,
+		member_id: id.clone(),
 		erase_text: wanted.erase_text,
 		erase_workspace: wanted.erase_workspace,
+		new_owner: heir.as_ref().map(|doc| doc.member.id.clone()),
 		state: ErasureState::Running,
 		created_at: cx.time(),
 		completed_at: None,
+	};
+	let doc = match heir {
+		Some(heir) => {
+			cx.owner_change = Some(OwnerChange {
+				workspace_id: workspace.clone(),
+				erasure_id: erasure.id.clone(),
+				from_member_id: id,
+				to_member_id: heir.member.id.clone(),
+			});
+			hand_over(cx, doc, heir).await?
+		}
+		None => doc,
 	};
 	begin(cx, &erasure, doc).await?;
 	Reply::json(201, &erasure)
@@ -797,11 +889,15 @@ async fn begin_again(cx: &mut Cx<'_>, erasure: &Erasure, there: bool) -> Result<
 	};
 	let mut note = None;
 	if doc.member.active && !erasure.erase_workspace {
-		let everyone = Query::default().is("workspace", erasure.workspace_id.as_str());
-		let members: Vec<MemberDoc> = cx.tx.find(everyone).await?;
-		let others = members.into_iter().filter(|other| other.member.active && other.member.id != erasure.member_id);
+		let others = others(cx, &erasure.workspace_id, &erasure.member_id).await?;
+		let heir = others.iter().find(|other| erasure.new_owner.as_ref() == Some(&other.member.id)).cloned();
+		if let Some(heir) = heir {
+			let note = format!("{} is now an owner of {}", heir.member.id, erasure.workspace_id);
+			doc = hand_over(cx, doc, heir).await?;
+			return begin_with(cx, erasure, known, doc).await.map(|()| Some(note));
+		}
 		// Someone took over before the person was removed, but this backup is older than that.
-		let successor = others.max_by_key(|other| other.member.role);
+		let successor = others.into_iter().max_by_key(|other| other.member.role);
 		if let Some(mut other) = successor.clone().filter(|other| other.member.role != Role::Owner)
 			&& doc.member.role == Role::Owner
 		{
@@ -820,11 +916,15 @@ async fn begin_again(cx: &mut Cx<'_>, erasure: &Erasure, there: bool) -> Result<
 		}
 		doc = member(cx, &erasure.workspace_id, &erasure.member_id).await?.ok_or_else(not_found)?;
 	}
-	let subject = known.and_then(|doc| doc.subject);
+	begin_with(cx, erasure, known, doc).await?;
+	Ok(note)
+}
+
+async fn begin_with(cx: &mut Cx<'_>, erasure: Erasure, known: Option<ErasureDoc>, doc: MemberDoc) -> Result<(), Fault> {
 	begin(cx, &erasure, doc).await?;
 	// The backup was made in the middle of this erasure.
-	if let Some(subject) = subject {
+	if let Some(subject) = known.and_then(|doc| doc.subject) {
 		cx.tx.put(&ErasureDoc { erasure, subject: Some(subject), looked: false }).await?;
 	}
-	Ok(note)
+	Ok(())
 }

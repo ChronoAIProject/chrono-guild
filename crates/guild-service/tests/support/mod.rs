@@ -581,7 +581,7 @@ impl Guild {
 
 	/// A command that works on the database, with the settings of the replicas.
 	pub fn stored_command(&self, words: &[&str]) -> Command {
-		let mut command = Command::new(env!("CARGO_BIN_EXE_guild"));
+		let mut command = Command::new(self.program.as_deref().unwrap_or(env!("CARGO_BIN_EXE_guild")));
 		command.args(words).args(["--mongodb-database", &self.database]).env("GUILD_MONGODB_URL", mongodb_url());
 		command.envs(self.settings.iter().map(|(name, value)| (name, value)));
 		command

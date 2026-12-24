@@ -111,8 +111,13 @@ async fn the_rest_of_a_queue_goes_with_its_workspace() -> Outcome {
 	let queues = guild.data().await?.collection::<Document>("queues");
 	setup.office.worker(0).claim_work_item(id, &setup.queue[0].id, &claim(None), &random()).await?;
 	let rest = queues.find_one(doc! {}).await?.ok_or("the queue was done too soon")?;
-	let whole =
-		CreateErasure { workspace_id: id.clone(), member: "alice".into(), erase_text: false, erase_workspace: true };
+	let whole = CreateErasure {
+		workspace_id: id.clone(),
+		member: "alice".into(),
+		erase_text: false,
+		erase_workspace: true,
+		new_owner: None,
+	};
 	let root = client(&guild.url, "dev-person-root");
 	let erasure = root.create_erasure(&whole, &random()).await?;
 	until("the workspace is gone", 30, async || Ok(guild.all("workspaces").await?.is_empty().then_some(()))).await?;

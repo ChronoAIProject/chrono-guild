@@ -12,6 +12,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use axum::body::Bytes;
 use guild_contract::{
 	error::ErrorCode,
 	org::{OrganizationRole, Role},
@@ -128,6 +129,8 @@ pub struct Memberships {
 	asker: Arc<Asker>,
 	answers: Option<Answers>,
 	carried: Mutex<HashMap<Check, Known>>,
+	/// Who can still sign in, and when NyxID was asked for it.
+	people: Mutex<HashMap<String, (bool, Instant)>>,
 	source: AtomicU8,
 }
 
@@ -143,7 +146,8 @@ impl Memberships {
 
 	fn of(way: Way, source: Source, answers: Option<Answers>) -> Self {
 		let asker = Asker { way, waiting: Mutex::default(), silent: Mutex::default() };
-		Self { asker: Arc::new(asker), answers, carried: Mutex::default(), source: AtomicU8::new(source as u8) }
+		let source = AtomicU8::new(source as u8);
+		Self { asker: Arc::new(asker), answers, carried: Mutex::default(), people: Mutex::default(), source }
 	}
 
 	pub fn source(&self) -> Source {
@@ -170,6 +174,30 @@ impl Memberships {
 		let carried = self.carried.lock().expect("no holder panics");
 		let known = carried.get(check).filter(|known| known.learned.elapsed() < CARRIED)?;
 		since.is_none_or(|since| known.asked.is_some_and(|asked| asked >= since)).then_some(known.held)
+	}
+
+	/// Those of these people who can sign in. None if NyxID was not asked for all of them after that moment.
+	pub fn people(&self, people: &BTreeSet<String>, since: Instant) -> Option<BTreeSet<String>> {
+		let known = self.people.lock().expect("no holder panics");
+		let mut here = BTreeSet::new();
+		for subject in people {
+			let (yes, _) = known.get(subject).filter(|(_, asked)| *asked >= since)?;
+			here.extend(yes.then(|| subject.clone()));
+		}
+		Some(here)
+	}
+
+	/// Asks NyxID now whether these people can sign in. Nothing of it goes into the shared cache.
+	pub async fn learn_people(&self, people: &BTreeSet<String>) -> Result<(), Missing> {
+		let asked = Instant::now();
+		for some in people.iter().collect::<Vec<_>>().chunks(CHECKS_AT_ONCE) {
+			let said = tokio::time::timeout(QUESTION, self.asker.about_people(some));
+			let said = said.await.unwrap_or(Err(Missing::Silent))?;
+			let mut known = self.people.lock().expect("no holder panics");
+			known.retain(|_, (_, asked)| asked.elapsed() < CARRIED + QUESTION);
+			known.extend(some.iter().zip(said).map(|(subject, yes)| ((*subject).clone(), (yes, asked))));
+		}
+		Ok(())
 	}
 
 	/// Finds out what these checks need. `fresh` asks NyxID now, whatever is remembered.
@@ -410,29 +438,17 @@ impl Asker {
 		struct Reply {
 			memberships: Vec<Membership>,
 		}
-		let (url, client_id, client_secret, http) = match &self.way {
-			Way::NyxId { url, client_id, client_secret, http } => (url, client_id, client_secret, http),
-			#[cfg(feature = "mock")]
-			Way::Local(all) => {
-				let all = all.lock().expect("no holder panics");
-				return Ok(checks.iter().map(|check| all.get(*check).copied()).collect());
-			}
-		};
-		let body = serde_json::to_vec(&serde_json::json!({ "checks": checks })).map_err(|_| Missing::Silent)?;
-		let request = http.post(format!("{url}/oauth/organization-memberships"));
-		let request = request.basic_auth(client_id, Some(client_secret));
-		let sent = request.header("content-type", "application/json").body(body).send().await;
-		let response = sent.map_err(|_| Missing::Silent)?;
-		match response.status() {
-			StatusCode::OK => {}
-			StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
-				return Err(Missing::Unapproved);
+		#[cfg(feature = "mock")]
+		if let Way::Local(all) = &self.way {
+			let all = all.lock().expect("no holder panics");
+			return Ok(checks.iter().map(|check| all.get(*check).copied()).collect());
+		}
+		let said = match self.post(&serde_json::json!({ "checks": checks })).await? {
+			(StatusCode::OK, bytes) => {
+				serde_json::from_slice::<Reply>(&bytes).map_err(|_| Missing::Silent)?.memberships
 			}
 			_ => return Err(Missing::Silent),
-		}
-		let bytes = response.bytes().await.map_err(|_| Missing::Silent)?;
-		let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| Missing::Silent)?;
-		let said = reply.memberships;
+		};
 		let same = said.len() == checks.len()
 			&& said.iter().zip(checks).all(|(m, c)| m.organization_id == c.organization_id && m.subject == c.subject);
 		if !same {
@@ -441,6 +457,51 @@ impl Asker {
 		}
 		// A role that this version does not know gives nothing.
 		Ok(said.into_iter().map(|m| m.role.filter(|role| *role != OrganizationRole::Unknown)).collect())
+	}
+
+	/// The answers are in the order of the people.
+	async fn about_people(&self, people: &[&String]) -> Result<Vec<bool>, Missing> {
+		#[derive(Deserialize)]
+		struct Person {
+			subject: String,
+			active: bool,
+		}
+		#[derive(Deserialize)]
+		struct Reply {
+			people: Option<Vec<Person>>,
+		}
+		#[cfg(feature = "mock")]
+		if matches!(self.way, Way::Local(_)) {
+			return Ok(vec![true; people.len()]);
+		}
+		let said = match self.post(&serde_json::json!({ "checks": [], "people": people })).await? {
+			(StatusCode::OK, bytes) => serde_json::from_slice::<Reply>(&bytes).map_err(|_| Missing::Silent)?.people,
+			// A version that knows only the other question.
+			(StatusCode::BAD_REQUEST, _) => None,
+			_ => return Err(Missing::Silent),
+		};
+		let said = said.ok_or(Missing::Unapproved)?;
+		if said.len() != people.len() || said.iter().zip(people).any(|(person, asked)| person.subject != **asked) {
+			tracing::error!("NyxID answered about other people than it was asked");
+			return Err(Missing::Silent);
+		}
+		Ok(said.into_iter().map(|person| person.active).collect())
+	}
+
+	async fn post(&self, question: &serde_json::Value) -> Result<(StatusCode, Bytes), Missing> {
+		let (url, client_id, client_secret, http) = match &self.way {
+			Way::NyxId { url, client_id, client_secret, http } => (url, client_id, client_secret, http),
+			#[cfg(feature = "mock")]
+			Way::Local(_) => return Err(Missing::Unapproved),
+		};
+		let request = http.post(format!("{url}/oauth/organization-memberships"));
+		let request = request.basic_auth(client_id, Some(client_secret)).header("content-type", "application/json");
+		let response = request.body(question.to_string()).send().await.map_err(|_| Missing::Silent)?;
+		let status = response.status();
+		if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
+			return Err(Missing::Unapproved);
+		}
+		Ok((status, response.bytes().await.map_err(|_| Missing::Silent)?))
 	}
 }
 
@@ -464,6 +525,19 @@ impl Rounds {
 pub async fn learn(app: &Shared, call: Option<&Call>, checks: &BTreeSet<Check>) -> Result<(), Fault> {
 	let memberships = app.identity.memberships().ok_or(Missing::Unapproved)?;
 	Ok(memberships.learn(checks, call.and_then(since).is_some()).await?)
+}
+
+pub async fn learn_people(app: &Shared, people: &BTreeSet<String>) -> Result<(), Fault> {
+	let memberships = app.identity.memberships().ok_or(Missing::Unapproved)?;
+	memberships.learn_people(people).await.map_err(|missing| {
+		let why = match missing {
+			Missing::Silent => "NyxID does not say who can still sign in. Try again.",
+			Missing::Unapproved => {
+				"This NyxID does not tell Guild who can still sign in, so nobody can become the owner."
+			}
+		};
+		refuse(ErrorCode::IdentityUnavailable, why)
+	})
 }
 
 const LOOK: Duration = Duration::from_secs(5);

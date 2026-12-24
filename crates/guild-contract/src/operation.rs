@@ -1154,13 +1154,13 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<Page<AuditRecord>>),
 	op("findPersonRecords", Post, "/v1/admin/people/workspaces", OPERATIONS_TAG, A::Operator, R::Natural, "List the workspaces that hold a record of a person")
 		.person()
-		.notes("Finds the person also where they were removed long ago. A workspace leaves the list when its erasure begins, so an empty list and no erasure that is `running` mean that nothing is left. It only reads. Each call is counted in the audit records of platform administrators. Right after an update of Guild it can answer `unavailable`, because it never gives a list that may lack a workspace.")
+		.notes("Finds the person also where they were removed long ago. A workspace leaves the list when its erasure begins, so an empty list and no erasure that is `running` mean that nothing is left. `needs` says what each erasure needs. It only reads. Each call is counted in the audit records of platform administrators. Right after an update of Guild it can answer `unavailable`, because it never gives a list that may lack a workspace.")
 		.body(of::<FindPersonRecords>)
 		.ok(of::<Page<PersonRecord>>)
 		.errors(&[E::Unavailable]),
 	op("createErasure", Post, "/v1/admin/erasures", OPERATIONS_TAG, A::Operator, R::Key, "Erase a person from a workspace")
 		.person()
-		.notes("The person must have been removed from the workspace first. If nobody else is active in it, only the whole workspace can be erased, with `erase_workspace`. A person who was erased before gets the same erasure again. It works on after the answer, so read it until `state` is `done`.")
+		.notes("The person must have been removed from the workspace first. There are two exceptions, and `findPersonRecords` says which workspace needs one. If the person is the only owner and others are active, name one of them in `new_owner`. If nobody else is active, only the whole workspace can be erased, with `erase_workspace`. A person who was erased before gets the same erasure again. It works on after the answer, so read it until `state` is `done`.")
 		.body(of::<CreateErasure>)
 		.created(of::<Erasure>)
 		.errors(&[E::InvalidState]),

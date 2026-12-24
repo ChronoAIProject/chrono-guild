@@ -16,6 +16,8 @@ pub enum Fault {
 	Unreachable,
 	/// NyxID must say this first. Learn it outside the transaction, and run the transaction again.
 	Membership(std::collections::BTreeSet<crate::memberships::Check>),
+	/// The same for whether these people can still sign in.
+	People(std::collections::BTreeSet<String>),
 	/// Too many requests. This one may come again after the wait.
 	Limited {
 		limit: StopReason,

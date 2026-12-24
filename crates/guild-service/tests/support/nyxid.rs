@@ -66,6 +66,9 @@ struct Known {
 	roles: BTreeMap<(String, String), String>,
 	/// How many checks each question had.
 	checks: Vec<usize>,
+	/// Whether it tells who can still sign in, and the questions about that.
+	knows_people: bool,
+	people: Vec<Vec<String>>,
 }
 
 struct Code {
@@ -130,6 +133,8 @@ impl NyxId {
 			organizations_silent: false,
 			organizations_slow: Duration::ZERO,
 			roles: BTreeMap::new(),
+			knows_people: true,
+			people: vec![],
 			checks: vec![],
 		};
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -374,6 +379,16 @@ impl NyxId {
 		self.state.lock().unwrap().checks.clone()
 	}
 
+	/// An older NyxID does not know the question who can still sign in.
+	pub fn knows_people(&self, knows: bool) {
+		self.state.lock().unwrap().knows_people = knows;
+	}
+
+	/// Whom each question about people named.
+	pub fn people(&self) -> Vec<Vec<String>> {
+		self.state.lock().unwrap().people.clone()
+	}
+
 	/// A new agent key of this person, and its id.
 	pub fn agent_key(&self, owner: &str) -> (String, String) {
 		let (key, id) = (format!("nyxid_ag_{}", random()), random());
@@ -580,10 +595,16 @@ fn roles(nyxid: &NyxId, headers: &axum::http::HeaderMap, asked: &Value) -> axum:
 	}
 	let checks = asked["checks"].as_array().cloned().unwrap_or_default();
 	let whole = checks.iter().all(|check| ["organization_id", "subject"].iter().all(|name| check[*name] != ""));
-	if !(1..=100).contains(&checks.len()) || !whole {
+	let people = asked["people"].as_array().filter(|_| known.knows_people).cloned().unwrap_or_default();
+	let people: Vec<String> = people.iter().map(|subject| subject.as_str().unwrap_or_default().to_owned()).collect();
+	if !(1..=100).contains(&(checks.len() + people.len())) || !whole {
 		return StatusCode::BAD_REQUEST.into_response();
 	}
-	known.checks.push(checks.len());
+	if people.is_empty() {
+		known.checks.push(checks.len());
+	} else {
+		known.people.push(people.clone());
+	}
 	if known.silent || known.organizations_silent {
 		return StatusCode::SERVICE_UNAVAILABLE.into_response();
 	}
@@ -593,7 +614,12 @@ fn roles(nyxid: &NyxId, headers: &axum::http::HeaderMap, asked: &Value) -> axum:
 		check["role"] = role.into();
 		check
 	});
-	Json(json!({ "memberships": answer.collect::<Vec<_>>() })).into_response()
+	let mut answer = json!({ "memberships": answer.collect::<Vec<_>>() });
+	if known.knows_people {
+		let people = people.iter().map(|who| json!({ "subject": who, "active": !known.revoked.contains(who) }));
+		answer["people"] = people.collect();
+	}
+	Json(answer).into_response()
 }
 
 async fn profile(State(nyxid): State<NyxId>, headers: axum::http::HeaderMap) -> axum::response::Response {

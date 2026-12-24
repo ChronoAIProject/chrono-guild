@@ -52,7 +52,7 @@ Steps marked **core** make the first integration. A NyxBot can then take work, f
 14. **Register Guild as a service (core)** with its own audience, and as an OAuth client for the web board and the runner. **Q8**
 15. **Register Guild as a confidential OAuth client (core)** so that it can call `POST /oauth/introspect`. The endpoint exists. Guild uses it to check tokens, and asks again without any cache for each operation that needs a person.
 16. **Send an event when access is withdrawn (core).** See the next section.
-17. **Let Guild read organization membership.** See [Organization membership](#organization-membership).
+17. **Let Guild read organization membership, and whether a person can still sign in.** See [Organization membership](#organization-membership).
 18. **Say who made a request, down to the agent (core for lasting identity).** Turn on `identity_include_principal` for Guild's service. See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself).
 
 ### Organization membership
@@ -73,6 +73,21 @@ Steps marked **core** make the first integration. A NyxBot can then take work, f
 - `role` is `admin`, `member`, `viewer` or `null`. `null` stands for every kind of absence and does not say which
 - The answer comes from the live record, not from a cache
 - `401 invalid_client` and `403` say that this client may not ask. `429` has `Retry-After`, and `503` says that the record cannot be read now. An error never means that someone has no role. Guild takes each of them for no answer
+
+**Who can still sign in.** A second list in the same call asks about people, without an organization. Guild asks it only when a platform administrator [names a new owner](../security.md#erase-the-only-owner) in an erasure.
+
+```json
+{"checks":[],"people":["user_1"]}
+```
+
+```json
+{"memberships":[],"people":[{"subject":"user_1","active":true}]}
+```
+
+- One call has 1 to 100 checks and people together. The answer has the same order and length
+- `active` is `false` for an unknown, deleted or disabled account, and for one that is not a person. It does not say which
+- The answer comes from the live record, as for the check
+- `400`, or an answer without `people`, says that this version of NyxID does not know the question. Guild then names nobody
 
 **The person's own organizations.** With the scope `org_memberships:read`, UserInfo for an allowed client returns `org_memberships` with `org_id`, `role` and `name` of all active organizations. Guild shows them to the person and takes no right from them. The token is one of the web board, so the setting must be on for the board's client too.
 

@@ -12,7 +12,7 @@ use guild_contract::{
 	error::ErrorCode,
 	event::*,
 	ids::*,
-	inbox::AgentMove,
+	inbox::{AgentMove, OwnerChange},
 	operation::{Access, Operation},
 	org::*,
 	request,
@@ -136,6 +136,8 @@ pub struct Cx<'a> {
 	pub(crate) changed_fields: Vec<String>,
 	/// What the audit record says about an agent that moved.
 	pub(crate) moved: Option<AgentMove>,
+	/// What it says about an owner who was named with an erasure.
+	pub(crate) owner_change: Option<OwnerChange>,
 }
 
 pub struct Reply {
@@ -201,6 +203,7 @@ impl<'a> Cx<'a> {
 			target: None,
 			changed_fields: vec![],
 			moved: None,
+			owner_change: None,
 		})
 	}
 
@@ -324,8 +327,14 @@ impl<'a> Cx<'a> {
 	}
 
 	pub fn new_workspace(&mut self, workspace: Workspace) {
-		self.workspace =
-			Some(WorkspaceDoc { workspace, sequence: 0, items: 0, writes: 0, counted_since: Some(self.time()) });
+		self.workspace = Some(WorkspaceDoc {
+			workspace,
+			sequence: 0,
+			items: 0,
+			writes: 0,
+			counted_since: Some(self.time()),
+			same_prefix: false,
+		});
 		self.workspace_changed = true;
 	}
 
@@ -469,6 +478,13 @@ impl<'a> Cx<'a> {
 				held.map(Some).ok_or_else(|| Fault::Membership(BTreeSet::from([check])))
 			}
 		}
+	}
+
+	/// Those of these people whom NyxID still lets in, as it says during this request. The transaction starts
+	/// again if NyxID has to be asked, so pass every error on.
+	pub fn can_sign_in(&self, people: BTreeSet<String>) -> Result<BTreeSet<String>, Fault> {
+		let known = self.app.identity.memberships().and_then(|m| m.people(&people, self.call().received));
+		known.ok_or(Fault::People(people))
 	}
 
 	/// Asks for all of them together, so that the transaction starts again only once.

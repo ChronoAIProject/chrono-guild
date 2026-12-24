@@ -64,6 +64,7 @@ async fn an_erasure_outlasts_every_transaction_from_before_it() -> Outcome {
 		member: "zanzibar".into(),
 		erase_text: false,
 		erase_workspace: false,
+		new_owner: None,
 	};
 	let erasure = root.create_erasure(&wanted, &random()).await?;
 	tokio::time::sleep(Duration::from_secs(45)).await;

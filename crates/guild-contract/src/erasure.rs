@@ -19,6 +19,13 @@ pub struct CreateErasure {
 	/// workspace, and refused when someone is.
 	#[serde(default)]
 	pub erase_workspace: bool,
+	/// Another active member who becomes an owner, by their NyxID subject id or member id. The person leaves
+	/// the workspace in the same step. It is needed when the person is the only owner and others are active.
+	/// It is refused when another owner can still sign in to NyxID, when the named member cannot, and in a
+	/// workspace of an organization.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 128))]
+	pub new_owner: Option<String>,
 }
 
 /// Asks which workspaces still hold a record of a person.
@@ -41,9 +48,29 @@ pub struct FindPersonRecords {
 pub struct PersonRecord {
 	pub workspace_id: WorkspaceId,
 	pub member_id: MemberId,
-	/// False for someone who was removed. Someone who is active has to be removed before the erasure, or goes
-	/// with the whole workspace.
+	/// False for someone who was removed.
 	pub active: bool,
+	/// What an erasure from this workspace needs. It is missing if it needs nothing, because the person was
+	/// removed.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub needs: Option<ErasureNeed>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErasureNeed {
+	/// Another owner removes the person first. In a workspace of an organization, one of its administrators can
+	/// become an owner for that with `recoverWorkspace`. In a workspace of a person, `new_owner` helps if no
+	/// other owner can sign in to NyxID any more.
+	Removal,
+	/// The person is the only owner, and others are active. Name one of them in `new_owner`.
+	NewOwner,
+	/// Nobody else is active. Only the whole workspace can be erased, with `erase_workspace`.
+	WholeWorkspace,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -67,6 +94,9 @@ pub struct Erasure {
 	pub member_id: MemberId,
 	pub erase_text: bool,
 	pub erase_workspace: bool,
+	/// Who became the owner with this erasure.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub new_owner: Option<MemberId>,
 	pub state: ErasureState,
 	pub created_at: Timestamp,
 	pub completed_at: Option<Timestamp>,

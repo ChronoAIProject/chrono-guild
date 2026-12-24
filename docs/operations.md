@@ -173,6 +173,17 @@ To practise this without harm to the live service, follow [Test a restore](deplo
 
 `guild_erasures_open` shows the erasures that are not done. Each replica looks for them once a second, and one that finds an error tries again after 10 seconds. An erasure looks at everything a second time after two minutes, because a transaction that began before it can still store something until then.
 
+## Erase a person
+
+1. Call `findPersonRecords` with the person's NyxID subject id. It lists each workspace, and `needs` says what to do there first.
+2. With `removal`, ask an owner of the workspace to remove the person with `removeMember`. If no owner can sign in to NyxID any more, go on as with `new_owner`.
+3. With `new_owner`, ask the people in the workspace who takes it over, and name that member in `new_owner`. They must be able to sign in to NyxID. If nobody there can, enable one of them in NyxID first.
+4. With `whole_workspace`, nobody else is there. Set `erase_workspace` if all its work may go.
+5. Call `createErasure` for each workspace, and wait until `getErasure` says `done`.
+6. Call `findPersonRecords` again. The list is empty.
+
+Name no new owner while replicas of a version without `new_owner` still run.
+
 ## Erase someone who is in no workspace
 
 An erasure always belongs to a workspace. Someone can have records outside every workspace, for example a runtime that they created and never connected. `findPersonRecords` does not list them. To erase such a person, an administrator does this:

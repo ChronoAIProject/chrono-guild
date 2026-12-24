@@ -39,6 +39,7 @@ pub async fn show(store: &Store, keys: &Keys, kind: &str, key: &str, by: &str) -
 			outcome: AuditOutcome::Allowed,
 			fields: vec![],
 			moved: None,
+			owner_change: None,
 		};
 		let workspace_id = key.split('/').next().and_then(|id| WorkspaceId::try_from(id.to_owned()).ok());
 		tx.put(&AuditDoc { workspace_id, record }).await?;
