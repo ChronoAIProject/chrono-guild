@@ -233,3 +233,17 @@ async fn a_question_ends_with_whoever_can_answer_or_asked() -> Outcome {
 	assert_eq!(code(ask(&office, &office.person).await), Some(ErrorCode::InvalidState));
 	guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_starts_no_other_coordinator_past_the_limit_of_the_day() -> Outcome {
+	let guild = Guild::with(1, vec![("GUILD_MAX_RUNS_PER_DAY", "1".into())]).await?;
+	let office = open(&guild, 2).await?;
+	add(&office, "bob", Role::Member).await?;
+	appoint(&office, Some(0)).await?;
+	let asked = ask(&office, &client(&guild.url, "dev-person-bob")).await?;
+	appoint(&office, Some(1)).await?;
+	let now = state(&office, &asked.id).await?;
+	let alice = Party::Member(office.workspace.escalation_contact.clone());
+	assert_eq!((&now.to, now.state), (&alice, AskState::Open), "a person answers it");
+	guild.clean().await
+}

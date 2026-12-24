@@ -78,6 +78,10 @@ impl Cx<'_> {
 		let Some((to @ Party::Agent(_), _)) = self.who_answers(&doc.ask.from.clone()).await? else {
 			return self.escalate(doc).await;
 		};
+		// It starts an agent, like a new question.
+		if self.used_up(None).await?.is_some() {
+			return self.escalate(doc).await;
+		}
 		let ask = &mut doc.ask;
 		ask.to = to;
 		ask.escalates_at = Some(self.after(DEFAULT_ESCALATION_SECONDS.into()));

@@ -149,6 +149,9 @@ pub async fn rotate_runtime_secret(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Reply::json(200, &issued)
 }
 
+/// The new one and those that it replaced. Each request to the receiver carries a signature for each.
+const MOST_SECRETS: usize = 5;
+
 /// Puts a new secret first. The old ones count until the overlap ends.
 pub fn rotate<D: Sealed>(
 	cx: &mut Cx<'_>,
@@ -162,6 +165,10 @@ pub fn rotate<D: Sealed>(
 		old.expires_ms = Some(old.expires_ms.map_or(until, |at| at.min(until)));
 	}
 	secrets.retain(|old| old.expires_ms.is_none_or(|at| at > now));
+	if secrets.len() >= MOST_SECRETS {
+		let why = "Too many earlier secrets still count. Wait until one has expired, or set `overlap_seconds` to 0.";
+		return Err(refuse(ErrorCode::InvalidState, why));
+	}
 	let previous_expires_at = match secrets.first() {
 		Some(_) => Some(Timestamp(jiff::Timestamp::from_millisecond(until).map_err(Fault::internal)?)),
 		None => None,

@@ -232,12 +232,12 @@ pub struct UpdateWorkItem {
 	#[schemars(length(min = 1, max = 20000))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub goal: Option<String>,
-	#[schemars(length(max = 50))]
+	#[schemars(length(max = 50), inner(length(min = 1, max = 1000)))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub acceptance_criteria: Option<Vec<String>>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub priority: Option<Priority>,
-	#[schemars(length(max = 20))]
+	#[schemars(length(max = 20), inner(length(min = 1, max = 50)))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub labels: Option<Vec<String>>,
 	#[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]

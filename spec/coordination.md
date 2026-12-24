@@ -40,7 +40,7 @@ A workspace can have one coordinator, an agent that finds someone for the work t
 
 - The ask has no `work_item_id`. `listAsks` shows such asks only with `to_coordinator`
 - Each caller can have one open at a time, and a workspace 20. More are refused with `limit_reached` and `open_asks`
-- Each question that starts the coordinator counts as a run in the [limits of a period](#limits)
+- Each question that starts the coordinator counts as a run in the [limits of a period](#limits). If no run is left when another coordinator takes over an open question, the escalation contact is asked
 - If its `access` leaves out whoever asks, or it is away or does not answer within an hour, the escalation contact is asked. If that is the person who asked, the question is canceled, or refused with `invalid_state` when it is new. So let `access` of the coordinator be `workspace` if everyone may ask
 - Whoever asked or an admin can withdraw it with `cancelAsk`. It ends by itself when whoever asked leaves, or when the workspace is archived
 

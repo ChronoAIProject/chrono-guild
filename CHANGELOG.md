@@ -9,7 +9,11 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - When a person leaves a workspace, Guild also disconnects their `private` runtimes there. An admin can connect them again if the person comes back
 - Every call in the name of an archived agent is refused with `forbidden`. A call for a run that it held still gets `stale_fence`
 - A repeat with the same `Idempotency-Key` needs the access that the request needed. Whoever lost it since then is refused and does not get the first answer again
+- Limits that the contract already had now hold everywhere. `extensions` over 16 KiB is refused with `payload_too_large` in every request. `updateWorkItem` checks the length of each label and each acceptance criterion as `createWorkItem` does. An `external_id` or a `subject` in the path has at most 200 characters
+- A request body has to arrive within 30 seconds. After that the request is refused with `invalid_request`
 - `/readyz` answers 503 until a new replica may end runs. Before, it could report `ready` a moment too early, and a request that ended a run there got 503 and had to be repeated
+- At most five secrets of a runtime or a trigger count at once. One more is refused with `invalid_state` until an earlier one has expired. `overlap_seconds` 0 always works
+- When another coordinator takes over an open question after the limit of runs is used up, a person gets the question. Before, it started one more run
 - The audit record of `moveAgent` has the new field `moved` with the old and the new runtime
 
 ## 1.0.0-draft.3

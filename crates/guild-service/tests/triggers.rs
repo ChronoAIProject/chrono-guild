@@ -200,7 +200,7 @@ async fn a_signed_message_creates_work_once() -> Outcome {
 
 	// The sender repeats it, also with another body and through another replica.
 	let again = Message { replica: 1, signed: "1", sent: "1", ..message(trigger, &secret, "msg-1") };
-	assert_eq!(send(&guild, again).await?, Ok(first));
+	assert_eq!(send(&guild, again).await?, Ok(first.clone()));
 	let mut racing = tokio::task::JoinSet::new();
 	let guild = std::sync::Arc::new(guild);
 	for n in 0..8 {
@@ -238,6 +238,25 @@ async fn a_signed_message_creates_work_once() -> Outcome {
 	assert!(!shown.contains(&secret) && !shown.contains("msg-1"));
 	check_records(&guild).await?;
 	std::sync::Arc::into_inner(guild).ok_or("still in use")?.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_id_of_a_message_counts_for_seven_days() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let made = office.person.create_trigger(&office.workspace.id, &hook(&office), &random()).await?;
+	let secret = made.signing_secret.ok_or("no secret")?.secret;
+	let fire = async || -> Outcome<Option<WorkItemId>> {
+		let fired = send(&guild, message(&made.trigger.id, &secret, "msg-1")).await?;
+		Ok(fired.map_err(|e| format!("{e:?}"))?.work_item_id)
+	};
+	let first = fire().await?;
+	let firings = guild.data().await?.collection::<Document>("firings");
+	let stored = firings.find_one(doc! {}).await?.ok_or("no firing")?;
+	let received = Moment::now().as_millisecond() - 7 * 86_400_000 + 600_000;
+	guild.edit("firings", stored.get_str("_id")?, |doc| doc["received_ms"] = received.into()).await?;
+	assert_eq!(fire().await?, first);
+	guild.clean().await
 }
 
 #[tokio::test(flavor = "multi_thread")]

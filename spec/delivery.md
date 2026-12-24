@@ -101,7 +101,7 @@ The scheme is [Standard Webhooks](https://www.standardwebhooks.com/) with a shar
 
 Each retry has a new timestamp and signature. Test your code against [signing/vectors.json](signing/vectors.json).
 
-`rotateRuntimeSecret` returns a new secret. For 24 hours, or the overlap you choose, each request carries one signature for each secret. Add the new secret on your side before you remove the old one. After a leak, choose an overlap of zero.
+`rotateRuntimeSecret` returns a new secret. For 24 hours, or the overlap you choose, each request carries one signature for each secret. At most five secrets count at once. Add the new secret on your side before you remove the old one. After a leak, choose an overlap of zero.
 
 The runtime's owner can change its address or its kind of delivery with `updateRuntime`. A change from `stream` to `push` returns a new secret. A change of `principal` or `delivery` closes the open stream.
 

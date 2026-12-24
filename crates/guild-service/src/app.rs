@@ -3,7 +3,7 @@ use std::{
 	sync::Arc,
 };
 
-use guild_contract::{openapi, operation::OPERATIONS, runtime::Delivery, signing::Secret};
+use guild_contract::{error::ErrorCode, openapi, operation::OPERATIONS, runtime::Delivery, signing::Secret};
 use guild_valkey::{Limiter, Shards, Valkey};
 use jsonschema::Validator;
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ use crate::{
 	agreement::Agreement,
 	auth::Identity,
 	board::Board,
-	fault::Fault,
+	fault::{Fault, refuse},
 	feeds::Feeds,
 	keys::{Keys, Sealed},
 	limits::{self, Limits},
@@ -186,6 +186,7 @@ impl Checks {
 		if let Some(field) = self.fields.get(operation).and_then(|schema| self.unknown(&[schema], body, "")) {
 			return Err(Fault::field(field, "is not a field of this request"));
 		}
+		small_extensions(body)?;
 		check(self.bodies.get(operation), body)
 	}
 
@@ -237,6 +238,24 @@ impl Checks {
 	pub fn query(&self, operation: &str, query: &Value) -> Result<(), Fault> {
 		check(self.queries.get(operation), query)
 	}
+}
+
+const MAX_EXTENSIONS_BYTES: usize = 16_384;
+
+/// In every part of a request. `input` and `output` are free data with a limit of their own.
+fn small_extensions(value: &Value) -> Result<(), Fault> {
+	let parts: Vec<&Value> = match value {
+		Value::Object(fields) => {
+			if fields.get("extensions").is_some_and(|all| all.to_string().len() > MAX_EXTENSIONS_BYTES) {
+				return Err(refuse(ErrorCode::PayloadTooLarge, "`extensions` is over 16 KiB."));
+			}
+			let free = ["extensions", "input", "output"];
+			fields.iter().filter(|(name, _)| !free.contains(&name.as_str())).map(|(_, part)| part).collect()
+		}
+		Value::Array(parts) => parts.iter().collect(),
+		_ => return Ok(()),
+	};
+	parts.into_iter().try_for_each(small_extensions)
 }
 
 fn check(validator: Option<&Validator>, value: &Value) -> Result<(), Fault> {

@@ -71,7 +71,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 ## Sizes and rates
 
-A request body is at most 1 MiB. `input` and `output` are at most 64 KiB each. `extensions` is at most 16 KiB.
+A request body is at most 1 MiB and has to arrive within 30 seconds. `input` and `output` are at most 64 KiB each. `extensions` is at most 16 KiB.
 
 Over a limit you get `429 rate_limited`. `limit` names the limit, and `Retry-After` says after how many seconds the request can come again. The refused request changed nothing and used up no other limit.
 

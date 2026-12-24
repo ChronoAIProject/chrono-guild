@@ -45,6 +45,10 @@ use crate::{
 };
 
 const MAX_BODY: usize = 1 << 20;
+/// Of an id in the path that a caller chose.
+const LONGEST_NAME: usize = 200;
+/// How long a caller may take to send a body.
+const LONGEST_BODY: Duration = Duration::from_secs(30);
 /// How long one request may wait for its turn and start again.
 const LONGEST_TRY: Duration = Duration::from_secs(10);
 /// How long it may take in all, also when the database is silent.
@@ -290,8 +294,9 @@ async fn serve(
 	let request_id = new_request_id();
 	let (parts, body) = request.into_parts();
 	let outcome = async {
-		let body = to_bytes(body, MAX_BODY);
-		let body = body.await.map_err(|_| refuse(ErrorCode::PayloadTooLarge, "The body is over 1 MiB."))?;
+		let body = tokio::time::timeout(LONGEST_BODY, to_bytes(body, MAX_BODY)).await;
+		let body = body.map_err(|_| refuse(ErrorCode::InvalidRequest, "The body did not arrive in 30 seconds."))?;
+		let body = body.map_err(|_| refuse(ErrorCode::PayloadTooLarge, "The body is over 1 MiB."))?;
 		let query = parts.uri.query().unwrap_or_default().to_owned();
 		boxed(|| run(&app, operation, path, query, parts.headers, body, &request_id)).await
 	};
@@ -453,6 +458,11 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 	}
 	if call.caller.agent_key.is_some() && !call.path.contains_key("workspace_id") {
 		return Err(refuse(ErrorCode::Forbidden, "An agent key works only inside a workspace."));
+	}
+	for name in ["external_id", "subject"] {
+		if call.path.get(name).is_some_and(|value| value.chars().count() > LONGEST_NAME) {
+			return Err(Fault::field(name, format!("is 1 to {LONGEST_NAME} characters")));
+		}
 	}
 	let replay = replay_key(call)?;
 	let gives_up = Instant::now() + LONGEST_TRY;
