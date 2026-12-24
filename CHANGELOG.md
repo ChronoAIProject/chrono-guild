@@ -4,6 +4,25 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 ## Unreleased
 
+Nothing yet.
+
+## 1.0.0-draft.4
+
+This draft has 109 operations, where draft.3 had 108. The new one is `archiveAgent`, and the [core set](spec/reference/core.md) grew by it. No operation, type, field or value was removed. The events `work_item.unrouted` and `work_item.unclaimed` are new, and so are values for the reason of an inbox entry and for `limit`.
+
+**What you must change**
+
+- **Rust only.** A `match` without `_` needs the new values of `EventBody`, `InboxReason` and `StopReason`. In other languages there is nothing to change if your code ignores events and values that it does not know
+
+**What acts differently**
+
+- A call in the name of an archived agent is refused, and so is a repeated request by someone who has lost the access to it
+- The limits on the length of `extensions`, labels, acceptance criteria, `external_id` and `subject` are checked in every request
+- A workspace has a limit on agents, members, departments and projects in use, and a runtime or a trigger has at most five secrets that count at once
+- The audit record of `putAgent` names the agent by its id and no longer by its `external_id`
+
+**Every change**
+
 - The new operation `archiveAgent` archives an agent by its `external_id` alone. A runtime uses it when it no longer knows the agent's owner, whom `putAgent` needs. It does the same as `putAgent` with the state `archived`, and it succeeds also if there is no such agent. It is in the [core set](spec/reference/core.md), because a product must always be able to take an agent back. The Rust client has it too
 - The mock can be downloaded as a program, so a CI needs no Rust. Each draft from this one on has it for Linux and macOS, with checksums and a signed statement of where it was built. [The kit](docs/kit.md#get-the-mock-without-rust) has the few lines
 - Work that nobody is asked to do no longer waits unheard. If it has no assignee and the workspace has no coordinator, Guild sends the new event `work_item.unrouted` after `max_unclaimed_seconds`, and the originator gets an inbox entry with the new reason `unrouted`. This happens once for each work item, which stays in the queue
