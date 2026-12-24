@@ -1689,6 +1689,18 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Ok(reply)
 }
 
+/// The answer to a claim once more, while its run goes on.
+pub async fn brief_again(cx: &mut Cx<'_>, run: &RunId) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let run = cx.run(run).await?.run.shown(false);
+	let doc = cx.item(&run.work_item_id).await?;
+	let own = match &run.holder {
+		Party::Agent(id) => Some(cx.agent(id).await?.agent),
+		Party::Member(_) => None,
+	};
+	Reply::json(201, &briefing(cx, &who, doc, run, own).await?)
+}
+
 async fn briefing(
 	cx: &mut Cx<'_>,
 	who: &Who,

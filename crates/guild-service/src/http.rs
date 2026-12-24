@@ -47,6 +47,9 @@ use crate::{
 const MAX_BODY: usize = 1 << 20;
 /// Of an id in the path that a caller chose.
 const LONGEST_NAME: usize = 200;
+/// MongoDB takes no document over 16 MiB, and sealing makes the text longer. The answer to a claim can be
+/// larger than this, and is then made again for a repeat.
+const LARGEST_KEPT: usize = 8 << 20;
 /// How long a caller may take to send a body.
 const LONGEST_BODY: Duration = Duration::from_secs(30);
 /// How long one request may wait for its turn and start again.
@@ -650,6 +653,7 @@ async fn remember(
 	run_id: Option<(WorkspaceId, RunId)>,
 ) -> Result<(), Fault> {
 	let call = cx.call();
+	let body = body.filter(|body| run_id.is_none() || body.len() <= LARGEST_KEPT);
 	let doc = ReplayDoc {
 		key: replay.key.clone(),
 		fingerprint: replay.fingerprint.clone(),
@@ -680,6 +684,11 @@ async fn repeat(cx: &mut Cx<'_>, replay: &ReplayKey, stored: ReplayDoc) -> Resul
 		}
 	}
 	let body = cx.app.keys.open::<ReplayDoc>(&cx.app.store, &stored.key, &stored.sealed_body).await?;
+	if body.is_empty()
+		&& let Some((_, run)) = &stored.run_id
+	{
+		return crate::work::brief_again(cx, run).await;
+	}
 	if cx.call().operation.id == "createInvitation" && stored.status < 300 {
 		return invitations::with_new_token(cx, &body).await;
 	}

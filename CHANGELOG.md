@@ -12,6 +12,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - Limits that the contract already had now hold everywhere. `extensions` over 16 KiB is refused with `payload_too_large` in every request. `updateWorkItem` checks the length of each label and each acceptance criterion as `createWorkItem` does. An `external_id` or a `subject` in the path has at most 200 characters
 - A request body has to arrive within 30 seconds. After that the request is refused with `invalid_request`
 - `/readyz` answers 503 until a new replica may end runs. Before, it could report `ready` a moment too early, and a request that ended a run there got 503 and had to be repeated
+- A claim whose briefing is very large no longer fails with `internal`. A repeat of such a claim gets the briefing as it is then
 - The audit records of `putMember`, `removeMember`, `putConnection`, `putAgent`, `resumeConnection`, `seekConnection` and `recoverWorkspace` name the fields that changed. A refused `putAgent`, `resumeConnection`, `seekConnection` or change of `limits` writes a record too
 - The audit record of `putAgent` has the agent's id as its `target`, and no longer the `external_id`
 - A refused request of someone who never was in the workspace writes no audit record there

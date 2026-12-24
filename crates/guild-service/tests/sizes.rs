@@ -37,7 +37,10 @@ async fn json_from_a_product_has_a_size() -> Outcome {
 	let change = |bytes| UpdateWorkItem { extensions: Some(extensions(bytes)), ..Default::default() };
 	assert_eq!(code(person.update_work_item(id, &item.id, item.revision, &change(16_385), &random()).await), TOO_LARGE);
 	let settings = UpdateWorkspace { extensions: Some(extensions(16_385)), ..Default::default() };
-	assert_eq!(code(person.update_workspace(id, office.workspace.revision, &settings, &random()).await), TOO_LARGE);
+	assert_eq!(
+		code(person.update_workspace(id, person.get_workspace(id).await?.revision, &settings, &random()).await),
+		TOO_LARGE
+	);
 
 	let task = |bytes| CreateWorkItem { input: Some(of_size(bytes)), ..office.task(0) };
 	assert_eq!(code(person.create_work_item(id, &task(65_537), &random()).await), TOO_LARGE);
@@ -230,5 +233,48 @@ async fn a_body_has_to_arrive_in_time() -> Outcome {
 	let read = tokio::time::timeout(Duration::from_secs(50), caller.read(&mut answer)).await??;
 	let answer = String::from_utf8_lossy(&answer[..read]);
 	assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+	guild.clean().await
+}
+
+/// Every result here is as large as it may be, and the work item brings many of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_with_very_much_behind_it_can_still_be_claimed() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 50).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let mut limits = office.workspace.limits.clone();
+	limits.ceilings.max_children = Some(100);
+	let settings = UpdateWorkspace { limits: Some(limits), ..Default::default() };
+	person.update_workspace(id, person.get_workspace(id).await?.revision, &settings, &random()).await?;
+	let whole = CreateWorkItem { start: false, ..office.task(0) };
+	let whole = person.create_work_item(id, &whole, &random()).await?;
+	let result = Submit {
+		result: Submission { summary: "\u{1f98a}".repeat(20_000), output: Some(of_size(65_536)) },
+		artifacts: vec![],
+		usage: None,
+		continuation: None,
+	};
+	let mut items = vec![];
+	for n in 0..100 {
+		let parent_id = (n < 70).then(|| whole.id.clone());
+		items.push(person.create_work_item(id, &CreateWorkItem { parent_id, ..office.task(0) }, &random()).await?);
+		if n >= 70 {
+			person.put_blocker(id, &whole.id, &items[n].id).await?;
+		}
+	}
+	let finish = async |item: &WorkItem| -> Outcome {
+		let held = Held::from(&worker.claim_work_item(id, &item.id, &claim(None), &random()).await?);
+		worker.submit_run(&held, &result, &random()).await?;
+		Ok(())
+	};
+	for some in items.chunks(4) {
+		futures_util::future::try_join_all(some.iter().map(&finish)).await?;
+	}
+	person.start_work_item(id, &whole.id, &random()).await?;
+	let key = random();
+	let briefing = worker.claim_work_item(id, &whole.id, &claim(None), &key).await?;
+	assert_eq!(briefing.related.len(), 100);
+	let again = worker.claim_work_item(id, &whole.id, &claim(None), &key).await?;
+	assert_eq!((&again.run.id, again.related.len()), (&briefing.run.id, 100), "a repeat gives the same run");
 	guild.clean().await
 }
