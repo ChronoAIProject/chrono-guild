@@ -847,6 +847,7 @@ mod tests {
 		auth::Identity,
 		keys::Keys,
 		store::Store,
+		vault::random,
 	};
 
 	/// Makes something in the workspace on a replica whose clock is this much off.
@@ -862,7 +863,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn ids_sort_in_the_order_of_the_changes() {
-		let keys = Keys::local(&[7; 32], false, Arc::default());
+		let keys = Keys::local(&random(), false, Arc::default());
 		let app = Arc::new(App::new(Store::memory(), Identity::Nobody, keys, PushPolicy::Local));
 		let mut cx = Cx::begin(&app, None).await.unwrap();
 		let (id, member): (WorkspaceId, MemberId) = (cx.id(), cx.id());
