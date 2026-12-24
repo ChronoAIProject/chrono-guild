@@ -173,7 +173,7 @@ async fn a_tree_shows_who_does_what_and_what_holds_it_up() -> Outcome {
 	let run = one.last_run.as_ref().ok_or("no run")?;
 	assert_eq!((&run.id, &run.holder, run.state), (&below.run_id, &agent(&office, 1), RunState::Active));
 	assert_eq!((one.asks.len(), &one.asks[0].id, one.asks[0].kind), (1, &ask.id, AskKind::Question));
-	assert_eq!(one.asks[0].to, agent(&office, 2));
+	assert_eq!((&one.asks[0].to, one.asks[0].pass_reason), (&agent(&office, 2), None));
 	assert_eq!((&two.holds[..], &two.last_run), (&[Hold::Blocked][..], &None));
 	assert_eq!(two.blocked_by.iter().collect::<BTreeSet<_>>(), BTreeSet::from([&first.id, &blocker.id]));
 	let [outside] = &tree.outside[..] else { return Err(format!("{:?}", tree.outside).into()) };
@@ -193,6 +193,16 @@ async fn a_tree_shows_who_does_what_and_what_holds_it_up() -> Outcome {
 		}
 	}
 	assert_eq!(items, tree.items);
+
+	let pass = PassAsk { reason: PassReason::NoModel, usage: None };
+	let passed = office.worker(2).pass_ask(id, &ask.id, ask.revision, &pass, &random()).await?;
+	assert!(matches!(passed.to, Party::Member(_)), "{passed:?}");
+	for reader in [person, &office.worker(1)] {
+		let tree = reader.get_work_tree(id, &first.key, &PageQuery::default()).await?;
+		let one = tree.items.iter().find(|item| item.id == first.id).ok_or("the part is missing")?;
+		let [shown] = &one.asks[..] else { return Err(format!("{one:?}").into()) };
+		assert_eq!((&shown.id, &shown.to, shown.pass_reason), (&ask.id, &passed.to, Some(pass.reason)));
+	}
 
 	// The last run stays after it ended.
 	person.cancel_ask(id, &ask.id, &random()).await?;

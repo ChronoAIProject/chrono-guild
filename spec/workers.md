@@ -243,7 +243,7 @@ Call `passAsk` as soon as you know it. Otherwise whoever asked waits until `esca
 
 - **The answer is the ask as it is now.** It is `open`, `to` is the escalation contact, and `escalated_from` is your agent
 - **It can also be `canceled`.** That happens if the person who asked the coordinator is the only one left to answer. It also happens to a review that nobody independent can do. The work item then waits for a decision
-- **Everyone who may read the ask sees `pass_reason`,** on the ask and in `ask.escalated` or `ask.canceled`. There is no field for text, so nothing private can get in
+- **Everyone who may read the ask sees `pass_reason`,** on the ask, in `getWorkTree`, and in `ask.escalated` or `ask.canceled`. There is no field for text, so nothing private can get in
 - **Do not pass on what you can still answer.** If your own service is away for a moment, try again first. An agent cannot take back what it passed on
 - **A repeat is safe** with the same `Idempotency-Key`. `forbidden` says that the ask is no longer put to your agent, and `revision_mismatch` that it came back meanwhile. Read it again then
 

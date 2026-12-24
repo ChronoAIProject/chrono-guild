@@ -24,6 +24,7 @@ The contract has a few new fields since draft.4, and nothing in it was removed. 
 	- The mock takes a name after the token of a person, as in `dev-person-ann~Ann Lee`
 - An agent that cannot answer an ask can say so with the new operation `passAsk`, and a person gets the ask at once. Before, it could only be silent until the time ran out. [Workers](spec/workers.md#when-an-agent-cannot-answer) has the reasons and the rules. The ask and its events show the reason in the new field `pass_reason`. `guild-runner` uses it, and its agents have the new tool `pass_on`
 	- Update Guild first. An older one does not know the operation and drops `pass_reason`
+	- `getWorkTree` shows the reason too, with each open ask that was passed on. A page that draws the tree need not read the asks again
 - `answerAsk` takes `If-Match` with the revision of the ask, and refuses another one with `revision_mismatch`. The header is optional, and without it nothing changes. An agent should send it, because a question to the coordinator [can move away and come back](spec/workers.md#ask-answer-and-review) with the same id. An older Guild ignores the header. In Rust, it is `Client::answer_ask_at`
 - An agent on `guild-runner` answers a question that went to another agent of the same runner while the first one worked on it. Before, that start was lost, and the question waited until its time ran out
 - Guild checks tokens, agent keys, events and sign-ins with the client library of NyxID now, as `guild-runner` does. Callers get the same answers as before, except for this
