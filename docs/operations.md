@@ -163,10 +163,11 @@ A runtime that is connected and does not take its events keeps them for ever. `g
 A backup is older than some erasures, so a restored database knows people again who were erased. Keep a list of the erasures outside the database, and apply it before the database serves.
 
 1. **Every day, and after each erasure**, run `guild erasures export` and store its output apart from the database. It has one JSON object on each line, with ids and times. It has no names and no text, so it needs no protection beyond that of a log.
-2. **Restore the database**, together with access to the key that wraps its data keys. Start no replica yet.
+2. **Restore the database**, together with access to the key that wraps its data keys. Start no replica yet. If others use the cluster too, restore into a separate one, because a restore in place also sets their data back.
 3. **Run `guild erasures apply < list`** with the settings for the database and the keys. It repeats each erasure and ends when all are done. If it stops halfway, run it again. Running it twice does no harm.
 4. **Read what it printed.** If the person was the only owner in the backup, the member with the highest role becomes an owner, and the command names them. If a workspace has no active member left, it says so.
-5. Empty Valkey or change `GUILD_ENVIRONMENT`, because event numbers can repeat. Then start the replicas.
+5. If you restored into a separate cluster, let Guild use that one, or copy Guild's database back with `mongodump` and `mongorestore --drop`.
+6. Empty Valkey or change `GUILD_ENVIRONMENT`, because event numbers can repeat. Then start the replicas.
 
 To practise this without harm to the live service, follow [Test a restore](deployment.md#test-a-restore).
 
@@ -237,6 +238,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_valkey_fallback_total`, by use | How often a rate limit was checked without Valkey |
 | `guild_cache_requests_total`, by cache and result | Hits and misses of remembered sign-ins |
 | `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer |
+| `guild_membership_questions_total`, by result | Questions about who belongs to an organization. `unapproved` means that NyxID does not allow them to Guild's client |
 | `guild_board_sign_ins_total`, by result | Sign-ins on the web board. `refused` rises when the settings of its NyxID client are wrong |
 | `guild_identity_events_unknown_total` | Events from NyxID of a kind that this version does not know. Each one clears everything, so update Guild when it rises |
 | `guild_identity_clear_seconds` | How long a clear took from the order to this replica |

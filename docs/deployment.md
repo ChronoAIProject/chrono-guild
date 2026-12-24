@@ -45,6 +45,7 @@ To roll back by hand, pause deployments and wait for active updates to finish. I
 
 - **MongoDB 8.0 or later** as a replica set, with a user that has `readWrite` on Guild's own database. Guild makes its collections and indexes at the start. Guild works with the default of 60 for `transactionLifetimeLimitSeconds`. After a crash of a replica, MongoDB keeps what that replica was writing locked for up to one and a half times this long. Changes in the same workspace then get `503` and work when they are repeated. Other workspaces go on. A lower limit makes this wait shorter. It holds for the whole cluster, so leave it alone if other services use the cluster.
 - **Valkey 8.0** with TLS, a user name and password, one shard and cluster mode off. The memory policy is `volatile-lru`. It needs no disk.
+- **A NyxID with its changes of 24 December 2026.** Its release 0.80.1 is too old. It does not know the scope `org_memberships:read`, so nobody could sign in on the web board. It also cannot tell Guild which agent calls, or who belongs to an organization.
 - **In NyxID**, a service for Guild, and a confidential client with which Guild asks about tokens. Each program that signs people in, such as a web board, needs a client of its own. For [agents that sign in with their own key](../spec/integrations/nyxid.md#claims-that-keep-an-agent-itself), list Guild's confidential client in the service's `introspection_client_ids`, and the clients that sign people in in its `developer_app_ids`. [The NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) has the steps.
 - **For the web board**, a NyxID client of its own. It allows the authorization code flow only, the scopes `openid`, `profile` and `org_memberships:read`, and the redirect address `https://<board>/auth/callback`. It can be a public client, because Guild uses PKCE.
   - **Add `org_memberships:read` to an existing client before you deploy a version that asks for it.** NyxID refuses a sign-in that asks for a scope which the client may not have, so without it nobody can sign in on the board.
@@ -180,6 +181,8 @@ These numbers are from a debug build on one laptop, with one replica and about 4
 | 8080 | `/readyz` | Readiness. It answers `503` when MongoDB does not answer, and at the start until the data keys are loaded, NyxID was asked about Guild's client and the replica is on the list of those that run. It stays at `503` if NyxID refuses that client |
 | 9090 | `/metrics` | Prometheus. Keep it off the public network |
 
+An event stream is one long response. Many load balancers end every response after some time, often a few minutes. The runtime then opens its stream again and misses nothing. Let responses take an hour if you can, so that this is rare.
+
 A start can take 30 seconds when Valkey does not answer, so give the start that long before a liveness check counts. Use `/healthz` if the platform has only one path.
 
 ## Resources
@@ -193,7 +196,7 @@ One replica used about 115 MiB, both idle and with 64 callers at once. At 100 wr
 
 ## Start, stop and update
 
-- **Stop.** On `SIGTERM`, `/readyz` answers `503` at once, and every answer asks the caller to close its connection. The replica still takes requests for `GUILD_STOP_DELAY_SECONDS`. Then it takes no new connections, finishes what it has begun and gives its background work to the others. Allow 20 seconds after the signal. Every value of the setting fits in them. A caller that stops in the middle of a request is cut off 13 seconds after the signal, so it holds up nothing.
+- **Stop.** On `SIGTERM`, `/readyz` answers `503` at once, and every answer asks the caller to close its connection. The replica still takes requests for `GUILD_STOP_DELAY_SECONDS`. Then it takes no new connections, finishes what it has begun and gives its background work to the others. Allow 20 seconds after the signal. Every value of the setting fits in them. If your platform waits before it sends the signal and counts that wait too, allow that much more. A caller that stops in the middle of a request is cut off 13 seconds after the signal, so it holds up nothing.
 - **Choose the delay.** It must be longer than your load balancer takes to stop sending requests to the replica. Some platforms take a replica out when they send the signal, which needs a second or two. Others only watch `/readyz`. They need the time between two checks, times the failures that they wait for, plus the time that a check may take. With a check every 2 seconds that may take 1 second, and one failure, the default of 5 is enough. If your platform needs more than 8 seconds, take the replica out of the load balancer before the signal. A request that comes after the delay can be lost, and a load balancer may not send a `POST` again.
 - **Update.** Replace one replica at a time.
 - **New master key.** Put the new key first and keep the old one, as in `2:<new>,1:<old>`. Then follow the steps below.
@@ -257,7 +260,7 @@ Go through this list once, and again after a change of the database, the key or 
 | 7 | Set `GUILD_KEY_PROVIDER` to `gcp-kms` and `GUILD_KMS_KEY`. Give the workload an identity of its own that can only encrypt and decrypt with this key | `guild keys` ends with 0 and says `sealed with the current key`. The key's list of permissions has Guild with `roles/cloudkms.cryptoKeyEncrypterDecrypter` and nobody else with a role that can use it |
 | 8 | [Protect the key](#protect-the-key) | The key shows 120 days until destruction, the project has a lien, and a test call that disables a version of a **test** key raises the alert |
 | 9 | Seal the text, if the database is older than sealing | The log has no line `work, messages and names are stored as plain text` |
-| 10 | Keep every backup for less than 30 days | Read each schedule in the settings of the service, also monthly, yearly and copies elsewhere. The oldest backup in the list is younger than 30 days |
+| 10 | Keep [every backup](#backups) for less than 30 days | Read each schedule in the settings of the service, also monthly, yearly and copies elsewhere. The oldest backup in the list is younger than 30 days |
 | 11 | Store the output of `guild erasures export` every day, apart from the database | The newest stored list is less than a day old, and its number of lines is the number of erasures in `listErasures` |
 | 12 | [Test a restore](#test-a-restore) | Each of its steps gave the named result, and the time it took is written down |
 | 13 | Set up Guild in NyxID with [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) | `curl -H "Authorization: Bearer $TOKEN" <url>/v1/me` shows the person with `person_present` true. The same call without a token answers 401. If agents call through NyxID's proxy, `identity_include_principal` is on for Guild's service, and [the check with a key](check-a-deployment.md#an-agent-with-a-key-of-its-own) passes through the proxy |
@@ -281,6 +284,7 @@ The next parts explain rows 8, 10, 11 and 12.
 ### Backups
 
 - **Keep no backup for 30 days or more.** An erasure must be complete within 30 days, also in the backups. 28 days leaves room for a late deletion. This holds for every kind of backup, also for copies outside the database service.
+- **In a cluster that others use too, the schedule holds for their data as well.** Agree on it with them, or give Guild a cluster of its own.
 - **Check each schedule.** In MongoDB Atlas, each frequency has a retention of its own. [By default](https://www.mongodb.com/docs/atlas/backup/cloud-backup/configure-backup-policy/), monthly and yearly snapshots live for a year, so remove those two. A shorter retention does not change older snapshots unless you select that. The window for restores to a point in time is a separate setting.
 - **A rule that forbids shorter retention also keeps mistakes.** Set the numbers first, and then turn on such a protection.
 - **Store the list of erasures every day,** apart from the database and for longer than the oldest backup. `guild erasures export` prints it.
@@ -291,7 +295,7 @@ Do this before the first use and then every few months. [Restore a backup](opera
 
 1. Restore the newest backup into an **empty, separate** database or cluster.
 2. **Start no replica on it.** `guild serve` would send pushes to real products, fire schedules and end leases a second time. The commands below start nothing.
-3. Give a shell the settings for the restored database and for the key. These are `GUILD_MONGODB_URL`, `GUILD_KEY_PROVIDER`, and `GUILD_KMS_KEY` or `GUILD_MASTER_KEYS`. **Check that the address is not the one of the live database.**
+3. Give a shell the settings for the restored database and for the key. These are `GUILD_MONGODB_URL`, `GUILD_KEY_PROVIDER`, and `GUILD_KMS_KEY` or `GUILD_MASTER_KEYS`. **Check that the address is not the one of the live database.** Check the name of the database too. The commands take an empty database for a new one and report no mistake, and only step 6 shows that the data is there.
 4. Run `guild erasures apply < list`. It opens every data key first, so it fails if the key does not fit the backup. It ends with `erasures repeated:` and the length of the list. An empty list tests the key alone.
 5. Run `guild keys`. It must say `sealed with the current key`.
 6. Take the `_id` of a work item from the restored database and run `guild show --kind work_items --key <_id> --by <your name>`. It must print the title as readable text.
@@ -303,6 +307,8 @@ With the image, the commands look like this. `restore.env` holds the settings.
 docker run --rm -i --env-file restore.env <image> erasures apply < list
 docker run --rm --env-file restore.env <image> keys
 ```
+
+**With a cloud key, run the commands as a workload that has Guild's own identity.** Nobody else may use the key.
 
 ### Protect the key
 
