@@ -125,7 +125,7 @@ The two times are measured on different machines, so it matters where each one s
 
 What remains is assumed and not checked: over these times no clock is off by more than 2 minutes. A machine can also be stopped from outside, so that no clock on it notices. Then its words count for nothing after 15 seconds, because they end by Valkey's clock. The 2 minutes cover the rest. If a worker counted from the answer instead, the answer could take 30 seconds more.
 
-The numbers fit together: 60 minutes, 10 seconds for the answer, 30 seconds on the way, 15 minutes for the longest lease, and twice 2 minutes for the clocks are 79 minutes and 40 seconds.
+The numbers fit together: 60 minutes, 10 seconds for the answer, 30 seconds on the way, 15 minutes for the longest lease, and twice 2 minutes for the clocks are 79 minutes and 40 seconds. [Verus](0013-verus.md) checks this sum, so none of the numbers in the code can change alone.
 
 ### What the worker gets
 

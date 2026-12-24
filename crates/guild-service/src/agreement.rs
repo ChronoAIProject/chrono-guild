@@ -14,6 +14,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use guild_rules::Lists;
 use guild_valkey::{Kept, List, Lost, Session, Valkey};
 use serde::{Deserialize, Serialize};
 
@@ -61,11 +62,9 @@ impl Members {
 
 	/// A new list by a replica that has taken back its word. `may_end` says whether that one may end runs.
 	fn renew(&mut self, may_end: bool) {
-		let all_dead = may_end || self.dead_below == self.number && !self.can_confirm();
-		self.number += 1;
-		if all_dead {
-			self.dead_below = self.number;
-		}
+		let lists = Lists { number: self.number, dead_below: self.dead_below };
+		Lists { number: self.number, dead_below: self.dead_below } =
+			guild_rules::renew(lists, may_end, !self.can_confirm());
 	}
 
 	fn join(&mut self, replica: &str, speaks: bool, now_ms: i64) {

@@ -1,8 +1,8 @@
 //! Check the boundaries in the ordinary Rust build.
 
 use guild_rules::{
-	Cause, FORGOTTEN_S, Kind, Part, Status, Work, accepts_run, add, after_read, extra_lease_ms, may_answer, may_claim,
-	may_end, may_speak, next_room_at, room_at, step, used,
+	Cause, FORGOTTEN_S, Kind, Lists, Part, Status, Work, accepts_run, add, after_read, extra_lease_ms, may_answer,
+	may_claim, may_end, may_speak, next_room_at, renew, room_at, step, used,
 };
 
 const NEW: Work = Work { status: Status::Queued, held: false, fence: 0 };
@@ -98,4 +98,14 @@ fn room_comes_back_with_the_part_that_makes_the_difference() {
 	assert_eq!(room_at(&parts, Kind::Spend, 0, 5_000, 60_000), None);
 	assert_eq!(next_room_at(&parts, Kind::Runs, 5_000, 60_000), Some(61_000));
 	assert_eq!(next_room_at(&parts, Kind::Runs, 66_000, 60_000), None);
+}
+
+#[test]
+fn a_new_list_ends_the_older_ones_only_with_a_reason() {
+	let lists = Lists { number: 4, dead_below: 3 };
+	assert_eq!(renew(lists, false, false), Lists { number: 5, dead_below: 3 });
+	assert_eq!(renew(lists, true, false), Lists { number: 5, dead_below: 5 });
+	assert_eq!(renew(lists, false, true), Lists { number: 5, dead_below: 3 }, "list 3 can still confirm");
+	let lists = Lists { number: 4, dead_below: 4 };
+	assert_eq!(renew(lists, false, true), Lists { number: 5, dead_below: 5 });
 }

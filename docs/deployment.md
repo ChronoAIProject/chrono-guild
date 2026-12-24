@@ -190,7 +190,7 @@ One replica used about 115 MiB, both idle and with 64 callers at once. At 100 wr
 
 Without this, a worker pauses when its lease ends by its own clock, and goes on when MongoDB is back. No work is lost either way. [Decision 10](decisions/0010-database-outage.md) says how it works.
 
-1. Deploy a version that knows `GUILD_VALKEY_COPIES` to every replica of Guild.
+1. Update every replica of Guild to a version after `1.0.0-draft.3` first. If the setting is above 0 already, set it to 0 on every replica before that update. All replicas must count [the hour and the 80 minutes](decisions/0010-database-outage.md#the-hour-and-the-80-minutes) in the same way.
 2. Set it to the exact number of replicas of the Valkey server. The service must allow `WAIT`, and every replica that could be promoted must count. `INFO replication` shows the number as `connected_slaves`.
 3. **Before you add a replica to Valkey, raise the setting first.** With a number that is too low, a failover of Valkey can let two workers hold the same work. With one that is too high, runs only pause.
 4. **Leave it at 0 if the service adds replicas by itself.** Guild cannot see an extra one. Google Memorystore [adds one for a time during maintenance](https://docs.cloud.google.com/memorystore/docs/valkey/ha-and-replicas), and it could be promoted without a write that Guild took as safe. For such a service, 0 is the only safe value today.

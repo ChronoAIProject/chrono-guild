@@ -25,6 +25,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - A workspace has a limit on agents, members, departments and projects that are in use. One more, also an archived one that comes back, is refused with `limit_reached` and one of the new values `agents_per_workspace`, `members_per_workspace`, `departments_per_workspace` and `projects_per_workspace` in `limit`. `putAgent`, `putMember`, `acceptInvitation` and the calls that create or change a department or project can answer so. So can any first request of someone who would enter through their organization. What is there already goes on
 - When Guild looks for pushes whose signal was lost, it reads 100 connections at a time and starts only those that are behind. Before, it read all of them every 15 seconds and started a transaction for each
 - A replica that is asked to stop serves for a few more seconds and answers with `Connection: close`. Before, a request over a connection that was already open could be lost during an update
+- If `GUILD_VALKEY_COPIES` is above 0, set it to 0 on every replica before this update, and back afterwards. A replica now counts the hour without MongoDB from its last read of the list of replicas. [Deployment](docs/deployment.md#let-runs-go-on-while-mongodb-is-away) has the rules
 - `resets_at` is right also when the spend of a period does not fit into 64 bits. Before, it could name a moment too early
 
 ## 1.0.0-draft.3

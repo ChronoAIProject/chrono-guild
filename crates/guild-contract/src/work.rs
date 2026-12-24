@@ -1,3 +1,4 @@
+use guild_rules::LONGEST_LEASE_S;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -421,7 +422,7 @@ pub enum SpendSource {
 #[serde(default, deny_unknown_fields)]
 pub struct Claim {
 	/// Ignored for people.
-	#[schemars(range(min = 30, max = 900), extend("default" = 120))]
+	#[schemars(range(min = 30, max = LONGEST_LEASE_S), extend("default" = 120))]
 	pub lease_seconds: Option<u32>,
 	pub accepts_guidance: bool,
 }
@@ -482,7 +483,7 @@ pub struct RelatedResult {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Heartbeat {
-	#[schemars(range(min = 30, max = 900))]
+	#[schemars(range(min = 30, max = LONGEST_LEASE_S))]
 	pub lease_seconds: Option<u32>,
 	/// Shown on the board. An event is sent only when it differs from the last one, at most once every 2 seconds.
 	#[schemars(length(max = 500))]

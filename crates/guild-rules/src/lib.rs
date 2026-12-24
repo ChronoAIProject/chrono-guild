@@ -10,7 +10,10 @@ mod steps;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
-pub use agreement::{ANSWER_S, FORGOTTEN_S, SPEAKS_S, after_read, may_answer, may_end, may_speak};
+pub use agreement::{
+	ANSWER_S, ARRIVES_S, CLOCK_OFF_S, FORGOTTEN_S, LONGEST_LEASE_S, Lists, SPEAKS_S, after_read, may_answer, may_end,
+	may_speak, renew,
+};
 pub use meters::{Kind, PARTS, Part, add, next_room_at, room_at, used};
 pub use steps::{Cause, Status, Work, next, step};
 

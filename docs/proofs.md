@@ -43,7 +43,12 @@ Verus rejected each of these changes separately.
 | Meters | Name a millisecond too early or too late for room, or none for a limit of 1 | Room is at the first moment with less than the limit |
 | Meters | Name the end of a part without any use | The count goes down at that moment |
 | Run call | Accept a lower fence, or accept the exact grace deadline | Its promise |
-| Silence | Start at 10 seconds, or include 3600 seconds, or speak for a list that the replica is silent for | Its promise |
+| Agreement | Speak for 65 minutes, end runs after 79, give an answer 60 seconds, a lease 20 minutes, or let clocks be off by 3 minutes | The wait is long enough |
+| Agreement | Speak for a list that the replica is silent for, at once, or for ever | Its promise |
+| Agreement | Let an old answer leave | Its promise |
+| Agreement | Stay silent for one list less, or forget it | Its promise |
+| Agreement | End runs one list too early, or without waiting | Whoever may end runs knows that older lists are dead |
+| Agreement | Call the older lists dead after every change, or because of one replica that never speaks | A dead list stays dead |
 | Extra lease | Add a millisecond, reverse the prior outage check, or return zero time | Its promise |
 
 The unchanged functions passed. The check also refused each of these ways around a proof:
