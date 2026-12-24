@@ -29,9 +29,9 @@ fn beat() -> Heartbeat {
 #[tokio::test(flavor = "multi_thread")]
 async fn every_conformance_check_passes_across_two_replicas() -> Outcome {
 	let guild = Guild::start(2).await?;
-	let mut run = tokio::process::Command::new(env!("CARGO"));
-	run.args(["run", "-q", "--locked", "-p", "guild-conformance", "--", "--url", &guild.url]);
-	let run = run.output().await?;
+	// The built program, because a cargo that a test starts takes any compiler that it finds.
+	let checks = std::path::Path::new(env!("CARGO_BIN_EXE_guild")).with_file_name("guild-conformance");
+	let run = tokio::process::Command::new(checks).args(["--url", &guild.url]).output().await?;
 	assert!(run.status.success(), "{run:?}");
 	guild.clean().await
 }
