@@ -356,10 +356,12 @@ pub async fn list_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let sight = cx.sight(&who).await?;
 	let workspace = cx.workspace_id();
 	let limit = query.limit.map_or(DEFAULT_SLICE, |n| n as usize);
+	// An agent's id says nothing about its workspace.
+	let here = format!("{workspace}/");
 	let (mut field, mut value) = filter.field(&workspace);
 	if filter.is_set() {
 		// The store cannot find these by a filter yet, so look at every event until they are brought up to date.
-		let old = Query::default().before(INDEX_VERSION, EVENTS_VERSION).starting(format!("{workspace}/")).limit(1);
+		let old = Query::default().before(INDEX_VERSION, EVENTS_VERSION).starting(here.as_str()).limit(1);
 		if !cx.tx.keys(EventDoc::NAME, &old).await?.is_empty() {
 			(field, value) = ("workspace", workspace.to_string());
 		}
@@ -368,7 +370,8 @@ pub async fn list_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut slice = EventSlice { more: true, ..Default::default() };
 	'looked: for _ in 0..LOOKED_AT / READ_AT_ONCE {
 		let from = at.map(|at| within(&workspace, String::from(at)));
-		let mut events = Query::default().is(field, value.as_str()).after(from).limit(READ_AT_ONCE);
+		let mut events = Query::default().is(field, value.as_str()).starting(here.as_str()).after(from);
+		events = events.limit(READ_AT_ONCE);
 		events.newest = newest;
 		let mut events: Vec<EventDoc> = cx.tx.find(events).await?;
 		if newest {

@@ -1,0 +1,504 @@
+//! Every operation of the contract, called with what belongs to another workspace and with every kind of
+//! credential. A new operation is part of these tests as soon as it is in the contract.
+
+mod support;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use guild_client::contract::operation::{Method, OPERATIONS, Operation, Output, Repeat};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{nyxid::NyxId, *};
+
+/// In every text of the first workspace.
+const WORD: &str = "zanzibar";
+
+type Ids = BTreeMap<&'static str, String>;
+
+/// A body for each operation that needs one. `{name}` stands for an id.
+fn body(operation: &str) -> Option<Value> {
+	let task = json!({ "title": WORD, "goal": WORD });
+	Some(match operation {
+		"updateInboxEntry" => json!({ "state": "read" }),
+		"createWorkspace" => json!({
+			"owner": { "type": "person", "id": "mallory" }, "name": "Mine", "key_prefix": "MINE",
+		}),
+		"updateWorkspace" => json!({ "name": "Taken" }),
+		"reportSpend" => json!({ "on": { "type": "run", "id": "{run_id}" }, "payer": "alice", "spend_micros": 1 }),
+		"putMember" => json!({ "display_name": "Mallory", "role": "owner" }),
+		"createInvitation" => json!({ "role": "member" }),
+		"previewInvitation" | "acceptInvitation" => json!({ "token": "x".repeat(43) }),
+		"createDepartment" => json!({
+			"name": "Taken", "routing": "open", "leader": { "type": "agent", "id": "{agent_id}" },
+		}),
+		"updateDepartment" => json!({ "leader": { "type": "agent", "id": "{agent_id}" } }),
+		"createProject" => json!({ "name": "Taken", "lead": { "type": "member", "id": "{member_id}" } }),
+		"updateProject" => json!({ "lead": { "type": "member", "id": "{member_id}" } }),
+		"createRuntime" => json!({ "name": "Taken", "delivery": { "type": "stream" } }),
+		"clearIdentity" => json!({ "type": "everything" }),
+		"findPersonRecords" => json!({ "subject": "alice" }),
+		"createErasure" => json!({ "workspace_id": "{workspace_id}", "member": "alice" }),
+		"updateRuntime" => json!({ "name": "Taken" }),
+		"rotateRuntimeSecret"
+		| "rotateTriggerSecret"
+		| "claimWorkItem"
+		| "heartbeatRun"
+		| "releaseRun"
+		| "resumeWorkItem" => json!({}),
+		"putConnection" => json!({ "scopes": ["workspace_read"] }),
+		"seekConnection" => json!({ "acknowledged": "0000000000000000000" }),
+		"updateAgent" => json!({ "enabled": false }),
+		"putAgent" => json!({ "name": "Taken", "owner": { "type": "workspace" } }),
+		"moveAgent" => json!({ "runtime_id": "{runtime_id}", "external_id": "taken" }),
+		"createWorkItem" => json!({
+			"title": "Mine", "goal": "Mine", "department_id": "{department_id}", "project_id": "{project_id}",
+			"assignee": { "type": "agent", "id": "{agent_id}" },
+		}),
+		"updateWorkItem" => json!({ "department_id": "{department_id}", "project_id": "{project_id}" }),
+		"assignWorkItem" => json!({ "assignee": { "type": "agent", "id": "{agent_id}" } }),
+		"declineWorkItem" => json!({ "reason": "No" }),
+		"closeWorkItem" => json!({ "outcome": "canceled" }),
+		"submitRun" => json!({ "result": { "summary": "Taken" } }),
+		"pauseRun" => json!({ "until": { "type": "children" } }),
+		"handOffRun" => json!({ "to": { "type": "agent", "id": "{agent_id}" }, "note": "Taken" }),
+		"failRun" => json!({ "failure": { "code": "taken", "message": "Taken" }, "retryable": false }),
+		"appendRunLog" => json!({ "entries": [
+			{ "number": 1, "at": "2026-01-01T00:00:00Z", "kind": "message", "text": "Taken" },
+		] }),
+		"sendGuidance" => json!({ "text": "Taken" }),
+		"createAsk" => json!({ "to": { "type": "agent", "id": "{agent_id}" }, "text": "Taken" }),
+		"askCoordinator" | "createComment" => json!({ "text": "Taken" }),
+		"answerAsk" => json!({ "answer": { "type": "question", "text": "Taken" } }),
+		"createArtifact" => json!({ "name": "Taken", "uri": "https://example.com/taken" }),
+		"createTrigger" => json!({ "name": "Taken", "source": { "type": "webhook" }, "template": task }),
+		"updateTrigger" => json!({ "enabled": false }),
+		_ => return None,
+	})
+}
+
+fn fill(text: &str, ids: &Ids) -> String {
+	ids.iter().fold(text.to_owned(), |text, (name, id)| text.replace(&format!("{{{name}}}"), id))
+}
+
+struct Caller {
+	name: &'static str,
+	token: String,
+	acting_as: Option<String>,
+}
+
+impl Caller {
+	fn new(name: &'static str, token: &str, acting_as: Option<&str>) -> Self {
+		Self { name, token: token.into(), acting_as: acting_as.map(Into::into) }
+	}
+}
+
+fn method(operation: &Operation) -> reqwest::Method {
+	match operation.method {
+		Method::Get => reqwest::Method::GET,
+		Method::Post => reqwest::Method::POST,
+		Method::Put => reqwest::Method::PUT,
+		Method::Patch => reqwest::Method::PATCH,
+		Method::Delete => reqwest::Method::DELETE,
+	}
+}
+
+/// The status and the text of the answer. A stream gives its status alone, because it does not end.
+async fn call(
+	url: &str,
+	caller: &Caller,
+	operation: &Operation,
+	ids: &Ids,
+	query: &str,
+) -> Outcome<(StatusCode, String)> {
+	let http = reqwest::Client::new();
+	let mut request = http.request(method(operation), format!("{url}{}{query}", fill(operation.path, ids)));
+	request = request.header("authorization", format!("Bearer {}", caller.token));
+	if let Some(id) = &caller.acting_as {
+		request = request.header("acting-as", id);
+	}
+	if matches!(operation.repeat, Repeat::Key | Repeat::KeyAndRevision) {
+		request = request.header("idempotency-key", random());
+	}
+	request = request.header("if-match", "\"1\"").header("fencing-token", "1");
+	if operation.acting_run
+		&& let Some(run) = ids.get("own_run_id")
+	{
+		request = request.header("acting-run", run);
+	}
+	if let Some(body) = body(operation.id) {
+		request = request.header("content-type", "application/json").body(fill(&body.to_string(), ids));
+	}
+	let answer = request.send().await?;
+	let status = answer.status();
+	if status.is_success() && matches!(operation.output, Output::Stream(_)) {
+		return Ok((status, String::new()));
+	}
+	Ok((status, answer.text().await?))
+}
+
+/// What an answer says when the ids that were asked for and the id of the request are left out.
+fn without_ids((status, text): (StatusCode, String), ids: &Ids) -> (StatusCode, Value) {
+	let text = ids.values().fold(text, |text, id| text.replace(id, "ID"));
+	let mut said: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+	if let Some(said) = said.as_object_mut() {
+		said.remove("request_id");
+	}
+	(status, said)
+}
+
+/// The same ids with another end, so nothing has them.
+fn missing(ids: &Ids) -> Ids {
+	let flip = |id: &String| {
+		let end = if id.ends_with('0') { '1' } else { '0' };
+		format!("{}{end}", &id[..id.len() - 1])
+	};
+	ids.iter().map(|(name, id)| (*name, flip(id))).collect()
+}
+
+/// A workspace with one of everything. `prefix` tells its people and services from those of another one.
+async fn full(guild: &Guild, person: &str, service: &str) -> Outcome<Ids> {
+	let (person, service) = (format!("dev-person-{person}"), service.to_owned());
+	let mut ids = Ids::new();
+	let owner = person.strip_prefix("dev-person-").unwrap().to_owned();
+	let http = reqwest::Client::new();
+	let post = async |method: reqwest::Method, path: String, acting: Option<(&str, &str)>, body: Value| {
+		let token = if acting.is_some() { format!("dev-service-{service}") } else { person.clone() };
+		let mut request = http.request(method, format!("{}{path}", guild.url)).bearer_auth(token);
+		if let Some((agent, run)) = acting {
+			if !agent.is_empty() {
+				request = request.header("acting-as", agent);
+			}
+			if !run.is_empty() {
+				request = request.header("acting-run", run).header("fencing-token", "1");
+			}
+		}
+		let request = request.header("idempotency-key", random()).header("if-match", "\"1\"");
+		let request = request.header("content-type", "application/json").body(body.to_string());
+		let answer: reqwest::Response = request.send().await?;
+		let (status, text) = (answer.status(), answer.text().await?);
+		if !status.is_success() {
+			return Err(format!("{path}: {status} {text}").into());
+		}
+		Outcome::Ok(serde_json::from_str::<Value>(&text).unwrap_or_default())
+	};
+	let id = |made: &Value| made["id"].as_str().unwrap().to_owned();
+	use reqwest::Method;
+	let prefix = random().to_uppercase()[..6].to_owned();
+	let wanted =
+		json!({ "owner": { "type": "person", "id": owner }, "name": WORD, "key_prefix": format!("T{prefix}") });
+	let made = post(Method::POST, "/v1/workspaces".into(), None, wanted).await?;
+	let here = format!("/v1/workspaces/{}", id(&made));
+	ids.insert("workspace_id", id(&made));
+	ids.insert("member_id", made["escalation_contact"].as_str().unwrap().to_owned());
+	let wanted = json!({ "name": WORD, "principal": service, "delivery": { "type": "stream" } });
+	let made = post(Method::POST, "/v1/runtimes".into(), None, wanted).await?;
+	let runtime = id(&made["runtime"]);
+	let scopes = json!({ "scopes": ["workspace_read", "agents_manage", "work_perform", "work_create"] });
+	post(Method::PUT, format!("{here}/runtimes/{runtime}"), None, scopes).await?;
+	ids.insert("runtime_id", runtime.clone());
+	let agent = json!({ "name": WORD, "owner": { "type": "person", "id": owner }, "max_concurrent_runs": 9 });
+	let made = post(Method::PUT, format!("{here}/runtimes/{runtime}/agents/office-one"), Some(("", "")), agent.clone())
+		.await?;
+	let agent_id = id(&made);
+	let second = id(&post(Method::PUT, format!("{here}/runtimes/{runtime}/agents/two"), Some(("", "")), agent).await?);
+	ids.insert("agent_id", agent_id.clone());
+	post(Method::PUT, format!("{here}/agents/{agent_id}/keys/key-of-{service}"), None, Value::Null).await?;
+	let appoint = json!({ "coordinator": second, "coordinator_reads_all": true });
+	post(Method::PATCH, here.clone(), None, appoint).await?;
+	let project = json!({ "name": WORD });
+	ids.insert("project_id", id(&post(Method::POST, format!("{here}/projects"), None, project).await?));
+	let department = json!({ "name": WORD, "routing": "open", "leader": { "type": "agent", "id": agent_id } });
+	ids.insert("department_id", id(&post(Method::POST, format!("{here}/departments"), None, department).await?));
+	let task = json!({
+		"title": WORD, "goal": WORD, "labels": [WORD], "department_id": ids["department_id"],
+		"project_id": ids["project_id"], "assignee": { "type": "agent", "id": agent_id },
+	});
+	let item = id(&post(Method::POST, format!("{here}/work-items"), None, task.clone()).await?);
+	ids.insert("work_item_id", item.clone());
+	let mut blocker = task;
+	blocker["parent_id"] = item.clone().into();
+	ids.insert("blocker_id", id(&post(Method::POST, format!("{here}/work-items"), None, blocker).await?));
+	let there = format!("{here}/work-items/{item}");
+	let briefing = post(Method::POST, format!("{there}/claim"), Some((&agent_id, "")), json!({})).await?;
+	let run = id(&briefing["run"]);
+	ids.insert("run_id", run.clone());
+	ids.insert("own_run_id", run.clone());
+	let holding = Some((&*agent_id, &*run));
+	let entries = json!({ "entries": [
+		{ "number": 1, "at": "2026-01-01T00:00:00Z", "kind": "message", "text": WORD },
+	] });
+	post(Method::POST, format!("{here}/runs/{run}/log"), holding, entries).await?;
+	let ask = json!({ "to": { "type": "agent", "id": second }, "text": WORD });
+	ids.insert("ask_id", id(&post(Method::POST, format!("{there}/asks"), holding, ask).await?));
+	post(Method::POST, format!("{there}/comments"), None, json!({ "text": WORD })).await?;
+	let file = json!({ "name": WORD, "uri": "https://example.com/zanzibar" });
+	post(Method::POST, format!("{there}/artifacts"), holding, file).await?;
+	let message = json!({ "text": WORD });
+	let made = post(Method::POST, format!("{there}/guidance"), None, message).await?;
+	ids.insert("guidance_id", id(&made));
+	let news = json!({ "name": WORD, "source": { "type": "webhook" }, "template": { "title": WORD, "goal": WORD } });
+	let made = post(Method::POST, format!("{here}/triggers"), None, news).await?;
+	ids.insert("trigger_id", id(&made["trigger"]));
+	let made = post(Method::POST, format!("{here}/invitations"), None, json!({ "role": "member" })).await?;
+	ids.insert("invitation_id", id(&made["invitation"]));
+	for (name, value) in
+		[("subject", owner), ("external_id", "office-one".into()), ("key_id", format!("key-of-{service}"))]
+	{
+		ids.insert(name, value);
+	}
+	Ok(ids)
+}
+
+/// The parameters of the path, apart from the workspace, that name something with an id.
+fn named(operation: &Operation) -> BTreeSet<&'static str> {
+	let names = operation.path.split('/').filter_map(|part| part.strip_prefix('{')?.strip_suffix('}'));
+	names.filter(|name| !["workspace_id", "subject", "external_id", "key_id"].contains(name)).collect()
+}
+
+fn in_a_workspace() -> impl Iterator<Item = &'static Operation> {
+	OPERATIONS.iter().filter(|operation| operation.path.contains("{workspace_id}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let (theirs, own) = (full(&guild, "alice", "svc").await?, full(&guild, "mallory", "stranger").await?);
+	let nowhere = missing(&theirs);
+	let before = guild.snapshot(["work_items", "agents", "members", "connections", "departments"]).await?;
+
+	let callers = [
+		Caller::new("a person", "dev-person-mallory", None),
+		Caller::new("an agent", "dev-service-stranger", Some(&own["agent_id"])),
+		Caller::new("a runtime", "dev-service-stranger", Some(&own["runtime_id"])),
+		Caller::new("their agent", "dev-service-stranger", Some(&theirs["agent_id"])),
+		Caller::new("their runtime", "dev-service-stranger", Some(&theirs["runtime_id"])),
+	];
+	let mut wrong = vec![];
+	let mut checked = 0;
+	for operation in in_a_workspace() {
+		for caller in &callers {
+			// Everything of theirs, against ids that nobody has.
+			let (real, none) = (
+				call(&guild.url, caller, operation, &theirs, "").await?,
+				call(&guild.url, caller, operation, &nowhere, "").await?,
+			);
+			let tells = real.1.contains(WORD) || real.0.is_success();
+			let (real, none) = (without_ids(real, &theirs), without_ids(none, &nowhere));
+			if tells || real != none {
+				wrong.push(format!("{} by {}: {real:?}, and for nothing {none:?}", operation.id, caller.name));
+			}
+			checked += 1;
+			// Their ids in one's own workspace, in the path and in the body.
+			let text = body(operation.id).unwrap_or_default().to_string();
+			let refers = theirs.keys().filter(|name| text.contains(&format!("{{{name}}}"))).copied();
+			for name in named(operation).into_iter().chain(refers).collect::<BTreeSet<_>>() {
+				let with = |from: &Ids| {
+					let mut ids = own.clone();
+					ids.insert(name, from[name].clone());
+					ids
+				};
+				let (real, none) = (
+					call(&guild.url, caller, operation, &with(&theirs), "").await?,
+					call(&guild.url, caller, operation, &with(&nowhere), "").await?,
+				);
+				let shown = real.1.clone();
+				let (real, none) = (without_ids(real, &with(&theirs)), without_ids(none, &with(&nowhere)));
+				// Taking away what is not there succeeds, and changes nothing.
+				let removes = ["revokeInvitation", "removeBlocker"].contains(&operation.id);
+				if real != none || (real.0.is_success() && !removes) {
+					let place = format!("{} by {} with {name}", operation.id, caller.name);
+					wrong.push(format!("{place}: {real:?} {shown}, and for nothing {none:?}"));
+				}
+				checked += 1;
+			}
+		}
+	}
+	assert!(wrong.is_empty(), "{} of {checked}:\n{}", wrong.len(), wrong.join("\n"));
+	assert!(checked > 500, "{checked}");
+	let after = guild.snapshot(["work_items", "agents", "members", "connections", "departments"]).await?;
+	let of_them = |all: &[Vec<Value>; 5]| -> Vec<String> {
+		all.iter().flatten().map(Value::to_string).filter(|doc| doc.contains(&theirs["workspace_id"])).collect()
+	};
+	assert_eq!(of_them(&before), of_them(&after));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_filter_finds_nothing_of_another_workspace() -> Outcome {
+	let guild = Guild::start(1).await?;
+	// One of the two has the smaller id, whichever of them asks.
+	let both = [full(&guild, "alice", "svc").await?, full(&guild, "mallory", "stranger").await?];
+	let spec: Value = serde_json::from_str(include_str!("../../../spec/openapi.json"))?;
+	let mut checked = BTreeSet::new();
+	for (own, theirs, person) in [(&both[0], &both[1], "alice"), (&both[1], &both[0], "mallory")] {
+		let nowhere = missing(theirs);
+		let service = if person == "alice" { "dev-service-svc" } else { "dev-service-stranger" };
+		let callers = [
+			Caller::new("a person", &format!("dev-person-{person}"), None),
+			Caller::new("a runtime", service, Some(&own["runtime_id"])),
+		];
+		for operation in in_a_workspace().filter(|operation| operation.query.is_some()) {
+			let asked = &spec["paths"][operation.path]["get"]["parameters"];
+			let names = asked.as_array().into_iter().flatten().filter(|one| one["in"] == "query");
+			for name in names.filter_map(|one| one["name"].as_str()).filter(|name| name.ends_with("id")) {
+				let kinds: &[&str] = match name {
+					"root_id" | "parent_id" | "work_item_id" => &["work_item_id"],
+					"to_id" | "assignee_id" | "involves_id" => &["agent_id", "member_id", "department_id"],
+					"id" => &["work_item_id", "agent_id", "department_id"],
+					"agent_id" => &["agent_id"],
+					"department_id" => &["department_id"],
+					"project_id" => &["project_id"],
+					other => return Err(format!("{}: say what `{other}` names", operation.id).into()),
+				};
+				for (kind, caller) in kinds.iter().flat_map(|kind| callers.iter().map(move |caller| (kind, caller))) {
+					let by = match *kind {
+						_ if name != "id" => "",
+						"work_item_id" => "by=root&",
+						"agent_id" => "by=agent&",
+						_ => "by=department&",
+					};
+					let query = |ids: &Ids| format!("?{by}{name}={}", ids[kind]);
+					let found = |answer| without_ids(answer, theirs);
+					let real = found(call(&guild.url, caller, operation, own, &query(theirs)).await?);
+					let none = call(&guild.url, caller, operation, own, &query(&nowhere)).await?;
+					let none = without_ids(none, &nowhere);
+					let place = format!("{}?{name} with {kind} by {}", operation.id, caller.name);
+					assert_eq!(real, none, "{place}");
+					checked.insert(format!("{}?{name}", operation.id));
+				}
+			}
+		}
+	}
+	assert!(checked.contains("listEvents?agent_id") && checked.len() > 10, "{checked:?}");
+	guild.clean().await
+}
+
+/// What the page on security lists. Removing one from the contract's table must be a decision.
+const FOR_PEOPLE: [&str; 26] = [
+	"acceptInvitation",
+	"clearIdentity",
+	"createDepartment",
+	"createErasure",
+	"createInvitation",
+	"createRuntime",
+	"createTrigger",
+	"createWorkspace",
+	"findPersonRecords",
+	"getMyWorkspaces",
+	"moveAgent",
+	"putAgentKey",
+	"putConnection",
+	"putMember",
+	"recoverWorkspace",
+	"removeAgentKey",
+	"removeConnection",
+	"removeMember",
+	"revokeInvitation",
+	"rotateRuntimeSecret",
+	"rotateTriggerSecret",
+	"updateAgent",
+	"updateDepartment",
+	"updateRuntime",
+	"updateTrigger",
+	"updateWorkspace",
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_needs_a_person_is_refused_to_everything_else() -> Outcome {
+	let marked: BTreeSet<_> = OPERATIONS.iter().filter(|operation| operation.person).map(|one| one.id).collect();
+	assert_eq!(marked, BTreeSet::from(FOR_PEOPLE));
+
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.add().await?;
+	nyxid.make_operator("alice");
+	let alice = client(&guild.url, &nyxid.person("alice"));
+	let wanted = json!({ "owner": { "type": "person", "id": "alice" }, "name": "Hers", "key_prefix": "HERS" });
+	let workspace = alice.create_workspace(&serde_json::from_value(wanted)?, &random()).await?;
+	let wanted = json!({ "name": "Robot", "principal": "robot", "delivery": { "type": "stream" } });
+	let runtime = alice.create_runtime(&serde_json::from_value(wanted)?, &random()).await?.runtime;
+	let scopes = json!({ "scopes": ["workspace_read", "agents_manage", "work_perform", "work_create"] });
+	alice.put_connection(&workspace.id, &runtime.id, &serde_json::from_value(scopes)?).await?;
+	let robot = client(&guild.url, &nyxid.service("robot"));
+	let wanted = json!({ "name": "Hers", "owner": { "type": "person", "id": "alice" } });
+	let agent = robot.put_agent(&workspace.id, &runtime.id, "office-one", &serde_json::from_value(wanted)?).await?;
+	let (key, key_id) = nyxid.agent_key("alice");
+	alice.put_agent_key(&workspace.id, &agent.id, &key_id).await?;
+
+	let mut ids: Ids =
+		named_anywhere().map(|(name, prefix)| (name, format!("{prefix}_01jgfj0000e8g9q8q8q8q8q8q8"))).collect();
+	ids.extend([
+		("workspace_id", workspace.id.to_string()),
+		("runtime_id", runtime.id.to_string()),
+		("agent_id", agent.id.to_string()),
+		("subject", "alice".into()),
+		("external_id", "office-one".into()),
+		("key_id", key_id.clone()),
+	]);
+	let marked = |more: Value| {
+		let mut claims = NyxId::claims(Some("board"), "alice");
+		claims.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+		nyxid.sign(&claims)
+	};
+	let bearer = |token: String| vec![("authorization", format!("Bearer {token}"))];
+	let asserted = |claims: Value| vec![("x-nyxid-identity-token", nyxid.sign(&claims))];
+	let acting = |id: &str| [bearer(nyxid.service("robot")), vec![("acting-as", id.to_owned())]].concat();
+	let credentials = [
+		("the runner", bearer(nyxid.access_for("runner", "alice"))),
+		("a delegated token", bearer(marked(json!({ "delegated": true })))),
+		("someone who acts for her", bearer(marked(json!({ "act": { "sub": "robot" } })))),
+		("an assertion", asserted(NyxId::assertion_claims("alice"))),
+		("an agent key", bearer(key)),
+		("an agent key through the proxy", asserted(NyxId::key_claims(&key_id, "alice"))),
+		("a service account", bearer(nyxid.service("robot"))),
+		("an agent", acting(agent.id.as_str())),
+		("a runtime", acting(runtime.id.as_str())),
+	];
+	let http = reqwest::Client::new();
+	let ask = async |operation: &Operation, headers: &[(&str, String)]| {
+		let mut request = http.request(method(operation), format!("{}{}", guild.url, fill(operation.path, &ids)));
+		for (name, value) in headers {
+			request = request.header(*name, value);
+		}
+		request = request.header("idempotency-key", random()).header("if-match", "\"1\"");
+		if let Some(body) = body(operation.id) {
+			request = request.header("content-type", "application/json").body(fill(&body.to_string(), &ids));
+		}
+		let answer = request.send().await?;
+		let status = answer.status().as_u16();
+		let said: Value = serde_json::from_str(&answer.text().await?).unwrap_or_default();
+		Outcome::Ok((status, said["code"].clone()))
+	};
+	let mut wrong = vec![];
+	for operation in OPERATIONS.iter().filter(|operation| operation.person) {
+		for (name, headers) in &credentials {
+			let answer = ask(operation, headers).await?;
+			if answer != (403, json!("person_required")) {
+				wrong.push(format!("{} by {name}: {answer:?}", operation.id));
+			}
+		}
+	}
+	assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+	// Her own token counts only while NyxID says so.
+	nyxid.silence(true);
+	for operation in OPERATIONS.iter().filter(|operation| operation.person) {
+		let answer = ask(operation, &bearer(nyxid.person("alice"))).await?;
+		assert_eq!(answer, (503, json!("identity_unavailable")), "{}", operation.id);
+	}
+	assert_eq!(guild.all("workspaces").await?[0]["workspace"]["name"], "Hers");
+	guild.clean().await
+}
+
+/// The ids that a path can hold, and how each begins.
+fn named_anywhere() -> impl Iterator<Item = (&'static str, &'static str)> {
+	[
+		("department_id", "dep"),
+		("invitation_id", "inv"),
+		("trigger_id", "trg"),
+		("work_item_id", "wrk"),
+		("member_id", "mem"),
+		("project_id", "prj"),
+		("run_id", "run"),
+	]
+	.into_iter()
+}
