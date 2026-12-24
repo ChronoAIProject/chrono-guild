@@ -14,6 +14,7 @@ identity_include_principal
 in_progress
 introspection_client_ids
 keep_run
+maxPoolSize
 nyx_service_id
 offered_by
 org_id

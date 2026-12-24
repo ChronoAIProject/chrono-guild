@@ -1161,7 +1161,7 @@ pub async fn check_order(guild: &Guild, workspace: &Value, events: &[Value]) -> 
 		.into())
 }
 
-fn number(sequence: Sequence) -> u64 {
+pub fn number(sequence: Sequence) -> u64 {
 	String::from(sequence).parse().unwrap()
 }
 
