@@ -122,6 +122,8 @@ pub struct Transition {
 }
 
 const HOLDER: &str = "The holder, with the current fence";
+const LAST_HOLDER: &str =
+	"The holder of the latest run, if a stop of the workspace ended that run and the stop still lasts";
 const GUILD: &str = "Guild";
 const PLANNER: &str = "The originator, the department leader or an admin";
 const DECIDER: &str = "The originator, the department leader or an admin. A signed-in person if a decision is open";
@@ -144,6 +146,9 @@ const WHO: &[(Status, Cause, &str)] = &[
 	(Status::Queued, Cause::Unclaimed, "Guild, when no leader can route the work item again"),
 	(Status::Queued, Cause::AssigneeGone, "Guild, when no leader can route the work item again"),
 	(Status::Queued, Cause::LimitReached, GUILD),
+	(Status::Queued, Cause::Submit, LAST_HOLDER),
+	(Status::Queued, Cause::SubmitForReview, LAST_HOLDER),
+	(Status::Queued, Cause::PermanentFailure, LAST_HOLDER),
 	(Status::Working, Cause::Submit, HOLDER),
 	(Status::Working, Cause::SubmitForReview, HOLDER),
 	(Status::Working, Cause::Pause, HOLDER),

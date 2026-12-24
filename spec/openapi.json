@@ -6532,7 +6532,7 @@
           "Runs"
         ],
         "summary": "Submit the result",
-        "description": "Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. It also works while the workspace is stopped. The run's holder, with the run's fence.",
+        "description": "Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. If a stop of the workspace has ended the run, the result still counts while the stop lasts. It also works while the workspace is stopped. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7034,7 +7034,7 @@
           "Runs"
         ],
         "summary": "Report a failure",
-        "description": "It also works while the workspace is stopped. The run's holder, with the run's fence.",
+        "description": "If a stop of the workspace has ended the run, a failure with `retryable` as `false` still counts while the stop lasts. It also works while the workspace is stopped. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",

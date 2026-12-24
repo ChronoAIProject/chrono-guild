@@ -62,7 +62,8 @@ pub struct Work {
 /// Where a cause leads, or nothing if it cannot happen in this status.
 ///
 /// Closed work changes in one case only: someone starts failed work again. Only a claim makes an item
-/// working, and only from the queue. Whatever is still open can be canceled or rejected.
+/// working, and only from the queue. Whatever is still open can be canceled or rejected. Queued work can get
+/// the outcome of its latest run, if [`accepts_outcome`](crate::accepts_outcome) says so.
 #[cfg_attr(verus_only, verus_verify(dual_spec(leads_to)))]
 #[cfg_attr(verus_only, verus_spec(to =>
 	ensures
@@ -87,6 +88,9 @@ pub fn next(from: Status, cause: Cause) -> Option<Status> {
 			Cause::BlockerFailed | Cause::Declined | Cause::Unclaimed | Cause::AssigneeGone | Cause::LimitReached => {
 				Some(Status::Waiting)
 			}
+			Cause::Submit => Some(Status::Completed),
+			Cause::SubmitForReview => Some(Status::InReview),
+			Cause::PermanentFailure => Some(Status::Failed),
 			_ => None,
 		},
 		(Status::Working, cause) => match cause {
@@ -176,6 +180,34 @@ proof fn a_lost_item_never_comes_back(states: Seq<Work>, causes: Seq<Cause>)
 			assert(steps(states[i], causes[i], states[i + 1]));
 		}
 		a_lost_item_never_comes_back(before, why);
+	}
+}
+
+/// If the fence is the same after any number of steps, nobody has had the item in between.
+proof fn nobody_had_it_since(states: Seq<Work>, causes: Seq<Cause>)
+	requires
+		history(states, causes),
+		states.last().fence == states[0].fence,
+	ensures
+		forall|i: int| 0 < i < states.len() ==> !(#[trigger] states[i]).held,
+	decreases causes.len(),
+{
+	if causes.len() > 0 {
+		let last = causes.len() - 1;
+		assert(steps(states[last], causes[last], states[last + 1]));
+		let (before, why) = (states.drop_last(), causes.drop_last());
+		assert forall|i: int| 0 <= i < last implies #[trigger] steps(before[i], why[i], before[i + 1]) by {
+			assert(steps(states[i], causes[i], states[i + 1]));
+		}
+		if last > 0 {
+			a_lost_item_never_comes_back(before, why);
+		}
+		nobody_had_it_since(before, why);
+		assert forall|i: int| 0 < i < states.len() implies !(#[trigger] states[i]).held by {
+			if i < last + 1 {
+				assert(states[i] == before[i]);
+			}
+		}
 	}
 }
 

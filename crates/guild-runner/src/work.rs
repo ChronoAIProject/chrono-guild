@@ -289,7 +289,7 @@ impl Working<'_> {
 		};
 		let mut stopping = self.machine.stopping.clone();
 		let standing = self.lease.program(program.mark.clone()).await;
-		let end = match standing {
+		let mut end = match standing {
 			// Nothing that waits for Guild in there may hold these two up.
 			Ok(()) => tokio::select! {
 				biased;
@@ -308,12 +308,24 @@ impl Working<'_> {
 		};
 		self.lease.no_program().await;
 		let said = program.end().await;
+		// A heartbeat can meet the stop before this process hears of it. Guild still takes finished work.
+		if matches!(end, Ok(End::Over)) && self.desk.is_done() && self.is_halted().await {
+			end = Ok(End::Halted);
+		}
 		if matches!(end, Ok(End::Stopping | End::Halted)) {
 			self.hear_out(said).await;
 		}
 		self.run.used = self.usage();
 		self.used = Usage::default();
 		end
+	}
+
+	async fn is_halted(&self) -> bool {
+		let Machine { halted, guild, .. } = self.machine;
+		halted.ask(guild, &self.run.agent, &self.desk.workspace).await.unwrap_or_else(|error| {
+			tracing::warn!(run = %self.run.held.run_id, %error, "Guild does not say why the run is over");
+			false
+		})
 	}
 
 	async fn stay(&mut self, program: &mut Program, news: &mut mpsc::UnboundedReceiver<News>) -> Result<End, Failure> {

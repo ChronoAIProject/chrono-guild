@@ -16,6 +16,7 @@ There is one implementation to review and to ship.
   - Closed work stays closed. The one exception is failed work that someone starts again, which goes back to the queue.
   - A run holds the item exactly while it is `working`. Only a claim from the queue makes it so.
   - Fences only grow. After any further step, an item never belongs again to the fence it had, or to an earlier one.
+  - If the fence is still the same after some steps, no run has held the item in between.
   - New work can reach every status, so each row of the table can happen. Whatever is open can be canceled or rejected.
   - If no fence is left, a claim is refused. The [contract](../../crates/guild-contract/src/common.rs) limits a fence to 53 bits, so this never happens in practice.
 - [The meters](../../crates/guild-rules/src/meters.rs) of the limits on runs and spend hold for any number of uses:
@@ -26,6 +27,8 @@ There is one implementation to review and to ship.
 - After the holder check, a [run call](../../spec/workers.md#hold-the-lease) needs the exact fence and an active run or time left in the grace period.
   The service passes zero seconds for ordinary calls and 60 for the run log. Equality at the deadline is too late.
   The proof takes a grace period of 0 to 60 seconds and an end time no later than year 9999.
+- The outcome of a run that [a stop of the workspace](../../spec/security.md#stop-a-workspace) has ended counts only while that stop lasts, while the item is queued, and with the fence of its latest run.
+  So nobody else has had the work.
 - [The agreement of replicas](../../crates/guild-rules/src/agreement.rs) that a run goes on [while MongoDB is away](0010-database-outage.md#the-list-of-members) has one property.
   **Once a replica may end runs, nobody gives a confirmation any more for a list from before it joined.**
   - It holds in any order of joining, leaving, reading, speaking and time passing, and for any number of replicas. A replica that never speaks is one of the cases, which is what the setting 0 means.

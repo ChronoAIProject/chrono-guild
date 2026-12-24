@@ -37,6 +37,18 @@ pub fn accepts_run(current: u64, supplied: u64, active: bool, ended_ms: i64, gra
 	!over && current == supplied
 }
 
+/// Whether the outcome of a run counts that a stop of the workspace has ended. The stop can end the run before
+/// Guild hears that the work is finished. While the stop lasts, nobody can claim, and the same fence says that
+/// nobody did.
+#[cfg_attr(verus_only, verus_spec(accepted =>
+	ensures
+		accepted == (ended_by_this_stop && queued && supplied == of_run && of_run == latest),
+		supplied < latest ==> !accepted,
+))]
+pub fn accepts_outcome(ended_by_this_stop: bool, queued: bool, latest: u64, of_run: u64, supplied: u64) -> bool {
+	ended_by_this_stop && queued && supplied == of_run && of_run == latest
+}
+
 /// The remaining time for an expired lease, measured from the end of a recorded outage.
 /// The database clock supplies both timestamps. A possible confirmation counts as a heartbeat.
 /// The proof covers timestamps from the Unix epoch through the last millisecond of year 9999.

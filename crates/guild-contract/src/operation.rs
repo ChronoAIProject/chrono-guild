@@ -970,7 +970,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.unstored(of::<Confirmation>),
 	op("submitRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/submit", RUNS, A::Holder, R::Key, "Submit the result")
 		.while_stopped()
-		.notes("Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it.")
+		.notes("Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. If a stop of the workspace has ended the run, the result still counts while the stop lasts.")
 		.body(of::<Submit>)
 		.ok(of::<WorkItem>)
 		.errors(&[E::OpenChildren]),
@@ -988,6 +988,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<WorkItem>),
 	op("failRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/fail", RUNS, A::Holder, R::Key, "Report a failure")
 		.while_stopped()
+		.notes("If a stop of the workspace has ended the run, a failure with `retryable` as `false` still counts while the stop lasts.")
 		.body(of::<Fail>)
 		.ok(of::<WorkItem>),
 	op("appendRunLog", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/log", RUNS, A::Holder, R::Natural, "Append to the run's log")

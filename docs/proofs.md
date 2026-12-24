@@ -43,6 +43,7 @@ Verus rejected each of these changes separately.
 | Meters | Name a millisecond too early or too late for room, or none for a limit of 1 | Room is at the first moment with less than the limit |
 | Meters | Name the end of a part without any use | The count goes down at that moment |
 | Run call | Accept a lower fence, or accept the exact grace deadline | Its promise |
+| Outcome after a stop | Accept it from a run that is not the latest, or after the stop | Its promise |
 | Agreement | Speak for 65 minutes, end runs after 79, give an answer 60 seconds, a lease 20 minutes, or let clocks be off by 3 minutes | The wait is long enough |
 | Agreement | Speak for a list that the replica is silent for, at once, or for ever | Its promise |
 | Agreement | Let an old answer leave | Its promise |

@@ -14,8 +14,10 @@ use std::{
 use guild_client::contract::{
 	ask::*,
 	common::*,
+	event::{Event, EventBody},
 	ids::*,
-	lifecycle::Status,
+	lifecycle::{Cause, Status},
+	operation::EventQuery,
 	org::{CreateWorkspace, Lifecycle, Owner, StopWorkspace, UpdateWorkspace},
 	runtime::{CreateRuntime, Delivery, PutConnection, Scope, UpdateRuntime},
 	work::*,
@@ -969,6 +971,36 @@ async fn what_was_finished_before_a_stop_counts() -> Outcome {
 	setup.run()?;
 	let done = setup.reach(&item.id, Status::Completed, 30).await?;
 	assert_eq!((values(&done), setup.runs(&item.id).await?.len()), (json!({ "made": 3 }), 1));
+	setup.clean().await
+}
+
+/// The last heartbeat was sent before the stop and arrives after it. So Guild ends the run, although the agent
+/// had finished.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_heartbeat_that_meets_a_stop_costs_no_finished_work() -> Outcome {
+	let setup = Setup::new().await?;
+	let id = &setup.office.workspace.id;
+	let root = client(&setup.guild.url, "dev-person-root");
+	let finish = json!(["tool", "finish", { "summary": "Done", "values": { "made": 1 } }]);
+	let steps =
+		json!([["say", "Begun"], finish, ["write", "made.txt", "x"], ["write", "ready.txt", "x"], ["sleep", 600]]);
+	let item = setup.give(0, steps).await?;
+	setup.begins(&item.id).await?;
+	setup.wait_for_file(&item.id, "ready.txt").await?;
+	setup.line.hold(Stall::Everything);
+	// The heartbeats are 10 seconds apart, and the program stands still only after 28 without an answer.
+	seconds(12).await;
+	root.stop_workspace(id, &StopWorkspace { reason: "Too much".into() }).await?;
+	setup.line.hold(Stall::Nothing);
+	let done = setup.reach(&item.id, Status::Completed, 30).await?;
+	assert_eq!((values(&done), done.attempts), (json!({ "made": 1 }), 0));
+	assert_eq!(setup.committed(&done, "made.txt"), "x");
+	let runs = setup.runs(&item.id).await?;
+	assert_eq!(runs.iter().map(|run| run.state).collect::<Vec<_>>(), [RunState::Submitted]);
+	let history = EventQuery { work_item_id: Some(item.id.clone()), ..Default::default() };
+	let events = setup.office.person.list_events(id, &history).await?.items;
+	let ended = |event: &Event| matches!(&event.body, EventBody::WorkItemMoved(moved) if moved.cause == Cause::Restart);
+	assert!(events.iter().any(ended), "the heartbeat did not meet the stop");
 	setup.clean().await
 }
 

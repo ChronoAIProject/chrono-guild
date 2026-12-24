@@ -1,8 +1,8 @@
 //! Check the boundaries in the ordinary Rust build.
 
 use guild_rules::{
-	Cause, FORGOTTEN_S, Kind, Lists, Part, Status, Work, accepts_run, add, after_read, extra_lease_ms, may_answer,
-	may_claim, may_end, may_speak, next_room_at, renew, room_at, step, used,
+	Cause, FORGOTTEN_S, Kind, Lists, Part, Status, Work, accepts_outcome, accepts_run, add, after_read, extra_lease_ms,
+	may_answer, may_claim, may_end, may_speak, next_room_at, renew, room_at, step, used,
 };
 
 const NEW: Work = Work { status: Status::Queued, held: false, fence: 0 };
@@ -25,7 +25,7 @@ fn a_new_holder_gets_a_new_fence() {
 #[test]
 fn a_step_that_the_table_lacks_changes_nothing() {
 	assert_eq!(step(step(NEW, Cause::Claim).unwrap(), Cause::Claim), None);
-	assert_eq!(step(NEW, Cause::Submit), None);
+	assert_eq!(step(NEW, Cause::Pause), None);
 	let done = Work { status: Status::Completed, held: false, fence: 3 };
 	assert_eq!(step(done, Cause::Start), None);
 	assert_eq!(step(done, Cause::Cancel), None);
@@ -45,6 +45,18 @@ fn even_a_late_log_needs_the_right_fence() {
 	assert!(!accepts_run(2, 1, false, 1000, 60, 60_999));
 	assert!(accepts_run(2, 2, false, 1000, 60, 60_999));
 	assert!(!accepts_run(2, 2, false, 1000, 60, 61_000));
+}
+
+#[test]
+fn an_outcome_after_a_stop_is_from_the_latest_run() {
+	assert!(accepts_outcome(true, true, 2, 2, 2));
+	assert!(!accepts_outcome(false, true, 2, 2, 2), "this stop did not end the run");
+	assert!(!accepts_outcome(true, false, 2, 2, 2), "somebody has the work or it is over");
+	assert!(!accepts_outcome(true, true, 3, 2, 2), "somebody had the work since");
+	assert!(!accepts_outcome(true, true, 2, 2, 1), "the caller sent an older fence");
+	let ended = Work { status: Status::Queued, held: false, fence: 2 };
+	let done = Work { status: Status::Completed, ..ended };
+	assert_eq!(step(ended, Cause::Submit), Some(done));
 }
 
 #[test]

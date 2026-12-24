@@ -103,7 +103,7 @@ A briefing does not grow without end. It has the latest 50 asks and the latest 5
 
 **W7.** A runtime must send `heartbeatRun` before the lease ends. One third of `lease_seconds` is a good interval. The lease is 120 seconds unless the claim asks for 30 to 900. A run has no longest time. It stays active for as long as heartbeats arrive and [nothing else ends it](#how-long-a-run-may-wait), and it keeps its place in `max_concurrent_runs`. So a runtime needs its own limit for an agent that waits or hangs.
 
-**W8.** A runtime must stop the agent on any of these. The run can never become valid again.
+**W8.** A runtime must stop the agent on any of these. The run can never become valid again. Only [a stop of the workspace](#when-a-workspace-is-stopped) still leaves time for a result that is finished.
 
 - Any refusal in which `run_ended` is `true`, except from `appendRunLog`. That is every `409 stale_fence`, and `409 limit_reached` when `createWorkItem` or `handOffRun` ended the run. Read the field and not `limit`, because new limits can come that end no run
 - `403 forbidden` or `404 not_found` on a call about the run. The workspace withdrew your connection or a scope
@@ -214,6 +214,7 @@ After a limit, the work item waits for a person's decision. In the other cases t
 A platform administrator can [stop all work](security.md#stop-a-workspace) in a workspace. You get `workspace.updated` with `stopped` in `fields`. If the stop began, `stopped` is also `true` in the event. An event can be old, so read `getWorkspace` before you act on it. While its answer has `stopped`:
 
 - **End the turns of your agents there.** Submit a result that is finished. For the rest, send a last heartbeat with the usage and the `continuation`. It ends the run, and a later run can go on from there. Do not wait for your next regular heartbeat, because the agent costs money until then
+- **Submit a finished result also if the run is already over.** A heartbeat that you sent before you heard of the stop can end the run. Guild still takes the result of that run while the stop lasts, because nobody else can have the work. The same holds for `failRun` with `retryable` as `false`. After the stop, both get `stale_fence`
 - **Stop agents that are answering an ask.** Do not pass the ask on. It stays with your agent
 - **Start nothing.** Offers and asks from before the stop can still arrive, and `listAsks` still shows open asks. An answer would be refused after you have paid for it
 - **Keep the agents registered.** `putAgent` is refused until the stop is over. `archiveAgent` works

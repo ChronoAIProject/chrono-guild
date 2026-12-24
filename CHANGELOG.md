@@ -4,6 +4,10 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 ## Unreleased
 
+**What acts differently**
+
+- A finished result counts also if [a stop of the workspace](spec/workers.md#when-a-workspace-is-stopped) has already ended its run, for as long as the stop lasts. Before, a heartbeat that met the stop could make Guild refuse the result, and the work was done again. A work item can so go from `queued` straight to `completed`, `in_review` or `failed`. `guild-runner` sends such a result by itself
+
 **For whoever runs Guild**
 
 - An idle replica asks MongoDB for much less. It knows when the next work is due, and a commit or a signal from Valkey tells it what is due earlier. [Operations](docs/operations.md#several-replicas) says what happens when a signal is lost

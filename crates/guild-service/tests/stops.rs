@@ -20,7 +20,7 @@ use guild_client::{
 		event::*,
 		ids::*,
 		inbox::*,
-		lifecycle::Status,
+		lifecycle::{Cause, Status},
 		operation::EventQuery,
 		org::*,
 		runtime::*,
@@ -324,6 +324,85 @@ async fn a_run_ends_with_its_next_sign_of_life_and_nobody_is_blamed() -> Outcome
 	for (item, _) in &held {
 		assert_eq!(alice.list_runs(id, &item.id, &Default::default()).await?.items.len(), 2);
 	}
+	guild.clean().await
+}
+
+/// A heartbeat or the end of the lease can meet the stop before the runtime hears of it. What its agent has
+/// finished counts anyway, until somebody else could have the work.
+#[tokio::test(flavor = "multi_thread")]
+async fn finished_work_counts_also_after_the_stop_has_ended_its_run() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let (office, root) = open(&guild, 2).await?;
+	let (id, alice, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let stale = Some(ErrorCode::StaleFence);
+	let usage = |spend_micros| Some(Usage { spend_micros, ..Default::default() });
+	let failure = || Failure { code: "broken".into(), message: "It broke".into() };
+	let mut held = vec![];
+	for n in 0..5 {
+		let task = |task: &mut CreateWorkItem| {
+			if n == 1 {
+				task.review = ReviewPolicy::Reviewer { reviewer: agent(&office, 1) };
+			}
+		};
+		let item = create(&office, task).await?;
+		held.push((Held::from(&hold(&office, 0, &item).await?), item));
+	}
+	// This one lost the work before the stop, and to somebody else.
+	let given = create(&office, |_| {}).await?;
+	let lost = Held::from(&hold(&office, 0, &given).await?);
+	let to = Assign { assignee: Some(Assignee::Agent(office.agents[1].id.clone())), note: String::new() };
+	alice.assign_work_item(id, &given.id, &to, &random()).await?;
+
+	root.stop_workspace(id, &because(WHY)).await?;
+	let beat = Heartbeat { usage: usage(3), ..Default::default() };
+	for (run, item) in &held {
+		assert_eq!(worker.heartbeat_run(run, &beat).await?.state, RunState::Revoked);
+		assert_eq!(read(&office, item).await?.status, Status::Queued);
+	}
+	assert_eq!(code(worker.submit_run(&lost, &done(), &random()).await), stale);
+
+	let (key, submit) = (random(), Submit { usage: usage(5), ..done() });
+	let first = worker.submit_run(&held[0].0, &submit, &key).await?;
+	assert_eq!((first.status, first.attempts, first.returns, first.run_id), (Status::Completed, 0, 0, None));
+	assert_eq!(worker.submit_run(&held[0].0, &submit, &key).await?.revision, first.revision);
+	assert_eq!(code(worker.submit_run(&held[0].0, &done(), &random()).await), stale);
+	let run = &alice.list_runs(id, &held[0].1.id, &Default::default()).await?.items[0];
+	assert_eq!((run.state, run.usage.spend_micros), (RunState::Submitted, Some(5)));
+	assert_eq!(run.result, first.result);
+	let reviewed = worker.submit_run(&held[1].0, &done(), &random()).await?;
+	assert_eq!(reviewed.status, Status::InReview);
+	let fail = |retryable| Fail { failure: failure(), retryable, usage: None };
+	// Another try is what the stop has already given it.
+	assert_eq!(code(worker.fail_run(&held[2].0, &fail(true), &random()).await), stale);
+	assert_eq!(worker.fail_run(&held[2].0, &fail(false), &random()).await?.status, Status::Failed);
+	let moves = events(&office).await?.into_iter().filter_map(|event| match event.body {
+		EventBody::WorkItemMoved(moved) if moved.work_item.id == held[0].1.id => {
+			Some((moved.from, moved.cause, moved.work_item.status))
+		}
+		_ => None,
+	});
+	let last: Vec<_> = moves.skip_while(|(_, cause, _)| *cause != Cause::Restart).collect();
+	let queued = (Status::Working, Cause::Restart, Status::Queued);
+	assert_eq!(last, [queued, (Status::Queued, Cause::Submit, Status::Completed)]);
+
+	// After the stop, somebody else can have the work at any time. A second stop does not change that.
+	root.resume_workspace(id).await?;
+	assert_eq!(code(worker.submit_run(&held[3].0, &done(), &random()).await), stale);
+	root.stop_workspace(id, &because(WHY)).await?;
+	assert_eq!(code(worker.submit_run(&held[3].0, &done(), &random()).await), stale);
+	root.resume_workspace(id).await?;
+	let again = until("it can be claimed", 20, async || Ok(hold(&office, 0, &held[4].1).await.ok())).await?;
+	root.stop_workspace(id, &because(WHY)).await?;
+	assert_eq!(code(worker.submit_run(&held[4].0, &done(), &random()).await), stale);
+	assert_eq!(worker.submit_run(&Held::from(&again), &done(), &random()).await?.status, Status::Completed);
+	let agents = alice.list_agents(id, &Default::default()).await?.items;
+	assert_eq!(agents.iter().map(|agent| agent.active_runs).collect::<Vec<_>>(), [0, 0]);
+	root.resume_workspace(id).await?;
+	// The review that the late result asked for begins now.
+	let asked = until("the reviewer is asked", 20, async || {
+		Ok(asks(&office, &reviewed).await?.pop().filter(|ask| ask.escalates_at.is_some()))
+	});
+	assert_eq!(asked.await?.to, agent(&office, 1));
 	guild.clean().await
 }
 

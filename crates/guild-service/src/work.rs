@@ -369,13 +369,16 @@ impl Cx<'_> {
 	) -> Result<Costly<Run>, Fault> {
 		let id = doc.item.run_id.clone().ok_or_else(|| Fault::Internal("the work item has no run".into()))?;
 		let mut run = self.run(&id).await?;
+		let was_active = run.run.state == RunState::Active;
 		run.run.state = state;
 		run.run.ended_at = Some(self.time());
 		change(&mut run.run);
 		self.tx.put(&run).await?;
 		self.told.insert(run.run.id.to_string());
 		self.ended.push(run.run.id.to_string());
-		if let Party::Agent(id) = &run.run.holder {
+		if let Party::Agent(id) = &run.run.holder
+			&& was_active
+		{
 			self.count_run(id, |active| active.saturating_sub(1)).await?;
 		}
 		Ok(run.run)
@@ -746,6 +749,36 @@ impl Cx<'_> {
 
 	/// The same, also for a run that ended at most this many seconds ago.
 	pub async fn held_until(&mut self, seconds: i64) -> Result<(Who, RunDoc, ItemDoc), Fault> {
+		let (who, run, item, fence) = self.own_run().await?;
+		self.accept(&run, fence, seconds)?;
+		Ok((who, run, item))
+	}
+
+	/// The same for an outcome that ends the work. A stop of the workspace can have ended the run while the
+	/// outcome was on its way.
+	async fn held_or_stopped(&mut self) -> Result<(Who, RunDoc, ItemDoc), Fault> {
+		let (who, run, mut doc, fence) = self.own_run().await?;
+		let stop = self.workspace().workspace.stopped.as_ref().map(|stop| stop.at);
+		let by_this_stop = run.run.state == RunState::Revoked && stop.is_some() && run.ended_by_stop == stop;
+		let queued = doc.item.status == Status::Queued;
+		let latest = doc.item.fence.map_or(0, |fence| fence.0);
+		if guild_rules::accepts_outcome(by_this_stop, queued, latest, run.run.fence.0, fence) {
+			doc.item.run_id = Some(run.run.id.clone());
+		} else {
+			self.accept(&run, fence, 0)?;
+		}
+		Ok((who, run, doc))
+	}
+
+	fn accept(&self, run: &RunDoc, fence: u64, seconds: i64) -> Result<(), Fault> {
+		let ended = run.run.ended_at.map_or(0, |at| at.0.as_millisecond());
+		let active = run.run.state == RunState::Active;
+		let accepted = guild_rules::accepts_run(run.run.fence.0, fence, active, ended, seconds, self.now_ms());
+		if accepted { Ok(()) } else { Err(stale(&run.run)) }
+	}
+
+	/// The run that the caller names, if it is or was theirs, and the fence that they sent.
+	async fn own_run(&mut self) -> Result<(Who, RunDoc, ItemDoc, u64), Fault> {
 		let who = self.enter().await?;
 		let fence = self.header("fencing-token");
 		let fence = fence.ok_or_else(|| refuse(ErrorCode::PreconditionRequired, "`Fencing-Token` is required."))?;
@@ -756,12 +789,7 @@ impl Cx<'_> {
 			let seen = self.may_see(&who, &item).await?;
 			return Err(if seen { forbidden("Someone else holds this run.") } else { not_found() });
 		}
-		let ended = run.run.ended_at.map_or(0, |at| at.0.as_millisecond());
-		let active = run.run.state == RunState::Active;
-		if !guild_rules::accepts_run(run.run.fence.0, fence, active, ended, seconds, self.now_ms()) {
-			return Err(stale(&run.run));
-		}
-		Ok((who, run, item))
+		Ok((who, run, item, fence))
 	}
 
 	/// The work item that the calling agent holds, proved by `Acting-Run`.
@@ -1705,6 +1733,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		extra_lease_for: None,
 		resumed: None,
 		progress_sent_ms: 0,
+		ended_by_stop: None,
 	};
 	cx.tx.put(&stored).await?;
 	cx.keep(&stored);
@@ -1883,7 +1912,7 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let (who, mut run, mut doc) = cx.held().await?;
+	let (who, mut run, mut doc) = cx.held_or_stopped().await?;
 	let wanted: Submit = cx.body()?;
 	if wanted.model.is_some() {
 		run.run.model = wanted.model;
@@ -1939,8 +1968,11 @@ pub async fn release_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 pub async fn fail_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let (who, run, mut doc) = cx.held().await?;
+	let (who, run, mut doc) = cx.held_or_stopped().await?;
 	let wanted: Fail = cx.body()?;
+	if wanted.retryable && run.run.state != RunState::Active {
+		return Err(stale(&run.run));
+	}
 	let over = cx.report(&mut doc, run, wanted.usage).await?;
 	let failure = wanted.failure.clone();
 	cx.end_run(&mut doc, RunState::Failed, |run| run.failure = Some(failure)).await?;

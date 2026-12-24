@@ -445,6 +445,9 @@ pub struct RunDoc {
 	/// When its progress was last sent as an event.
 	#[serde(default)]
 	pub progress_sent_ms: i64,
+	/// The beginning of the stop that ended it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ended_by_stop: Option<Timestamp>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

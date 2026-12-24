@@ -16,6 +16,9 @@ stateDiagram-v2
 	queued --> waiting: unclaimed
 	queued --> waiting: assignee_gone
 	queued --> waiting: limit_reached
+	queued --> completed: submit
+	queued --> in_review: submit_for_review
+	queued --> failed: permanent_failure
 	working --> completed: submit
 	working --> in_review: submit_for_review
 	working --> waiting: pause
@@ -64,6 +67,9 @@ A move that is not in this table answers `invalid_state`.
 | `queued` | `unclaimed` | `waiting` | Guild, when no leader can route the work item again |
 | `queued` | `assignee_gone` | `waiting` | Guild, when no leader can route the work item again |
 | `queued` | `limit_reached` | `waiting` | Guild |
+| `queued` | `submit` | `completed` | The holder of the latest run, if a stop of the workspace ended that run and the stop still lasts |
+| `queued` | `submit_for_review` | `in_review` | The holder of the latest run, if a stop of the workspace ended that run and the stop still lasts |
+| `queued` | `permanent_failure` | `failed` | The holder of the latest run, if a stop of the workspace ended that run and the stop still lasts |
 | `working` | `submit` | `completed` | The holder, with the current fence |
 | `working` | `submit_for_review` | `in_review` | The holder, with the current fence |
 | `working` | `pause` | `waiting` | The holder, with the current fence |
