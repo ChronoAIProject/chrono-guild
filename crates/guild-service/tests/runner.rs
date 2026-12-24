@@ -95,7 +95,9 @@ impl Setup {
 
 	/// How many programs the runner has on record.
 	fn programs(&self) -> Outcome<usize> {
-		Ok(fs::read_dir(self.folder.join("state/processes"))?.count())
+		let files = fs::read_dir(self.folder.join("state/processes"))?.collect::<Result<Vec<_>, _>>()?;
+		// While the runner writes a record again, its new text is in a second file.
+		Ok(files.iter().filter(|file| file.path().extension().is_some_and(|end| end == "json")).count())
 	}
 
 	async fn give(&self, agent: usize, goal: Value) -> Outcome<WorkItem> {
