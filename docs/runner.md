@@ -92,7 +92,7 @@ Keep the settings and the folder where only the runner's user can write.
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
-| `url` | The address of Guild | Required |
+| `url` | The address of Guild, or of its service at NyxID's proxy. The proxy needs a NyxID from after 24 December 2026 | Required |
 | `folder` | Where the runner keeps what must survive a restart, and the folders of the agents | Required |
 | `nyxid`, `token_command` | How it signs in | One of them is required |
 | `runtime` | The id of the runtime | The only active one whose `principal` the runner signs in as |
