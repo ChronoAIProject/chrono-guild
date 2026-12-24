@@ -157,15 +157,21 @@ pub enum Stall {
 	Connection(usize),
 	/// Only connections that were opened before this one. New ones work.
 	Before(usize),
+	/// Only what asks MongoDB to commit. So a transaction writes and then stays open.
+	Commits,
 }
 
+/// How the protocol of MongoDB names it.
+const COMMIT: &[u8] = b"commitTransaction";
+
 impl Stall {
-	fn holds(self, connection: usize) -> bool {
+	fn holds(self, connection: usize, sent: &[u8]) -> bool {
 		match self {
 			Self::Nothing => false,
 			Self::Everything => true,
 			Self::Connection(held) => connection == held,
 			Self::Before(first) => connection < first,
+			Self::Commits => sent.windows(COMMIT.len()).any(|part| part == COMMIT),
 		}
 	}
 }
@@ -250,7 +256,7 @@ async fn carry(
 	let mut bytes = vec![0; 1 << 16];
 	loop {
 		let count = from.read(&mut bytes).await?;
-		held.wait_for(|held| !held.holds(this)).await?;
+		held.wait_for(|held| !held.holds(this, &bytes[..count])).await?;
 		if count == 0 {
 			return Ok(());
 		}

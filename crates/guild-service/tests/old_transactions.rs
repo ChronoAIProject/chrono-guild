@@ -142,7 +142,7 @@ async fn a_replica_that_dies_in_a_transaction_holds_up_only_what_it_wrote() -> O
 	let alive = guild.replicas[1].url.clone();
 	let (held, free) = (office(&alive).await?, office(&alive).await?);
 
-	line.slow(Duration::from_millis(300));
+	line.hold(Stall::Commits);
 	let (task, key) = (held.task(0), random());
 	let dying = client(&guild.replicas[0].url, "dev-person-alice");
 	let (workspace, body, same) = (held.workspace.id.clone(), task.clone(), key.clone());
