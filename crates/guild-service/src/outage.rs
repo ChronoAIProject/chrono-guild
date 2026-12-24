@@ -14,6 +14,7 @@ use crate::{
 	docs::{OutageDoc, RunDoc},
 	fault::Fault,
 	nyxid::Contact,
+	store::Tx,
 	vault::random,
 };
 
@@ -130,14 +131,18 @@ impl Seen {
 	}
 }
 
-async fn find(cx: &mut Cx<'_>) -> Result<Option<Seen>, Fault> {
-	let found = cx.tx.get_dated::<OutageDoc>(OutageDoc::KEY).await?;
+async fn find(tx: &mut Tx) -> Result<Option<Seen>, Fault> {
+	let found = tx.get_dated::<OutageDoc>(OutageDoc::KEY).await?;
 	Ok(found.map(|(doc, now)| Seen { outages: doc.outages, now }))
 }
 
 /// Before the first record nothing is steady.
 pub async fn read(cx: &mut Cx<'_>) -> Result<Seen, Fault> {
-	Ok(find(cx).await?.unwrap_or(Seen { outages: Outages::default(), now: 0 }))
+	seen(&mut cx.tx).await
+}
+
+pub async fn seen(tx: &mut Tx) -> Result<Seen, Fault> {
+	Ok(find(tx).await?.unwrap_or(Seen { outages: Outages::default(), now: 0 }))
 }
 
 /// Keeps the record until the replica drains.
@@ -155,7 +160,7 @@ pub async fn watch(app: Shared) {
 async fn renew(app: &Shared) -> Result<(), Fault> {
 	let nyxid = app.identity.nyxid();
 	let mut cx = Cx::begin(app, None).await?;
-	let Some(Seen { outages: old, now }) = find(&mut cx).await? else {
+	let Some(Seen { outages: old, now }) = find(&mut cx.tx).await? else {
 		// The database's clock comes with a document, so the first one has no time yet.
 		cx.tx.put(&OutageDoc { outages: Outages::default() }).await?;
 		return cx.commit().await;

@@ -7,8 +7,8 @@ use mongodb::{
 	bson::{Binary, Bson, DateTime, Document, doc, spec::BinarySubtype},
 	error::{Error, ErrorKind, TRANSIENT_TRANSACTION_ERROR, UNKNOWN_TRANSACTION_COMMIT_RESULT, WriteFailure},
 	options::{
-		Acknowledgment, ClientOptions, DeleteOneModel, IndexOptions, ReadConcern, ReadPreference, ReplaceOneModel,
-		SelectionCriteria, UpdateOneModel, WriteConcern, WriteModel,
+		Acknowledgment, ClientOptions, DatabaseOptions, DeleteOneModel, IndexOptions, ReadConcern, ReadPreference,
+		ReplaceOneModel, SelectionCriteria, UpdateOneModel, WriteConcern, WriteModel,
 	},
 };
 
@@ -147,6 +147,17 @@ impl Mongo {
 		Ok(MongoTx { client: self.client.clone(), session, data: self.data.clone(), ring: self.ring.clone() })
 	}
 
+	/// The same reads without a transaction. The session makes each of them see at least what the one before saw.
+	pub async fn look(&self) -> Result<MongoTx, Fault> {
+		let session = self.client.start_session().await.map_err(fault)?;
+		let committed = DatabaseOptions::builder()
+			.read_concern(ReadConcern::majority())
+			.selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
+			.build();
+		let data = self.client.database_with_options(self.data.name(), committed);
+		Ok(MongoTx { client: self.client.clone(), session, data, ring: self.ring.clone() })
+	}
+
 	/// The driver gives up a transaction that is dropped, but not while its first statement is on the way.
 	/// This one locks documents, so it runs to its end even when nobody waits for it any more.
 	pub async fn begin_holding(&self, held: &[Key]) -> Result<MongoTx, Fault> {
@@ -198,6 +209,28 @@ impl MongoTx {
 			keys.push(found.map_err(fault)?.get_str("_id").map_err(Fault::internal)?.to_owned());
 		}
 		Ok(keys)
+	}
+
+	pub async fn first_by(
+		&mut self,
+		name: &str,
+		field: &'static str,
+		query: &Query,
+	) -> Result<Vec<(String, i64)>, Fault> {
+		let (limit, field) = (query.limit.map_or(0, |n| n as i64), format!("i.{field}"));
+		let table = self.table(name);
+		let find = table.find(filter(query)).projection(doc! { "_id": 1, &field: 1 });
+		let find = find.sort(doc! { &field: 1, "_id": 1 }).limit(limit);
+		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
+		let mut found = Vec::new();
+		while let Some(row) = cursor.next(&mut self.session).await {
+			let row = row.map_err(fault)?;
+			let number = row.get_document("i").ok().and_then(|i| smallest(i.get(&field[2..])?));
+			// One that says no number must not hide the others. Whoever acts on it reads all of it.
+			found.push((row.get_str("_id").map_err(Fault::internal)?.to_owned(), number.unwrap_or(0)));
+		}
+		found.sort_by_key(|(_, number)| *number);
+		Ok(found)
 	}
 
 	pub async fn find(&mut self, name: &str, query: &Query) -> Result<Vec<(String, String)>, Fault> {
@@ -286,6 +319,14 @@ impl MongoTx {
 		self.session.commit_transaction().await.map_err(|error| {
 			if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) { Fault::Conflict } else { fault(error) }
 		})
+	}
+}
+
+/// A field with several values counts by its smallest number, as in the order of the database.
+fn smallest(value: &Bson) -> Option<i64> {
+	match value {
+		Bson::Array(values) => values.iter().filter_map(smallest).min(),
+		value => value.as_i64(),
 	}
 }
 

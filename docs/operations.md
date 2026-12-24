@@ -136,6 +136,8 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 **Background work.** Work is split into 64 shards. A replica holds a shard through a key with a TTL of 15 seconds, renews it every 5 and releases it on shutdown. After a crash, the others take over within 20 seconds. A replica that does not know what it holds does everything. A replica that is asked to stop gives its shards back at once. It still announces the events of the requests that it finishes, and it waits for its running pushes before it ends.
 
+**Work that waits for a time.** A replica looks for what is due in its share, and for what will be due within the next 5 seconds. So it knows when to look again, and an idle replica asks MongoDB for little. What a commit makes due earlier, the replica learns from its own commit or from the signal of another replica. If a signal is lost, the work waits for the next look, up to 5 seconds, and nothing is lost. A replica that hears no signals looks four times a second. These looks read without a transaction. Each step checks again in its own transaction what is still due.
+
 | Work | What makes it correct in MongoDB |
 | --- | --- |
 | Send push batches | The batch is stored before the first attempt. Each attempt is claimed in the connection for 12 seconds, which is longer than an attempt may take. So two replicas never send one batch at the same time, with or without Valkey. After a crash, another replica repeats the batch with the same `webhook-id` |
@@ -173,7 +175,7 @@ To practise this without harm to the live service, follow [Test a restore](deplo
 
 **A restored database must not serve before the list was applied.** Keep backups for a little less than 30 days, so that an erasure is complete in all of them after 30.
 
-`guild_erasures_open` shows the erasures that are not done. Each replica looks for them once a second, and one that finds an error tries again after 10 seconds. An erasure looks at everything a second time after two minutes, because a transaction that began before it can still store something until then.
+`guild_erasures_open` shows the erasures that are not done. Each replica looks for new ones every 5 seconds, and once a second while one is open. A replica that finds an error tries again after 10 seconds. An erasure looks at everything a second time after two minutes, because a transaction that began before it can still store something until then.
 
 ## Stop a workspace
 
@@ -220,7 +222,7 @@ A command may take 100 ms, and a rate limit check 50 ms. After 5 failures in 10 
 | Caches | Ask NyxID, with one question at a time for each key in a replica | Slower answers |
 | Wake-ups | The replica that wrote also sends. The 15-second check continues | Nothing for push |
 | Streams | Each replica looks for new events once a second. An older stream of a runtime closes within 15 seconds, because it looks by itself | Events arrive up to a second later, and some twice. Up to 5 seconds later while only the replica that stored them is without Valkey, and for a moment after Valkey returns |
-| Background work | Every replica does everything. The MongoDB conditions above decide | More database load |
+| Background work | Every replica does everything, and looks four times a second. The MongoDB conditions above decide | More database load |
 
 If Valkey is empty after a restart, caches fill again, shards are taken again and each rate limit allows one extra burst. After any reconnect, a replica checks MongoDB at once for events it may have missed.
 

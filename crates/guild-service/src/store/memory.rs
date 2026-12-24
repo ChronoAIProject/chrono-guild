@@ -32,6 +32,14 @@ impl MemoryTx {
 		if query.newest { rows.rev().take(limit).map(copy).collect() } else { rows.take(limit).map(copy).collect() }
 	}
 
+	pub fn first_by(&self, name: &str, field: &'static str, query: &Query) -> Vec<(String, i64)> {
+		let rows = self.0.get(name).into_iter().flatten().filter(|(key, row)| query.fits(key, row));
+		let mut found: Vec<_> = rows.filter_map(|(key, row)| Some((key.clone(), row.number(field)?))).collect();
+		found.sort_by_key(|(_, number)| *number);
+		found.truncate(query.limit.unwrap_or(usize::MAX));
+		found
+	}
+
 	pub(super) fn commit(mut self, written: Tables) {
 		for (name, rows) in written {
 			let table = self.0.entry(name).or_default();

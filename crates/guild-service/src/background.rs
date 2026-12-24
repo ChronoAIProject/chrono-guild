@@ -31,6 +31,7 @@ use crate::{
 	app::{PushPolicy, Shared},
 	cx::Cx,
 	docs::*,
+	due::{AHEAD_MS, Timed},
 	fault::Fault,
 	memberships::Rounds,
 	meters::MeterDoc,
@@ -72,11 +73,10 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	};
 	let mut signals = app.valkey.as_ref().map(guild_valkey::Valkey::listen);
 	let mut draining = app.draining.subscribe();
-	let mut retry = interval(TICK);
 	let mut renew = interval(RENEW);
 	let mut deaf = interval(DEAF);
 	app.shards.renew().await;
-	let clock = tokio::spawn(watch_clock(app.clone()));
+	let timed = Timed::ALL.map(|timed| tokio::spawn(watch(app.clone(), sender.clone(), timed)));
 	tokio::spawn(crate::identity::watch_clears(app.clone()));
 	tokio::spawn(crate::nyxid::watch_client(app.clone()));
 	// The record of outages needs it, also in the first second.
@@ -103,25 +103,25 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 				Signal::Workspace(workspace) => {
 					app.feeds.heard(&workspace);
 					if !elsewhere(&app, &workspace) {
+						app.due.look_at_all();
 						report("push", push(&app, &sender, &workspace).await);
 					}
 				}
 				Signal::Streams(name) => app.feeds.heard(&name),
-				Signal::Shards => if app.shards.renew().await { sender.missed.notify_one() },
+				Signal::Shards => if app.shards.renew().await { sender.look_at_all(&app) },
 				// It may have missed that another replica gave shards back.
 				Signal::Connected => {
 					app.feeds.tell_all();
 					app.shards.renew().await;
-					sender.missed.notify_one();
+					sender.look_at_all(&app);
 				}
 			},
-			_ = retry.tick(), if !leaving => report("retry", again(&app, &sender).await),
 			_ = deaf.tick(), if !leaving && app.valkey.as_ref().is_some_and(|v| !v.hears()) => app.feeds.tell_all(),
 			_ = renew.tick(), if !leaving => {
 				// Another replica may have lost Valkey alone, and then its signals are missing here.
 				app.feeds.tell_all();
 				if app.shards.renew().await {
-					sender.missed.notify_one();
+					sender.look_at_all(&app);
 				}
 			}
 			() = drained(&mut draining), if !leaving => {
@@ -139,7 +139,9 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	}
 	let _ = sweep.await;
 	announce(&app, &sender, app.wakes.now()).await;
-	let _ = clock.await;
+	for timed in timed {
+		let _ = timed.await;
+	}
 	let _ = agreement.await;
 	crate::agreement::leave(&app).await;
 	while !sender.busy.lock().expect("no holder panics").is_empty() {
@@ -182,8 +184,8 @@ pub(crate) fn interval(every: Duration) -> tokio::time::Interval {
 	interval
 }
 
-/// Leases that run out, asks that nobody answered, schedules, and work items that wait for a time.
-async fn watch_clock(app: Shared) {
+/// Does one kind of timed work. A slow step holds up only others of its kind.
+async fn watch(app: Shared, sender: Sender, timed: Timed) {
 	let mut draining = app.draining.subscribe();
 	let mut tick = interval(TICK);
 	let mut locked = HashMap::new();
@@ -196,23 +198,70 @@ async fn watch_clock(app: Shared) {
 		if app.keys.waits_for().is_some() {
 			continue;
 		}
-		let (leases, wakes, asks, overdue, sweeps, queues, schedules) = tokio::join!(
-			leases(&app, &mut locked),
-			wakes(&app),
-			late_asks(&app),
-			overdue(&app),
-			sweeps(&app),
-			crate::queues::go_on(&app),
-			crate::triggers::schedules(&app)
-		);
-		report("leases", leases);
-		report("wakes", wakes);
-		report("asks", asks);
-		report("overdue", overdue);
-		report("sweeps", sweeps);
-		report("queues", queues);
-		report("schedules", schedules);
+		let done = work_due(&app, &sender, timed, &mut locked).await;
+		if done.is_err() {
+			app.due.expect(timed, 0);
+		}
+		report(timed.name(), done);
 	}
+}
+
+/// `locked` says when each run was last seen locked. MongoDB keeps what a crashed replica wrote locked for up
+/// to a minute and a half, which can be longer than a lease. No heartbeat gets in until then.
+async fn work_due(
+	app: &Shared,
+	sender: &Sender,
+	timed: Timed,
+	locked: &mut HashMap<String, Instant>,
+) -> Result<(), Fault> {
+	let now = jiff::Timestamp::now().as_millisecond();
+	let hears = app.shards.held().is_some() && app.valkey.as_ref().is_some_and(guild_valkey::Valkey::hears);
+	// Nobody else says when there is something new while it hears no signals. So it looks every time then.
+	if !app.due.take(timed, now) && hears {
+		return Ok(());
+	}
+	let mut look = app.store.look().await?;
+	let (kind, field) = timed.field();
+	let query = own(app, Query::default().at_most(field, now + AHEAD_MS)).limit(AT_ONCE);
+	let mut found = in_time(look.first_by(kind, field, &query)).await?;
+	let later = found.split_off(found.partition_point(|(_, at)| *at <= now));
+	if let Some((_, first)) = later.first() {
+		app.due.expect(timed, *first);
+	}
+	if found.is_empty() {
+		return Ok(());
+	}
+	// There can be more, and a step that fails is still due.
+	app.due.expect(timed, 0);
+	if timed == Timed::Lease && !in_time(crate::outage::seen(&mut look)).await?.steady() {
+		return Ok(());
+	}
+	drop(look);
+	tracing::debug!(step = timed.name(), count = found.len(), "this is due");
+	locked.retain(|_, at| at.elapsed() < AFTER_LOCK);
+	// One that cannot be done must not keep the others.
+	for (key, _) in found {
+		let done = match timed {
+			Timed::Lease if locked.contains_key(&key) => Err(Fault::Conflict),
+			Timed::Lease => in_time(end_lease(app, &key)).await,
+			Timed::Wake => in_time(wake(app, &key)).await,
+			Timed::LateAsk => in_time(late_ask(app, &key)).await,
+			Timed::Overdue => in_time(overdue(app, &key)).await,
+			Timed::Sweep => in_time(sweep(app, &key)).await,
+			Timed::Queue => in_time(crate::queues::go_on(app, &key)).await,
+			Timed::Schedule => crate::triggers::fire(app, &key).await,
+			// A stored batch whose next attempt is due. Once that starts, the batch is not due any more.
+			Timed::Retry => {
+				start(app, sender, &key);
+				Ok(())
+			}
+		};
+		if timed == Timed::Lease && matches!(done, Err(Fault::Conflict)) && is_locked(app, &key).await {
+			locked.insert(key, Instant::now());
+		}
+		report(timed.name(), done);
+	}
+	Ok(())
 }
 
 async fn next_signal(signals: &mut Option<UnboundedReceiver<Signal>>) -> Signal {
@@ -258,40 +307,17 @@ pub(crate) async fn in_time<T>(step: impl Future<Output = Result<T, Fault>>) -> 
 	tokio::time::timeout(LONGEST_STEP, step).await.unwrap_or(Err(Fault::Unreachable))
 }
 
-/// `locked` says when each run was last seen locked. MongoDB keeps what a crashed replica wrote locked for up
-/// to a minute and a half, which can be longer than a lease. No heartbeat gets in until then.
-async fn leases(app: &Shared, locked: &mut HashMap<String, Instant>) -> Result<(), Fault> {
-	let mut look = Cx::begin(app, None).await?;
-	if !in_time(crate::outage::read(&mut look)).await?.steady() {
-		return Ok(());
-	}
-	let due = own(app, Query::default().at_most("lease", look.now_ms())).limit(AT_ONCE);
-	let due: Vec<RunDoc> = in_time(look.tx.find(due)).await?;
-	drop(look);
-	// One run that cannot be ended must not keep the others.
-	locked.retain(|_, at| at.elapsed() < AFTER_LOCK);
-	for seen in due {
-		let key = seen.key();
-		let ended = if locked.contains_key(&key) { Err(Fault::Conflict) } else { in_time(end_lease(app, &seen)).await };
-		if matches!(ended, Err(Fault::Conflict)) && is_locked(app, &key).await {
-			locked.insert(key, Instant::now());
-		}
-		report("lease", ended);
-	}
-	Ok(())
-}
-
 /// Whether another transaction holds this run. This one ends without a commit.
 async fn is_locked(app: &Shared, key: &str) -> bool {
 	let held = [(RunDoc::NAME, key.to_owned())];
 	matches!(in_time(app.store.begin_holding(&held)).await, Err(Fault::Conflict))
 }
 
-async fn end_lease(app: &Shared, seen: &RunDoc) -> Result<(), Fault> {
-	let _turn = app.turns.take(seen.workspace_id.as_str()).await;
+async fn end_lease(app: &Shared, key: &str) -> Result<(), Fault> {
+	let _turn = app.turns.take(workspace_of(key)).await;
 	let mut cx = Cx::begin(app, None).await?;
-	cx.load_workspace(seen.workspace_id.as_str()).await?;
-	let Some(mut run) = cx.tx.get::<RunDoc>(&seen.key()).await? else { return Ok(()) };
+	cx.load_workspace(workspace_of(key)).await?;
+	let Some(mut run) = cx.tx.get::<RunDoc>(key).await? else { return Ok(()) };
 	let over = run.run.lease_expires_at.is_some_and(|at| at.0 <= cx.now);
 	if run.run.state != RunState::Active || !over {
 		return Ok(());
@@ -312,48 +338,25 @@ async fn end_lease(app: &Shared, seen: &RunDoc) -> Result<(), Fault> {
 	cx.commit().await
 }
 
-async fn wakes(app: &Shared) -> Result<(), Fault> {
-	let mut look = Cx::begin(app, None).await?;
-	let due = own(app, Query::default().at_most("wake", look.now_ms())).limit(AT_ONCE);
-	let due: Vec<ItemDoc> = in_time(look.tx.find(due)).await?;
-	drop(look);
-	if !due.is_empty() {
-		tracing::debug!(count = due.len(), "work items wait for this moment");
-	}
-	for doc in due {
-		report("wake", in_time(wake(app, &doc)).await);
-	}
-	Ok(())
-}
-
-async fn wake(app: &Shared, doc: &ItemDoc) -> Result<(), Fault> {
-	let _turn = app.turns.take(doc.item.workspace_id.as_str()).await;
+/// A work item waits for this moment.
+async fn wake(app: &Shared, key: &str) -> Result<(), Fault> {
+	let _turn = app.turns.take(workspace_of(key)).await;
 	let mut cx = Cx::begin(app, None).await?;
-	cx.load_workspace(doc.item.workspace_id.as_str()).await?;
-	cx.recheck.insert(doc.key());
+	cx.load_workspace(workspace_of(key)).await?;
+	cx.recheck.insert(key.to_owned());
 	cx.commit().await
 }
 
 /// A limit on a period was reached, or the workspace was stopped. The claim already refuses more, so holding
 /// the queue can take several steps, however long it is. The end of either goes the same way.
-async fn sweeps(app: &Shared) -> Result<(), Fault> {
-	let mut look = Cx::begin(app, None).await?;
-	let due = own(app, Query::default().is("sweep", 1)).limit(AT_ONCE);
-	let due: Vec<MeterDoc> = in_time(look.tx.find(due)).await?;
-	drop(look);
-	for meter in due {
-		report("sweep", in_time(sweep(app, &meter)).await);
-	}
-	Ok(())
-}
-
-async fn sweep(app: &Shared, seen: &MeterDoc) -> Result<(), Fault> {
-	let _turn = app.turns.take(seen.workspace_id.as_str()).await;
+async fn sweep(app: &Shared, key: &str) -> Result<(), Fault> {
+	let workspace = workspace_of(key);
+	let _turn = app.turns.take(workspace).await;
 	let mut cx = Cx::begin(app, None).await?;
-	cx.load_workspace(seen.workspace_id.as_str()).await?;
-	let Some(mut meter) = cx.tx.get::<MeterDoc>(&seen.key()).await? else { return Ok(()) };
+	cx.load_workspace(workspace).await?;
+	let Some(mut meter) = cx.tx.get::<MeterDoc>(key).await? else { return Ok(()) };
 	let Some(last) = meter.sweep.take() else { return Ok(()) };
-	let queued = Query::default().is("queued", seen.workspace_id.as_str()).after(Some(last.clone())).limit(AT_ONCE);
+	let queued = Query::default().is("queued", workspace).after(Some(last.clone())).limit(AT_ONCE);
 	let queued: Vec<ItemDoc> = cx.tx.find(queued).await?;
 	let more = cx.tell_held_asks().await?;
 	if queued.len() == AT_ONCE || more {
@@ -364,41 +367,19 @@ async fn sweep(app: &Shared, seen: &MeterDoc) -> Result<(), Fault> {
 	cx.commit().await
 }
 
-async fn overdue(app: &Shared) -> Result<(), Fault> {
-	let mut look = Cx::begin(app, None).await?;
-	let due = own(app, Query::default().at_most("due", look.now_ms())).limit(AT_ONCE);
-	let due: Vec<ItemDoc> = in_time(look.tx.find(due)).await?;
-	drop(look);
-	for doc in due {
-		report("overdue", in_time(one_overdue(app, &doc)).await);
-	}
-	Ok(())
-}
-
-async fn one_overdue(app: &Shared, doc: &ItemDoc) -> Result<(), Fault> {
-	let _turn = app.turns.take(doc.item.workspace_id.as_str()).await;
+async fn overdue(app: &Shared, key: &str) -> Result<(), Fault> {
+	let _turn = app.turns.take(workspace_of(key)).await;
 	let mut cx = Cx::begin(app, None).await?;
-	cx.load_workspace(doc.item.workspace_id.as_str()).await?;
-	cx.is_overdue(&doc.key()).await?;
+	cx.load_workspace(workspace_of(key)).await?;
+	cx.is_overdue(key).await?;
 	cx.commit().await
 }
 
-async fn late_asks(app: &Shared) -> Result<(), Fault> {
-	let mut look = Cx::begin(app, None).await?;
-	let due = own(app, Query::default().at_most("late", look.now_ms())).limit(AT_ONCE);
-	let due: Vec<AskDoc> = in_time(look.tx.find(due)).await?;
-	drop(look);
-	for ask in due {
-		report("ask", in_time(late_ask(app, &ask)).await);
-	}
-	Ok(())
-}
-
-async fn late_ask(app: &Shared, ask: &AskDoc) -> Result<(), Fault> {
-	let _turn = app.turns.take(ask.workspace_id.as_str()).await;
+async fn late_ask(app: &Shared, key: &str) -> Result<(), Fault> {
+	let _turn = app.turns.take(workspace_of(key)).await;
 	let mut cx = Cx::begin(app, None).await?;
-	cx.load_workspace(ask.workspace_id.as_str()).await?;
-	cx.ask_is_late(&ask.key()).await?;
+	cx.load_workspace(workspace_of(key)).await?;
+	cx.ask_is_late(key).await?;
 	cx.commit().await
 }
 
@@ -414,14 +395,22 @@ struct Sender {
 	missed: Arc<Notify>,
 }
 
+impl Sender {
+	/// Signals may have been lost, or this replica has more to do now.
+	fn look_at_all(&self, app: &Shared) {
+		app.due.look_at_all();
+		self.missed.notify_one();
+	}
+}
+
 /// Something was stored in this workspace. A connection with an attempt under way, or that waits for the next
-/// one, needs nothing. Whoever ends the attempt looks again, and so does `again`.
+/// one, needs nothing. Whoever ends the attempt looks again, and so does the timed work.
 async fn push(app: &Shared, sender: &Sender, workspace: &str) -> Result<(), Fault> {
 	let mut after = None;
 	loop {
-		let mut look = Cx::begin(app, None).await?;
+		let mut look = app.store.look().await?;
 		let here = Query::default().is("deliver", workspace).without("retry").after(after).limit(AT_ONCE);
-		let page = in_time(look.tx.keys(ConnectionDoc::NAME, &here)).await?;
+		let page = in_time(look.keys(ConnectionDoc::NAME, &here)).await?;
 		drop(look);
 		page.iter().for_each(|key| start(app, sender, key));
 		if page.len() < AT_ONCE {
@@ -429,16 +418,6 @@ async fn push(app: &Shared, sender: &Sender, workspace: &str) -> Result<(), Faul
 		}
 		after = page.into_iter().last();
 	}
-}
-
-/// Stored batches whose next attempt is due. Each one that starts is not due any more, so the next look finds
-/// others.
-async fn again(app: &Shared, sender: &Sender) -> Result<(), Fault> {
-	let mut look = Cx::begin(app, None).await?;
-	let due = own(app, Query::default().at_most("retry", look.now_ms())).limit(AT_ONCE);
-	let due = in_time(look.tx.keys(ConnectionDoc::NAME, &due)).await?;
-	due.iter().for_each(|key| start(app, sender, key));
-	Ok(())
 }
 
 async fn watch_missed(app: Shared, sender: Sender) {
@@ -456,11 +435,12 @@ async fn watch_missed(app: Shared, sender: Sender) {
 async fn missed(app: &Shared, sender: &Sender) -> Result<(), Fault> {
 	let mut after = None;
 	loop {
-		let mut look = Cx::begin(app, None).await?;
+		let mut look = app.store.look().await?;
 		let open = own(app, Query::default().is("open", 1).without("retry")).after(after).limit(AT_ONCE);
-		let page: Vec<ConnectionDoc> = in_time(look.tx.find(open)).await?;
+		let page: Vec<ConnectionDoc> = in_time(look.find(open)).await?;
 		let workspaces = page.iter().map(|doc| doc.connection.workspace_id.to_string()).collect();
-		let workspaces: Vec<WorkspaceDoc> = in_time(look.tx.find(Query::default().among(workspaces))).await?;
+		// After the connections, so that no event is missed that they do not know.
+		let workspaces: Vec<WorkspaceDoc> = in_time(look.find(Query::default().among(workspaces))).await?;
 		drop(look);
 		let last: HashMap<_, _> =
 			workspaces.iter().map(|doc| (&doc.workspace.id, Sequence::new(doc.sequence))).collect();

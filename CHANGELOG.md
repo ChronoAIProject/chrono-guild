@@ -4,7 +4,9 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 ## Unreleased
 
-Nothing yet.
+**For whoever runs Guild**
+
+- An idle replica asks MongoDB for much less. It knows when the next work is due, and a commit or a signal from Valkey tells it what is due earlier. [Operations](docs/operations.md#several-replicas) says what happens when a signal is lost
 
 ## 1.0.0-draft.5
 

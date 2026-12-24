@@ -40,12 +40,21 @@ pub async fn watch_old_documents(app: Shared) {
 	}
 }
 
+/// Most often there is none, and then no transaction has to begin.
+async fn has_old<D: Doc>(app: &Shared, version: i64) -> Result<bool, Fault> {
+	let old = Query::default().before(INDEX_VERSION, version).limit(1);
+	Ok(!app.store.look().await?.keys(D::NAME, &old).await?.is_empty())
+}
+
 async fn all_items(app: &Shared) -> Result<(), Fault> {
 	while in_time(some_items(app)).await? == AT_ONCE {}
 	Ok(())
 }
 
 async fn some_items(app: &Shared) -> Result<usize, Fault> {
+	if !has_old::<ItemDoc>(app, ITEMS_VERSION).await? {
+		return Ok(0);
+	}
 	let mut tx = app.store.begin().await?;
 	let mut old: Vec<ItemDoc> = tx.find(Query::default().before(INDEX_VERSION, ITEMS_VERSION).limit(AT_ONCE)).await?;
 	for doc in &mut old {
@@ -65,6 +74,9 @@ async fn all_events(app: &Shared) -> Result<(), Fault> {
 }
 
 async fn some_events(app: &Shared) -> Result<usize, Fault> {
+	if !has_old::<EventDoc>(app, EVENTS_VERSION).await? {
+		return Ok(0);
+	}
 	let mut tx = app.store.begin().await?;
 	let old: Vec<EventDoc> = tx.find(Query::default().before(INDEX_VERSION, EVENTS_VERSION).limit(AT_ONCE)).await?;
 	// All at once, so that the look at each event finds them read.
@@ -89,6 +101,9 @@ async fn all<D: Doc>(app: &Shared, version: i64) -> Result<(), Fault> {
 /// Writes each document as it is, which computes its search fields again. If someone changes one
 /// meanwhile, the commit fails and the next look finds what is left.
 async fn some<D: Doc>(app: &Shared, version: i64) -> Result<usize, Fault> {
+	if !has_old::<D>(app, version).await? {
+		return Ok(0);
+	}
 	let mut tx = app.store.begin().await?;
 	let old: Vec<D> = tx.find(Query::default().before(INDEX_VERSION, version).limit(AT_ONCE)).await?;
 	for doc in &old {

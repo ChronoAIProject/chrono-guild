@@ -512,7 +512,7 @@ pub async fn watch(app: Shared) {
 			_ = tick.tick() => {}
 			() = drained(&mut draining) => return,
 		}
-		let known = in_time(async { Cx::begin(&app, None).await?.tx.get::<DirectoryDoc>(DirectoryDoc::KEY).await });
+		let known = in_time(async { app.store.look().await?.get::<DirectoryDoc>(DirectoryDoc::KEY).await });
 		match known.await {
 			Ok(Some(_)) => {
 				tracing::info!("organization workspaces follow NyxID");

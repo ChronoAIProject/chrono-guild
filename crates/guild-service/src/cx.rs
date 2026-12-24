@@ -25,8 +25,10 @@ use crate::{
 	agreement::{self, Ended},
 	app::Shared,
 	auth::{Called, Caller, Named, Profile},
+	background::elsewhere,
 	boxed::boxed,
 	docs::*,
+	due::Timed,
 	events::about,
 	fault::{Fault, not_found, refuse},
 	memberships::{self, Check, Held, Missing, Source, can_work, highest},
@@ -230,7 +232,18 @@ impl<'a> Cx<'a> {
 			self.app.agreement.before_end(seen, &ended).await?;
 		}
 		let wrote = self.tx.wrote();
-		self.tx.commit().await?;
+		// Whoever has the workspace's share hears of the commit, and looks by itself.
+		let here = |(key, at): (&str, i64)| (!elsewhere(self.app, workspace_of(key))).then_some(at);
+		let due = Timed::ALL.map(|timed| {
+			let (kind, field) = timed.field();
+			(timed, self.tx.written(kind, field).filter_map(here).min())
+		});
+		let stored = self.tx.commit().await;
+		// Also if it failed, since it can be stored although the answer got lost.
+		due.into_iter()
+			.filter_map(|(timed, at)| Some((timed, at?)))
+			.for_each(|(timed, at)| self.app.due.expect(timed, at));
+		stored?;
 		self.app.feeds.stored(self.events);
 		if let Some(workspace) = self.workspace.filter(|_| wrote) {
 			self.app.wakes.add(workspace.workspace.id.as_str());
@@ -861,8 +874,7 @@ mod tests {
 		id
 	}
 
-	#[tokio::test]
-	async fn ids_sort_in_the_order_of_the_changes() {
+	async fn with_workspace() -> (Shared, WorkspaceId) {
 		let keys = Keys::local(&random(), false, Arc::default());
 		let app = Arc::new(App::new(Store::memory(), Identity::Nobody, keys, PushPolicy::Local));
 		let mut cx = Cx::begin(&app, None).await.unwrap();
@@ -874,10 +886,31 @@ mod tests {
 		});
 		cx.new_workspace(serde_json::from_value(workspace).unwrap());
 		cx.commit().await.unwrap();
+		(app, id)
+	}
+
+	#[tokio::test]
+	async fn ids_sort_in_the_order_of_the_changes() {
+		let (app, id) = with_workspace().await;
 		let mut ids = vec![];
 		for off_ms in [0, 0, 0, 2_000, 0, -2_000, 1_000, 0] {
 			ids.push(make(&app, id.as_str(), off_ms).await);
 		}
 		assert!(ids.is_sorted(), "{ids:?}");
+	}
+
+	#[tokio::test]
+	async fn a_commit_brings_the_next_look_forward() {
+		let (app, workspace_id) = with_workspace().await;
+		let mut cx = Cx::begin(&app, None).await.unwrap();
+		let now = cx.now_ms();
+		let looks = || [Timed::Queue, Timed::Lease].map(|timed| app.due.take(timed, now));
+		assert_eq!(looks(), [true, true], "nobody has looked yet");
+		assert_eq!(looks(), [false, false]);
+		cx.load_workspace(workspace_id.as_str()).await.unwrap();
+		let of = "somebody".to_owned();
+		cx.tx.put(&crate::queues::QueueDoc { workspace_id, of, after: None, gone: None }).await.unwrap();
+		cx.commit().await.unwrap();
+		assert_eq!(looks(), [true, false], "a queue waits, and no lease");
 	}
 }

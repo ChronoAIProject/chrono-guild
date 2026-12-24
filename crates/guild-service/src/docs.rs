@@ -73,6 +73,11 @@ pub fn within(workspace: &WorkspaceId, rest: impl std::fmt::Display) -> String {
 	format!("{workspace}/{rest}")
 }
 
+/// The other way round.
+pub fn workspace_of(key: &str) -> &str {
+	key.split_once('/').map_or(key, |(workspace, _)| workspace)
+}
+
 pub fn word(value: impl Serialize) -> String {
 	match serde_json::to_value(value) {
 		Ok(Value::String(text)) => text,

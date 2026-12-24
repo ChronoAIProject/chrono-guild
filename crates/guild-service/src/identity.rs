@@ -18,7 +18,7 @@ use crate::{
 	docs::{ClearDoc, SessionDoc},
 	fault::{Fault, refuse},
 	org::forbidden,
-	store::Query,
+	store::{Doc, Query},
 };
 
 pub async fn receive_identity_event(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -122,15 +122,18 @@ async fn clears(
 	nyxid: &crate::nyxid::NyxId,
 	seen: &mut std::collections::BTreeSet<String>,
 ) -> Result<(), Fault> {
-	let mut look = Cx::begin(app, None).await?;
-	let recent = look.tx.find::<ClearDoc>(Query::default().at_most("recent", RECENT_MS - look.now_ms())).await?;
-	drop(look);
+	let mut look = app.store.look().await?;
+	let now = jiff::Timestamp::now().as_millisecond();
+	let recent = look.find::<ClearDoc>(Query::default().at_most("recent", RECENT_MS - now)).await?;
 	// Keys are in the memory of each replica. While Valkey is down, only this tells it to drop them.
 	let keys: std::collections::BTreeSet<String> = recent.into_iter().map(|doc| doc.key).collect();
 	if !keys.is_subset(seen) {
 		nyxid.forget_keys();
 	}
 	*seen = keys;
+	if look.keys(ClearDoc::NAME, &Query::default().is("unfinished", 1).limit(1)).await?.is_empty() {
+		return Ok(());
+	}
 	while clear_some(app, nyxid).await? {}
 	Ok(())
 }

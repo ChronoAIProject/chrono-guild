@@ -90,7 +90,7 @@ pub async fn seal_all(app: &Shared, provider: &str, keys: Vec<String>, since_ms:
 }
 
 async fn read(app: &Shared) -> Result<Option<SealingDoc>, Fault> {
-	in_time(async { app.store.begin().await?.get(SealingDoc::KEY).await }).await
+	in_time(async { app.store.look().await?.get(SealingDoc::KEY).await }).await
 }
 
 impl EachKind for Pass<'_> {

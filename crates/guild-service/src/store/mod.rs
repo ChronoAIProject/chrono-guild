@@ -6,6 +6,7 @@ mod mongo;
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
+	ops::{Deref, DerefMut},
 	sync::Arc,
 };
 
@@ -179,6 +180,25 @@ struct Row {
 	body: String,
 }
 
+/// Reads alone, without a transaction, so none has to be ended. It sees only what most of the database has.
+/// Whoever acts on it checks it again in the transaction that acts.
+pub struct Look(Tx);
+
+impl Deref for Look {
+	type Target = Tx;
+
+	fn deref(&self) -> &Tx {
+		&self.0
+	}
+}
+
+/// It cannot commit, because that takes the [`Tx`] itself.
+impl DerefMut for Look {
+	fn deref_mut(&mut self) -> &mut Tx {
+		&mut self.0
+	}
+}
+
 /// The kind and the key of a document.
 pub type Key = (&'static str, String);
 
@@ -197,6 +217,14 @@ impl Row {
 			Term::Without(field) => values(field).next().is_none(),
 			Term::Before(field, first) => !values(field).any(|v| matches!(v, Scalar::Int(i) if i >= first)),
 		}
+	}
+
+	fn number(&self, field: &'static str) -> Option<i64> {
+		let numbers = self.index.iter().filter_map(|(name, value)| match value {
+			Scalar::Int(number) if *name == field => Some(*number),
+			_ => None,
+		});
+		numbers.min()
 	}
 }
 
@@ -242,6 +270,13 @@ impl Store {
 			Self::Memory(store) => Backend::Memory(store.begin().await),
 			Self::Mongo(store) => Backend::Mongo(Box::new(store.begin().await?)),
 		}))
+	}
+
+	pub async fn look(&self) -> Result<Look, Fault> {
+		Ok(Look(Tx::on(match self {
+			Self::Memory(store) => Backend::Memory(store.begin().await),
+			Self::Mongo(store) => Backend::Mongo(Box::new(store.look().await?)),
+		})))
 	}
 
 	/// Takes stored documents before anything else. Everyone who writes one then has to wait, so a
@@ -342,6 +377,26 @@ impl Tx {
 			Backend::Memory(tx) => Ok(tx.find(kind, query).into_iter().map(|(key, _)| key).collect()),
 			Backend::Mongo(tx) => tx.keys(kind, query).await,
 		}
+	}
+
+	/// The stored documents with the smallest numbers in this field, as many as the query allows. Returns their
+	/// keys and those numbers in order.
+	pub async fn first_by(
+		&mut self,
+		kind: &str,
+		field: &'static str,
+		query: &Query,
+	) -> Result<Vec<(String, i64)>, Fault> {
+		match &mut self.backend {
+			Backend::Memory(tx) => Ok(tx.first_by(kind, field, query)),
+			Backend::Mongo(tx) => tx.first_by(kind, field, query).await,
+		}
+	}
+
+	/// The numbers in this field of what this transaction wrote, each with its key.
+	pub fn written(&self, kind: &str, field: &'static str) -> impl Iterator<Item = (&str, i64)> {
+		let rows = self.written.get(kind).into_iter().flatten();
+		rows.filter_map(move |(key, row)| Some((&**key, row.as_ref()?.number(field)?)))
 	}
 
 	/// How many are stored, without what this transaction wrote.

@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
 	app::Shared,
-	background::{in_time, own, report},
 	cx::Cx,
 	docs::*,
 	fault::Fault,
@@ -95,22 +94,13 @@ impl Cx<'_> {
 	}
 }
 
-pub async fn go_on(app: &Shared) -> Result<(), Fault> {
-	let mut look = Cx::begin(app, None).await?;
-	let due: Vec<QueueDoc> = in_time(look.tx.find(own(app, Query::default().is("due", 1)).limit(AT_ONCE))).await?;
-	drop(look);
-	for seen in due {
-		report("queue", in_time(step(app, &seen)).await);
-	}
-	Ok(())
-}
-
-async fn step(app: &Shared, seen: &QueueDoc) -> Result<(), Fault> {
-	let _turn = app.turns.take(seen.workspace_id.as_str()).await;
+/// Does the next part of a queue.
+pub async fn go_on(app: &Shared, key: &str) -> Result<(), Fault> {
+	let _turn = app.turns.take(workspace_of(key)).await;
 	let mut cx = Cx::begin(app, None).await?;
-	cx.load_workspace(seen.workspace_id.as_str()).await?;
-	let Some(rest) = cx.tx.get::<QueueDoc>(&seen.key()).await? else { return Ok(()) };
-	cx.tx.delete::<QueueDoc>(&seen.key());
+	cx.load_workspace(workspace_of(key)).await?;
+	let Some(rest) = cx.tx.get::<QueueDoc>(key).await? else { return Ok(()) };
+	cx.tx.delete::<QueueDoc>(key);
 	match &rest.gone {
 		Some(why) if cx.is_gone(&rest.of).await? => cx.empty_queue_of(&rest.of, why).await?,
 		Some(_) => cx.recheck_queue_of(&rest.of).await?,

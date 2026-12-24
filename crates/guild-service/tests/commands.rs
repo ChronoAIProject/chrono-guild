@@ -1,13 +1,17 @@
-//! How often one write asks the database. The commands of a transaction go one after the other, so each of
-//! them makes the caller wait for the way to the database and back.
+//! How often Guild asks the database. The commands of a transaction go one after the other, so each of them makes
+//! the caller wait for the way to the database and back. What a replica asks for by itself adds up over the day.
 
 mod support;
+
+use std::{collections::BTreeMap, time::Duration};
 
 use guild_client::{
 	Held,
 	contract::{runtime::Delivery, work::*},
 };
+use guild_valkey::{Settings, Shards, Valkey};
 use support::*;
+use tokio::time::Instant;
 
 /// What the transaction asked for that stored the answer to the last request.
 fn asked(line: &Line) -> Outcome<Vec<String>> {
@@ -43,5 +47,65 @@ async fn a_write_asks_the_database_only_as_often_as_it_must() -> Outcome {
 		let least = rounds.iter().map(|round| &round[n]).min_by_key(|asked| asked.len()).ok_or("no round")?;
 		assert_eq!(least.len(), most, "a {name} asks for {least:#?}");
 	}
+	guild.clean().await
+}
+
+/// Work that waits for a time is looked for rarely and without a transaction, because a commit or a signal
+/// brings the next look forward.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_replica_asks_little() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
+	let item = office.assign(0).await?;
+	office.worker(0).claim_work_item(&office.workspace.id, &item.id, &claim(None), &random()).await?;
+	tokio::time::sleep(Duration::from_secs(6)).await;
+	line.heard();
+	tokio::time::sleep(Duration::from_secs(12)).await;
+	let heard = line.heard();
+	// Each kind of such work has a search field with the time, or with a mark that something waits.
+	for field in ["lease", "wake", "late", "due", "sweep", "fire", "retry"] {
+		let looks: Vec<_> = heard.iter().filter(|asked| asked.what.starts_with("find") && asked.names(field)).collect();
+		assert!(!looks.is_empty(), "a signal can get lost, and nobody looks for {field}");
+		assert!(looks.len() <= 6, "{} looks for {field}", looks.len());
+		assert!(looks.iter().all(|asked| asked.transaction.is_none()), "a transaction only to look for {field}");
+	}
+	let mut counts = BTreeMap::<_, usize>::new();
+	heard.iter().for_each(|asked| *counts.entry((&asked.what, asked.transaction.is_some())).or_default() += 1);
+	println!("{} commands: {counts:#?}", heard.len());
+	assert!(heard.len() <= 170, "{} commands: {counts:#?}", heard.len());
+	guild.clean().await
+}
+
+/// Another replica stored something that may be due soon. This one hears of it, and looks long before it would
+/// look by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signal_brings_the_next_look_forward() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let valkey = Valkey::new(Settings {
+		address: format!("rediss://localhost:{}", valkey_port()),
+		user: Some("guild".into()),
+		password: Some("development".into()),
+		authority: Some(std::fs::read_to_string(format!("{TLS}/ca.crt"))?),
+		environment: guild.database.clone(),
+	})?;
+	valkey.connect(Duration::from_secs(10)).await.map_err(|_| "Valkey is down")?;
+	let other = Shards::new(Some(valkey), "other".into());
+	let started = Instant::now();
+	for _ in 0..4 {
+		tokio::time::sleep(Duration::from_millis(500)).await;
+		line.heard();
+		other.tell("wsp_1").await.map_err(|_| "Valkey is down")?;
+		until("the replica looks", 10, async || {
+			Ok(line.heard().iter().any(|asked| asked.names("lease")).then_some(()))
+		})
+		.await?;
+	}
+	// By itself it looks every 5 seconds.
+	assert!(started.elapsed() < Duration::from_secs(9), "4 looks took {:?}", started.elapsed());
 	guild.clean().await
 }

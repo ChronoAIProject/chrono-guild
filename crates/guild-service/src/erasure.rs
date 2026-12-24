@@ -37,7 +37,9 @@ use crate::{
 /// Stands before the member id in the place of a subject. No sign-in gives such a subject.
 pub const ERASED: &str = "erased:";
 const GONE: &str = "Erased";
+/// While an erasure is open.
 const LOOK: Duration = Duration::from_secs(1);
+const LOOK_FOR_NEW: Duration = Duration::from_secs(5);
 /// After a step that failed.
 const REST: Duration = Duration::from_secs(10);
 /// What Guild remembers of a sign-in ends by itself before this, also if nobody could clear it.
@@ -346,21 +348,22 @@ pub async fn watch(app: Shared) {
 			outcome = look_at_all(&app) => outcome,
 			() = drained(&mut draining) => return,
 		};
-		if outcome.is_err() {
-			look.reset_after(REST);
+		match outcome {
+			Ok(0) => look.reset_after(LOOK_FOR_NEW),
+			Ok(_) => {}
+			Err(_) => look.reset_after(REST),
 		}
-		report("erasure", outcome);
+		report("erasure", outcome.map(drop));
 	}
 }
 
-async fn look_at_all(app: &Shared) -> Result<(), Fault> {
-	let unfinished = in_time(async {
-		let mut tx = app.store.begin().await?;
-		tx.find::<ErasureDoc>(Query::default().is("unfinished", 1)).await
-	});
+/// Returns how many are open.
+async fn look_at_all(app: &Shared) -> Result<usize, Fault> {
+	let unfinished =
+		in_time(async { app.store.look().await?.find::<ErasureDoc>(Query::default().is("unfinished", 1)).await });
 	let unfinished = unfinished.await?;
 	metrics::gauge!("guild_erasures_open").set(unfinished.len() as f64);
-	let mut outcome = Ok(());
+	let mut outcome = Ok(unfinished.len());
 	for doc in unfinished {
 		if elsewhere(app, doc.erasure.workspace_id.as_str()) || doc.looked && !is_settled(app, &doc.erasure) {
 			continue;

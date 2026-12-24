@@ -13,6 +13,7 @@ mod clock;
 mod costs;
 mod cx;
 mod docs;
+mod due;
 pub mod erasure;
 mod events;
 mod fault;

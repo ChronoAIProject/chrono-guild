@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::{
 	app::Shared,
-	background::{in_time, own, report},
+	background::in_time,
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
@@ -36,7 +36,6 @@ const MOST: usize = 200;
 /// A firing that is no later than this counts as on time. The next one cannot be due before.
 const ON_TIME_MS: i64 = 300_000;
 const LONGEST_HOOK_ID: usize = 255;
-const AT_ONCE: usize = 100;
 
 fn schedule_of(source: &TriggerSource, now: Moment) -> Result<Option<Schedule>, Fault> {
 	match source {
@@ -404,26 +403,15 @@ pub async fn receive_hook(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Reply::json(200, &firing)
 }
 
-/// Fires every schedule whose time has come.
-pub async fn schedules(app: &Shared) -> Result<(), Fault> {
-	let mut look = Cx::begin(app, None).await?;
-	let due = own(app, Query::default().at_most("fire", look.now_ms())).limit(AT_ONCE);
-	let due: Vec<TriggerDoc> = in_time(look.tx.find(due)).await?;
-	drop(look);
-	for doc in due {
-		report("schedule", one(app, &doc).await);
-	}
-	Ok(())
-}
-
-async fn one(app: &Shared, seen: &TriggerDoc) -> Result<(), Fault> {
+/// Fires a schedule that is due.
+pub async fn fire(app: &Shared, key: &str) -> Result<(), Fault> {
 	let mut rounds = Rounds::default();
 	loop {
 		let once = async {
-			let _turn = app.turns.take(seen.workspace_id.as_str()).await;
+			let _turn = app.turns.take(workspace_of(key)).await;
 			let mut cx = Cx::begin(app, None).await?;
-			cx.load_workspace(seen.workspace_id.as_str()).await?;
-			if let Some(doc) = cx.tx.get::<TriggerDoc>(&seen.key()).await? {
+			cx.load_workspace(workspace_of(key)).await?;
+			if let Some(doc) = cx.tx.get::<TriggerDoc>(key).await? {
 				cx.fire_schedule(doc).await?;
 			}
 			cx.commit().await

@@ -80,8 +80,8 @@ async fn look_at(app: &Shared, due: &BTreeSet<u8>) -> Looked {
 	let mut last: Option<String> = None;
 	loop {
 		let next = async {
-			let mut tx = app.store.begin().await?;
-			tx.find::<WorkspaceDoc>(Query::default().after(last.clone()).limit(AT_ONCE)).await
+			let mut look = app.store.look().await?;
+			look.find::<WorkspaceDoc>(Query::default().after(last.clone()).limit(AT_ONCE)).await
 		};
 		let workspaces = match in_time(next).await {
 			Ok(workspaces) => workspaces,
