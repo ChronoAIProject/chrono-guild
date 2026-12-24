@@ -4,7 +4,33 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 ## Unreleased
 
-The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRuntime` and `listConnections`. Nothing that you built against has changed.
+Nothing yet.
+
+## 1.0.0-draft.3
+
+This draft has 108 operations, where draft.2 had 90, and Guild itself serves all of them. No operation, type or field was removed. Two fields that were always there can now be absent. The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRuntime` and `listConnections`.
+
+**What you must change**
+
+- **`work_item_id` can be absent in an `Ask` and in every ask event.** These events are `ask.created`, `ask.answered`, `ask.escalated` and `ask.canceled`. draft.2 always had the field. It is absent for a question to the coordinator, which is about the whole workspace and about no work item. Accept an ask without it before anyone uses `askCoordinator`, because a strict parser fails on the whole page or batch. Do not put a placeholder in its place. `listAsks` returns such asks only with `to_coordinator`. In Rust the field is now `Option<WorkItemId>`
+- **`spend_micros` can be absent in the `usage` of a work item, a run and an event.** Only owners, admins, whoever owns the agents that caused the spend, and the runtime of these agents see it. Show an absent value as unknown, never as 0. In Rust these fields have the new type `Used`
+- **Send `spend_micros` as 0 if your run or ask has a `spend_reporter`.** A trusted service then reports the spend, and any other value is refused with `invalid_request`. No workspace has one until an admin names it
+- **Read `assignee` in the answer to a `routing` ask as an assignee.** It can have the type `department`, where it was only `agent` or `member`. It appears only in a workspace with a coordinator. In Rust the field is now an `Assignee`
+- **Take guidance under its work item.** `takeGuidance` is now `POST /v1/workspaces/{workspace_id}/work-items/{work_item_id}/guidance/{guidance_id}/take`. It takes `Acting-Run` instead of `Fencing-Token`
+- **Name an agent as the leader of a department.** `createDepartment` and `updateDepartment` refuse a person. A person who leads one already can stay
+- **Start work only after `201`.** The Rust client returns `Error::Status` when `claimWorkItem` answers with any other success
+- **Be ready for `410` with `events_gone`** from `listEvents`, `streamEvents` and `seekConnection`. Events are deleted after a year. In Rust, `Heard` has the new value `ReadAgain`
+- **Stop a run when a refusal has `run_ended`.** A limit alone no longer means that the run is over. In Rust, `Error::ends_run` reads it
+- **Rust only.** `CreateWorkspace` has the new field `organization_access`, and `CreateWorkItem` has `creator_ref` and `follows_id`. A value that you build field by field needs them. Build a `PutConnection` with `PutConnection::new(scopes)`
+
+**What acts differently**
+
+- Narrower `access` or another owner of an agent takes away its work that is no longer allowed
+- Only an owner can archive a workspace or use it again
+- The address of a `push` runtime is shown in full only to its owner and its principal
+- Requests, workspaces, runtimes, runs and spend have limits for each person and for the deployment. `limit` names the one that was reached
+
+**Every change**
 
 - The Rust client takes only the status that the contract declares as a success. `claimWorkItem` with any 2xx other than `201` is now `Error::Status`, so do not start work on it
 - `Secret` overwrites its key when it is dropped

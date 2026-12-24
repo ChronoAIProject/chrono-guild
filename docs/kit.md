@@ -56,7 +56,7 @@ Claims, leases, fences, idempotency keys, limits, decisions, tenant checks, sign
 
 ```toml
 [dependencies]
-guild-client = { git = "https://github.com/ChronoAIProject/chrono-guild", tag = "v1.0.0-draft.2" }
+guild-client = { git = "https://github.com/ChronoAIProject/chrono-guild", tag = "v1.0.0-draft.3" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 ```
 
