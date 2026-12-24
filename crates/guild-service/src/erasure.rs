@@ -129,7 +129,7 @@ pub async fn find_person_records(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.target = Some(wanted.subject.clone());
 	}
 	let mut pages = Pages::new(of(&wanted.subject), wanted.limit, wanted.cursor)?;
-	while let Some(MemberDoc { workspace_id, member }) = pages.next(cx).await? {
+	while let Some(MemberDoc { workspace_id, member, .. }) = pages.next(cx).await? {
 		let owner = cx.owner_of(&workspace_id).await?;
 		let needs = need(&owner, &member, &others(cx, &workspace_id, &member.id).await?);
 		pages.add(PersonRecord { workspace_id, member_id: member.id, active: member.active, needs });
@@ -319,7 +319,7 @@ async fn forget_member(cx: &mut Cx<'_>, mut doc: MemberDoc) -> Result<(), Fault>
 	}
 	cx.tx.delete::<MemberDoc>(&doc.key());
 	let subject = std::mem::replace(&mut doc.member.subject, nobody.clone());
-	doc.member.display_name = "Erased person".into();
+	(doc.member.display_name, doc.named_ms) = ("Erased person".into(), None);
 	doc.member.revision = next(doc.member.revision);
 	cx.tx.put(&doc).await?;
 	member_changed(cx, &doc.member, &["subject", "display_name"]).await?;

@@ -27,7 +27,7 @@ use tokio::sync::{MutexGuard, RwLockWriteGuard};
 use crate::{
 	app::Shared,
 	asks,
-	auth::Caller,
+	auth::{Called, Caller},
 	bills, board,
 	boxed::boxed,
 	cx::{Call, Cx, Reply, Who},
@@ -360,7 +360,7 @@ async fn run(
 	let caller = match operation.access {
 		Access::Public | Access::Signed => Caller {
 			subject: String::new(),
-			name: None,
+			name: Called::Nothing,
 			person_present: false,
 			operator: false,
 			product: false,
@@ -369,10 +369,9 @@ async fn run(
 		},
 		_ => {
 			// `getMe` says whether a person is signed in, and only a fresh answer from NyxID shows that.
-			let name = board::sign_in_by_cookie(app, &mut headers, operation.method != Method::Get).await?;
+			board::sign_in_by_cookie(app, &mut headers, operation.method != Method::Get).await?;
 			let fresh = operation.method != Method::Get || operation.person || operation.id == "getMe";
-			let caller = app.identity.verify(&headers, fresh).await?;
-			Caller { name: name.or(caller.name), ..caller }
+			app.identity.verify(&headers, fresh).await?
 		}
 	};
 	if !matches!(operation.access, Access::Public | Access::Signed) {
@@ -396,6 +395,7 @@ async fn run(
 		headers,
 		body,
 		caller,
+		asked_name: Default::default(),
 		profile,
 		received,
 		counted: Default::default(),
@@ -527,7 +527,10 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 				learn(app, Some(call), &checks).await?;
 			}
 			Err(Fault::People(people)) if Instant::now() < gives_up => learn_people(app, &people).await?,
-			Err(Fault::Membership(_) | Fault::People(_)) => return Err(Missing::Silent.into()),
+			Err(Fault::Name) if call.asked_name.get().is_none() => {
+				let _ = call.asked_name.set(app.identity.name(&call.headers, &call.caller.subject).await);
+			}
+			Err(Fault::Membership(_) | Fault::People(_) | Fault::Name) => return Err(Missing::Silent.into()),
 			Err(Fault::Conflict) => return Err(unavailable("Too many changes happened at once. Try again.")),
 			Err(Fault::Unreachable) => return Err(Fault::Unreachable),
 			Err(fault) => {
@@ -841,7 +844,7 @@ fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
 		let refusal = match fault {
 			Fault::Refused(refusal) => refusal,
 			Fault::Unreachable => refused(ErrorCode::Unavailable, "The database does not answer."),
-			Fault::Membership(_) | Fault::People(_) => {
+			Fault::Membership(_) | Fault::People(_) | Fault::Name => {
 				refused(ErrorCode::IdentityUnavailable, "NyxID did not say who belongs here.")
 			}
 			Fault::Limited { limit, why, .. } => {

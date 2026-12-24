@@ -50,7 +50,7 @@ Steps marked **core** make the first integration. A NyxBot can then take work, f
 ### As the identity provider
 
 14. **Register Guild as a service (core)** with its own audience, and as an OAuth client for the web board and the runner. **Q8**
-15. **Register Guild as a confidential OAuth client (core)** so that it can call `POST /oauth/introspect`. The endpoint exists. Guild uses it to check tokens, and asks again without any cache for each operation that needs a person.
+15. **Register Guild as a confidential OAuth client (core)** so that it can call `POST /oauth/introspect`. The endpoint exists. Guild uses it to check tokens, and asks again without any cache for each operation that needs a person. For a token with the scope `profile`, the answer also has the `name` that the person has set. Guild shows it to the others in a workspace, as [Security](../security.md#what-a-person-is-called) says. The name is not in the token, because a token goes to every service that the person uses.
 16. **Send an event when access is withdrawn (core).** See the next section.
 17. **Let Guild read organization membership, and whether a person can still sign in.** See [Organization membership](#organization-membership).
 18. **Say who made a request, down to the agent (core for lasting identity).** Turn on `identity_include_principal` for Guild's service. See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself).

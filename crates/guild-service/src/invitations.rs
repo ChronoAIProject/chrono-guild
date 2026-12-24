@@ -185,8 +185,6 @@ pub async fn accept_invitation(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	cx.room_here::<MemberDoc>(StopReason::MembersPerWorkspace).await?;
 	cx.tx.delete::<InvitationDoc>(&link.key());
-	let known = existing.as_ref().map(|doc| doc.member.display_name.clone());
-	let display_name = caller.name.clone().or(known).unwrap_or_else(|| caller.subject.clone());
-	let member = seat(cx, existing, caller.subject.clone(), PutMember { display_name, role }).await?;
+	let member = seat(cx, existing, caller.subject.clone(), role, None).await?;
 	Reply::json(200, &member)
 }

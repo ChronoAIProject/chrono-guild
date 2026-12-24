@@ -35,13 +35,18 @@ The web board sends no token. It sends the cookie of a session, and Guild adds t
 
 ### What a person is called
 
-Guild needs a `display_name` when someone enters a workspace themselves. It takes the first of these that there is.
+Each member has a `display_name`. It is only for people to read and gives no right. It comes from NyxID or from an admin.
 
-1. The name in the session of the web board. Guild asked NyxID for it at the sign-in
-2. The optional claim `name` in the access token, for a product that signs people in itself. It counts only if the token passed the checks above, its client is marked as being for people, and it has none of `delegated`, `act` and `sa`
-3. The name that they had in this workspace before, or else the subject id
+- **NyxID says it.** Its answer about an access token has the `name` of the person if the token has the scope `profile` and the person has set a name. Guild takes it only if the token's client is marked as being for people, and the token has none of `delegated`, `act` and `sa`. A name from NyxID follows NyxID. When the person changes it there, Guild learns the new one from the next answer about one of their tokens. It then stores the name and sends `member.updated`
+- **An admin chooses it** with `putMember`. Such a name stays until an admin chooses another. An admin who sends the name that is already there chooses nothing, so a change of the role alone leaves the name with NyxID. An admin who sends the subject id gives the name back to NyxID
 
-Guild removes spaces at both ends and keeps the first 100 characters. A name that is empty or not text counts as missing, and the request goes on. A name in a header, in an assertion or in the token of any other client or service account never counts. The name is only for people to read. It gives no right, and someone who is in the workspace already keeps their name when a token says another one.
+A person without a name is listed by their subject id, and gets their name the next time they come in. If NyxID says no name, the one that is there stays.
+
+Guild removes spaces at both ends and keeps the first 100 characters. A name that is empty or not text counts as missing, and the request goes on. A name in a token, a header or an assertion never counts.
+
+Guild keeps no name in its cache. For most requests it takes a recent answer of NyxID from there and learns no name. Only when such a request brings someone into a workspace, Guild asks NyxID once more. If NyxID does not answer then, they come in without a name.
+
+After [an erasure](#erase-a-person), no request brings the name back into the record of the erased person.
 
 ### What proves that a person is there
 

@@ -211,58 +211,6 @@ async fn people_enter_and_act_by_their_role_in_the_organization() -> Outcome {
 	setup.clean().await
 }
 
-/// A product that signs people in itself sends no cookie of the web board.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_token_of_a_client_for_people_can_say_the_name() -> Outcome {
-	let setup = Setup::new(1).await?;
-	let (id, nyxid) = (&setup.workspace.id, &setup.nyxid);
-	let enter = async |who: &str, claims: serde_json::Value| -> Outcome<String> {
-		nyxid.set_role(ORG, who, Some("member"));
-		let person = client(&setup.guild.url, &nyxid.sign(&claims));
-		person.get_workspace(id).await?;
-		let members = person.list_members(id, &PageQuery::default()).await?.items;
-		Ok(members.into_iter().find(|one| one.subject == who).expect("they entered").display_name)
-	};
-	let named = |client: &str, who: &str, name: serde_json::Value| {
-		let mut claims = NyxId::claims(Some(client), who);
-		claims["name"] = name;
-		claims
-	};
-	assert_eq!(enter("kim", named("board", "kim", json!("  Kim Müller "))).await?, "Kim Müller");
-	assert_eq!(enter("kim", named("board", "kim", json!("Other"))).await?, "Kim Müller", "it stays");
-	assert_eq!(enter("long", named("board", "long", json!("é".repeat(101)))).await?, "é".repeat(100));
-	assert_eq!(enter("none", NyxId::claims(Some("board"), "none")).await?, "none");
-	for (n, bad) in
-		[json!(""), json!(" \n\t "), json!(7), json!(null), json!(["Kim"]), json!({ "a": 1 })].into_iter().enumerate()
-	{
-		let who = format!("bad-{n}");
-		assert_eq!(enter(&who, named("board", &who, bad)).await?, who);
-	}
-
-	// The runner's client counts here, but it is not only for people.
-	assert_eq!(enter("ron", named("runner", "ron", json!("Ron"))).await?, "ron");
-	for (n, mark) in [("delegated", json!(true)), ("act", json!({ "sub": "other" }))].into_iter().enumerate() {
-		let who = format!("lent-{n}");
-		let mut claims = named("board", &who, json!("Lent"));
-		claims[mark.0] = mark.1;
-		assert_eq!(enter(&who, claims).await?, who);
-	}
-	let mut account = named("board", "robot", json!("Robot"));
-	account["sa"] = true.into();
-	assert_eq!(enter("robot", account).await?, "robot");
-
-	// A token that NyxID no longer confirms names nobody.
-	nyxid.set_role(ORG, "gone", Some("member"));
-	nyxid.revoke("gone");
-	let gone = client(&setup.guild.url, &nyxid.sign(&named("board", "gone", json!("Gone"))));
-	assert_eq!(code(gone.get_workspace(id).await), Some(ErrorCode::Unauthenticated));
-
-	let creator = client(&setup.guild.url, &nyxid.sign(&named("board", "cleo", json!("Cleo"))));
-	let own = creator.create_workspace(&wanted(Owner::Person("cleo".into())), &random()).await?;
-	assert_eq!(creator.list_members(&own.id, &PageQuery::default()).await?.items[0].display_name, "Cleo");
-	setup.clean().await
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_changed_role_counts_at_once_with_an_event_and_within_a_minute_without() -> Outcome {
 	let setup = Setup::new(2).await?;

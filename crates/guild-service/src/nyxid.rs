@@ -18,7 +18,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use tokio::sync::{OnceCell, Semaphore};
 
 use crate::{
-	auth::{ASSERTION_HEADER, AgentKey, Caller, display_name},
+	auth::{ASSERTION_HEADER, AgentKey, Called, Caller, Named, display_name},
 	fault::{Fault, refuse},
 	memberships::Memberships,
 	vault::sha256,
@@ -110,8 +110,6 @@ struct AccessClaims {
 	relay: Option<bool>,
 	assistant_forward: Option<bool>,
 	act: Option<serde::de::IgnoredAny>,
-	/// Any value, because a wrong one must not make the token useless.
-	name: Option<serde_json::Value>,
 	/// Binds the token to a key or certificate. Guild does not check that proof, so it refuses such a token.
 	cnf: Option<serde::de::IgnoredAny>,
 }
@@ -137,10 +135,10 @@ struct AssertionClaims {
 	owner_sub: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
 	Refused,
-	Active { operator: bool },
+	Active { operator: bool, name: Called },
 }
 
 #[derive(Deserialize)]
@@ -168,6 +166,9 @@ struct Introspection {
 	/// The id of an agent key.
 	jti: Option<String>,
 	exp: Option<i64>,
+	/// Only if the client asked for `profile` and the person has set one. Any value, because a wrong one must
+	/// not make the answer useless.
+	name: Option<serde_json::Value>,
 }
 
 /// NyxID did not answer.
@@ -222,7 +223,7 @@ impl NyxId {
 		Some((status, response.bytes().await.ok()?.to_vec()))
 	}
 
-	/// What the person calls themselves, if NyxID says it now.
+	/// The same by their profile, for the web board to show who is signed in.
 	pub async fn name(&self, token: &str, subject: &str) -> Option<String> {
 		display_name(&self.profile(token, subject).await.ok()??.name?)
 	}
@@ -320,7 +321,7 @@ impl NyxId {
 			(None, None, None) | (Some("person" | "service_account"), None, _) => Ok(Caller {
 				product: self.settings.service_accounts.contains(&claims.sub),
 				subject: claims.sub,
-				name: None,
+				name: Called::Nothing,
 				person_present: false,
 				operator: false,
 				expires,
@@ -352,15 +353,14 @@ impl NyxId {
 		} else {
 			self.remembered(token, &claims, everything).await?
 		};
-		let Answer::Active { operator } = answer else {
+		let Answer::Active { operator, name } = answer else {
 			return Err(refused("NyxID says that the token no longer counts."));
 		};
 		let person_present = person && changes;
-		let name = claims.name.filter(|_| person);
 		Ok(Caller {
 			product: yes(claims.sa),
 			subject: claims.sub,
-			name: name.as_ref().and_then(serde_json::Value::as_str).and_then(display_name),
+			name: if person { name } else { Called::Nothing },
 			person_present,
 			operator: person && operator,
 			expires: Some(claims.exp),
@@ -411,13 +411,13 @@ impl NyxId {
 		match stored.as_deref() {
 			Some(value @ ("operator" | "active")) => {
 				metrics::counter!("guild_cache_requests_total", "cache" => "token", "result" => "hit").increment(1);
-				return Ok(Answer::Active { operator: value == "operator" });
+				return Ok(Answer::Active { operator: value == "operator", name: Called::Unread });
 			}
 			_ => metrics::counter!("guild_cache_requests_total", "cache" => "token", "result" => "miss").increment(1),
 		}
 		let asked = Instant::now();
 		let answer = self.ask_together(token, &claims.sub, place.generations()).await?;
-		if self.remember(answers, &place, answer, claims.exp, asked).await {
+		if self.remember(answers, &place, &answer, claims.exp, asked).await {
 			return Ok(answer);
 		}
 		// The user was cleared during the question, so the answer may be from before that.
@@ -425,14 +425,15 @@ impl NyxId {
 	}
 
 	/// Returns false if the answer must not be used.
-	async fn remember(&self, answers: &Answers, place: &Place, answer: Answer, exp: i64, asked: Instant) -> bool {
-		let Answer::Active { operator } = answer else { return true };
+	async fn remember(&self, answers: &Answers, place: &Place, answer: &Answer, exp: i64, asked: Instant) -> bool {
+		// The name stays out, because the cache holds nothing that a person wrote.
+		let Answer::Active { operator, .. } = answer else { return true };
 		let until_expiry = exp.saturating_mul(1000).saturating_sub(jiff::Timestamp::now().as_millisecond());
 		let until_expiry = Duration::from_millis(u64::try_from(until_expiry).unwrap_or_default());
 		// Both count from the read before the question, so a slow answer does not live longer. Someone who
 		// joined a running question may have come up to one question's time after it began.
 		let lives = (ANSWER_LIVES - QUESTION).min(asked.elapsed().saturating_add(until_expiry));
-		let value = if operator { "operator" } else { "active" };
+		let value = if *operator { "operator" } else { "active" };
 		answers.put(place, value, lives).await.unwrap_or(true)
 	}
 
@@ -440,20 +441,30 @@ impl NyxId {
 	async fn ask_together(&self, token: &str, subject: &str, generations: &str) -> Result<Answer, Silent> {
 		let key = sha256(&[token.as_bytes(), generations.as_bytes()]);
 		let cell = self.asking.lock().expect("no holder panics").entry(key.clone()).or_default().clone();
-		let answer = *cell.get_or_init(|| self.ask(token, subject)).await;
+		let answer = cell.get_or_init(|| self.ask(token, subject)).await.clone();
 		self.asking.lock().expect("no holder panics").remove(&key);
 		answer
 	}
 
 	/// Asks NyxID now.
 	async fn ask(&self, token: &str, subject: &str) -> Result<Answer, Silent> {
+		let asked_ms = jiff::Timestamp::now().as_millisecond();
 		let said = self.introspect(token, &[("token_type_hint", "access_token")]).await?;
 		if !said.active || said.sub.as_deref() != Some(subject) || said.token_type.as_deref() != Some("access") {
 			return Ok(Answer::Refused);
 		}
 		let role = self.settings.operator_role.as_ref();
 		let operator = role.is_some_and(|role| said.roles.unwrap_or_default().contains(role));
-		Ok(Answer::Active { operator })
+		let name = said.name.as_ref().and_then(serde_json::Value::as_str).and_then(display_name);
+		Ok(Answer::Active { operator, name: Called::by(name, asked_ms) })
+	}
+
+	/// What the person calls themselves, if NyxID says it now.
+	pub async fn named(&self, token: &str, subject: &str) -> Option<Named> {
+		match self.ask(token, subject).await {
+			Ok(Answer::Active { name: Called::By(named), .. }) => Some(named),
+			_ => None,
+		}
 	}
 
 	async fn introspect(&self, token: &str, more: &[(&str, &str)]) -> Result<Introspection, Silent> {
@@ -502,8 +513,8 @@ impl NyxId {
 		let (key, expires) = self.ask_key(token).await?;
 		self.know(hash, &key, expires);
 		if let Some((answers, place)) = kept {
-			let active = Answer::Active { operator: false };
-			if !self.remember(answers, &place, active, expires.unwrap_or(i64::MAX), asked).await {
+			let active = Answer::Active { operator: false, name: Called::Nothing };
+			if !self.remember(answers, &place, &active, expires.unwrap_or(i64::MAX), asked).await {
 				// The owner was cleared during the question, so the answer may be from before that.
 				let (key, expires) = self.ask_key(token).await?;
 				return Ok(self.by_key(key, expires));

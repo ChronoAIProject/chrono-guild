@@ -23,7 +23,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{
 	agreement::{self, Ended},
 	app::Shared,
-	auth::{AgentKey, Caller},
+	auth::{AgentKey, Called, Caller, Named},
 	boxed::boxed,
 	docs::*,
 	events::about,
@@ -83,6 +83,8 @@ pub struct Call {
 	pub headers: HeaderMap,
 	pub body: Bytes,
 	pub caller: Caller,
+	/// What NyxID calls the caller, if it had to be asked for that alone.
+	pub asked_name: std::sync::OnceLock<Option<Named>>,
 	/// Only for the operation that shows it.
 	pub profile: Option<Profile>,
 	pub received: Instant,
@@ -377,7 +379,10 @@ impl<'a> Cx<'a> {
 		let Some(acting_as) = self.header("acting-as") else {
 			let member: Option<MemberDoc> = self.tx.get(&within(&workspace, subject)).await?;
 			let member = match member {
-				Some(doc) => self.here(&self.workspace().workspace.owner, doc.member)?,
+				Some(doc) => match self.here(&self.workspace().workspace.owner, doc.member.clone())? {
+					Some(here) => Some(self.renamed(doc, here).await?),
+					None => None,
+				},
 				None => self.admit(subject).await?,
 			};
 			return member.map(Who::Member).ok_or_else(not_found);
@@ -540,20 +545,40 @@ impl<'a> Cx<'a> {
 			return Ok(None);
 		}
 		self.room_here::<MemberDoc>(StopReason::MembersPerWorkspace).await?;
-		let member = Member {
-			id: self.id(),
-			revision: Revision(1),
-			subject: subject.to_owned(),
-			display_name: self.call().caller.name.clone().unwrap_or_else(|| subject.to_owned()),
-			role: Role::Member,
-			active: true,
-			created_at: self.time(),
+		let mut doc = MemberDoc::new(workspace.id, self.id(), subject.to_owned(), Role::Member, self.time());
+		// Someone who reads was perhaps let in by an answer from the cache.
+		let named = match (&self.call().caller.name, self.call().asked_name.get()) {
+			(Called::Unread, None) => return Err(Fault::Name),
+			(Called::Unread, Some(asked)) => asked.as_ref(),
+			_ => self.named(),
 		};
-		self.actor = Actor::Member(member.id.clone());
-		self.tx.put(&MemberDoc { workspace_id: workspace.id, member: member.clone() }).await?;
-		crate::org::member_changed(self, &member, &[]).await?;
+		if let Some(named) = named {
+			doc.rename(named);
+		}
+		self.actor = Actor::Member(doc.member.id.clone());
+		self.tx.put(&doc).await?;
+		crate::org::member_changed(self, &doc.member, &[]).await?;
 		self.changed_fields.push("members".into());
-		self.here(&workspace.owner, member)
+		self.here(&workspace.owner, doc.member)
+	}
+
+	/// What NyxID calls the caller, if it said so for this request.
+	pub fn named(&self) -> Option<&'a Named> {
+		match &self.call().caller.name {
+			Called::By(named) => Some(named),
+			Called::Nothing | Called::Unread => None,
+		}
+	}
+
+	/// The member as they are here, with the name that NyxID says now.
+	async fn renamed(&mut self, mut doc: MemberDoc, here: Member) -> Result<Member, Fault> {
+		if self.named().is_some_and(|named| doc.rename(named)) {
+			doc.member.revision = crate::org::next(doc.member.revision);
+			self.actor = Actor::Member(here.id.clone());
+			self.tx.put(&doc).await?;
+			crate::org::member_changed(self, &doc.member, &["display_name"]).await?;
+		}
+		Ok(Member { role: here.role, ..doc.member })
 	}
 
 	/// Whether a runtime may be connected. A `private` one needs its owner's access.

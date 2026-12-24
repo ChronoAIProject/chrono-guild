@@ -66,9 +66,21 @@ struct Known {
 	roles: BTreeMap<(String, String), String>,
 	/// How many checks each question had.
 	checks: Vec<usize>,
+	/// What people call themselves. Everyone else is called their subject with a capital letter.
+	names: BTreeMap<String, Value>,
 	/// Whether it tells who can still sign in, and the questions about that.
 	knows_people: bool,
 	people: Vec<Vec<String>>,
+}
+
+impl Known {
+	fn name(&self, subject: &str) -> Value {
+		let usual = || {
+			let first = subject.get(..1).unwrap_or_default().to_uppercase();
+			format!("{first}{}", subject.get(1..).unwrap_or_default()).into()
+		};
+		self.names.get(subject).cloned().unwrap_or_else(usual)
+	}
 }
 
 struct Code {
@@ -136,6 +148,7 @@ impl NyxId {
 			knows_people: true,
 			people: vec![],
 			checks: vec![],
+			names: BTreeMap::new(),
 		};
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 		let url = format!("http://{}", listener.local_addr()?);
@@ -411,6 +424,11 @@ impl NyxId {
 		self.state.lock().unwrap().slow = by;
 	}
 
+	/// The person changes their name.
+	pub fn call(&self, subject: &str, name: impl Into<Value>) {
+		self.state.lock().unwrap().names.insert(subject.into(), name.into());
+	}
+
 	/// How often it was asked about a token.
 	pub fn questions(&self) -> usize {
 		self.state.lock().unwrap().questions
@@ -480,7 +498,12 @@ async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> 
 			}
 		} else {
 			let roles: &[&str] = if known.operators.contains(subject) { &["guild-operator"] } else { &[] };
-			json!({ "active": true, "sub": subject, "token_type": claims["token_type"], "roles": roles })
+			let mut said =
+				json!({ "active": true, "sub": subject, "token_type": claims["token_type"], "roles": roles });
+			if claims["scope"].as_str().unwrap_or_default().split(' ').any(|scope| scope == "profile") {
+				said["name"] = known.name(subject);
+			}
+			said
 		};
 		let answer = match &known.instead {
 			Some((status, body)) => {
@@ -545,6 +568,7 @@ async fn token(
 	};
 	let mut claims = NyxId::claims(Some(&client), &subject);
 	claims["name"] = "Someone in a token".into();
+	claims["scope"] = "openid profile".into();
 	let now = jiff::Timestamp::now().as_second();
 	claims["exp"] = (now + lifetime).into();
 	let access = nyxid.sign(&claims);
@@ -631,10 +655,7 @@ async fn profile(State(nyxid): State<NyxId>, headers: axum::http::HeaderMap) -> 
 	let payload = token.and_then(|token| URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok());
 	let claims: Value = payload.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
 	let subject = claims["sub"].as_str().unwrap_or_default();
-	// Everyone's name is their subject with a capital letter.
-	let name =
-		format!("{}{}", subject.get(..1).unwrap_or_default().to_uppercase(), subject.get(1..).unwrap_or_default());
-	let mut answer = json!({ "sub": subject, "name": name, "email": "someone@example.com" });
+	let mut answer = json!({ "sub": subject, "name": known.name(subject), "email": "someone@example.com" });
 	if known.approved {
 		let theirs = known.roles.iter().filter(|((_, person), _)| person == subject);
 		let theirs = theirs.map(|((id, _), role)| json!({ "org_id": id, "role": role, "name": format!("The {id}") }));

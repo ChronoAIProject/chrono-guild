@@ -191,6 +191,7 @@ pub struct Member {
 	pub revision: Revision,
 	/// The person's NyxID subject id.
 	pub subject: String,
+	/// Only for people to read. NyxID says it, unless an admin chose one. The subject id if there is none yet.
 	pub display_name: String,
 	pub role: Role,
 	/// False after removal. A removed member stays readable in history.
@@ -201,6 +202,7 @@ pub struct Member {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PutMember {
+	/// A name other than the present one stays from now on. The subject id gives the name back to NyxID.
 	#[schemars(length(min = 1, max = 100))]
 	pub display_name: String,
 	pub role: Role,

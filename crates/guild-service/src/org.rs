@@ -181,7 +181,7 @@ pub async fn get_me(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let caller = &cx.call().caller;
 	let members: Vec<MemberDoc> = cx.tx.find(Query::default().is("subject", caller.subject.as_str())).await?;
 	let mut all = Vec::new();
-	for MemberDoc { workspace_id, member } in members {
+	for MemberDoc { workspace_id, member, .. } in members {
 		let workspace: Option<WorkspaceDoc> = cx.tx.get(workspace_id.as_str()).await?;
 		let workspace = workspace.ok_or_else(|| Fault::Internal("a member has no workspace".into()))?;
 		all.push((workspace.workspace, member));
@@ -203,7 +203,7 @@ pub async fn get_me(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 /// Where the person is a member, and what their organizations open to them.
 async fn places(cx: &mut Cx<'_>, subject: &str, organizations: &[String]) -> Result<Vec<WorkspacePlace>, Fault> {
 	let mut all: Vec<(Workspace, Option<Member>)> = Vec::new();
-	for MemberDoc { workspace_id, member } in cx.tx.find(Query::default().is("subject", subject)).await? {
+	for MemberDoc { workspace_id, member, .. } in cx.tx.find(Query::default().is("subject", subject)).await? {
 		let doc: Option<WorkspaceDoc> = cx.tx.get(workspace_id.as_str()).await?;
 		all.extend(doc.map(|doc| (doc.workspace, Some(member))));
 	}
@@ -294,15 +294,11 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		.await?;
 	cx.app.limits.check(&wanted.limits)?;
 	let workspace_id: WorkspaceId = cx.id();
-	let member = Member {
-		id: cx.id(),
-		revision: first(),
-		display_name: cx.call().caller.name.clone().unwrap_or_else(|| subject.clone()),
-		subject,
-		role: Role::Owner,
-		active: true,
-		created_at: cx.time(),
-	};
+	let mut doc = MemberDoc::new(workspace_id.clone(), cx.id(), subject, Role::Owner, cx.time());
+	if let Some(named) = cx.named() {
+		doc.rename(named);
+	}
+	let member = &doc.member;
 	let workspace = Workspace {
 		id: workspace_id.clone(),
 		revision: first(),
@@ -326,7 +322,7 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(refuse(ErrorCode::AlreadyExists, "This owner already has a workspace with this `key_prefix`."));
 	}
 	cx.actor = Actor::Member(member.id.clone());
-	cx.tx.put(&MemberDoc { workspace_id: workspace_id.clone(), member }).await?;
+	cx.tx.put(&doc).await?;
 	let change = Changed { id: workspace_id.clone(), revision: first(), fields: vec![] };
 	let body = EventBody::WorkspaceCreated(WorkspaceChanged { change, state: Lifecycle::Active });
 	cx.emit(workspace_id.as_str(), nobody(), body).await?;
@@ -355,11 +351,7 @@ pub async fn recover_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let doc: Option<MemberDoc> = cx.tx.get(&within(&workspace.id, &subject)).await?;
 	let member = match doc {
 		Some(doc) if doc.member.active && doc.member.role == Role::Owner => doc.member,
-		had => {
-			let known = had.as_ref().map(|doc| doc.member.display_name.clone());
-			let name = known.or_else(|| cx.call().caller.name.clone()).unwrap_or_else(|| subject.clone());
-			seat(cx, had, subject, PutMember { display_name: name, role: Role::Owner }).await?
-		}
+		had => seat(cx, had, subject, Role::Owner, None).await?,
 	};
 	cx.actor = Actor::Member(member.id.clone());
 	let contact = workspace.escalation_contact;
@@ -499,35 +491,44 @@ pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if held.is_none() {
 		cx.room_here::<MemberDoc>(StopReason::MembersPerWorkspace).await?;
 	}
-	let member = seat(cx, existing, subject, wanted).await?;
+	let member = seat(cx, existing, subject, wanted.role, Some(wanted.display_name)).await?;
 	end_beyond(cx, &member).await?;
 	Reply::json(200, &member)
 }
 
-/// Gives the person this role, also if they are new or were here before.
+/// Gives the person this role, also if they are new or were here before. `chosen` is the name that an admin gave
+/// them. Without it, they come in by themselves.
 pub async fn seat(
 	cx: &mut Cx<'_>,
 	existing: Option<MemberDoc>,
 	subject: String,
-	wanted: PutMember,
+	role: Role,
+	chosen: Option<String>,
 ) -> Result<Member, Fault> {
-	let PutMember { role, display_name } = wanted;
-	let (member, fields): (Member, &[&str]) = match existing {
-		Some(doc) => {
-			let revision = next(doc.member.revision);
-			let old = doc.member.clone();
-			let changed = Member { role, display_name, active: true, revision, ..doc.member };
-			cx.note_changes(&old, &changed);
-			(changed, &["role", "display_name", "active"])
+	let old = existing.as_ref().map(|doc| doc.member.clone());
+	let new = || MemberDoc::new(cx.workspace_id(), cx.id(), subject, role, cx.time());
+	let mut doc = existing.unwrap_or_else(new);
+	match chosen {
+		// Whoever changes only the role sends the name that is there.
+		Some(name) if name == doc.member.display_name => {}
+		Some(name) => (doc.member.display_name, doc.named_ms) = (name, None),
+		None => {
+			cx.named().map(|named| doc.rename(named));
+		}
+	}
+	let fields: &[&str] = match old {
+		Some(old) => {
+			(doc.member.role, doc.member.active, doc.member.revision) = (role, true, next(old.revision));
+			cx.note_changes(&old, &doc.member);
+			&["role", "display_name", "active"]
 		}
 		None => {
-			let created_at = cx.time();
 			cx.changed_fields.extend(["active", "display_name", "role"].map(str::to_owned));
-			let new = Member { id: cx.id(), revision: first(), subject, display_name, role, active: true, created_at };
-			(new, &[])
+			&[]
 		}
 	};
-	cx.tx.put(&MemberDoc { workspace_id: cx.workspace_id(), member: member.clone() }).await?;
+	cx.tx.put(&doc).await?;
+	let member = doc.member;
 	if cx.actor == Actor::System {
 		// Nobody gave them the role in this request, so they came in by themselves.
 		cx.actor = Actor::Member(member.id.clone());

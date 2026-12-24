@@ -255,21 +255,20 @@ fn derive(purpose: &str, secret: &str) -> String {
 	sha256(&[purpose.as_bytes(), secret.as_bytes()])
 }
 
-/// Adds the session's access token to a request that has the cookie and no other sign-in. Returns what
-/// NyxID calls the person.
-pub async fn sign_in_by_cookie(app: &Shared, headers: &mut HeaderMap, changes: bool) -> Result<Option<String>, Fault> {
-	let Some(board) = &app.board else { return Ok(None) };
+/// Adds the session's access token to a request that has the cookie and no other sign-in.
+pub async fn sign_in_by_cookie(app: &Shared, headers: &mut HeaderMap, changes: bool) -> Result<(), Fault> {
+	let Some(board) = &app.board else { return Ok(()) };
 	if headers.contains_key(header::AUTHORIZATION) || headers.contains_key(crate::auth::ASSERTION_HEADER) {
-		return Ok(None);
+		return Ok(());
 	}
-	let Some(key) = session_key(headers) else { return Ok(None) };
+	let Some(key) = session_key(headers) else { return Ok(()) };
 	board.check_sender(headers, changes)?;
 	let tokens = current(app, &key).await?;
 	let bearer = Zeroizing::new(format!("Bearer {}", *tokens.access));
 	let mut bearer = HeaderValue::from_str(&bearer).map_err(|_| signed_out())?;
 	bearer.set_sensitive(true);
 	headers.insert(header::AUTHORIZATION, bearer);
-	Ok(tokens.name)
+	Ok(())
 }
 
 async fn load(app: &Shared, key: &str) -> Result<Option<(SessionDoc, Tokens)>, Fault> {

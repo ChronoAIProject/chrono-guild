@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 
 use crate::{
 	agreement::Members,
+	auth::Named,
 	bills::Bill,
 	costs::Costly,
 	keys::{Sealed, data_key},
@@ -142,6 +143,33 @@ pub struct WorkspaceDoc {
 pub struct MemberDoc {
 	pub workspace_id: WorkspaceId,
 	pub member: Member,
+	/// When NyxID was asked for the name, in milliseconds since 1970. None if a person chose the name, or if
+	/// nobody knows where it came from.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub named_ms: Option<i64>,
+}
+
+impl MemberDoc {
+	/// Someone new, who is called by their subject id until somebody says a name.
+	pub fn new(workspace_id: WorkspaceId, id: MemberId, subject: String, role: Role, created_at: Timestamp) -> Self {
+		let (revision, display_name) = (Revision(1), subject.clone());
+		let member = Member { id, revision, subject, display_name, role, active: true, created_at };
+		Self { workspace_id, member, named_ms: None }
+	}
+
+	/// Takes the name that NyxID says, and returns whether that changes anything. A name that a person chose
+	/// stays, and so does one that NyxID said later.
+	pub fn rename(&mut self, named: &Named) -> bool {
+		let member = &mut self.member;
+		let unknown = member.display_name == member.subject;
+		let newer = self.named_ms.is_some_and(|before| before < named.asked_ms);
+		if member.display_name == named.name || !(unknown || newer) {
+			return false;
+		}
+		member.display_name.clone_from(&named.name);
+		self.named_ms = Some(named.asked_ms);
+		true
+	}
 }
 
 /// An invitation link that nobody has used yet.

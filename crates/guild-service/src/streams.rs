@@ -177,7 +177,8 @@ async fn expiry(at: Option<i64>) {
 /// Whether it can work a moment later. If not, the stream ends.
 fn passes(fault: &Fault) -> bool {
 	match fault {
-		Fault::Conflict | Fault::Unreachable | Fault::Limited { .. } | Fault::Membership(_) | Fault::People(_) => true,
+		Fault::Conflict | Fault::Unreachable | Fault::Limited { .. } => true,
+		Fault::Membership(_) | Fault::People(_) | Fault::Name => true,
 		Fault::Refused(refusal) => matches!(refusal.code, ErrorCode::Unavailable | ErrorCode::IdentityUnavailable),
 		Fault::Internal(_) => false,
 	}

@@ -233,8 +233,10 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	alice.put_member(id, "bob", &role(Role::Admin)).await?;
 	let [item, _] = write(&office, &bob).await?;
 	let member = alice.get_me().await?.memberships[0].member_id.clone();
-	let named = PutMember { role: Role::Owner, display_name: "Alice Liddell".into() };
-	alice.put_member(id, "alice", &named).await?;
+	// NyxID says her name with each request.
+	let named = person(&guild, "alice~Alice Liddell");
+	named.get_workspace(id).await?;
+	assert_eq!(holding(&guild, "Liddell").await?, ["members"]);
 	let to_her = CreateComment { text: "Look".into(), reply_to: None, mentions: vec![member.clone()] };
 	bob.create_comment(id, &item, &to_her, &random()).await?;
 	alice
@@ -288,6 +290,7 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 
 	let ended = done(&root, &begun.id).await?;
 	assert!(ended.completed_at.is_some());
+	assert_eq!(code(named.get_workspace(id).await), Some(ErrorCode::NotFound));
 	for text in ["alice", "Alice", "Liddell"] {
 		assert_eq!(holding(&guild, text).await?, Vec::<String>::new(), "{text}");
 	}

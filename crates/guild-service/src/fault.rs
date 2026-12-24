@@ -18,6 +18,8 @@ pub enum Fault {
 	Membership(std::collections::BTreeSet<crate::memberships::Check>),
 	/// The same for whether these people can still sign in.
 	People(std::collections::BTreeSet<String>),
+	/// The same for what the caller is called.
+	Name,
 	/// Too many requests. This one may come again after the wait.
 	Limited {
 		limit: StopReason,

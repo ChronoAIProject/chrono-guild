@@ -11703,7 +11703,8 @@
             "description": "The person's NyxID subject id."
           },
           "display_name": {
-            "type": "string"
+            "type": "string",
+            "description": "Only for people to read. NyxID says it, unless an admin chose one. The subject id if there is none yet."
           },
           "role": {
             "$ref": "#/components/schemas/Role"
@@ -12345,6 +12346,7 @@
         "properties": {
           "display_name": {
             "type": "string",
+            "description": "A name other than the present one stays from now on. The subject id gives the name back to NyxID.",
             "minLength": 1,
             "maxLength": 100
           },

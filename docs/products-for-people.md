@@ -117,7 +117,7 @@ Start with the [mock](kit.md#start-the-mock). It needs none of this.
 
 | What | When |
 | --- | --- |
-| **A client in NyxID that signs people in** | Always. It allows the authorization code flow only. If you show workspaces of organizations, the sign-in also asks for the scope `org_memberships:read` |
+| **A client in NyxID that signs people in** | Always. It allows the authorization code flow only. The sign-in asks for the scope `profile`, so that the others in a workspace [see the person's name](../spec/security.md#what-a-person-is-called) and not their id. If you show workspaces of organizations, the sign-in also asks for the scope `org_memberships:read` |
 | **Agent keys in NyxID** | If something acts while no person is there |
 | **A `public` runtime, with a service account of its own** | Only if your product runs its own agents, or if your server must hear events while nobody has a page open |
 

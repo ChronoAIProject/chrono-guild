@@ -4,7 +4,7 @@ use std::{future::Future, pin::Pin, process::Stdio, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail, ensure};
 use guild_client::{
-	Client, Events, Heard, Held,
+	Client, Credential, Events, Heard, Held,
 	contract::{
 		ask::*,
 		common::*,
@@ -48,6 +48,7 @@ macro_rules! checks {
 checks! {
 	sign_in
 	workspaces_and_members
+	a_chosen_name_stays
 	where_a_person_can_work
 	idempotency_keys
 	requests_are_checked
@@ -213,6 +214,29 @@ async fn alice_returns(kit: Arc<Kit>, id: &WorkspaceId) -> Outcome {
 	let member = |role| PutMember { display_name: "Someone".into(), role };
 	bob.1.put_member(id, &alice.0.subject, &member(Role::Owner)).await?;
 	alice.1.put_member(id, &bob.0.subject, &member(Role::Viewer)).await?;
+	Ok(())
+}
+
+async fn a_chosen_name_stays(kit: Arc<Kit>) -> Outcome {
+	let (alice, bob) = (&kit.person, &kit.other_person);
+	let id = &alice.1.create_workspace(&kit.new_workspace(), &key()).await?.id;
+	// The development sign-in takes the name after the token. Elsewhere only NyxID knows it.
+	let said = bob.0.token().starts_with("dev-person-").then_some("Robert");
+	let named = said.map(|name| bob.1.with(Credential::Bearer(format!("{}~{name}", bob.0.token()))));
+	let named = named.as_ref().unwrap_or(&bob.1);
+	let after_work = async |display_name: &str| -> anyhow::Result<[Member; 2]> {
+		let member = PutMember { display_name: display_name.into(), role: Role::Member };
+		let put = alice.1.put_member(id, &bob.0.subject, &member).await?;
+		named.create_work_item(id, &task(None), &key()).await?;
+		let all = alice.1.list_members(id, &first_page()).await?.items;
+		Ok([put, all.into_iter().find(|one| one.subject == bob.0.subject).context("the member is gone")?])
+	};
+	let [put, now] = after_work("Chosen").await?;
+	ensure!(now == put, "an admin chose {put:?}, and now there is {now:?}");
+	let [_, now] = after_work(&bob.0.subject).await?;
+	ensure!(said.is_none_or(|name| now.display_name == name), "NyxID says {said:?}, and there is {now:?}");
+	let [put, again] = after_work(&now.display_name).await?;
+	ensure!(again == put, "nothing changed the name, and there was {put:?} and is {again:?}");
 	Ok(())
 }
 

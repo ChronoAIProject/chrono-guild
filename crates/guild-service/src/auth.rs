@@ -17,8 +17,7 @@ const LONGEST_NAME: usize = 100;
 #[derive(Clone, Debug)]
 pub struct Caller {
 	pub subject: String,
-	/// What the person calls themselves, if their session on the web board or their token says it.
-	pub name: Option<String>,
+	pub name: Called,
 	/// The token came from a client that only people use, and NyxID confirmed it for this request.
 	pub person_present: bool,
 	/// A platform administrator.
@@ -44,13 +43,36 @@ impl Caller {
 		let subject = format!("agent-key/{}", key.id);
 		Self {
 			subject,
-			name: None,
+			name: Called::Nothing,
 			person_present: false,
 			operator: false,
 			product: false,
 			expires,
 			agent_key: Some(key),
 		}
+	}
+}
+
+/// What NyxID calls a person, and when it was asked, in milliseconds since 1970.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+	pub name: String,
+	pub asked_ms: i64,
+}
+
+/// What NyxID calls the caller. The name is only for people to read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Called {
+	/// NyxID says no name, or it does not count for this caller.
+	Nothing,
+	/// The answer came from the cache, which holds no names.
+	Unread,
+	By(Named),
+}
+
+impl Called {
+	pub fn by(name: Option<String>, asked_ms: i64) -> Self {
+		name.map_or(Self::Nothing, |name| Self::By(Named { name, asked_ms }))
 	}
 }
 
@@ -67,7 +89,7 @@ pub enum Identity {
 	/// Believes any subject. For the local mock and for tests. The image does not contain it.
 	///
 	/// Every signed-in person is a platform administrator here.
-	/// `Authorization: Bearer dev-person-<subject>` is a signed-in person,
+	/// `Authorization: Bearer dev-person-<subject>` is a signed-in person. After a `~`, it says their name.
 	/// `Authorization: Bearer dev-service-<subject>` is a service account,
 	/// `Authorization: Bearer dev-agent-key-<key id>.<subject>` is an agent key of that person, and
 	/// `X-NyxID-Identity-Token: dev-<subject>` is what the NyxID proxy would add. After `dev-agent-key-` it
@@ -105,16 +127,18 @@ impl Identity {
 		}
 	}
 
+	/// What NyxID calls the person now, by their own token. None also if it does not answer.
+	pub async fn name(&self, headers: &HeaderMap, subject: &str) -> Option<Named> {
+		self.nyxid()?.named(bearer(headers)?, subject).await
+	}
+
 	/// Of a signed-in person, by their own token.
 	pub async fn profile(&self, headers: &HeaderMap, subject: &str) -> Result<Option<Profile>, Fault> {
 		match self {
-			Self::NyxId(nyxid) => {
-				let token = headers.get("authorization").and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
-				match token {
-					Some(token) => nyxid.profile(token, subject).await,
-					None => Ok(None),
-				}
-			}
+			Self::NyxId(nyxid) => match bearer(headers) {
+				Some(token) => nyxid.profile(token, subject).await,
+				None => Ok(None),
+			},
 			Self::Nobody => Ok(None),
 			#[cfg(feature = "mock")]
 			Self::Development(memberships) => {
@@ -123,7 +147,10 @@ impl Identity {
 					all.map(|(org_id, role)| Belongs { name: Some(format!("Organization {org_id}")), org_id, role });
 				Ok(Some(Profile {
 					sub: subject.to_owned(),
-					name: Some(subject.to_owned()),
+					name: match development(headers)?.name {
+						Called::By(named) => Some(named.name),
+						_ => Some(subject.to_owned()),
+					},
 					org_memberships: Some(all.collect()),
 				}))
 			}
@@ -134,6 +161,10 @@ impl Identity {
 	pub fn answers(&self) -> bool {
 		self.nyxid().is_none_or(NyxId::answers)
 	}
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+	headers.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ")
 }
 
 #[cfg(feature = "mock")]
@@ -159,7 +190,7 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 		let subject = assertion.ok_or_else(|| unauthenticated("No NyxID token was sent."))?;
 		return Ok(Caller {
 			subject: subject.to_owned(),
-			name: None,
+			name: Called::Nothing,
 			person_present: false,
 			operator: false,
 			product: false,
@@ -180,6 +211,10 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 		(_, Some(subject)) => (subject, false),
 		_ => ("", false),
 	};
+	let (subject, name) = match subject.split_once('~').filter(|_| person_present) {
+		Some((subject, name)) => (subject, display_name(name)),
+		None => (subject, None),
+	};
 	if subject.is_empty() {
 		return Err(unauthenticated("The token is not `dev-person-<subject>` or `dev-service-<subject>`."));
 	}
@@ -188,7 +223,7 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	}
 	Ok(Caller {
 		subject: subject.to_owned(),
-		name: None,
+		name: Called::by(name, jiff::Timestamp::now().as_millisecond()),
 		person_present,
 		operator: person_present,
 		product: !person_present,
