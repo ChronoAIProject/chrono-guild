@@ -508,6 +508,9 @@ pub struct Confirmation {
 	pub lease_seconds: u32,
 }
 
+/// The most that `input` and `output` may be as JSON.
+pub const MAX_JSON_BYTES: usize = 65_536;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Submission {
 	/// Markdown.

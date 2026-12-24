@@ -4,7 +4,10 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 ## Unreleased
 
-Nothing yet.
+The contract is the same as in draft.4.
+
+- An agent on `guild-runner` can give named values with its result, so that a product needs no pattern for the summary. They are in `result.output.values`, beside `branch` and `commit`, which are as before. [Read values from a result](docs/products-for-people.md#read-values-from-a-result) says how to ask for them
+- What an agent on `guild-runner` decided counts also if the runner crashes before Guild has heard it. Before, the agent had to decide again, and its last words could become the summary
 
 ## 1.0.0-draft.4
 

@@ -14,7 +14,7 @@ use guild_client::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::process::Mark;
+use crate::{process::Mark, tools::Decision};
 
 /// A run that this machine holds.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -39,13 +39,13 @@ pub struct Folder(PathBuf);
 impl Folder {
 	/// Fails if another process uses the folder.
 	pub fn open(path: &Path) -> io::Result<(Self, fs::File)> {
-		for part in ["events", "runs", "outbox", "processes", "work"] {
+		for part in ["events", "runs", "decisions", "outbox", "processes", "work"] {
 			fs::create_dir_all(path.join(part))?;
 		}
 		let lock = fs::File::create(path.join("lock"))?;
 		lock.try_lock().map_err(|_| io::Error::other(format!("another runner uses {}", path.display())))?;
 		// What an earlier process did not finish writing.
-		for part in ["events", "runs", "processes"] {
+		for part in ["events", "runs", "decisions", "processes"] {
 			for entry in fs::read_dir(path.join(part))? {
 				let file = entry?.path();
 				if file.extension().is_some_and(|extension| extension == "new") {
@@ -135,7 +135,25 @@ impl Folder {
 	}
 
 	pub fn done_run(&self, run: &RunId) -> io::Result<()> {
+		self.done_decision(run)?;
 		remove(&self.run(run))
+	}
+
+	/// How the agent of a run wants to end it, until Guild has heard it.
+	pub fn put_decision(&self, run: &RunId, decision: &Decision) -> io::Result<()> {
+		self.put(&self.decision_of(run), decision)
+	}
+
+	/// None also if it cannot be read, because the agent can decide again.
+	pub fn decision(&self, run: &RunId) -> Option<Decision> {
+		let text = fs::read(self.decision_of(run)).ok()?;
+		serde_json::from_slice(&text)
+			.inspect_err(|error| tracing::warn!(%run, %error, "what the agent decided cannot be read"))
+			.ok()
+	}
+
+	pub fn done_decision(&self, run: &RunId) -> io::Result<()> {
+		remove(&self.decision_of(run))
 	}
 
 	pub fn runs(&self) -> io::Result<Vec<Run>> {
@@ -148,6 +166,10 @@ impl Folder {
 
 	fn event(&self, id: &EventId) -> PathBuf {
 		self.0.join("events").join(format!("{id}.json"))
+	}
+
+	fn decision_of(&self, run: &RunId) -> PathBuf {
+		self.0.join("decisions").join(format!("{run}.json"))
 	}
 
 	fn run(&self, id: &RunId) -> PathBuf {
@@ -183,5 +205,28 @@ fn remove(path: &Path) -> io::Result<()> {
 	match fs::remove_file(path) {
 		Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
 		_ => Ok(()),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_decision_stays_until_the_run_is_done() {
+		let path = std::env::temp_dir().join(format!("guild-runner-state-{}", std::process::id()));
+		let (folder, _lock) = Folder::open(&path).unwrap();
+		let run: RunId = serde_json::from_value("run_01k6z0000000000000000000aa".into()).unwrap();
+		let values = serde_json::json!({ "made": 1 }).as_object().cloned();
+		let decision = Decision::Finish { summary: "Done".into(), values };
+		assert_eq!(folder.decision(&run), None);
+		folder.put_decision(&run, &decision).unwrap();
+		assert_eq!(folder.decision(&run), Some(decision.clone()));
+		fs::write(folder.decision_of(&run), "{ half").unwrap();
+		assert_eq!(folder.decision(&run), None);
+		folder.put_decision(&run, &decision).unwrap();
+		folder.done_run(&run).unwrap();
+		assert_eq!(folder.decision(&run), None);
+		fs::remove_dir_all(path).unwrap();
 	}
 }

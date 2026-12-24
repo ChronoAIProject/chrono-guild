@@ -73,6 +73,18 @@ A sandbox limits what an agent changes. **Every agent, also one with `read`, may
 4. When the agent ends the run, the runner commits what is in the folder and names the branch and the commit in the result. The commit goes to the branch of the work item, whatever the agent did with Git. The runner never pushes a branch. Filters that you installed in Git, such as Git LFS, also run on files from the agent's folder.
 5. When the work item is closed, the folder goes and the branch stays. Files that Git ignores go with the folder. A folder that holds another repository is committed without looking into it. So the runner's branch names the commit of that repository, and changes inside it that nobody committed are not on any branch. A folder stays if it holds another repository, or if the agent has no `repository`, because nothing else has those files. Delete it when you do not need it.
 
+### Get values that a program can read
+
+An agent ends its work with a summary, which is text for people. If a product must read something out of the result, ask the agent for named values too. The agent then gives them to its `finish` tool, and the product reads them [from the result](products-for-people.md#read-values-from-a-result).
+
+Say which names you expect in the goal, in the acceptance criteria or in the agent's `instructions`. Say also what each one means and what the agent gives when it does not know. For example:
+
+> Finish with the values `signups`, the number of sign-ups that you verified today, and `channel`, either `email` or `chat`. Leave out a value that you could not find out.
+
+The tool tells the agent to give values only if somebody asked for them. The runner checks no names, so an agent can still forget one. It refuses values that are not a JSON object, that have more than 63 KiB or that have more than 32 levels. The agent hears why and can correct them, and its run goes on.
+
+### What the runner sends
+
 The run's log gets what the agent says and does. The runner removes its tokens and values that look like secrets from everything that it sends. It cannot know every secret, so do not give an agent one that it does not need.
 
 The runner reports the tokens that a program used. Claude Code also names the cost, and Codex does not. So a spending limit in Guild does not stop an agent that uses Codex. For such an agent, limit the runs in a period instead. If the connection names a `spend_reporter`, the runner sends no cost, and that service does.
@@ -84,7 +96,7 @@ The runner reports the tokens that a program used. Claude Code also names the co
 | Guild cannot be reached until the lease ends | It stops the processes of the agent just before, and lets them go on once a heartbeat was accepted |
 | The run belongs to someone else now | It ends the processes. The folder stays for a later run |
 | An agent leaves a command running | It ends with the run. On macOS, a program of the system itself can escape if it leaves the folder |
-| The runner crashes | Its next start ends what is left of the old processes, and goes on with the same run if its lease is still there. The agent goes on in its session. If there is none yet, or it is gone, a new one gets the whole work again |
+| The runner crashes | Its next start ends what is left of the old processes, and goes on with the same run if its lease is still there. The agent goes on in its session. If there is none yet, or it is gone, a new one gets the whole work again. An agent that goes on and had called `finish` need not do it again. Its summary and values still count, unless it decides something else |
 | The runner is stopped with `SIGTERM` | It releases its runs, which counts as no failed try. If an agent has already finished or given up, the runner keeps that on the disk instead and tells Guild now or after its next start |
 | The program ends without a word | The run fails, and Guild offers the work again |
 | The answer to a result was lost | The result is on disk and is sent again, also after a restart |

@@ -12,7 +12,7 @@ use guild_client::{
 	outbox::Call,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Map, Value};
 use tokio::{
 	sync::{mpsc, watch},
 	time::{Instant, MissedTickBehavior},
@@ -162,7 +162,7 @@ pub async fn work(
 			return Err(error);
 		}
 	};
-	let desk = Desk::new(run.agent.clone(), id, Some(item_id), Task::Work(run.held.clone()));
+	let desk = Desk::new(&machine.folder, run.agent.clone(), id, Some(item_id), Task::Work(run.held.clone()));
 	let mut working = Working {
 		machine,
 		agent,
@@ -201,12 +201,16 @@ impl Working<'_> {
 		if self.run.session.is_none() {
 			self.run.session = earlier.filter(|earlier| earlier.program == same_program).map(|earlier| earlier.session);
 		}
+		if again && self.run.session.is_some() {
+			self.desk.recall();
+		}
 		let first = self.first(again);
 		let mut end = self.session(first, ended, news).await;
 		// The session may be on another machine or deleted.
 		if self.run.session.is_some() && self.sent == 1 && self.took == 0 && matches!(end, Ok(End::Broken(_))) {
 			tracing::info!(run = %self.run.held.run_id, "the earlier session cannot go on, so a new one starts");
 			self.run.session = None;
+			self.desk.forget()?;
 			self.sent = 0;
 			let first = self.first(again);
 			end = self.session(first, ended, news).await;
@@ -347,6 +351,7 @@ impl Working<'_> {
 					Finished::Over => return Ok(End::Over),
 					Finished::Refused { what, why } => {
 						self.decided = None;
+						self.desk.forget()?;
 						refusals += 1;
 						if refusals == REFUSALS {
 							return Ok(End::Broken(format!("Guild refused `{what}` again and again: {why}")));
@@ -382,7 +387,7 @@ impl Working<'_> {
 	/// nothing, or if the next run has to decide again.
 	async fn keep_decided(&mut self) -> Result<bool, Failure> {
 		let Some(decision) = self.decided.take() else { return Ok(false) };
-		if !matches!(decision, Decision::Finish(_) | Decision::Fail { .. }) {
+		if !matches!(decision, Decision::Finish { .. } | Decision::Fail { .. }) {
 			return Ok(false);
 		}
 		let branch = match self.commit(self.title()).await {
@@ -459,7 +464,7 @@ impl Working<'_> {
 	/// None if the agent ended its turn without a word.
 	fn decision(&self, last: &str) -> Option<Decision> {
 		let said = Some(last.trim()).filter(|last| !last.is_empty());
-		self.desk.take().or_else(|| said.map(|last| Decision::Finish(secrets::remove(last))))
+		self.desk.take().or_else(|| said.map(|last| Decision::Finish { summary: secrets::remove(last), values: None }))
 	}
 
 	fn title(&self) -> String {
@@ -497,8 +502,12 @@ impl Working<'_> {
 	fn outcome(&self, decision: Decision, branch: Option<Branch>) -> Result<Outcome, Failure> {
 		let (usage, continuation) = (Some(self.usage()), self.continuation());
 		Ok(match decision {
-			Decision::Finish(summary) => {
-				let output = branch.map(|branch| json!({ "branch": branch.name, "commit": branch.commit }));
+			Decision::Finish { summary, values } => {
+				let branch = branch.map(|branch| [("branch", branch.name.into()), ("commit", branch.commit.into())]);
+				let values = values.map(|values| ("values", Value::Object(values)));
+				let parts = branch.into_iter().flatten().chain(values);
+				let output: Map<_, _> = parts.map(|(name, part)| (name.to_owned(), part)).collect();
+				let output = Some(output).filter(|output| !output.is_empty()).map(Value::Object);
 				let result = Submission { summary: cut(&summary, LONGEST_SUMMARY), output };
 				Outcome::Kept("finish", Call::Submit(Submit { result, artifacts: vec![], usage, continuation }))
 			}

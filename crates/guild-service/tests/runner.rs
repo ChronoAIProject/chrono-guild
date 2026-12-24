@@ -188,6 +188,11 @@ impl Setup {
 	}
 }
 
+/// Null if the agent gave none.
+fn values(item: &WorkItem) -> Value {
+	item.result.as_ref().unwrap().output.as_ref().map_or(Value::Null, |output| output["values"].clone())
+}
+
 async fn signal(runner: &Child, name: &str) -> Outcome {
 	let id = runner.id().ok_or("it has ended")?.to_string();
 	Command::new("kill").args([&format!("-{name}"), &id]).status().await?;
@@ -236,6 +241,52 @@ async fn both_programs_work_in_folders_of_their_own() -> Outcome {
 		until("the folder is gone", 20, async || Ok((!setup.file(&item.id, "").exists()).then_some(()))).await?;
 	}
 	assert!(!setup.repository().join("made.txt").exists());
+	setup.clean().await
+}
+
+/// A product reads them, so they arrive as the agent gave them, or the agent hears why not.
+#[tokio::test(flavor = "multi_thread")]
+async fn values_arrive_beside_the_branch_or_go_back_to_the_agent() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let given = json!({ "sign ups": 4, "decision": "b", "none": null, "list": [], "of": { "a": [0.5, true] } });
+	let finish = |values: Value| json!(["tool", "finish", { "summary": "Done", "values": values }]);
+	let heard = |tool: &str| json!(["write", "heard.txt", format!("${tool}")]);
+	let wrong = json!([
+		finish(json!("{\"made\": 1}")),
+		heard("finish"),
+		["repeat", "large", 64_503],
+		finish(json!({ "all": "$large" })),
+		heard("finish"),
+		["tool", "fail", { "reason": "No", "another_try_may_help": false, "values": { "made": 1 } }],
+		heard("fail"),
+		finish(given.clone()),
+	]);
+	// The largest one has room for the branch and the commit in what Guild takes.
+	let largest = json!([["repeat", "large", 64_502], finish(json!({ "all": "$large" }))]);
+	for agent in [0, 1] {
+		let done = [setup.give(agent, wrong.clone()).await?, setup.give(agent, largest.clone()).await?];
+		let corrected = setup.reach(&done[0].id, Status::Completed, 40).await?;
+		assert_eq!(values(&corrected), given);
+		let heard = setup.committed(&corrected, "heard.txt");
+		let said = [
+			"`values` must be a JSON object",
+			"64513 bytes as JSON, and at most 64512 fit",
+			"`fail` takes no `values`",
+		];
+		assert!(said.iter().all(|why| heard.contains(why)), "{heard}");
+		assert_eq!((heard.matches("refused: ").count(), setup.runs(&done[0].id).await?.len()), (3, 1), "{heard}");
+		let largest = setup.reach(&done[1].id, Status::Completed, 40).await?;
+		assert_eq!(values(&largest)["all"].as_str().map(str::len), Some(64_502));
+		assert!(largest.result.unwrap().output.unwrap()["commit"].is_string());
+	}
+	// Without a repository there is nothing but the values, and without values there is nothing.
+	setup.again(|settings| settings.replacen("repository = \"repository\"\n", "", 1)).await?;
+	let secret = json!({ "key": "a-value-that-nobody-may-see" });
+	for (values, output) in [(secret, json!({ "values": { "key": "[removed]" } })), (json!({}), Value::Null)] {
+		let item = setup.give(0, json!([finish(values)])).await?;
+		let done = setup.reach(&item.id, Status::Completed, 40).await?;
+		assert_eq!(json!(done.result.unwrap().output), output);
+	}
 	setup.clean().await
 }
 
@@ -410,6 +461,70 @@ async fn a_runner_that_dies_before_there_is_a_session_tells_the_work_again() -> 
 	assert_eq!(setup.programs()?, 0);
 	setup.again(|settings| settings.replace("\nbase = \"far/main\"", "")).await?;
 	setup.ends_in_one_run(&item.id, "Began").await?;
+	setup.clean().await
+}
+
+/// The agent has called `finish`, and the runner dies before the end of its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_agent_decided_counts_after_a_crash() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (person, id) = (&setup.office.person, &setup.office.workspace.id);
+	let me = person.list_members(id, &Default::default()).await?.items.remove(0).id;
+	let finish =
+		|made: u32| json!(["tool", "finish", { "summary": format!("Made {made}"), "values": { "made": made } }]);
+	let steps =
+		|again: Value| json!({ "first": [finish(1), ["write", "ready.txt", "x"], ["sleep", 600]], "again": [again] });
+	// A part is still open, so Guild refuses this one, and it must not come back.
+	let refused = json!({
+		"first": [
+			["tool", "give_work", { "title": "Part", "goal": "Look at it", "to": me }],
+			finish(1),
+			["end"],
+			["write", "ready.txt", "x"],
+			["sleep", 600],
+		],
+		"again": [],
+	});
+	let items = [
+		(setup.give(0, steps(json!(["last", "It is done already"]))).await?, "Made 1", json!({ "made": 1 })),
+		(setup.give(1, steps(json!(["last", "It is done already"]))).await?, "Made 1", json!({ "made": 1 })),
+		(setup.give(0, steps(finish(2))).await?, "Made 2", json!({ "made": 2 })),
+	];
+	let refused = setup.give(1, refused).await?;
+	for item in items.iter().map(|(item, ..)| item).chain([&refused]) {
+		setup.wait_for_file(&item.id, "ready.txt").await?;
+	}
+	setup.runner.take().unwrap().kill().await?;
+	let parts = WorkItemQuery { parent_id: Some(refused.id.clone()), ..Default::default() };
+	let part = setup.office.person.list_work_items(&setup.office.workspace.id, &parts).await?.items.remove(0);
+	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
+	setup.office.person.close_work_item(&setup.office.workspace.id, &part.id, &close, &random()).await?;
+	setup.run()?;
+	for (item, summary, made) in &items {
+		let done = setup.reach(&item.id, Status::Completed, 40).await?;
+		assert_eq!((done.result.as_ref().unwrap().summary.as_str(), values(&done)), (*summary, made.clone()));
+		assert_eq!((setup.runs(&item.id).await?.len(), done.attempts), (1, 0));
+	}
+	let done = setup.reach(&refused.id, Status::Completed, 40).await?;
+	assert_eq!((done.result.as_ref().unwrap().summary.as_str(), values(&done)), ("Done", Value::Null));
+	// The session is gone, and a new one means only what it decides itself.
+	let anew = json!([["write", "ready.txt", "x"], ["wait_for_file", "../../../go"], ["last", "Anew"]]);
+	let item = setup.give(0, anew).await?;
+	setup.wait_for_file(&item.id, "ready.txt").await?;
+	until("the session is on the disk", 20, async || Ok(setup.kept()?["session"].as_str().map(drop))).await?;
+	setup.runner.take().unwrap().kill().await?;
+	let (file, mut run) = (setup.kept_in()?, setup.kept()?);
+	run["session"] = "gone".into();
+	fs::write(&file, run.to_string())?;
+	let old = json!({ "Finish": { "summary": "Old", "values": { "made": 1 } } });
+	fs::write(setup.folder.join("state/decisions").join(file.file_name().unwrap()), old.to_string())?;
+	fs::write(setup.folder.join("go"), "")?;
+	setup.run()?;
+	setup.ends_in_one_run(&item.id, "Anew").await?;
+	until("nothing is left on the disk", 10, async || {
+		Ok((fs::read_dir(setup.folder.join("state/decisions"))?.count() == 0).then_some(()))
+	})
+	.await?;
 	setup.clean().await
 }
 
@@ -641,7 +756,7 @@ async fn stop_after(last: &[Value], result_is_kept: bool) -> Outcome {
 		json!(["wait_for_file", go]),
 	];
 	steps.extend_from_slice(last);
-	steps.push(json!(["tool", "finish", { "summary": "Done" }]));
+	steps.push(json!(["tool", "finish", { "summary": "Done", "values": { "made": 1 } }]));
 	let item = setup.give(0, json!(steps)).await?;
 	let beat = setup.wait_for_file(&item.id, "beat.txt").await?;
 	// From here on the runner waits for no answer from Guild.
@@ -666,6 +781,7 @@ async fn stop_after(last: &[Value], result_is_kept: bool) -> Outcome {
 	let done = setup.reach(&item.id, Status::Completed, 40).await?;
 	assert_eq!((done.result.as_ref().unwrap().summary.as_str(), setup.runs(&item.id).await?.len()), ("Done", 1));
 	assert_eq!((setup.committed(&done, "made.txt").as_str(), done.usage.input_tokens), ("x", 100));
+	assert_eq!(values(&done), json!({ "made": 1 }));
 	let said = last.iter().filter(|step| step[0] == "say").map(|step| step[1].as_str().unwrap());
 	assert_eq!(setup.said(&item.id).await?, ["Begun"].into_iter().chain(said).collect::<Vec<_>>());
 	setup.clean().await

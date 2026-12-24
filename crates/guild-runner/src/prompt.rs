@@ -63,7 +63,10 @@ impl Voice {
 		tidy(&mut told);
 		let begin = match (again, knows) {
 			(false, false) => "This is your work item.",
-			(false, true) => "You go on with this work item. This is how it stands now.",
+			(false, true) => {
+				"You go on with this work item. This is how it stands now. A new result replaces the one before, so give \
+				`finish` all of it again."
+			}
 			(true, false) => {
 				"This is your work item. This machine started again while an agent worked on it, so look first at what is \
 				already in your folder."
@@ -101,7 +104,8 @@ impl Voice {
 
 	pub fn refused(&self, what: &str, why: &str) -> String {
 		format!(
-			"Guild did not accept `{what}`. It says: {why}\nDo what is needed, and then end your turn in another way."
+			"Guild did not accept `{what}`. It says: {why}\nDo what is needed, and then decide again. Nothing of this \
+			decision was kept, so give all of it again."
 		)
 	}
 
@@ -132,11 +136,12 @@ pub fn with_first(briefing: Option<&Briefing>, again: bool, knows: bool) -> &[Gu
 	briefing.filter(|_| !(again && knows)).map_or(&[], |briefing| &briefing.guidance)
 }
 
-/// Drops what is empty.
+/// Drops what is empty, but not inside data that is free. There, empty can be the answer.
 fn tidy(value: &mut Value) {
 	match value {
 		Value::Object(fields) => {
-			fields.values_mut().for_each(tidy);
+			let free = ["extensions", "input", "output"];
+			fields.iter_mut().filter(|(name, _)| !free.contains(&name.as_str())).for_each(|(_, part)| tidy(part));
 			fields.retain(|_, value| match value {
 				Value::Null => false,
 				Value::Array(items) => !items.is_empty(),
@@ -146,5 +151,18 @@ fn tidy(value: &mut Value) {
 		}
 		Value::Array(items) => items.iter_mut().for_each(tidy),
 		_ => {}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn what_an_agent_gave_is_shown_as_it_is() {
+		let values = json!({ "values": { "winner": null, "names": [], "open": 0 } });
+		let mut told = json!({ "labels": [], "due_at": null, "result": { "summary": "Done", "output": values } });
+		tidy(&mut told);
+		assert_eq!(told, json!({ "result": { "summary": "Done", "output": values } }));
 	}
 }

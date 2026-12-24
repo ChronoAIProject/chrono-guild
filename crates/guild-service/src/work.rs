@@ -33,7 +33,6 @@ use crate::{
 const REPEAT_OFFER_MS: i64 = 300_000;
 pub const RETURN_DELAY_SECONDS: i64 = 10;
 const DEFAULT_LEASE_SECONDS: u32 = 120;
-const MAX_JSON_BYTES: usize = 65_536;
 
 fn retry_delay_seconds(attempts: u32) -> i64 {
 	match attempts {

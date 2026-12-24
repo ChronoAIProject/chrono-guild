@@ -2,6 +2,8 @@
 
 use std::sync::{LazyLock, RwLock};
 
+use serde_json::Value;
+
 const GONE: &str = "[removed]";
 /// Shorter values are too likely to be ordinary words.
 const SHORTEST: usize = 8;
@@ -59,6 +61,21 @@ pub fn remove(text: &str) -> String {
 		text = without(&text, beginning, *least);
 	}
 	private_keys(&passwords(&text))
+}
+
+/// From every text and every name in it. A number can be a secret too.
+pub fn remove_from(value: Value) -> Value {
+	match value {
+		Value::String(text) => remove(&text).into(),
+		Value::Array(parts) => parts.into_iter().map(remove_from).collect(),
+		Value::Object(fields) => fields
+			.into_iter()
+			.map(|(name, part)| (remove(&name), remove_from(part)))
+			.collect::<serde_json::Map<_, _>>()
+			.into(),
+		Value::Number(number) if remove(&number.to_string()) == GONE => GONE.into(),
+		other => other,
+	}
 }
 
 fn part_of_secret(c: char) -> bool {
@@ -131,6 +148,8 @@ fn private_keys(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+	use serde_json::json;
+
 	use super::*;
 
 	#[test]
@@ -147,6 +166,23 @@ mod tests {
 		] {
 			assert_eq!(remove(&text.replace('~', "")), left);
 		}
+	}
+
+	#[test]
+	fn secrets_do_not_leave_in_values() {
+		remember("another-secret-here");
+		remember("9876543210");
+		let given = json!({
+			"a": ["another-secret-here", { "another-secret-here": "x another-secret-here y" }],
+			"b": 9_876_543_210_u64,
+			"c": [4, 0.5, true, null, "text"],
+		});
+		let left = json!({
+			"a": ["[removed]", { "[removed]": "x [removed] y" }],
+			"b": "[removed]",
+			"c": [4, 0.5, true, null, "text"],
+		});
+		assert_eq!(remove_from(given), left);
 	}
 
 	#[test]

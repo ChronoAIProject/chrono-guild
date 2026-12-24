@@ -168,7 +168,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 	worker.hand_off_run(&run, &HandOff { to, note: text("note"), usage: None }, &random()).await?;
 	let second = office.worker(1);
 	let run = Held::from(&second.claim_work_item(id, &item.id, &claim(None), &random()).await?);
-	let result = Submission { summary: text("done"), output: Some(json!({ "all": text("output") })) };
+	let result = Submission { summary: text("done"), output: Some(json!({ "values": { WORD: text("output") } })) };
 	let submit = Submit { result, artifacts: vec![artifact("two")], usage: None, continuation: Some(text("later")) };
 	assert_eq!(second.submit_run(&run, &submit, &random()).await?.status, Status::Completed);
 	let failing = alice.create_work_item(id, &task, &random()).await?;

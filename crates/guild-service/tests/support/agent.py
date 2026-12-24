@@ -136,6 +136,8 @@ def follow(steps):
 			last = rest[0]
 		elif what == "tool":
 			results[rest[0]] = tool(rest[0], rest[1])
+		elif what == "repeat":
+			results[rest[0]] = "x" * rest[1]
 		elif what == "hear":
 			results["heard"] = json.dumps(told(hear()))
 		elif what == "beat":

@@ -18,15 +18,21 @@ use guild_client::{
 	Client, Held,
 	contract::{ask::*, common::*, ids::*, lifecycle::Status, work::*},
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
 
 use crate::{
 	guild::{Guild, NoAnswer, random},
 	secrets,
 	settings::Failure,
+	state::Folder,
 };
+
+/// The rest is for what the runner puts beside the values.
+const MOST_VALUES: usize = MAX_JSON_BYTES - 1024;
+/// JSON readers stop at some depth, and a result is stored and sent inside other JSON.
+const DEEPEST_VALUES: usize = 32;
 
 /// Where the tools of one session are, for the program.
 #[derive(Clone)]
@@ -36,9 +42,9 @@ pub struct Place {
 }
 
 /// How the agent wants to end its turn. The last one counts.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Decision {
-	Finish(String),
+	Finish { summary: String, values: Option<Map<String, Value>> },
 	Fail { reason: String, another_try_may_help: bool },
 	Wait(WaitFor),
 	HandOff { to: Assignee, note: String },
@@ -68,22 +74,50 @@ pub struct Desk {
 	/// None for a question about the workspace as a whole.
 	pub work_item: Option<WorkItemId>,
 	pub task: Task,
+	folder: Folder,
 	decision: Mutex<Option<Decision>>,
 	/// The keys of calls that nobody knows the outcome of, by what they said.
 	open: Mutex<HashMap<String, String>>,
 }
 
 impl Desk {
-	pub fn new(agent: AgentId, workspace: WorkspaceId, work_item: Option<WorkItemId>, task: Task) -> Arc<Self> {
-		Arc::new(Self { agent, workspace, work_item, task, decision: Mutex::default(), open: Mutex::default() })
+	pub fn new(
+		folder: &Folder,
+		agent: AgentId,
+		workspace: WorkspaceId,
+		work_item: Option<WorkItemId>,
+		task: Task,
+	) -> Arc<Self> {
+		let (folder, decision, open) = (folder.clone(), Mutex::default(), Mutex::default());
+		Arc::new(Self { agent, workspace, work_item, task, folder, decision, open })
 	}
 
 	pub fn take(&self) -> Option<Decision> {
 		self.decision.lock().expect("nobody panics while it is held").take()
 	}
 
+	/// What the same session decided before this process started counts, unless it decides again.
+	pub fn recall(&self) {
+		if let Task::Work(held) = &self.task {
+			*self.decision.lock().expect("nobody panics while it is held") = self.folder.decision(&held.run_id);
+		}
+	}
+
+	/// Guild refused it, or nobody knows of it any more.
+	pub fn forget(&self) -> Result<(), Failure> {
+		self.take();
+		if let Task::Work(held) = &self.task {
+			self.folder.done_decision(&held.run_id)?;
+		}
+		Ok(())
+	}
+
 	fn decide(&self, decision: Decision) -> Result<Value, Failure> {
-		*self.decision.lock().expect("nobody panics while it is held") = Some(decision);
+		let mut last = self.decision.lock().expect("nobody panics while it is held");
+		if let Task::Work(held) = &self.task {
+			self.folder.put_decision(&held.run_id, &decision)?;
+		}
+		*last = Some(decision);
 		Ok("Noted. End your turn now, and it takes effect.".into())
 	}
 
@@ -195,7 +229,14 @@ fn offered(task: &Task) -> Vec<Value> {
 			tool(
 				"finish",
 				"Say that the acceptance criteria are met.",
-				json!({ "summary": text("What you did and what the reader must know") }),
+				json!({
+					"summary": text("What you did and what the reader must know"),
+					"values": {
+						"type": "object",
+						"additionalProperties": true,
+						"description": "Only if you were asked for named values: an object with exactly those names, for a program that reads the result",
+					},
+				}),
 				&["summary"],
 			),
 			tool(
@@ -307,6 +348,7 @@ fn offered(task: &Task) -> Vec<Value> {
 struct Fields {
 	work_item: Option<WorkItemId>,
 	summary: Option<String>,
+	values: Option<Value>,
 	reason: Option<String>,
 	#[serde(default)]
 	another_try_may_help: bool,
@@ -335,6 +377,35 @@ struct Fields {
 fn given(value: Option<String>, name: &str) -> Result<String, Failure> {
 	let value = value.map(|value| secrets::remove(value.trim())).filter(|value| !value.is_empty());
 	Ok(value.ok_or_else(|| format!("`{name}` is missing"))?)
+}
+
+/// The agent hears what is wrong with them, and its run goes on.
+fn values(given: Option<Value>) -> Result<Option<Map<String, Value>>, Failure> {
+	let Some(given) = given else { return Ok(None) };
+	if depth(&given) > DEEPEST_VALUES {
+		return Err(format!("`values` has more than {DEEPEST_VALUES} levels. Call `finish` again with fewer").into());
+	}
+	let given = secrets::remove_from(given);
+	let size = given.to_string().len();
+	match given {
+		Value::Object(_) if size > MOST_VALUES => Err(format!(
+			"`values` has {size} bytes as JSON, and at most {MOST_VALUES} fit. Call `finish` again with only what you \
+			were asked for, and put long text in `summary`"
+		)
+		.into()),
+		Value::Object(fields) => Ok(Some(fields).filter(|fields| !fields.is_empty())),
+		_ => Err("`values` must be a JSON object with a name for each value, and not text, a list or a single value. \
+			Call `finish` again with an object or without `values`"
+			.into()),
+	}
+}
+
+fn depth(value: &Value) -> usize {
+	match value {
+		Value::Array(parts) => 1 + parts.iter().map(depth).max().unwrap_or(0),
+		Value::Object(fields) => 1 + fields.values().map(depth).max().unwrap_or(0),
+		_ => 0,
+	}
 }
 
 fn clean(texts: Vec<String>) -> Vec<String> {
@@ -387,12 +458,15 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 		return Err(format!("there is no tool `{name}` here").into());
 	}
 	let f = given_fields;
+	if name != "finish" && f.values.is_some() {
+		return Err(format!("`{name}` takes no `values`, only `finish` does. Say here in words what matters").into());
+	}
 	let id = &desk.workspace;
 	let own = || desk.work_item.as_ref().ok_or("`work_item` is missing");
 	// The program waits for the answer, so not for long.
 	let patience = Duration::from_secs(60);
 	match name {
-		"finish" => desk.decide(Decision::Finish(given(f.summary, "summary")?)),
+		"finish" => desk.decide(Decision::Finish { summary: given(f.summary, "summary")?, values: values(f.values)? }),
 		"fail" => {
 			let reason = given(f.reason, "reason")?;
 			desk.decide(Decision::Fail { reason, another_try_may_help: f.another_try_may_help })
@@ -553,5 +627,31 @@ fn part(
 		limits: Default::default(),
 		start: true,
 		extensions: Default::default(),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn values_are_an_object_or_absent() {
+		let object = json!({ "signups": 4, "choice": "b", "more": { "list": [], "none": null } });
+		assert_eq!(values(Some(object.clone())).unwrap().map(Value::Object), Some(object));
+		assert_eq!((values(None).unwrap(), values(Some(json!({}))).unwrap()), (None, None));
+		for wrong in [json!("{\"signups\": 4}"), json!([4]), json!(4), json!(true)] {
+			assert!(values(Some(wrong)).unwrap_err().to_string().contains("must be a JSON object"));
+		}
+	}
+
+	#[test]
+	fn values_have_a_size_and_a_depth() {
+		let sized = |size: usize| Some(json!({ "all": "x".repeat(size - r#"{"all":""}"#.len()) }));
+		assert!(values(sized(MOST_VALUES)).is_ok());
+		let why = values(sized(MOST_VALUES + 1)).unwrap_err().to_string();
+		assert!(why.contains("64513 bytes") && why.contains("at most 64512"), "{why}");
+		let deep = |levels: usize| Some(json!({ "all": (1..levels).fold(json!(1), |inner, _| json!([inner])) }));
+		assert!(values(deep(DEEPEST_VALUES)).is_ok());
+		assert!(values(deep(DEEPEST_VALUES + 1)).unwrap_err().to_string().contains("32 levels"));
 	}
 }
