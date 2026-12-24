@@ -75,7 +75,8 @@ class Unavailable(Refused):
 
 
 class Rollout:
-    def __init__(self, target, send=exchange, clock=time.monotonic, sleep=time.sleep, timeout=600):
+    def __init__(self, target, rehearsal, send=exchange, clock=time.monotonic, sleep=time.sleep, timeout=600):
+        self.rehearsal = rehearsal
         self.send, self.clock, self.sleep, self.timeout = send, clock, sleep, timeout
         self.app = target["apps_url"].rstrip("/") + "/" + target["app"]
         self.query = "?" + urlencode({"org_id": target["org_id"]})
@@ -84,6 +85,9 @@ class Rollout:
         self.verified = set()
 
     def request(self, url, method="GET", headers=None, body=None, expected=200):
+        # Every request passes here. The sign-in is the only one that a rehearsal sends and that is no read.
+        if self.rehearsal and method != "GET" and (method, url) != ("POST", TOKEN_URL):
+            raise Refused("A rehearsal changes nothing.")
         try:
             status, version, data = self.send(method, url, headers or {}, body)
         except (OSError, http.client.HTTPException, ValueError):
@@ -189,6 +193,8 @@ class Rollout:
         self.verified_image(previous.split("@")[1], old_sha)
         if self.image() != previous:
             raise Refused("Current image changed during preflight.")
+        if self.rehearsal:
+            return
         self.patch(candidate)
         try:
             self.check(candidate, version)
@@ -204,33 +210,55 @@ class Rollout:
             raise Refused(f"{failure} Prior digest restored and checked.") from None
 
 
-def main(environment):
-    raw, client, secret = (os.environ.pop("GUILD_DEPLOY_" + key, "") for key in ("TARGET", "CLIENT_ID", "CLIENT_SECRET"))
-    if environment == "production" and not any((raw, client, secret)):
+def is_rehearsal(environment, options):
+    """The event decides. The option only has to agree with it."""
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if (event, options) == ("push", []):
+        return False
+    if (environment, event, options) == ("production", "workflow_dispatch", ["--rehearse"]):
+        return True
+    raise Refused("Neither clearly a release nor clearly a rehearsal. Nothing was changed.")
+
+
+def main(environment, options):
+    names = ["GUILD_DEPLOY_" + key for key in ("TARGET", "CLIENT_ID", "CLIENT_SECRET")]
+    raw, client, secret = (os.environ.pop(name, "") for name in names)
+    rehearsal = is_rehearsal(environment, options)
+    if rehearsal:
+        print("Rehearsal. It changes nothing in production.", flush=True)
+    elif environment == "production" and not any((raw, client, secret)):
         print("Production is not configured. No deployment attempted.")
         return
-    if not all(value.strip() for value in (raw, client, secret)):
+    missing = [name for name, value in zip(names, (raw, client, secret)) if not value.strip()]
+    if missing and not rehearsal:
         raise Refused("Missing deployment settings.")
     mask(client, secret)
-    target = settings(raw)
+    target = None if missing else settings(raw)
     sha = os.environ["GITHUB_SHA"]
-    if not re.fullmatch(COMMIT, sha) or os.environ.get("GITHUB_EVENT_NAME") != "push":
-        raise Refused("Invalid deployment event or commit.")
+    if not re.fullmatch(COMMIT, sha):
+        raise Refused("Invalid commit.")
     ref = os.environ["GITHUB_REF"]
-    if environment == "production" and ref.startswith("refs/tags/v") and "-draft." not in ref:
+    if environment == "production" and ref.startswith("refs/tags/v") and (rehearsal or "-draft." not in ref):
         digest = promoted(sha)
     elif environment == "staging" and ref == "refs/heads/main":
         digest = os.getenv("GUILD_DIGEST", "")
     else:
         raise Refused("Unexpected deployment ref.")
     contract = json.loads(command("git", "show", sha + ":spec/openapi.json"))["info"]["version"]
-    Rollout(target).run(sha, digest, contract, client, secret)
-    print("Verified the pinned Guild image, readiness, contract and authentication.")
+    if missing:
+        verify(digest, sha)
+        print("The image passed staging, and its provenance is right.")
+        raise Refused("The rehearsal ends here, because these secrets are not set: " + ", ".join(missing) + ".")
+    Rollout(target, rehearsal).run(sha, digest, contract, client, secret)
+    if rehearsal:
+        print("Rehearsal: every check up to the change passed, and nothing was changed.")
+    else:
+        print("Verified the pinned Guild image, readiness, contract and authentication.")
 
 
 if __name__ == "__main__":
     try:
-        main(sys.argv[1])
+        main(sys.argv[1], sys.argv[2:])
     except Refused as error:
         sys.exit(str(error))
     except Exception:

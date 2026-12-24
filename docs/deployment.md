@@ -35,6 +35,18 @@ A push to `main` that changes more than documentation publishes `main-<12 hex di
 2. Push a tag on that commit that starts with `v` and has no `-draft.` in it. We suggest the date, such as `v2027.01.15`, because the contract has its own version.
 3. Approve the `production` job of the Release workflow. It checks the staging job and the image again, refuses a commit older than the one that runs, and then makes the same checks as staging.
 
+**To rehearse a release**, start the Release workflow by hand on a `v` tag and approve it. A draft tag will do:
+
+```sh
+gh workflow run release.yml --ref <tag>
+```
+
+- **A run by hand is always a rehearsal.** It has no input that turns it into a release. The names of the run and of the job say so before you approve.
+- **It makes every check of a release up to the change**, with the account and the target of production, and changes nothing. It leaves out the change itself and the way back. Staging makes the change with the same script after each push to `main`.
+- **It fails if a check fails or a secret is missing**, and says which.
+- **It does not hold up a release**, even while it waits for approval.
+- **The tag must have this version of the workflow.** Those up to `v1.0.0-draft.5` are too old.
+
 A tag with `-draft.`, such as `v1.0.0-draft.3`, names a version of the contract. It deploys nothing and asks for no approval. The Downloads workflow builds [the mock](kit.md#get-the-mock-without-rust) and [the runner](runner.md#get-the-runner) for it, signs them and publishes them as a prerelease. The tag must have the version of the contract in its commit. To try the build before you push the tag, start that workflow by hand. It then publishes nothing.
 
 Staging and production wait in groups of their own, so a release that waits for approval does not hold up staging. It does hold up later releases. Reject it if you no longer want it. An empty production environment does nothing.

@@ -112,15 +112,15 @@ class DeploymentTests(unittest.TestCase):
             version = value
         return 200, version, '{"status":"ready"}'
 
-    def run_step(self, environment="staging", send=None):
+    def run_step(self, environment="staging", *options, send=None):
         rollout = deploy.Rollout
-        def injected(target):
-            return rollout(target, send or self.send, lambda: self.now, self.sleep, 90)
+        def injected(target, rehearsal):
+            return rollout(target, rehearsal, send or self.send, lambda: self.now, self.sleep, 90)
 
         with patch.dict(os.environ, self.env, clear=True), patch("deploy.Rollout", injected), \
                 patch("release.command", self.command), patch("deploy.command", self.command), \
                 redirect_stdout(self.output), redirect_stderr(self.output):
-            deploy.main(environment)
+            deploy.main(environment, list(options))
 
     def test_happy_path_with_mixed_replicas_and_transient_errors(self):
         self.samples = [VERSIONS[AFTER], VERSIONS[BEFORE], "degraded", 503]
@@ -206,7 +206,7 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
     def test_patch_refuses_any_pin_not_verified_by_this_run(self):
-        rollout = deploy.Rollout(TARGET, self.send)
+        rollout = deploy.Rollout(TARGET, False, self.send)
         for pin in (IMAGE + ":latest", AFTER, OTHER + "@" + FIRST):
             with self.assertRaisesRegex(Refused, "unverified"):
                 rollout.patch(pin)
@@ -230,7 +230,7 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
     def test_empty_production_is_inert_and_partial_configuration_fails(self):
-        self.env = {}
+        self.env = {"GITHUB_EVENT_NAME": "push"}
         self.run_step("production")
         self.assertIn("Production is not configured", self.output.getvalue())
         self.env["GUILD_DEPLOY_CLIENT_ID"] = CLIENT
@@ -256,6 +256,70 @@ class DeploymentTests(unittest.TestCase):
             self.run_step("production")
         promoted.assert_called_once_with(NEW)
         self.assertEqual(self.writes, [AFTER])
+
+    def rehearse(self):
+        self.env.update(GITHUB_REF="refs/tags/v1.0.0-draft.9", GITHUB_EVENT_NAME="workflow_dispatch", GUILD_DIGEST=FIRST)
+        with patch("deploy.promoted", return_value=SECOND) as promoted:
+            self.run_step("production", "--rehearse")
+        promoted.assert_called_once_with(NEW)
+
+    def test_rehearsal_stops_before_the_change(self):
+        self.rehearse()
+        release_reads = self.requests.copy()
+        self.assertEqual((self.writes, self.pin), ([], BEFORE))
+        self.assertEqual({method for method, url in self.requests if url != deploy.TOKEN_URL}, {"GET"})
+        said = self.output.getvalue().splitlines()
+        self.assertEqual(said[0], "Rehearsal. It changes nothing in production.")
+        self.assertIn("nothing was changed", said[-1])
+        # A release asks the same until its first change.
+        self.requests.clear()
+        self.env.update(GITHUB_REF="refs/tags/v1", GITHUB_EVENT_NAME="push")
+        with patch("deploy.promoted", return_value=SECOND):
+            self.run_step("production")
+        self.assertEqual(self.requests[:len(release_reads) + 1], [*release_reads, ("PATCH", APP + QUERY)])
+
+    def test_rehearsal_cannot_write_at_all(self):
+        rollout = deploy.Rollout(TARGET, True, self.send)
+        rollout.verified.add(AFTER)
+        rollout.auth = {"Authorization": "Bearer " + TOKEN}
+        for write in (lambda: rollout.patch(AFTER), lambda: rollout.request(APP, "POST"),
+                      lambda: rollout.request(APP, "DELETE")):
+            with self.assertRaisesRegex(Refused, "changes nothing"):
+                write()
+        self.assertEqual(self.requests + self.writes, [])
+
+    def test_rehearsal_finds_what_a_release_would_find(self):
+        self.fail_signature = OLD
+        with self.assertRaisesRegex(Refused, "provenance"):
+            self.rehearse()
+        self.fail_signature, self.phases = None, ["progressing"]
+        with self.assertRaisesRegex(Refused, "not stable"):
+            self.rehearse()
+        self.assertNotIn("passed", self.output.getvalue())
+
+    def test_rehearsal_without_secrets_checks_the_image_and_fails(self):
+        for name in ("GUILD_DEPLOY_TARGET", "GUILD_DEPLOY_CLIENT_SECRET", "GUILD_DEPLOY_CLIENT_ID"):
+            del self.env[name]
+            with self.assertRaisesRegex(Refused, "not set: .*" + name):
+                self.rehearse()
+        self.assertEqual([args[:2] for args in self.calls if args[0] == "gh"], [("gh", "attestation")] * 3)
+        self.assertEqual(self.requests, [])
+        self.assertNotIn("nothing was changed", self.output.getvalue())
+
+    def test_event_and_option_have_to_agree(self):
+        self.env["GITHUB_REF"] = "refs/tags/v1"
+        for environment, event, options in (("production", "push", ["--rehearse"]), ("production", "workflow_dispatch", []),
+                                            ("production", None, []), ("production", None, ["--rehearse"]),
+                                            ("production", "workflow_dispatch", ["--rehearse", "--rehearse"]),
+                                            ("production", "workflow_dispatch", ["--release"]),
+                                            ("production", "schedule", ["--rehearse"]),
+                                            ("staging", "workflow_dispatch", ["--rehearse"])):
+            self.env.pop("GITHUB_EVENT_NAME", None)
+            if event:
+                self.env["GITHUB_EVENT_NAME"] = event
+            with self.assertRaisesRegex(Refused, "Neither clearly"):
+                self.run_step(environment, *options)
+        self.assertEqual(self.calls + self.requests, [])
 
     def test_redaction_and_no_redirect(self):
         private = [CLIENT, SECRET, TOKEN, *TARGET.values(), quote_plus(SECRET), "/proxy/apps/"]
