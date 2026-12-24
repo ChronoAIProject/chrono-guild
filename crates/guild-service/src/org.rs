@@ -85,6 +85,11 @@ impl Cx<'_> {
 		Ok(())
 	}
 
+	/// Puts the names of the changed fields into the audit record.
+	fn note_changes<T: serde::Serialize>(&mut self, old: &T, new: &T) {
+		self.changed_fields.extend(differences(old, new).into_iter().filter(|name| name != "revision"));
+	}
+
 	/// Ends the agent's runs and takes its open work away. Its id and history stay.
 	pub async fn archive_agent(&mut self, mut doc: AgentDoc) -> Result<(), Fault> {
 		if doc.agent.state == AgentState::Archived {
@@ -358,6 +363,7 @@ pub async fn recover_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.actor = Actor::Member(member.id.clone());
 	let contact = workspace.escalation_contact;
 	if !cx.able(&contact).await? {
+		cx.changed_fields.push("escalation_contact".into());
 		cx.change_workspace().workspace.escalation_contact = member.id.clone();
 		workspace_changed(cx, &["escalation_contact"]).await?;
 		cx.pass_on_asks(contact.as_str()).await?;
@@ -505,11 +511,14 @@ pub async fn seat(
 	let (member, fields): (Member, &[&str]) = match existing {
 		Some(doc) => {
 			let revision = next(doc.member.revision);
+			let old = doc.member.clone();
 			let changed = Member { role, display_name, active: true, revision, ..doc.member };
+			cx.note_changes(&old, &changed);
 			(changed, &["role", "display_name", "active"])
 		}
 		None => {
 			let created_at = cx.time();
+			cx.changed_fields.extend(["active", "display_name", "role"].map(str::to_owned));
 			let new = Member { id: cx.id(), revision: first(), subject, display_name, role, active: true, created_at };
 			(new, &[])
 		}
@@ -548,6 +557,7 @@ pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 /// Takes the person out. The successor becomes the escalation contact if this person was it.
 pub async fn leave(cx: &mut Cx<'_>, mut doc: MemberDoc, successor: Option<MemberId>) -> Result<(), Fault> {
 	doc.member.active = false;
+	cx.changed_fields.push("active".into());
 	doc.member.revision = next(doc.member.revision);
 	cx.tx.put(&doc).await?;
 	if cx.workspace().workspace.escalation_contact == doc.member.id {
@@ -694,6 +704,7 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(old) = old.as_ref().filter(same) {
 		return Reply::json(200, &old.connection);
 	}
+	let was_connected = old.as_ref().is_some_and(|doc| doc.connected);
 	// Delivery starts with the event that records the connection.
 	let before = Sequence::new(cx.workspace().sequence).unwrap_or_else(|| unreachable!("it was stored"));
 	let mut doc = match old {
@@ -726,6 +737,15 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	cx.told.insert(doc.connection.runtime_id.to_string());
 	let could_work = doc.connection.scopes.contains(&Scope::WorkPerform);
+	if !was_connected {
+		cx.changed_fields.push("connected".into());
+	}
+	if doc.connection.scopes != wanted.scopes {
+		cx.changed_fields.push("scopes".into());
+	}
+	if is_new {
+		cx.changed_fields.push("spend_reporter".into());
+	}
 	doc.connection.scopes = wanted.scopes;
 	doc.connection.spend_reporter = spend_reporter;
 	doc.connection.revision = next(doc.connection.revision);
@@ -791,6 +811,7 @@ pub async fn managed_connection(cx: &mut Cx<'_>) -> Result<ConnectionDoc, Fault>
 pub async fn seek_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut doc = managed_connection(cx).await?;
 	let wanted: SeekConnection = cx.body()?;
+	cx.changed_fields.push("acknowledged".into());
 	doc.connection.acknowledged = cx.position("/acknowledged", wanted.acknowledged, cx.workspace().sequence)?;
 	cx.not_gone(doc.connection.acknowledged).await?;
 	let mut kept = cx.kept().await?;
@@ -822,6 +843,7 @@ pub async fn resume_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	doc.failing_since_ms = None;
 	doc.connection.delivery_state = DeliveryState::Healthy;
 	if suspended {
+		cx.changed_fields.push("delivery_state".into());
 		doc.connection.revision = next(doc.connection.revision);
 		cx.connection_changed(&doc).await?;
 	}
@@ -830,8 +852,8 @@ pub async fn resume_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 /// The names of the top-level fields whose values differ.
-fn differences(old: &Agent, new: &Agent) -> Vec<String> {
-	let fields = |agent| serde_json::to_value(agent).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+fn differences<T: serde::Serialize>(old: &T, new: &T) -> Vec<String> {
+	let fields = |record| serde_json::to_value(record).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
 	let (old, new) = (fields(old), fields(new));
 	let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
 	names.into_iter().filter(|name| old.get(*name) != new.get(*name)).cloned().collect()
@@ -913,6 +935,12 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		updated_at: old.as_ref().map_or(cx.time(), |d| d.agent.updated_at),
 	};
 	let workspace_id = cx.workspace_id();
+	// The record names the agent by the id that Guild gave it. The other one can name a person.
+	cx.target = Some(agent.id.to_string());
+	match &old {
+		Some(old) => cx.note_changes(&old.agent, &agent),
+		None => cx.changed_fields.extend(["name", "owner", "access", "state"].map(str::to_owned)),
+	}
 	match old {
 		Some(old) if old.agent == agent => return Reply::json(200, &agent),
 		Some(old) if state == AgentState::Archived && old.agent.state != AgentState::Archived => {

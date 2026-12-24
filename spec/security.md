@@ -206,7 +206,7 @@ Push is the only outgoing request that a user can aim. [Delivery](delivery.md#ad
 
 ## Audit
 
-Every change to members, invitation links, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. It never holds content.
+Every change to members, invitation links, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change, if whoever asked is or was in the workspace or runs a runtime that is connected to it. Someone else gets `not_found` and leaves no record there. What Guild changes by itself is in the events and not in the audit, for example when it suspends a connection. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. It never holds content.
 
 ## Erase a person
 
@@ -222,7 +222,7 @@ One erasure covers one workspace. `findPersonRecords` lists every workspace that
 
 If nobody else is active in the workspace, it can only go as a whole. The administrator must say so with `erase_workspace`. Then all its work, text, events, agents, connections, audit records and stored answers are deleted, and every call to it gets `not_found`. Its runtimes hear nothing more.
 
-The runtimes of the person belong to no workspace. They lose their owner and address when the person is active in no other workspace. Someone who comes back later is a new member with a new id.
+Some records belong to no workspace. These are the person's runtimes, their sign-ins to Guild's page and the audit records of what they did outside a workspace. They stop naming the person when the person is active in no other workspace, and the runtimes also lose their address. [Operations](../docs/operations.md#erase-someone-who-is-in-no-workspace) says how to erase someone who never was in a workspace. Someone who comes back later is a new member with a new id.
 
 Three things end by their own time: answers that Guild keeps for repeated requests of agents after 7 days, the external ids of the agents in old events after a year, and backups. [Operations](../docs/operations.md#restore-a-backup) says how a restored backup forgets the person again.
 

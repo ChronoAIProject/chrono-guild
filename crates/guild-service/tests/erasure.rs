@@ -662,3 +662,36 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	check_records(&guild).await?;
 	guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_in_no_workspace_can_be_erased() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let (root, them) = (person(&guild, "root"), person(&guild, THEIRS));
+	let runtime = CreateRuntime { name: "Own".into(), principal: None, visibility: None, delivery: Delivery::Stream };
+	let runtime = them.create_runtime(&runtime, &random()).await?.runtime;
+	assert!(
+		root.find_person_records(&FindPersonRecords { subject: THEIRS.into(), limit: None, cursor: None })
+			.await?
+			.items
+			.is_empty()
+	);
+	let office = open(&guild).await?;
+	let id = &office.workspace.id;
+	// What they try elsewhere leaves nothing there.
+	let them_in = PutMember { role: Role::Member, display_name: "Someone".into() };
+	assert_eq!(code(them.put_member(id, "x", &them_in).await), Some(ErrorCode::NotFound));
+	assert_eq!(holding(&guild, THEIRS).await?, ["audit", "runtimes"]);
+
+	let own: CreateWorkspace = serde_json::from_value(json!({
+		"name": "Erasures", "key_prefix": "ERASE", "owner": { "type": "person", "id": "root" },
+	}))?;
+	let desk = root.create_workspace(&own, &random()).await?.id;
+	root.put_member(&desk, THEIRS, &them_in).await?;
+	root.remove_member(&desk, THEIRS).await?;
+	let wanted = CreateErasure { workspace_id: desk, member: THEIRS.into(), erase_text: false, erase_workspace: false };
+	let erasure = root.create_erasure(&wanted, &random()).await?;
+	done(&root, &erasure.id).await?;
+	assert_eq!(holding(&guild, THEIRS).await?, Vec::<String>::new());
+	assert_eq!(code(them.get_runtime(&runtime.id).await), Some(ErrorCode::NotFound));
+	guild.clean().await
+}

@@ -453,7 +453,7 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 	let operation = call.operation;
 	if operation.person && !call.caller.person_present {
 		let refusal = refuse(ErrorCode::PersonRequired, "Sign in as a person to do this.");
-		boxed(|| record_denial(app, call)).await?;
+		boxed(|| record_denial(app, call, ErrorCode::PersonRequired)).await?;
 		return Err(refusal);
 	}
 	if call.caller.agent_key.is_some() && !call.path.contains_key("workspace_id") {
@@ -512,8 +512,10 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 			Err(Fault::Conflict) => return Err(unavailable("Too many changes happened at once. Try again.")),
 			Err(Fault::Unreachable) => return Err(Fault::Unreachable),
 			Err(fault) => {
-				if operation.person {
-					boxed(|| record_denial(app, call)).await?;
+				if let Fault::Refused(refusal) = &fault
+					&& denies_access(call, refusal.code)
+				{
+					boxed(|| record_denial(app, call, refusal.code)).await?;
 				}
 				return Err(fault);
 			}
@@ -621,7 +623,7 @@ async fn attempt(
 			drop(cx);
 			// What follows touches nothing that others write.
 			*turn = None;
-			let needs_person = refusal.code == ErrorCode::PersonRequired;
+			let code = refusal.code;
 			let problem = refusal.problem(&call.request_id);
 			let body = serde_json::to_string(&problem).map_err(Fault::internal)?;
 			let mut cx = Cx::begin(app, Some(call)).await?;
@@ -631,8 +633,8 @@ async fn attempt(
 			}
 			remember(&mut cx, replay, problem.status, Some(&body), None).await?;
 			cx.commit().await?;
-			if call.operation.person || needs_person {
-				boxed(|| record_denial(app, call)).await?;
+			if denies_access(call, code) {
+				boxed(|| record_denial(app, call, code)).await?;
 			}
 			Ok(Reply { status: problem.status, body: Some(body), run_id: None, stream: None })
 		}
@@ -703,14 +705,27 @@ async fn may_still(cx: &mut Cx<'_>) -> Result<(), Fault> {
 	}
 }
 
+fn manages_access(operation: &Operation) -> bool {
+	operation.person
+		|| matches!(
+			operation.id,
+			"putAgent" | "resumeConnection" | "seekConnection" | "findWorkspaces" | "findPersonRecords"
+		)
+}
+
+/// Whether this refusal goes on record. Of a change to work, only its limits are access.
+fn denies_access(call: &Call, code: ErrorCode) -> bool {
+	manages_access(call.operation)
+		|| code == ErrorCode::PersonRequired
+		|| call.operation.id == "updateWorkItem"
+			&& serde_json::from_slice::<serde_json::Value>(&call.body).is_ok_and(|body| body.get("limits").is_some())
+}
+
 /// Writes who changed access, in the transaction that changed it.
 async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 	let call = cx.call();
-	let manages = call.operation.person
-		|| matches!(
-			call.operation.id,
-			"putAgent" | "resumeConnection" | "seekConnection" | "answerAsk" | "findWorkspaces" | "findPersonRecords"
-		)
+	let manages = manages_access(call.operation)
+		|| call.operation.id == "answerAsk"
 		|| outcome == AuditOutcome::Denied
 		|| !cx.changed_fields.is_empty();
 	if !manages {
@@ -720,7 +735,6 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 	let names = [
 		"invitation_id",
 		"subject",
-		"external_id",
 		"agent_id",
 		"runtime_id",
 		"department_id",
@@ -748,8 +762,40 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 	cx.tx.put(&AuditDoc { workspace_id, record }).await
 }
 
-async fn record_denial(app: &Shared, call: &Call) -> Result<(), Fault> {
+/// Whether the caller is or was in the workspace in the path, or runs the runtime that is connected there.
+async fn has_a_place(cx: &mut Cx<'_>) -> Result<bool, Fault> {
+	let call = cx.call();
+	let Some(workspace) = call.path.get("workspace_id") else { return Ok(true) };
+	let Ok(workspace) = &WorkspaceId::try_from(workspace.clone()) else { return Ok(false) };
+	if let Some(key) = &call.caller.agent_key {
+		return Ok(cx.by_key(key).await.is_ok());
+	}
+	let subject = &call.caller.subject;
+	if cx.tx.get::<MemberDoc>(&within(workspace, subject)).await?.is_some() {
+		return Ok(true);
+	}
+	let named = call.path.get("runtime_id").cloned();
+	let acting = call.headers.get("acting-as").and_then(|value| value.to_str().ok()).map(str::to_owned);
+	for id in named.into_iter().chain(acting) {
+		let runtime = match cx.tx.get::<AgentDoc>(&within(workspace, &id)).await? {
+			Some(doc) => doc.agent.runtime_id.to_string(),
+			None => id,
+		};
+		if cx.tx.get::<ConnectionDoc>(&within(workspace, &runtime)).await?.is_some()
+			&& cx.tx.get::<RuntimeDoc>(&runtime).await?.is_some_and(|doc| doc.belongs_to(subject))
+		{
+			return Ok(true);
+		}
+	}
+	Ok(false)
+}
+
+async fn record_denial(app: &Shared, call: &Call, code: ErrorCode) -> Result<(), Fault> {
 	let mut cx = Cx::begin(app, Some(call)).await?;
+	// A stranger learns nothing about the workspace, and writes nothing into it.
+	if matches!(code, ErrorCode::NotFound | ErrorCode::PersonRequired) && !has_a_place(&mut cx).await? {
+		return Ok(());
+	}
 	record(&mut cx, AuditOutcome::Denied).await?;
 	cx.commit().await
 }

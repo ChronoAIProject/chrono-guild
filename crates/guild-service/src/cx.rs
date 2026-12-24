@@ -384,7 +384,7 @@ impl<'a> Cx<'a> {
 
 	/// The agent that this key stands for here. Every other key learns nothing, not even that the workspace
 	/// exists.
-	async fn by_key(&mut self, key: &AgentKey) -> Result<Who, Fault> {
+	pub async fn by_key(&mut self, key: &AgentKey) -> Result<Who, Fault> {
 		let unknown = || refuse(ErrorCode::Unauthenticated, "This key belongs to no agent in this workspace.");
 		let workspace: Option<WorkspaceDoc> = self.tx.get(self.segment("workspace_id")).await?;
 		self.workspace = Some(workspace.ok_or_else(unknown)?);

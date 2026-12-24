@@ -14,7 +14,9 @@ use guild_client::{
 		lifecycle::Status,
 		operation::EventQuery,
 		org::{PutMember, Role},
-		runtime::{AgentAccess, Delivery, DeliveryState, NewAgentOwner, PutAgent},
+		runtime::{
+			AgentAccess, Delivery, DeliveryState, NewAgentOwner, PutAgent, PutConnection, Scope, SeekConnection,
+		},
 		work::*,
 	},
 };
@@ -373,5 +375,88 @@ async fn audit_records_are_in_the_order_of_their_times() -> Outcome {
 	assert!(records.len() > 60, "{}", records.len());
 	let times: Vec<_> = records.iter().map(|record| record.at.0).collect();
 	assert!(times.is_sorted_by(|newer, older| newer >= older), "{times:?}");
+	guild.clean().await
+}
+
+/// The operation, the changed fields, the outcome and the target of a record.
+type Said = (String, Vec<String>, AuditOutcome, String);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_audit_names_what_changed_and_what_was_refused() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let (id, alice, runtime) = (&office.workspace.id, &office.person, &office.runtime);
+	let newest = async |count: usize| -> Outcome<Vec<Said>> {
+		let page = alice.list_audit(id, &PageQuery { limit: Some(count as u32), cursor: None }).await?;
+		let brief = |r: AuditRecord| (r.operation, r.fields, r.outcome, r.target);
+		Ok(page.items.into_iter().map(brief).rev().collect())
+	};
+	let said = |operation: &str, fields: &[&str], target: &str| {
+		let fields = fields.iter().map(|field| (*field).to_owned()).collect::<Vec<_>>();
+		(operation.to_owned(), fields, AuditOutcome::Allowed, target.to_owned())
+	};
+	let refused =
+		|operation: &str, target: &str| (operation.to_owned(), vec![], AuditOutcome::Denied, target.to_owned());
+
+	let bob = |role| PutMember { role, display_name: "Bob".into() };
+	alice.put_member(id, "bob", &bob(Role::Member)).await?;
+	alice.put_member(id, "bob", &bob(Role::Viewer)).await?;
+	alice.put_member(id, "bob", &bob(Role::Viewer)).await?;
+	alice.remove_member(id, "bob").await?;
+	assert_eq!(
+		newest(4).await?,
+		[
+			said("putMember", &["active", "display_name", "role"], "bob"),
+			said("putMember", &["role"], "bob"),
+			said("putMember", &[], "bob"),
+			said("removeMember", &["active"], "bob"),
+		]
+	);
+
+	let agent: PutAgent = serde_json::from_value(serde_json::json!({
+		"name": "Anna's helper", "owner": { "type": "person", "id": "alice" }, "access": "owner",
+	}))?;
+	let made = runtime.put_agent(id, &office.runtime_id, "anna@example.com", &agent).await?;
+	let other = PutAgent { access: Some(AgentAccess::Workspace), ..agent.clone() };
+	runtime.put_agent(id, &office.runtime_id, "anna@example.com", &other).await?;
+	let stranger = PutAgent { owner: NewAgentOwner::Person("nobody".into()), ..agent.clone() };
+	runtime.put_agent(id, &office.runtime_id, "anna@example.com", &stranger).await.unwrap_err();
+	assert_eq!(
+		newest(3).await?,
+		[
+			said("putAgent", &["name", "owner", "access", "state"], made.id.as_str()),
+			said("putAgent", &["access"], made.id.as_str()),
+			refused("putAgent", office.runtime_id.as_str()),
+		]
+	);
+
+	let fewer = PutConnection::new(vec![Scope::WorkspaceRead, Scope::AgentsManage]);
+	alice.put_connection(id, &office.runtime_id, &fewer).await?;
+	let everything = SeekConnection { acknowledged: Sequence::new(999_999).unwrap() };
+	runtime.seek_connection(id, &office.runtime_id, &everything, &random()).await.unwrap_err();
+	let item = office.assign(0).await?;
+	let limits = Limits { max_children: Some(3), ..Default::default() };
+	let limits = UpdateWorkItem { limits: Some(limits), ..Default::default() };
+	alice.update_work_item(id, &item.id, Revision(99), &limits, &random()).await.unwrap_err();
+	let title = UpdateWorkItem { title: Some("New".into()), ..Default::default() };
+	alice.update_work_item(id, &item.id, Revision(99), &title, &random()).await.unwrap_err();
+	assert_eq!(
+		newest(3).await?,
+		[
+			said("putConnection", &["scopes"], office.runtime_id.as_str()),
+			refused("seekConnection", office.runtime_id.as_str()),
+			refused("updateWorkItem", item.id.as_str()),
+		]
+	);
+
+	// Someone who has no place here writes nothing here.
+	let before = newest(200).await?.len();
+	let eve = client(&guild.url, "dev-person-eve");
+	assert_eq!(code(eve.put_member(id, "eve", &bob(Role::Owner)).await), Some(ErrorCode::NotFound));
+	client(&guild.url, "dev-service-eve").put_member(id, "eve", &bob(Role::Owner)).await.unwrap_err();
+	assert_eq!(newest(200).await?.len(), before);
+	// The one who was removed has one, as far as the record goes.
+	client(&guild.url, "dev-person-bob").put_member(id, "bob", &bob(Role::Owner)).await.unwrap_err();
+	assert_eq!(newest(1).await?, [refused("putMember", "bob")]);
 	guild.clean().await
 }

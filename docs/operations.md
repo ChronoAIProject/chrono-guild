@@ -173,6 +173,17 @@ To practise this without harm to the live service, follow [Test a restore](deplo
 
 `guild_erasures_open` shows the erasures that are not done. Each replica looks for them once a second, and one that finds an error tries again after 10 seconds. An erasure looks at everything a second time after 15 seconds, because a request that began before it can still store something.
 
+## Erase someone who is in no workspace
+
+An erasure always belongs to a workspace. Someone can have records outside every workspace, for example a runtime that they created and never connected. `findPersonRecords` does not list them. To erase such a person, an administrator does this:
+
+1. Create a workspace for this purpose, or use an earlier one, with `createWorkspace`.
+2. Add the person with `putMember` and their NyxID subject id. Use a display name that says nothing about them.
+3. Remove them with `removeMember`, and call `createErasure` for them there.
+4. Wait until `getErasure` says `done`.
+
+A backup from before step 2 does not know this erasure, so `guild erasures apply` cannot repeat it. Keep the request, apart from the database, until every backup from before it is gone. After a restore in that time, do the four steps again.
+
 ## When Valkey is slow, down or empty
 
 A command may take 100 ms, and a rate limit check 50 ms. After 5 failures in 10 seconds, the replica stops calling Valkey and tries once every 2 seconds until it answers. It also makes a new connection, because an old one can go silent while Valkey is well. Each use then has a fallback.
