@@ -197,7 +197,7 @@ Say which names you expect in the goal, in the acceptance criteria or in the age
 
 **Do not leave out that last sentence.** An agent that cannot find a value otherwise decides by itself what to do. It can ask a person and wait for the answer, or give up, and then the work waits or starts again.
 
-The tool tells the agent to give values only if somebody asked for them. The runner checks no names, so an agent can still forget one. It refuses values that are not a JSON object, that have more than 63 KiB or that have more than 32 levels. The agent hears why and can correct them, and its run goes on.
+The tool tells the agent to give values only if somebody asked for them. The runner checks no names, so an agent can still forget one. **A missing name means unknown**, and so does `null`. The runner refuses values that are not a JSON object, that have more than 63 KiB or that have more than 32 levels. The agent hears why and can correct them, and its run goes on.
 
 ### What the runner sends
 
@@ -211,7 +211,7 @@ The runner reports the tokens that a program used. Claude Code also names the co
 | --- | --- |
 | Guild cannot be reached until the lease ends | It stops the processes of the agent just before, and lets them go on once a heartbeat was accepted |
 | The run belongs to someone else now | It ends the processes. The folder stays for a later run |
-| A platform administrator [stops the workspace](../spec/security.md#stop-a-workspace) | It ends the processes of every agent there within seconds, also of one that answers a question, and starts nothing. When the stop is over, work and questions go on, and work goes on in its folder and session |
+| A platform administrator [stops the workspace](../spec/security.md#stop-a-workspace) | It ends the processes of every agent there within seconds, also of one that answers a question, and starts nothing. If an agent had already called `finish` or `fail`, that is sent first and counts. When the stop is over, work and questions go on, and work goes on in its folder and session |
 | An agent leaves a command running | It ends with the run. On macOS, a program of the system itself can escape if it leaves the folder |
 | The runner crashes | Its next start ends what is left of the old processes, and goes on with the same run if its lease is still there. The agent goes on in its session. If there is none yet, or it is gone, a new one gets the whole work again. An agent that goes on and had called `finish` need not do it again. Its summary and values still count, unless it decides something else |
 | The runner is stopped with `SIGTERM` | It releases its runs, which counts as no failed try. If an agent has already finished or given up, the runner keeps that on the disk instead and tells Guild now or after its next start |

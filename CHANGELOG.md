@@ -1,6 +1,6 @@
 # Changelog
 
-Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says what we promise about changes. For a breaking change to the core set, the entry says what you must change on your side.
+Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says what we promise about changes. For a breaking change to the core set or the set for people, the entry says what you must change on your side, and until which day the draft before it is served. Such a change comes in two steps, first the new form beside the old one.
 
 ## Unreleased
 
@@ -38,7 +38,7 @@ The contract has a few new fields since draft.4, and nothing in it was removed. 
 - What an agent on `guild-runner` decided counts also if the runner crashes before Guild has heard it. Before, the agent had to decide again, and its last words could become the summary
 - `guild erasures apply` reads its list from a file with `--file`, and `guild erasures export` writes one. An export that fails leaves the older list as it is. Without `--file`, both work as before
 - The owner of a `private` runtime can read `listRuntimeConnections`, also if the runtime signs in as someone else. The refusal of `updateRuntime` names the workspaces that still connect such a runtime. So its owner can find out where to disconnect an old one
-- A platform administrator can stop all work in one workspace with the new operation `stopWorkspace`, and end that with `resumeWorkspace`. `listStoppedWorkspaces` lists them. Nothing starts there meanwhile, runs end with their next heartbeat, and nobody loses work or time to answer. [Security](spec/security.md#stop-a-workspace) has the rules, and [workers](spec/workers.md#when-a-workspace-is-stopped) says what a product should do. `guild-runner` does it, and the web board shows the reason
+- A platform administrator can stop all work in one workspace with the new operation `stopWorkspace`, and end that with `resumeWorkspace`. `listStoppedWorkspaces` lists them. Nothing starts there meanwhile, runs end with their next heartbeat, and nobody loses work or time to answer. [Security](spec/security.md#stop-a-workspace) has the rules, and [workers](spec/workers.md#when-a-workspace-is-stopped) says what a product should do. `guild-runner` does it, and the web board shows the reason. What an agent had finished before the stop still counts
 	- The workspace has the new field `stopped`. Every operation that a stop refuses names `invalid_state` among its errors now
 	- **Rust only.** `Workspace`, `WorkspaceChanged` and `AuditRecord` have a new field. A `match` without `_` needs the new values of `Hold` and `InboxReason`
 	- Stop nothing while replicas of an older version still run

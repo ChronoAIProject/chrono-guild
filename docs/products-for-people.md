@@ -75,10 +75,10 @@ The `summary` of a result is text for people, so do not search it for a number. 
 }
 ```
 
-- **Show a missing value as unknown, never as 0.** `output`, `values` and each name can be absent, and a value can be `null`. Guild does not check that an agent gave what you asked for
+- **A missing name means unknown.** Show it so, and never as 0. `output`, `values` and each name can be absent, and a value can be `null`. Guild does not check that an agent gave what you asked for
 - **Check the type of each value.** It is what an agent wrote, so treat it as input from outside
 - **Expect other shapes from other runtimes.** `output` is free data of up to 64 KiB, and each product that runs agents decides what it puts there
-- **Take the whole object again after a review.** A new result replaces the one before
+- **Take the whole object again after a review.** A new result replaces the one before. A crash of the runner or a [stopped workspace](../spec/security.md#stop-a-workspace) changes nothing about the values of work that was finished
 
 `branch` and `commit` are there only if the agent works in a repository.
 
