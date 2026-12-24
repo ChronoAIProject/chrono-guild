@@ -185,3 +185,47 @@ async fn a_replica_that_dies_in_a_transaction_holds_up_only_what_it_wrote() -> O
 	check_records(&guild).await?;
 	guild.clean().await
 }
+
+/// A lock on a run can outlast its lease. Its worker could send no heartbeat then, so it gets the next word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_on_a_run_costs_a_live_worker_nothing() -> Outcome {
+	let (_mongodb, guild) = start(2).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 8, 1).await?;
+	let id = &office.workspace.id;
+	let mut held = vec![];
+	for agent in 0..8 {
+		let item = office.assign(agent).await?;
+		let run = office.worker(agent).claim_work_item(id, &item.id, &claim(Some(30)), &random()).await?;
+		held.push(Held::from(&run));
+	}
+	let runs = guild.data().await?.collection::<Document>("runs");
+	let mut session = runs.client().start_session().await?;
+	session.start_transaction().await?;
+	runs.update_many(doc! {}, doc! { "$set": { "other": 1 } }).session(&mut session).await?;
+	let begun = Instant::now();
+	let beats = held.iter().enumerate().skip(1).map(async |(agent, run)| {
+		let worker = office.worker(agent);
+		until("a heartbeat is stored", LONGEST.as_secs(), async || {
+			match worker.heartbeat_run(run, &Heartbeat::default()).await {
+				Ok(run) => Ok(Some(run.state)),
+				Err(error) if error.repeat().is_some() => {
+					tokio::time::sleep(Duration::from_secs(5)).await;
+					Ok(None)
+				}
+				Err(error) => Err(error.into()),
+			}
+		})
+		.await
+	});
+	let states = futures_util::future::try_join_all(beats).await?;
+	assert!(states.iter().all(|state| *state == RunState::Active));
+	assert!(begun.elapsed() > Duration::from_secs(40), "the lock ended before the leases");
+	// Nobody speaks for the first run.
+	until("the dead worker's run ends", 30, async || {
+		let states = guild.all("runs").await?.into_iter().filter(|doc| doc["run"]["state"] == "expired");
+		Ok((states.count() == 1).then_some(()))
+	})
+	.await?;
+	guild.clean().await
+}

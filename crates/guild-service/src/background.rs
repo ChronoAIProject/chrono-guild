@@ -5,7 +5,7 @@ use std::{
 	collections::{BTreeSet, HashMap, hash_map::Entry},
 	net::{IpAddr, SocketAddr},
 	sync::{Arc, Mutex},
-	time::Duration,
+	time::{Duration, Instant},
 };
 
 use guild_contract::{
@@ -46,6 +46,8 @@ const RENEW: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 100;
 /// How long a step may keep its turn when the database is silent.
 const LONGEST_STEP: Duration = Duration::from_secs(12);
+/// How long a run is left alone after its document was locked. Its worker tries again within this time.
+const AFTER_LOCK: Duration = Duration::from_secs(15);
 const BATCH_BYTES: usize = 1 << 20;
 const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
 /// How much of a receiver's answer is read, and for how long. Nobody looks at it.
@@ -173,6 +175,7 @@ pub(crate) fn interval(every: Duration) -> tokio::time::Interval {
 async fn watch_clock(app: Shared) {
 	let mut draining = app.draining.subscribe();
 	let mut tick = interval(TICK);
+	let mut locked = HashMap::new();
 	loop {
 		tokio::select! {
 			_ = tick.tick() => {}
@@ -183,7 +186,7 @@ async fn watch_clock(app: Shared) {
 			continue;
 		}
 		let (leases, wakes, asks, overdue, sweeps, queues, schedules) = tokio::join!(
-			leases(&app),
+			leases(&app, &mut locked),
 			wakes(&app),
 			late_asks(&app),
 			overdue(&app),
@@ -244,7 +247,9 @@ pub(crate) async fn in_time<T>(step: impl Future<Output = Result<T, Fault>>) -> 
 	tokio::time::timeout(LONGEST_STEP, step).await.unwrap_or(Err(Fault::Unreachable))
 }
 
-async fn leases(app: &Shared) -> Result<(), Fault> {
+/// `locked` says when each run was last seen locked. MongoDB keeps what a crashed replica wrote locked for up
+/// to a minute and a half, which can be longer than a lease. No heartbeat gets in until then.
+async fn leases(app: &Shared, locked: &mut HashMap<String, Instant>) -> Result<(), Fault> {
 	let mut look = Cx::begin(app, None).await?;
 	if !in_time(crate::outage::read(&mut look)).await?.steady() {
 		return Ok(());
@@ -253,10 +258,22 @@ async fn leases(app: &Shared) -> Result<(), Fault> {
 	let due: Vec<RunDoc> = in_time(look.tx.find(due)).await?;
 	drop(look);
 	// One run that cannot be ended must not keep the others.
+	locked.retain(|_, at| at.elapsed() < AFTER_LOCK);
 	for seen in due {
-		report("lease", in_time(end_lease(app, &seen)).await);
+		let key = seen.key();
+		let ended = if locked.contains_key(&key) { Err(Fault::Conflict) } else { in_time(end_lease(app, &seen)).await };
+		if matches!(ended, Err(Fault::Conflict)) && is_locked(app, &key).await {
+			locked.insert(key, Instant::now());
+		}
+		report("lease", ended);
 	}
 	Ok(())
+}
+
+/// Whether another transaction holds this run. This one ends without a commit.
+async fn is_locked(app: &Shared, key: &str) -> bool {
+	let held = [(RunDoc::NAME, key.to_owned())];
+	matches!(in_time(app.store.begin_holding(&held)).await, Err(Fault::Conflict))
 }
 
 async fn end_lease(app: &Shared, seen: &RunDoc) -> Result<(), Fault> {
