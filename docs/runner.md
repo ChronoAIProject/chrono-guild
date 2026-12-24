@@ -6,10 +6,10 @@ It runs on macOS and Linux. It needs Git, the programs that your agents use, and
 
 ## Get the runner
 
-From the draft after `1.0.0-draft.4` on, each draft has the runner as a program to download.
+From `v1.0.0-draft.5` on, each draft has the runner as a program to download.
 
 ```sh
-tag=<tag of the draft>
+tag=v1.0.0-draft.5
 name=guild-runner-$tag-linux-x86_64
 from=https://github.com/ChronoAIProject/chrono-guild/releases/download/$tag
 curl -fsSL --remote-name-all "$from/$name.tar.gz" "$from/SHA256SUMS"
@@ -18,7 +18,7 @@ tar -xzf "$name.tar.gz"
 "$name/guild-runner" --version
 ```
 
-- The other two are `linux-arm64` and `macos-arm64`. On a Mac, write `shasum -a 256` in place of `sha256sum`, and download with `curl` as above. macOS refuses to start a program that a browser downloaded, because we do not register ours with Apple.
+- The others are `linux-arm64`, `macos-arm64` for a Mac with Apple silicon and `macos-x86_64` for one with an Intel processor. On a Mac, write `shasum -a 256` in place of `sha256sum`, and download with `curl` as above. macOS refuses to start a program that a browser downloaded, because we do not register ours with Apple.
 - The programs for Linux are static. They run on every distribution, also on old ones.
 - Before you start it, ask who built it. `gh attestation verify "$name.tar.gz" --repo ChronoAIProject/chrono-guild` succeeds only for a file that our workflow built. It shows the tag and the commit. It needs the `gh` program and a GitHub account.
 - `--version` names the contract and the commit. Quote both in a problem report. Take the runner of the draft that your Guild serves. `X-Guild-Version` in the answer of `/readyz` begins with it.
@@ -185,7 +185,7 @@ Whoever has this file can call Guild as you until you sign out. They cannot do w
 
 ### What an agent is asked
 
-An agent also gets questions, reviews and choices of a worker that others put to it. It answers in a session of its own, can only read files, and has 50 minutes. **If it cannot answer, a person gets the ask at once.** The agent says so with its `pass_on` tool, when only a person can know the answer or it cannot tell what is right. The runner says it for the agent when the program ends without an answer or takes too long. [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) then shows which of these it was. This needs a Guild from after `1.0.0-draft.4`. With an older one, the ask stays with the agent until its time runs out.
+An agent also gets questions, reviews and choices of a worker that others put to it. It answers in a session of its own, can only read files, and has 50 minutes. **If it cannot answer, a person gets the ask at once.** The agent says so with its `pass_on` tool, when only a person can know the answer or it cannot tell what is right. The runner says it for the agent when the program ends without an answer or takes too long. [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) then shows which of these it was. This needs a Guild that serves `1.0.0-draft.5`. With an older one, the ask stays with the agent until its time runs out.
 
 ### Get values that a program can read
 

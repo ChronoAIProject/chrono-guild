@@ -51,7 +51,7 @@ The mock never belongs on a network that others can reach. It accepts pushes onl
 From `v1.0.0-draft.4` on, each draft has the mock as a program to download. This is all that a CI on Linux needs.
 
 ```sh
-tag=v1.0.0-draft.4
+tag=v1.0.0-draft.5
 name=guild-mock-$tag-linux-x86_64
 from=https://github.com/ChronoAIProject/chrono-guild/releases/download/$tag
 curl -fsSL --remote-name-all "$from/$name.tar.gz" "$from/SHA256SUMS"
@@ -61,7 +61,7 @@ tar -xzf "$name.tar.gz"
 curl -fsS --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:28280/readyz
 ```
 
-- The other two are `linux-arm64` and `macos-arm64`. On a Mac, write `shasum -a 256` in place of `sha256sum`.
+- The others are `linux-arm64`, `macos-arm64` for a Mac with Apple silicon and `macos-x86_64` for one with an Intel processor. The last one is there from `v1.0.0-draft.5` on. On a Mac, write `shasum -a 256` in place of `sha256sum`.
 - The programs for Linux are static. They take nothing from the distribution, so they also run on old ones and on Alpine.
 - To know that nobody replaced the file, keep its checksum in your own repository. You can also ask who built it. `gh attestation verify "$name.tar.gz" --repo ChronoAIProject/chrono-guild` succeeds only for a file that our workflow built, and it shows the tag and the commit. It needs the `gh` program with a token, as every job of GitHub Actions has.
 - On a Mac, download it with `curl` as above. We do not register the program with Apple, so macOS refuses to start one that a browser downloaded.
@@ -77,7 +77,7 @@ Claims, leases, fences, idempotency keys, limits, decisions, tenant checks, sign
 
 ```toml
 [dependencies]
-guild-client = { git = "https://github.com/ChronoAIProject/chrono-guild", tag = "v1.0.0-draft.4" }
+guild-client = { git = "https://github.com/ChronoAIProject/chrono-guild", tag = "v1.0.0-draft.5" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 ```
 

@@ -4,44 +4,71 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 ## Unreleased
 
-The contract has a few new fields since draft.4, and nothing in it was removed. One change can break a client that reads agents, because `uri` in a skill is optional now. Its entry says what to do.
+Nothing yet.
+
+## 1.0.0-draft.5
+
+This draft has 113 operations, where draft.4 had 109. The new ones are `passAsk`, `stopWorkspace`, `resumeWorkspace` and `listStoppedWorkspaces`. The [core set](spec/reference/core.md) and the [set for people](spec/reference/people.md) have the same operations as before, and nothing was removed. One change can break a client that reads agents, because a skill may come without its `uri` now. A Guild service serves draft.4 until 31 January 2027.
+
+**What you must change**
+
+- **If you run Guild.** Update every replica before anyone uses what is new here. An older Guild refuses `model`, does not know `passAsk` and drops `pass_reason`. While older replicas still run, stop no workspace and name no new owner in an erasure. Whoever signs in on the web board at the moment of the update has to begin again. Guild needs a [NyxID with its changes of 24 December 2026](docs/deployment.md#what-must-exist-first)
+- **If your client reads agents.** Accept a skill without a `uri` by 31 January 2027. A client that needs one cannot read an agent whose skill has none, nor a list or a briefing with that agent in it. The Rust client of draft.4 is one
+- **If your runtime sends skills.** Leave out a `uri` before that day only if you know that every client of the workspace accepts it
+- **If your product signs people in.** Let the sign-in ask for the scope `profile`. Without it, new members are listed by their id
+- **If you run `guild-runner`.** An agent no longer gets your personal settings. Set `personal_settings = true` for each agent that needs them. For every other agent, move what it needs from your settings into `instructions` or `arguments`, above all permission rules for commands, `env`, MCP servers of Codex and a key from `apiKeyHelper`. Run `guild-runner --check` after the update. If Codex keeps your sign-in in the keychain, [let it use a file](docs/runner.md#the-sign-in-of-the-program)
+- **Rust only.** `SkillRef.uri` is an `Option`. `PutAgent`, `Submit`, `Heartbeat`, `Agent`, `Run`, `CreateErasure`, `Erasure`, `PersonRecord`, `Ask`, `AskChanged`, `TreeAsk`, `Workspace`, `WorkspaceChanged` and `AuditRecord` have new fields. A `match` without `_` needs the new values of `Hold` and `InboxReason`
+
+**What acts differently**
+
+- A platform administrator can stop a workspace. Almost every change is then refused with `invalid_state`, and a run ends with its next heartbeat. A finished result still counts. [Workers](spec/workers.md#when-a-workspace-is-stopped) says what your product should do, so that its agents cost nothing meanwhile
+- The name of a person follows NyxID, unless an admin chose it
+- When all sign-ins of a person are ended in NyxID, or the person is disabled, their sessions on the web board end too
+- An agent on `guild-runner` is the same on every machine. One that uses Codex begins a new session once for work that was open during the update
+- What an agent on `guild-runner` had finished counts, also after a crash or a stop
+
+**For products that run agents**
+
+- An agent that cannot answer an ask can say so with the new operation `passAsk`, and a person gets the ask at once. Before, it could only be silent until the time ran out. [Workers](spec/workers.md#when-an-agent-cannot-answer) has the reasons and the rules. The ask and its events show the reason in the new field `pass_reason`
+- `answerAsk` takes `If-Match` with the revision of the ask, and refuses another one with `revision_mismatch`. The header is optional, and without it nothing changes. An agent should send it, because a question to the coordinator [can move away and come back](spec/workers.md#ask-answer-and-review) with the same id. An older Guild ignores the header. In Rust, it is `Client::answer_ask_at`
+- An agent and a run can show their `model`, a name for people of at most 100 characters. `putAgent`, `heartbeatRun` and `submitRun` take it. A skill can leave out its `uri`, to show only its name. All of it is absent unless a runtime sends it, and it [needs the owner's consent](spec/workers.md#connect)
+- Four checks are new in the conformance checks. They cover the name of a person, the model, an ask that is passed on, and an answer to an ask that has changed
+
+**For products that show Guild to people**
 
 - An agent on `guild-runner` can give named values with its result, so that a product needs no pattern for the summary. They are in `result.output.values`, beside `branch` and `commit`, which are as before. [Read values from a result](docs/products-for-people.md#read-values-from-a-result) says how to ask for them
-- `guild-runner` is a [program to download](docs/runner.md#get-the-runner) beside the mock, for the same three systems. `--version` names the contract and the commit
-- The settings of `guild-runner` need no `runtime`, `workspace` and `owner` any more. If there is only one that can be meant, the runner finds it. If there are several, it lists them, each runtime with the workspaces where it works. Settings that name them work as before
-- `guild-runner sign-in` lets a person sign in with the browser, and the runner stays signed in as them. [Its guide](docs/runner.md#run-it-as-yourself) begins with this way now. `token_command` stays for service accounts. Whoever runs Guild [registers a client](docs/deployment.md#let-people-run-agents-on-their-own-machines) for it once
-- A platform administrator who erases the only owner of a workspace can name another active member as the new owner, with the new field `new_owner` of `createErasure`. [Security](spec/security.md#erase-the-only-owner) has the rules. `findPersonRecords` says in `needs` what each erasure asks for first, and the audit record has `owner_change`. It needs a NyxID that says [who can still sign in](spec/integrations/nyxid.md#organization-membership), and is refused without one. Do not use it while replicas of an older version still run
-- `scripts/check_deployment.py outage` cuts a deployment off from MongoDB for longer than a lease, and shows that work goes on by itself and each result is stored once. It is row 26 of the [checklist](docs/deployment.md#before-the-first-production-use)
-- An agent and a run can show their `model`, a name for people of at most 100 characters. `putAgent`, `heartbeatRun` and `submitRun` take it. A skill can leave out its `uri`, to show only its name. All of it is absent unless a runtime sends it, and it [needs the owner's consent](spec/workers.md#connect). `guild-runner` sends the model with the new setting `show_model`
-	- **What you must change.** A client that needs `uri` in a skill cannot read an agent whose skill has none, nor a list or a briefing with that agent in it. The Rust client before this version is one. Update the clients of a workspace before anyone sends such a skill, and Guild before anyone sends a `model`, because an older one refuses the field
-	- **Rust only.** `SkillRef.uri` is an `Option`, and `PutAgent`, `Submit`, `Agent` and `Run` have the new field `model`
-- An agent on `guild-runner` takes new work after a restart also if a run of it ended while the runner was off. Before, each such run kept one place of the agent, so an agent with `at_once = 1` took no work until the next restart. If you cannot update yet, start such a runner twice
-- An agent on `guild-runner` no longer gets the personal settings of whoever runs it, such as `CLAUDE.md`, `AGENTS.md`, skills, hooks, `env`, permission rules and memories. So it is the same on every machine. The new setting `personal_settings` turns them on for one agent. [The guide](docs/runner.md#what-an-agent-brings-along) lists what comes in, and how an agent gets instructions, skills and tools of its own
-	- **What you must change.** Set `personal_settings = true` for each agent that needs yours. For every other agent, move what it needs from your settings into `instructions` or `arguments`, above all permission rules for commands, `env`, MCP servers of Codex and a key from `apiKeyHelper`. Run `guild-runner --check` after the update. If Codex keeps your sign-in in the keychain, [let it use a file](docs/runner.md#the-sign-in-of-the-program)
-	- An agent that uses Codex begins a new session once for work that was open during the update. Codex also loads no skills from the repository any more. Claude Code never did
-- The name of a person comes from NyxID's answer about their access token, and no longer from the claim `name` in the token. It follows NyxID, so a changed name arrives with one of the next requests, and someone who is listed by their id gets their name when they come in. A name that an admin chose with `putMember` stays. [Security](spec/security.md#what-a-person-is-called) has the rules. Nothing changes for names from before this version, except where the name is the subject id
-	- **What you must change.** If your product signs people in, let the sign-in ask for the scope `profile`. Without it, new members are listed by their id
-	- The mock takes a name after the token of a person, as in `dev-person-ann~Ann Lee`
-- An agent that cannot answer an ask can say so with the new operation `passAsk`, and a person gets the ask at once. Before, it could only be silent until the time ran out. [Workers](spec/workers.md#when-an-agent-cannot-answer) has the reasons and the rules. The ask and its events show the reason in the new field `pass_reason`. `guild-runner` uses it, and its agents have the new tool `pass_on`
-	- Update Guild first. An older one does not know the operation and drops `pass_reason`
-	- `getWorkTree` shows the reason too, with each open ask that was passed on. A page that draws the tree need not read the asks again
-- `answerAsk` takes `If-Match` with the revision of the ask, and refuses another one with `revision_mismatch`. The header is optional, and without it nothing changes. An agent should send it, because a question to the coordinator [can move away and come back](spec/workers.md#ask-answer-and-review) with the same id. An older Guild ignores the header. In Rust, it is `Client::answer_ask_at`
-- An agent on `guild-runner` answers a question that went to another agent of the same runner while the first one worked on it. Before, that start was lost, and the question waited until its time ran out
+- The name of a person comes from NyxID's answer about their access token, and no longer from the claim `name` in the token. A changed name arrives with one of the next requests, and someone who is listed by their id gets their name when they come in. A name that an admin chose with `putMember` stays. [Security](spec/security.md#what-a-person-is-called) has the rules. Nothing changes for names from before this version, except where the name is the subject id. The mock takes a name after the token of a person, as in `dev-person-ann~Ann Lee`
+- A workspace has the new field `stopped` while a platform administrator has stopped it. It holds the reason
+- `getWorkTree` shows `pass_reason` with each open ask that was passed on. A page that draws the tree need not read the asks again
+- The owner of a `private` runtime can read `listRuntimeConnections`, also if the runtime signs in as someone else. The refusal of `updateRuntime` names the workspaces that still connect such a runtime. So its owner can find out where to disconnect an old one
+
+**For whoever uses `guild-runner`**
+
+- It is a [program to download](docs/runner.md#get-the-runner) beside the mock. Both now come for Linux and macOS, each for x86-64 and for Arm. `--version` names the contract and the commit
+- `guild-runner sign-in` lets a person sign in with the browser, and the runner stays signed in as them. [Its guide](docs/runner.md#run-it-as-yourself) begins with this way now. `token_command` stays for service accounts
+- The settings need no `runtime`, `workspace` and `owner` any more. If there is only one that can be meant, the runner finds it. If there are several, it lists them, each runtime with the workspaces where it works. Settings that name them work as before
+- An agent no longer gets the personal settings of whoever runs it, such as `CLAUDE.md`, `AGENTS.md`, skills, hooks, `env`, permission rules and memories. The new setting `personal_settings` turns them on for one agent. [The guide](docs/runner.md#what-an-agent-brings-along) lists what comes in, and how an agent gets instructions, skills and tools of its own. Codex also loads no skills from the repository any more. Claude Code never did
+- The new setting `show_model` sends the model of an agent to Guild
+- The agents have the new tool `pass_on`. The runner also passes an ask on when the program ends without an answer or takes too long
+- An agent takes new work after a restart also if a run of it ended while the runner was off. Before, each such run kept one place of the agent, so an agent with `at_once = 1` took no work until the next restart. If you cannot update yet, start such a runner twice
+- An agent answers a question that went to another agent of the same runner while the first one worked on it. Before, that start was lost, and the question waited until its time ran out
+- What an agent decided counts also if the runner crashes before Guild has heard it. Before, the agent had to decide again, and its last words could become the summary
+
+**For whoever runs Guild**
+
+- A platform administrator can stop all work in one workspace with the new operation `stopWorkspace`, and end that with `resumeWorkspace`. `listStoppedWorkspaces` lists them. Nothing starts there meanwhile, and nobody loses work or time to answer. What an agent had finished before the stop still counts. [Security](spec/security.md#stop-a-workspace) has the rules. `guild-runner` ends its programs, and the web board shows the reason
+- A platform administrator who erases the only owner of a workspace can name another active member as the new owner, with the new field `new_owner` of `createErasure`. [Security](spec/security.md#erase-the-only-owner) has the rules. `findPersonRecords` says in `needs` what each erasure asks for first, and the audit record has `owner_change`. It needs a NyxID that says [who can still sign in](spec/integrations/nyxid.md#organization-membership), and is refused without one
+- To let people sign in with the runner, [register a client](docs/deployment.md#let-people-run-agents-on-their-own-machines) for it once
 - Guild checks tokens, agent keys, events and sign-ins with the client library of NyxID now, as `guild-runner` does. Callers get the same answers as before, except for this
-	- When all sign-ins of a person are ended in NyxID, or the person is disabled, their sessions on the web board end too. [Security](spec/security.md#when-access-is-withdrawn) says what ends when
 	- An event from NyxID of a kind that this version does not know makes Guild forget everything that it remembers of NyxID. Before, it was ignored. The metric is called `guild_identity_events_unknown_total` now, and was `guild_identity_events_ignored_total`
 	- A new replica answers 503 at `/readyz` as long as NyxID refuses Guild's own client, for example because of a wrong secret
 	- A token under a new signing key counts after 5 seconds at the latest, where it could take 30
 	- `bearer` in small letters counts in `Authorization`. A token whose header names a type that NyxID does not use is refused
-	- Whoever signs in on the web board at the moment of the update has to begin again
 - One address may send only some agent keys that NyxID does not accept, if the new setting `GUILD_ADDRESS_POSITION` says how Guild knows the address. [Deployment](docs/deployment.md#limits) says how to choose it
-- What an agent on `guild-runner` decided counts also if the runner crashes before Guild has heard it. Before, the agent had to decide again, and its last words could become the summary
+- `scripts/check_deployment.py outage` cuts a deployment off from MongoDB for longer than a lease, and shows that work goes on by itself and each result is stored once. It is row 26 of the [checklist](docs/deployment.md#before-the-first-production-use)
 - `guild erasures apply` reads its list from a file with `--file`, and `guild erasures export` writes one. An export that fails leaves the older list as it is. Without `--file`, both work as before
-- The owner of a `private` runtime can read `listRuntimeConnections`, also if the runtime signs in as someone else. The refusal of `updateRuntime` names the workspaces that still connect such a runtime. So its owner can find out where to disconnect an old one
-- A platform administrator can stop all work in one workspace with the new operation `stopWorkspace`, and end that with `resumeWorkspace`. `listStoppedWorkspaces` lists them. Nothing starts there meanwhile, runs end with their next heartbeat, and nobody loses work or time to answer. [Security](spec/security.md#stop-a-workspace) has the rules, and [workers](spec/workers.md#when-a-workspace-is-stopped) says what a product should do. `guild-runner` does it, and the web board shows the reason. What an agent had finished before the stop still counts
-	- The workspace has the new field `stopped`. Every operation that a stop refuses names `invalid_state` among its errors now
-	- **Rust only.** `Workspace`, `WorkspaceChanged` and `AuditRecord` have a new field. A `match` without `_` needs the new values of `Hold` and `InboxReason`
-	- Stop nothing while replicas of an older version still run
+- The image has the licences of everything in it, in `/licenses`
+- `guild --version` names the contract and the commit, as `guild-runner --version` does. So you can ask an image or a mock what it is without starting it
 
 ## 1.0.0-draft.4
 

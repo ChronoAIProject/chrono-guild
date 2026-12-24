@@ -1,6 +1,6 @@
 # Versioning
 
-The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.4`, is in `openapi.json`.
+The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.5`, is in `openapi.json`.
 
 ## What you can rely on
 
@@ -8,14 +8,14 @@ After `1.0.0`, the rules below hold for everything. Until then there are two pro
 
 **The core set and the set for people.** You can build against them now. The [core set](reference/core.md) is for products that run agents. The [set for people](reference/people.md) is for products that show Guild to people, who also use parts of core. For the operations, events, fields, errors and rules of both:
 
-- A breaking change always raises the draft number, for example from `1.0.0-draft.4` to `1.0.0-draft.5`. The list under [Changes that need v2](#changes-that-need-v2) says what is breaking.
+- A breaking change always raises the draft number, for example from `1.0.0-draft.5` to `1.0.0-draft.6`. The list under [Changes that need v2](#changes-that-need-v2) says what is breaking.
 - It is listed in the [changelog](../CHANGELOG.md) with what to change on your side. It comes in two steps. First the new form works beside the old one, and only a later draft removes the old one.
 - When a new draft breaks something in these two sets, a Guild service still serves the draft before it for at least 30 days from the day of the new tag, and the changelog names the day on which that ends. The only exception is a security fix.
 - The previous tag is never moved or removed. Its contract, client, mock server and conformance checks keep working together, so you can stay on it until you are ready. The [kit](../docs/kit.md) is part of each tag.
 
 **Everything else.** It can change in any draft. The changelog lists each change.
 
-Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.4`. Depend on a tag and never on a branch. Other tags that start with `v` mark releases of our own service and say nothing about the contract.
+Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.5`. Depend on a tag and never on a branch. Other tags that start with `v` mark releases of our own service and say nothing about the contract.
 
 ## Changes that keep v1
 
@@ -47,4 +47,4 @@ If v2 comes, v1 keeps working for at least 6 months after v2 is available. Opera
 
 ## How this is enforced
 
-The types live in `crates/guild-contract`. `scripts/check.sh` generates the files again and fails if one differs. CI runs it on every pull request. From the first stable version, CI will also compare `openapi.json` with the last release and fail on a breaking change. For the two promised sets, this check starts with the draft after the first tag, because it needs one to compare with.
+The types live in `crates/guild-contract`. `scripts/check.sh` generates the files again and fails if one differs. CI runs it on every pull request. From the first stable version, CI will also compare `openapi.json` with the last release and fail on a breaking change. Until then, no program does this. Before each new draft, we compare the file with the one of the last draft, and run the last draft's conformance checks against the new Guild.
