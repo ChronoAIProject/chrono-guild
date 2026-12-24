@@ -98,6 +98,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_BOARD_FILES` | No | The folder with the built pages. The image sets it |
 | `GUILD_SEAL_TEXT` | For one step of an update | `true` lets Guild seal work, messages and names in a database from before it could. [Seal the text of work](#seal-the-text-of-work) has the steps |
 | `GUILD_MAX_REPLICAS` | No | The most replicas that ever run. The default is 3. A replica that loses Valkey allows its share of the rate limit |
+| `GUILD_STOP_DELAY_SECONDS` | No | How long a replica still takes requests after `SIGTERM`, from 0 to 8 seconds. The default is 5. [Start, stop and update](#start-stop-and-update) says how to choose it |
 | `GUILD_MONGODB_DATABASE` | No | The database, if the connection string does not name it |
 | `GUILD_LISTEN`, `GUILD_METRICS_LISTEN` | No | The defaults are `0.0.0.0:8080` and `0.0.0.0:9090` |
 | `GUILD_LOG` | No | The log level. The default is `info`. Logs go to standard output as one JSON object per line, with the text in `message`. Successful health and readiness checks appear only at `debug` |
@@ -179,7 +180,8 @@ One replica used about 115 MiB, both idle and with 64 callers at once. At 100 wr
 
 ## Start, stop and update
 
-- **Stop.** On `SIGTERM`, a replica takes no new connections, finishes what it has begun and gives its background work to the others. Keep sending traffic away from it for a few seconds before the signal, and allow 20 seconds after it. A caller that stops in the middle of a request is cut off after 13 seconds, so it holds up nothing.
+- **Stop.** On `SIGTERM`, `/readyz` answers `503` at once, and every answer asks the caller to close its connection. The replica still takes requests for `GUILD_STOP_DELAY_SECONDS`. Then it takes no new connections, finishes what it has begun and gives its background work to the others. Allow 20 seconds after the signal. Every value of the setting fits in them. A caller that stops in the middle of a request is cut off 13 seconds after the signal, so it holds up nothing.
+- **Choose the delay.** It must be longer than your load balancer takes to stop sending requests to the replica. Some platforms take a replica out when they send the signal, which needs a second or two. Others only watch `/readyz`. They need the time between two checks, times the failures that they wait for, plus the time that a check may take. With a check every 2 seconds that may take 1 second, and one failure, the default of 5 is enough. If your platform needs more than 8 seconds, take the replica out of the load balancer before the signal. A request that comes after the delay can be lost, and a load balancer may not send a `POST` again.
 - **Update.** Replace one replica at a time.
 - **New master key.** Put the new key first and keep the old one, as in `2:<new>,1:<old>`. Then follow the steps below.
 - **New password for MongoDB or Valkey.** Change the setting and restart one replica at a time, while the old one still works.
@@ -247,7 +249,7 @@ Go through this list once, and again after a change of the database, the key or 
 | 15 | Name the platform administrators with `GUILD_NYXID_OPERATOR_ROLE` | `listOperatorAudit` answers 200 for one of them and 403 for everyone else |
 | 16 | Let NyxID send its events, with `GUILD_NYXID_EVENT_SECRET` | Revoke a test person in NyxID. Their next request gets 401 within a few seconds |
 | 17 | Run two replicas or more, and set `GUILD_MAX_REPLICAS` to the most that ever run, also during an update | `guild_shards_held` of all replicas adds up to 64, and no more replicas run during an update than the setting says |
-| 18 | Allow 20 seconds after `SIGTERM`, use `/readyz` for readiness and `/healthz` for liveness, and replace one replica at a time | Do an update while someone calls `<url>/v1/me` once a second. Every answer is 200 |
+| 18 | Allow 20 seconds after `SIGTERM`, use `/readyz` for readiness and `/healthz` for liveness, set the [delay](#start-stop-and-update) to fit the readiness check, and replace one replica at a time | Do an update while someone calls `<url>/v1/me` once a second. Every answer is 200 |
 | 19 | Keep port 9090 off the public network, and TLS in front of port 8080 | `<url>/metrics` does not show the metrics, and `http://` leads to `https://` or to nothing |
 | 20 | Allow outgoing HTTPS to NyxID, the key service and the receivers of pushes on ports 443 and 8443 | `/readyz` says `ready`, and a push to a test receiver on the internet arrives |
 | 21 | Set the [limits](#limits) to what your database can take | `guild_limited_total` with the limit `requests_per_deployment` stays at 0 in normal use |

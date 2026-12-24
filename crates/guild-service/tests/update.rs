@@ -12,10 +12,18 @@ use std::{
 
 use guild_client::{Held, contract::work::*};
 use support::*;
-use tokio::{io::AsyncWriteExt, task::JoinSet};
+use tokio::{
+	io::{AsyncReadExt, AsyncWriteExt},
+	task::JoinSet,
+};
 
 /// How long a platform waits after it asked a replica to stop.
 const GRACE: Duration = Duration::from_secs(20);
+
+/// How long a replica goes on after the signal. The mock would stop at once.
+fn stops_after(seconds: u32) -> Vec<(&'static str, String)> {
+	vec![("GUILD_STOP_DELAY_SECONDS", seconds.to_string())]
+}
 
 /// Work that comes and gets done until someone says stop. No call may fail, and nobody tries one again.
 struct Work {
@@ -47,6 +55,17 @@ impl Work {
 				Ok(done)
 			});
 		}
+		// These call so often that a connection closes under one of them if anything closes too early.
+		for _ in 0..8 {
+			let (stop, office) = (stop.clone(), office.clone());
+			workers.spawn(async move {
+				while !stop.load(Ordering::Relaxed) {
+					office.person.get_workspace(&office.workspace.id).await?;
+					tokio::time::sleep(Duration::from_millis(3)).await;
+				}
+				Ok(0)
+			});
+		}
 		Self { stop, workers }
 	}
 
@@ -67,7 +86,7 @@ async fn retire(guild: &mut Guild) -> Outcome<Duration> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rolling_update_fails_no_request() -> Outcome {
-	let mut guild = Guild::start(2).await?;
+	let mut guild = Guild::with(2, stops_after(5)).await?;
 	let office = Arc::new(Office::open(&guild, &Receiver::start().await?, 1, 50).await?);
 	let work = Work::start(&office);
 	for _ in 0..4 {
@@ -84,10 +103,90 @@ async fn a_rolling_update_fails_no_request() -> Outcome {
 	guild.clean().await
 }
 
+/// A caller with a connection of its own, as a load balancer keeps many.
+struct Kept(tokio::net::TcpStream);
+
+impl Kept {
+	async fn open(address: &str) -> Outcome<Self> {
+		Ok(Self(tokio::net::TcpStream::connect(address).await?))
+	}
+
+	/// The head of the answer.
+	async fn ask(&mut self, path: &str) -> Outcome<String> {
+		let request = format!("GET {path} HTTP/1.1\r\nHost: guild\r\nAuthorization: Bearer dev-person-alice\r\n\r\n");
+		self.0.write_all(request.as_bytes()).await?;
+		let mut answer = Vec::new();
+		while !answer.windows(4).any(|part| part == b"\r\n\r\n") {
+			if self.0.read_buf(&mut answer).await? == 0 {
+				return Err("the connection ended without an answer".into());
+			}
+		}
+		Ok(String::from_utf8_lossy(&answer).to_ascii_lowercase())
+	}
+}
+
+/// A load balancer still sends requests for a moment, also over connections that were idle at the signal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_serves_for_a_while_after_the_signal() -> Outcome {
+	let mut guild = Guild::with(1, stops_after(5)).await?;
+	let address = guild.replicas[0].url.strip_prefix("http://").unwrap().to_owned();
+	let mut idle = vec![];
+	for _ in 0..60 {
+		let mut line = Kept::open(&address).await?;
+		let answer = line.ask("/v1/me").await?;
+		assert!(answer.starts_with("http/1.1 200") && !answer.contains("connection: close"), "{answer}");
+		idle.push(line);
+	}
+	let asked = Instant::now();
+	guild.replicas[0].stop().await?;
+	tokio::time::sleep(Duration::from_millis(500)).await;
+	let (mut idle_lost, mut new_lost) = (0, 0);
+	for mut line in idle {
+		match line.ask("/v1/me").await {
+			Ok(answer) => {
+				assert!(answer.starts_with("http/1.1 200") && answer.contains("connection: close"), "{answer}");
+			}
+			Err(_) => idle_lost += 1,
+		}
+		let answer = async { Kept::open(&address).await?.ask("/v1/me").await }.await;
+		new_lost += u32::from(!answer.is_ok_and(|answer| answer.starts_with("http/1.1 200")));
+		tokio::time::sleep(Duration::from_millis(20)).await;
+	}
+	assert_eq!((idle_lost, new_lost), (0, 0), "lost over idle and over new connections, of 60 each");
+	let ready = Kept::open(&address).await?.ask("/readyz").await?;
+	assert!(ready.starts_with("http/1.1 503"), "{ready}");
+	until("it has stopped", 20, async || Ok(guild.replicas[0].ended().then_some(()))).await?;
+	assert!(asked.elapsed() < GRACE, "it took {:?} to stop", asked.elapsed());
+	guild.clean().await
+}
+
+/// The time to answer gets shorter for what comes late, so that no caller is left without an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_request_gets_an_answer_also_when_the_database_is_silent() -> Outcome {
+	let line = Line::to(mongodb_port()).await?;
+	let mut settings = stops_after(8);
+	settings.push(("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port)));
+	let mut guild = Guild::with(1, settings).await?;
+	let address = guild.replicas[0].url.strip_prefix("http://").unwrap().to_owned();
+	let asked = Instant::now();
+	guild.replicas[0].stop().await?;
+	line.hold(Stall::Everything);
+	tokio::time::sleep_until((asked + Duration::from_secs(6)).into()).await;
+	let answer = Kept::open(&address).await?.ask("/v1/me").await?;
+	assert!(answer.starts_with("http/1.1 503"), "{answer}");
+	// It waits 13 seconds for its callers. A request usually has 12, and this one came after 6.
+	assert!(asked.elapsed() < Duration::from_secs(15), "the answer came after {:?}", asked.elapsed());
+	until("it has stopped", 20, async || Ok(guild.replicas[0].ended().then_some(()))).await?;
+	assert!(asked.elapsed() < GRACE, "it took {:?} to stop", asked.elapsed());
+	line.hold(Stall::Nothing);
+	guild.settings.clear();
+	guild.clean().await
+}
+
 /// A caller that sends half a request and goes silent.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_caller_does_not_keep_a_replica_from_stopping() -> Outcome {
-	let mut guild = Guild::start(1).await?;
+	let mut guild = Guild::with(1, stops_after(8)).await?;
 	let address = guild.replicas[0].url.strip_prefix("http://").unwrap().to_owned();
 	let mut headers = tokio::net::TcpStream::connect(&address).await?;
 	headers.write_all(b"GET /v1/me HTTP/1.1\r\nHost: guild\r\n").await?;
@@ -98,6 +197,27 @@ async fn a_silent_caller_does_not_keep_a_replica_from_stopping() -> Outcome {
 	tokio::time::sleep(Duration::from_millis(500)).await;
 	let took = retire(&mut guild).await?;
 	assert!(took < GRACE, "it took {took:?} to stop");
+	guild.clean().await
+}
+
+/// The deployed command goes on for five seconds, and takes no longer time than fits before it is killed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_deployed_command_serves_five_seconds_longer() -> Outcome {
+	let nyxid = nyxid::NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.add().await?;
+	let address = guild.replicas[0].url.strip_prefix("http://").unwrap().to_owned();
+	let asked = Instant::now();
+	guild.replicas[0].stop().await?;
+	tokio::time::sleep_until((asked + Duration::from_secs(3)).into()).await;
+	assert!(Kept::open(&address).await?.ask("/healthz").await?.starts_with("http/1.1 204"));
+	until("it has stopped", 20, async || Ok(guild.replicas[0].ended().then_some(()))).await?;
+	let took = asked.elapsed();
+	assert!(Duration::from_secs(5) <= took && took < GRACE, "it took {took:?} to stop");
+	guild.settings.extend(stops_after(9));
+	let output = guild.stored_command(&["serve"]).output().await?;
+	assert!(!output.status.success() && String::from_utf8(output.stderr)?.contains("0..=8"));
+	guild.settings.pop();
 	guild.clean().await
 }
 

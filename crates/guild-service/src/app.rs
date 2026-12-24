@@ -1,6 +1,7 @@
 use std::{
 	collections::{BTreeSet, HashMap},
 	sync::Arc,
+	time::Instant,
 };
 
 use guild_contract::{error::ErrorCode, openapi, operation::OPERATIONS, runtime::Delivery, signing::Secret};
@@ -50,6 +51,10 @@ pub struct App {
 	pub wakes: Wakes,
 	pub feeds: Feeds,
 	pub places: Places,
+	/// Set at the signal to stop. Every request has its answer by then. Until `draining`, new ones are welcome,
+	/// but callers hear that they should go elsewhere.
+	pub answers_by: watch::Sender<Option<Instant>>,
+	/// Later than the signal. Background work ends or goes to other replicas, and no new connection comes.
 	pub draining: watch::Sender<bool>,
 	pub turns: Turns,
 }
@@ -110,6 +115,7 @@ impl App {
 			wakes: Wakes::default(),
 			feeds: Feeds::default(),
 			places: Places::default(),
+			answers_by: watch::Sender::new(None),
 			draining: watch::Sender::new(false),
 			turns: Turns::default(),
 		}

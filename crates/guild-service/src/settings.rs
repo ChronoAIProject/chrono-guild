@@ -20,6 +20,9 @@ use guild_service::{
 use guild_valkey::{Rate, Valkey};
 use zeroize::Zeroizing;
 
+/// Longer than a load balancer usually needs to notice that a replica stops.
+pub const STOP_DELAY: Duration = Duration::from_secs(5);
+
 #[derive(Args)]
 pub struct Shared {
 	/// The connection string of a MongoDB replica set.
@@ -55,6 +58,16 @@ pub struct Shared {
 	/// names sealed, for good. A new database does so from the start.
 	#[arg(long, env = "GUILD_SEAL_TEXT")]
 	seal_text: bool,
+	/// How many seconds a replica still takes requests after the signal to stop, 0 to 8. `/readyz` fails
+	/// meanwhile. It is 5 by default, and 0 in the mock.
+	#[arg(long, env = "GUILD_STOP_DELAY_SECONDS", value_parser = clap::value_parser!(u8).range(0..=8))]
+	stop_delay_seconds: Option<u8>,
+}
+
+impl Shared {
+	pub fn stop_delay(&self, usual: Duration) -> Duration {
+		self.stop_delay_seconds.map_or(usual, |seconds| Duration::from_secs(seconds.into()))
+	}
 }
 
 /// How many requests may come. Each pair is the number a second and how many may come at once.
@@ -347,7 +360,7 @@ pub struct Serve {
 	#[command(flatten)]
 	board: BoardSettings,
 	#[command(flatten)]
-	shared: Shared,
+	pub shared: Shared,
 }
 
 /// The web board. It is served only if its address is set.

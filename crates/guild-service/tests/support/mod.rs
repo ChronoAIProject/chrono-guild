@@ -1,4 +1,4 @@
-//! Real `guild` processes on one database, with a proxy that gives every request to the next replica.
+//! Real `guild` processes on one database, with a proxy that shares requests out as a load balancer does.
 
 #![allow(dead_code, reason = "each test file uses its own part")]
 
@@ -507,7 +507,7 @@ async fn docker(arguments: &[&str]) -> Outcome<String> {
 pub struct Guild {
 	pub database: String,
 	pub replicas: Vec<Replica>,
-	/// Every request to this address goes to the next replica that is alive.
+	/// Every request to this address goes to the next replica that is ready.
 	pub url: String,
 	addresses: Addresses,
 	pub settings: Vec<(&'static str, String)>,
@@ -568,7 +568,9 @@ impl Guild {
 
 	/// Requests go to it from now on.
 	pub fn join(&mut self, replica: Replica) {
-		self.addresses.lock().unwrap().push((replica.url.clone(), replica.gone.clone()));
+		let backend = Backend { url: replica.url.clone(), gone: replica.gone.clone(), unready: Arc::default() };
+		self.addresses.lock().unwrap().push(backend.clone());
+		tokio::spawn(check(backend));
 		self.replicas.push(replica);
 	}
 
@@ -806,7 +808,26 @@ fn opened(keys: &HashMap<String, [u8; 32]>, kind: &str, row: &Document) -> Outco
 	Ok(serde_json::from_slice(&kms::open(key, sealed, &bound).ok_or("the document does not open")?)?)
 }
 
-type Addresses = Arc<Mutex<Vec<(String, Arc<AtomicBool>)>>>;
+/// What the proxy knows of one replica.
+#[derive(Clone)]
+struct Backend {
+	url: String,
+	/// It has ended, and its port may belong to someone else.
+	gone: Arc<AtomicBool>,
+	unready: Arc<AtomicBool>,
+}
+
+type Addresses = Arc<Mutex<Vec<Backend>>>;
+
+/// Looks once a second, as a load balancer does.
+async fn check(backend: Backend) {
+	let http = reqwest::Client::builder().timeout(Duration::from_secs(2)).build().unwrap();
+	while !backend.gone.load(Ordering::Relaxed) {
+		let answer = http.get(format!("{}/readyz", backend.url)).send().await;
+		backend.unready.store(!answer.is_ok_and(|answer| answer.status().is_success()), Ordering::Relaxed);
+		tokio::time::sleep(Duration::from_secs(1)).await;
+	}
+}
 
 async fn proxy(addresses: Addresses) -> Outcome<String> {
 	static TURN: AtomicUsize = AtomicUsize::new(0);
@@ -814,16 +835,22 @@ async fn proxy(addresses: Addresses) -> Outcome<String> {
 		let (parts, body) = request.into_parts();
 		let body = to_bytes(body, usize::MAX).await.unwrap();
 		let mut addresses = addresses.lock().unwrap().clone();
-		addresses.retain(|(_, gone)| !gone.load(Ordering::Relaxed));
+		addresses.retain(|backend| !backend.gone.load(Ordering::Relaxed));
+		// If none is ready, a request goes to one of them all the same.
+		if addresses.iter().any(|backend| !backend.unready.load(Ordering::Relaxed)) {
+			addresses.retain(|backend| !backend.unready.load(Ordering::Relaxed));
+		}
 		let turn = TURN.fetch_add(1, Ordering::Relaxed);
 		for n in 0..addresses.len() {
-			let (address, _) = &addresses[(turn + n) % addresses.len()];
+			let address = &addresses[(turn + n) % addresses.len()].url;
 			let sent = http.request(parts.method.clone(), format!("{address}{}", parts.uri));
 			match sent.headers(parts.headers.clone()).body(body.clone()).send().await {
 				Ok(answer) => {
 					let mut response = Response::new(Body::empty());
 					*response.status_mut() = answer.status();
 					*response.headers_mut() = answer.headers().clone();
+					// It is about the connection to the replica.
+					response.headers_mut().remove(axum::http::header::CONNECTION);
 					// Piece by piece, because an event stream has no end.
 					*response.body_mut() =
 						Body::from_stream(futures_util::stream::try_unfold(answer, async |mut answer| {

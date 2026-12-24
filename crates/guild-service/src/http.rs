@@ -191,8 +191,8 @@ async fn health(_: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	if *cx.app.draining.borrow() {
-		return Err(unavailable("This replica is draining."));
+	if cx.app.answers_by.borrow().is_some() {
+		return Err(unavailable("This replica is stopping."));
 	}
 	// It reads like any request. A server that only greets is not enough.
 	let check = tokio::time::timeout(LONGEST_CHECK, cx.tx.get::<WorkspaceDoc>("")).await;
@@ -249,7 +249,16 @@ pub fn router(app: Shared) -> Router {
 	} else {
 		router.fallback(unknown)
 	};
-	router.method_not_allowed_fallback(unknown).with_state(app)
+	let router = router.method_not_allowed_fallback(unknown);
+	router.layer(axum::middleware::map_response_with_state(app.clone(), send_elsewhere)).with_state(app)
+}
+
+/// A caller that keeps its connection could write a request at the moment when a stopping replica closes it.
+async fn send_elsewhere(State(app): State<Shared>, mut response: Response) -> Response {
+	if app.answers_by.borrow().is_some() {
+		response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+	}
+	response
 }
 
 /// Says what the stand-in for NyxID answers about one person.
@@ -396,7 +405,11 @@ async fn run(
 	if accepts_unstored && app.agreement.is_away() {
 		return go_on(app, &call).await.map(|reply| (reply, None));
 	}
-	let reply = tokio::time::timeout(LONGEST_REQUEST, boxed(|| perform(app, &call))).await;
+	let longest = match *app.answers_by.borrow() {
+		Some(by) => LONGEST_REQUEST.min(by.saturating_duration_since(Instant::now())),
+		None => LONGEST_REQUEST,
+	};
+	let reply = tokio::time::timeout(longest, boxed(|| perform(app, &call))).await;
 	let reply = reply.unwrap_or(Err(Fault::Unreachable));
 	if matches!(reply, Err(Fault::Unreachable)) {
 		tracing::warn!(operation = operation.id, call.request_id, "the database does not answer");

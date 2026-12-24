@@ -84,6 +84,7 @@ async fn serve(settings: settings::Serve) -> Result<(), Failure> {
 	let metrics = PrometheusBuilder::new().set_buckets_for_metric(Matcher::Suffix("_seconds".into()), &seconds)?;
 	let metrics = metrics.install_recorder()?;
 	let (listen, metrics_listen) = (settings.listen, settings.metrics_listen);
+	let stop_delay = settings.shared.stop_delay(settings::STOP_DELAY);
 	let app = Arc::new(settings.open().await?);
 	let metrics_listener = TcpListener::bind(metrics_listen).await?;
 	tokio::spawn(tidy(metrics.clone()));
@@ -92,7 +93,7 @@ async fn serve(settings: settings::Serve) -> Result<(), Failure> {
 	tokio::spawn(async move { axum::serve(metrics_listener, axum::Router::new().route("/metrics", page)).await });
 	let listener = TcpListener::bind(listen).await?;
 	tracing::info!(target: LISTENS, listen = %listener.local_addr()?, %metrics_listen, "ready for requests");
-	run(app, listener).await
+	run(app, listener, stop_delay).await
 }
 
 async fn tidy(metrics: PrometheusHandle) {
@@ -110,6 +111,7 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 	if !settings.listen.ip().is_loopback() {
 		tracing::warn!("the mock believes any caller, and it listens beyond this machine");
 	}
+	let stop_delay = settings.shared.stop_delay(Duration::ZERO);
 	let mut app = settings.shared.mock(Identity::Development(Box::default()), settings.mock_key.as_deref()).await?;
 	app.identity_secret = Some(settings.identity_secret);
 	app.directory_accounts = ["directory".to_owned()].into();
@@ -131,26 +133,32 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 			}
 		});
 	}
-	run(app, listener).await
+	run(app, listener, stop_delay).await
 }
 
 /// Counted from the signal to stop. A platform waits about 20 seconds and then kills the process, which would
-/// leave leases and transactions behind. A request that Guild works on is over before the first of these, so
-/// only a caller that has gone silent is still there.
+/// leave leases and transactions behind. A request that Guild works on has its answer by `LAST_ANSWER`, so only
+/// a caller that has gone silent is still there at `LAST_REQUEST`.
+const LAST_ANSWER: Duration = Duration::from_secs(12);
 const LAST_REQUEST: Duration = Duration::from_secs(13);
 const LAST_WORK: Duration = Duration::from_secs(17);
 const LAST_CLOSE: Duration = Duration::from_secs(19);
 
-/// Serves until a signal to stop, then finishes what has begun.
-async fn run(app: Shared, listener: TcpListener) -> Result<(), Failure> {
+/// Serves until a signal to stop, and `stop_delay` longer, because a load balancer needs a moment to send
+/// requests elsewhere. Then it finishes what has begun.
+async fn run(app: Shared, listener: TcpListener, stop_delay: Duration) -> Result<(), Failure> {
 	let (served, last_request) = oneshot::channel();
 	let worker = tokio::spawn(background::work(app.clone(), last_request));
 	let (stop, store) = (app.clone(), app.store.clone());
 	let (asked, stopping) = watch::channel(None);
 	let server = axum::serve(listener, http::router(app)).with_graceful_shutdown(async move {
 		stop_signal().await;
+		let now = Instant::now();
+		asked.send_replace(Some(now));
+		stop.answers_by.send_replace(Some((now + LAST_ANSWER).into_std()));
+		tracing::info!(serves_for_seconds = stop_delay.as_secs(), "asked to stop");
+		tokio::time::sleep_until(now + stop_delay).await;
 		tracing::info!("draining");
-		asked.send_replace(Some(Instant::now()));
 		stop.draining.send_replace(true);
 	});
 	let end = |limit: Duration| {
