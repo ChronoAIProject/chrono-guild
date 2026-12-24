@@ -724,6 +724,10 @@ pub struct ErasureDoc {
 	pub subject: Option<String>,
 	/// It went through everything once.
 	pub looked: bool,
+	/// The list of erasures has it, and nobody has begun with it in this restored database. Nobody may serve
+	/// until then.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub waits: bool,
 }
 
 /// Someone who is signed in on the web board.
@@ -1041,6 +1045,7 @@ docs! {
 	];
 	ErasureDoc "erasures", |d| d.erasure.id.to_string(), [
 		"unfinished" => (d.erasure.state != ErasureState::Done).then_some(1),
+		"waits" => d.waits.then_some(1),
 		"of" => [within(&d.erasure.workspace_id, &d.erasure.member_id)]
 	];
 }

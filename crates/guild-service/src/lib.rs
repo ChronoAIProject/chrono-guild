@@ -15,6 +15,7 @@ mod cx;
 mod docs;
 mod due;
 pub mod erasure;
+pub mod erasure_list;
 mod events;
 mod fault;
 mod feeds;

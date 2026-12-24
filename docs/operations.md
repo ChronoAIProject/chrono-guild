@@ -164,16 +164,18 @@ A runtime that is connected and does not take its events keeps them for ever. `g
 
 A backup is older than some erasures, so a restored database knows people again who were erased. Keep a list of the erasures outside the database, and apply it before the database serves.
 
-1. **Every day, and after each erasure**, run `guild erasures export --file <file>` and store the file apart from the database. The command replaces an older file only when the new list is whole. The list has one JSON object on each line, with ids and times. It has no names and no text, so it needs no protection beyond that of a log.
+1. **Every day, and after each erasure**, run `guild erasures export --file <file>` and store the file apart from the database. The command replaces an older file only when the new list is whole. The list has one JSON object for each erasure, with ids and times. The last line has their number, a digest and the time. It has no names and no text, so it needs no protection beyond that of a log. Each list has every erasure that was ever made here, so you need only the newest.
 2. **Restore the database**, together with access to the key that wraps its data keys. Start no replica yet. If others use the cluster too, restore into a separate one, because a restore in place also sets their data back.
-3. **Run `guild erasures apply --file <file>`** with the settings for the database and the keys. Without `--file`, it reads the list from the standard input. It repeats each erasure and ends when all are done. If it stops halfway, run it again. Running it twice does no harm.
+3. **Run `guild erasures apply --file <file>`** with the settings for the database and the keys. Without `--file`, it reads the list from the standard input. It refuses a list that was cut off or changed, that an older version of Guild wrote, or that is older than the backup, and then it has changed nothing. Otherwise it repeats each erasure and ends when all are done. If it stops halfway, run it again. Until each erasure has at least begun, no replica starts, and the message says how many are missing. Running it twice does no harm.
+
+   If the backup is newer than every list, write a list from the restored database with `guild erasures export` and apply that. Then erase again whoever was erased after the backup, because no list has them.
 4. **Read what it printed.** If the person was the only owner in the backup, the member with the highest role becomes an owner, and the command names them. If a workspace has no active member left, it says so.
 5. If you restored into a separate cluster, let Guild use that one, or copy Guild's database back with `mongodump` and `mongorestore --drop`.
 6. Empty Valkey or change `GUILD_ENVIRONMENT`, because event numbers can repeat. Then start the replicas.
 
-To practise this without harm to the live service, follow [Test a restore](deployment.md#test-a-restore).
+[Practise a restore](practise-a-restore.md) goes through all of this with made-up people on your own machine. [Test a restore](deployment.md#test-a-restore) does it with a real backup, without harm to the live service.
 
-**A restored database must not serve before the list was applied.** Keep backups for a little less than 30 days, so that an erasure is complete in all of them after 30.
+**A restored database must not serve before the list was applied.** Guild cannot see that a database comes from a backup, so nothing stops you if you forget `apply`. Keep backups for a little less than 30 days, so that an erasure is complete in all of them after 30.
 
 `guild_erasures_open` shows the erasures that are not done. Each replica looks for new ones every 5 seconds, and once a second while one is open. A replica that finds an error tries again after 10 seconds. An erasure looks at everything a second time after two minutes, because a transaction that began before it can still store something until then.
 

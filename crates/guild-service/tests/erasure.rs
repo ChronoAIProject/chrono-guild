@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::process::Stdio;
+use std::{process::Stdio, time::Duration};
 
 use guild_client::{
 	Client, Held,
@@ -11,6 +11,7 @@ use guild_client::{
 		runtime::*, trigger::*, work::*,
 	},
 };
+use guild_service::erasure_list::ErasureList;
 use mongodb::bson::{Document, doc};
 use serde_json::{Value, json};
 use support::*;
@@ -698,7 +699,7 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	let ended = done(&root, &first.id).await?;
 	done(&root, &second.id).await?;
 	let (well, list) = guild.command(&["erasures", "export"]).await?;
-	assert!(well && list.lines().count() == 2, "{list}");
+	assert!(well && list.lines().count() == 3, "{list}");
 	assert_eq!(serde_json::from_str::<Erasure>(list.lines().next().unwrap())?, ended);
 	for word in ["alice", "dora", THEIRS] {
 		assert!(!list.contains(word), "{list}");
@@ -713,7 +714,8 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	assert!(!export.env("GUILD_MASTER_KEYS", format!("1:{other}")).output().await?.status.success());
 	assert_eq!(std::fs::read_to_string(&file)?, "the list of yesterday");
 	assert_eq!(guild.command(&["erasures", "export", "--file", name]).await?, (true, String::new()));
-	assert_eq!(std::fs::read_to_string(&file)?, list);
+	let in_file = ErasureList::read(&std::fs::read_to_string(&file)?)?;
+	assert_eq!(in_file.erasures, ErasureList::read(&list)?.erasures);
 	assert_eq!(std::fs::read_dir(&folder)?.count(), 1);
 
 	guild.replicas[0].kill().await;
@@ -722,12 +724,35 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	let from_file = async || guild.stored_command(&["erasures", "apply", "--file", name]).output().await;
 	std::fs::write(&file, &list[..list.len() - 9])?;
 	let half = from_file().await?;
-	assert!(!half.status.success() && String::from_utf8(half.stderr)?.contains("erasure 2 cannot be read"));
+	assert!(!half.status.success() && String::from_utf8(half.stderr)?.contains("does not end with the number"));
+	let (_, rest) = list.split_once('\n').ok_or("one line")?;
+	std::fs::write(&file, rest)?;
+	let short = from_file().await?;
+	assert!(!short.status.success() && String::from_utf8(short.stderr)?.contains("the list has 1 of its 2 erasures"));
 	assert!(!holding(&guild, "alice").await?.is_empty(), "half a list was applied");
 	std::fs::remove_file(&file)?;
 	let none = from_file().await?;
 	assert!(!none.status.success() && String::from_utf8(none.stderr)?.contains(name));
 	std::fs::write(&file, &list)?;
+
+	// Something stops the command after its first step. Whoever starts Guild now hears what is missing.
+	let data = guild.data().await?;
+	let mut other = data.client().start_session().await?;
+	other.start_transaction().await?;
+	let touch = doc! { "$set": { "touched": 1 } };
+	data.collection::<Document>("workspaces")
+		.update_one(doc! { "_id": id.as_str() }, touch)
+		.session(&mut other)
+		.await?;
+	let stopped = from_file().await?;
+	assert!(!stopped.status.success() && String::from_utf8(stopped.stderr)?.contains("is not finished"));
+	other.abort_transaction().await?;
+	let mut start = guild.stored_command(&["mock", "--listen", "127.0.0.1:0"]);
+	let started = start.env("GUILD_MOCK_KEY", "test").kill_on_drop(true).output();
+	let started = tokio::time::timeout(Duration::from_secs(30), started).await.map_err(|_| "it serves")??;
+	let said = String::from_utf8(started.stderr)?;
+	assert!(!started.status.success() && said.contains("2 of them are missing"), "{said}");
+
 	for round in 0..2 {
 		let text =
 			if round == 0 { String::from_utf8(from_file().await?.stdout)? } else { apply(&guild, &list).await? };
@@ -739,7 +764,11 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 		}
 		assert_eq!(holding(&guild, hers.id.as_str()).await?, ["erasures"]);
 	}
-	let items = guild.data().await?.collection::<Document>("work_items");
+	let old = ErasureList { erasures: vec![ended], written_at: first.created_at }.write()?;
+	std::fs::write(&file, old)?;
+	let refused = String::from_utf8(from_file().await?.stderr)?;
+	assert!(refused.contains("older than this database") && refused.contains(second.id.as_str()), "{refused}");
+	let items = data.collection::<Document>("work_items");
 	assert_eq!(
 		items.count_documents(doc! { "b": { "$exists": true } }).await?,
 		0,

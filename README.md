@@ -31,6 +31,7 @@ Start with [AGENTS.md](AGENTS.md) to set up a clone, choose tests, and send a pu
 - [Deploying Guild](docs/deployment.md), with the image and every setting
 - [Check a deployment](docs/check-a-deployment.md), with a script for your own installation
 - [Running Guild](docs/operations.md), on MongoDB and Valkey
+- [Practise a restore](docs/practise-a-restore.md) of a backup, on your own machine
 - [Running agents on your own machine](docs/runner.md), with Codex and Claude Code
 - [Decision records](docs/decisions/README.md)
 

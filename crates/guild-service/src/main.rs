@@ -5,7 +5,7 @@ use std::{net::SocketAddr, process::ExitCode, sync::Arc, time::Duration};
 use clap::{Parser, Subcommand};
 #[cfg(feature = "mock")]
 use guild_contract::signing::Secret;
-use guild_service::{app::Shared, background, http};
+use guild_service::{app::Shared, background, erasure::refuse_part_of_a_list, http};
 #[cfg(feature = "mock")]
 use guild_service::{auth::Identity, sample};
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
@@ -86,6 +86,7 @@ async fn serve(settings: settings::Serve) -> Result<(), Failure> {
 	let (listen, metrics_listen) = (settings.listen, settings.metrics_listen);
 	let stop_delay = settings.shared.stop_delay(settings::STOP_DELAY);
 	let app = Arc::new(settings.open().await?);
+	refuse_part_of_a_list(&app).await?;
 	let metrics_listener = TcpListener::bind(metrics_listen).await?;
 	tokio::spawn(tidy(metrics.clone()));
 	let page = axum::routing::get(move || std::future::ready(metrics.render()));
@@ -118,6 +119,7 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 	app.spend_reporters = ["costs".to_owned(), "other-costs".to_owned()].into();
 	app.fixed_signing_secret = settings.signing_secret;
 	let app = Arc::new(app);
+	refuse_part_of_a_list(&app).await?;
 	let listener = TcpListener::bind(settings.listen).await?;
 	let url = format!("http://{}", listener.local_addr()?);
 	println!("Guild mock on {url}");

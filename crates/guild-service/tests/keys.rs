@@ -605,7 +605,8 @@ async fn a_dump_comes_back_with_the_key_and_without_whom_was_erased() -> Outcome
 		new_owner: None,
 	};
 	let erasure = root.create_erasure(&wanted, &random()).await?;
-	until("the erasure is done", 60, async || {
+	// Guild looks at everything again after two minutes.
+	until("the erasure is done", 200, async || {
 		Ok((root.get_erasure(&erasure.id).await?.state == ErasureState::Done).then_some(()))
 	})
 	.await?;

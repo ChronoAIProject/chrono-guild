@@ -16,6 +16,7 @@ use guild_service::{
 	auth::Identity,
 	board::{self, Board},
 	erasure,
+	erasure_list::ErasureList,
 	keys::{Documents, Keys},
 	kms::{GcpKms, KeyProvider, Local},
 	limits::{DEFAULTS, Limits},
@@ -220,7 +221,8 @@ impl Show {
 
 #[derive(Subcommand)]
 pub enum Erasures {
-	/// Print every erasure, one JSON object on each line. It holds ids and times, no names and no text.
+	/// Print every erasure, one JSON object on each line, and their number and digest on the last line. The list
+	/// holds ids and times, no names and no text.
 	Export {
 		/// Write the list to this file instead. An older list stays until the new one is whole.
 		#[arg(long)]
@@ -242,11 +244,7 @@ impl Erasures {
 	pub async fn run(self) -> Result<(), String> {
 		match self {
 			Self::Export { file, stored } => {
-				let mut list = String::new();
-				for erasure in erasure::list(&stored.app().await?).await? {
-					list += &serde_json::to_string(&erasure).map_err(|why| why.to_string())?;
-					list.push('\n');
-				}
+				let list = erasure::list(&stored.app().await?).await?.write()?;
 				match file {
 					Some(file) => {
 						replace(&file, &list).map_err(|why| format!("cannot write {}: {why}", file.display()))?
@@ -260,16 +258,13 @@ impl Erasures {
 						.map_err(|why| format!("cannot read {}: {why}", file.display()))?,
 					None => std::io::read_to_string(std::io::stdin()).map_err(|why| why.to_string())?,
 				};
-				let lines = list.lines().filter(|line| !line.trim().is_empty()).enumerate();
-				let read = lines.map(|(n, line)| {
-					serde_json::from_str(line).map_err(|why| format!("erasure {} cannot be read: {why}", n + 1))
-				});
-				let erasures = read.collect::<Result<Vec<_>, _>>()?;
+				let ErasureList { erasures, written_at } = ErasureList::read(&list)?;
 				let count = erasures.len();
 				for note in erasure::apply(&stored.app().await?.into(), erasures).await? {
 					println!("{note}");
 				}
 				println!("erasures repeated: {count}");
+				println!("The list is from {}. If someone was erased later, erase them again.", written_at.0);
 			}
 		}
 		Ok(())

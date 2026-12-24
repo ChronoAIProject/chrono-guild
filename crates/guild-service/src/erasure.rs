@@ -29,6 +29,7 @@ use crate::{
 	background::{ATTEMPT_MS, drained, elsewhere, in_time, interval, report},
 	cx::{Cx, Pages, Reply},
 	docs::*,
+	erasure_list::ErasureList,
 	fault::{Fault, not_found, refuse, unavailable},
 	org::{disconnect, forbidden, leave, member_changed, next, workspace_changed},
 	store::{Doc, Query},
@@ -301,7 +302,7 @@ async fn member(cx: &mut Cx<'_>, workspace: &WorkspaceId, id: &MemberId) -> Resu
 /// From this commit on, nobody enters as this person, and nobody at all enters a workspace that goes.
 async fn begin(cx: &mut Cx<'_>, erasure: &Erasure, doc: MemberDoc) -> Result<(), Fault> {
 	let subject = Some(doc.member.subject.clone()).filter(|subject| !subject.starts_with(ERASED));
-	cx.tx.put(&ErasureDoc { erasure: erasure.clone(), subject, looked: false }).await?;
+	cx.tx.put(&ErasureDoc { erasure: erasure.clone(), subject, looked: false, waits: false }).await?;
 	if erasure.erase_workspace {
 		let here = Query::default().is("workspace", erasure.workspace_id.as_str());
 		for connection in cx.tx.find::<ConnectionDoc>(here).await? {
@@ -365,7 +366,8 @@ async fn look_at_all(app: &Shared) -> Result<usize, Fault> {
 	metrics::gauge!("guild_erasures_open").set(unfinished.len() as f64);
 	let mut outcome = Ok(unfinished.len());
 	for doc in unfinished {
-		if elsewhere(app, doc.erasure.workspace_id.as_str()) || doc.looked && !is_settled(app, &doc.erasure) {
+		let early = doc.waits || doc.looked && !is_settled(app, &doc.erasure);
+		if early || elsewhere(app, doc.erasure.workspace_id.as_str()) {
 			continue;
 		}
 		// One that fails holds up no other.
@@ -857,20 +859,61 @@ fn forget_if_said(text: &mut Option<String>, said: &BTreeSet<String>) {
 }
 
 /// Every erasure that this database knows, oldest first. A backup may be older than some of them.
-pub async fn list(app: &App) -> Result<Vec<Erasure>, String> {
+pub async fn list(app: &App) -> Result<ErasureList, String> {
+	let written_at = Timestamp(jiff::Timestamp::now());
 	let read = async { app.store.begin().await?.find::<ErasureDoc>(Query::default()).await };
 	let docs = in_time(read).await.map_err(|fault| format!("the erasures cannot be read: {fault:?}"))?;
-	Ok(docs.into_iter().map(|doc| doc.erasure).collect())
+	Ok(ErasureList { erasures: docs.into_iter().map(|doc| doc.erasure).collect(), written_at })
 }
 
-/// Repeats erasures on a restored database. Returns what a person has to look at.
+/// Repeats every erasure on a restored database. Returns what a person has to look at.
 pub async fn apply(app: &Shared, erasures: Vec<Erasure>) -> Result<Vec<String>, String> {
+	let listed: BTreeSet<_> = erasures.iter().map(|erasure| &erasure.id).collect();
+	let known = list(app).await?.erasures;
+	let unlisted: Vec<_> =
+		known.iter().filter(|known| !listed.contains(&known.id)).map(|known| known.id.as_str()).collect();
+	if !unlisted.is_empty() {
+		let unlisted = unlisted.join(", ");
+		return Err(format!("the list is older than this database, which also knows {unlisted}. Take a newer list"));
+	}
+	note_all(app, &erasures).await.map_err(|fault| format!("nothing is erased yet, so do it again: {fault:?}"))?;
 	let mut notes = vec![];
 	for erasure in erasures {
 		let note = repeat(app, &erasure).await;
 		notes.extend(note.map_err(|fault| format!("{} is not finished, so do it again: {fault:?}", erasure.id))?);
 	}
 	Ok(notes)
+}
+
+/// If this stops halfway, the database knows it, and `refuse_part_of_a_list` lets nobody serve.
+async fn note_all(app: &Shared, erasures: &[Erasure]) -> Result<(), Fault> {
+	for some in erasures.chunks(AT_ONCE) {
+		let store = async {
+			let mut tx = app.store.begin().await?;
+			for erasure in some {
+				let known: Option<ErasureDoc> = tx.get(erasure.id.as_str()).await?;
+				let subject = known.and_then(|doc| doc.subject);
+				tx.put(&ErasureDoc { erasure: erasure.clone(), subject, looked: false, waits: true }).await?;
+			}
+			tx.commit().await
+		};
+		in_time(store).await?;
+	}
+	Ok(())
+}
+
+/// Call this before the first request and before any background work.
+pub async fn refuse_part_of_a_list(app: &App) -> Result<(), String> {
+	let waiting =
+		in_time(async { app.store.begin().await?.count::<ErasureDoc>(Query::default().is("waits", 1)).await });
+	match waiting.await {
+		Ok(0) => Ok(()),
+		Ok(count) => Err(format!(
+			"the list of erasures was applied only in part, and {count} of them are missing in this database. \
+			 Run `guild erasures apply` again with the whole list, and then start Guild"
+		)),
+		Err(fault) => Err(format!("the erasures cannot be read: {fault:?}")),
+	}
 }
 
 async fn repeat(app: &Shared, erasure: &Erasure) -> Result<Option<String>, Fault> {
@@ -890,7 +933,7 @@ async fn begin_again(cx: &mut Cx<'_>, erasure: &Erasure, there: bool) -> Result<
 	let known: Option<ErasureDoc> = cx.tx.get(erasure.id.as_str()).await?;
 	let Some(mut doc) = doc.filter(|_| there) else {
 		let subject = known.and_then(|doc| doc.subject);
-		cx.tx.put(&ErasureDoc { erasure, subject, looked: false }).await?;
+		cx.tx.put(&ErasureDoc { erasure, subject, looked: false, waits: false }).await?;
 		return Ok(None);
 	};
 	let mut note = None;
@@ -930,7 +973,7 @@ async fn begin_with(cx: &mut Cx<'_>, erasure: Erasure, known: Option<ErasureDoc>
 	begin(cx, &erasure, doc).await?;
 	// The backup was made in the middle of this erasure.
 	if let Some(subject) = known.and_then(|doc| doc.subject) {
-		cx.tx.put(&ErasureDoc { erasure, subject: Some(subject), looked: false }).await?;
+		cx.tx.put(&ErasureDoc { erasure, subject: Some(subject), looked: false, waits: false }).await?;
 	}
 	Ok(())
 }

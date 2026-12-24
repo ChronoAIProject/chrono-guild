@@ -261,7 +261,7 @@ Go through this list once, and again after a change of the database, the key or 
 | 8 | [Protect the key](#protect-the-key) | The key shows 120 days until destruction, the project has a lien, and a test call that disables a version of a **test** key raises the alert |
 | 9 | Seal the text, if the database is older than sealing | The log has no line `work, messages and names are stored as plain text` |
 | 10 | Keep [every backup](#backups) for less than 30 days | Read each schedule in the settings of the service, also monthly, yearly and copies elsewhere. The oldest backup in the list is younger than 30 days |
-| 11 | Store the output of `guild erasures export` every day, apart from the database | The newest stored list is less than a day old, and its number of lines is the number of erasures in `listErasures` |
+| 11 | Store the output of `guild erasures export` every day, apart from the database | The newest stored list is less than a day old, and the number in its last line is the number of erasures in `listErasures` |
 | 12 | [Test a restore](#test-a-restore) | Each of its steps gave the named result, and the time it took is written down |
 | 13 | Set up Guild in NyxID with [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) | `curl -H "Authorization: Bearer $TOKEN" <url>/v1/me` shows the person with `person_present` true. The same call without a token answers 401. If agents call through NyxID's proxy, `identity_include_principal` is on for Guild's service, and [the check with a key](check-a-deployment.md#an-agent-with-a-key-of-its-own) passes through the proxy |
 | 14 | Turn on the [setting for organizations](../spec/integrations/nyxid.md#organization-membership) for both clients | The log has no line `NyxID does not tell this client who belongs to an organization`, and an admin of an organization can create a workspace for it |
@@ -291,15 +291,18 @@ The next parts explain rows 8, 10, 11 and 12.
 
 ### Test a restore
 
-Do this before the first use and then every few months. [Restore a backup](operations.md#restore-a-backup) has the steps for a real one.
+Do this before the first use and then every few months. If you have never done it, [practise it on your own machine](practise-a-restore.md) first. [Restore a backup](operations.md#restore-a-backup) has the steps for a real one.
+
+To see that a restore forgets someone, put a test person into a workspace, wait for the next backup, [erase them](operations.md#erase-a-person), and store the list of erasures. Then restore that backup.
 
 1. Restore the newest backup into an **empty, separate** database or cluster.
 2. **Start no replica on it.** `guild serve` would send pushes to real products, fire schedules and end leases a second time. The commands below start nothing.
 3. Give a shell the settings for the restored database and for the key. These are `GUILD_MONGODB_URL`, `GUILD_KEY_PROVIDER`, and `GUILD_KMS_KEY` or `GUILD_MASTER_KEYS`. **Check that the address is not the one of the live database.** Check the name of the database too. The commands take an empty database for a new one and report no mistake, and only step 6 shows that the data is there.
-4. Run `guild erasures apply --file <file>`. It opens every data key first, so it fails if the key does not fit the backup. It ends with `erasures repeated:` and the length of the list. An empty list tests the key alone.
+4. Run `guild erasures apply --file <file>`. It opens every data key first, so it fails if the key does not fit the backup. It ends with `erasures repeated:` and their number, and with the time of the list. A list with no erasures tests the key alone.
 5. Run `guild keys`. It must say `sealed with the current key`.
 6. Take the `_id` of a work item from the restored database and run `guild show --kind work_items --key <_id> --by <your name>`. It must print the title as readable text.
-7. Note how old the newest document was and how long all this took. That is what you lose and how long you are away in a real restore. Then delete the copy.
+7. Run `guild show --kind members --key <workspace>/<subject> --by <your name>` for the test person that you erased. It must find nothing.
+8. Note how old the newest document was and how long all this took. That is what you lose and how long you are away in a real restore. Then delete the copy.
 
 With the image, the commands look like this. `restore.env` holds the settings. The user 65532 must be able to read the list.
 

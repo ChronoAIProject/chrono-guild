@@ -10,6 +10,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 **For whoever runs Guild**
 
+- **Write the list of erasures again after the update.** `guild erasures export` now ends it with their number and a digest. `guild erasures apply` refuses a list without that line, a changed one, and one that is older than the backup. If it stops halfway, Guild does not start until every erasure of the list has begun. [Practise a restore](docs/practise-a-restore.md) goes through all of it on your own machine
 - An idle replica asks MongoDB for much less. It knows when the next work is due, and a commit or a signal from Valkey tells it what is due earlier. [Operations](docs/operations.md#several-replicas) says what happens when a signal is lost
 
 ## 1.0.0-draft.5
