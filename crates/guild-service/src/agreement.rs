@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
 	app::Shared,
 	background::{drained, in_time, interval, report},
+	clock::Moment,
 	cx::Cx,
 	docs::{AgreementDoc, ReplicaDoc},
 	fault::{Fault, unavailable},
@@ -28,11 +29,9 @@ use crate::{
 
 const LOOK: Duration = Duration::from_secs(2);
 const LONGEST_LOOK: Duration = Duration::from_secs(3);
-/// How long a word counts, and how often it is given again.
+/// How long a word counts, by Valkey's clock, and how often it is given again.
 const WORD: Duration = Duration::from_secs(15);
 const SAY_AGAIN: Duration = Duration::from_secs(5);
-/// The word of a replica that nobody has seen for this long has ended, and so has the longest lease.
-const FORGOTTEN_MS: i64 = 80 * 60_000;
 const SEEN_EVERY_MS: i64 = 20_000;
 const GONE_MS: i64 = 60_000;
 
@@ -49,6 +48,7 @@ pub struct Members {
 struct Member {
 	/// The first list that it is on.
 	since: u64,
+	/// Earlier versions count from here until they may end runs.
 	since_ms: i64,
 	/// Whether it ever speaks. A list with one that does not is dead from the start.
 	speaks: bool,
@@ -59,14 +59,9 @@ impl Members {
 		!self.members.is_empty() && self.members.values().all(|member| member.speaks)
 	}
 
-	/// Whether this replica may end runs.
-	fn may_end(&self, replica: &str, now_ms: i64) -> bool {
-		self.members.get(replica).is_some_and(|me| self.dead_below >= me.since || now_ms - me.since_ms > FORGOTTEN_MS)
-	}
-
-	/// A new list. The caller has taken back its word and never speaks for an older one again.
-	fn renew(&mut self, replica: &str, now_ms: i64) {
-		let all_dead = self.may_end(replica, now_ms) || self.dead_below == self.number && !self.can_confirm();
+	/// A new list by a replica that has taken back its word. `may_end` says whether that one may end runs.
+	fn renew(&mut self, may_end: bool) {
+		let all_dead = may_end || self.dead_below == self.number && !self.can_confirm();
 		self.number += 1;
 		if all_dead {
 			self.dead_below = self.number;
@@ -74,7 +69,7 @@ impl Members {
 	}
 
 	fn join(&mut self, replica: &str, speaks: bool, now_ms: i64) {
-		self.renew(replica, now_ms);
+		self.renew(false);
 		self.members.insert(replica.to_owned(), Member { since: self.number, since_ms: now_ms, speaks });
 	}
 }
@@ -114,13 +109,53 @@ struct State {
 	said: Option<Instant>,
 	/// When MongoDB last answered it.
 	reached: Instant,
+	/// From before it sent its last read of the list that counts. A read counts if the same transaction wrote
+	/// and a majority has that. Otherwise the answer can be from a server that is no longer the primary, and lack
+	/// a newer list.
+	read_at: Option<Moment>,
+	/// The first list that it is on, and a moment after a majority had it.
+	joined: Option<(u64, Moment)>,
+}
+
+impl State {
+	/// Whether it may say that MongoDB is away, and rely on it if everyone does.
+	fn may_speak(&self) -> bool {
+		let (Some(list), Some(read_at)) = (&self.list, self.read_at) else { return false };
+		let silent = self.reached.elapsed().as_secs();
+		guild_rules::may_speak(list.number, self.silent_up_to, silent, read_at.seconds_since())
+	}
+}
+
+/// Valkey has confirmed a run while everyone says that MongoDB is away.
+pub struct Confirmed {
+	pub note: String,
+	lease_seconds: u32,
+	asked: Moment,
+	read_at: Moment,
+}
+
+impl Confirmed {
+	/// The seconds of the lease, if the answer may still leave. Ask right before it does, because this replica
+	/// may have stood still since it asked Valkey.
+	pub fn lease_seconds(&self) -> Option<u32> {
+		guild_rules::may_answer(self.read_at.seconds_since(), self.asked.seconds_since()).then_some(self.lease_seconds)
+	}
 }
 
 impl Agreement {
 	pub fn new(valkey: Option<Valkey>, copies: u32, replica: String) -> Self {
 		let reached = Instant::now();
-		let state =
-			State { session: None, list: None, silent_up_to: 0, ended_under: 0, word_ends: None, said: None, reached };
+		let state = State {
+			session: None,
+			list: None,
+			silent_up_to: 0,
+			ended_under: 0,
+			word_ends: None,
+			said: None,
+			reached,
+			read_at: None,
+			joined: None,
+		};
 		Self {
 			valkey: valkey.filter(|_| copies > 0),
 			copies,
@@ -181,13 +216,22 @@ impl Agreement {
 		done
 	}
 
+	/// Whether this replica may end runs, by a list that it read.
+	fn may_end(&self, seen: &Members) -> bool {
+		let joined = self.state().joined;
+		seen.members.get(&self.replica).is_some_and(|me| {
+			let waited = joined.filter(|(since, _)| *since == me.since).map(|(_, at)| at.seconds_since());
+			guild_rules::may_end(seen.dead_below, me.since, waited)
+		})
+	}
+
 	/// Call it before the commit that ends these runs. `seen` is what that transaction read. After this,
 	/// nobody goes on with them without MongoDB.
-	pub async fn before_end(&self, seen: Option<Members>, now_ms: i64, ended: &Ended) -> Result<(), Fault> {
+	pub async fn before_end(&self, seen: Option<Members>, ended: &Ended) -> Result<(), Fault> {
 		if self.alone {
 			return Ok(());
 		}
-		let Some(seen) = seen.filter(|seen| seen.may_end(&self.replica, now_ms)) else {
+		let Some(seen) = seen.filter(|seen| self.may_end(seen)) else {
 			return Err(unavailable("This replica has not joined the others yet."));
 		};
 		if self.valkey.is_none() {
@@ -228,16 +272,20 @@ impl Agreement {
 		quiet
 	}
 
-	/// Whether MongoDB has been silent here for long enough.
+	/// Whether MongoDB has been silent here for long enough, and not for too long.
 	pub fn is_away(&self) -> bool {
-		let state = self.state();
-		state.list.is_some() && away(state.reached.elapsed())
+		self.state().may_speak()
 	}
 
-	/// The seconds of its lease, if the run goes on.
-	pub async fn confirm(&self, run: &str, caller: &str, fence: u64) -> Option<(u32, String)> {
-		let (session, _) = self.session()?;
-		self.heard(session.confirm(run, caller, fence).await)
+	/// The lease of the run, if it goes on.
+	pub async fn confirm(&self, run: &str, caller: &str, fence: u64) -> Option<Confirmed> {
+		let asked = Moment::now();
+		let (session, read_at) = {
+			let state = self.state();
+			state.session.clone().zip(state.read_at).filter(|_| state.may_speak())?
+		};
+		let (lease_seconds, note) = self.heard(session.confirm(run, caller, fence).await)?;
+		Some(Confirmed { lease_seconds, note, asked, read_at })
 	}
 
 	/// Before this, the replica refuses to end any run. Afterwards that happens only while Valkey is away.
@@ -266,25 +314,21 @@ impl Agreement {
 
 	async fn say_away(&self) {
 		let _speaking = self.speaking.write().await;
+		// Before the check, so that a word which was held up after it ends no later.
 		let now = Instant::now();
-		{
-			let state = self.state();
-			if !away(state.reached.elapsed()) || state.said.is_some_and(|at| now - at < SAY_AGAIN) {
-				return;
-			}
-		}
-		let Some((session, list)) = self.session() else { return };
-		{
+		let (session, list) = {
 			let mut state = self.state();
-			if state.list.as_ref() != Some(&list) || list.number <= state.silent_up_to {
+			if !state.may_speak() || state.said.is_some_and(|at| now - at < SAY_AGAIN) {
 				return;
 			}
+			let Some(known) = state.session.clone().zip(state.list.clone()) else { return };
 			// It counts from before the server hears it, whether or not an answer comes. The server's clock
 			// may run a little slower than this one.
 			state.word_ends = Some(now + WORD + LOOK);
 			state.said = Some(now);
-		}
-		self.heard(session.say_away(&list, WORD).await);
+			known
+		};
+		self.heard(session.say_away(&list, now, WORD).await);
 	}
 
 	/// Gives Valkey the newest list, over a new connection if the last one is lost. Returns its number if
@@ -326,15 +370,22 @@ impl Agreement {
 		self.state().silent_up_to >= seen.number && self.connect(valkey).await.is_some()
 	}
 
-	/// Whoever says that older lists are dead never speaks for one again.
+	/// Whoever knows of this list never speaks for an older one again.
 	fn never_speak_below(&self, number: u64) {
 		let mut state = self.state();
-		state.silent_up_to = state.silent_up_to.max(number.saturating_sub(1));
+		state.silent_up_to = guild_rules::after_read(state.silent_up_to, number);
 	}
-}
 
-fn away(silent: Duration) -> bool {
-	guild_rules::database_away(silent.as_secs())
+	/// A transaction that began at this moment saw this list, and a majority has what it wrote.
+	fn has_read(&self, began: Moment, seen: &Members) {
+		let mut state = self.state();
+		state.read_at = Some(began);
+		if let Some(me) = seen.members.get(&self.replica)
+			&& state.joined.is_none_or(|(since, _)| since != me.since)
+		{
+			state.joined = Some((me.since, Moment::now()));
+		}
+	}
 }
 
 pub async fn read(cx: &mut Cx<'_>) -> Result<Option<Members>, Fault> {
@@ -343,8 +394,7 @@ pub async fn read(cx: &mut Cx<'_>) -> Result<Option<Members>, Fault> {
 
 /// Whether this replica may end runs, by what this transaction sees.
 pub async fn may_end(cx: &mut Cx<'_>) -> Result<bool, Fault> {
-	let now = cx.now_ms();
-	Ok(read(cx).await?.is_some_and(|seen| seen.may_end(&cx.app.agreement.replica, now)))
+	Ok(read(cx).await?.is_some_and(|seen| cx.app.agreement.may_end(&seen)))
 }
 
 /// Keeps this replica on the list until it stops, and says when MongoDB is away.
@@ -379,9 +429,12 @@ pub async fn watch(app: Shared) {
 async fn take_part(app: &Shared) -> Result<(), Fault> {
 	let agreement = &app.agreement;
 	let me = agreement.replica.as_str();
+	let began = Moment::now();
 	let mut cx = Cx::begin(app, None).await?;
 	let old = read(&mut cx).await?.unwrap_or_default();
 	drop(agreement.reached().await);
+	// Also if this round ends early.
+	agreement.never_speak_below(old.number);
 	if !agreement.take_back().await {
 		return Ok(());
 	}
@@ -397,20 +450,24 @@ async fn take_part(app: &Shared) -> Result<(), Fault> {
 	let gone = new.members.keys().filter(|id| *id != me && seen(id).is_none_or(|at| now - at > GONE_MS));
 	let gone: Vec<String> = gone.cloned().collect();
 	if !gone.is_empty() {
-		new.renew(me, now);
+		new.renew(agreement.may_end(&new));
 		new.members.retain(|id, _| !gone.contains(id));
 		gone.iter().for_each(|id| cx.tx.delete::<ReplicaDoc>(id));
 	}
 	if new.number == old.number && agreement.needs_new_list(&new).await {
-		new.renew(me, now);
+		new.renew(agreement.may_end(&new));
 	}
-	if new.may_end(me, now) {
+	if agreement.may_end(&new) {
 		new.dead_below = new.number;
 	}
 	if seen(me).is_none_or(|at| now - at >= SEEN_EVERY_MS) {
 		cx.tx.put(&ReplicaDoc { id: me.to_owned(), seen_ms: now }).await?;
 	}
+	let wrote = cx.tx.wrote() || new != old;
 	store(cx, &old, &new).await?;
+	if wrote {
+		agreement.has_read(began, &new);
+	}
 	if agreement.put_list(&new).await.is_some_and(|put| put > new.dead_below) {
 		// No server with an older list can support anything now.
 		let mut cx = Cx::begin(app, None).await?;
@@ -468,7 +525,7 @@ async fn try_to_leave(app: &Shared) -> Result<(), Fault> {
 		return Ok(());
 	}
 	let mut new = old.clone();
-	new.renew(me, cx.now_ms());
+	new.renew(app.agreement.may_end(&old));
 	new.members.remove(me);
 	cx.tx.delete::<ReplicaDoc>(me);
 	store(cx, &old, &new).await
@@ -484,34 +541,60 @@ mod tests {
 		members
 	}
 
+	fn replica(name: &str) -> Agreement {
+		Agreement::new(None, 0, name.into())
+	}
+
 	#[test]
 	fn the_first_replica_may_end_runs_at_once() {
-		assert!(joined(&[("a", true)]).may_end("a", 0));
+		assert!(replica("a").may_end(&joined(&[("a", true)])));
 	}
 
 	#[test]
 	fn a_new_one_waits_until_the_lists_without_it_are_dead() {
 		let mut members = joined(&[("a", true), ("b", true)]);
-		assert!(members.may_end("a", 0) && !members.may_end("b", 0));
-		assert!(!members.may_end("b", FORGOTTEN_MS) && members.may_end("b", FORGOTTEN_MS + 1));
+		let (a, b) = (replica("a"), replica("b"));
+		assert!(a.may_end(&members) && !b.may_end(&members));
+		b.has_read(Moment::now(), &members);
+		assert!(!b.may_end(&members));
+		let joined = |minutes: i64| b.state().joined = Some((2, Moment::now().before(minutes * 60 + 1)));
+		joined(79);
+		assert!(!b.may_end(&members));
+		joined(80);
+		assert!(b.may_end(&members));
+		// It was taken off the list and joined again.
+		members.join("b", true, 0);
+		assert!(!b.may_end(&members));
+		b.has_read(Moment::now(), &members);
+		assert!(!b.may_end(&members));
 		// The first one never speaks for an older list again, and says so.
 		members.dead_below = members.number;
-		assert!(members.may_end("b", 0));
+		assert!(b.may_end(&members));
 	}
 
 	#[test]
 	fn a_list_with_one_that_never_speaks_makes_nobody_wait() {
 		let members = joined(&[("a", false), ("b", false), ("c", true)]);
-		assert!(["a", "b", "c"].iter().all(|name| members.may_end(name, 0)));
-		assert!(!members.may_end("d", 0), "it is not on the list");
+		assert!(["a", "b", "c"].iter().all(|name| replica(name).may_end(&members)));
+		assert!(!replica("d").may_end(&members), "it is not on the list");
 	}
 
 	#[test]
 	fn one_that_waits_cannot_declare_a_list_dead() {
 		let mut members = joined(&[("a", true), ("b", true)]);
-		members.renew("b", 0);
+		members.renew(replica("b").may_end(&members));
 		members.members.remove("a");
 		assert_eq!((members.number, members.dead_below), (3, 1));
-		assert!(!members.may_end("b", 0));
+		assert!(!replica("b").may_end(&members));
+	}
+
+	#[test]
+	fn a_late_answer_does_not_leave() {
+		let said = |asked: i64, read: i64| {
+			let (asked, read_at) = (Moment::now().before(asked), Moment::now().before(read));
+			Confirmed { lease_seconds: 120, note: String::new(), asked, read_at }.lease_seconds().is_some()
+		};
+		assert!(said(0, 3599) && said(9, 3608));
+		assert!(!said(11, 60) && !said(0, 3611));
 	}
 }

@@ -1,8 +1,8 @@
 //! Check the boundaries in the ordinary Rust build.
 
 use guild_rules::{
-	Cause, Kind, Part, Status, Work, accepts_run, add, database_away, extra_lease_ms, may_claim, next_room_at, room_at,
-	step, used,
+	Cause, FORGOTTEN_S, Kind, Part, Status, Work, accepts_run, add, after_read, extra_lease_ms, may_answer, may_claim,
+	may_end, may_speak, next_room_at, room_at, step, used,
 };
 
 const NEW: Work = Work { status: Status::Queued, held: false, fence: 0 };
@@ -48,11 +48,26 @@ fn even_a_late_log_needs_the_right_fence() {
 }
 
 #[test]
-fn silence_has_a_start_and_a_cutoff() {
-	assert!(!database_away(10));
-	assert!(database_away(11));
-	assert!(database_away(3599));
-	assert!(!database_away(3600));
+fn a_replica_speaks_after_a_silence_and_not_for_ever() {
+	assert!(!may_speak(3, 2, 10, 60));
+	assert!(may_speak(3, 2, 11, 60));
+	assert!(may_speak(3, 2, 11, 3599));
+	assert!(!may_speak(3, 2, 11, 3600));
+	assert!(!may_speak(2, 2, 11, 60), "it is silent for this list");
+	assert_eq!((after_read(0, 0), after_read(0, 3), after_read(5, 3)), (0, 2, 5));
+}
+
+#[test]
+fn an_answer_leaves_soon_or_not_at_all() {
+	assert!(may_answer(3609, 9));
+	assert!(!may_answer(3610, 9));
+	assert!(!may_answer(60, 10));
+}
+
+#[test]
+fn whoever_waits_long_enough_may_end_runs() {
+	assert!(may_end(2, 2, None) && !may_end(1, 2, None));
+	assert!(!may_end(1, 2, Some(FORGOTTEN_S)) && may_end(1, 2, Some(FORGOTTEN_S + 1)));
 }
 
 #[test]

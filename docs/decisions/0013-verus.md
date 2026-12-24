@@ -26,8 +26,8 @@ There is one implementation to review and to ship.
 - After the holder check, a [run call](../../spec/workers.md#hold-the-lease) needs the exact fence and an active run or time left in the grace period.
   The service passes zero seconds for ordinary calls and 60 for the run log. Equality at the deadline is too late.
   The proof takes a grace period of 0 to 60 seconds and an end time no later than year 9999.
-- A replica [counts MongoDB as away](../../crates/guild-service/src/agreement.rs) after at least 11 seconds of silence and for less than an hour.
-  Dropping fractional seconds preserves both comparisons because the bounds are whole seconds.
+- A replica [speaks without MongoDB](../../crates/guild-rules/src/agreement.rs) only for a list that is newer than what it is silent for,
+  after at least 11 seconds of silence, and for less than an hour after it began to read the list. An answer to a worker leaves within 10 seconds or not at all.
 - For an expired lease and a [closed outage](0010-database-outage.md#what-the-outage-changes), the extra time ends exactly one lease after the outage ended.
   [The calculation](../../crates/guild-service/src/outage.rs) returns only positive time.
   If another outage already gave extra time, a possible heartbeat confirmation is required.

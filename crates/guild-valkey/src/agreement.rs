@@ -1,6 +1,6 @@
 use std::{
 	sync::{Arc, LazyLock, Mutex},
-	time::Duration,
+	time::{Duration, Instant},
 };
 
 use redis::{FromRedisValue, aio::MultiplexedConnection};
@@ -185,8 +185,9 @@ impl Session {
 		}
 	}
 
-	fn server_now(&self) -> u64 {
-		self.clock.0 + self.clock.1.elapsed().as_millis() as u64
+	/// The server's time at this moment.
+	fn server_at(&self, moment: tokio::time::Instant) -> u64 {
+		self.clock.0 + moment.saturating_duration_since(self.clock.1).as_millis() as u64
 	}
 
 	fn list(&self) -> String {
@@ -239,9 +240,9 @@ impl Session {
 		Ok(found.as_ref() == Some(&list.put))
 	}
 
-	/// Says that MongoDB is away, for this long from when this was called.
-	pub async fn say_away(&self, list: &List, lasts: Duration) -> Result<(), Lost> {
-		let ends = self.server_now() + lasts.as_millis() as u64;
+	/// Says that MongoDB is away, for this long from the moment when that was so.
+	pub async fn say_away(&self, list: &List, at: Instant, lasts: Duration) -> Result<(), Lost> {
+		let ends = self.server_at(at.into()) + lasts.as_millis() as u64;
 		accepted(self.say(list, ends.to_string()).await?)
 	}
 
@@ -266,7 +267,7 @@ impl Session {
 	pub async fn keep(&self, list: &List, kept: &Kept) -> Result<(), Lost> {
 		let arguments = [
 			list.put.clone(),
-			(self.server_now() + LATEST.as_millis() as u64).to_string(),
+			(self.server_at(tokio::time::Instant::now()) + LATEST.as_millis() as u64).to_string(),
 			kept.caller.clone().unwrap_or_default(),
 			kept.fence.to_string(),
 			kept.lease_seconds.to_string(),

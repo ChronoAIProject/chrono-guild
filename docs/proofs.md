@@ -43,7 +43,7 @@ Verus rejected each of these changes separately.
 | Meters | Name a millisecond too early or too late for room, or none for a limit of 1 | Room is at the first moment with less than the limit |
 | Meters | Name the end of a part without any use | The count goes down at that moment |
 | Run call | Accept a lower fence, or accept the exact grace deadline | Its promise |
-| Silence | Start at 10 seconds, or include 3600 seconds | Its promise |
+| Silence | Start at 10 seconds, or include 3600 seconds, or speak for a list that the replica is silent for | Its promise |
 | Extra lease | Add a millisecond, reverse the prior outage check, or return zero time | Its promise |
 
 The unchanged functions passed. The check also refused each of these ways around a proof:

@@ -108,8 +108,23 @@ A confirmation counts for one list and needs everyone on it. So a list is dead a
 
 - **A replica ends a run only when every list without it is dead.** This is so when a member that is allowed to end runs has adopted the new list, or when Valkey and all its copies have it. Until then, the new replica answers `503` to a call that would end a run.
 - **If neither happens, it waits.** Without Valkey, a new replica waits until a member returns, or until it has been on the list for 80 minutes. By then every confirmation has ended by the limit below, and so has the longest lease.
+- **Whoever reads a newer list is silent for the older ones from then on.** This is so even if the rest of that round fails.
 - **Without this part, nobody waits.** A replica whose setting is 0 is on the list too and never says `away`. A list with such a member can confirm nothing.
 - **Valkey marks each copy of the list with the moment at which it got it.** After Valkey was emptied, the same list has another mark. So nothing that was on its way before counts any more, and the replicas start a new list.
+
+### The hour and the 80 minutes
+
+The two times are measured on different machines, so it matters where each one starts.
+
+- **The hour of a replica starts before it asks for the list.** A slow answer does not make it longer. An answer from MongoDB about something else does not start it again.
+- **Only a read counts whose transaction also wrote something and was acknowledged by a majority.** A former primary can answer a read for a moment [with old data](https://www.mongodb.com/docs/manual/core/read-preference/), but it cannot complete such a write. A replica writes in this transaction every 20 seconds, so the hour can end that much sooner.
+- **The 80 minutes start when the new replica knows that a majority has the list with it.** That is after its commit has returned, and not when it asked.
+- **Both use a clock that goes on while the machine is suspended.** On Linux this is [`CLOCK_BOOTTIME`](https://man7.org/linux/man-pages/man2/clock_gettime.2.html).
+- **A confirmation leaves only within 10 seconds of the question to Valkey.** The replica checks this, and the hour, right before it answers. After that the answer can still be late, but the worker counts its lease from when it asked (rule W9).
+
+What remains is assumed and not checked: over these times no clock is off by more than 2 minutes. A machine can also be stopped from outside, so that no clock on it notices. Then its words count for nothing after 15 seconds, because they end by Valkey's clock. The 2 minutes cover the rest. If a worker counted from the answer instead, the answer could take 30 seconds more.
+
+The numbers fit together: 60 minutes, 10 seconds for the answer, 30 seconds on the way, 15 minutes for the longest lease, and twice 2 minutes for the clocks are 79 minutes and 40 seconds.
 
 ### What the worker gets
 
@@ -130,7 +145,7 @@ If every replica answered `503`, a load balancer would send heartbeats to nobody
 - **Sign-in.** Nothing changes. NyxID does not need our database, so Guild checks each token as always and remembers a yes for at most 30 seconds. If NyxID is away too, those 30 seconds are the end, and heartbeats get `identity_unavailable`.
 - **Withdrawn in NyxID.** Guild clears Valkey before it stores an event, so also when it cannot store it. Then it answers `503`, so that NyxID sends the event again. If the clear fails, the limit of 30 seconds holds. NyxID has to repeat for longer than the outage. Whether it does is a question for its guide.
 - **Rights in Guild.** The copy says which subject held the run when MongoDB last knew it. Withdrawing a connection or a scope ends its runs, and that marks the copies. During the outage nobody can change rights in Guild, so there is no withdrawal that a replica could miss. Whoever must stop a runtime at that time does it in NyxID.
-- **Limit.** Confirmations stop one hour after the outage began. No replica says `away` for longer. After that work pauses. Leases still do not end.
+- **Limit.** Confirmations stop one hour after the outage began, or a few seconds sooner. No replica says `away` for longer. After that work pauses. Leases still do not end.
 
 ## Part 3. Results, new work and comments
 
@@ -202,7 +217,7 @@ All tests run real replicas. Each replica reaches MongoDB and Valkey through a l
 
 Each rule of part 2 is also switched off once, and its test must then fail.
 
-Not covered by tests on one machine: a failover of a managed Valkey service, and clocks of replicas that differ. The rules use only Valkey's clock and time measured inside one process.
+Not covered by tests on one machine: a failover of a managed Valkey service, and clocks of replicas that differ. The rules use only Valkey's clock and time measured inside one process. [How far](#the-hour-and-the-80-minutes) those may be apart is an assumption.
 
 ## Order of the work
 

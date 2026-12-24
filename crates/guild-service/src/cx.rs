@@ -215,7 +215,7 @@ impl<'a> Cx<'a> {
 			let runs = std::mem::take(&mut self.ended);
 			let ended = if self.deleted { Ended::Unnamed } else { Ended::These(runs) };
 			let seen = agreement::read(&mut self).await?;
-			self.app.agreement.before_end(seen, self.now_ms(), &ended).await?;
+			self.app.agreement.before_end(seen, &ended).await?;
 		}
 		let wrote = self.tx.wrote();
 		self.tx.commit().await?;

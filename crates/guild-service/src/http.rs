@@ -434,8 +434,8 @@ async fn go_on(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 	let fence = call.headers.get("fencing-token").and_then(|value| value.to_str().ok()?.parse().ok());
 	let fence = fence.ok_or_else(|| Fault::field("Fencing-Token", "is required, as a number"))?;
 	let kept = app.agreement.confirm(id.as_str(), &call.who(), fence).await;
-	let (lease_seconds, note) = kept.ok_or_else(no_database)?;
-	let relied_on: Vec<(Check, Held)> = serde_json::from_str(&note).map_err(Fault::internal)?;
+	let kept = kept.ok_or_else(no_database)?;
+	let relied_on: Vec<(Check, Held)> = serde_json::from_str(&kept.note).map_err(Fault::internal)?;
 	if let Some(memberships) = app.identity.memberships().filter(|_| !relied_on.is_empty()) {
 		learn(app, Some(call), &relied_on.iter().map(|(check, _)| check.clone()).collect()).await?;
 		// Whoever has another role now needs the database for what it means.
@@ -443,6 +443,7 @@ async fn go_on(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 			return Err(no_database());
 		}
 	}
+	let lease_seconds = kept.lease_seconds().ok_or_else(no_database)?;
 	metrics::counter!("guild_unstored_heartbeats_total").increment(1);
 	Reply::json(202, &Confirmation { run_id: id, fence: Fence(fence), state: RunState::Active, lease_seconds })
 }

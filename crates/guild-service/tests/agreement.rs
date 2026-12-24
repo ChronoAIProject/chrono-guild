@@ -790,6 +790,35 @@ async fn reassign(setup: Arc<Setup>, items: Vec<WorkItem>, beliefs: Arc<Beliefs>
 
 /// Workers come and go, a person moves their work, and a replica crashes, while the lines of the
 /// replicas are cut at random.
+/// The first one reads that there is a newer list, and does not get further, because a copy of Valkey is slow.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_knows_of_a_newer_list_never_speaks_for_an_older_one() -> Outcome {
+	let mut setup = Setup::usual(1).await?;
+	let run = setup.start().await?;
+	let watch = setup.watch(&run);
+	setup.everyone_loses_the_database();
+	setup.away(&watch, &[0]).await?;
+	setup.add_cut_off().await?;
+	setup.away(&watch, &[0]).await?;
+	setup.valkeys.freeze(1, true).await?;
+	seconds(1).await;
+	setup.database[0].hold(Stall::Nothing);
+	seconds(5).await;
+	setup.database[0].hold(Stall::Everything);
+	setup.valkeys.freeze(1, false).await?;
+	let known = Instant::now();
+	seconds(22).await;
+	assert_eq!(watch.wrong(known), 0, "it goes on for a list without the second one");
+
+	setup.the_database_is_back();
+	let back = Instant::now();
+	until("a heartbeat is stored", 20, async || {
+		Ok(watch.after(0, back).iter().any(|(_, answer)| *answer == Answer::Stored).then_some(()))
+	})
+	.await?;
+	setup.guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_storm_leads_to_no_two_holders() -> Outcome {
 	let setup = Arc::new(Setup::usual(4).await?);

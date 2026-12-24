@@ -3,12 +3,14 @@
 // For the promises about loops. Only Verus sees it.
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
+mod agreement;
 mod meters;
 mod steps;
 
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+pub use agreement::{ANSWER_S, FORGOTTEN_S, SPEAKS_S, after_read, may_answer, may_end, may_speak};
 pub use meters::{Kind, PARTS, Part, add, next_room_at, room_at, used};
 pub use steps::{Cause, Status, Work, next, step};
 
@@ -30,14 +32,6 @@ pub fn may_claim(queued: bool, offered: bool) -> bool {
 pub fn accepts_run(current: u64, supplied: u64, active: bool, ended_ms: i64, grace_seconds: i64, now_ms: i64) -> bool {
 	let over = !active && ended_ms + grace_seconds * 1000 <= now_ms;
 	!over && current == supplied
-}
-
-/// Wait longer than the gap that marks an outage. Stop at one hour of silence.
-#[cfg_attr(verus_only, verus_spec(away =>
-	ensures away == (11 <= silent_seconds < 3600),
-))]
-pub fn database_away(silent_seconds: u64) -> bool {
-	(11..3600).contains(&silent_seconds)
 }
 
 /// The remaining time for an expired lease, measured from the end of a recorded outage.

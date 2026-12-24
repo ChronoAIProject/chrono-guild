@@ -194,7 +194,8 @@ Without this, a worker pauses when its lease ends by its own clock, and goes on 
 2. Set it to the exact number of replicas of the Valkey server. The service must allow `WAIT`, and every replica that could be promoted must count. `INFO replication` shows the number as `connected_slaves`.
 3. **Before you add a replica to Valkey, raise the setting first.** With a number that is too low, a failover of Valkey can let two workers hold the same work. With one that is too high, runs only pause.
 4. **Leave it at 0 if the service adds replicas by itself.** Guild cannot see an extra one. Google Memorystore [adds one for a time during maintenance](https://docs.cloud.google.com/memorystore/docs/valkey/ha-and-replicas), and it could be promoted without a write that Guild took as safe. For such a service, 0 is the only safe value today.
-5. **Before you go back to a version that does not know the setting, set it to 0 on every replica first.** A replica of an older version is not on the list of replicas that must agree, and it does not mark the runs that it ends.
+5. **Keep the clocks in step.** Guild assumes that over 80 minutes no clock of its replicas is off by more than 2 minutes, and that the clock of the Valkey server is not set back. Synchronized clocks are far better than that. Guild counts the time in which a machine was suspended, if the machine itself notices.
+6. **Before you go back to a version that does not know the setting, set it to 0 on every replica first.** A replica of an older version is not on the list of replicas that must agree, and it does not mark the runs that it ends.
 
 ## Google Cloud KMS
 
