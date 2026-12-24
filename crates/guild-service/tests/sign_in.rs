@@ -52,6 +52,17 @@ impl Setup {
 		self.alice[replica].get_workspace(&self.workspace).await.map(drop).map_err(|error| error.code())
 	}
 
+	/// How often Valkey did not answer the two replicas in time.
+	async fn valkey_failed(&self) -> Outcome<u64> {
+		let mut failed = 0;
+		for replica in &self.guild.replicas {
+			let metrics = reqwest::get(&replica.metrics).await?.text().await?;
+			let count = metrics.lines().find_map(|line| line.strip_prefix("guild_valkey_errors_total "));
+			failed += count.map_or(Ok(0), str::parse::<u64>)?;
+		}
+		Ok(failed)
+	}
+
 	/// Both replicas read once, so that both use what is remembered.
 	async fn warm(&self) {
 		assert_eq!((self.read(0).await, self.read(1).await), (Ok(()), Ok(())));
@@ -218,8 +229,11 @@ async fn without_an_event_a_yes_ends_after_thirty_seconds() -> Outcome {
 	let setup = Setup::new().await?;
 	setup.warm().await;
 	setup.nyxid.revoke("alice");
+	let failed = setup.valkey_failed().await?;
 	let after = setup.refused_after(&[0, 1], 30).await?;
-	assert!(after > 5.0, "nothing was remembered: {after}");
+	// A replica that waits more than 100 ms for Valkey asks NyxID, and then it knows sooner.
+	let failed = setup.valkey_failed().await? - failed;
+	assert!(after > 5.0 || failed > 0, "nothing was remembered: {after}");
 	setup.guild.clean().await
 }
 
