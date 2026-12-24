@@ -90,10 +90,12 @@ impl MeterDoc {
 
 	/// When less than `most` is left, if that ever happens by waiting.
 	fn room_at(&self, kind: Kind, most: u64, now: i64, period: i64) -> Option<i64> {
-		let mut left = self.used(kind, now, period);
-		for part in self.parts.iter().filter(|part| part.end_ms + period > now) {
-			left = left.saturating_sub(kind.of(part));
-			if left < most {
+		let counted = self.parts.iter().filter(|part| part.end_ms + period > now);
+		// The sum can be more than fits into 64 bits.
+		let mut left: u128 = counted.clone().map(|part| u128::from(kind.of(part))).sum();
+		for part in counted {
+			left -= u128::from(kind.of(part));
+			if left < u128::from(most) {
 				return Some(part.end_ms + period);
 			}
 		}
@@ -426,6 +428,16 @@ mod tests {
 		let meter = meter();
 		assert_eq!(meter.used(Kind::Spend, 5, 60_000), 0);
 		assert_eq!(meter.room_at(Kind::Spend, 0, 5, 60_000), None);
+	}
+
+	#[test]
+	fn a_sum_that_does_not_fit_gives_no_room_too_early() {
+		let mut meter = meter();
+		meter.add(0, u64::MAX, 1_000, 60_000);
+		meter.add(0, u64::MAX, 31_000, 60_000);
+		let room = meter.room_at(Kind::Spend, 5, 31_000, 60_000).unwrap();
+		assert_eq!(room, 92_000);
+		assert_eq!(meter.used(Kind::Spend, room, 60_000), 0);
 	}
 
 	#[test]
