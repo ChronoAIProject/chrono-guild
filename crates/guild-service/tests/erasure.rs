@@ -57,6 +57,29 @@ async fn done(root: &Client, id: &ErasureId) -> Outcome<Erasure> {
 	until("the erasure is done", 200, look).await
 }
 
+/// Whether this text is there. A long run of Base64 is something sealed, where a short word turns up by chance.
+fn holds(all: &[u8], text: &str) -> bool {
+	let base64 = |byte: &&u8| byte.is_ascii_alphanumeric() || b"+/".contains(*byte);
+	let mut found = (0..).zip(all.windows(text.len())).filter(|(_, part)| *part == text.as_bytes());
+	found.any(|(at, _)| {
+		let before = all[..at].iter().rev().take_while(base64).count();
+		before + all[at..].iter().take_while(base64).count() < 64
+	})
+}
+
+#[test]
+fn a_word_counts_unless_it_is_a_chance_in_something_sealed() {
+	let sealed = format!("{{\"sealed\":\"{}dora{}==\"}}", "x+/9".repeat(9), "Zq0/".repeat(9));
+	assert!(!holds(sealed.as_bytes(), "dora"));
+	let id = "wsp_01makwx0x1x4w7dx95xjqrfy5j";
+	for text in
+		[format!("{id}/dora"), format!("{sealed},\"by\":\"dora\""), "person/dora/archived".into(), "dora".into()]
+	{
+		assert!(holds(text.as_bytes(), "dora"), "{text}");
+	}
+	assert!(holds(format!("{id}/x").as_bytes(), id));
+}
+
 /// The kinds of stored documents that hold this text in a key, a search field or an opened body.
 async fn holding(guild: &Guild, text: &str) -> Outcome<Vec<String>> {
 	let data = guild.data().await?;
@@ -65,9 +88,9 @@ async fn holding(guild: &Guild, text: &str) -> Outcome<Vec<String>> {
 		let mut found = data.collection::<Document>(&name).find(doc! {}).await?;
 		let mut there = false;
 		while found.advance().await? {
-			there |= found.current().as_bytes().windows(text.len()).any(|part| part == text.as_bytes());
+			there |= holds(found.current().as_bytes(), text);
 		}
-		if there || guild.all(&name).await?.iter().any(|body| body.to_string().contains(text)) {
+		if there || guild.all(&name).await?.iter().any(|body| holds(body.to_string().as_bytes(), text)) {
 			holding.push(name);
 		}
 	}
