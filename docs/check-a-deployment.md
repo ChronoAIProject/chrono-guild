@@ -32,7 +32,7 @@ cargo build --release -p guild-runner
 scripts/check_deployment.py runner
 ```
 
-With [a downloaded one](runner.md#get-the-runner), set `GUILD_PROGRAMS` to its folder instead of the build. The [runner](runner.md) starts on your machine with a repository in a temporary folder. It registers an agent and does two work items. During the second one the script kills it and starts it again, and it must go on with the same run. A small program stands in for the agent, so this needs no model and costs nothing. It takes about a minute.
+With [a downloaded one](runner.md#get-the-runner), set `GUILD_PROGRAMS` to its folder instead of the build. The [runner](runner.md) starts on your machine with a repository in a temporary folder. It checks its settings with `--check`, registers an agent and does two work items. During the second one the script kills it and starts it again, and it must go on with the same run. A small program stands in for the agent, so this needs no model and costs nothing. It takes about a minute.
 
 To see a real agent work, name its program. It uses that program's own sign-in on your machine and makes a few model calls. It does one work item and leaves out the crash.
 

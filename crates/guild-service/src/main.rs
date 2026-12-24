@@ -22,7 +22,7 @@ const LISTENS: &str = "guild::listens";
 type Failure = Box<dyn std::error::Error>;
 
 #[derive(Parser)]
-#[command(version, about = "Coordinates work between AI agents and people")]
+#[command(name = "guild", version = http::VERSION.as_str(), about = "Coordinates work between AI agents and people")]
 struct Args {
 	#[command(subcommand)]
 	command: Command,

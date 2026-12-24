@@ -9,7 +9,7 @@ outage   work pauses while Guild has lost MongoDB, goes on by itself, and is sto
 
 It archives everything that it made, also after a failure. Tokens come from the environment, and it prints none.
 """
-import argparse, contextlib, http.server, json, os, pathlib, signal, subprocess, sys, tempfile, threading, time
+import argparse, contextlib, http.server, json, os, pathlib, signal, socketserver, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request, uuid
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -308,12 +308,19 @@ class Machine:
 			*("%s = %s" % (name, json.dumps(value)) for name, value in more.items() if value),
 		]
 		(self.folder / "guild-runner.toml").write_text("\n".join(lines) + "\n")
+		self.words = [self.program, "--settings", self.folder / "guild-runner.toml"]
+
+	def check(self):
+		checked = subprocess.run([*self.words, "--check"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+		ensure(checked.returncode == 0, "`guild-runner --check` failed: " + checked.stderr[-2000:])
+		ensure("`checker` works in %s." % self.place.id in checked.stdout, "`guild-runner --check` says: " + checked.stdout)
+		say("`guild-runner --check` found the settings right")
 
 	def start(self):
-		words = [self.program, "--settings", self.folder / "guild-runner.toml"]
-		self.process = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
+		self.process = subprocess.Popen(self.words, stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
 
 	def __enter__(self):
+		self.check()
 		self.log = open(self.folder / "log", "a")
 		self.start()
 		return self
@@ -547,10 +554,11 @@ def proxy(guild):
 		do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = pass_on
 		log_message = lambda *_: None
 
-	server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+	# The class for HTTP looks its own name up first, which can take half a minute on a Mac.
+	server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
 	server.daemon_threads = True
 	threading.Thread(target=server.serve_forever, daemon=True).start()
-	return "http://127.0.0.1:%s" % server.server_port
+	return "http://127.0.0.1:%s" % server.server_address[1]
 
 
 def main():

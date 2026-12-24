@@ -14,9 +14,10 @@ jobs:
   build:
     strategy:
       matrix:
-        machine: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        machine: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15]
     runs-on: ${{ matrix.machine }}
-    timeout-minutes: 30
+    # The build for Intel Macs alone takes 20 minutes.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -78,7 +79,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/archives"
           for program in guild-mock guild-runner; do
-            for machine in linux-x86_64 linux-arm64 macos-arm64; do
+            for machine in linux-x86_64 linux-arm64 macos-x86_64 macos-arm64; do
               gh attestation verify "$program-$GITHUB_REF_NAME-$machine.tar.gz" --repo "$GH_REPO" \
                 --signer-workflow "$GH_REPO/.github/workflows/downloads.yml" \
                 --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners

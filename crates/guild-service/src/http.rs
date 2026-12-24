@@ -3,6 +3,7 @@
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	net::{IpAddr, SocketAddr},
+	sync::LazyLock,
 	time::{Duration, Instant},
 };
 
@@ -45,6 +46,11 @@ use crate::{
 	views, waits, work,
 };
 
+/// The contract and the commit of this build.
+pub static VERSION: LazyLock<String> = LazyLock::new(|| {
+	let commit = option_env!("GUILD_COMMIT").unwrap_or("unknown");
+	format!("{} {commit}", guild_contract::CONTRACT_VERSION)
+});
 const MAX_BODY: usize = 1 << 20;
 /// Of an id in the path that a caller chose.
 const LONGEST_NAME: usize = 200;
@@ -348,12 +354,10 @@ async fn serve(
 	if let Some(stream) = opened {
 		stream.answer(&mut response);
 	}
-	if operation.id == "getReadiness" {
-		let commit = option_env!("GUILD_COMMIT").unwrap_or("unknown");
-		let version = format!("{} {commit}", guild_contract::CONTRACT_VERSION);
-		if let Ok(value) = HeaderValue::from_str(&version) {
-			response.headers_mut().insert("x-guild-version", value);
-		}
+	if operation.id == "getReadiness"
+		&& let Ok(value) = HeaderValue::from_str(&VERSION)
+	{
+		response.headers_mut().insert("x-guild-version", value);
 	}
 	let milliseconds = started.elapsed().as_millis() as u64;
 	let status = response.status().as_str().to_owned();
