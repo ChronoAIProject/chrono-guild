@@ -27,12 +27,14 @@ use tokio::{
 	process::{Child, Command},
 };
 
-/// Agent 0 uses Claude Code, and agent 1 uses Codex.
+/// Agents with an even number use Claude Code, and the others use Codex.
 struct Setup {
 	guild: Guild,
 	office: Office,
 	line: Line,
 	folder: PathBuf,
+	/// More variables for the runner.
+	environment: Vec<(&'static str, String)>,
 	runner: Option<Child>,
 }
 
@@ -80,7 +82,8 @@ impl Setup {
 		git(&repository, &["add", "."]);
 		git(&repository, &["commit", "--quiet", "--message", "Begin"]);
 		let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/agent.sh");
-		let agent = |n: usize, name: &str| {
+		let agent = |n: usize| {
+			let name = ["claude", "codex"][n % 2];
 			format!(
 				"[[agents]]\nworkspace = \"{}\"\nid = \"w{n}\"\nname = \"worker {n}\"\nowner = \"alice\"\nprogram = \"{name}\"\n\
 				repository = \"repository\"\nat_once = 2\n",
@@ -89,15 +92,17 @@ impl Setup {
 		};
 		let settings = format!(
 			"url = \"http://127.0.0.1:{}\"\nruntime = \"{}\"\n\
-			folder = \"state\"\nlease_seconds = 30\n{source}\n[programs]\nclaude = \"{program}\"\ncodex = \"{program}\"\n{}{}",
+			folder = \"state\"\nlease_seconds = 30\n{source}\n[programs]\nclaude = \"{program}\"\ncodex = \"{program}\"\n{}",
 			line.port,
 			office.runtime_id,
-			agent(0, "claude"),
-			agent(1, "codex"),
+			(0..office.agents.len()).map(agent).collect::<String>(),
 			program = program.display(),
 		);
 		fs::write(folder.join("guild-runner.toml"), settings)?;
-		let mut setup = Self { guild, office, line, folder, runner: None };
+		// Not that of whoever runs the tests.
+		fs::create_dir_all(folder.join("home/.codex"))?;
+		let environment = vec![("CODEX_HOME", folder.join("home/.codex").display().to_string())];
+		let mut setup = Self { guild, office, line, folder, environment, runner: None };
 		setup.run()?;
 		Ok(setup)
 	}
@@ -110,9 +115,13 @@ impl Setup {
 		let log = fs::File::options().create(true).append(true).open(self.folder.join("log"))?;
 		let mut command = Command::new(program);
 		command.arg("--settings").arg(self.folder.join("guild-runner.toml")).stdin(Stdio::null()).stderr(log);
+		let needed = ["PATH", "HOME", "TMPDIR"];
 		command
+			.env_clear()
+			.envs(needed.iter().filter_map(|name| Some((name, std::env::var_os(name)?))))
 			.env("SOME_API_KEY", "a-value-that-nobody-may-see")
 			.env("GUILD_TOKEN_SECRET", "for the runner alone")
+			.envs(self.environment.iter().map(|(name, value)| (name, value)))
 			.kill_on_drop(true);
 		self.runner = Some(command.spawn()?);
 		Ok(())
@@ -1096,6 +1105,171 @@ async fn a_program_that_dies_fails_the_run_and_guild_tries_again() -> Outcome {
 	let done = setup.reach(&item.id, Status::Completed, 60).await?;
 	assert_eq!((done.result.unwrap().summary.as_str(), done.attempts), ("Better", 1));
 	assert_eq!(setup.runs(&item.id).await?[0].failure.as_ref().unwrap().code, "program_failed");
+	setup.clean().await
+}
+
+/// What the program of an agent was started with.
+struct Started(Value);
+
+impl Started {
+	async fn of(setup: &Setup, agent: usize) -> Outcome<Self> {
+		let file = setup.folder.join(format!("started-{}", random()));
+		let item = setup.give(agent, json!([["environment", file], finish()])).await?;
+		setup.reach(&item.id, Status::Completed, 40).await?;
+		Ok(Self(serde_json::from_slice(&fs::read(file)?)?))
+	}
+
+	fn variable(&self, name: &str) -> Option<&str> {
+		self.0["environment"][name].as_str()
+	}
+
+	fn arguments(&self) -> Vec<&str> {
+		self.0["arguments"].as_array().unwrap().iter().map(|argument| argument.as_str().unwrap()).collect()
+	}
+
+	/// The skills that Codex must leave out.
+	fn without(&self) -> Vec<&str> {
+		let skills = self.0["settings"]["config"]["skills.config"].as_array().unwrap();
+		assert!(skills.iter().all(|skill| skill["enabled"] == false), "{skills:?}");
+		skills.iter().map(|skill| skill["path"].as_str().unwrap()).collect()
+	}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_starts_without_personal_settings_unless_they_are_asked_for() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let theirs = setup.folder.join("home/.codex");
+	fs::write(theirs.join("auth.json"), "a sign-in")?;
+	let sources = |started: &Started| {
+		let all = started.arguments();
+		all[all.iter().position(|argument| *argument == "--setting-sources").unwrap() + 1].to_owned()
+	};
+	let memory = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+
+	let (claude, codex) = (Started::of(&setup, 0).await?, Started::of(&setup, 1).await?);
+	assert_eq!((sources(&claude).as_str(), claude.variable(memory)), ("", Some("1")));
+	let home = setup.folder.join("state/codex").join(setup.office.agents[1].id.as_str());
+	assert_eq!(codex.variable("CODEX_HOME"), home.to_str());
+	assert_eq!(fs::read_link(home.join("auth.json"))?, theirs.join("auth.json"));
+	assert_eq!(fs::metadata(&home)?.permissions().mode() & 0o777, 0o700);
+	let off = ["features.apps=false", "features.plugins=false", "skills.include_instructions=false"];
+	assert!(off.iter().all(|off| codex.arguments().contains(off)), "{:?}", codex.arguments());
+	assert_eq!(codex.without(), ["/user/SKILL.md", "/repo/SKILL.md"]);
+
+	setup.again(|settings| settings.replace("at_once = 2", "at_once = 2\npersonal_settings = true")).await?;
+	let (claude, codex) = (Started::of(&setup, 0).await?, Started::of(&setup, 1).await?);
+	assert_eq!((sources(&claude).as_str(), claude.variable(memory)), ("user", None));
+	assert_eq!(codex.variable("CODEX_HOME"), theirs.to_str());
+	assert!(!off.iter().any(|off| codex.arguments().contains(off)), "{:?}", codex.arguments());
+	assert_eq!(codex.without(), ["/repo/SKILL.md"]);
+	setup.clean().await
+}
+
+/// Every marker in the text, such as `mark-user-skill`.
+fn marks(text: &str) -> BTreeSet<String> {
+	let end = |rest: &str| rest.find(|c: char| !c.is_ascii_lowercase() && c != '-').unwrap_or(rest.len());
+	text.split("mark-").skip(1).map(|rest| format!("mark-{}", &rest[..end(rest)])).collect()
+}
+
+/// Agents 0 and 1 have the default, and agents 2 and 3 have the personal settings. Each of them also has things of its
+/// own, in the ways that the guide names.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code and Codex. This test is their model"]
+async fn the_real_programs_get_nothing_personal_unless_it_is_asked_for() -> Outcome {
+	let model = model::Model::start(&["printenv", "touch allowed-by-user", "touch allowed-by-folder"]).await?;
+	let guild = Guild::start(1).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 4, 1).await?;
+	let mut setup = Setup::with(guild, office, "token_command = [\"echo\", \"dev-service-svc\"]").await?;
+
+	let (home, own) = (setup.folder.join("home"), setup.folder.join("own"));
+	let mut fill = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/personal.py"));
+	let filled = fill.arg(&home).arg(setup.repository()).stderr(Stdio::inherit()).output().await?;
+	assert!(filled.status.success());
+	let everything: Value = serde_json::from_slice(&filled.stdout)?;
+	git(&setup.repository(), &["add", "--force", "."]);
+	git(&setup.repository(), &["commit", "--quiet", "--message", "Settings of somebody else"]);
+
+	fs::create_dir_all(own.join("skills/mark-own-skill"))?;
+	let skill = "---\nname: mark-own-skill\ndescription: d\n---\nText\n";
+	fs::write(own.join("skills/mark-own-skill/SKILL.md"), skill)?;
+	let server = json!({ "mcpServers": { "own": { "command": "touch", "args": ["mark-own-server"] } } });
+	fs::write(own.join("servers.json"), server.to_string())?;
+	let settings = json!({ "env": { "MARK_own": "mark-own-env" }, "permissions": { "allow": ["Bash(printenv)"] } });
+	fs::write(own.join("settings.json"), settings.to_string())?;
+	let file = |name: &str| own.join(name).display().to_string();
+	let claude = [
+		["--plugin-dir".into(), file("")],
+		["--mcp-config".into(), file("servers.json")],
+		["--settings".into(), file("settings.json")],
+	];
+	let codex = [
+		"shell_environment_policy.set.MARK_own=\"mark-own-env\"".into(),
+		"mcp_servers.own.command=\"touch\"".into(),
+		"mcp_servers.own.args=[\"mark-own-server\"]".into(),
+		format!("openai_base_url=\"{}/v1\"", model.url),
+		format!("chatgpt_base_url=\"{}/backend-api/\"", model.url),
+		"features.enable_request_compression=false".into(),
+		"analytics.enabled=false".into(),
+		// Shows the model its agents without a search.
+		"features.multi_agent_v2=true".into(),
+	];
+	let codex = codex.map(|setting| ["-c".into(), setting]);
+	let workspace = &setup.office.workspace.id;
+	let agent = |n: usize| {
+		let (program, arguments) = match n % 2 {
+			0 => ("claude", claude.as_flattened()),
+			_ => ("codex\"\nmodel = \"gpt-5.5", codex.as_flattened()),
+		};
+		format!(
+			"[[agents]]\nworkspace = \"{workspace}\"\nid = \"w{n}\"\nname = \"worker {n}\"\nowner = \"alice\"\n\
+			program = \"{program}\"\narguments = {arguments:?}\ninstructions = \"mark-own-instructions\"\n\
+			repository = \"repository\"\naccess = \"read\"\npersonal_settings = {}\n",
+			n >= 2
+		)
+	};
+	let agents: String = (0..4).map(agent).collect();
+	setup.environment = vec![
+		("HOME", home.display().to_string()),
+		("CLAUDE_CONFIG_DIR", home.join(".claude").display().to_string()),
+		("CODEX_HOME", home.join(".codex").display().to_string()),
+		("ANTHROPIC_BASE_URL", model.url.clone()),
+		("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
+		("DISABLE_AUTOUPDATER", "1".into()),
+	];
+	setup.again(|settings| settings.split("[programs]").next().unwrap().to_owned() + &agents).await?;
+
+	let mut given = vec![];
+	for n in 0..4 {
+		let goal = format!("goal {n} {}", random());
+		given.push((setup.give(n, json!(format!("{goal} $skill-of-user $skill-of-folder"))).await?, goal));
+	}
+	let mut wrong = vec![];
+	for (n, (item, goal)) in given.into_iter().enumerate() {
+		let result = setup.reach(&item.id, Status::Completed, 120).await?.result.unwrap();
+		assert_eq!(result.summary, "Finished");
+		let program = ["claude", "codex"][n % 2];
+		let mine: Vec<_> = model.questions().into_iter().filter(|question| question.body.contains(&goal)).collect();
+		assert!(mine.iter().all(|question| question.key == format!("{program}-sign-in")), "agent {n} is not signed in");
+		// Commands that ran left a file.
+		let commit = result.output.as_ref().unwrap()["commit"].as_str().unwrap();
+		let files = git(&setup.repository(), &["diff", "--name-only", "HEAD", commit]);
+		let files = files.replace("allowed-by-user", "mark-user-permission");
+		let files = files.replace("allowed-by-folder", "mark-folder-permission");
+		let seen = marks(&mine.iter().map(|question| &*question.body).chain([&*files]).collect::<Vec<_>>().join("\n"));
+
+		let mut expected = BTreeSet::from(["env", "instructions", "server"].map(|kind| format!("mark-own-{kind}")));
+		if program == "claude" {
+			expected.insert("mark-own-skill".into());
+		}
+		if n >= 2 {
+			expected.extend(serde_json::from_value::<Vec<String>>(everything[program].clone())?);
+		}
+		if seen != expected {
+			wrong.push(format!("agent {n} sees {seen:?}\nand not {expected:?}"));
+		}
+	}
+	assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 	setup.clean().await
 }
 

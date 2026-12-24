@@ -1,6 +1,11 @@
 //! Codex through its app server, because only that takes a text in the middle of a turn.
 
-use std::collections::VecDeque;
+use std::{
+	collections::VecDeque,
+	fs, io,
+	os::unix::fs::{DirBuilderExt, symlink},
+	path::{Path, PathBuf},
+};
 
 use guild_client::contract::{common::Usage, work::LogKind};
 use serde_json::{Value, json};
@@ -10,19 +15,78 @@ use tokio::{
 	sync::mpsc,
 };
 
-use super::{Said, Start, program};
-use crate::settings::Access;
+use super::{Said, Start, program, theirs};
+use crate::{
+	settings::{Access, Failure},
+	state,
+};
 
-pub fn command(start: &Start) -> Command {
+pub fn command(start: &Start) -> Result<Command, Failure> {
 	let mut command = program(&start.programs.codex);
 	command.arg("app-server");
-	command
+	if !start.agent.personal_settings {
+		let home = start.known.codex(start.id);
+		prepare(&home, &sign_in())?;
+		command.env("CODEX_HOME", home);
+		// The first two come with the user's account. The third would also list skills that appear in the folder
+		// while the agent works.
+		for off in ["features.apps", "features.plugins", "skills.include_instructions"] {
+			command.arg("-c").arg(format!("{off}=false"));
+		}
+	}
+	Ok(command)
+}
+
+/// Where the user is signed in.
+fn sign_in() -> PathBuf {
+	theirs("CODEX_HOME", ".codex").join("auth.json")
+}
+
+/// Codex reads everything personal from its home, so the agent has one of its own. Only the sign-in is the user's.
+/// Codex stores a renewed one where the link points, so the user stays signed in too.
+fn prepare(home: &Path, sign_in: &Path) -> io::Result<()> {
+	fs::DirBuilder::new().recursive(true).mode(0o700).create(home)?;
+	let link = home.join("auth.json");
+	match fs::read_link(&link) {
+		Ok(to) if to == sign_in => return Ok(()),
+		Ok(_) => state::remove(&link)?,
+		Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+		// No link, so the agent has a sign-in of its own.
+		Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Ok(()),
+		Err(error) => return Err(error),
+	}
+	match symlink(sign_in, &link) {
+		// Another run of the agent was faster.
+		Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+		done => done,
+	}
+}
+
+pub fn brings_in() -> String {
+	format!(
+		"Codex gets your personal settings from {}: AGENTS.md, config.toml with its MCP servers, rules, skills, agents, \
+		 plugins, hooks and memories. It also gets your skills in ~/.agents and the apps of your ChatGPT account",
+		theirs("CODEX_HOME", ".codex").display()
+	)
+}
+
+pub fn no_sign_in() -> Option<String> {
+	let file = sign_in();
+	(!file.exists()).then(|| {
+		format!(
+			"Codex finds no sign-in in {}. If you use `codex login`, let Codex keep it in this file, with \
+			 `cli_auth_credentials_store = \"file\"`",
+			file.display()
+		)
+	})
 }
 
 /// How the session begins.
 pub struct Begin {
 	session: Option<String>,
 	settings: Value,
+	/// Whether the skills of the user count.
+	personal: bool,
 }
 
 impl Begin {
@@ -40,14 +104,28 @@ impl Begin {
 				Access::Full => "danger-full-access",
 			},
 			"developerInstructions": start.instructions,
-			"config": { "projects": { folder.to_string_lossy(): { "trust_level": "untrusted" } }, "mcp_servers": { "guild": {
+			// The path leaves servers in `arguments` as they are.
+			"config": { "projects": { folder.to_string_lossy(): { "trust_level": "untrusted" } }, "mcp_servers.guild": {
 				"url": start.tools.url,
 				"http_headers": { "Authorization": format!("Bearer {}", start.tools.token) },
 				"default_tools_approval_mode": "approve",
 				"tool_timeout_sec": 120,
-			} } },
+			} },
 		});
-		Self { session: start.session.clone(), settings }
+		Self { session: start.session.clone(), settings, personal: start.agent.personal_settings }
+	}
+
+	/// Codex loads skills from the folder although it does not trust it, and from the user's `~/.agents` whatever its
+	/// home is. A text that names one of them would bring it in.
+	fn without_skills(&mut self, listed: &Value) {
+		let all = listed["data"].as_array().into_iter().flatten().filter_map(|of| of["skills"].as_array()).flatten();
+		let off = all.filter(|skill| match skill["scope"].as_str() {
+			Some("system" | "admin") => false,
+			Some("user") => !self.personal,
+			_ => true,
+		});
+		let off: Vec<_> = off.map(|skill| json!({ "path": skill["path"], "enabled": false })).collect();
+		self.settings["config"]["skills.config"] = off.into();
 	}
 }
 
@@ -55,6 +133,7 @@ impl Begin {
 #[derive(Clone, Copy, PartialEq)]
 enum Asked {
 	Initialize,
+	Skills,
 	Resume,
 	Start,
 	/// With so many texts.
@@ -174,6 +253,11 @@ impl Server {
 		match (asked, error) {
 			(Asked::Initialize, None) => {
 				self.write(json!({ "method": "initialized" })).await?;
+				let here = json!({ "cwds": [self.begin.settings["cwd"]] });
+				self.ask(Asked::Skills, "skills/list", here).await
+			}
+			(Asked::Skills, None) => {
+				self.begin.without_skills(&message["result"]);
 				let mut settings = self.begin.settings.clone();
 				match self.begin.session.take() {
 					Some(session) => {
@@ -208,7 +292,7 @@ impl Server {
 				self.waiting.rotate_right(1);
 				if self.turn.is_none() { self.go_on().await } else { Some(()) }
 			}
-			(Asked::Initialize | Asked::Resume | Asked::Start | Asked::Turn(_), Some(error)) => {
+			(Asked::Initialize | Asked::Skills | Asked::Resume | Asked::Start | Asked::Turn(_), Some(error)) => {
 				said.push(Said::Turn(Err(error)));
 				None
 			}
@@ -274,4 +358,25 @@ fn line(item: &Value, completed: bool) -> Option<Said> {
 		_ => return None,
 	};
 	Some(Said::Line { kind, text, tool })
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn an_agent_gets_the_sign_in_of_the_user_unless_it_has_its_own() {
+		let folder = std::env::temp_dir().join(format!("guild-runner-{}", crate::guild::random()));
+		let (home, first, second) = (folder.join("a/b"), folder.join("first"), folder.join("second"));
+		let link = home.join("auth.json");
+		for sign_in in [&first, &first, &second] {
+			prepare(&home, sign_in).unwrap();
+			assert_eq!(&fs::read_link(&link).unwrap(), sign_in);
+		}
+		fs::remove_file(&link).unwrap();
+		fs::write(&link, "its own").unwrap();
+		prepare(&home, &first).unwrap();
+		assert_eq!(fs::read_to_string(&link).unwrap(), "its own");
+		fs::remove_dir_all(folder).unwrap();
+	}
 }

@@ -8,7 +8,7 @@ use tokio::{
 	sync::mpsc,
 };
 
-use super::{Private, Said, Start, program};
+use super::{Private, Said, Start, program, theirs};
 use crate::settings::{Access, Failure};
 
 pub fn command(start: &Start) -> Result<(Command, Vec<Private>), Failure> {
@@ -23,8 +23,14 @@ pub fn command(start: &Start) -> Result<(Command, Vec<Private>), Failure> {
 	} } });
 	let (guild, instructions) = (Private::new(&guild.to_string())?, Private::new(start.instructions)?);
 	command.arg("--mcp-config").arg(&guild.0).args(["--allowedTools", "mcp__guild"]);
-	// The files in the folder can come from another agent. Its settings could allow more and start programs.
-	command.args(["--setting-sources", "user", "--strict-mcp-config"]);
+	// Never those of the folder, because its files can come from another agent. They could allow more and start
+	// programs.
+	command.args(["--setting-sources", if start.agent.personal_settings { "user" } else { "" }, "--strict-mcp-config"]);
+	if !start.agent.personal_settings {
+		// It belongs to no source. An agent would read and change what the user's own sessions in this repository
+		// remember.
+		command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+	}
 	command.args(["--permission-prompts", "none", "--permission-mode"]);
 	command.arg(match start.agent.access {
 		Access::Read => "default",
@@ -39,6 +45,14 @@ pub fn command(start: &Start) -> Result<(Command, Vec<Private>), Failure> {
 		command.arg("--resume").arg(session);
 	}
 	Ok((command, vec![guild, instructions]))
+}
+
+pub fn brings_in() -> String {
+	format!(
+		"Claude Code gets your personal settings from {}: CLAUDE.md, rules, skills, commands, agents, plugins, hooks, \
+		 output style, `env`, permission rules, and what it remembers of your own sessions",
+		theirs("CLAUDE_CONFIG_DIR", ".claude").display()
+	)
 }
 
 pub async fn drive(

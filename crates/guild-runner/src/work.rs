@@ -264,6 +264,7 @@ impl Working<'_> {
 		let mut program = Program::start(Start {
 			programs: &self.machine.settings.programs,
 			known: &self.machine.folder,
+			id: &self.run.agent,
 			agent: self.agent,
 			folder: &self.worktree.path,
 			instructions: &instructions,

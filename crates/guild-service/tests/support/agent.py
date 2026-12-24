@@ -35,7 +35,10 @@ def read_codex():
 			continue
 		method, params, error = message["method"], message.get("params"), None
 		result = {}
-		if method in ("thread/start", "thread/resume"):
+		if method == "skills/list":
+			known = [{"path": "/%s/SKILL.md" % scope, "scope": scope} for scope in ("user", "repo", "system", "admin")]
+			result = {"data": [{"cwd": params["cwds"][0], "skills": known, "errors": []}]}
+		elif method in ("thread/start", "thread/resume"):
 			settings.update(params)
 			session = params.get("threadId") or "thread-" + os.urandom(4).hex()
 			settings["again"] = "threadId" in params
@@ -88,7 +91,7 @@ def end(last):
 
 def server():
 	if CODEX:
-		place = settings["config"]["mcp_servers"]["guild"]
+		place = settings["config"]["mcp_servers.guild"]
 		return place["url"], place["http_headers"]
 	place = json.load(open(argument("--mcp-config")))["mcpServers"]["guild"]
 	return place["url"], place["headers"]
@@ -153,7 +156,7 @@ def follow(steps):
 		elif what == "mark_end":
 			mark = rest[0]
 		elif what == "environment":
-			open(rest[0], "w").write(repr((dict(os.environ), sys.argv)))
+			json.dump({"environment": dict(os.environ), "arguments": sys.argv, "settings": settings}, open(rest[0], "w"))
 		elif what == "die":
 			os._exit(1)
 	return last
@@ -164,7 +167,7 @@ if os.path.exists("../../../hold_programs"):
 	open("../../../program_is_held", "w").close()
 	time.sleep(600)
 # Files in the folder must not be able to give it more rights.
-if not CODEX and (argument("--setting-sources") != "user" or "--strict-mcp-config" not in sys.argv):
+if not CODEX and (argument("--setting-sources") not in ("", "user") or "--strict-mcp-config" not in sys.argv):
 	sys.exit("it would read settings from its folder")
 if any(name.startswith("GUILD_") and name != "GUILD_RUNNER_PROGRAM" for name in os.environ):
 	sys.exit("it can see what only the runner needs")

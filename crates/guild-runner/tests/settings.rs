@@ -8,7 +8,7 @@ fn check(name: &str, settings: &str) -> (bool, String) {
 	let path = folder.join("guild-runner.toml");
 	fs::write(&path, settings).unwrap();
 	let mut runner = Command::new(env!("CARGO_BIN_EXE_guild-runner"));
-	let output = runner.args(["--check", "--settings"]).arg(path).output().unwrap();
+	let output = runner.args(["--check", "--settings"]).arg(path).env("CODEX_HOME", &folder).output().unwrap();
 	fs::remove_dir_all(folder).unwrap();
 	(output.status.success(), String::from_utf8(output.stdout).unwrap() + &String::from_utf8(output.stderr).unwrap())
 }
@@ -58,4 +58,23 @@ fn settings_are_checked_before_anything_starts() {
 		.replace("[[agents]]", &format!("{NYXID}[[agents]]"));
 	let (works, said) = check("nobody", &signed_in);
 	assert!(!works && said.contains("nobody is signed in. Run `guild-runner sign-in --settings "), "{said}");
+}
+
+#[test]
+fn the_check_says_what_personal_settings_bring_in() {
+	let claude = GOOD.replace("\"codex\"", "\"claude\"");
+	let personal = |settings: &str| format!("{settings}personal_settings = true\n");
+	let says = |name, settings: &str| {
+		let (works, said) = check(name, settings);
+		assert!(works, "{said}");
+		said
+	};
+	assert!(!says("claude", &claude).contains("Claude Code"));
+	let said = says("claude-personal", &personal(&claude));
+	assert!(said.contains("Claude Code gets your personal settings from ") && said.contains("hooks"), "{said}");
+	let said = says("codex-personal", &personal(GOOD));
+	assert!(said.contains("Codex gets your personal settings from ") && said.contains("AGENTS.md"), "{said}");
+	// Nobody signed in there.
+	let said = says("codex", GOOD);
+	assert!(said.contains("Codex finds no sign-in in ") && said.contains("codex/auth.json"), "{said}");
 }

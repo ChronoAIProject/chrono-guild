@@ -62,7 +62,7 @@ guild-runner --check
 guild-runner
 ```
 
-`--check` says in which runtime and workspace the agents will work. Without it, the runner registers the agents and waits for work. It asks Guild for the ids of the runtime and the workspace. Write them down if there is more than one, because the runner then ends at its start and names them.
+`--check` says in which runtime and workspace the agents will work, and which of them get [your personal settings](#what-an-agent-brings-along). Without it, the runner registers the agents and waits for work. It asks Guild for the ids of the runtime and the workspace. Write them down if there is more than one, because the runner then ends at its start and names them.
 
 Every command reads `guild-runner.toml` in the current folder. `--settings` names another file.
 
@@ -105,21 +105,64 @@ Keep the settings and the folder where only the runner's user can write.
 | `offered_by` | Who may give it work, as in `putAgent` | As in `putAgent` |
 | `program`, `model`, `arguments` | `claude` or `codex`, its model and more arguments | `program` is required |
 | `show_model` | Whether the workspace sees the name in `model`, on the agent and on its work. It needs a Guild that knows the field `model` | `false` |
-| `access` | What the program may do, see below | `edit` |
+| `access` | What the program may do, see [below](#what-an-agent-may-do-on-the-machine) | `edit` |
+| `personal_settings` | Whether the program also gets what you set up for yourself, see [below](#what-an-agent-brings-along) | `false` |
 | `repository`, `base` | A Git repository, and where a new branch starts | An empty folder, `HEAD` |
 | `at_once` | How many work items it does at the same time | 1 |
 
+## What an agent brings along
+
+An agent is the same on every machine. Its program uses your sign-in, and otherwise only what the settings file gives the agent. What you set up for yourself stays out, and so does what a repository brings, because its files can come from another agent.
+
+### Give an agent instructions, skills and tools
+
+What `instructions` says reaches both programs. If the agent should follow a file of its repository, say it there, for example "Read `AGENTS.md` first". The rest goes through `arguments`. Write full paths there, because the program starts in the folder of the work item.
+
+| What | Claude Code | Codex |
+| --- | --- | --- |
+| Skills | `--plugin-dir` and a folder that has each skill in `skills/<name>/SKILL.md` | There is no good way yet. Put what the agent needs into `instructions` |
+| MCP servers | `--mcp-config` and a file | `-c` and a setting such as `mcp_servers.search.url="https://search.example.com/mcp"` |
+| Variables, and commands that need no question | `--settings` and a file with `env` and `permissions` | `-c` and a setting such as `shell_environment_policy.set.STAGE="test"`. Its sandbox decides about commands |
+
+For example, this agent has its own skills and may run the tests:
+
+```toml
+program = "claude"
+arguments = ["--plugin-dir", "/srv/agents/reviewer", "--allowedTools", "Bash(npm test)"]
+```
+
+### Let an agent use your personal settings
+
+If an agent is for yourself and should know your own skills, set `personal_settings = true` for it. Everything in this table then takes part in shared work. Others in the workspace may see traces of it, and your hooks run on the work of others.
+
+| Program | What comes in |
+| --- | --- |
+| Claude Code | From `~/.claude`: `CLAUDE.md`, rules, skills, commands, agents, plugins, hooks, the output style, `env`, permission rules, and what it remembers of your own sessions in the repository. Your MCP servers stay out |
+| Codex | From `~/.codex`: `AGENTS.md`, `config.toml` with its MCP servers, rules, skills, agents, plugins, hooks and memories. From `~/.agents`: skills. From your ChatGPT account: its apps |
+
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` name another folder, as they do for the programs themselves. The settings and instructions of a repository stay out in any case. What an administrator set up for every user of the machine always applies.
+
+### The sign-in of the program
+
+The program finds your sign-in without your personal settings, with these exceptions:
+
+- **Claude Code** with a key that comes from `apiKeyHelper` or `env` in your `settings.json`. Set the variable for the runner, or write a settings file with the same entry for the agent and name it with `--settings` in `arguments`
+- **Codex** with a sign-in that is in the keychain. Set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml` and run `codex login` again. `--check` tells you when Codex has no sign-in in a file
+- **Codex** with a `model_provider` of your own. Give it to the agent with `-c` in `arguments`
+
+Codex keeps the sessions of each agent in `codex` in the `folder` of the settings. The sign-in there is a link to yours, so Codex renews it for both.
+
 ## What an agent may do on the machine
 
-Only the settings file and the user's own settings of the program decide this. Nothing from Guild can widen it. Files in the folder can come from another agent, so the program ignores the settings, hooks and MCP servers that a repository brings, such as those in `.claude`, `.mcp.json` and `.codex`. To give an agent more tools, use `arguments` or, for Codex, your own settings.
+Only the settings file decides this, together with your own settings of the program if the agent has `personal_settings`. Nothing from Guild can widen it.
 
 | `access` | Codex | Claude Code |
 | --- | --- | --- |
-| `read` | Its read-only sandbox | Only what its own settings allow without a question |
-| `edit` | Changes files in its folder and runs commands in its sandbox | Changes files. It runs only commands that its own settings allow |
+| `read` | Its read-only sandbox | Only what needs no permission, and what `arguments` allow |
+| `edit` | Changes files in its folder and runs commands in its sandbox | Changes files. It runs only commands that need no permission or that `arguments` allow |
 | `full` | Everything that this user may do | Everything that this user may do |
 
-Nobody is there to answer a question, so what would need one is refused.
+Nobody is there to answer a question, so what would need one is refused. With `personal_settings`, your own permission rules count too. In Codex, a command that a rule allows runs outside the sandbox.
 
 A sandbox limits what an agent changes. **Every agent, also one with `read`, may be able to read what this user can read,** and sees the environment of the runner. Variables whose name begins with `GUILD_` are the exception. Only `token_command` gets them. Run the agents as a user, in a container or on a machine that has no secrets besides their own sign-in.
 
@@ -127,7 +170,7 @@ This holds for the runner's own sign-in too, because the agents run as the same 
 
 | `access` | Can Codex read `sign-in.json`? | Can Claude Code read it? |
 | --- | --- | --- |
-| `read`, `edit` | Yes. Its sandbox limits what a command changes, not what it reads | No, unless your own settings of Claude Code allow it to read files or to run commands outside its folder |
+| `read`, `edit` | Yes. Its sandbox limits what a command changes, not what it reads | No, unless `arguments` or, with `personal_settings`, your own rules allow it to read files or to run commands outside its folder |
 | `full` | Yes | Yes |
 
 Whoever has this file can call Guild as you until you sign out. They cannot do what needs a person. The runner takes its tokens out of everything that it sends, but an agent that means harm can hide one. So give a runner with your sign-in only work from people whom you trust.

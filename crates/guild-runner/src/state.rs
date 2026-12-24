@@ -71,6 +71,11 @@ impl Folder {
 		self.0.join("work").join(format!("{item}.{hash:016x}"))
 	}
 
+	/// What Codex keeps for one agent.
+	pub fn codex(&self, agent: &AgentId) -> PathBuf {
+		self.0.join("codex").join(agent.as_str())
+	}
+
 	/// For an agent that only looks at the work.
 	pub fn look(&self, ask: &AskId) -> PathBuf {
 		self.0.join("work").join(ask.as_str())

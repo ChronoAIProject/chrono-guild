@@ -60,6 +60,7 @@ pub async fn answer(
 	let program = Program::start(Start {
 		programs: &machine.settings.programs,
 		known: &machine.folder,
+		id,
 		agent: &looks,
 		folder: &worktree.path,
 		instructions: &instructions,

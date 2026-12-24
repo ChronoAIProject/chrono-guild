@@ -86,6 +86,9 @@ async fn start(args: Args) -> Result<(), Failure> {
 		println!("The settings are fine. The runtime is {}.", place.runtime);
 		for (agent, at) in settings.agents.iter().zip(place.agents) {
 			println!("`{}` works in {}.", agent.id, at.workspace);
+			if let Some(note) = program::note(agent) {
+				println!("  {note}.");
+			}
 		}
 		return Ok(());
 	}

@@ -1,3 +1,4 @@
+apiKeyHelper
 api_key
 api_key_id
 at_once
@@ -15,12 +16,14 @@ in_progress
 introspection_client_ids
 keep_run
 maxPoolSize
+model_provider
 nyx_service_id
 offered_by
 offline_access
 org_id
 org_memberships
 owner_sub
+personal_settings
 principal_kind
 readWrite
 serde_json

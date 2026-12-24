@@ -11,7 +11,7 @@ use std::{
 	process::Stdio,
 };
 
-use guild_client::contract::{common::Usage, work::LogKind};
+use guild_client::contract::{common::Usage, ids::AgentId, work::LogKind};
 use tokio::{
 	io::{AsyncBufReadExt, BufReader, Lines},
 	process::{Child, ChildStdout, Command},
@@ -30,6 +30,7 @@ pub struct Start<'a> {
 	pub programs: &'a Programs,
 	/// Knows every program that runs, so that none survives a crash.
 	pub known: &'a state::Folder,
+	pub id: &'a AgentId,
 	pub agent: &'a settings::Agent,
 	pub folder: &'a Path,
 	/// These come from this machine, and nothing in them comes from Guild.
@@ -88,7 +89,7 @@ impl Program {
 	pub async fn start(start: Start<'_>) -> Result<Self, Failure> {
 		let (mut command, files) = match start.agent.program {
 			settings::Program::Claude => claude::command(&start)?,
-			settings::Program::Codex => (codex::command(&start), vec![]),
+			settings::Program::Codex => (codex::command(&start)?, vec![]),
 		};
 		let tag = random();
 		command.env(TAG, &tag).args(&start.agent.arguments).current_dir(start.folder).kill_on_drop(true);
@@ -140,6 +141,23 @@ impl Program {
 		}
 		self.said
 	}
+}
+
+/// What a person should know about an agent before it starts.
+pub fn note(agent: &settings::Agent) -> Option<String> {
+	match (agent.program, agent.personal_settings) {
+		(settings::Program::Claude, true) => Some(claude::brings_in()),
+		(settings::Program::Codex, true) => Some(codex::brings_in()),
+		(settings::Program::Codex, false) => codex::no_sign_in(),
+		(settings::Program::Claude, false) => None,
+	}
+}
+
+/// The folder in which a program keeps the settings of the user.
+fn theirs(variable: &str, usual: &str) -> PathBuf {
+	let named = std::env::var_os(variable).filter(|path| !path.is_empty()).map(PathBuf::from);
+	let path = named.unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(usual));
+	std::path::absolute(&path).unwrap_or(path)
 }
 
 fn lines(output: ChildStdout) -> Lines<BufReader<ChildStdout>> {

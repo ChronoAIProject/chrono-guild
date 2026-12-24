@@ -74,7 +74,7 @@ pub enum Access {
 	/// Look at files.
 	Read,
 	/// Change files in its folder. Codex can also run commands in its sandbox. Claude Code runs only
-	/// those that its own settings allow.
+	/// those that need no permission or that `arguments` allow.
 	#[default]
 	Edit,
 	/// Everything that the user of this machine may do.
@@ -103,6 +103,10 @@ pub struct Agent {
 	pub show_model: bool,
 	#[serde(default)]
 	pub access: Access,
+	/// Whether the program also gets what the user of this machine set up for themselves. Otherwise the agent is
+	/// the same on every machine.
+	#[serde(default)]
+	pub personal_settings: bool,
 	/// Told to the program in addition to the work.
 	#[serde(default)]
 	pub instructions: String,
