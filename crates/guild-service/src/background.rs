@@ -9,6 +9,7 @@ use std::{
 };
 
 use guild_contract::{
+	common::Sequence,
 	error::ErrorCode,
 	ids::{DeliveryId, Id, RunId, RuntimeId},
 	runtime::{Delivery, DeliveryState},
@@ -22,7 +23,7 @@ use reqwest::{
 	redirect,
 };
 use tokio::{
-	sync::{mpsc::UnboundedReceiver, oneshot},
+	sync::{Notify, Semaphore, mpsc::UnboundedReceiver, oneshot},
 	time::MissedTickBehavior,
 };
 
@@ -44,6 +45,8 @@ const SWEEP: Duration = Duration::from_secs(15);
 const DEAF: Duration = Duration::from_secs(1);
 const RENEW: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 100;
+/// Fewer than the driver's pool has connections by default, so that requests get some too.
+const LOOKS_AT_ONCE: usize = 8;
 /// How long a step may keep its turn when the database is silent.
 const LONGEST_STEP: Duration = Duration::from_secs(12);
 /// How long a run is left alone after its document was locked. Its worker tries again within this time.
@@ -61,11 +64,15 @@ const LONGEST_RETRY_AFTER: u64 = 3600;
 /// Does its share of the background work until the service drains. Requests that are under way then
 /// still store events, so it sends or hands over those until `served` says that the last one ended.
 pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
-	let sender = Sender { client: client(app.push), busy: Arc::default() };
+	let sender = Sender {
+		client: client(app.push),
+		busy: Arc::default(),
+		looks: Arc::new(Semaphore::new(LOOKS_AT_ONCE)),
+		missed: Arc::default(),
+	};
 	let mut signals = app.valkey.as_ref().map(guild_valkey::Valkey::listen);
 	let mut draining = app.draining.subscribe();
 	let mut retry = interval(TICK);
-	let mut sweep = interval(SWEEP);
 	let mut renew = interval(RENEW);
 	let mut deaf = interval(DEAF);
 	app.shards.renew().await;
@@ -87,6 +94,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 		() = app.keys.ready() => {}
 		_ = &mut served => return app.shards.leave().await,
 	}
+	let sweep = tokio::spawn(watch_missed(app.clone(), sender.clone()));
 	loop {
 		tokio::select! {
 			workspaces = app.wakes.take() => announce(&app, &sender, workspaces).await,
@@ -94,30 +102,30 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 				Signal::Workspace(workspace) => {
 					app.feeds.heard(&workspace);
 					if !elsewhere(&app, &workspace) {
-						report("push", push(&app, &sender, Due::In(&workspace)).await);
+						report("push", push(&app, &sender, &workspace).await);
 					}
 				}
 				Signal::Streams(name) => app.feeds.heard(&name),
-				Signal::Shards => if app.shards.renew().await { sweep.reset_immediately() },
+				Signal::Shards => if app.shards.renew().await { sender.missed.notify_one() },
 				// It may have missed that another replica gave shards back.
 				Signal::Connected => {
 					app.feeds.tell_all();
 					app.shards.renew().await;
-					sweep.reset_immediately();
+					sender.missed.notify_one();
 				}
 			},
-			_ = retry.tick(), if !leaving => report("retry", push(&app, &sender, Due::Again).await),
-			_ = sweep.tick(), if !leaving => report("sweep", push(&app, &sender, Due::Any).await),
+			_ = retry.tick(), if !leaving => report("retry", again(&app, &sender).await),
 			_ = deaf.tick(), if !leaving && app.valkey.as_ref().is_some_and(|v| !v.hears()) => app.feeds.tell_all(),
 			_ = renew.tick(), if !leaving => {
 				// Another replica may have lost Valkey alone, and then its signals are missing here.
 				app.feeds.tell_all();
 				if app.shards.renew().await {
-					sweep.reset_immediately();
+					sender.missed.notify_one();
 				}
 			}
 			() = drained(&mut draining), if !leaving => {
 				leaving = true;
+				sweep.abort();
 				app.shards.leave().await;
 			}
 			_ = &mut served => break,
@@ -125,8 +133,10 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	}
 	// Without an open request, both ends come at the same moment, and the loop may see this one first.
 	if !leaving {
+		sweep.abort();
 		app.shards.leave().await;
 	}
+	let _ = sweep.await;
 	announce(&app, &sender, app.wakes.now()).await;
 	let _ = clock.await;
 	let _ = agreement.await;
@@ -143,14 +153,14 @@ async fn announce(app: &Shared, sender: &Sender, workspaces: BTreeSet<String>) {
 		let sent = if name.starts_with(RuntimeId::PREFIX) || name.starts_with(RunId::PREFIX) {
 			app.shards.tell_streams(&name).await
 		} else if !elsewhere(app, &name) {
-			let (sent, pushed) = tokio::join!(app.shards.tell_streams(&name), push(app, sender, Due::In(&name)));
+			let (sent, pushed) = tokio::join!(app.shards.tell_streams(&name), push(app, sender, &name));
 			report("push", pushed);
 			sent
 		} else {
 			let told = app.shards.tell(&name).await;
 			// If nobody may have heard it, this one does the work itself.
 			if !told.unwrap_or(false) {
-				report("push", push(app, sender, Due::In(&name)).await);
+				report("push", push(app, sender, &name).await);
 			}
 			told.is_ok()
 		};
@@ -390,64 +400,107 @@ async fn late_ask(app: &Shared, ask: &AskDoc) -> Result<(), Fault> {
 	cx.commit().await
 }
 
+#[derive(Clone)]
 struct Sender {
 	client: Client,
 	/// Connections that a task of this process is sending to, and whether it must look once more.
 	busy: Arc<Mutex<HashMap<String, bool>>>,
+	/// However many connections are behind, only so many read their next events at once. Nobody holds a place
+	/// while a receiver answers, so a slow one keeps only itself waiting.
+	looks: Arc<Semaphore>,
+	/// Signals may have been lost, so somebody has to look at every connection.
+	missed: Arc<Notify>,
 }
 
-#[derive(Clone, Copy)]
-enum Due<'a> {
-	/// Something was stored in this workspace.
-	In(&'a str),
-	/// A stored batch whose next attempt is due.
-	Again,
-	/// Everything, in case a signal was lost.
-	Any,
-}
-
-async fn push(app: &Shared, sender: &Sender, due: Due<'_>) -> Result<(), Fault> {
-	let mut look = Cx::begin(app, None).await?;
-	let query = match due {
-		Due::In(workspace) => Query::default().is("deliver", workspace),
-		Due::Again => own(app, Query::default().at_most("retry", look.now_ms())).limit(AT_ONCE),
-		Due::Any => own(app, Query::default().is("open", 1)),
-	};
-	let connections: Vec<ConnectionDoc> = in_time(look.tx.find(query)).await?;
-	let now = look.now_ms();
-	drop(look);
-	for doc in connections {
-		let key = doc.key();
-		if doc.next_attempt_ms > now {
-			continue;
+/// Something was stored in this workspace. A connection with an attempt under way, or that waits for the next
+/// one, needs nothing. Whoever ends the attempt looks again, and so does `again`.
+async fn push(app: &Shared, sender: &Sender, workspace: &str) -> Result<(), Fault> {
+	let mut after = None;
+	loop {
+		let mut look = Cx::begin(app, None).await?;
+		let here = Query::default().is("deliver", workspace).without("retry").after(after).limit(AT_ONCE);
+		let page = in_time(look.tx.keys(ConnectionDoc::NAME, &here)).await?;
+		drop(look);
+		page.iter().for_each(|key| start(app, sender, key));
+		if page.len() < AT_ONCE {
+			return Ok(());
 		}
-		match sender.busy.lock().expect("no holder panics").entry(key.clone()) {
-			Entry::Occupied(mut busy) => {
-				busy.insert(true);
-				continue;
+		after = page.into_iter().last();
+	}
+}
+
+/// Stored batches whose next attempt is due. Each one that starts is not due any more, so the next look finds
+/// others.
+async fn again(app: &Shared, sender: &Sender) -> Result<(), Fault> {
+	let mut look = Cx::begin(app, None).await?;
+	let due = own(app, Query::default().at_most("retry", look.now_ms())).limit(AT_ONCE);
+	let due = in_time(look.tx.keys(ConnectionDoc::NAME, &due)).await?;
+	due.iter().for_each(|key| start(app, sender, key));
+	Ok(())
+}
+
+async fn watch_missed(app: Shared, sender: Sender) {
+	let mut tick = interval(SWEEP);
+	loop {
+		tokio::select! {
+			_ = tick.tick() => {}
+			() = sender.missed.notified() => tick.reset(),
+		}
+		report("sweep", missed(&app, &sender).await);
+	}
+}
+
+/// Every connection with events that nobody sent, in case a signal was lost.
+async fn missed(app: &Shared, sender: &Sender) -> Result<(), Fault> {
+	let mut after = None;
+	loop {
+		let mut look = Cx::begin(app, None).await?;
+		let open = own(app, Query::default().is("open", 1).without("retry")).after(after).limit(AT_ONCE);
+		let page: Vec<ConnectionDoc> = in_time(look.tx.find(open)).await?;
+		let workspaces = page.iter().map(|doc| doc.connection.workspace_id.to_string()).collect();
+		let workspaces: Vec<WorkspaceDoc> = in_time(look.tx.find(Query::default().among(workspaces))).await?;
+		drop(look);
+		let last: HashMap<_, _> =
+			workspaces.iter().map(|doc| (&doc.workspace.id, Sequence::new(doc.sequence))).collect();
+		for doc in &page {
+			if last.get(&doc.connection.workspace_id) > Some(&Some(doc.connection.acknowledged)) {
+				start(app, sender, &doc.key());
 			}
-			Entry::Vacant(free) => free.insert(false),
-		};
-		let (app, client, busy) = (app.clone(), sender.client.clone(), sender.busy.clone());
-		tokio::spawn(async move {
-			loop {
-				match deliver(&app, &client, &key).await {
-					Ok(true) => {}
-					Err(Fault::Conflict) => tokio::time::sleep(Duration::from_millis(20)).await,
-					other => {
-						report("delivery", other.map(|_| ()));
-						let mut busy = busy.lock().expect("no holder panics");
-						if busy.get(&key) != Some(&true) {
-							busy.remove(&key);
-							break;
-						}
-						busy.insert(key.clone(), false);
+		}
+		if page.len() < AT_ONCE {
+			return Ok(());
+		}
+		after = page.last().map(Doc::key);
+	}
+}
+
+/// Sends to this connection until nothing is left. If a task does so already, it looks once more.
+fn start(app: &Shared, sender: &Sender, key: &str) {
+	match sender.busy.lock().expect("no holder panics").entry(key.to_owned()) {
+		Entry::Occupied(mut busy) => {
+			busy.insert(true);
+			return;
+		}
+		Entry::Vacant(free) => free.insert(false),
+	};
+	let (app, sender, key) = (app.clone(), sender.clone(), key.to_owned());
+	tokio::spawn(async move {
+		loop {
+			match deliver(&app, &sender, &key).await {
+				Ok(true) => {}
+				Err(Fault::Conflict) => tokio::time::sleep(Duration::from_millis(20)).await,
+				other => {
+					report("delivery", other.map(|_| ()));
+					let mut busy = sender.busy.lock().expect("no holder panics");
+					if busy.get(&key) != Some(&true) {
+						busy.remove(&key);
+						break;
 					}
+					busy.insert(key.clone(), false);
 				}
 			}
-		});
-	}
-	Ok(())
+		}
+	});
 }
 
 struct Ready {
@@ -458,10 +511,13 @@ struct Ready {
 }
 
 /// Sends one batch. Returns whether there may be more to send now.
-async fn deliver(app: &Shared, client: &Client, key: &str) -> Result<bool, Fault> {
+async fn deliver(app: &Shared, sender: &Sender, key: &str) -> Result<bool, Fault> {
 	let mut rounds = Rounds::default();
 	let next = loop {
-		match in_time(prepare(app, key)).await {
+		let place = sender.looks.acquire().await.expect("nobody closes it");
+		let next = in_time(prepare(app, key)).await;
+		drop(place);
+		match next {
 			Err(Fault::Membership(checks)) => rounds.learn(app, None, &checks).await?,
 			other => break other?,
 		}
@@ -482,7 +538,8 @@ async fn deliver(app: &Shared, client: &Client, key: &str) -> Result<bool, Fault
 		));
 	}
 	let signatures = signatures.join(" ");
-	let sent = client
+	let sent = sender
+		.client
 		.post(&ready.url)
 		.header("content-type", "application/cloudevents-batch+json")
 		.header(ID_HEADER, id)

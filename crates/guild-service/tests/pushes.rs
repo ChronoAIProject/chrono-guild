@@ -11,7 +11,9 @@ use std::{
 };
 
 use axum::{Router, body::Body, serve::ListenerExt};
-use guild_client::contract::runtime::Delivery;
+use futures_util::{StreamExt, TryStreamExt, stream};
+use guild_client::contract::{ids::*, org::*, runtime::*};
+use mongodb::bson::{Document, doc};
 use support::*;
 
 /// A receiver whose answer has a body that comes a little after its head.
@@ -43,5 +45,100 @@ async fn pushes_share_a_connection_whatever_the_receiver_answers() -> Outcome {
 	settled(&guild, &office).await?;
 	assert!(asked.load(Relaxed) >= 20, "{asked:?} pushes");
 	assert_eq!(opened.load(Relaxed), 1, "{asked:?} pushes");
+	guild.clean().await
+}
+
+/// Connects a new runtime to this many new workspaces.
+async fn connect(guild: &Guild, receiver: &Receiver, workspaces: usize) -> Outcome<(RuntimeId, Vec<Workspace>)> {
+	let alice = client(&guild.url, "dev-person-alice");
+	let delivery = Delivery::Push { url: receiver.url.clone(), max_batch: None };
+	let wanted = CreateRuntime { name: "Test".into(), principal: Some("svc".into()), visibility: None, delivery };
+	let runtime = alice.create_runtime(&wanted, &random()).await?.runtime.id;
+	let made = stream::iter(0..workspaces).map(async |n| {
+		let wanted = CreateWorkspace {
+			organization_access: None,
+			owner: Owner::Person("alice".into()),
+			name: "Test".into(),
+			key_prefix: format!("T{n}{}", &random().to_uppercase()[..5]),
+			spend_unit: None,
+			limits: Default::default(),
+			extensions: Default::default(),
+		};
+		let workspace = alice.create_workspace(&wanted, &random()).await?;
+		alice.put_connection(&workspace.id, &runtime, &PutConnection::new(vec![Scope::WorkPerform])).await?;
+		Ok::<_, guild_client::Error>(workspace)
+	});
+	let workspaces = made.buffer_unordered(8).try_collect().await?;
+	Ok((runtime, workspaces))
+}
+
+async fn all_sent(guild: &Guild) -> Outcome {
+	until("every connection has every event", 40, async || {
+		let last = |doc: &serde_json::Value| (doc["workspace"]["id"].clone(), doc["sequence"].as_u64());
+		let last: Vec<_> = guild.all("workspaces").await?.iter().map(last).collect();
+		let behind = guild.all("connections").await?.into_iter().any(|doc| {
+			let seen = doc["connection"]["acknowledged"].as_str().and_then(|text| text.parse().ok());
+			!last.contains(&(doc["connection"]["workspace_id"].clone(), seen))
+		});
+		Ok((!behind).then_some(()))
+	})
+	.await
+}
+
+/// The signals for all of these events are lost, because the service stops. The next start finds them.
+#[tokio::test(flavor = "multi_thread")]
+async fn lost_signals_are_made_up_for_without_reading_all_connections_at_once() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let receiver = Receiver::start().await?;
+	let (runtime, workspaces) = connect(&guild, &receiver, 230).await?;
+	all_sent(&guild).await?;
+	guild.replicas[0].kill().await;
+	for chunk in workspaces.chunks(20) {
+		let back = chunk.iter().map(|workspace| {
+			let key = format!("{}/{runtime}", workspace.id);
+			let guild = &guild;
+			async move {
+				guild.edit("connections", &key, |doc| doc["connection"]["acknowledged"] = "0".repeat(19).into()).await
+			}
+		});
+		futures_util::future::try_join_all(back).await?;
+	}
+	let before = receiver.arrivals().len();
+	let data = guild.data().await?;
+	data.create_collection("system.profile").capped(true).size(64 << 20).await?;
+	data.run_command(doc! { "profile": 2 }).await?;
+	guild.add().await?;
+	all_sent(&guild).await?;
+	data.run_command(doc! { "profile": 0 }).await?;
+	assert!(receiver.arrivals().len() >= before + workspaces.len());
+	// The searches of the service use its search fields, and those of this test do not. A longer read goes on
+	// with `getmore`.
+	let reads = doc! { "ns": format!("{}.connections", data.name()), "planSummary": { "$regex": "IXSCAN . i\\." } };
+	let reads: Vec<Document> = data.collection("system.profile").find(reads).await?.try_collect().await?;
+	assert!(
+		reads.iter().all(|read| read.get_str("op").is_ok_and(|op| op != "getmore")),
+		"one read goes over all connections"
+	);
+	let most = reads.iter().filter_map(|read| read.get_i32("nreturned").ok()).max();
+	assert_eq!(most, Some(100));
+	guild.clean().await
+}
+
+/// None of the dead receiver's many attempts keeps the other one waiting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_that_never_answers_holds_up_no_other() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let (dead, live) = (Receiver::start().await?, Receiver::start().await?);
+	dead.late_ms.store(60_000, Relaxed);
+	connect(&guild, &dead, 150).await?;
+	until("many attempts hang", 20, async || Ok((dead.arrivals().len() >= 150).then_some(()))).await?;
+	let office = Office::open(&guild, &live, 1, 1).await?;
+	for _ in 0..20 {
+		let before = live.arrivals().len();
+		office.assign(0).await?;
+		let sent = async || Ok((live.arrivals().len() > before).then_some(()));
+		until("the other receiver hears of it", 3, sent).await?;
+		tokio::time::sleep(Duration::from_millis(500)).await;
+	}
 	guild.clean().await
 }

@@ -23,6 +23,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - When another coordinator takes over an open question after the limit of runs is used up, a person gets the question. Before, it started one more run
 - The audit record of `moveAgent` has the new field `moved` with the old and the new runtime
 - A workspace has a limit on agents, members, departments and projects that are in use. One more, also an archived one that comes back, is refused with `limit_reached` and one of the new values `agents_per_workspace`, `members_per_workspace`, `departments_per_workspace` and `projects_per_workspace` in `limit`. `putAgent`, `putMember`, `acceptInvitation` and the calls that create or change a department or project can answer so. So can any first request of someone who would enter through their organization. What is there already goes on
+- When Guild looks for pushes whose signal was lost, it reads 100 connections at a time and starts only those that are behind. Before, it read all of them every 15 seconds and started a transaction for each
 
 ## 1.0.0-draft.3
 
