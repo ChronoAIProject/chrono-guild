@@ -223,9 +223,6 @@ impl Working<'_> {
 		let end = end.unwrap_or_else(|error| End::Broken(error.to_string()));
 		let run = self.run.held.run_id.clone();
 		tracing::info!(%run, end = ?end, "the run ended");
-		if matches!(end, End::Halted) {
-			self.lease.rest();
-		}
 		match end {
 			End::Told | End::Over => {}
 			End::Stopping | End::Halted if self.kept || self.keep_decided().await? => {}
@@ -298,7 +295,10 @@ impl Working<'_> {
 				biased;
 				() = stop(&mut stopping) => Ok(End::Stopping),
 				() = over(ended) => Ok(End::Over),
-				() = finished_in_a_stop => Ok(End::Halted),
+				() = finished_in_a_stop => {
+					self.lease.rest();
+					Ok(End::Halted)
+				}
 				end = async {
 					self.tell(&program, first);
 					self.stay(&mut program, news).await

@@ -92,7 +92,8 @@ impl Lease {
 		self.shared.early.notify_one();
 	}
 
-	/// No heartbeat from here on. In a stopped workspace, the next one would end the run before its result is sent.
+	/// No heartbeat from here on, and the program must end now. In a stopped workspace, the next heartbeat would
+	/// end the run before its result is sent.
 	pub fn rest(&self) {
 		self.task.abort();
 	}
