@@ -8232,7 +8232,7 @@
           "Asks"
         ],
         "summary": "Answer an ask",
-        "description": "An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit. The agent the ask is put to, or the person, signed in.",
+        "description": "An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header. The agent the ask is put to, or the person, signed in.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -8262,6 +8262,16 @@
             "schema": {
               "type": "string",
               "pattern": "^[!-~]{1,255}$"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
             }
           },
           {
@@ -8306,6 +8316,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`already_answered`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `not_independent`"
           },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
+          },
           "413": {
             "$ref": "#/components/responses/Problem",
             "description": "`payload_too_large`"
@@ -8334,6 +8348,134 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AnswerAsk"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/asks/{ask_id}/pass": {
+      "post": {
+        "operationId": "passAsk",
+        "tags": [
+          "Asks"
+        ],
+        "summary": "Pass an ask on that the agent cannot answer",
+        "description": "Only for an agent that an open ask is put to. The ask moves to the escalation contact at once, as it does when the time to answer runs out. It is canceled if only whoever asked is left. A result that nobody else may review waits for a decision. Usage is stored even if it uses up a limit. The agent the ask is put to, or the person, signed in.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "ask_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Makes a repeat safe. The same key and request return the first response for 7 days.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "description": "The resource's `revision` in double quotes.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ask"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`already_answered`, `idempotency_conflict`, `idempotency_in_flight`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "428": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`precondition_required`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassAsk"
               }
             }
           }
@@ -16112,6 +16254,17 @@
             ],
             "description": "Who held it before it escalated."
           },
+          "pass_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PassReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why an agent passed it on. That agent is in `escalated_from`, or in `to` if nobody else could answer and\nthe ask was canceled. Absent when the ask moved or ended for another reason."
+          },
           "spend_reporter": {
             "type": [
               "string",
@@ -16396,6 +16549,51 @@
           "approve",
           "request_changes"
         ]
+      },
+      "PassReason": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "no_credit",
+            "description": "There is no credit to run the agent."
+          },
+          {
+            "type": "string",
+            "const": "agent_stopped",
+            "description": "Someone stopped the agent or switched it off."
+          },
+          {
+            "type": "string",
+            "const": "no_model",
+            "description": "The agent has no model that it can use."
+          },
+          {
+            "type": "string",
+            "const": "limit_reached",
+            "description": "A limit of the product that runs the agent is reached."
+          },
+          {
+            "type": "string",
+            "const": "took_too_long",
+            "description": "The agent worked on the answer for longer than it may."
+          },
+          {
+            "type": "string",
+            "const": "needs_person",
+            "description": "Only a person can know or decide this."
+          },
+          {
+            "type": "string",
+            "const": "cannot_judge",
+            "description": "The agent has what it needs and cannot tell which answer is right."
+          },
+          {
+            "type": "string",
+            "const": "other",
+            "description": "Anything else."
+          }
+        ],
+        "description": "Why an agent passes an ask on and does not answer it."
       },
       "Comment": {
         "type": "object",
@@ -17235,6 +17433,30 @@
         "required": [
           "answer"
         ]
+      },
+      "PassAsk": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/PassReason"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Usage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the agent spent on the attempt."
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "description": "Passes an ask on that the agent cannot answer."
       },
       "CommentPage": {
         "type": "object",
@@ -19250,7 +19472,7 @@
           },
           {
             "title": "ask.escalated",
-            "description": "An agent did not answer in time, so the ask moved to a person.",
+            "description": "An agent passed the ask on, did not answer in time or is gone, so the ask moved to a person.",
             "type": "object",
             "properties": {
               "specversion": {
@@ -20326,6 +20548,17 @@
               }
             ],
             "description": "Who held it before, on `ask.escalated`."
+          },
+          "pass_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PassReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why an agent passed it on, on `ask.escalated`, or on `ask.canceled` if nobody else could answer."
           },
           "stop_reason": {
             "anyOf": [

@@ -185,7 +185,7 @@ impl Cx<'_> {
 				_ => continue,
 			}
 			if !another {
-				self.escalate(ask).await?;
+				self.escalate(ask, None).await?;
 			} else if matches!(ask.ask.body, AskBody::Review { .. }) {
 				self.replace_reviewer(&mut doc).await?;
 			} else {

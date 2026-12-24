@@ -12,7 +12,7 @@ use std::time::Duration;
 
 pub use guild_contract as contract;
 use guild_contract::{
-	ask::{AnswerAsk, Ask, AskQuery, CreateAsk},
+	ask::{AnswerAsk, Ask, AskQuery, CreateAsk, PassAsk},
 	common::{Fence, NewArtifact, Page, PageQuery, Revision},
 	erasure::{CreateErasure, Erasure, FindPersonRecords, PersonRecord},
 	error::{ErrorCode, Problem},
@@ -923,6 +923,31 @@ impl Client {
 
 	pub async fn answer_ask(&self, id: &WorkspaceId, ask: &AskId, body: &AnswerAsk, key: &str) -> Reply<Ask> {
 		self.call("answerAsk", &[id.as_str(), ask.as_str()]).body(body).key(key).json().await
+	}
+
+	/// Like [`Client::answer_ask`], and refused with `revision_mismatch` if the ask is not at this revision any
+	/// more. An agent should use it with the revision that it read.
+	pub async fn answer_ask_at(
+		&self,
+		id: &WorkspaceId,
+		ask: &AskId,
+		revision: Revision,
+		body: &AnswerAsk,
+		key: &str,
+	) -> Reply<Ask> {
+		self.call("answerAsk", &[id.as_str(), ask.as_str()]).revision(revision).body(body).key(key).json().await
+	}
+
+	/// For an agent that cannot answer. A person gets the ask at once.
+	pub async fn pass_ask(
+		&self,
+		id: &WorkspaceId,
+		ask: &AskId,
+		revision: Revision,
+		body: &PassAsk,
+		key: &str,
+	) -> Reply<Ask> {
+		self.call("passAsk", &[id.as_str(), ask.as_str()]).revision(revision).body(body).key(key).json().await
 	}
 }
 

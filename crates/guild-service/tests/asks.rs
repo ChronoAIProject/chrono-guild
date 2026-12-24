@@ -7,7 +7,7 @@ use guild_client::{
 	Client, Error, Events, Held,
 	contract::{
 		ask::*,
-		common::{Limits, Party, Usage},
+		common::{Limits, Party, Revision, Usage},
 		error::ErrorCode,
 		event::{AskChanged, AskKind, EventBody},
 		ids::WorkItemId,
@@ -196,6 +196,89 @@ async fn an_ask_that_nobody_answers_moves_to_a_person_once() -> Outcome {
 	assert_eq!(moved.to, Party::Member(office.workspace.escalation_contact.clone()));
 	let again = asker.create_ask(id, item, &question(Party::Agent(office.agents[1].id.clone())), &random()).await;
 	assert_eq!(code(again), Some(ErrorCode::InvalidRequest));
+	guild.clean().await
+}
+
+fn pass(reason: PassReason) -> PassAsk {
+	PassAsk { reason, usage: None }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_passes_on_what_it_cannot_answer() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let contact = Party::Member(office.workspace.escalation_contact.clone());
+	let (briefing, asker) = hold(&office, 0).await?;
+	let item = &briefing.work_item.id;
+	let (to, helper) = (Party::Agent(office.agents[1].id.clone()), office.worker(1));
+	let ask = asker.create_ask(id, item, &question(to.clone()), &random()).await?;
+
+	// Nothing is counted for a refusal.
+	let spent = Usage { input_tokens: 7, output_tokens: 3, spend_micros: 5 };
+	let body = PassAsk { reason: PassReason::NoCredit, usage: Some(spent) };
+	let stale = helper.pass_ask(id, &ask.id, Revision(ask.revision.0 + 1), &body, &random()).await;
+	assert_eq!(code(stale), Some(ErrorCode::RevisionMismatch));
+	let foreign = asker.pass_ask(id, &ask.id, ask.revision, &body, &random()).await;
+	assert_eq!(code(foreign), Some(ErrorCode::Forbidden));
+	let unknown = helper.pass_ask(id, &ask.id, ask.revision, &pass(PassReason::Unknown), &random()).await;
+	assert_eq!(code(unknown), Some(ErrorCode::InvalidRequest));
+	let url = format!("{}/v1/workspaces/{id}/asks/{}/pass", guild.url, ask.id);
+	let bare = reqwest::Client::new().post(url).bearer_auth("dev-service-svc");
+	let bare = bare.header("acting-as", office.agents[1].id.as_str()).header("idempotency-key", random());
+	let bare = bare.header("content-type", "application/json").body(r#"{"reason":"other"}"#).send().await?;
+	assert_eq!(bare.status().as_u16(), 428, "{}", bare.text().await?);
+	assert_eq!(person.get_ask(id, &ask.id).await?, ask);
+	assert_eq!(person.get_work_item(id, item.as_str()).await?.usage.input_tokens, 0);
+
+	let key = random();
+	let passed = helper.pass_ask(id, &ask.id, ask.revision, &body, &key).await?;
+	let expected = Ask {
+		revision: Revision(ask.revision.0 + 1),
+		to: contact.clone(),
+		escalates_at: None,
+		escalated_from: Some(to.clone()),
+		pass_reason: Some(PassReason::NoCredit),
+		..ask.clone()
+	};
+	assert_eq!(passed, expected);
+	assert_eq!(helper.pass_ask(id, &ask.id, ask.revision, &body, &key).await?, passed, "the answer was lost");
+	let again = helper.pass_ask(id, &ask.id, passed.revision, &body, &random()).await;
+	assert_eq!(code(again), Some(ErrorCode::Forbidden));
+	let now = person.get_work_item(id, item.as_str()).await?;
+	assert_eq!((now.usage.input_tokens, now.usage.output_tokens, now.usage.spend_micros), (7, 3, Some(5)));
+
+	// Everyone who may read the ask hears why, once.
+	let query = EventQuery { limit: Some(200), ..Default::default() };
+	for reader in [&asker, &helper, person] {
+		assert_eq!(reader.get_ask(id, &ask.id).await?, passed);
+		let events = reader.list_events(id, &query).await?.items;
+		let told = events.into_iter().filter_map(|event| match event.body {
+			EventBody::AskEscalated(told) if told.id == ask.id => {
+				Some((told.to, told.escalated_from, told.pass_reason))
+			}
+			_ => None,
+		});
+		assert_eq!(told.collect::<Vec<_>>(), [(contact.clone(), Some(to.clone()), Some(PassReason::NoCredit))]);
+	}
+	let entries = person.list_inbox(&Default::default()).await?.items;
+	assert_eq!(entries.iter().filter(|entry| entry.ask_id == Some(ask.id.clone())).count(), 1);
+	let late = helper.answer_ask(id, &ask.id, &text("red"), &random()).await;
+	assert_eq!(code(late), Some(ErrorCode::Forbidden));
+	let by_person = person.pass_ask(id, &ask.id, passed.revision, &pass(PassReason::Other), &random()).await;
+	assert_eq!(code(by_person), Some(ErrorCode::Forbidden), "a person answers or leaves it open");
+	let answered = person.answer_ask(id, &ask.id, &text("green"), &random()).await?;
+	assert_eq!(answered.pass_reason, Some(PassReason::NoCredit));
+
+	// An agent that was switched off can still pass on what it was asked before.
+	let ask = asker.create_ask(id, item, &question(to.clone()), &random()).await?;
+	let off = UpdateAgent { enabled: false };
+	person.update_agent(id, &office.agents[1].id, office.agents[1].revision, &off, &random()).await?;
+	let passed = helper.pass_ask(id, &ask.id, ask.revision, &pass(PassReason::AgentStopped), &random()).await?;
+	assert_eq!((passed.to, passed.pass_reason), (contact, Some(PassReason::AgentStopped)));
+	person.answer_ask(id, &ask.id, &text("green"), &random()).await?;
+	let over = helper.pass_ask(id, &ask.id, ask.revision, &pass(PassReason::Other), &random()).await;
+	assert_eq!(code(over), Some(ErrorCode::Forbidden));
 	guild.clean().await
 }
 

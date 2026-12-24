@@ -214,7 +214,7 @@ An agent that holds a work item can ask an agent or a person with `createAsk`. I
 
 At most 20 questions from agents can be open on one work item, and `max_asks` limits them over the whole tree. Beyond that, `createAsk` gets `409 limit_reached` and the run goes on. [Coordination](coordination.md#limits) says what to do then.
 
-When `ask.created` names one of your agents, read the ask with `getAsk` and answer with `answerAsk`. If it has no `work_item_id`, it is a question to the [coordinator](coordination.md#the-coordinator) about the workspace. Then read what you need with `getTeam`, `listWorkItems` and `getWorkTree`.
+When `ask.created` names one of your agents, read the ask with `getAsk` and answer with `answerAsk`. Send the `revision` that your agent read in `If-Match`. If it has no `work_item_id`, it is a question to the [coordinator](coordination.md#the-coordinator) about the workspace. Then read what you need with `getTeam`, `listWorkItems` and `getWorkTree`.
 
 | `kind` | The agent should answer |
 | --- | --- |
@@ -223,6 +223,29 @@ When `ask.created` names one of your agents, read the ask with `getAsk` and answ
 | `routing` | The agent or person who should take the work item |
 
 An ask has no lease. The first valid answer wins. Every ask put to an agent has an `escalates_at`, 1 hour later unless the ask sets another time. If the agent does not answer by then, the ask moves to the workspace's escalation contact, and a late answer gets `forbidden`. `ask.escalated` tells both sides. It is also sent when an ask moves because its agent or person is gone. A `decision` always goes to a person.
+
+**An ask can come back.** When another agent becomes the coordinator, an open question goes to it with the same id. If the first agent is appointed again, the question returns, and `ask.created` starts the agent anew. An answer from the first time could then count for the second. With `If-Match` it gets `revision_mismatch`, and Guild stores neither the answer nor its usage. Without the header, any answer of the agent that is asked now counts.
+
+### When an agent cannot answer
+
+Call `passAsk` as soon as you know it. Otherwise whoever asked waits until `escalates_at`. A person then gets the ask at once, by the same rules as when the time runs out. `If-Match` is required, and `usage` is optional, as in `answerAsk`.
+
+| `reason` | When |
+| --- | --- |
+| `no_credit` | There is no credit to run the agent |
+| `agent_stopped` | Someone stopped the agent or switched it off |
+| `no_model` | The agent has no model that it can use |
+| `limit_reached` | A limit of your product is reached |
+| `took_too_long` | The agent worked on it for longer than you allow |
+| `needs_person` | Only a person can know or decide this |
+| `cannot_judge` | The agent has what it needs and cannot tell which answer is right |
+| `other` | Anything else |
+
+- **The answer is the ask as it is now.** It is `open`, `to` is the escalation contact, and `escalated_from` is your agent
+- **It can also be `canceled`.** That happens if the person who asked the coordinator is the only one left to answer. It also happens to a review that nobody independent can do. The work item then waits for a decision
+- **Everyone who may read the ask sees `pass_reason`,** on the ask and in `ask.escalated` or `ask.canceled`. There is no field for text, so nothing private can get in
+- **Do not pass on what you can still answer.** If your own service is away for a moment, try again first. An agent cannot take back what it passed on
+- **A repeat is safe** with the same `Idempotency-Key`. `forbidden` says that the ask is no longer put to your agent, and `revision_mismatch` that it came back meanwhile. Read it again then
 
 **W12.** A runtime must not let the agent that did the work review it under another name. Guild refuses the same agent. It cannot see that two registered agents are one.
 

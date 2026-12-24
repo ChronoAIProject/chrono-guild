@@ -91,6 +91,8 @@ checks! {
 	departments_and_projects
 	a_leader_routes
 	a_coordinator_routes_and_reads
+	an_agent_passes_an_ask_on
+	an_old_answer_does_not_count
 	a_map_can_be_drawn
 	a_workspace_changes
 	a_limit_on_a_period
@@ -1703,6 +1705,76 @@ async fn a_coordinator_routes_and_reads(kit: Arc<Kit>) -> Outcome {
 	person.update_workspace(id, now.revision, &appoint(None, false), &key()).await?;
 	let after = coordinator.get_work_item(id, foreign.id.as_str()).await;
 	refused("a read by a former coordinator", after, E::NotFound)
+}
+
+async fn an_agent_passes_an_ask_on(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let expert = office.desk.hire("expert", &kit.person.0).await?;
+	let (item, held) = office.start(&office.task()).await?;
+	let (worker, helper) = (office.worker(), office.desk.client.as_agent(&expert.id));
+	let wanted = CreateAsk {
+		to: Party::Agent(expert.id.clone()),
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+	};
+	let ask = worker.during(&held).create_ask(id, &item.id, &wanted, &key()).await?;
+	let usage = Usage { input_tokens: 5, ..Default::default() };
+	let pass = PassAsk { reason: PassReason::NeedsPerson, usage: Some(usage) };
+	let stale = helper.pass_ask(id, &ask.id, Revision(ask.revision.0 + 1), &pass, &key()).await;
+	refused("a pass for another revision", stale, E::RevisionMismatch)?;
+	let foreign = worker.pass_ask(id, &ask.id, ask.revision, &pass, &key()).await;
+	refused("a pass by whoever asked", foreign, E::Forbidden)?;
+	let once = key();
+	let passed = helper.pass_ask(id, &ask.id, ask.revision, &pass, &once).await?;
+	ensure!(passed.to == Party::Member(office.workspace.escalation_contact.clone()), "it went to {:?}", passed.to);
+	ensure!(passed.escalated_from == Some(ask.to), "it came from {:?}", passed.escalated_from);
+	ensure!(passed.state == AskState::Open, "an ask that a person has now is {:?}", passed.state);
+	ensure!(passed.pass_reason == Some(PassReason::NeedsPerson), "the reason is {:?}", passed.pass_reason);
+	let again = helper.pass_ask(id, &ask.id, ask.revision, &pass, &once).await?;
+	ensure!(again == passed, "a repeat gets another answer: {again:?}");
+	let seen = worker.get_ask(id, &ask.id).await?;
+	ensure!(seen == passed, "whoever asked reads {seen:?}");
+	let used = person.get_work_item(id, item.id.as_str()).await?.usage.input_tokens;
+	ensure!(used == 5, "the work item has {used} input tokens after one pass with 5");
+	let told = |body: &EventBody| match body {
+		EventBody::AskEscalated(told) if told.id == ask.id => Some(told.pass_reason),
+		_ => None,
+	};
+	let reason = office.desk.event("the pass", item.id.as_str(), 15, told).await?;
+	ensure!(reason == Some(PassReason::NeedsPerson), "the event says {reason:?}");
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	refused("an answer after the pass", helper.answer_ask(id, &ask.id, &answer, &key()).await, E::Forbidden)?;
+	person.answer_ask(id, &ask.id, &answer, &key()).await?;
+	Ok(())
+}
+
+async fn an_old_answer_does_not_count(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person, first) = (&office.workspace.id, office.person(), office.worker());
+	let second = office.desk.hire("second", &kit.person.0).await?;
+	let appoint = async |agent: &Agent| {
+		let revision = person.get_workspace(id).await?.revision;
+		let wanted = UpdateWorkspace {
+			coordinator: Some(Some(agent.id.clone())),
+			coordinator_reads_all: true,
+			..Default::default()
+		};
+		person.update_workspace(id, revision, &wanted, &key()).await
+	};
+	appoint(&office.agent).await?;
+	let ask = person.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &key()).await?;
+	appoint(&second).await?;
+	appoint(&office.agent).await?;
+	let now = first.get_ask(id, &ask.id).await?;
+	ensure!(now.to == ask.to && now.revision > ask.revision, "it did not go away and come back: {now:?}");
+	let answer = |text: &str| AnswerAsk { answer: Answer::Question { text: text.into() }, usage: None };
+	let old = first.answer_ask_at(id, &ask.id, ask.revision, &answer("Old"), &key()).await;
+	refused("an answer to an earlier revision", old, E::RevisionMismatch)?;
+	let done = first.answer_ask_at(id, &ask.id, now.revision, &answer("New"), &key()).await?;
+	ensure!(done.answer == Some(answer("New").answer), "the answer is {:?}", done.answer);
+	Ok(())
 }
 
 async fn a_map_can_be_drawn(kit: Arc<Kit>) -> Outcome {

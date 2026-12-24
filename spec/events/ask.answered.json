@@ -121,6 +121,17 @@
           ],
           "description": "Who held it before, on `ask.escalated`."
         },
+        "pass_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PassReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why an agent passed it on, on `ask.escalated`, or on `ask.canceled` if nobody else could answer."
+        },
         "stop_reason": {
           "anyOf": [
             {
@@ -321,6 +332,51 @@
           ]
         }
       ]
+    },
+    "PassReason": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "no_credit",
+          "description": "There is no credit to run the agent."
+        },
+        {
+          "type": "string",
+          "const": "agent_stopped",
+          "description": "Someone stopped the agent or switched it off."
+        },
+        {
+          "type": "string",
+          "const": "no_model",
+          "description": "The agent has no model that it can use."
+        },
+        {
+          "type": "string",
+          "const": "limit_reached",
+          "description": "A limit of the product that runs the agent is reached."
+        },
+        {
+          "type": "string",
+          "const": "took_too_long",
+          "description": "The agent worked on the answer for longer than it may."
+        },
+        {
+          "type": "string",
+          "const": "needs_person",
+          "description": "Only a person can know or decide this."
+        },
+        {
+          "type": "string",
+          "const": "cannot_judge",
+          "description": "The agent has what it needs and cannot tell which answer is right."
+        },
+        {
+          "type": "string",
+          "const": "other",
+          "description": "Anything else."
+        }
+      ],
+      "description": "Why an agent passes an ask on and does not answer it."
     },
     "StopReason": {
       "oneOf": [

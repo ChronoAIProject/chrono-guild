@@ -25,7 +25,7 @@
 | `ask.created` | Something needs an answer from `to`. This starts an agent when `to` is an agent. | [ask.created.json](../events/ask.created.json) |
 | `ask.answered` | An ask was answered. | [ask.answered.json](../events/ask.answered.json) |
 | `ask.canceled` | An ask no longer needs an answer. | [ask.canceled.json](../events/ask.canceled.json) |
-| `ask.escalated` | An agent did not answer in time, so the ask moved to a person. | [ask.escalated.json](../events/ask.escalated.json) |
+| `ask.escalated` | An agent passed the ask on, did not answer in time or is gone, so the ask moved to a person. | [ask.escalated.json](../events/ask.escalated.json) |
 | `guidance.sent` | Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent, except to continue the conversation in `creator_ref`. | [guidance.sent.json](../events/guidance.sent.json) |
 | `guidance.taken` | The receiver has the message. | [guidance.taken.json](../events/guidance.taken.json) |
 | `comment.created` | A comment was added. It must not start an agent. | [comment.created.json](../events/comment.created.json) |

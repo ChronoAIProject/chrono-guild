@@ -17,6 +17,7 @@ use guild_rules::Work;
 use serde_json::Value;
 
 use crate::{
+	asks::need_open,
 	bills::no_spend_from_holder,
 	boxed::boxed,
 	costs::Costly,
@@ -1122,6 +1123,7 @@ pub fn ask_changed(ask: &Ask) -> AskChanged {
 		to: ask.to.clone(),
 		answered_by: ask.answered_by.clone(),
 		escalated_from: ask.escalated_from.clone(),
+		pass_reason: ask.pass_reason,
 		stop_reason,
 	}
 }
@@ -1565,23 +1567,17 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: AnswerAsk = cx.body()?;
-	let ask = cx.ask(&cx.path_id("ask_id")?).await?;
-	if !cx.may_see_ask(&who, &ask.ask).await? {
-		return Err(not_found());
-	}
-	if who.party().as_ref() != Some(&ask.ask.to) {
-		return Err(forbidden("This ask is put to someone else."));
-	}
+	let ask = cx.asked(&who).await?;
 	if matches!(who, Who::Member(_)) {
 		cx.need_person()?;
 		if wanted.usage.is_some() {
 			return Err(Fault::field("/usage", "is for agents only"));
 		}
 	}
-	if ask.ask.state != AskState::Open {
-		return Err(
-			refuse(ErrorCode::AlreadyAnswered, "Someone was faster, or the work item closed.").current(&ask.ask.answer)
-		);
+	need_open(&ask.ask)?;
+	// The ask can have moved away and come back, and then the caller answers what it was asked before that.
+	if cx.call().headers.contains_key("if-match") {
+		cx.if_match(ask.ask.revision)?;
 	}
 	let Some(on) = &ask.ask.work_item_id else {
 		let ask = cx.answer_for_all(ask, wanted.answer, wanted.usage).await?;

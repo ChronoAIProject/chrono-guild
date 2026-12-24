@@ -76,11 +76,11 @@ impl Cx<'_> {
 			return self.cancel(None, &mut doc).await;
 		}
 		let Some((to @ Party::Agent(_), _)) = self.who_answers(&doc.ask.from.clone()).await? else {
-			return self.escalate(doc).await;
+			return self.escalate(doc, None).await;
 		};
 		// It starts an agent, like a new question.
 		if self.used_up(None).await?.is_some() {
-			return self.escalate(doc).await;
+			return self.escalate(doc, None).await;
 		}
 		let ask = &mut doc.ask;
 		ask.to = to;
@@ -124,6 +124,13 @@ impl Cx<'_> {
 		Reply::json(200, &doc.ask)
 	}
 
+	/// Adds what an agent used for a question that is about no work item.
+	pub async fn add_usage_for_all(&mut self, doc: &mut AskDoc, usage: Option<Usage>) -> Result<(), Fault> {
+		no_spend_from_holder(doc.ask.spend_reporter.is_some(), usage.as_ref())?;
+		let Some(usage) = usage else { return Ok(()) };
+		self.count_use(None, &doc.ask.to, usage, &mut doc.counted).await
+	}
+
 	pub async fn answer_for_all(
 		&mut self,
 		mut doc: AskDoc,
@@ -133,10 +140,7 @@ impl Cx<'_> {
 		if !matches!(answer, Answer::Question { .. }) {
 			return Err(Fault::field("/answer/kind", "must be `question`, like the ask"));
 		}
-		no_spend_from_holder(doc.ask.spend_reporter.is_some(), usage.as_ref())?;
-		if let Some(usage) = usage {
-			self.count_use(None, &doc.ask.to, usage, &mut doc.counted).await?;
-		}
+		self.add_usage_for_all(&mut doc, usage).await?;
 		doc.ask.answered_by = Some(doc.ask.to.clone());
 		self.answered(None, &mut doc, answer).await?;
 		Ok(doc.ask)
@@ -195,6 +199,7 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		answered_by: None,
 		escalates_at: starts_agent.then(|| cx.after(DEFAULT_ESCALATION_SECONDS.into())),
 		escalated_from,
+		pass_reason: None,
 		spend_reporter: None,
 		created_at: cx.time(),
 		answered_at: None,

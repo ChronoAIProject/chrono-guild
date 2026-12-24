@@ -69,6 +69,7 @@ fn body(operation: &str) -> Option<Value> {
 		"createAsk" => json!({ "to": { "type": "agent", "id": "{agent_id}" }, "text": "Taken" }),
 		"askCoordinator" | "createComment" => json!({ "text": "Taken" }),
 		"answerAsk" => json!({ "answer": { "type": "question", "text": "Taken" } }),
+		"passAsk" => json!({ "reason": "other" }),
 		"createArtifact" => json!({ "name": "Taken", "uri": "https://example.com/taken" }),
 		"createTrigger" => json!({ "name": "Taken", "source": { "type": "webhook" }, "template": task }),
 		"updateTrigger" => json!({ "enabled": false }),

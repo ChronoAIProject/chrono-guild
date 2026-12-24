@@ -177,6 +177,32 @@ pub enum AskState {
 	Unknown,
 }
 
+/// Why an agent passes an ask on and does not answer it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PassReason {
+	/// There is no credit to run the agent.
+	NoCredit,
+	/// Someone stopped the agent or switched it off.
+	AgentStopped,
+	/// The agent has no model that it can use.
+	NoModel,
+	/// A limit of the product that runs the agent is reached.
+	LimitReached,
+	/// The agent worked on the answer for longer than it may.
+	TookTooLong,
+	/// Only a person can know or decide this.
+	NeedsPerson,
+	/// The agent has what it needs and cannot tell which answer is right.
+	CannotJudge,
+	/// Anything else.
+	Other,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
 /// Something put to one agent or person that needs one answer. The first valid answer wins.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Ask {
@@ -199,6 +225,10 @@ pub struct Ask {
 	/// Who held it before it escalated.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub escalated_from: Option<Party>,
+	/// Why an agent passed it on. That agent is in `escalated_from`, or in `to` if nobody else could answer and
+	/// the ask was canceled. Absent when the ask moved or ended for another reason.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub pass_reason: Option<PassReason>,
 	/// The service that reports what the answer costs. If it is there, send `spend_micros` as 0 with the answer.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub spend_reporter: Option<String>,
@@ -236,6 +266,16 @@ pub struct AskCoordinator {
 pub struct AnswerAsk {
 	pub answer: Answer,
 	/// What an agent spent on the answer.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub usage: Option<Usage>,
+}
+
+/// Passes an ask on that the agent cannot answer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PassAsk {
+	pub reason: PassReason,
+	/// What the agent spent on the attempt.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub usage: Option<Usage>,
 }

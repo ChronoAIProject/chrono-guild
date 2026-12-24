@@ -83,6 +83,8 @@ pub struct Operation {
 	/// An agent may call it for work that it holds, and then names its run.
 	pub acting_run: bool,
 	pub repeat: Repeat,
+	/// `If-Match` can be sent, and is checked if it is.
+	pub may_match: bool,
 	pub query: Option<TypeFn>,
 	pub body: Option<TypeFn>,
 	pub output: Output,
@@ -111,6 +113,7 @@ const fn op(
 		person: false,
 		acting_run: false,
 		repeat,
+		may_match: false,
 		query: None,
 		body: None,
 		output: Output::NoContent,
@@ -132,6 +135,11 @@ impl Operation {
 
 	const fn acting_run(mut self) -> Self {
 		self.acting_run = true;
+		self
+	}
+
+	const fn may_match(mut self) -> Self {
+		self.may_match = true;
 		self
 	}
 
@@ -200,6 +208,9 @@ impl Operation {
 			Repeat::KeyAndRevision => {
 				all.extend([IdempotencyConflict, IdempotencyInFlight, PreconditionRequired, RevisionMismatch])
 			}
+		}
+		if self.may_match {
+			all.push(RevisionMismatch);
 		}
 		if self.body.is_some() {
 			all.push(PayloadTooLarge);
@@ -1024,8 +1035,14 @@ pub const OPERATIONS: &[Operation] = &[
 	op("answerAsk", Post, "/v1/workspaces/{workspace_id}/asks/{ask_id}/answer", ASKS, A::Addressee, R::Key, "Answer an ask")
 		.body(of::<AnswerAsk>)
 		.ok(of::<Ask>)
-		.notes("An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit.")
+		.may_match()
+		.notes("An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header.")
 		.errors(&[E::AlreadyAnswered, E::NotIndependent, E::InvalidState, E::PersonRequired]),
+	op("passAsk", Post, "/v1/workspaces/{workspace_id}/asks/{ask_id}/pass", ASKS, A::Addressee, R::KeyAndRevision, "Pass an ask on that the agent cannot answer")
+		.body(of::<PassAsk>)
+		.ok(of::<Ask>)
+		.notes("Only for an agent that an open ask is put to. The ask moves to the escalation contact at once, as it does when the time to answer runs out. It is canceled if only whoever asked is left. A result that nobody else may review waits for a decision. Usage is stored even if it uses up a limit.")
+		.errors(&[E::AlreadyAnswered]),
 	op("cancelAsk", Post, "/v1/workspaces/{workspace_id}/asks/{ask_id}/cancel", ASKS, A::Planner, R::Key, "Withdraw a question")
 		.acting_run()
 		.notes("An agent that asked may also call this while it holds the work item. Whoever asked the coordinator may withdraw that question. Only a `question` can be withdrawn.")

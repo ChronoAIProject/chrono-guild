@@ -221,6 +221,39 @@ async fn a_review_that_nobody_can_do_goes_to_a_person() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_reviewer_that_passes_leaves_the_result_to_a_person() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 2).await?;
+	let (id, alice, reviewer) = (&office.workspace.id, &office.person, office.worker(1));
+	let alice_id = Party::Member(alice.get_me().await?.memberships[0].member_id.clone());
+	let pass = PassAsk { reason: PassReason::NeedsPerson, usage: None };
+
+	let item = create(&office, alice, |task| task.review = by(&agent(&office, 1))).await?;
+	let (_, held) = hold(&office, 0, &item).await?;
+	hand_in(&office, 0, &held).await?;
+	let ask = asked(&office, &item).await?;
+	let passed = reviewer.pass_ask(id, &ask.id, ask.revision, &pass, &random()).await?;
+	assert_eq!((review_of(&passed), &passed.to, passed.pass_reason), (Some(1), &alice_id, Some(pass.reason)));
+	alice.answer_ask(id, &ask.id, &verdict(Verdict::Approve, ""), &random()).await?;
+	assert_eq!(read(&office, &item).await?.status, Status::Completed);
+
+	// The contact did this one, so nobody independent is left.
+	let mine = create(&office, alice, |task| {
+		(task.review, task.assignee) = (by(&agent(&office, 1)), to(&alice_id).assignee);
+	})
+	.await?;
+	let run = alice.claim_work_item(id, &mine.id, &claim(None), &random()).await?;
+	let result = Submission { summary: "Done".into(), output: None };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
+	alice.submit_run(&Held::from(&run), &submit, &random()).await?;
+	let ask = asked(&office, &mine).await?;
+	let ended = reviewer.pass_ask(id, &ask.id, ask.revision, &pass, &random()).await?;
+	assert_eq!((ended.state, ended.pass_reason), (AskState::Canceled, Some(pass.reason)));
+	assert_eq!(stopped_for(&asked(&office, &mine).await?), Some(StopReason::NoReviewer));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_person_replaces_the_reviewer_and_ends_the_rounds() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 3).await?;

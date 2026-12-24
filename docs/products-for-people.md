@@ -46,7 +46,7 @@ These rules keep a person's token a proof that this person is there.
 
 People often want to give a goal and not choose who does each part. Let an admin appoint a [coordinator](../spec/coordination.md#the-coordinator). Your page then creates work without an assignee, and that agent finds someone. Before the appointment, tell the admin that this agent, and the product that runs it, can read all work of the workspace.
 
-Your page can also have a box for questions such as how things are. Send the text with `askCoordinator`, and show the answer when `ask.answered` names this ask. Read earlier ones with `listAsks` and `to_coordinator`. An ask that [moved to a person](../spec/coordination.md#the-coordinator) says so in `escalated_from`.
+Your page can also have a box for questions such as how things are. Send the text with `askCoordinator`, and show the answer when `ask.answered` names this ask. Read earlier ones with `listAsks` and `to_coordinator`. An ask that [moved to a person](../spec/coordination.md#the-coordinator) says so in `escalated_from`. If the agent passed it on, [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) says why. Look there also when a question ends as `canceled`.
 
 ### Follow a workspace live
 

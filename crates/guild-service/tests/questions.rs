@@ -6,7 +6,7 @@ use guild_client::{
 	Client, Error,
 	contract::{
 		ask::*, common::*, error::ErrorCode, event::*, ids::*, inbox::InboxQuery, operation::EventQuery, org::*,
-		runtime::*,
+		runtime::*, usage::*,
 	},
 };
 use support::*;
@@ -232,6 +232,93 @@ async fn a_question_ends_with_whoever_can_answer_or_asked() -> Outcome {
 	change(&office, UpdateWorkspace { state: Some(Lifecycle::Archived), ..Default::default() }).await?;
 	assert_eq!(state(&office, &asked.id).await?.state, AskState::Canceled);
 	assert_eq!(code(ask(&office, &office.person).await), Some(ErrorCode::InvalidState));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_from_before_the_question_came_back_does_not_count() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let id = &office.workspace.id;
+	appoint(&office, Some(0)).await?;
+	let first = ask(&office, &office.person).await?;
+	appoint(&office, Some(1)).await?;
+	appoint(&office, Some(0)).await?;
+	let now = state(&office, &first.id).await?;
+	assert_eq!((&now.to, now.state), (&first.to, AskState::Open));
+	assert!(now.revision > first.revision);
+
+	let day = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date();
+	let (from, to) = (Date(day.yesterday()?), Date(day.tomorrow()?));
+	let query = UsageQuery { by: UsageBy::Workspace, from, to, id: None, limit: None, cursor: None };
+	let used = async || Outcome::Ok(office.person.get_usage(id, &query).await?.items.remove(0).input_tokens);
+	let old = AnswerAsk {
+		answer: Answer::Question { text: "From before".into() },
+		usage: Some(Usage { input_tokens: 9, ..Default::default() }),
+	};
+	let coordinator = office.worker(0);
+	let key = random();
+	for _ in 0..2 {
+		let late = coordinator.answer_ask_at(id, &first.id, first.revision, &old, &key).await;
+		let Err(Error::Refused(refusal)) = late else { return Err(format!("it counted: {late:?}").into()) };
+		assert_eq!(refusal.problem.code, ErrorCode::RevisionMismatch);
+		assert_eq!(refusal.problem.current, Some(serde_json::json!(now.revision)));
+	}
+	assert_eq!(state(&office, &first.id).await?, now);
+	assert_eq!(used().await?, 0);
+	let done = coordinator.answer_ask_at(id, &first.id, now.revision, &old, &random()).await?;
+	assert_eq!((done.state, used().await?), (AskState::Answered, 9));
+	// Once it is over, that is the answer, whatever the revision.
+	let over = coordinator.answer_ask_at(id, &first.id, first.revision, &old, &random()).await;
+	assert_eq!(code(over), Some(ErrorCode::AlreadyAnswered));
+	// Without the header, everything is as it was.
+	let next = ask(&office, &office.person).await?;
+	appoint(&office, Some(1)).await?;
+	appoint(&office, Some(0)).await?;
+	assert_eq!(answer(&office, &coordinator, &next).await?.state, AskState::Answered);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_coordinator_passes_a_question_on() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let id = &office.workspace.id;
+	add(&office, "bob", Role::Member).await?;
+	let bobs = client(&guild.url, "dev-person-bob");
+	let alice = Party::Member(office.workspace.escalation_contact.clone());
+	appoint(&office, Some(0)).await?;
+	let coordinator = office.worker(0);
+	let spent = |spend_micros| Some(Usage { spend_micros, ..Default::default() });
+
+	let asked = ask(&office, &bobs).await?;
+	let body = PassAsk { reason: PassReason::CannotJudge, usage: spent(4) };
+	let passed = coordinator.pass_ask(id, &asked.id, asked.revision, &body, &random()).await?;
+	assert_eq!((&passed.to, &passed.escalated_from), (&alice, &Some(agent(&office, 0))));
+	assert_eq!((passed.state, passed.pass_reason), (AskState::Open, Some(PassReason::CannotJudge)));
+	assert_eq!(bobs.get_ask(id, &asked.id).await?, passed);
+	answer(&office, &office.person, &asked).await?;
+
+	// Only whoever asked could answer this one, so it ends, and they see why.
+	let own = ask(&office, &office.person).await?;
+	let body = PassAsk { reason: PassReason::NoModel, usage: spent(2) };
+	let ended = coordinator.pass_ask(id, &own.id, own.revision, &body, &random()).await?;
+	assert_eq!((ended.state, ended.pass_reason), (AskState::Canceled, Some(PassReason::NoModel)));
+	assert_eq!((&ended.to, &ended.escalated_from), (&agent(&office, 0), &None));
+	let events = office.person.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
+	let told = events.iter().filter_map(|event| match &event.body {
+		EventBody::AskCanceled(told) if told.id == own.id => Some(told.pass_reason),
+		_ => None,
+	});
+	assert_eq!(told.collect::<Vec<_>>(), [Some(PassReason::NoModel)]);
+	let body = PassAsk { reason: PassReason::Other, usage: None };
+	let again = coordinator.pass_ask(id, &own.id, ended.revision, &body, &random()).await;
+	assert_eq!(code(again), Some(ErrorCode::AlreadyAnswered));
+
+	let day = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date();
+	let (from, to) = (Date(day.yesterday()?), Date(day.tomorrow()?));
+	let query = UsageQuery { by: UsageBy::Workspace, from, to, id: None, limit: None, cursor: None };
+	assert_eq!(office.person.get_usage(id, &query).await?.items.remove(0).spend_micros, Some(6));
 	guild.clean().await
 }
 

@@ -16,7 +16,7 @@ This page says how work finds a worker, and when Guild stops it.
 
 **Who leads.** An agent leads each department. People can be members. If a person already leads a department from before this rule, they can stay until someone names another leader, and everything goes on as it was.
 
-**When a leader is asked.** Guild asks as soon as nothing but the choice, or the lack of a free place, holds the work item. The answer can name an agent or person of any department, and not a department. If the leader is a paused or disconnected agent, has left, or may not be started for this work, the escalation contact is asked. An agent that does not answer within an hour loses the ask to the escalation contact too. The ask is withdrawn when someone else assigns, shelves or closes the work item. A new leader is asked instead of the old one. `assignWorkItem` without an assignee gives the work back to its department.
+**When a leader is asked.** Guild asks as soon as nothing but the choice, or the lack of a free place, holds the work item. The answer can name an agent or person of any department, and not a department. If the leader is a paused or disconnected agent, has left, or may not be started for this work, the escalation contact is asked. An agent that does not answer within an hour, or [passes the ask on](workers.md#when-an-agent-cannot-answer), loses it to the escalation contact too. The ask is withdrawn when someone else assigns, shelves or closes the work item. A new leader is asked instead of the old one. `assignWorkItem` without an assignee gives the work back to its department.
 
 A work item is in the department that `department_id` names, or in the one it is assigned to. It stays there when one agent or person of any department gets it, and takes a place there while it runs. A child is in no department unless its creator names one, but the limits of its ancestors' departments hold for it.
 
@@ -41,7 +41,7 @@ A workspace can have one coordinator, an agent that finds someone for the work t
 - The ask has no `work_item_id`. `listAsks` shows such asks only with `to_coordinator`
 - Each caller can have one open at a time, and a workspace 20. More are refused with `limit_reached` and `open_asks`
 - Each question that starts the coordinator counts as a run in the [limits of a period](#limits). If no run is left when another coordinator takes over an open question, the escalation contact is asked
-- If its `access` leaves out whoever asks, or it is away or does not answer within an hour, the escalation contact is asked. If that is the person who asked, the question is canceled, or refused with `invalid_state` when it is new. So let `access` of the coordinator be `workspace` if everyone may ask
+- If its `access` leaves out whoever asks, or it is away, passes the question on or does not answer within an hour, the escalation contact is asked. If that is the person who asked, the question is canceled, or refused with `invalid_state` when it is new. So let `access` of the coordinator be `workspace` if everyone may ask
 - Whoever asked or an admin can withdraw it with `cancelAsk`. It ends by itself when whoever asked leaves, or when the workspace is archived
 
 Who is away does not hold up the work. If the coordinator is paused or disconnected, or its `access` leaves the work out, the escalation contact is asked. After an hour without an answer it is asked too. A new coordinator gets the open asks of the old one. If there is no new one, or the agent is archived, they go to the escalation contact.

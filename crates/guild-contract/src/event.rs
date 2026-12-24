@@ -179,6 +179,9 @@ pub struct AskChanged {
 	/// Who held it before, on `ask.escalated`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub escalated_from: Option<Party>,
+	/// Why an agent passed it on, on `ask.escalated`, or on `ask.canceled` if nobody else could answer.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub pass_reason: Option<PassReason>,
 	/// Present for a decision.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub stop_reason: Option<StopReason>,
@@ -416,7 +419,7 @@ events! {
 	AskCreated(AskChanged) "ask.created" "Something needs an answer from `to`. This starts an agent when `to` is an agent.";
 	AskAnswered(AskChanged) "ask.answered" "An ask was answered.";
 	AskCanceled(AskChanged) "ask.canceled" "An ask no longer needs an answer.";
-	AskEscalated(AskChanged) "ask.escalated" "An agent did not answer in time, so the ask moved to a person.";
+	AskEscalated(AskChanged) "ask.escalated" "An agent passed the ask on, did not answer in time or is gone, so the ask moved to a person.";
 	GuidanceSent(GuidanceChanged) "guidance.sent" "Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent, except to continue the conversation in `creator_ref`.";
 	GuidanceTaken(GuidanceChanged) "guidance.taken" "The receiver has the message.";
 	CommentCreated(CommentAdded) "comment.created" "A comment was added. It must not start an agent.";

@@ -23,7 +23,7 @@ Some operations need a person, and answer `person_required` without the second k
 | Header | Use |
 | --- | --- |
 | `Idempotency-Key` | Required on every `POST` that creates or moves something, and on every `PATCH` |
-| `If-Match` | Required on every `PATCH`. The resource's `revision` in double quotes |
+| `If-Match` | Required on every `PATCH` and on `passAsk`. The resource's `revision` in double quotes. `answerAsk` checks it if you send it, and [an agent should](workers.md#ask-answer-and-review) |
 | `Fencing-Token` | Required on every call about a run. The run's `fence` |
 | `Acting-Run` | Required when an agent does something else because it holds a work item, such as creating a child. The run's id |
 | `Acting-As` | The agent or runtime a call is for |

@@ -167,6 +167,7 @@ operations! {
 	"listAsks" => asks::list_asks,
 	"cancelAsk" => asks::cancel_ask,
 	"answerAsk" => work::answer_ask,
+	"passAsk" => asks::pass_ask,
 	"listComments" => talk::list_comments,
 	"createComment" => talk::create_comment,
 	"listArtifacts" => talk::list_artifacts,

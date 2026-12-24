@@ -172,11 +172,12 @@ fn header_parameters(operation: &Operation) -> Vec<Value> {
 			json!({ "type": "string", "pattern": "^[!-~]{1,255}$" }),
 		));
 	}
-	if operation.repeat == Repeat::KeyAndRevision {
+	if operation.repeat == Repeat::KeyAndRevision || operation.may_match {
+		let optional = "The resource's `revision` in double quotes. Without it, the request counts for any revision.";
 		headers.push(header(
 			"If-Match",
-			true,
-			"The resource's `revision` in double quotes.",
+			!operation.may_match,
+			if operation.may_match { optional } else { "The resource's `revision` in double quotes." },
 			json!({ "type": "string", "pattern": "^\"[1-9][0-9]{0,15}\"$" }),
 		));
 	}

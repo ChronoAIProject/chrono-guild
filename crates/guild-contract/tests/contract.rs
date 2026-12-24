@@ -387,7 +387,7 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		};
 	}
 	grows! {
-		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState DeliveryState Scope AgentState
+		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState;
 		WaitFor AskBody Answer Delivery TriggerSource HistoryChange

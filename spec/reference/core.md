@@ -2,7 +2,7 @@
 
 # Core set
 
-The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 36 of 109 operations and 3 of 29 event types. In `openapi.json` each core operation has `x-core` set to true.
+The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 36 of 110 operations and 3 of 29 event types. In `openapi.json` each core operation has `x-core` set to true.
 
 | Operation | Does | Rules and who may call |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 | `releaseRun` | Give the work back to the queue | The run's holder, with the run's fence. |
 | `failRun` | Report a failure | The run's holder, with the run's fence. |
 | `getAsk` | Read an ask | Workspace viewers and above. A connected runtime sees what its scopes allow. |
-| `answerAsk` | Answer an ask | An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit. The agent the ask is put to, or the person, signed in. |
+| `answerAsk` | Answer an ask | An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header. The agent the ask is put to, or the person, signed in. |
 | `listArtifacts` | List artifacts | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `receiveIdentityEvent` | Forget what NyxID says has changed | Only NyxID can sign it. The answer comes after the clear is stored, so NyxID can repeat a call that got no answer. The sender proves itself with a signature, not a token. |
 | `getHealth` | Report that the process serves requests | No token is needed. |
