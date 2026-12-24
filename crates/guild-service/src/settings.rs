@@ -319,6 +319,9 @@ pub struct Serve {
 	/// Those of the service accounts that may ask where a person can work, such as NyxID's own.
 	#[arg(long, env = "GUILD_NYXID_DIRECTORY_ACCOUNTS", value_delimiter = ',')]
 	nyxid_directory_accounts: Vec<String>,
+	/// Those of the service accounts that may report what the runs of others cost, if a workspace names them.
+	#[arg(long, env = "GUILD_NYXID_SPEND_REPORTERS", value_delimiter = ',')]
+	nyxid_spend_reporters: Vec<String>,
 	/// The NyxID role of a platform administrator. Without it there is none.
 	#[arg(long, env = "GUILD_NYXID_OPERATOR_ROLE")]
 	nyxid_operator_role: Option<String>,
@@ -417,6 +420,12 @@ impl Serve {
 				"GUILD_NYXID_DIRECTORY_ACCOUNTS names an account that GUILD_NYXID_SERVICE_ACCOUNTS does not".into()
 			);
 		}
+		let spend_reporters = list(self.nyxid_spend_reporters);
+		if !spend_reporters.is_subset(&service_accounts) {
+			return Err(
+				"GUILD_NYXID_SPEND_REPORTERS names an account that GUILD_NYXID_SERVICE_ACCOUNTS does not".into()
+			);
+		}
 		let service_id = filled("GUILD_NYXID_SERVICE_ID", self.nyxid_service_id)?;
 		let assertion_audience = filled("GUILD_NYXID_ASSERTION_AUDIENCE", self.nyxid_assertion_audience)?;
 		if assertion_audience == service_id {
@@ -446,6 +455,7 @@ impl Serve {
 		app.identity_secret = some(self.nyxid_event_secret);
 		app.board = board;
 		app.directory_accounts = directory_accounts;
+		app.spend_reporters = spend_reporters;
 		app.limits = self.shared.limits.limits(&DEFAULTS);
 		app.share(Some(valkey), self.shared.max_replicas, self.shared.valkey_copies);
 		Ok(app)

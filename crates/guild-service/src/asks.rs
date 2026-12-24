@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use guild_contract::{ask::*, common::*, error::ErrorCode, event::EventBody, org::*, runtime::Agent};
 
 use crate::{
+	bills::no_spend_from_holder,
 	cx::{Cx, Pages, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
@@ -41,15 +42,18 @@ impl Cx<'_> {
 			answered_by: None,
 			escalates_at: starts_agent.then(|| self.after(DEFAULT_ESCALATION_SECONDS.into())),
 			escalated_from,
+			spend_reporter: None,
 			created_at: self.time(),
 			answered_at: None,
 		};
 		let outages_before_ms = crate::outage::read(self).await?.total_ms();
 		let counted = self.count_ask(Some(doc), &ask.to).await?;
 		let workspace_id = self.workspace_id();
-		self.tx.put(&AskDoc { workspace_id, ask: ask.clone(), line: None, outages_before_ms, counted }).await?;
-		self.emit_about(doc, EventBody::AskCreated(ask_changed(&ask))).await?;
-		Ok(ask)
+		let mut stored = AskDoc { workspace_id, ask, line: None, outages_before_ms, counted, bills: vec![] };
+		self.bill_ask(&mut stored).await?;
+		self.tx.put(&stored).await?;
+		self.emit_about(doc, EventBody::AskCreated(ask_changed(&stored.ask))).await?;
+		Ok(stored.ask)
 	}
 
 	pub async fn cancel(&mut self, doc: Option<&ItemDoc>, ask: &mut AskDoc) -> Result<(), Fault> {
@@ -142,6 +146,7 @@ impl Cx<'_> {
 
 	/// Adds what an agent used to answer.
 	pub async fn add_usage(&mut self, doc: &mut ItemDoc, ask: &mut AskDoc, usage: Option<Usage>) -> Result<(), Fault> {
+		no_spend_from_holder(ask.ask.spend_reporter.is_some(), usage.as_ref())?;
 		let Some(usage) = usage else { return Ok(()) };
 		let total = &mut doc.item.usage;
 		total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
@@ -257,15 +262,19 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		answered_by: None,
 		escalates_at,
 		escalated_from: None,
+		spend_reporter: None,
 		created_at: cx.time(),
 		answered_at: None,
 	};
 	let outages_before_ms = crate::outage::read(cx).await?.total_ms();
 	let counted = cx.count_ask(Some(&mut doc), &ask.to).await?;
 	cx.tx.put(&doc).await?;
-	cx.tx.put(&AskDoc { workspace_id: cx.workspace_id(), ask: ask.clone(), line, outages_before_ms, counted }).await?;
-	cx.emit_about(&doc, EventBody::AskCreated(ask_changed(&ask))).await?;
-	Reply::json(201, &ask)
+	let workspace_id = cx.workspace_id();
+	let mut stored = AskDoc { workspace_id, ask, line, outages_before_ms, counted, bills: vec![] };
+	cx.bill_ask(&mut stored).await?;
+	cx.tx.put(&stored).await?;
+	cx.emit_about(&doc, EventBody::AskCreated(ask_changed(&stored.ask))).await?;
+	Reply::json(201, &stored.ask)
 }
 
 pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

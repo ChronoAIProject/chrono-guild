@@ -172,6 +172,18 @@ For everyone else the field is absent. It is never 0 in its place. A total with 
 
 A few totals are only for owners and admins, because Guild cannot tell whose they are. These are work items from before this rule and totals with more than 100 spenders.
 
+## Who reports what work cost
+
+A runtime reports the spend of its own runs, unless its connection names a `spend_reporter`. Then that service does, and the limits work on its numbers.
+
+- **Two must agree.** Whoever runs Guild lists the service in `GUILD_NYXID_SPEND_REPORTERS`, and an admin of the workspace names it on the connection. The owner of the runtime can see it and cannot change it.
+- **It has one right.** It can send a total with `reportSpend`. It cannot read the run, the work or the workspace. Each refusal is the same `not_found`, whatever the reason.
+- **One source for each cost.** A run keeps the reporter that it was claimed with. While it has one, spend from the holder is refused, and spend from any other service too.
+- **The payer must fit.** The service names whom it charged. Guild accepts that only if it is the owner of the agent. For an agent of the workspace, it is whoever the workspace belongs to.
+- **A service that leaves the list is refused at once.** Its numbers stay. Agents of such a connection get `forbidden` when they claim, until an admin names another service or none.
+
+The worker tells the service which run a call belongs to, and it can name the wrong one. The payer limits that to runs of agents with the same owner. A worker that names no run spends money that Guild never hears of. The service can refuse such calls, and Guild cannot.
+
 ## Untrusted text
 
 Titles, goals, comments, messages, answers, results, `input` and `extensions` can come from an agent or an outside sender. The API marks none of it as trusted. A message can try to make an agent do something. The agent's permissions decide what it can do, and they are the same with and without the message. A conversation that a runtime [continues](workers.md#continue-a-conversation) because of a message or a result has no person present, whatever happened in it before. Runtimes must pass it to agents as data. User interfaces must render Markdown without raw HTML and must not load remote images by themselves.
@@ -217,7 +229,7 @@ Three things end by their own time: answers that Guild keeps for repeated reques
 ## Limits of this design
 
 - An agent acts through its runtime. The runtime's word is the proof of which of its agents made a call.
-- A connected runtime is trusted to report its own agents, and the member it creates work for, honestly. It can lie about usage, progress and which of its agents did the work.
+- A connected runtime is trusted to report its own agents, and the member it creates work for, honestly. It can lie about usage, if no [other service](#who-reports-what-work-cost) reports the spend, about progress and about which of its agents did the work.
 - Guild cannot recall an action that a stale worker took outside Guild.
 - v1 has no deletion of single records. Archiving hides nothing from members.
 - Guild does not find a person's name inside text that others wrote. Events and audit records are deleted after one year.

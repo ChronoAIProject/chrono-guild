@@ -139,7 +139,7 @@ impl Kit {
 		};
 		self.receiver.inboxes.lock().unwrap().insert(inbox.clone(), new);
 		let scopes = vec![Scope::AgentsManage, Scope::WorkPerform];
-		self.person.1.put_connection(&to.id, &made.runtime.id, &PutConnection { scopes }).await?;
+		self.person.1.put_connection(&to.id, &made.runtime.id, &PutConnection::new(scopes)).await?;
 		Ok(Desk {
 			workspace: to.id.clone(),
 			client: login.1.clone(),

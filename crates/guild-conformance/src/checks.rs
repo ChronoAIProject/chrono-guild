@@ -283,7 +283,7 @@ async fn connecting_and_signed_events(kit: Arc<Kit>) -> Outcome {
 	runtimes_are_seen_by_those_who_may(&office).await?;
 
 	desk.client.resume_connection(id, runtime, &key()).await?;
-	office.person().put_connection(id, runtime, &PutConnection { scopes: vec![Scope::WorkPerform] }).await?;
+	office.person().put_connection(id, runtime, &PutConnection::new(vec![Scope::WorkPerform])).await?;
 	let again = desk.client.put_agent(id, runtime, "late", &agent_named("late", &kit.person.0)).await;
 	refused("registering without `agents_manage`", again, E::Forbidden)
 }
@@ -704,7 +704,7 @@ async fn a_lost_scope_returns_the_work(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let id = &office.workspace.id;
 	let (item, _) = office.start(&office.task()).await?;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage]);
 	office.person().put_connection(id, &office.desk.runtime.id, &scopes).await?;
 	let item = office.person().get_work_item(id, item.id.as_str()).await?;
 	ensure!(item.status == Status::Queued && item.returns == 1, "{:?} after {} returns", item.status, item.returns);
@@ -863,7 +863,7 @@ async fn another_tenant_learns_nothing(kit: Arc<Kit>) -> Outcome {
 	let member = PutMember { display_name: "Me".into(), role: Role::Owner };
 	let (subject, stranger) = (&kit.other_person.0.subject, &kit.other_person.1);
 	refused("adding oneself", stranger.put_member(real, subject, &member).await, E::NotFound)?;
-	let scopes = PutConnection { scopes: vec![Scope::WorkspaceRead] };
+	let scopes = PutConnection::new(vec![Scope::WorkspaceRead]);
 	refused("connecting a runtime", stranger.put_connection(real, runtime, &scopes).await, E::NotFound)?;
 	refused("disconnecting it", stranger.remove_connection(real, runtime).await, E::NotFound)?;
 	let back = SeekConnection { acknowledged: Sequence::default() };
@@ -943,7 +943,7 @@ async fn events_over_a_stream(kit: Arc<Kit>) -> Outcome {
 	ensure!(made.signing_secret.is_none(), "`stream` delivery came with a signing secret");
 	let runtime = &made.runtime.id;
 	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform];
-	person.put_connection(id, runtime, &PutConnection { scopes }).await?;
+	person.put_connection(id, runtime, &PutConnection::new(scopes)).await?;
 	let agent = client.put_agent(id, runtime, "worker", &agent_named("worker", &kit.person.0)).await?;
 	let task = task(Some(Assignee::Agent(agent.id)));
 
@@ -1025,7 +1025,7 @@ async fn a_person_follows_a_workspace(kit: Arc<Kit>) -> Outcome {
 /// An office whose agent may create roots, and a second agent for the work.
 async fn creating_office(kit: &Arc<Kit>) -> anyhow::Result<(Office, CreateWorkItem)> {
 	let office = kit.office().await?;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
 	office.person().put_connection(&office.workspace.id, &office.desk.runtime.id, &scopes).await?;
 	let second = office.desk.hire("second", &kit.person.0).await?;
 	Ok((office, task(Some(Assignee::Agent(second.id)))))

@@ -190,6 +190,9 @@ pub struct Ask {
 	/// Who held it before it escalated.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub escalated_from: Option<Party>,
+	/// The service that reports what the answer costs. If it is there, send `spend_micros` as 0 with the answer.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub spend_reporter: Option<String>,
 	pub created_at: Timestamp,
 	pub answered_at: Option<Timestamp>,
 }

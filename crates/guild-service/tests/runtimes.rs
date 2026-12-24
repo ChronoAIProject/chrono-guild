@@ -25,7 +25,7 @@ fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
 }
 
 fn all_scopes() -> PutConnection {
-	PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] }
+	PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform])
 }
 
 /// Another runtime of Alice, connected to the office.
@@ -124,7 +124,7 @@ async fn an_agent_moves_only_where_it_may() -> Outcome {
 	assert_eq!(code(refused), Some(ErrorCode::PersonRequired));
 
 	for scope in [Scope::AgentsManage, Scope::WorkPerform] {
-		let weak = another(&office, "weak", &PutConnection { scopes: vec![scope] }).await?;
+		let weak = another(&office, "weak", &PutConnection::new(vec![scope])).await?;
 		let refused = alice.move_agent(id, agent, &to(&weak, "a"), &random()).await;
 		assert_eq!(code(refused), Some(ErrorCode::InvalidState), "it has only {scope:?}");
 	}

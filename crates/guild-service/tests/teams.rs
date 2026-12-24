@@ -387,7 +387,7 @@ async fn a_department_offers_work_only_to_those_who_may_do_it() -> Outcome {
 		delivery: Delivery::Stream,
 	};
 	let runtime = bob.create_runtime(&wanted, &random()).await?.runtime;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
 	alice.put_connection(id, &runtime.id, &scopes).await?;
 	let private = PutAgent {
 		name: "private".into(),

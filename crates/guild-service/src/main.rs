@@ -109,6 +109,7 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 	let mut app = settings.shared.mock(Identity::Development(Box::default()), settings.mock_key.as_deref()).await?;
 	app.identity_secret = Some(settings.identity_secret);
 	app.directory_accounts = ["directory".to_owned()].into();
+	app.spend_reporters = ["costs".to_owned(), "other-costs".to_owned()].into();
 	app.fixed_signing_secret = settings.signing_secret;
 	let app = Arc::new(app);
 	let listener = TcpListener::bind(settings.listen).await?;

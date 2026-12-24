@@ -389,6 +389,11 @@ pub struct Run {
 	/// Whether the holder can take guidance while it works.
 	pub accepts_guidance: bool,
 	pub usage: Used,
+	/// The service that reports the spend of this run. If it is there, the holder must send `spend_micros` as 0.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub spend_reporter: Option<String>,
+	#[serde(default)]
+	pub spend_source: SpendSource,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub failure: Option<Failure>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,6 +403,18 @@ pub struct Run {
 	pub note: Option<String>,
 	pub started_at: Timestamp,
 	pub ended_at: Option<Timestamp>,
+}
+
+/// Who said what a run cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpendSource {
+	Reporter,
+	Holder,
+	/// Nobody so far. So a spend of 0 does not mean that the run was free.
+	#[default]
+	#[serde(other)]
+	Unknown,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

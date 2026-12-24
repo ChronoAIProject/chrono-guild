@@ -16,6 +16,7 @@ use guild_contract::{
 use serde_json::Value;
 
 use crate::{
+	bills::no_spend_from_holder,
 	boxed::boxed,
 	costs::Costly,
 	cx::{Cx, Reply, Who},
@@ -932,9 +933,10 @@ impl Cx<'_> {
 	async fn count(
 		&mut self,
 		doc: &mut ItemDoc,
-		RunDoc { run, counted, .. }: &mut RunDoc,
+		RunDoc { run, counted, bills, .. }: &mut RunDoc,
 		usage: Option<Usage>,
 	) -> Result<Option<StopReason>, Fault> {
+		no_spend_from_holder(!bills.is_empty(), usage.as_ref())?;
 		let Some(new) = usage else { return Ok(None) };
 		let item = &mut doc.item;
 		let add = |total: &mut u64, old: &mut u64, new: u64| {
@@ -1608,6 +1610,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		};
 		return Reply::json(409, &refusal.problem(&cx.call().request_id));
 	}
+	let bills = cx.bill_run(&party).await?;
 	let counted = cx.count_start(Some(&doc.item), &party).await?;
 	if matches!(party, Party::Agent(_)) {
 		doc.note_spender(&party);
@@ -1624,6 +1627,8 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		progress: None,
 		accepts_guidance: wanted.accepts_guidance,
 		usage: Used::default(),
+		spend_reporter: bills.first().map(|bill| bill.reporter.clone()),
+		spend_source: SpendSource::Unknown,
 		failure: None,
 		result: None,
 		note: None,
@@ -1634,6 +1639,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		workspace_id: cx.workspace_id(),
 		run: run.clone().into(),
 		counted: matches!(party, Party::Agent(_)).then_some(counted),
+		bills,
 		lease_seconds: lease,
 		extra_lease_for: None,
 		resumed: None,

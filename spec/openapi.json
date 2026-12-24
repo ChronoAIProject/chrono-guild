@@ -922,6 +922,82 @@
         "x-people": true
       }
     },
+    "/v1/workspaces/{workspace_id}/spend-reports": {
+      "post": {
+        "operationId": "reportSpend",
+        "tags": [
+          "Workspaces"
+        ],
+        "summary": "Report what a run or an answer of someone else cost",
+        "description": "For a service that calls the model for the agent and so knows the price. It also counts after the run has ended. The answer is `not_found` unless the run or ask names you as its `spend_reporter` and `payer` owns the agent. A service account that this deployment accepts spend from.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpendReported"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportSpend"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/workspaces/{workspace_id}/team": {
       "get": {
         "operationId": "getTeam",
@@ -11767,6 +11843,90 @@
           "output_tokens"
         ]
       },
+      "SpendReported": {
+        "type": "object",
+        "properties": {
+          "spend_micros": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The highest total that Guild has from you."
+          }
+        },
+        "required": [
+          "spend_micros"
+        ]
+      },
+      "ReportSpend": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "on": {
+            "$ref": "#/components/schemas/SpendOn"
+          },
+          "payer": {
+            "type": "string",
+            "description": "The NyxID subject that you charged. It must be the owner of the agent. For an agent of the workspace, it\nis whoever the workspace belongs to.",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "spend_micros": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "All spend so far, in millionths of the workspace's `spend_unit`."
+          }
+        },
+        "required": [
+          "on",
+          "payer",
+          "spend_micros"
+        ],
+        "description": "Send the newest total again until you get an answer. One that is not above the last one changes nothing."
+      },
+      "SpendOn": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "run"
+              },
+              "id": {
+                "$ref": "#/components/schemas/RunId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "ask"
+              },
+              "id": {
+                "$ref": "#/components/schemas/AskId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "description": "An answer that an agent gave without a run."
+          }
+        ],
+        "description": "What the spend belongs to."
+      },
+      "RunId": {
+        "type": "string",
+        "description": "Identifies one claim of a work item and the attempt that follows.",
+        "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
       "Team": {
         "type": "object",
         "properties": {
@@ -12012,11 +12172,6 @@
           "key",
           "title"
         ]
-      },
-      "RunId": {
-        "type": "string",
-        "description": "Identifies one claim of a work item and the attempt that follows.",
-        "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "TeamAsks": {
         "type": "object",
@@ -13389,6 +13544,13 @@
             ],
             "description": "When a stream was last seen open, or a push last succeeded."
           },
+          "spend_reporter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The service that reports what runs of this runtime cost. Without it, the runtime does that itself."
+          },
           "created_at": {
             "$ref": "#/components/schemas/Timestamp"
           }
@@ -13459,6 +13621,15 @@
             },
             "minItems": 1,
             "maxItems": 4
+          },
+          "spend_reporter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The NyxID subject of a service that this installation accepts spend from. Null for none. Without this\nfield, it stays as it is. A run keeps the one that it was claimed with.",
+            "minLength": 1,
+            "maxLength": 200
           }
         },
         "required": [
@@ -15512,6 +15683,17 @@
           "usage": {
             "$ref": "#/components/schemas/Used"
           },
+          "spend_reporter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The service that reports the spend of this run. If it is there, the holder must send `spend_micros` as 0."
+          },
+          "spend_source": {
+            "$ref": "#/components/schemas/SpendSource",
+            "default": "unknown"
+          },
           "failure": {
             "anyOf": [
               {
@@ -15588,6 +15770,23 @@
           "message",
           "at"
         ]
+      },
+      "SpendSource": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "reporter",
+              "holder"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "unknown",
+            "description": "Nobody so far. So a spend of 0 does not mean that the run was free."
+          }
+        ],
+        "description": "Who said what a run cost."
       },
       "RelatedResult": {
         "type": "object",
@@ -15705,6 +15904,13 @@
               }
             ],
             "description": "Who held it before it escalated."
+          },
+          "spend_reporter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The service that reports what the answer costs. If it is there, send `spend_micros` as 0 with the answer."
           },
           "created_at": {
             "$ref": "#/components/schemas/Timestamp"

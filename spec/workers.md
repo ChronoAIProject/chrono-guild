@@ -112,6 +112,8 @@ Guild cannot undo what an agent did outside Guild. A stale worker cannot change 
 
 Heartbeats also carry progress and usage. Usage is the total for the run so far and never an increment, so a repeated report changes nothing.
 
+**If the run has a `spend_reporter`, always send `spend_micros` as 0.** A service then tells Guild what the run costs, and another value is refused together with the rest of the call. Go on sending tokens. When you call that service, name the workspace and the run, in the headers `X-Guild-Workspace-Id` and `X-Guild-Run-Id`. For an answer without a run, name the ask in `X-Guild-Ask-Id`. The same rule holds for `usage` in `answerAsk`, if the ask has a `spend_reporter`.
+
 ## Finish
 
 Exactly one of these ends a run from the worker's side.

@@ -146,7 +146,7 @@ async fn only_those_ask_who_may_hear_the_answer() -> Outcome {
 	assert_eq!(code(ask(&office, &office.worker(0)).await), Some(ErrorCode::Forbidden), "it asks itself");
 	assert_eq!(code(ask(&office, &office.worker(1)).await), Some(ErrorCode::Forbidden), "it may not read all work");
 	let scopes = vec![Scope::WorkPerform, Scope::WorkCreate, Scope::WorkspaceRead];
-	office.person.put_connection(id, &office.runtime_id, &PutConnection { scopes }).await?;
+	office.person.put_connection(id, &office.runtime_id, &PutConnection::new(scopes)).await?;
 	let asked = ask(&office, &office.worker(1)).await?;
 	assert_eq!(asked.from, Actor::Agent(office.agents[1].id.clone()));
 

@@ -13,6 +13,7 @@ use guild_contract::{
 
 use crate::{
 	asks::DEFAULT_ESCALATION_SECONDS,
+	bills::no_spend_from_holder,
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
@@ -83,6 +84,7 @@ impl Cx<'_> {
 		ask.revision = next(ask.revision);
 		doc.outages_before_ms = crate::outage::read(self).await?.total_ms();
 		doc.counted = self.count_ask(None, &doc.ask.to).await?;
+		self.bill_ask(&mut doc).await?;
 		self.tx.put(&doc).await?;
 		self.emit_ask(None, &doc.ask, EventBody::AskCreated).await
 	}
@@ -127,6 +129,7 @@ impl Cx<'_> {
 		if !matches!(answer, Answer::Question { .. }) {
 			return Err(Fault::field("/answer/kind", "must be `question`, like the ask"));
 		}
+		no_spend_from_holder(doc.ask.spend_reporter.is_some(), usage.as_ref())?;
 		if let Some(usage) = usage {
 			self.count_use(None, &doc.ask.to, usage, &mut doc.counted).await?;
 		}
@@ -188,12 +191,15 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		answered_by: None,
 		escalates_at: starts_agent.then(|| cx.after(DEFAULT_ESCALATION_SECONDS.into())),
 		escalated_from,
+		spend_reporter: None,
 		created_at: cx.time(),
 		answered_at: None,
 	};
 	let outages_before_ms = crate::outage::read(cx).await?.total_ms();
 	let (workspace_id, counted) = (cx.workspace_id(), cx.count_ask(None, &ask.to).await?);
-	cx.tx.put(&AskDoc { workspace_id, ask: ask.clone(), line: None, outages_before_ms, counted }).await?;
-	cx.emit_ask(None, &ask, EventBody::AskCreated).await?;
-	Reply::json(201, &ask)
+	let mut stored = AskDoc { workspace_id, ask, line: None, outages_before_ms, counted, bills: vec![] };
+	cx.bill_ask(&mut stored).await?;
+	cx.tx.put(&stored).await?;
+	cx.emit_ask(None, &stored.ask, EventBody::AskCreated).await?;
+	Reply::json(201, &stored.ask)
 }

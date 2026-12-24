@@ -377,7 +377,7 @@ impl<'a> Cx<'a> {
 		let query = Query::default().is("key", within(&self.workspace_id(), &key.id));
 		let agent = self.tx.find::<AgentDoc>(query).await?.into_iter().next().ok_or_else(unknown)?;
 		// The agent can have another owner by now.
-		if self.owner_subject(&agent.agent).await?.as_deref() != Some(key.owner.as_str()) {
+		if self.owner_subject(&agent.agent.owner).await?.as_deref() != Some(key.owner.as_str()) {
 			return Err(unknown());
 		}
 		if self.header("acting-as").is_some_and(|id| id != agent.agent.id.as_str()) {
@@ -390,8 +390,8 @@ impl<'a> Cx<'a> {
 	}
 
 	/// The subject in NyxID that answers for the agent.
-	pub async fn owner_subject(&mut self, agent: &Agent) -> Result<Option<String>, Fault> {
-		Ok(match &agent.owner {
+	pub async fn owner_subject(&mut self, owner: &AgentOwner) -> Result<Option<String>, Fault> {
+		Ok(match owner {
 			AgentOwner::Member(id) => self.member(id).await?.map(|owner| owner.subject),
 			AgentOwner::Workspace => Some(match &self.workspace().workspace.owner {
 				Owner::Person(id) | Owner::Organization(id) => id.clone(),

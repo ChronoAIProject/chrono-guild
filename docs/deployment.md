@@ -81,6 +81,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_NYXID_PEOPLE_CLIENTS` | To let people make changes | Those of them that sign people in to a product with pages. They must allow the authorization code flow only, and the product keeps to [the rules for a person's token](../spec/security.md#what-proves-that-a-person-is-there) |
 | `GUILD_NYXID_SERVICE_ACCOUNTS` | For products | Ids of the service accounts whose tokens count, separated by commas |
 | `GUILD_NYXID_DIRECTORY_ACCOUNTS` | No | Those of the service accounts that may ask in which workspaces a named person can work, such as the one of NyxID. [Security](../spec/security.md#find-a-persons-workspaces) has the rules |
+| `GUILD_NYXID_SPEND_REPORTERS` | No | Those of the service accounts that may report what the runs of others cost. Each works only for connections that name it. [Security](../spec/security.md#who-reports-what-work-cost) has the rules |
 | `GUILD_NYXID_OPERATOR_ROLE` | No | The NyxID role of a platform administrator. Without it there is none, and nobody can register a public runtime |
 | `GUILD_BOARD_URL` | For the web board | Where people open it, such as `https://guild.example`. It must lead to this service, with no path. Without it, Guild serves the API only |
 | `GUILD_BOARD_CLIENT_ID` | With `GUILD_BOARD_URL` | The client of the web board. `GUILD_NYXID_CLIENTS` and `GUILD_NYXID_PEOPLE_CLIENTS` must name it too |

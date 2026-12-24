@@ -110,10 +110,8 @@ impl Cx<'_> {
 			return Ok(());
 		}
 		self.charge(item, 0, used.spend_micros).await?;
-		if used.spend_micros > 0
-			&& let Some(started) = started.take()
-		{
-			self.tally(&started, item, by, true, |day| day.unknown = day.unknown.saturating_sub(1)).await?;
+		if used.spend_micros > 0 {
+			self.cost_is_known(item, by, started).await?;
 		}
 		let now = Counted { on: self.today(), department_id: item.and_then(|item| item.department_id.clone()) };
 		self.tally(&now, item, by, used.spend_micros > 0, |day| {
@@ -122,6 +120,16 @@ impl Cx<'_> {
 			day.spend = day.spend.saturating_add(used.spend_micros);
 		})
 		.await
+	}
+
+	pub async fn cost_is_known(
+		&mut self,
+		item: Option<&WorkItem>,
+		by: &Party,
+		started: &mut Option<Counted>,
+	) -> Result<(), Fault> {
+		let Some(started) = started.take() else { return Ok(()) };
+		self.tally(&started, item, by, true, |day| day.unknown = day.unknown.saturating_sub(1)).await
 	}
 
 	async fn tally(

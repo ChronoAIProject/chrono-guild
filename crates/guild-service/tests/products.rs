@@ -44,7 +44,7 @@ impl Product {
 		};
 		let alice = client(&guild.url, "dev-person-alice");
 		let made = alice.create_runtime(&new, &random()).await?;
-		alice.put_connection(workspace, &made.runtime.id, &PutConnection { scopes: SCOPES.into() }).await?;
+		alice.put_connection(workspace, &made.runtime.id, &PutConnection::new(SCOPES.into())).await?;
 		let folder = std::env::temp_dir().join(format!("guild-products-{program}-{}", random()));
 		let words = ["--guild", &guild.url, "--runtime", made.runtime.id.as_str(), "--listen", &url[7..], "--folder"];
 		let mut arguments: Vec<String> = words.map(Into::into).into();

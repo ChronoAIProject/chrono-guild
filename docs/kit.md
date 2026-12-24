@@ -39,7 +39,7 @@ curl -X PUT http://127.0.0.1:28280/mock/organization-memberships -H 'Content-Typ
 	-d '{"organization_id":"north","subject":"ann","role":"admin"}'
 ```
 
-`role` is `admin`, `member`, `viewer` or `null`. From then on, all workspaces of organizations follow these roles, as [Security](../spec/security.md#organizations) says. The service account `directory` may call `findWorkspaces`.
+`role` is `admin`, `member`, `viewer` or `null`. From then on, all workspaces of organizations follow these roles, as [Security](../spec/security.md#organizations) says. The service account `directory` may call `findWorkspaces`. The service accounts `costs` and `other-costs` may call `reportSpend` for connections that name them.
 
 The mock never belongs on a network that others can reach. It accepts pushes only to your own machine over HTTP, or to a public HTTPS address.
 

@@ -163,7 +163,7 @@ async fn only_the_holder_and_people_add_artifacts() -> Outcome {
 
 	// Someone who may read all work still adds nothing to it.
 	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkspaceRead];
-	office.person.put_connection(id, &office.runtime_id, &PutConnection { scopes }).await?;
+	office.person.put_connection(id, &office.runtime_id, &PutConnection::new(scopes)).await?;
 	let (_, reader) = hold(&office, 1, &office.assign(1).await?).await?;
 	assert_eq!(code(add(&reader, good).await), Some(ErrorCode::Forbidden));
 	let seen = reader.create_comment(id, &item.id, &comment("Hi"), &random()).await;

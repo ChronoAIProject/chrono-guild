@@ -941,7 +941,7 @@ impl Office {
 		let workspace = person.create_workspace(&wanted, &random()).await?;
 		let wanted = CreateRuntime { name: "Test".into(), principal: Some("svc".into()), visibility: None, delivery };
 		let made = person.create_runtime(&wanted, &random()).await?;
-		let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+		let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
 		person.put_connection(&workspace.id, &made.runtime.id, &scopes).await?;
 		let mut office = Self {
 			person,

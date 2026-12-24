@@ -1,6 +1,6 @@
 # 12. Take spend from a trusted reporter
 
-**State.** The direction is accepted. Nothing is built.
+**State.** Accepted and built. The rules are in [Security](../../spec/security.md#who-reports-what-work-cost).
 
 **Decision.** A workspace can say that the spend of a runtime's agents comes from a named service and not from the agents' own reports. That service tells Guild the total spend of a run, and it can do nothing else with the run. Limits then work on its numbers.
 
@@ -20,7 +20,7 @@ We chose C.
 
 ## The operation
 
-The reporter sends three things:
+The reporter calls `reportSpend` in the workspace of the run and sends three things:
 
 | Field | Meaning |
 | --- | --- |
@@ -35,7 +35,7 @@ The reporter sends three things:
 
 ### How the service learns the run
 
-The worker names its run in the header `X-Guild-Run-Id` when it calls the service. This is only a claim, because a worker can write anything there. Guild accepts a report only if the run's agent belongs to the payer. That is the person who owns the agent. For an agent of the workspace, it is the subject that the workspace belongs to.
+The worker names its workspace and its run in the headers `X-Guild-Workspace-Id` and `X-Guild-Run-Id` when it calls the service. This is only a claim, because a worker can write anything there. Guild accepts a report only if the run's agent belongs to the payer. That is the person who owns the agent. For an agent of the workspace, it is the subject that the workspace belongs to.
 
 So a worker can put its cost on another run of the same payer and on nobody else's. The money is right in both cases, and a limit on one root can then be wrong. A worker that names no run spends money that Guild never hears of. The service can refuse such calls, and Guild cannot.
 

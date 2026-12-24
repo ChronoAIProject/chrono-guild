@@ -12,7 +12,7 @@ use guild_contract::{
 	common::*,
 	event::{Event, EventBody, RunSummary},
 	org::Role,
-	work::{Run, WorkItem},
+	work::{Run, SpendSource, WorkItem},
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -25,6 +25,8 @@ use crate::{
 
 pub trait Costs: Clone {
 	fn used(&mut self) -> &mut Used;
+	/// What follows from the whole spend, whether it shows or not.
+	fn complete(&mut self, _spend: u64) {}
 }
 
 impl Costs for WorkItem {
@@ -36,6 +38,12 @@ impl Costs for WorkItem {
 impl Costs for Run {
 	fn used(&mut self) -> &mut Used {
 		&mut self.usage
+	}
+
+	fn complete(&mut self, spend: u64) {
+		if spend > 0 && self.spend_source == SpendSource::Unknown {
+			self.spend_source = SpendSource::Holder;
+		}
 	}
 }
 
@@ -53,6 +61,7 @@ impl<T: Costs> Costly<T> {
 	}
 
 	pub fn shown(mut self, with_spend: bool) -> T {
+		self.bare.complete(self.spend);
 		self.bare.used().spend_micros = with_spend.then_some(self.spend);
 		self.bare
 	}

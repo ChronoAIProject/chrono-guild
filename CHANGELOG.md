@@ -80,6 +80,8 @@ The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRunt
 - `listEvents` can read the newest events first, with `order` and `before`. It and `streamEvents` take the filters `root_id`, `agent_id` and `type`. The list also names the work items that its events are about, in `work_items`. In the Rust client, one event of an unknown type no longer spoils the whole page. It is in `unknown`
 - **What work cost is not open to everyone any more.** `spend_micros` in `usage` of a work item, a run and an event is absent unless the reader is an owner or admin or owns the agents that caused it. Before, everyone who could read the work saw it. Do not read the absence as 0. In Rust, these fields have the new type `Used`, where `spend_micros` is an `Option`. Reports still send `Usage`. [Security](spec/security.md#who-sees-what-work-cost) has the rule
 - `getUsage` is new and served. It adds up runs, tokens and spend for the workspace, each department, each root or each agent, for up to 92 days, and says how many runs have an unknown cost. [Coordination](spec/coordination.md#what-was-used) says what counts
+- **A trusted service can report what a run cost.** `reportSpend` is new and served. An admin names the service with `spend_reporter` in `putConnection`, and whoever runs Guild lists it in `GUILD_NYXID_SPEND_REPORTERS`. A run and an ask then have `spend_reporter`, and their worker must send `spend_micros` as 0. Any other value gets `invalid_request`. Nothing changes until an admin names a service. [Security](spec/security.md#who-reports-what-work-cost) has the rules
+- `Run` has `spend_source`, which is `reporter`, `holder` or `unknown`. In Rust, build a `PutConnection` with `PutConnection::new(scopes)`
 
 ## 1.0.0-draft.2
 

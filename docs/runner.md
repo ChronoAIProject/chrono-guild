@@ -75,7 +75,7 @@ A sandbox limits what an agent changes. **Every agent, also one with `read`, may
 
 The run's log gets what the agent says and does. The runner removes its tokens and values that look like secrets from everything that it sends. It cannot know every secret, so do not give an agent one that it does not need.
 
-The runner reports the tokens that a program used. Claude Code also names the cost, and Codex does not. So a spending limit in Guild does not stop an agent that uses Codex. For such an agent, limit the runs in a period instead.
+The runner reports the tokens that a program used. Claude Code also names the cost, and Codex does not. So a spending limit in Guild does not stop an agent that uses Codex. For such an agent, limit the runs in a period instead. If the connection names a `spend_reporter`, the runner sends no cost, and that service does.
 
 ## When something goes wrong
 

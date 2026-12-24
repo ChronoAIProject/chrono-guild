@@ -34,6 +34,8 @@ pub struct App {
 	pub keys: Keys,
 	/// Service accounts that may ask where a person can work.
 	pub directory_accounts: BTreeSet<String>,
+	/// Subjects of services that a connection can name to report what runs cost.
+	pub spend_reporters: BTreeSet<String>,
 	/// Shared with NyxID. Without it, no NyxID event is accepted.
 	pub identity_secret: Option<String>,
 	pub push: PushPolicy,
@@ -95,6 +97,7 @@ impl App {
 			board: None,
 			keys,
 			directory_accounts: BTreeSet::new(),
+			spend_reporters: BTreeSet::new(),
 			identity_secret: None,
 			push,
 			fixed_signing_secret: None,

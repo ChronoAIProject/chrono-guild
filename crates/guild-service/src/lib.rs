@@ -5,6 +5,7 @@ pub mod app;
 mod asks;
 pub mod auth;
 pub mod background;
+mod bills;
 pub mod board;
 pub mod bodies;
 mod boxed;

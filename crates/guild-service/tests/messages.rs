@@ -27,7 +27,7 @@ const PLACE: &str = "chat-7f3a";
 async fn open(guild: &Guild, agents: usize) -> Outcome<Office> {
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 	let office = Office::open_as(callers, Delivery::Stream, agents, 5).await?;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
 	office.person.put_connection(&office.workspace.id, &office.runtime_id, &scopes).await?;
 	Ok(office)
 }
@@ -220,7 +220,7 @@ async fn a_creator_outside_a_run_gets_the_message_at_its_place() -> Outcome {
 	let receiver = Receiver::start().await?;
 	let office = Office::open(&guild, &receiver, 3, 5).await?;
 	let id = &office.workspace.id;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
 	office.person.put_connection(id, &office.runtime_id, &scopes).await?;
 	let mut task = office.task(1);
 	task.creator_ref = Some(PLACE.into());

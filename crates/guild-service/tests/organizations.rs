@@ -119,7 +119,7 @@ impl Setup {
 			delivery: Delivery::Stream,
 		};
 		let runtime = self.person("root").create_runtime(&runtime, &random()).await?.runtime;
-		let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+		let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
 		ann.put_connection(&self.workspace.id, &runtime.id, &scopes).await?;
 		let agent = robot.put_agent(&self.workspace.id, &runtime.id, "helper", &agent_of("bob")).await?;
 		Ok((robot, runtime, agent))
@@ -671,7 +671,7 @@ async fn pushes_leave_out_the_agent_of_someone_who_left() -> Outcome {
 		delivery: Delivery::Push { url: receiver.url.clone(), max_batch: None },
 	};
 	let made = ann.create_runtime(&runtime, &random()).await?;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
 	ann.put_connection(id, &made.runtime.id, &scopes).await?;
 	let robot = client(&guild.url, "dev-service-robot");
 	let agent = robot.put_agent(id, &made.runtime.id, "helper", &agent_of("bob")).await?;

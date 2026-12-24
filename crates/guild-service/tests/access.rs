@@ -36,7 +36,7 @@ impl Shared {
 			delivery: Delivery::Stream,
 		};
 		office.runtime_id = office.person.create_runtime(&product, &random()).await?.runtime.id;
-		let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate] };
+		let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
 		office.person.put_connection(&office.workspace.id, &office.runtime_id, &scopes).await?;
 		let agent = register(&office, "alice", AgentAccess::Workspace).await?;
 		let worker = office.runtime.as_agent(&agent.id);

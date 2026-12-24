@@ -498,7 +498,7 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 		delivery: Delivery::Stream,
 	};
 	let product = root.create_runtime(&product, &random()).await?.runtime.id;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
 	alice.put_connection(id, &product, &scopes).await?;
 	let put = async |external_id: &str, owner: &str| {
 		let agent = PutAgent {

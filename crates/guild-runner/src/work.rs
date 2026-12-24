@@ -565,10 +565,12 @@ impl Working<'_> {
 	}
 
 	fn usage(&self) -> Usage {
+		// Then a service tells Guild what the run cost, and spend from here is refused.
+		let reported = self.run.briefing.as_ref().is_some_and(|briefing| briefing.run.spend_reporter.is_some());
 		Usage {
 			input_tokens: self.run.used.input_tokens + self.used.input_tokens,
 			output_tokens: self.run.used.output_tokens + self.used.output_tokens,
-			spend_micros: self.run.used.spend_micros + self.used.spend_micros,
+			spend_micros: if reported { 0 } else { self.run.used.spend_micros + self.used.spend_micros },
 		}
 	}
 

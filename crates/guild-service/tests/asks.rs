@@ -237,7 +237,7 @@ async fn only_the_holder_asks_and_withdraws() -> Outcome {
 		delivery: Delivery::Stream,
 	};
 	let theirs = client(&guild.url, "dev-person-bob").create_runtime(&theirs, &random()).await?.runtime.id;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
 	office.person.put_connection(id, &theirs, &scopes).await?;
 	let private = office.runtime.put_agent(id, &theirs, "p", &private).await?;
 	let refused = asker.create_ask(id, item, &question(Party::Agent(private.id)), &random()).await;
@@ -323,7 +323,7 @@ async fn agents_stop_asking_at_the_limits() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 2).await?;
 	let id = &office.workspace.id;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
 	office.person.put_connection(id, &office.runtime_id, &scopes).await?;
 	let wanted = question(Party::Agent(office.agents[1].id.clone()));
 	let mut task = office.task(0);

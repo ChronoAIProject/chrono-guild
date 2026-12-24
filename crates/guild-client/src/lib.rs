@@ -33,7 +33,7 @@ use guild_contract::{
 		Runtime, RuntimeAndSecret, SeekConnection, UpdateAgent, UpdateRuntime,
 	},
 	trigger::{CreateTrigger, CreatedTrigger, Trigger, UpdateTrigger},
-	usage::{UsageQuery, UsageReport},
+	usage::{ReportSpend, SpendReported, UsageQuery, UsageReport},
 	view::{Team, WorkTree},
 	work::{
 		AppendLog, Artifact, Assign, Briefing, Claim, Close, Comment, Confirmation, CreateComment, CreateWorkItem,
@@ -499,6 +499,11 @@ impl Client {
 
 	pub async fn list_runtime_connections(&self, id: &RuntimeId, query: &PageQuery) -> Reply<Page<Connection>> {
 		self.call("listRuntimeConnections", &[id.as_str()]).query(query).json().await
+	}
+
+	/// Only for a service that the deployment accepts spend from.
+	pub async fn report_spend(&self, id: &WorkspaceId, body: &ReportSpend) -> Reply<SpendReported> {
+		self.call("reportSpend", &[id.as_str()]).body(body).json().await
 	}
 
 	pub async fn put_connection(

@@ -120,6 +120,7 @@ fn who(operation: &Operation) -> String {
 		Access::AgentOwner => "The agent's owner, or a workspace admin.",
 		Access::OrganizationAdmin => "An admin of the organization in NyxID.",
 		Access::Picker => "A service account that this deployment lets ask about people.",
+		Access::Reporter => "A service account that this deployment accepts spend from.",
 		Access::Planner => "The work item's originator, its department leader, or an admin.",
 		Access::Receiver => "The agent that the message is put to. Without `to`, the worker.",
 		Access::Messenger => {

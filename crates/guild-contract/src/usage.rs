@@ -5,7 +5,10 @@ use std::borrow::Cow;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
-use crate::common::Timestamp;
+use crate::{
+	common::Timestamp,
+	ids::{AskId, RunId},
+};
 
 /// The most days that one question may cover.
 pub const MOST_USAGE_DAYS: i64 = 92;
@@ -89,4 +92,32 @@ pub struct UsageRow {
 	/// Millionths of the workspace's `spend_unit`. Absent if you may not see all of it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub spend_micros: Option<u64>,
+}
+
+/// What the spend belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", content = "id", rename_all = "snake_case")]
+pub enum SpendOn {
+	Run(RunId),
+	/// An answer that an agent gave without a run.
+	Ask(AskId),
+}
+
+/// Send the newest total again until you get an answer. One that is not above the last one changes nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReportSpend {
+	pub on: SpendOn,
+	/// The NyxID subject that you charged. It must be the owner of the agent. For an agent of the workspace, it
+	/// is whoever the workspace belongs to.
+	#[schemars(length(min = 1, max = 200))]
+	pub payer: String,
+	/// All spend so far, in millionths of the workspace's `spend_unit`.
+	pub spend_micros: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SpendReported {
+	/// The highest total that Guild has from you.
+	pub spend_micros: u64,
 }

@@ -60,7 +60,7 @@ impl Setup {
 		};
 		let runtime = alice.create_runtime(&wanted, &random()).await?.runtime;
 		let scopes = vec![Scope::AgentsManage, Scope::WorkPerform];
-		alice.put_connection(&workspace.id, &runtime.id, &PutConnection { scopes }).await?;
+		alice.put_connection(&workspace.id, &runtime.id, &PutConnection::new(scopes)).await?;
 		let agent = robot.put_agent(&workspace.id, &runtime.id, "first", &agent_of("alice")).await?;
 		Ok(Self { nyxid, guild, alice, robot, workspace, runtime, agent })
 	}
@@ -126,7 +126,7 @@ async fn a_key_acts_as_its_agent_and_as_nobody_else() -> Outcome {
 
 	check_records(&setup.guild).await?;
 	// Without the scope, the key gives nothing either.
-	let none = PutConnection { scopes: vec![Scope::AgentsManage] };
+	let none = PutConnection::new(vec![Scope::AgentsManage]);
 	setup.alice.put_connection(id, &setup.runtime.id, &none).await?;
 	assert_eq!(code(own.get_work_item(id, item.id.as_str()).await), Some(ErrorCode::Forbidden));
 	setup.guild.clean().await

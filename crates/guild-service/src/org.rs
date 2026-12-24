@@ -674,7 +674,14 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 	}
 	let old: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), &runtime_id)).await?;
-	if let Some(old) = old.as_ref().filter(|d| d.connected && d.connection.scopes == wanted.scopes) {
+	let before_reporter = old.as_ref().and_then(|doc| doc.connection.spend_reporter.clone());
+	let spend_reporter = wanted.spend_reporter.unwrap_or_else(|| before_reporter.clone());
+	let is_new = spend_reporter != before_reporter;
+	if is_new && spend_reporter.as_ref().is_some_and(|id| !cx.app.spend_reporters.contains(id)) {
+		return Err(Fault::field("/spend_reporter", "is not a service that this installation accepts spend from"));
+	}
+	let same = |d: &&ConnectionDoc| d.connected && d.connection.scopes == wanted.scopes && !is_new;
+	if let Some(old) = old.as_ref().filter(same) {
 		return Reply::json(200, &old.connection);
 	}
 	// Delivery starts with the event that records the connection.
@@ -695,6 +702,7 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 				acknowledged: before,
 				last_acknowledged_at: None,
 				last_seen_at: None,
+				spend_reporter: None,
 				created_at: cx.time(),
 			},
 			connected: true,
@@ -709,6 +717,7 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.told.insert(doc.connection.runtime_id.to_string());
 	let could_work = doc.connection.scopes.contains(&Scope::WorkPerform);
 	doc.connection.scopes = wanted.scopes;
+	doc.connection.spend_reporter = spend_reporter;
 	doc.connection.revision = next(doc.connection.revision);
 	cx.tx.put(&doc).await?;
 	if could_work && !doc.connection.scopes.contains(&Scope::WorkPerform) {

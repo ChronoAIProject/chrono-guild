@@ -2,7 +2,7 @@
 
 # Core set
 
-The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 35 of 107 operations and 3 of 27 event types. In `openapi.json` each core operation has `x-core` set to true.
+The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 35 of 108 operations and 3 of 27 event types. In `openapi.json` each core operation has `x-core` set to true.
 
 | Operation | Does | Rules and who may call |
 | --- | --- | --- |

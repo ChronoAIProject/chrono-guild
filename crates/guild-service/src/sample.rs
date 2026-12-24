@@ -27,7 +27,7 @@ pub async fn create(url: &str, push_to: String) -> Result<String, Error> {
 	};
 	let made = person.create_runtime(&wanted, "sample-runtime").await?;
 	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate];
-	person.put_connection(&workspace.id, &made.runtime.id, &PutConnection { scopes }).await?;
+	person.put_connection(&workspace.id, &made.runtime.id, &PutConnection::new(scopes)).await?;
 	let agent = PutAgent {
 		name: "Sample agent".into(),
 		description: String::new(),

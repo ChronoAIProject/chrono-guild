@@ -248,7 +248,7 @@ async fn an_open_stream_follows_every_change_of_rights() -> Outcome {
 		extensions: Default::default(),
 	};
 	let second = office.person.create_workspace(&wanted, &random()).await?;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
 	person(&guild, 1).put_connection(&second.id, &office.runtime_id, &scopes).await?;
 	let event = next(&mut stream, 3).await?.ok_or("the stream closed")?;
 	assert_eq!(event.workspaceid, second.id);

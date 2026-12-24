@@ -29,7 +29,7 @@ const PLACE: &str = "chat-7f3a";
 async fn open(guild: &Guild, delivery: Delivery) -> Outcome<Office> {
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 	let office = Office::open_as(callers, delivery, 2, 5).await?;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
 	office.person.put_connection(&office.workspace.id, &office.runtime_id, &scopes).await?;
 	Ok(office)
 }
@@ -44,7 +44,7 @@ async fn hire_elsewhere(guild: &Guild, office: &Office) -> Outcome<(Client, Runt
 		delivery: Delivery::Stream,
 	};
 	let made = office.person.create_runtime(&wanted, &random()).await?.runtime;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkspaceRead] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkspaceRead]);
 	office.person.put_connection(&office.workspace.id, &made.id, &scopes).await?;
 	let agent = PutAgent {
 		name: "other".into(),
@@ -156,7 +156,7 @@ async fn only_the_runtime_that_named_a_place_gets_it() -> Outcome {
 		);
 	}
 	assert!(list(&whole, &office).await?.is_empty());
-	let scopes = PutConnection { scopes: vec![Scope::WorkspaceRead] };
+	let scopes = PutConnection::new(vec![Scope::WorkspaceRead]);
 	office.person.put_connection(id, &office.runtime_id, &scopes).await?;
 	assert_eq!(list(&whole, &office).await?[0].creator_ref, None);
 	assert!(!serde_json::to_string(&events(&whole, &office).await?)?.contains(PLACE));

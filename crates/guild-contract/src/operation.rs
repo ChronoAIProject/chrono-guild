@@ -59,6 +59,8 @@ pub enum Access {
 	OrganizationAdmin,
 	/// A service account that the deployment lets ask about people.
 	Picker,
+	/// A service account that the deployment accepts spend from.
+	Reporter,
 }
 
 pub enum Output {
@@ -375,6 +377,18 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("For costs over time. How much room a limit has is in `getPeriodUse`. A runtime needs the `workspace_read` scope.")
 	.query(of::<UsageQuery>)
 	.ok(of::<UsageReport>),
+	op(
+		"reportSpend",
+		Post,
+		"/v1/workspaces/{workspace_id}/spend-reports",
+		WORKSPACES,
+		A::Reporter,
+		R::Natural,
+		"Report what a run or an answer of someone else cost",
+	)
+	.notes("For a service that calls the model for the agent and so knows the price. It also counts after the run has ended. The answer is `not_found` unless the run or ask names you as its `spend_reporter` and `payer` owns the agent.")
+	.body(of::<ReportSpend>)
+	.ok(of::<SpendReported>),
 	op(
 		"getTeam",
 		Get,

@@ -288,7 +288,7 @@ async fn the_coordinator_hears_how_whole_goals_go_and_of_every_stop() -> Outcome
 		delivery: Delivery::Stream,
 	};
 	let runtime = person.create_runtime(&wanted, &random()).await?.runtime;
-	let scopes = PutConnection { scopes: vec![Scope::AgentsManage, Scope::WorkPerform] };
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
 	person.put_connection(id, &runtime.id, &scopes).await?;
 	let wanted = PutAgent {
 		name: "Coordinator".into(),

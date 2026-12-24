@@ -168,14 +168,30 @@ pub struct Connection {
 	/// When a stream was last seen open, or a push last succeeded.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub last_seen_at: Option<Timestamp>,
+	/// The service that reports what runs of this runtime cost. Without it, the runtime does that itself.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub spend_reporter: Option<String>,
 	pub created_at: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = only_null("spend_reporter"))]
 pub struct PutConnection {
 	#[schemars(length(min = 1, max = 4))]
 	pub scopes: Vec<Scope>,
+	/// The NyxID subject of a service that this installation accepts spend from. Null for none. Without this
+	/// field, it stays as it is. A run keeps the one that it was claimed with.
+	#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 200))]
+	pub spend_reporter: Option<Option<String>>,
+}
+
+impl PutConnection {
+	/// Leaves the service that reports the spend as it is.
+	pub fn new(scopes: Vec<Scope>) -> Self {
+		Self { scopes, spend_reporter: None }
+	}
 }
 
 /// Moves the acknowledged position. Moving it back replays events. Moving it forward skips them.

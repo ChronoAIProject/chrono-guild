@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 
 use crate::{
 	agreement::Members,
+	bills::Bill,
 	costs::Costly,
 	keys::{Sealed, data_key},
 	meters::MeterDoc,
@@ -375,6 +376,9 @@ pub struct RunDoc {
 	/// Until its cost is known.
 	#[serde(default)]
 	pub counted: Option<Counted>,
+	/// Who reports its spend. The holder does if this is empty.
+	#[serde(default)]
+	pub bills: Vec<Bill>,
 	pub lease_seconds: Option<u32>,
 	/// The outage for which it got one more lease since its last heartbeat.
 	#[serde(default)]
@@ -406,6 +410,9 @@ pub struct AskDoc {
 	/// Until the cost of the answer is known.
 	#[serde(default)]
 	pub counted: Option<Counted>,
+	/// Who reports what the answer costs, for everyone who was asked.
+	#[serde(default)]
+	pub bills: Vec<Bill>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
