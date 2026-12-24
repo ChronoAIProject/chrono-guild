@@ -43,6 +43,15 @@ pub enum StopReason {
 	WorkspacesPerOwner,
 	/// A person owns as many active private runtimes as the deployment allows.
 	RuntimesPerPerson,
+	/// The workspace has as many agents as the deployment allows. Archived ones do not count. Like the next
+	/// three, it refuses one more, also an archived one that comes back, and stops no work.
+	AgentsPerWorkspace,
+	/// The same for people in the workspace. Whoever left does not count.
+	MembersPerWorkspace,
+	/// The same for departments.
+	DepartmentsPerWorkspace,
+	/// The same for projects.
+	ProjectsPerWorkspace,
 	/// The workspace started as many runs in 24 hours as the deployment allows any workspace. Nobody in the
 	/// workspace can raise it.
 	RunsPerDay,

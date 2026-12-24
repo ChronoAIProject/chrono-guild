@@ -398,6 +398,26 @@
         },
         {
           "type": "string",
+          "const": "agents_per_workspace",
+          "description": "The workspace has as many agents as the deployment allows. Archived ones do not count. Like the next\nthree, it refuses one more, also an archived one that comes back, and stops no work."
+        },
+        {
+          "type": "string",
+          "const": "members_per_workspace",
+          "description": "The same for people in the workspace. Whoever left does not count."
+        },
+        {
+          "type": "string",
+          "const": "departments_per_workspace",
+          "description": "The same for departments."
+        },
+        {
+          "type": "string",
+          "const": "projects_per_workspace",
+          "description": "The same for projects."
+        },
+        {
+          "type": "string",
           "const": "runs_per_day",
           "description": "The workspace started as many runs in 24 hours as the deployment allows any workspace. Nobody in the\nworkspace can raise it."
         },

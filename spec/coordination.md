@@ -162,6 +162,14 @@ A report is never refused because of a limit. A finished result that goes over a
 
 The deployment also limits how many active workspaces an owner has and how many active private runtimes a person has. One more gets `409 limit_reached` with `workspaces_per_owner` or `runtimes_per_person`. The same is true for making one active again. Archive another first, then send the request with a new key.
 
+A workspace has room for so many agents, members, departments and projects. One more gets `409 limit_reached` with `agents_per_workspace`, `members_per_workspace`, `departments_per_workspace` or `projects_per_workspace`, and nothing is stored.
+
+- **What counts is what is in use.** A paused agent counts. An archived agent, department or project does not, and neither does a member who was removed. Their records stay, because the history names them. If they counted, a workspace that is full once could never add anything again.
+- **To come back needs room**, as a new one does.
+- **Every way in counts.** That is `putMember`, `acceptInvitation`, and the first request of someone in the organization that owns the workspace. An invitation that is refused for this reason stays good.
+- **`recoverWorkspace` always works**, so that a full workspace cannot lock out its organization.
+- **What is there goes on.** A workspace over the limit, for example after the deployment lowered it, keeps everything and can change it. It can add one when it is below the limit.
+
 Spend is what runtimes report, or the [service that a connection names](security.md#who-reports-what-work-cost). Guild does not measure it and cannot stop a model call. Whoever reports late lets a run go over by what was not reported. NyxID's own credit limits remain the protection against real cost.
 
 ## What was used

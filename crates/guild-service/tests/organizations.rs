@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use guild_client::{
 	Client,
-	contract::{common::*, error::ErrorCode, inbox::InboxQuery, operation::EventQuery, org::*, runtime::*, work::*},
+	contract::{
+		ask::StopReason, common::*, error::ErrorCode, inbox::InboxQuery, operation::EventQuery, org::*, runtime::*,
+		work::*,
+	},
 };
 use serde_json::json;
 use support::{nyxid::NyxId, *};
@@ -721,5 +724,37 @@ async fn a_runtime_from_outside_learns_and_writes_nothing() -> Outcome {
 	let request = request.body(serde_json::to_string(&member(Role::Owner))?);
 	assert_eq!(request.send().await?.status(), 404);
 	assert_eq!(audit().await?.items.len(), before);
+	setup.clean().await
+}
+
+/// Whoever belongs to the organization enters with their first request, so that one is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_workspace_lets_nobody_in_but_an_admin_can_still_recover_it() -> Outcome {
+	let mut setup = Setup::new(1).await?;
+	let id = setup.workspace.id.clone();
+	// Ann and Bob are in.
+	setup.guild.settings.push(("GUILD_MAX_MEMBERS_PER_WORKSPACE", "2".into()));
+	setup.guild.replicas[0].kill().await;
+	setup.guild.add().await?;
+	let url = setup.guild.replicas[1].url.clone();
+	let person = |name: &str| client(&url, &setup.nyxid.person(name));
+	person("bob").get_workspace(&id).await?;
+	let full = |outcome: Result<Workspace, guild_client::Error>| match outcome {
+		Err(guild_client::Error::Refused(refusal)) => {
+			let said = (refusal.problem.code, refusal.problem.limit);
+			assert_eq!(said, (ErrorCode::LimitReached, Some(StopReason::MembersPerWorkspace)));
+		}
+		other => panic!("{other:?}"),
+	};
+	full(person("vic").get_workspace(&id).await);
+	assert_eq!(code(person("eve").get_workspace(&id).await), Some(ErrorCode::NotFound), "she learns nothing");
+
+	setup.nyxid.set_role(ORG, "zoe", Some("admin"));
+	full(person("zoe").get_workspace(&id).await);
+	assert_eq!(person("zoe").recover_workspace(&id).await?.role, Role::Owner);
+	person("ann").remove_member(&id, "bob").await?;
+	full(person("vic").get_workspace(&id).await);
+	person("zoe").remove_member(&id, "ann").await?;
+	person("vic").get_workspace(&id).await?;
 	setup.clean().await
 }

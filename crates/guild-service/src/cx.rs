@@ -7,6 +7,7 @@ use std::{
 
 use axum::{body::Bytes, http::HeaderMap};
 use guild_contract::{
+	ask::StopReason,
 	common::*,
 	error::ErrorCode,
 	event::*,
@@ -522,6 +523,7 @@ impl<'a> Cx<'a> {
 		if self.standing(&workspace.owner, subject)?.and_then(highest).is_none() {
 			return Ok(None);
 		}
+		self.room_here::<MemberDoc>(StopReason::MembersPerWorkspace).await?;
 		let member = Member {
 			id: self.id(),
 			revision: Revision(1),

@@ -141,7 +141,7 @@ Guild moves nothing to someone else because of a lowered role. Work and question
 | `members`, the default for a new workspace | Everyone in the organization, with any request. They are stored as `member`, and the ceiling makes a viewer a `viewer`. A higher role needs an admin of the workspace |
 | `invite_only` | Whom an admin adds with `putMember`. A workspace without the field is `invite_only` |
 
-`putMember` refuses someone who has no role in the organization, and a role above their ceiling. Whoever an admin removed stays out until an admin adds them again.
+`putMember` refuses someone who has no role in the organization, and a role above their ceiling. Whoever an admin removed stays out until an admin adds them again. If the workspace has [as many members as it may](coordination.md#limits), someone new gets `limit_reached` for any request until an admin removes someone.
 
 **When nobody can answer for it.** With `recoverWorkspace`, an admin of the organization becomes an owner at any time, also after an admin of the workspace removed them. If the escalation contact can no longer work there, the caller takes its place and gets its open questions. It writes an audit record.
 

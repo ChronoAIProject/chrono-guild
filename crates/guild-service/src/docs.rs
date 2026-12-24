@@ -37,7 +37,10 @@ use crate::{
 /// number of that kind, and the service writes the older documents again.
 pub const INDEX_VERSION: &str = "v";
 pub const WORKSPACES_VERSION: i64 = 2;
-pub const MEMBERS_VERSION: i64 = 2;
+pub const MEMBERS_VERSION: i64 = 3;
+pub const AGENTS_VERSION: i64 = 1;
+pub const DEPARTMENTS_VERSION: i64 = 1;
+pub const PROJECTS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 2;
 pub const ITEMS_VERSION: i64 = 4;
 /// Before work was found by its labels.
@@ -803,6 +806,7 @@ docs! {
 		"id" => [d.member.id.as_str()],
 		"subject" => d.member.active.then_some(d.member.subject.as_str()),
 		"person" => [d.member.subject.as_str()],
+		"active" => d.member.active.then_some(d.workspace_id.as_str()),
 		"v" => [MEMBERS_VERSION]
 	];
 	InvitationDoc "invitations" together, |d| within(&d.workspace_id, &d.invitation.id), [
@@ -830,11 +834,15 @@ docs! {
 		"runtime" => [within(&d.workspace_id, &d.agent.runtime_id)],
 		"external" => [within(&d.workspace_id, format_args!("{}/{}", d.agent.runtime_id, d.agent.external_id))],
 		"key" => d.agent.key_ids.iter().map(|id| within(&d.workspace_id, id)),
-		"owner" => match &d.agent.owner { AgentOwner::Member(id) => Some(id.as_str()), AgentOwner::Workspace => None }
+		"owner" => match &d.agent.owner { AgentOwner::Member(id) => Some(id.as_str()), AgentOwner::Workspace => None },
+		"active" => (d.agent.state != AgentState::Archived).then_some(d.workspace_id.as_str()),
+		"v" => [AGENTS_VERSION]
 	];
 	DepartmentDoc "departments" together, |d| within(&d.workspace_id, &d.department.id), [
 		"workspace" => [d.workspace_id.as_str()],
-		"member" => d.department.members.iter().map(party_id).collect::<Vec<_>>()
+		"member" => d.department.members.iter().map(party_id).collect::<Vec<_>>(),
+		"active" => (d.department.state == Lifecycle::Active).then_some(d.workspace_id.as_str()),
+		"v" => [DEPARTMENTS_VERSION]
 	];
 	MeterDoc "meters" together, |d| within(&d.workspace_id, &d.of), [
 		"sweep" => d.sweep.is_some().then_some(1),
@@ -863,7 +871,9 @@ docs! {
 		"expires" => [Scalar::Time(d.received_ms + FIRING_MS)]
 	];
 	ProjectDoc "projects" together, |d| within(&d.workspace_id, &d.project.id), [
-		"workspace" => [d.workspace_id.as_str()]
+		"workspace" => [d.workspace_id.as_str()],
+		"active" => (d.project.state == Lifecycle::Active).then_some(d.workspace_id.as_str()),
+		"v" => [PROJECTS_VERSION]
 	];
 	ItemDoc "work_items" together, |d| within(&d.item.workspace_id, &d.item.id), [
 		"workspace" => [d.item.workspace_id.as_str()],

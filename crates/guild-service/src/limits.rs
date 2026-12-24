@@ -34,6 +34,13 @@ pub struct Limits {
 	pub workspaces_per_organization: u32,
 	/// Active private runtimes that a person owns.
 	pub runtimes_per_person: u32,
+	/// Agents of a workspace that are not archived.
+	pub agents_per_workspace: u32,
+	/// People who are in a workspace.
+	pub members_per_workspace: u32,
+	/// Active ones.
+	pub departments_per_workspace: u32,
+	pub projects_per_workspace: u32,
 	/// What any workspace may do in 24 hours, whatever its own limits say.
 	pub runs_per_day: u32,
 	/// In whole units of the workspace's `spend_unit`.
@@ -49,6 +56,10 @@ pub const DEFAULTS: Limits = Limits {
 	workspaces_per_person: 20,
 	workspaces_per_organization: 100,
 	runtimes_per_person: 50,
+	agents_per_workspace: 1_000,
+	members_per_workspace: 1_000,
+	departments_per_workspace: 200,
+	projects_per_workspace: 1_000,
 	runs_per_day: 5_000,
 	spend_per_day: 1_000,
 };
@@ -90,6 +101,27 @@ impl Cx<'_> {
 			_ => "active private runtimes that this person may have",
 		};
 		Err(Fault::Refused(at_limit(&format!("These are all {most} {why}. Archive one first."), limit)))
+	}
+
+	/// Refuses one more if the loaded workspace has as many as it may. Two that come at once cannot both take
+	/// the last place, because whoever stores one also writes the workspace.
+	pub async fn room_here<D: Doc>(&mut self, limit: StopReason) -> Result<(), Fault> {
+		const { assert!(D::TOGETHER) };
+		let limits = &self.app.limits;
+		let (most, what, how) = match limit {
+			StopReason::AgentsPerWorkspace => (limits.agents_per_workspace, "agents", "Archive one"),
+			StopReason::MembersPerWorkspace => (limits.members_per_workspace, "members", "Remove one"),
+			StopReason::DepartmentsPerWorkspace => {
+				(limits.departments_per_workspace, "active departments", "Archive one")
+			}
+			_ => (limits.projects_per_workspace, "active projects", "Archive one"),
+		};
+		let here = Query::default().is("active", self.workspace_id().as_str());
+		if self.tx.count::<D>(here).await? < u64::from(most) {
+			return Ok(());
+		}
+		let why = format!("These are all {most} {what} that this workspace may have. {how} first.");
+		Err(Fault::Refused(at_limit(&why, limit)))
 	}
 }
 
@@ -168,6 +200,10 @@ mod tests {
 			("WORKSPACES_PER_PERSON", DEFAULTS.workspaces_per_person),
 			("WORKSPACES_PER_ORGANIZATION", DEFAULTS.workspaces_per_organization),
 			("RUNTIMES_PER_PERSON", DEFAULTS.runtimes_per_person),
+			("AGENTS_PER_WORKSPACE", DEFAULTS.agents_per_workspace),
+			("MEMBERS_PER_WORKSPACE", DEFAULTS.members_per_workspace),
+			("DEPARTMENTS_PER_WORKSPACE", DEFAULTS.departments_per_workspace),
+			("PROJECTS_PER_WORKSPACE", DEFAULTS.projects_per_workspace),
 			("RUNS_PER_DAY", DEFAULTS.runs_per_day),
 			("SPEND_PER_DAY", DEFAULTS.spend_per_day),
 		] {

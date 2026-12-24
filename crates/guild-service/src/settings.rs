@@ -80,8 +80,8 @@ struct LimitSettings {
 	total_rate_per_second: u32,
 	#[arg(long, env = "GUILD_TOTAL_RATE_BURST", default_value_t = DEFAULTS.deployment.burst)]
 	total_rate_burst: u32,
-	/// Active workspaces that one person owns. The mock has no such limit unless this is set, and none on
-	/// runtimes.
+	/// Active workspaces that one person owns. The mock has none of the limits on what people keep unless
+	/// they are set.
 	#[arg(long, env = "GUILD_MAX_WORKSPACES_PER_PERSON")]
 	max_workspaces_per_person: Option<u32>,
 	#[arg(long, env = "GUILD_MAX_WORKSPACES_PER_ORGANIZATION")]
@@ -89,6 +89,18 @@ struct LimitSettings {
 	/// Active private runtimes that one person owns.
 	#[arg(long, env = "GUILD_MAX_RUNTIMES_PER_PERSON")]
 	max_runtimes_per_person: Option<u32>,
+	/// Agents of one workspace that are not archived.
+	#[arg(long, env = "GUILD_MAX_AGENTS_PER_WORKSPACE")]
+	max_agents_per_workspace: Option<u32>,
+	/// People in one workspace.
+	#[arg(long, env = "GUILD_MAX_MEMBERS_PER_WORKSPACE")]
+	max_members_per_workspace: Option<u32>,
+	/// Active departments of one workspace.
+	#[arg(long, env = "GUILD_MAX_DEPARTMENTS_PER_WORKSPACE")]
+	max_departments_per_workspace: Option<u32>,
+	/// Active projects of one workspace.
+	#[arg(long, env = "GUILD_MAX_PROJECTS_PER_WORKSPACE")]
+	max_projects_per_workspace: Option<u32>,
 	/// Runs that any one workspace may start in 24 hours, whatever its own limits say.
 	#[arg(long, env = "GUILD_MAX_RUNS_PER_DAY", default_value_t = DEFAULTS.runs_per_day)]
 	max_runs_per_day: u32,
@@ -112,6 +124,10 @@ impl LimitSettings {
 				.max_workspaces_per_organization
 				.unwrap_or(usual.workspaces_per_organization),
 			runtimes_per_person: self.max_runtimes_per_person.unwrap_or(usual.runtimes_per_person),
+			agents_per_workspace: self.max_agents_per_workspace.unwrap_or(usual.agents_per_workspace),
+			members_per_workspace: self.max_members_per_workspace.unwrap_or(usual.members_per_workspace),
+			departments_per_workspace: self.max_departments_per_workspace.unwrap_or(usual.departments_per_workspace),
+			projects_per_workspace: self.max_projects_per_workspace.unwrap_or(usual.projects_per_workspace),
 			runs_per_day: self.max_runs_per_day,
 			spend_per_day: self.max_spend_per_day,
 		}
@@ -509,6 +525,10 @@ impl Shared {
 			workspaces_per_person: u32::MAX,
 			workspaces_per_organization: u32::MAX,
 			runtimes_per_person: u32::MAX,
+			agents_per_workspace: u32::MAX,
+			members_per_workspace: u32::MAX,
+			departments_per_workspace: u32::MAX,
+			projects_per_workspace: u32::MAX,
 			..DEFAULTS
 		};
 		app.limits = self.limits.limits(&endless);

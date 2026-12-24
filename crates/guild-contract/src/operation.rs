@@ -417,7 +417,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner`.")
 	.body(of::<PutMember>)
 	.ok(of::<Member>)
-	.errors(&[E::InvalidState]),
+	.errors(&[E::LimitReached, E::InvalidState]),
 	op(
 		"removeMember",
 		Delete,
@@ -491,7 +491,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.person()
 	.body(of::<InvitationToken>)
 	.ok(of::<Member>)
-	.errors(&[E::AlreadyExists]),
+	.errors(&[E::LimitReached, E::AlreadyExists]),
 	op("listAudit", Get, "/v1/workspaces/{workspace_id}/audit", WORKSPACES, A::Admin, R::Safe, "List audit records, newest first")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<AuditRecord>>),
@@ -502,7 +502,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.person()
 		.body(of::<CreateDepartment>)
 		.created(of::<Department>)
-		.errors(&[E::AlreadyExists, E::InvalidState]),
+		.errors(&[E::LimitReached, E::AlreadyExists, E::InvalidState]),
 	op(
 		"getDepartment",
 		Get,
@@ -526,14 +526,14 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("An archived department takes no new work, and only `state` can bring it back. Runs go on. Work queued for it waits for a decision.")
 	.body(of::<UpdateDepartment>)
 	.ok(of::<Department>)
-	.errors(&[E::AlreadyExists, E::InvalidState]),
+	.errors(&[E::LimitReached, E::AlreadyExists, E::InvalidState]),
 	op("listProjects", Get, "/v1/workspaces/{workspace_id}/projects", PROJECTS, A::Directory, R::Safe, "List projects")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Project>>),
 	op("createProject", Post, "/v1/workspaces/{workspace_id}/projects", PROJECTS, A::Member, R::Key, "Create a project")
 		.body(of::<CreateProject>)
 		.created(of::<Project>)
-		.errors(&[E::AlreadyExists, E::InvalidState]),
+		.errors(&[E::LimitReached, E::AlreadyExists, E::InvalidState]),
 	op("getProject", Get, "/v1/workspaces/{workspace_id}/projects/{project_id}", PROJECTS, A::Directory, R::Safe, "Read a project")
 		.ok(of::<Project>),
 	op(
@@ -547,7 +547,7 @@ pub const OPERATIONS: &[Operation] = &[
 	)
 	.body(of::<UpdateProject>)
 	.ok(of::<Project>)
-	.errors(&[E::AlreadyExists, E::InvalidState]),
+	.errors(&[E::LimitReached, E::AlreadyExists, E::InvalidState]),
 	op("listRuntimes", Get, "/v1/runtimes", RUNTIMES, A::Subject, R::Safe, "List runtimes the caller owns or may connect")
 		.notes("These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id.")
 		.query(of::<PageQuery>)
@@ -661,7 +661,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history.")
 	.body(of::<PutAgent>)
 	.ok(of::<Agent>)
-	.errors(&[E::InvalidState]),
+	.errors(&[E::LimitReached, E::InvalidState]),
 	op(
 		"updateAgent",
 		Patch,

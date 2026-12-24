@@ -1241,7 +1241,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`invalid_state`"
+            "description": "`invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -1738,7 +1738,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -2004,7 +2004,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -2200,7 +2200,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -2398,7 +2398,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -2602,7 +2602,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -3943,7 +3943,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`invalid_state`"
+            "description": "`invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -10709,6 +10709,26 @@
             "type": "string",
             "const": "runtimes_per_person",
             "description": "A person owns as many active private runtimes as the deployment allows."
+          },
+          {
+            "type": "string",
+            "const": "agents_per_workspace",
+            "description": "The workspace has as many agents as the deployment allows. Archived ones do not count. Like the next\nthree, it refuses one more, also an archived one that comes back, and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "members_per_workspace",
+            "description": "The same for people in the workspace. Whoever left does not count."
+          },
+          {
+            "type": "string",
+            "const": "departments_per_workspace",
+            "description": "The same for departments."
+          },
+          {
+            "type": "string",
+            "const": "projects_per_workspace",
+            "description": "The same for projects."
           },
           {
             "type": "string",

@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use guild_contract::{common::*, error::ErrorCode, event::*, ids::*, lifecycle::Status, org::*, runtime::*};
+use guild_contract::{
+	ask::StopReason, common::*, error::ErrorCode, event::*, ids::*, lifecycle::Status, org::*, runtime::*,
+};
 
 use crate::{
 	cx::{Cx, Reply, Who},
@@ -335,6 +337,7 @@ pub async fn create_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.open_workspace()?;
 	cx.free_name::<DepartmentDoc>(&wanted.name, "department").await?;
 	let members = cx.crew(&wanted.leader, wanted.members, None).await?;
+	cx.room_here::<DepartmentDoc>(StopReason::DepartmentsPerWorkspace).await?;
 	let department = Department {
 		id: cx.id(),
 		revision: Revision(1),
@@ -379,6 +382,9 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		});
 	}
 	let fields = take!(wanted into old, name description instructions leader members routing max_concurrent_runs limits state extensions);
+	if fields.contains(&"state") && old.state == Lifecycle::Active {
+		cx.room_here::<DepartmentDoc>(StopReason::DepartmentsPerWorkspace).await?;
+	}
 	if !fields.is_empty() {
 		old.revision = next(old.revision);
 		old.updated_at = cx.time();
@@ -430,6 +436,7 @@ pub async fn create_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.present(lead, "/lead/id").await?;
 	}
 	clean_resources(&wanted.resources)?;
+	cx.room_here::<ProjectDoc>(StopReason::ProjectsPerWorkspace).await?;
 	let project = Project {
 		id: cx.id(),
 		revision: Revision(1),
@@ -462,6 +469,9 @@ pub async fn update_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	clean_resources(wanted.resources.as_deref().unwrap_or_default())?;
 	let fields = take!(wanted into old, name description lead resources state extensions);
+	if fields.contains(&"state") && old.state == Lifecycle::Active {
+		cx.room_here::<ProjectDoc>(StopReason::ProjectsPerWorkspace).await?;
+	}
 	if !fields.is_empty() {
 		old.revision = next(old.revision);
 		old.updated_at = cx.time();

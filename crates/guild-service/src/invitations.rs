@@ -1,7 +1,7 @@
 //! Links that let a person join a workspace. A link that is used, revoked or useless is deleted.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use guild_contract::{common::*, error::ErrorCode, ids::*, org::*};
+use guild_contract::{ask::StopReason, common::*, error::ErrorCode, ids::*, org::*};
 
 use crate::{
 	cx::{Cx, Reply},
@@ -183,6 +183,7 @@ pub async fn accept_invitation(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if cx.role_ceiling(&caller.subject)?.is_none_or(|most| most < role) {
 		return Err(forbidden("Your role in the organization does not allow this role here. Ask for another link."));
 	}
+	cx.room_here::<MemberDoc>(StopReason::MembersPerWorkspace).await?;
 	cx.tx.delete::<InvitationDoc>(&link.key());
 	let known = existing.as_ref().map(|doc| doc.member.display_name.clone());
 	let display_name = caller.name.clone().or(known).unwrap_or_else(|| caller.subject.clone());

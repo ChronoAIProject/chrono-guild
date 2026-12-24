@@ -341,7 +341,8 @@ fn access_of(owner: &Owner, wanted: Option<OrganizationAccess>) -> Result<Option
 	Ok(wanted)
 }
 
-/// Someone who answers for the organization becomes an owner, whatever happened to the others.
+/// Someone who answers for the organization becomes an owner, whatever happened to the others and however many
+/// members there are.
 pub async fn recover_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.load_workspace(cx.segment("workspace_id")).await?;
 	let subject = cx.call().caller.subject.clone();
@@ -494,6 +495,9 @@ pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		&& (doc.member.role, &doc.member.display_name) == (wanted.role, &wanted.display_name)
 	{
 		return Reply::json(200, &doc.member);
+	}
+	if held.is_none() {
+		cx.room_here::<MemberDoc>(StopReason::MembersPerWorkspace).await?;
 	}
 	let member = seat(cx, existing, subject, wanted).await?;
 	end_beyond(cx, &member).await?;
@@ -913,6 +917,9 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(refuse(ErrorCode::InvalidState, "The agent is being erased. Later, this registers a new one."));
 	}
 	let state = wanted.state.unwrap_or(AgentState::Active);
+	if state != AgentState::Archived && old.as_ref().is_none_or(|d| d.agent.state == AgentState::Archived) {
+		cx.room_here::<AgentDoc>(StopReason::AgentsPerWorkspace).await?;
+	}
 	let mut agent = Agent {
 		id: old.as_ref().map_or_else(|| cx.id(), |d| d.agent.id.clone()),
 		revision: old.as_ref().map_or(first(), |d| d.agent.revision),
