@@ -2,8 +2,6 @@
 !Cargo.toml
 !Cargo.lock
 !crates
-# The image has no runner, and a library that only the runner uses takes long to fetch.
-crates/guild-runner
 !LICENSE
 !spec/openapi.json
 !web

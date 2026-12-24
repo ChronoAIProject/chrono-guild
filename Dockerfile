@@ -8,16 +8,12 @@ RUN apt-get update \
 	&& rustup target add x86_64-unknown-linux-gnu
 WORKDIR /src
 # Keep compiled dependencies in a layer that BuildKit can export to the CI cache.
-# The runner is not in the context, so its packages leave the lock file. Nothing new may come into it.
 COPY --parents Cargo.toml Cargo.lock crates/*/Cargo.toml ./
 ENV CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu
 RUN set -eu; \
 	for crate in crates/*; do mkdir "$crate/src"; touch "$crate/src/lib.rs"; done; \
 	mkdir -p crates/guild-contract/src/bin crates/guild-contract/tests; \
 	touch crates/guild-contract/src/bin/spec.rs crates/guild-contract/tests/contract.rs crates/guild-service/src/main.rs; \
-	cp Cargo.lock whole.lock; \
-	cargo update --quiet --workspace; \
-	if grep '^checksum' Cargo.lock | grep -vxFf whole.lock; then exit 1; fi; \
 	cargo build --release --locked -p guild-service --no-default-features --lib; \
 	cargo clean --release -p guild-service -p guild-contract -p guild-rules -p guild-valkey; \
 	rm -rf crates
