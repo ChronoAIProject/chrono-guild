@@ -23,6 +23,18 @@ def end_of_block(text, start):
     sys.exit("a proof block has no end")
 
 
+def without_blocks(text, opening, file):
+    """The text without the blocks that only Verus sees, and what is in them."""
+    blocks = []
+    while found := re.search(opening, text):
+        end = end_of_block(text, found.end() - 1)
+        blocks.append(text[found.end() : end - 1])
+        text = text[: found.start()] + text[end:]
+        if skip := re.search(SKIP, blocks[-1]):
+            sys.exit(f"{file}: forbidden in a proof: {skip[0]}")
+    return text, blocks
+
+
 def functions(file, module):
     """The names in this file as Verus reports them: those that the service runs, and the proofs."""
     text = re.sub(r"//.*", "", file.read_text())
@@ -30,19 +42,15 @@ def functions(file, module):
         sys.exit(f"{file}: a text could hide a brace from this check")
     # Only the prelude, the contracts and the proofs may differ between Cargo and Verus.
     text = text.replace("#[cfg(verus_only)]\nuse vstd::prelude::*;", "")
+    # Steps of a proof inside a function. They cannot change what the function does.
+    text, steps = without_blocks(text, r"#\[cfg\(verus_only\)\]\s+proof! \{", file)
+    text, blocks = without_blocks(text, r"#\[cfg\(verus_only\)\]\nverus! \{", file)
     proofs = []
-    opening = "#[cfg(verus_only)]\nverus! {"
-    while opening in text:
-        start = text.index(opening)
-        end = end_of_block(text, start + len(opening) - 1)
-        block = text[start + len(opening) : end - 1]
-        if skip := re.search(SKIP, block):
-            sys.exit(f"{file}: forbidden in a proof: {skip[0]}")
+    for block in blocks + steps:
         proofs += re.findall(r"\bproof\s+fn\s+(\w+)", block)
         # Cargo never sees this block, so a function in it would be proved and not used.
         if len(re.findall(FUNCTION, block)) != len(re.findall(r"\b(?:spec|proof)\s+fn\s+\w+", block)):
             sys.exit(f"{file}: a function that runs belongs outside the proofs")
-        text = text[:start] + text[end:]
     rules = []
     before = 0
     for found in re.finditer(FUNCTION, text):
@@ -55,6 +63,9 @@ def functions(file, module):
     text = text.replace("#[cfg_attr(verus_only, verus_verify)]", "")
     text = re.sub(r"#\[cfg_attr\(verus_only, verus_verify\(dual_spec\(\w+\)\)\)\]", "", text)
     text = text.replace("#[cfg_attr(verus_only, verus_spec(", "")
+    # Verus needs it for the promises about loops.
+    if not module:
+        text = text.replace("#![cfg_attr(verus_only, feature(proc_macro_hygiene))]", "")
     if skip := re.search(SKIP, text):
         sys.exit(f"{file}: forbidden in guild-rules: {skip[0]}")
     prefix = "::".join(["guild_rules", *module])

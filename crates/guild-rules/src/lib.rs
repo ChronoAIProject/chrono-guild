@@ -1,10 +1,15 @@
 //! Decisions made inside the service. Verus checks the contracts on these same functions.
 
+// For the promises about loops. Only Verus sees it.
+#![cfg_attr(verus_only, feature(proc_macro_hygiene))]
+
+mod meters;
 mod steps;
 
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+pub use meters::{Kind, PARTS, Part, add, next_room_at, room_at, used};
 pub use steps::{Cause, Status, Work, next, step};
 
 /// A working item cannot be claimed, even by a previous candidate.

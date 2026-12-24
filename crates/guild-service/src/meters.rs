@@ -14,7 +14,8 @@ use guild_contract::{
 	runtime::Scope as AgentScope,
 	work::*,
 };
-use serde::{Deserialize, Serialize};
+use guild_rules::{Kind, Part};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
 	cx::{Cx, Reply, Who},
@@ -24,17 +25,27 @@ use crate::{
 	work::passes,
 };
 
-/// A period is counted in so many parts. One counts until all of it is over, so that no window of
-/// `period_seconds` ever has more than the limit. Room can come back late by one part.
-const PARTS: i64 = 60;
-const SHORTEST_PART_MS: i64 = 1000;
 const DAY_MS: i64 = 86_400_000;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Part {
-	end_ms: i64,
-	runs: u64,
-	spend: u64,
+/// The parts as they are stored.
+mod stored {
+	use super::*;
+
+	#[derive(Serialize, Deserialize)]
+	struct Fields {
+		end_ms: i64,
+		runs: u64,
+		spend: u64,
+	}
+
+	pub fn serialize<S: Serializer>(parts: &[Part], to: S) -> Result<S::Ok, S::Error> {
+		to.collect_seq(parts.iter().map(|&Part { end_ms, runs, spend }| Fields { end_ms, runs, spend }))
+	}
+
+	pub fn deserialize<'a, D: Deserializer<'a>>(from: D) -> Result<Vec<Part>, D::Error> {
+		let parts = Vec::<Fields>::deserialize(from)?;
+		Ok(parts.into_iter().map(|Fields { end_ms, runs, spend }| Part { end_ms, runs, spend }).collect())
+	}
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -48,6 +59,7 @@ struct Told {
 pub struct MeterDoc {
 	pub workspace_id: WorkspaceId,
 	pub of: String,
+	#[serde(with = "stored")]
 	parts: Vec<Part>,
 	/// When people were last told, by the limit.
 	told: BTreeMap<String, Told>,
@@ -56,69 +68,34 @@ pub struct MeterDoc {
 	pub sweep: Option<String>,
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
-	Runs,
-	Spend,
-}
+const KINDS: [Kind; 2] = [Kind::Runs, Kind::Spend];
 
-impl Kind {
-	const ALL: [Self; 2] = [Self::Runs, Self::Spend];
-
-	fn reason(self, daily: bool) -> StopReason {
-		match (self, daily) {
-			(Self::Runs, false) => StopReason::RunsPerPeriod,
-			(Self::Spend, false) => StopReason::SpendPerPeriod,
-			(Self::Runs, true) => StopReason::RunsPerDay,
-			(Self::Spend, true) => StopReason::SpendPerDay,
-		}
-	}
-
-	fn of(self, part: &Part) -> u64 {
-		match self {
-			Self::Runs => part.runs,
-			Self::Spend => part.spend,
-		}
+fn reason(kind: Kind, daily: bool) -> StopReason {
+	match (kind, daily) {
+		(Kind::Runs, false) => StopReason::RunsPerPeriod,
+		(Kind::Spend, false) => StopReason::SpendPerPeriod,
+		(Kind::Runs, true) => StopReason::RunsPerDay,
+		(Kind::Spend, true) => StopReason::SpendPerDay,
 	}
 }
 
+/// The rules want the parts in order, which `add` keeps, and a period of more than nothing, which the contract does.
 impl MeterDoc {
 	fn used(&self, kind: Kind, now: i64, period: i64) -> u64 {
-		let recent = self.parts.iter().filter(|part| part.end_ms + period > now);
-		recent.map(|part| kind.of(part)).fold(0, u64::saturating_add)
+		guild_rules::used(&self.parts, kind, now, period)
 	}
 
-	/// When less than `most` is left, if that ever happens by waiting.
+	/// Only for a limit that is used up now.
 	fn room_at(&self, kind: Kind, most: u64, now: i64, period: i64) -> Option<i64> {
-		let counted = self.parts.iter().filter(|part| part.end_ms + period > now);
-		// The sum can be more than fits into 64 bits.
-		let mut left: u128 = counted.clone().map(|part| u128::from(kind.of(part))).sum();
-		for part in counted {
-			left -= u128::from(kind.of(part));
-			if left < u128::from(most) {
-				return Some(part.end_ms + period);
-			}
-		}
-		None
+		guild_rules::room_at(&self.parts, kind, most, now, period)
 	}
 
-	/// When the oldest of what counts now stops counting.
 	fn next_room_at(&self, kind: Kind, now: i64, period: i64) -> Option<i64> {
-		let mut counted = self.parts.iter().filter(|part| part.end_ms + period > now && kind.of(part) > 0);
-		counted.next().map(|part| part.end_ms + period)
+		guild_rules::next_room_at(&self.parts, kind, now, period)
 	}
 
-	/// The clocks of replicas differ a little, so a part can begin in the future. It counts all the same.
 	fn add(&mut self, runs: u64, spend: u64, now: i64, period: i64) {
-		self.parts.retain(|part| part.end_ms + period > now);
-		if self.parts.last().is_none_or(|part| part.end_ms <= now) {
-			let end_ms = now + (period / PARTS).max(SHORTEST_PART_MS);
-			self.parts.push(Part { end_ms, runs: 0, spend: 0 });
-		}
-		if let Some(part) = self.parts.last_mut() {
-			part.runs = part.runs.saturating_add(runs);
-			part.spend = part.spend.saturating_add(spend);
-		}
+		self.parts = guild_rules::add(&self.parts, runs, spend, now, period);
 	}
 }
 
@@ -157,7 +134,7 @@ impl Scope {
 
 	/// Twice as much if a person let this work item go on past the stop.
 	fn most_for(&self, kind: Kind, doc: &ItemDoc) -> Option<u64> {
-		let past = if self.daily { 0 } else { passes(doc, kind.reason(false)) };
+		let past = if self.daily { 0 } else { passes(doc, reason(kind, false)) };
 		self.most(kind).map(|most| most.saturating_mul(1 + u64::from(past)))
 	}
 }
@@ -200,9 +177,9 @@ pub async fn get_period_use(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	for scope in scopes {
 		let meter = cx.meter(&scope.key).await?;
 		let period = scope.period_ms;
-		for kind in Kind::ALL {
+		for kind in KINDS {
 			let Some(most) = scope.most(kind) else { continue };
-			let (reason, used) = (kind.reason(scope.daily), meter.used(kind, now, period));
+			let (reason, used) = (reason(kind, scope.daily), meter.used(kind, now, period));
 			let stop = (used >= most).then(|| UsedUp { reason, until_ms: meter.room_at(kind, most, now, period) });
 			limits.push(PeriodLimit {
 				reason,
@@ -310,15 +287,15 @@ impl Cx<'_> {
 		for scope in self.scopes(item).await? {
 			let period = scope.period_ms;
 			let mut meter = self.meter(&scope.key).await?.clone();
-			let before = Kind::ALL.map(|kind| meter.used(kind, now, period));
+			let before = KINDS.map(|kind| meter.used(kind, now, period));
 			meter.add(runs, spend, now, period);
-			for (kind, before) in Kind::ALL.into_iter().zip(before) {
+			for (kind, before) in KINDS.into_iter().zip(before) {
 				let Some(most) = scope.most(kind) else { continue };
 				if before >= most || meter.used(kind, now, period) < most {
 					continue;
 				}
 				meter.sweep = Some(String::new());
-				let name = word(kind.reason(scope.daily));
+				let name = word(reason(kind, scope.daily));
 				// Room comes back in parts, and people hear of it once for each period.
 				if meter.told.get(&name).is_some_and(|told| told.most == most && told.at_ms + period > now) {
 					continue;
@@ -326,7 +303,7 @@ impl Cx<'_> {
 				meter.told.insert(name, Told { most, at_ms: now });
 				let resets_at = meter.room_at(kind, most, now, period).map(|at| self.after_ms(at - now));
 				let body = LimitUsedUp {
-					reason: kind.reason(scope.daily),
+					reason: reason(kind, scope.daily),
 					department_id: scope.department_id.clone(),
 					root_id: scope.item.as_ref().map(|item| item.root_id.clone()),
 					resets_at,
@@ -359,7 +336,7 @@ impl Cx<'_> {
 		for scope in self.scopes(doc.map(|doc| &*doc.item)).await? {
 			let meter = self.meter(&scope.key).await?;
 			let period = scope.period_ms;
-			for kind in Kind::ALL {
+			for kind in KINDS {
 				let Some(most) = doc.map_or_else(|| scope.most(kind), |doc| scope.most_for(kind, doc)) else {
 					continue;
 				};
@@ -367,7 +344,7 @@ impl Cx<'_> {
 					continue;
 				}
 				let until_ms = meter.room_at(kind, most, now, period);
-				let new = UsedUp { reason: kind.reason(scope.daily), until_ms };
+				let new = UsedUp { reason: reason(kind, scope.daily), until_ms };
 				if found.as_ref().is_none_or(|old| new.lasts_longer_than(old)) {
 					found = Some(new);
 				}
@@ -382,7 +359,7 @@ impl Cx<'_> {
 		for scope in self.scopes(Some(&doc.item)).await? {
 			let Some(most) = scope.most_for(Kind::Spend, doc) else { continue };
 			if self.meter(&scope.key).await?.used(Kind::Spend, now, scope.period_ms) >= most {
-				return Ok(Some(Kind::Spend.reason(scope.daily)));
+				return Ok(Some(reason(Kind::Spend, scope.daily)));
 			}
 		}
 		Ok(None)
@@ -420,7 +397,7 @@ mod tests {
 			assert!(window <= most as usize, "{window} runs from {start} on");
 		}
 		assert!(starts.len() >= 4 * most as usize, "room does not come back: {}", starts.len());
-		assert!(meter.parts.len() <= PARTS as usize + 1, "{} parts", meter.parts.len());
+		assert!(meter.parts.len() <= guild_rules::PARTS as usize + 1, "{} parts", meter.parts.len());
 	}
 
 	#[test]
@@ -428,6 +405,16 @@ mod tests {
 		let meter = meter();
 		assert_eq!(meter.used(Kind::Spend, 5, 60_000), 0);
 		assert_eq!(meter.room_at(Kind::Spend, 0, 5, 60_000), None);
+	}
+
+	#[test]
+	fn every_version_stores_the_parts_in_the_same_form() {
+		let mut old = serde_json::to_value(meter()).unwrap();
+		old["parts"] = serde_json::json!([{ "end_ms": 60_000, "runs": 2, "spend": 7 }]);
+		let mut read: MeterDoc = serde_json::from_value(old.clone()).unwrap();
+		assert_eq!(serde_json::to_value(&read).unwrap(), old);
+		read.add(1, 3, 59_000, 60_000);
+		assert_eq!(read.parts, [Part { end_ms: 60_000, runs: 3, spend: 10 }]);
 	}
 
 	#[test]

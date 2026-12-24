@@ -14,4 +14,4 @@ Each record says what was decided, why, and what would change it. All are accept
 10. [Keep held work going while MongoDB is away](0010-database-outage.md)
 11. [Seal the text of work](0011-seal-the-text-of-work.md)
 12. [Take spend from a trusted reporter](0012-spend-from-a-reporter.md)
-13. [Check the steps of work, claims and leases with Verus](0013-verus.md)
+13. [Check the steps of work, limits, claims and leases with Verus](0013-verus.md)

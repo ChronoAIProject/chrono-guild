@@ -1,6 +1,9 @@
 //! Check the boundaries in the ordinary Rust build.
 
-use guild_rules::{Cause, Status, Work, accepts_run, database_away, extra_lease_ms, may_claim, step};
+use guild_rules::{
+	Cause, Kind, Part, Status, Work, accepts_run, add, database_away, extra_lease_ms, may_claim, next_room_at, room_at,
+	step, used,
+};
 
 const NEW: Work = Work { status: Status::Queued, held: false, fence: 0 };
 
@@ -58,4 +61,26 @@ fn a_second_outage_needs_a_heartbeat() {
 	assert_eq!(extra_lease_ms(1000, 30, 30_999, true, false), None);
 	assert_eq!(extra_lease_ms(1000, 30, 30_999, true, true), Some(1));
 	assert_eq!(extra_lease_ms(1000, 30, 31_000, true, true), None);
+}
+
+#[test]
+fn a_part_counts_until_all_of_it_is_over() {
+	let parts = add(&[], 1, 10, 0, 60_000);
+	assert_eq!(parts, [Part { end_ms: 1_000, runs: 1, spend: 10 }]);
+	let parts = add(&parts, 1, 5, 999, 60_000);
+	assert_eq!(parts, [Part { end_ms: 1_000, runs: 2, spend: 15 }]);
+	let parts = add(&parts, 0, 5, 1_000, 60_000);
+	assert_eq!(parts.len(), 2);
+	assert_eq!((used(&parts, Kind::Runs, 60_999, 60_000), used(&parts, Kind::Runs, 61_000, 60_000)), (2, 0));
+	assert_eq!(add(&parts, 1, 0, 61_000, 60_000).len(), 2, "the first part is gone");
+}
+
+#[test]
+fn room_comes_back_with_the_part_that_makes_the_difference() {
+	let parts = add(&add(&[], 1, 10, 0, 60_000), 1, 5, 5_000, 60_000);
+	assert_eq!(room_at(&parts, Kind::Spend, 15, 5_000, 60_000), Some(61_000));
+	assert_eq!(room_at(&parts, Kind::Spend, 5, 5_000, 60_000), Some(66_000));
+	assert_eq!(room_at(&parts, Kind::Spend, 0, 5_000, 60_000), None);
+	assert_eq!(next_room_at(&parts, Kind::Runs, 5_000, 60_000), Some(61_000));
+	assert_eq!(next_room_at(&parts, Kind::Runs, 66_000, 60_000), None);
 }

@@ -1,4 +1,4 @@
-# 13. Check the steps of work, claims and leases with Verus
+# 13. Check the steps of work, limits, claims and leases with Verus
 
 **Decision.** Put the decisions that need no I/O in [guild-rules](../../crates/guild-rules/src/lib.rs).
 The service calls these functions. [Verus](https://github.com/verus-lang/verus) checks their Rust bodies against the conditions above them.
@@ -18,6 +18,11 @@ There is one implementation to review and to ship.
   - Fences only grow. After any further step, an item never belongs again to the fence it had, or to an earlier one.
   - New work can reach every status, so each row of the table can happen. Whatever is open can be canceled or rejected.
   - If no fence is left, a claim is refused. The [contract](../../crates/guild-contract/src/common.rs) limits a fence to 53 bits, so this never happens in practice.
+- [The meters](../../crates/guild-rules/src/meters.rs) of the limits on runs and spend hold for any number of uses:
+  - What counts is never less than what was really used in the period. So if a run starts only while less than the limit counts, no period has more runs than the limit.
+  - What counts is never more than what was used in the period and one part before it, so room is late by one part at most.
+  - A sum that does not fit into 64 bits counts as the largest number. It never starts again at 0.
+  - The time when there is room again is the first such moment, if nothing more is used. It is missing only for a limit of 0, because then waiting never helps.
 - After the holder check, a [run call](../../spec/workers.md#hold-the-lease) needs the exact fence and an active run or time left in the grace period.
   The service passes zero seconds for ordinary calls and 60 for the run log. Equality at the deadline is too late.
   The proof takes a grace period of 0 to 60 seconds and an end time no later than year 9999.
@@ -33,12 +38,18 @@ and adds who may take it. A test compares the published rows with every status a
 [The service](../../crates/guild-service/src/work.rs) takes each step with the proven function. It writes the status, the holder and the fence that come back.
 It refuses to store a step if the run does not agree, because the calls of a worker are checked against the run.
 
+[The service](../../crates/guild-service/src/meters.rs) keeps the parts of a meter as `add` returns them, and asks the proven functions what counts and when there is room.
+
 ## What still needs tests
 
 The callers supply the inputs. The proofs do not check that callers meet the conditions, that clocks agree,
 or that two replicas see the same data. They do not cover MongoDB, the network, Valkey, Lua, the compiler, Verus, or its solver.
 In particular, the guard against a second claim depends on the first transaction moving the item out of the queue.
 So the proof of the steps speaks about one item whose steps come one after the other. MongoDB has to put them in that order.
+The proof of the meters is about one meter whose uses are stored one after the other, which is the work of the transactions too.
+It takes the time of each use from the replica that stored it. If their clocks differ, it holds for the period that ends at the latest of them,
+and room can be late by the difference as well. It also takes one length of the period. After a workspace chooses a longer one,
+use that was over under the old length no longer counts. The proof does not say that every start and every report is counted, and tests cover that.
 The proofs also do not say that a row leads to the right place if another place would break none of the properties above.
 A changed row shows as a difference in [the published states](../../spec/reference/state-machine.md), which CI refuses until someone generates it again.
 [The replica tests](../../crates/guild-service/tests/replicas.rs) race actual claims.
