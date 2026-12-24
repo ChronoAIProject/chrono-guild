@@ -136,7 +136,7 @@ Exactly one of these ends a run from the worker's side.
 | `releaseRun` | This worker cannot go on, another attempt might | `queued` |
 | `failRun` | It went wrong | `queued` again, or `failed` |
 
-**W10.** When a call fails without a response, a runtime must repeat it with the same `Idempotency-Key`. It must not send a new key, and must not assume failure. A refusal is a response, so a later new try needs a new key. A repeated `claimWorkItem` answers `201` only while that run is still active. Otherwise it answers `stale_fence`, and the runtime waits for the next offer.
+**W10.** When a call fails without a response, a runtime must repeat it with the same `Idempotency-Key`. It must not send a new key, and must not assume failure. A refusal is a response, so a later new try needs a new key. A repeated `claimWorkItem` answers `201` only while that run is still active. Otherwise it answers `stale_fence`, and the runtime waits for the next offer. While the workspace is [stopped](#when-a-workspace-is-stopped), a repeated claim can hear `invalid_state` although its run is still active, so repeat it with the same key after the stop to get that run back.
 
 After `429`, a result is not stored. After `500`, `503` or no response, the outcome is unknown, and it may be stored. In each case, keep the result where it survives a restart of your worker, with its key and its fence, and send it again with the same key. That is safe either way, because Guild stores it once and returns the first response. Only a success means that Guild has it.
 
