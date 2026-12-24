@@ -153,6 +153,10 @@ def follow(steps):
 		elif what == "wait_for_file":
 			while not os.path.exists(rest[0]):
 				time.sleep(0.05)
+		elif what == "leave_message":
+			# It is there, and the agent has not looked at it.
+			while waiting.empty():
+				time.sleep(0.05)
 		elif what == "mark_end":
 			mark = rest[0]
 		elif what == "environment":

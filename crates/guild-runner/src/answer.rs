@@ -72,7 +72,7 @@ pub async fn answer(
 			let mut stopping = machine.stopping.clone();
 			let decided = tokio::select! {
 				biased;
-				() = machine.halted.until(workspace) => None,
+				() = machine.halted.until(workspace, true) => None,
 				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, item.as_ref()))) => {
 					Some(decided.unwrap_or(Ok(Err(PassReason::TookTooLong))))
 				}

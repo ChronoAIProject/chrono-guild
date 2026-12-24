@@ -3,7 +3,10 @@
 
 use std::{
 	collections::HashMap,
-	sync::{Arc, Mutex},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, Ordering},
+	},
 	time::Duration,
 };
 
@@ -62,6 +65,13 @@ pub enum Decision {
 	PassOn(PassReason),
 }
 
+impl Decision {
+	/// Whether the work is over with it, so that nobody has to do it again.
+	pub fn ends_work(&self) -> bool {
+		matches!(self, Self::Finish { .. } | Self::Fail { .. })
+	}
+}
+
 /// What the agent of a session is there for.
 #[derive(Clone, Debug)]
 pub enum Task {
@@ -87,6 +97,7 @@ pub struct Desk {
 	pub task: Task,
 	folder: Folder,
 	decision: Mutex<Option<Decision>>,
+	done: AtomicBool,
 	/// The keys of calls that nobody knows the outcome of, by what they said.
 	open: Mutex<HashMap<String, String>>,
 }
@@ -99,24 +110,37 @@ impl Desk {
 		work_item: Option<WorkItemId>,
 		task: Task,
 	) -> Arc<Self> {
-		let (folder, decision, open) = (folder.clone(), Mutex::default(), Mutex::default());
-		Arc::new(Self { agent, workspace, work_item, task, folder, decision, open })
+		let (folder, decision, done, open) =
+			(folder.clone(), Mutex::default(), AtomicBool::new(false), Mutex::default());
+		Arc::new(Self { agent, workspace, work_item, task, folder, decision, done, open })
 	}
 
 	pub fn take(&self) -> Option<Decision> {
 		self.decision.lock().expect("nobody panics while it is held").take()
 	}
 
+	/// Whether the agent has ended its work and Guild may not know it yet.
+	pub fn is_done(&self) -> bool {
+		self.done.load(Ordering::Relaxed)
+	}
+
+	pub fn heard(&self, decision: Option<&Decision>) {
+		self.done.store(decision.is_some_and(Decision::ends_work), Ordering::Relaxed);
+	}
+
 	/// What the same session decided before this process started counts, unless it decides again.
 	pub fn recall(&self) {
 		if let Task::Work(held) = &self.task {
-			*self.decision.lock().expect("nobody panics while it is held") = self.folder.decision(&held.run_id);
+			let earlier = self.folder.decision(&held.run_id);
+			self.heard(earlier.as_ref());
+			*self.decision.lock().expect("nobody panics while it is held") = earlier;
 		}
 	}
 
 	/// Guild refused it, or nobody knows of it any more.
 	pub fn forget(&self) -> Result<(), Failure> {
 		self.take();
+		self.heard(None);
 		if let Task::Work(held) = &self.task {
 			self.folder.done_decision(&held.run_id)?;
 		}
@@ -128,6 +152,7 @@ impl Desk {
 		if let Task::Work(held) = &self.task {
 			self.folder.put_decision(&held.run_id, &decision)?;
 		}
+		self.heard(Some(&decision));
 		*last = Some(decision);
 		Ok("Noted. End your turn now, and it takes effect.".into())
 	}

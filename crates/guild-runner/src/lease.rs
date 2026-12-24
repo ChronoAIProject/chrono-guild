@@ -15,7 +15,9 @@ use tokio::{
 	time::Instant,
 };
 
-use crate::{guild::Guild, halted::Halted, process::Mark, settings::Failure, state::Run as Record, work::Machine};
+use crate::{
+	guild::Guild, halted::Halted, process::Mark, settings::Failure, state::Run as Record, tools::Desk, work::Machine,
+};
 
 /// Stopping the processes takes a moment, and must be done when the lease ends.
 const MARGIN: Duration = Duration::from_secs(2);
@@ -32,6 +34,7 @@ pub struct Said {
 struct Shared {
 	guild: Arc<Guild>,
 	halted: Arc<Halted>,
+	desk: Arc<Desk>,
 	agent: AgentId,
 	held: Held,
 	/// The name of the model, if others may know it.
@@ -68,6 +71,7 @@ impl Lease {
 	pub fn keep(
 		machine: &Machine,
 		run: &Record,
+		desk: Arc<Desk>,
 		model: Option<String>,
 		confirmed: Instant,
 		over: watch::Sender<bool>,
@@ -75,7 +79,7 @@ impl Lease {
 		let (said, early, program) = Default::default();
 		let (guild, halted) = (machine.guild.clone(), machine.halted.clone());
 		let (agent, held, seconds) = (run.agent.clone(), run.held.clone(), machine.settings.lease_seconds);
-		let shared = Arc::new(Shared { guild, halted, agent, held, model, seconds, said, early, over, program });
+		let shared = Arc::new(Shared { guild, halted, desk, agent, held, model, seconds, said, early, over, program });
 		Self { task: tokio::spawn(shared.clone().keep(confirmed)), shared }
 	}
 
@@ -86,6 +90,11 @@ impl Lease {
 	/// The next heartbeat goes now, because it says something that must not be lost.
 	pub fn now(&self) {
 		self.shared.early.notify_one();
+	}
+
+	/// No heartbeat from here on. In a stopped workspace, the next one would end the run before its result is sent.
+	pub fn rest(&self) {
+		self.task.abort();
 	}
 
 	/// The program that must stand still if the lease ends. It does so at once if that has happened.
@@ -111,11 +120,18 @@ impl Shared {
 		loop {
 			let (at, mut end) = (next, confirmed + lease - MARGIN);
 			let beat = async {
-				tokio::select! {
-					() = tokio::time::sleep_until(at) => {}
-					() = self.early.notified() => {}
-					// The answer ends the run.
-					() = self.halted.until(&self.held.workspace_id), if !halted => halted = true,
+				loop {
+					tokio::select! {
+						() = tokio::time::sleep_until(at) => break,
+						() = self.early.notified() => break,
+						() = self.halted.until(&self.held.workspace_id, !halted) => {
+							halted = !halted;
+							// The answer ends the run, so what the agent has finished goes before it.
+							if halted && !self.desk.is_done() {
+								break;
+							}
+						}
+					}
 				}
 				(Instant::now(), self.heartbeat().await)
 			};

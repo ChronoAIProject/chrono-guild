@@ -193,6 +193,24 @@ impl Setup {
 		Ok(files.iter().filter(|file| file.path().extension().is_some_and(|end| end == "json")).count())
 	}
 
+	/// Waits for the first line of an agent that says `Begun`. After it, the runner waits for no answer from Guild.
+	async fn begins(&self, item: &WorkItemId) -> Outcome {
+		until("the first line is in Guild", 20, async || {
+			Ok(self.said(item).await?.contains(&"Begun".into()).then_some(()))
+		})
+		.await
+	}
+
+	/// Waits until a result is whole on the disk. Before that, its file has another name.
+	async fn keeps_a_result(&self) -> Outcome {
+		until("the result is on the disk", 15, async || {
+			let files = fs::read_dir(self.folder.join("state/outbox"))?.collect::<Result<Vec<_>, _>>()?;
+			let whole = files.iter().any(|file| file.path().extension().is_some_and(|end| end == "json"));
+			Ok(whole.then_some(()))
+		})
+		.await
+	}
+
 	async fn give(&self, agent: usize, goal: Value) -> Outcome<WorkItem> {
 		let task = CreateWorkItem { goal: goal.to_string(), ..self.office.task(agent) };
 		Ok(self.office.person.create_work_item(&self.office.workspace.id, &task, &random()).await?)
@@ -587,9 +605,15 @@ async fn a_message_after_the_last_word_is_still_heard() -> Outcome {
 async fn a_reviewer_reads_the_branch_and_sends_it_back_once() -> Outcome {
 	let setup = Setup::new().await?;
 	let reviewer = Party::Agent(setup.office.agents[1].id.clone());
+	let finish = |values: Value| json!(["tool", "finish", { "summary": "Made", "values": values }]);
 	let goal = json!({
-		"first": [["write", "made.txt", "bad"]],
-		"again": [["write", "made.txt", " good"]],
+		"first": [
+			["write", "made.txt", "bad"],
+			finish(json!("made: 1")),
+			["write", "heard.txt", "$finish"],
+			finish(json!({ "made": 1 })),
+		],
+		"again": [["write", "made.txt", " good"], finish(json!({ "made": 2, "open": null }))],
 		"review": [
 			// It says nothing at first, and is reminded.
 			[["last", ""], ["end"], ["tool", "review", { "approve": false, "feedback": "It is bad" }]],
@@ -602,6 +626,11 @@ async fn a_reviewer_reads_the_branch_and_sends_it_back_once() -> Outcome {
 	let item = setup.office.person.create_work_item(id, &task, &random()).await?;
 	let done = setup.reach(&item.id, Status::Completed, 60).await?;
 	assert_eq!((setup.committed(&done, "made.txt").as_str(), done.revisions_requested), ("bad good", 1));
+	assert!(setup.committed(&done, "heard.txt").contains("`values` must be a JSON object"));
+	// A new result replaces the whole object, and the first run keeps its own.
+	assert_eq!(values(&done), json!({ "made": 2, "open": null }));
+	let first = setup.runs(&item.id).await?.into_iter().find_map(|run| run.result?.output);
+	assert_eq!(first.unwrap()["values"], json!({ "made": 1 }));
 	until("no folder is left", 20, async || {
 		Ok((fs::read_dir(setup.folder.join("state/work"))?.count() == 0).then_some(()))
 	})
@@ -723,7 +752,12 @@ async fn what_an_agent_decided_counts_after_a_crash() -> Outcome {
 	let finish =
 		|made: u32| json!(["tool", "finish", { "summary": format!("Made {made}"), "values": { "made": made } }]);
 	let steps =
-		|again: Value| json!({ "first": [finish(1), ["write", "ready.txt", "x"], ["sleep", 600]], "again": [again] });
+		|again: Value| json!({ "first": [finish(1), ["write", "ready.txt", "x"], ["sleep", 600]], "again": again });
+	let corrects = json!([
+		["tool", "finish", { "summary": "Made text", "values": "made: 2" }],
+		["write", "heard.txt", "$finish"],
+		finish(2),
+	]);
 	// A part is still open, so Guild refuses this one, and it must not come back.
 	let refused = json!({
 		"first": [
@@ -736,9 +770,9 @@ async fn what_an_agent_decided_counts_after_a_crash() -> Outcome {
 		"again": [],
 	});
 	let items = [
-		(setup.give(0, steps(json!(["last", "It is done already"]))).await?, "Made 1", json!({ "made": 1 })),
-		(setup.give(1, steps(json!(["last", "It is done already"]))).await?, "Made 1", json!({ "made": 1 })),
-		(setup.give(0, steps(finish(2))).await?, "Made 2", json!({ "made": 2 })),
+		(setup.give(0, steps(json!([["last", "It is done already"]]))).await?, "Made 1", json!({ "made": 1 })),
+		(setup.give(1, steps(json!([["last", "It is done already"]]))).await?, "Made 1", json!({ "made": 1 })),
+		(setup.give(0, steps(corrects)).await?, "Made 2", json!({ "made": 2 })),
 	];
 	let refused = setup.give(1, refused).await?;
 	for item in items.iter().map(|(item, ..)| item).chain([&refused]) {
@@ -754,6 +788,9 @@ async fn what_an_agent_decided_counts_after_a_crash() -> Outcome {
 		let done = setup.reach(&item.id, Status::Completed, 40).await?;
 		assert_eq!((done.result.as_ref().unwrap().summary.as_str(), values(&done)), (*summary, made.clone()));
 		assert_eq!((setup.runs(&item.id).await?.len(), done.attempts), (1, 0));
+		if *summary == "Made 2" {
+			assert!(setup.committed(&done, "heard.txt").contains("`values` must be a JSON object"));
+		}
 	}
 	let done = setup.reach(&refused.id, Status::Completed, 40).await?;
 	assert_eq!((done.result.as_ref().unwrap().summary.as_str(), values(&done)), ("Done", Value::Null));
@@ -873,6 +910,65 @@ async fn a_runner_that_is_stopped_gives_its_work_back() -> Outcome {
 	setup.run()?;
 	let done = setup.reach(&item.id, Status::Completed, 40).await?;
 	assert_eq!((setup.committed(&done, "half.txt").as_str(), done.attempts), ("half", 0));
+	setup.clean().await
+}
+
+/// The agent had finished before the stop, so its result counts. Nobody does the work again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_finished_before_a_stop_counts() -> Outcome {
+	let mut setup = Setup::new().await?;
+	setup.again(|settings| settings.replace("lease_seconds = 30", "lease_seconds = 600")).await?;
+	let id = setup.office.workspace.id.clone();
+	let root = client(&setup.guild.url, "dev-person-root");
+	let stop = StopWorkspace { reason: "Too much".into() };
+	let finish = |made: u32| json!(["tool", "finish", { "summary": "Done", "values": { "made": made } }]);
+	let rest = [json!(["write", "made.txt", "x"]), json!(["write", "ready.txt", "x"]), json!(["sleep", 600])];
+	let steps = |made: u32| Value::Array([finish(made)].into_iter().chain(rest.clone()).collect());
+	// The turn of both is still open.
+	let items = [setup.give(0, steps(1)).await?, setup.give(1, steps(2)).await?];
+	for item in &items {
+		setup.wait_for_file(&item.id, "ready.txt").await?;
+	}
+	root.stop_workspace(&id, &stop).await?;
+	for (item, made) in items.iter().zip([1, 2]) {
+		let done = setup.reach(&item.id, Status::Completed, 30).await?;
+		assert_eq!((values(&done), done.usage.input_tokens), (json!({ "made": made }), 0));
+		assert_eq!(setup.committed(&done, "made.txt"), "x");
+		assert_eq!((setup.runs(&item.id).await?.len(), done.attempts), (1, 0));
+	}
+	until("both programs end", 10, async || Ok((setup.programs()? == 0).then_some(()))).await?;
+	root.resume_workspace(&id).await?;
+
+	// A message came after it had finished, and it has not read that yet. So it decides again.
+	let first =
+		json!(
+			[finish(4), ["write", "begun.txt", "x"], ["leave_message"], ["write", "ready.txt", "x"], ["sleep", 600],]
+		);
+	let item = setup.give(0, json!({ "first": first, "again": [finish(5)] })).await?;
+	setup.wait_for_file(&item.id, "begun.txt").await?;
+	let message = SendGuidance { text: "One more thing".into(), to: Recipient::Worker, restart: false };
+	setup.office.person.send_guidance(&id, &item.id, &message, &random()).await?;
+	setup.wait_for_file(&item.id, "ready.txt").await?;
+	root.stop_workspace(&id, &stop).await?;
+	let queued = setup.reach(&item.id, Status::Queued, 30).await?;
+	assert_eq!((queued.attempts, setup.runs(&item.id).await?[0].state), (0, RunState::Released));
+	root.resume_workspace(&id).await?;
+	let done = setup.reach(&item.id, Status::Completed, 30).await?;
+	assert_eq!((values(&done), setup.runs(&item.id).await?.len()), (json!({ "made": 5 }), 2));
+
+	// A result is on the disk, and the runner dies before Guild has it. The next process sends it during the stop.
+	let go = setup.folder.join("go");
+	let item = setup.give(0, json!([["say", "Begun"], ["wait_for_file", go], finish(3)])).await?;
+	setup.begins(&item.id).await?;
+	setup.line.hold(Stall::Everything);
+	fs::write(&go, "")?;
+	setup.keeps_a_result().await?;
+	setup.runner.take().unwrap().kill().await?;
+	root.stop_workspace(&id, &stop).await?;
+	setup.line.hold(Stall::Nothing);
+	setup.run()?;
+	let done = setup.reach(&item.id, Status::Completed, 30).await?;
+	assert_eq!((values(&done), setup.runs(&item.id).await?.len()), (json!({ "made": 3 }), 1));
 	setup.clean().await
 }
 
@@ -1089,17 +1185,12 @@ async fn stop_after(last: &[Value], result_is_kept: bool) -> Outcome {
 	steps.push(json!(["tool", "finish", { "summary": "Done", "values": { "made": 1 } }]));
 	let item = setup.give(0, json!(steps)).await?;
 	let beat = setup.wait_for_file(&item.id, "beat.txt").await?;
-	// From here on the runner waits for no answer from Guild.
-	until("the first line is in Guild", 20, async || {
-		Ok(setup.said(&item.id).await?.contains(&"Begun".into()).then_some(()))
-	})
-	.await?;
+	setup.begins(&item.id).await?;
 	setup.line.hold(Stall::Everything);
 	fs::write(&go, "")?;
 	until("the agent has finished", 20, async || Ok(ended.exists().then_some(()))).await?;
 	if result_is_kept {
-		let kept = async || Ok((fs::read_dir(setup.folder.join("state/outbox"))?.count() > 0).then_some(()));
-		until("the result is on the disk", 15, kept).await?;
+		setup.keeps_a_result().await?;
 	}
 	let mut runner = setup.runner.take().unwrap();
 	signal(&runner, "TERM").await?;

@@ -44,10 +44,10 @@ impl Halted {
 		changed
 	}
 
-	/// Waits until this workspace is known to be stopped.
-	pub async fn until(&self, workspace: &WorkspaceId) {
-		let halted = |known: &BTreeMap<_, (_, bool)>| known.get(workspace).is_some_and(|(_, halted)| *halted);
-		let _ = self.known.subscribe().wait_for(halted).await;
+	/// Waits until this workspace is known to be stopped, or not to be.
+	pub async fn until(&self, workspace: &WorkspaceId, stopped: bool) {
+		let is = |known: &BTreeMap<_, (_, bool)>| known.get(workspace).is_some_and(|(_, halted)| *halted) == stopped;
+		let _ = self.known.subscribe().wait_for(is).await;
 	}
 }
 
@@ -62,7 +62,7 @@ mod tests {
 		assert!(!halted.learn(&workspace, revision(4), false));
 		assert!(halted.learn(&workspace, revision(6), true));
 		assert!(!halted.learn(&workspace, revision(5), false));
-		halted.until(&workspace).await;
+		halted.until(&workspace, true).await;
 		assert!(halted.learn(&workspace, revision(7), false));
 		assert!(!halted.learn(&workspace, revision(6), true));
 		assert_eq!(halted.known.borrow()[&workspace], (revision(7), false));

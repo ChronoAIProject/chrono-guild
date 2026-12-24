@@ -80,6 +80,8 @@ enum End {
 	Over,
 	/// This process ends. Rule W11.
 	Stopping,
+	/// The workspace was stopped after the agent had finished.
+	Halted,
 	/// The program did not work. Another try can help.
 	Broken(String),
 }
@@ -123,7 +125,9 @@ pub async fn work(
 	mut news: mpsc::UnboundedReceiver<News>,
 ) -> Result<(), Failure> {
 	let (id, item_id) = (run.held.workspace_id.clone(), run.work_item.clone());
-	let lease = Lease::keep(machine, &run, agent.shown_model(), claimed, ended.clone());
+	let task = Task::Work(run.held.clone());
+	let desk = Desk::new(&machine.folder, run.agent.clone(), id.clone(), Some(item_id.clone()), task);
+	let lease = Lease::keep(machine, &run, desk.clone(), agent.shown_model(), claimed, ended.clone());
 	lease.say(|said| said.usage = run.used);
 	let path = machine.folder.work(&item_id, agent.repository.as_deref());
 	let worktree = Worktree::new(path, agent.repository.as_deref(), item_id.as_str());
@@ -164,7 +168,6 @@ pub async fn work(
 			return Err(error);
 		}
 	};
-	let desk = Desk::new(&machine.folder, run.agent.clone(), id, Some(item_id), Task::Work(run.held.clone()));
 	let mut working = Working {
 		machine,
 		agent,
@@ -220,11 +223,15 @@ impl Working<'_> {
 		let end = end.unwrap_or_else(|error| End::Broken(error.to_string()));
 		let run = self.run.held.run_id.clone();
 		tracing::info!(%run, end = ?end, "the run ended");
+		if matches!(end, End::Halted) {
+			self.lease.rest();
+		}
 		match end {
 			End::Told | End::Over => {}
-			End::Stopping if self.kept || self.keep_decided().await? => {}
-			End::Stopping => {
-				let reason = "The machine was stopped".to_owned();
+			End::Stopping | End::Halted if self.kept || self.keep_decided().await? => {}
+			End::Stopping | End::Halted => {
+				let who = if matches!(end, End::Halted) { "workspace" } else { "machine" };
+				let reason = format!("The {who} was stopped");
 				let release =
 					Release { reason, counts: false, continuation: self.continuation(), usage: Some(self.usage()) };
 				self.save_files().await;
@@ -272,6 +279,17 @@ impl Working<'_> {
 			session: self.run.session.clone(),
 		})
 		.await?;
+		let (machine, desk) = (self.machine, self.desk.clone());
+		let finished_in_a_stop = async {
+			loop {
+				machine.halted.until(&desk.workspace, true).await;
+				if desk.is_done() {
+					return;
+				}
+				// The lease ends the run.
+				machine.halted.until(&desk.workspace, false).await;
+			}
+		};
 		let mut stopping = self.machine.stopping.clone();
 		let standing = self.lease.program(program.mark.clone()).await;
 		let end = match standing {
@@ -280,6 +298,7 @@ impl Working<'_> {
 				biased;
 				() = stop(&mut stopping) => Ok(End::Stopping),
 				() = over(ended) => Ok(End::Over),
+				() = finished_in_a_stop => Ok(End::Halted),
 				end = async {
 					self.tell(&program, first);
 					self.stay(&mut program, news).await
@@ -289,7 +308,7 @@ impl Working<'_> {
 		};
 		self.lease.no_program().await;
 		let said = program.end().await;
-		if matches!(end, Ok(End::Stopping)) {
+		if matches!(end, Ok(End::Stopping | End::Halted)) {
 			self.hear_out(said).await;
 		}
 		self.run.used = self.usage();
@@ -389,10 +408,9 @@ impl Working<'_> {
 	/// Puts what the agent decided on the disk, so that its work is not done again. False if there is
 	/// nothing, or if the next run has to decide again.
 	async fn keep_decided(&mut self) -> Result<bool, Failure> {
-		let Some(decision) = self.decided.take() else { return Ok(false) };
-		if !matches!(decision, Decision::Finish { .. } | Decision::Fail { .. }) {
-			return Ok(false);
-		}
+		// It can have decided before the end of its turn. With a message that it has not read, it may decide anew.
+		let decided = self.decided.take().or_else(|| self.desk.take().filter(|_| self.took >= self.sent));
+		let Some(decision) = decided.filter(Decision::ends_work) else { return Ok(false) };
 		let branch = match self.commit(self.title()).await {
 			Ok(branch) => branch,
 			Err(error) => {
@@ -478,6 +496,7 @@ impl Working<'_> {
 	async fn finish(&mut self, last: String) -> Result<Finished, Failure> {
 		// If this process stops from here on, the decision is still known.
 		self.decided = self.decision(&last);
+		self.desk.heard(self.decided.as_ref());
 		let Some(decision) = self.decided.clone() else {
 			let why = "You ended your turn without a word. Say with `finish` what you did.".into();
 			return Ok(Finished::Refused { what: "nothing", why });
