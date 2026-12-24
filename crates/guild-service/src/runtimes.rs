@@ -101,7 +101,15 @@ pub async fn update_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let closes = fields.contains(&"state") && doc.runtime.state != Lifecycle::Active
 		|| fields.contains(&"visibility") && doc.runtime.visibility == RuntimeVisibility::Private;
 	if closes && !connections.is_empty() {
-		return Err(refuse(ErrorCode::InvalidState, "The runtime is still connected to a workspace."));
+		let mut detail = format!(
+			"The runtime is still connected to a workspace. End each connection with `removeConnection`. There are {}.",
+			connections.len()
+		);
+		if old.visibility == RuntimeVisibility::Private {
+			let some = connections.iter().take(10).map(|doc| doc.connection.workspace_id.as_str());
+			detail = format!("{detail} `listRuntimeConnections` has them: {}", some.collect::<Vec<_>>().join(", "));
+		}
+		return Err(refuse(ErrorCode::InvalidState, detail));
 	}
 	let mut signing_secret = None;
 	if fields.contains(&"delivery") {

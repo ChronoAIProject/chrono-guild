@@ -2864,7 +2864,7 @@
           "Runtimes"
         ],
         "summary": "Change a runtime",
-        "description": "Changing from `stream` to `push` creates a signing secret, and the response holds it. The runtime's owner, or a platform administrator. Must be signed in as a person.",
+        "description": "Changing from `stream` to `push` creates a signing secret, and the response holds it. A runtime can be archived or made `private` only when no workspace connects it. For a `private` one, the refusal names those that do. An admin of each can end the connection with `removeConnection`. The runtime's owner. Must be signed in as a person.",
         "parameters": [
           {
             "name": "runtime_id",
@@ -2972,7 +2972,7 @@
           "Runtimes"
         ],
         "summary": "Replace the signing secret",
-        "description": "During the overlap every push carries one signature for each secret. The runtime's owner, or a platform administrator. Must be signed in as a person.",
+        "description": "During the overlap every push carries one signature for each secret. The runtime's owner. Must be signed in as a person.",
         "parameters": [
           {
             "name": "runtime_id",
@@ -3066,7 +3066,7 @@
           "Runtimes"
         ],
         "summary": "List the workspaces that connect this runtime",
-        "description": "The runtime's own principal.",
+        "description": "The runtime's own principal, or the owner of a `private` runtime.",
         "parameters": [
           {
             "name": "runtime_id",

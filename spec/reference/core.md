@@ -15,7 +15,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 | `listRuntimes` | List runtimes the caller owns or may connect | These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id. Any verified caller. |
 | `createRuntime` | Register a runtime | For `push`, the response holds the signing secret. It is not shown again. Only a platform administrator can create a `public` runtime. Any verified caller. Must be signed in as a person. |
 | `getRuntime` | Read a runtime | A runtime that the caller may not see looks like one that does not exist. Any verified caller. |
-| `listRuntimeConnections` | List the workspaces that connect this runtime | The runtime's own principal. |
+| `listRuntimeConnections` | List the workspaces that connect this runtime | The runtime's own principal, or the owner of a `private` runtime. |
 | `listConnections` | List connected runtimes | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `putConnection` | Connect a runtime or change its scopes | Delivery starts with the event that records the connection. Workspace admins and above. Must be signed in as a person. |
 | `removeConnection` | Disconnect a runtime | Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection. Events that Guild kept only for this runtime can then be deleted. Workspace admins and above. Must be signed in as a person. |

@@ -671,7 +671,15 @@ pub async fn create_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 
 pub async fn list_runtime_connections(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let id: RuntimeId = cx.path_id("runtime_id")?;
-	cx.own_runtime(&id).await?;
+	let doc: Option<RuntimeDoc> = cx.tx.get(id.as_str()).await?;
+	let subject = &cx.call().caller.subject;
+	let own = doc.map(|doc| doc.runtime).filter(|runtime| {
+		// The owner of a private runtime is in every workspace that connects it. A public one is connected by
+		// strangers too, and only the product that serves them sees who they are.
+		let owns = runtime.owner_subject == *subject && runtime.visibility == RuntimeVisibility::Private;
+		runtime.state == Lifecycle::Active && (runtime.principal == *subject || owns)
+	});
+	own.ok_or_else(not_found)?;
 	let query: PageQuery = cx.query()?;
 	let connections = Query::default().is("runtime", id.as_str());
 	cx.page(connections, query.limit, query.cursor, |doc: ConnectionDoc| Some(doc.connection)).await

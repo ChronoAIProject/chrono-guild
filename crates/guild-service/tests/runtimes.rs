@@ -2,15 +2,15 @@
 
 mod support;
 
-use std::{sync::atomic::Ordering::Relaxed, time::Duration};
+use std::{collections::BTreeSet, sync::atomic::Ordering::Relaxed, time::Duration};
 
 use guild_client::{
-	Error,
+	Client, Error,
 	contract::{
 		common::{PageQuery, Party, Sequence},
 		error::ErrorCode,
 		event::{Event, EventBody},
-		ids::{AgentId, Id, WorkItemId},
+		ids::{AgentId, Id, RuntimeId, WorkItemId},
 		inbox::AuditOutcome,
 		org::*,
 		runtime::*,
@@ -295,6 +295,73 @@ async fn a_runtime_keeps_its_agents_when_its_sign_in_and_delivery_change() -> Ou
 	let ended = alice.update_runtime(runtime, changed.runtime.revision, &end, &random()).await?;
 	assert_eq!(ended.runtime.state, Lifecycle::Archived);
 	assert_eq!(code(alice.put_connection(id, runtime, &all_scopes()).await), Some(ErrorCode::NotFound));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_finds_out_where_a_runtime_is_still_connected() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let receiver = Receiver::start().await?;
+	let office = Office::open(&guild, &receiver, 1, 1).await?;
+	let (alice, id) = (&office.person, &office.workspace.id);
+	let old = another(&office, "old", &all_scopes()).await?;
+	let first = PageQuery::default();
+	let second = CreateWorkspace {
+		owner: Owner::Person("alice".into()),
+		name: "Second".into(),
+		key_prefix: "SEC".into(),
+		spend_unit: None,
+		limits: Default::default(),
+		organization_access: None,
+		extensions: Default::default(),
+	};
+	let second = alice.create_workspace(&second, &random()).await?;
+	alice.put_connection(&second.id, &old.id, &all_scopes()).await?;
+	let bob = PutMember { role: Role::Admin, display_name: "Bob".into() };
+	alice.put_member(id, "bob", &bob).await?;
+
+	let where_to = async |client: &Client, runtime: &RuntimeId| {
+		let found = client.list_runtime_connections(runtime, &first).await?.items;
+		Ok::<BTreeSet<_>, guild_client::Error>(found.into_iter().map(|one| one.workspace_id).collect())
+	};
+	let both = BTreeSet::from([id.clone(), second.id.clone()]);
+	assert_eq!(where_to(alice, &old.id).await?, both);
+	assert_eq!(where_to(&client(&guild.url, "dev-service-old"), &old.id).await?, both);
+	let [bob, svc] = ["dev-person-bob", "dev-service-svc"].map(|token| client(&guild.url, token));
+	for stranger in [&bob, &svc] {
+		assert_eq!(code(where_to(stranger, &old.id).await), Some(ErrorCode::NotFound));
+	}
+
+	let end = UpdateRuntime { state: Some(Lifecycle::Archived), ..Default::default() };
+	let refused = alice.update_runtime(&old.id, old.revision, &end, &random()).await.unwrap_err();
+	assert_eq!(refused.code(), Some(ErrorCode::InvalidState));
+	let told = refused.to_string();
+	assert!(both.iter().all(|id| told.contains(id.as_str())) && told.contains("removeConnection"), "{told}");
+
+	// An archived workspace lets go of it too.
+	let rest = UpdateWorkspace { state: Some(Lifecycle::Archived), ..Default::default() };
+	alice.update_workspace(&second.id, second.revision, &rest, &random()).await?;
+	alice.remove_connection(&second.id, &old.id).await?;
+	assert_eq!(where_to(alice, &old.id).await?, BTreeSet::from([id.clone()]));
+	alice.remove_connection(id, &old.id).await?;
+	let ended = alice.update_runtime(&old.id, old.revision, &end, &random()).await?;
+	assert_eq!(ended.runtime.state, Lifecycle::Archived);
+
+	// Any workspace can connect a public one, so its owner does not see which do.
+	let root = client(&guild.url, "dev-person-root");
+	let public = CreateRuntime {
+		name: "Product".into(),
+		principal: Some("svc".into()),
+		visibility: Some(RuntimeVisibility::Public),
+		delivery: Delivery::Stream,
+	};
+	let public = root.create_runtime(&public, &random()).await?.runtime;
+	alice.put_connection(id, &public.id, &all_scopes()).await?;
+	assert_eq!(code(where_to(&root, &public.id).await), Some(ErrorCode::NotFound));
+	assert_eq!(where_to(&svc, &public.id).await?, BTreeSet::from([id.clone()]));
+	let refused = root.update_runtime(&public.id, public.revision, &end, &random()).await.unwrap_err();
+	assert_eq!(refused.code(), Some(ErrorCode::InvalidState));
+	assert!(!refused.to_string().contains(id.as_str()), "{refused}");
 	guild.clean().await
 }
 

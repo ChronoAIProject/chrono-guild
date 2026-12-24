@@ -49,6 +49,7 @@ pub enum Access {
 	Admin,
 	RuntimeOwner,
 	Runtime,
+	RuntimeOrOwner,
 	Holder,
 	Addressee,
 	Planner,
@@ -575,7 +576,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<Runtime>),
 	op("updateRuntime", Patch, "/v1/runtimes/{runtime_id}", RUNTIMES, A::RuntimeOwner, R::KeyAndRevision, "Change a runtime")
 		.person()
-		.notes("Changing from `stream` to `push` creates a signing secret, and the response holds it.")
+		.notes("Changing from `stream` to `push` creates a signing secret, and the response holds it. A runtime can be archived or made `private` only when no workspace connects it. For a `private` one, the refusal names those that do. An admin of each can end the connection with `removeConnection`.")
 		.body(of::<UpdateRuntime>)
 		.ok(of::<RuntimeAndSecret>)
 		.errors(&[E::LimitReached, E::InvalidState]),
@@ -598,7 +599,7 @@ pub const OPERATIONS: &[Operation] = &[
 		Get,
 		"/v1/runtimes/{runtime_id}/connections",
 		RUNTIMES,
-		A::Runtime,
+		A::RuntimeOrOwner,
 		R::Safe,
 		"List the workspaces that connect this runtime",
 	)
