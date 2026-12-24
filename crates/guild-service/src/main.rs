@@ -173,7 +173,7 @@ async fn run(app: Shared, listener: TcpListener) -> Result<(), Failure> {
 	}
 	tokio::select! {
 		() = store.close() => {}
-		() = end(LAST_CLOSE) => tracing::warn!("a transaction may stay open for a minute"),
+		() = end(LAST_CLOSE) => tracing::warn!("a transaction may stay open for a minute and a half"),
 	}
 	Ok(())
 }

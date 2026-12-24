@@ -118,7 +118,7 @@ async fn the_rest_of_a_queue_goes_with_its_workspace() -> Outcome {
 	until("the workspace is gone", 30, async || Ok(guild.all("workspaces").await?.is_empty().then_some(()))).await?;
 	// As a request does that began before the erasure and ends after it.
 	queues.replace_one(doc! { "_id": rest.get_str("_id")? }, &rest).upsert(true).await?;
-	until("the erasure is done", 60, async || {
+	until("the erasure is done", 200, async || {
 		Ok((root.get_erasure(&erasure.id).await?.state == ErasureState::Done).then_some(()))
 	})
 	.await?;

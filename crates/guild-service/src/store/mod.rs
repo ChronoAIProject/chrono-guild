@@ -203,8 +203,18 @@ impl Store {
 		Ok(Self::Mongo(mongo::Mongo::connect(url, database, ring).await?))
 	}
 
+	/// After this time, no transaction that began before can commit any more. A commit can reach MongoDB long
+	/// after its replica gave up. MongoDB ends transactions after 60 seconds unless it is told otherwise, and
+	/// looks for them only every 30. The rest is for clocks that differ.
+	pub fn longest_transaction_ms(&self) -> i64 {
+		match self {
+			Self::Mongo(_) => 120_000,
+			Self::Memory(_) => 15_000,
+		}
+	}
+
 	/// Waits until every transaction has ended, also those that were given up. MongoDB keeps what an open one
-	/// wrote locked for up to a minute, and nobody else can write it then. Nothing works after this.
+	/// wrote locked for up to a minute and a half, and nobody else can write it then. Nothing works after this.
 	pub async fn close(&self) {
 		if let Self::Mongo(store) = self {
 			store.close().await;

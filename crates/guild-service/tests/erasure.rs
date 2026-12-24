@@ -54,7 +54,7 @@ fn erase(office: &Office, member: &str) -> CreateErasure {
 
 async fn done(root: &Client, id: &ErasureId) -> Outcome<Erasure> {
 	let look = async || Ok(Some(root.get_erasure(id).await?).filter(|erasure| erasure.state == ErasureState::Done));
-	until("the erasure is done", 60, look).await
+	until("the erasure is done", 200, look).await
 }
 
 /// The kinds of stored documents that hold this text in a key, a search field or an opened body.

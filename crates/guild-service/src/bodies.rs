@@ -20,9 +20,6 @@ const AT_ONCE: usize = 25;
 const TRIES: u32 = 10;
 /// Requests go first.
 const BREATH: Duration = Duration::from_millis(5);
-/// A transaction that began before every replica sealed has ended by then. The database ends it after 60
-/// seconds, and clocks can differ a little.
-const MARGIN_MS: i64 = 90_000;
 
 /// Opens one stored document for `by`, who helps someone. The workspace can see that in its audit list.
 pub async fn show(store: &Store, keys: &Keys, kind: &str, key: &str, by: &str) -> Result<String, String> {
@@ -79,7 +76,8 @@ pub async fn seal_all(app: &Shared, provider: &str, keys: Vec<String>, since_ms:
 	}
 	// Before the first look that found nothing, some were stored as they are.
 	let since_ms = if state.complete_for.is_none() { since_ms.max(state.starts_ms) } else { since_ms };
-	if found > 0 || began < since_ms + MARGIN_MS {
+	// A transaction that began before every replica sealed must have ended.
+	if found > 0 || began < since_ms + app.store.longest_transaction_ms() {
 		return Ok(false);
 	}
 	let mut tx = app.store.begin().await?;

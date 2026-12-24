@@ -39,9 +39,6 @@ const GONE: &str = "Erased";
 const LOOK: Duration = Duration::from_secs(1);
 /// After a step that failed.
 const REST: Duration = Duration::from_secs(10);
-/// A request that began before the erasure can still store something for as long as a request may take.
-/// So everything is looked at once more after this time.
-const SETTLED_MS: i64 = 15_000;
 /// What Guild remembers of a sign-in ends by itself before this, also if nobody could clear it.
 const CLEARED_MS: i64 = 90_000;
 const AT_ONCE: usize = 100;
@@ -273,7 +270,7 @@ async fn look_at_all(app: &Shared) -> Result<(), Fault> {
 	metrics::gauge!("guild_erasures_open").set(unfinished.len() as f64);
 	let mut outcome = Ok(());
 	for doc in unfinished {
-		if elsewhere(app, doc.erasure.workspace_id.as_str()) || doc.looked && !is_settled(&doc.erasure) {
+		if elsewhere(app, doc.erasure.workspace_id.as_str()) || doc.looked && !is_settled(app, &doc.erasure) {
 			continue;
 		}
 		// One that fails holds up no other.
@@ -284,8 +281,11 @@ async fn look_at_all(app: &Shared) -> Result<(), Fault> {
 	outcome
 }
 
-fn is_settled(erasure: &Erasure) -> bool {
-	jiff::Timestamp::now().as_millisecond() >= erasure.created_at.0.as_millisecond() + SETTLED_MS
+/// A request that began before the erasure can still store something. So everything is looked at once more
+/// when that has become impossible.
+fn is_settled(app: &Shared, erasure: &Erasure) -> bool {
+	let wait = app.store.longest_transaction_ms();
+	jiff::Timestamp::now().as_millisecond() >= erasure.created_at.0.as_millisecond() + wait
 }
 
 /// Erases everything that is left. It is done when nothing new can have come meanwhile.
@@ -294,7 +294,7 @@ async fn go_through(app: &Shared, id: &str) -> Result<bool, Fault> {
 	let doc: ErasureDoc = tx.get(id).await?.ok_or_else(not_found)?;
 	let there = tx.get::<WorkspaceDoc>(doc.erasure.workspace_id.as_str()).await?.is_some();
 	drop(tx);
-	let settled = is_settled(&doc.erasure);
+	let settled = is_settled(app, &doc.erasure);
 	let job = Job { app, erasure: &doc.erasure, subject: doc.subject.as_deref() };
 	if doc.erasure.erase_workspace {
 		job.whole_workspace().await?;

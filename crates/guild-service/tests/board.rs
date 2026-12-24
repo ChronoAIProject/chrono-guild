@@ -382,7 +382,7 @@ async fn an_erased_person_is_signed_out_when_they_are_active_nowhere_else() -> O
 		}
 		for id in ids {
 			let done = async || Ok((root.get_erasure(&id).await?.state == ErasureState::Done).then_some(()));
-			until("the erasure is done", 90, done).await?;
+			until("the erasure is done", 200, done).await?;
 		}
 		Ok(())
 	};

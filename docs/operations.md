@@ -6,7 +6,7 @@ This page is for people who build, deploy and operate Guild. What it describes i
 
 | Part | Requirement |
 | --- | --- |
-| MongoDB | Version 8.0 or later, as a replica set, because Guild uses transactions, bulk writes and change streams. The user needs `readWrite` on Guild's own database and nothing else. The connection string names that database. Guild runs no command that needs rights on the cluster. If a replica dies in the middle of a commit, its workspace can wait for `transactionLifetimeLimitSeconds`. The default is 60, and 10 is better where the provider lets you set it |
+| MongoDB | Version 8.0 or later, as a replica set, because Guild uses transactions, bulk writes and change streams. The user needs `readWrite` on Guild's own database and nothing else. The connection string names that database. Guild runs no command that needs rights on the cluster. If a replica dies in the middle of a commit, MongoDB ends that transaction only after `transactionLifetimeLimitSeconds`. The default is 60. MongoDB looks every 30 seconds then, so what the transaction wrote can stay locked for a minute and a half |
 | Valkey | Version 8.0, one shard with cluster mode off. Google Memorystore is supported. TLS, where Guild trusts the certificate authority that a setting gives. A user name and password. The user needs no administrative command. The memory policy `volatile-lru` fits, because every key has a TTL. Nothing needs to be on its disk |
 | Guild | Two or more replicas of one image, for amd64 |
 | A key for encryption | A symmetric key in Google Cloud KMS, or master keys from the environment. [Encryption at rest](#encryption-at-rest) says what it does |
@@ -171,7 +171,7 @@ To practise this without harm to the live service, follow [Test a restore](deplo
 
 **A restored database must not serve before the list was applied.** Keep backups for a little less than 30 days, so that an erasure is complete in all of them after 30.
 
-`guild_erasures_open` shows the erasures that are not done. Each replica looks for them once a second, and one that finds an error tries again after 10 seconds. An erasure looks at everything a second time after 15 seconds, because a request that began before it can still store something.
+`guild_erasures_open` shows the erasures that are not done. Each replica looks for them once a second, and one that finds an error tries again after 10 seconds. An erasure looks at everything a second time after two minutes, because a transaction that began before it can still store something until then.
 
 ## Erase someone who is in no workspace
 
