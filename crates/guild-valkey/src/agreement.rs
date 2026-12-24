@@ -122,7 +122,7 @@ pub struct Session {
 	copies: u32,
 	replica: String,
 	/// The server's clock at some moment, and when its answer came. So it is never later than the clock.
-	clock: (u64, tokio::time::Instant),
+	clock: Arc<Mutex<(u64, tokio::time::Instant)>>,
 	/// When the first question was asked whose answer was late, if none came in time since then.
 	late_since: Arc<Mutex<Option<tokio::time::Instant>>>,
 }
@@ -164,7 +164,7 @@ impl Session {
 		};
 		let opened = tokio::time::timeout(Duration::from_secs(2), connect).await;
 		let (connection, now) = opened.map_err(|_| Lost::Session)?.map_err(|_| Lost::Session)?;
-		let clock = (now, tokio::time::Instant::now());
+		let clock = Arc::new(Mutex::new((now, tokio::time::Instant::now())));
 		let late_since = Default::default();
 		Ok(Self { valkey: valkey.clone(), connection, copies, replica: replica.to_owned(), clock, late_since })
 	}
@@ -187,7 +187,8 @@ impl Session {
 
 	/// The server's time at this moment.
 	fn server_at(&self, moment: tokio::time::Instant) -> u64 {
-		self.clock.0 + moment.saturating_duration_since(self.clock.1).as_millis() as u64
+		let (then, came) = *self.clock.lock().expect("no holder panics");
+		then + moment.saturating_duration_since(came).as_millis() as u64
 	}
 
 	fn list(&self) -> String {
@@ -232,11 +233,14 @@ impl Session {
 	}
 
 	/// Whether the server still has this list. If not, it has lost everything or has a newer one.
+	/// It also asks for the time. Two clocks move apart over the weeks that a connection can last.
 	pub async fn has_list(&self, list: &List) -> Result<bool, Lost> {
 		let mut connection = self.connection.clone();
-		let mut ask = redis::cmd("HGET");
-		ask.arg(self.list()).arg("put");
-		let found = self.hear(ask.query_async::<Option<String>>(&mut connection)).await?;
+		let mut ask = redis::pipe();
+		ask.cmd("TIME").cmd("HGET").arg(self.list()).arg("put");
+		let ((seconds, micros), found) =
+			self.hear(ask.query_async::<((u64, u64), Option<String>)>(&mut connection)).await?;
+		*self.clock.lock().expect("no holder panics") = (seconds * 1000 + micros / 1000, tokio::time::Instant::now());
 		Ok(found.as_ref() == Some(&list.put))
 	}
 
