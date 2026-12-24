@@ -34,3 +34,5 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Signing in with NyxID. Its crate is not in a registry.
+allow-git = ["https://github.com/ChronoAIProject/NyxID"]

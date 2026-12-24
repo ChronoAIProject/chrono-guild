@@ -152,6 +152,8 @@ def follow(steps):
 				time.sleep(0.05)
 		elif what == "mark_end":
 			mark = rest[0]
+		elif what == "environment":
+			open(rest[0], "w").write(repr((dict(os.environ), sys.argv)))
 		elif what == "die":
 			os._exit(1)
 	return last

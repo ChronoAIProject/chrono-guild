@@ -3,7 +3,9 @@
 mod support;
 
 use std::{
+	collections::BTreeSet,
 	fs,
+	os::unix::fs::PermissionsExt,
 	path::{Path, PathBuf},
 	process::Stdio,
 	time::{Duration, Instant},
@@ -19,8 +21,11 @@ use guild_client::contract::{
 	work::*,
 };
 use serde_json::{Value, json};
-use support::*;
-use tokio::process::{Child, Command};
+use support::{nyxid::NyxId, *};
+use tokio::{
+	io::{AsyncBufReadExt, BufReader},
+	process::{Child, Command},
+};
 
 /// Agent 0 uses Claude Code, and agent 1 uses Codex.
 struct Setup {
@@ -44,6 +49,28 @@ impl Setup {
 		let guild = Guild::start(2).await?;
 		let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 		let office = Office::open_as(callers, Delivery::Stream, 2, 2).await?;
+		Self::with(guild, office, "token_command = [\"echo\", \"dev-service-svc\"]").await
+	}
+
+	/// The runner of Alice, who has not signed in yet.
+	async fn personal(nyxid: &NyxId) -> Outcome<Self> {
+		let mut guild = Guild::serve(nyxid).await?;
+		guild.add().await?;
+		guild.add().await?;
+		let callers =
+			[nyxid.person("alice"), nyxid.access_for("runner", "svc")].map(|token| client(&guild.url, &token));
+		let office = Office::open_as(callers, Delivery::Stream, 2, 2).await?;
+		let runtime = office.person.get_runtime(&office.runtime_id).await?;
+		let hers = UpdateRuntime { principal: Some("alice".into()), ..Default::default() };
+		office.person.update_runtime(&runtime.id, runtime.revision, &hers, &random()).await?;
+		let source = format!("[nyxid]\nissuer = \"{}\"\nclient = \"runner\"", nyxid.url);
+		let mut setup = Self::with(guild, office, &source).await?;
+		setup.again(|settings| without(&settings, &["runtime", "workspace", "owner"])).await?;
+		Ok(setup)
+	}
+
+	/// `source` says where the runner gets its tokens.
+	async fn with(guild: Guild, office: Office, source: &str) -> Outcome<Self> {
 		let line = Line::to(guild.replicas[0].url.rsplit(':').next().unwrap().parse()?).await?;
 		let folder = std::env::temp_dir().canonicalize()?.join(format!("guild-runner-{}", random()));
 		let repository = folder.join("repository");
@@ -61,8 +88,8 @@ impl Setup {
 			)
 		};
 		let settings = format!(
-			"url = \"http://127.0.0.1:{}\"\nruntime = \"{}\"\ntoken_command = [\"echo\", \"dev-service-svc\"]\n\
-			folder = \"state\"\nlease_seconds = 30\n[programs]\nclaude = \"{program}\"\ncodex = \"{program}\"\n{}{}",
+			"url = \"http://127.0.0.1:{}\"\nruntime = \"{}\"\n\
+			folder = \"state\"\nlease_seconds = 30\n{source}\n[programs]\nclaude = \"{program}\"\ncodex = \"{program}\"\n{}{}",
 			line.port,
 			office.runtime_id,
 			agent(0, "claude"),
@@ -103,9 +130,51 @@ impl Setup {
 	async fn check(&self, change: impl Fn(String) -> String) -> Outcome<(bool, String)> {
 		let path = self.folder.join("check.toml");
 		fs::write(&path, change(fs::read_to_string(self.folder.join("guild-runner.toml"))?))?;
+		Self::ask(&path, "--check").await
+	}
+
+	async fn ask(settings: &Path, what: &str) -> Outcome<(bool, String)> {
 		let program = Path::new(env!("CARGO_BIN_EXE_guild")).with_file_name("guild-runner");
-		let said = Command::new(program).arg("--settings").arg(path).arg("--check").output().await?;
+		let said = Command::new(program).arg("--settings").arg(settings).arg(what).output().await?;
 		Ok((said.status.success(), String::from_utf8([said.stdout, said.stderr].concat())?))
+	}
+
+	async fn sign_out(&self) -> Outcome<(bool, String)> {
+		Self::ask(&self.folder.join("guild-runner.toml"), "sign-out").await
+	}
+
+	/// The test is the browser. Returns the page at the end, and what the terminal says.
+	async fn sign_in(&self, nyxid: &NyxId, subject: &str) -> Outcome<(String, String)> {
+		let program = Path::new(env!("CARGO_BIN_EXE_guild")).with_file_name("guild-runner");
+		let mut command = Command::new(program);
+		command.arg("sign-in").arg("--settings").arg(self.folder.join("guild-runner.toml")).kill_on_drop(true);
+		// Without a screen it opens no real browser.
+		let mut runner = command.env("SSH_CONNECTION", "somewhere").stdout(Stdio::piped()).spawn()?;
+		let mut lines = BufReader::new(runner.stdout.take().unwrap()).lines();
+		let mut said = String::new();
+		let mut page = None;
+		while let Some(line) = lines.next_line().await? {
+			said = said + &line + "\n";
+			if line.starts_with("http") {
+				page = Some(tokio::spawn(browse(nyxid.clone(), line.parse()?, subject.to_owned())));
+			}
+		}
+		assert!(runner.wait().await?.success(), "{said}");
+		Ok((page.ok_or("it shows no address")?.await??, said))
+	}
+
+	fn log(&self) -> Outcome<String> {
+		Ok(fs::read_to_string(self.folder.join("log"))?)
+	}
+
+	async fn says(&self, text: &str) -> Outcome {
+		until(text, 30, async || Ok(self.log()?.contains(text).then_some(()))).await
+	}
+
+	/// The refresh token on the disk.
+	fn signed_in(&self) -> Outcome<String> {
+		let kept: Value = serde_json::from_slice(&fs::read(self.folder.join("state/sign-in.json"))?)?;
+		Ok(kept["refresh"].as_str().unwrap().to_owned())
 	}
 
 	/// How many programs the runner has on record.
@@ -208,6 +277,35 @@ fn values(item: &WorkItem) -> Value {
 	item.result.as_ref().unwrap().output.as_ref().map_or(Value::Null, |output| output["values"].clone())
 }
 
+/// Signs in at NyxID and comes back to the runner. Returns the page that the person sees last.
+async fn browse(nyxid: NyxId, address: reqwest::Url, subject: String) -> Outcome<String> {
+	let field = |name: &str| address.query_pairs().find(|(n, _)| n == name).unwrap().1.into_owned();
+	assert_eq!(field("scope"), "openid profile offline_access");
+	let back = async |code: &str, state: &str| {
+		let mut url: reqwest::Url = field("redirect_uri").parse()?;
+		assert_eq!((url.host_str(), url.path()), (Some("127.0.0.1"), "/callback"));
+		url.query_pairs_mut().append_pair("code", code).append_pair("state", state);
+		Outcome::Ok(reqwest::get(url).await?.text().await?)
+	};
+	// Another page on this machine cannot end the wait.
+	assert_eq!(back("stolen", "guessed").await?, "This is not the sign-in that waits here.");
+	back(&nyxid.approve(&address, &subject), &field("state")).await
+}
+
+/// Every file below the folder, except the one with the sign-in and the next one that takes its place.
+fn others(folder: &Path) -> Outcome<Vec<PathBuf>> {
+	let mut found = vec![];
+	for entry in fs::read_dir(folder)? {
+		let path = entry?.path();
+		match path.is_dir() {
+			true => found.extend(others(&path)?),
+			false if path.ends_with("sign-in.json") || path.ends_with("sign-in.new") => {}
+			false => found.push(path),
+		}
+	}
+	Ok(found)
+}
+
 async fn signal(runner: &Child, name: &str) -> Outcome {
 	let id = runner.id().ok_or("it has ended")?.to_string();
 	Command::new("kill").args([&format!("-{name}"), &id]).status().await?;
@@ -259,7 +357,6 @@ async fn both_programs_work_in_folders_of_their_own() -> Outcome {
 	setup.clean().await
 }
 
-/// A product reads them, so they arrive as the agent gave them, or the agent hears why not.
 /// Settings without the lines that have these names.
 fn without(settings: &str, names: &[&str]) -> String {
 	let named = |line: &str| names.iter().any(|name| line.starts_with(&format!("{name} =")));
@@ -318,6 +415,7 @@ async fn guild_says_what_the_settings_leave_out() -> Outcome {
 	setup.clean().await
 }
 
+/// A product reads them, so they arrive as the agent gave them, or the agent hears why not.
 #[tokio::test(flavor = "multi_thread")]
 async fn values_arrive_beside_the_branch_or_go_back_to_the_agent() -> Outcome {
 	let mut setup = Setup::new().await?;
@@ -950,5 +1048,129 @@ async fn a_program_that_dies_fails_the_run_and_guild_tries_again() -> Outcome {
 	let done = setup.reach(&item.id, Status::Completed, 60).await?;
 	assert_eq!((done.result.unwrap().summary.as_str(), done.attempts), ("Better", 1));
 	assert_eq!(setup.runs(&item.id).await?[0].failure.as_ref().unwrap().code, "program_failed");
+	setup.clean().await
+}
+
+fn finish() -> Value {
+	json!(["tool", "finish", { "summary": "Done" }])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_signs_in_once_and_the_runner_stays_signed_in() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	nyxid.access_lives(10);
+	let mut setup = Setup::personal(&nyxid).await?;
+	setup.says("nobody is signed in. Run `guild-runner sign-in --settings ").await?;
+	let (page, said) = setup.sign_in(&nyxid, "alice").await?;
+	assert_eq!(page, "You are signed in. You can close this page.");
+	assert!(said.contains("Someone who signed in") && said.contains("`alice`"), "{said}");
+	let file = setup.folder.join("state/sign-in.json");
+	assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
+
+	let item = setup.give(0, json!([["environment", "env.txt"], ["wait_for_file", "go"], finish()])).await?;
+	setup.wait_for_file(&item.id, "env.txt").await?;
+	let mut given: BTreeSet<String> = nyxid.refresh_tokens().into_iter().collect();
+	let renewals = nyxid.renewals();
+	until("it renews the tokens twice", 30, async || {
+		given.extend(nyxid.refresh_tokens());
+		Ok((nyxid.renewals() >= renewals + 2).then_some(()))
+	})
+	.await?;
+	given.extend(nyxid.access_tokens());
+	assert!(given.len() >= 6, "{given:?}");
+	for path in others(&setup.folder)? {
+		let text = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
+		assert!(!given.iter().any(|token| text.contains(token)), "{} has a token", path.display());
+	}
+	// It works for a person, and never proves that one is there.
+	let token = nyxid.access_tokens().pop().unwrap();
+	let me = client(&setup.guild.url, &token).get_me().await?;
+	assert_eq!((me.subject.as_str(), me.person_present), ("alice", false));
+	fs::write(setup.file(&item.id, "go"), "")?;
+	setup.reach(&item.id, Status::Completed, 40).await?;
+
+	// The next sign-in ends the one before.
+	setup.sign_in(&nyxid, "alice").await?;
+	let same = async || Ok((nyxid.refresh_tokens() == [setup.signed_in()?]).then_some(()));
+	until("only the newest token counts", 10, same).await?;
+
+	// Somebody else has other agents.
+	setup.sign_in(&nyxid, "bob").await?;
+	setup.says("somebody else signed in").await?;
+	setup.sign_in(&nyxid, "alice").await?;
+	let item = setup.give(1, json!([finish()])).await?;
+	setup.reach(&item.id, Status::Completed, 60).await?;
+
+	// An access token would count for some minutes more.
+	nyxid.access_lives(900);
+	fs::write(setup.folder.join("log"), "")?;
+	setup.again(|settings| settings).await?;
+	setup.says("connected").await?;
+	nyxid.silence(true);
+	let (fine, said) = setup.sign_out().await?;
+	assert!(!fine && said.contains("so you are still signed in") && file.exists(), "{said}");
+	nyxid.silence(false);
+	let (fine, said) = setup.sign_out().await?;
+	assert!(fine && said.contains("You are signed out.") && !file.exists(), "{said}");
+	assert_eq!(nyxid.refresh_tokens(), [""; 0]);
+	let item = setup.give(0, json!([finish()])).await?;
+	seconds(8).await;
+	assert!(setup.runs(&item.id).await?.is_empty(), "it works although nobody is signed in");
+	setup.clean().await
+}
+
+/// NyxID gives a new token with each answer, and an old one that comes back too late ends the sign-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewal_that_is_cut_off_does_not_end_the_sign_in() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	nyxid.access_lives(10);
+	let mut setup = Setup::personal(&nyxid).await?;
+	setup.sign_in(&nyxid, "alice").await?;
+	// At its start the runner has nothing else to finish, so nothing else would keep it waiting.
+	for (name, at_start) in [("KILL", false), ("TERM", false), ("TERM", true)] {
+		setup.says("connected").await?;
+		if at_start {
+			setup.runner.take().unwrap().kill().await?;
+		}
+		nyxid.answers_late(Duration::from_secs(3));
+		let renewals = nyxid.renewals();
+		if at_start {
+			setup.run()?;
+		}
+		until("it renews the tokens", 30, async || Ok((nyxid.renewals() > renewals).then_some(()))).await?;
+		let mut runner = setup.runner.take().unwrap();
+		signal(&runner, name).await?;
+		tokio::time::timeout(Duration::from_secs(20), runner.wait()).await??;
+		nyxid.answers_late(Duration::ZERO);
+		// Who is asked to stop still hears the answer. Who dies asks again.
+		assert_eq!(nyxid.refresh_tokens() == [setup.signed_in()?], name == "TERM", "after {name}");
+		fs::write(setup.folder.join("log"), "")?;
+		setup.run()?;
+		let item = setup.give(0, json!([finish()])).await?;
+		setup.reach(&item.id, Status::Completed, 60).await?;
+	}
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_whose_sign_in_ends_keeps_its_agent_and_takes_no_work() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	nyxid.access_lives(10);
+	let setup = Setup::personal(&nyxid).await?;
+	setup.sign_in(&nyxid, "alice").await?;
+	let item = setup.give(0, json!([["beat", "beat.txt"], ["wait_for_file", "go"], finish()])).await?;
+	let beat = setup.wait_for_file(&item.id, "beat.txt").await?;
+	nyxid.forget_refresh_tokens();
+	let ended = "NyxID ended the sign-in. The runner takes no work until you run `guild-runner sign-in --settings ";
+	setup.says(ended).await?;
+	let next = setup.give(1, json!([finish()])).await?;
+	seconds(6).await;
+	assert!(setup.runs(&next.id).await?.is_empty(), "it took work without a sign-in");
+	assert!(grows(&beat).await, "the agent does not work any more");
+	assert_eq!(setup.log()?.matches(ended).count(), 1);
+	setup.sign_in(&nyxid, "alice").await?;
+	fs::write(setup.file(&item.id, "go"), "")?;
+	setup.ends_in_one_run(&item.id, "Done").await?;
+	setup.reach(&next.id, Status::Completed, 60).await?;
 	setup.clean().await
 }

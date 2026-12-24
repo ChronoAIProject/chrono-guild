@@ -17,6 +17,7 @@ keep_run
 maxPoolSize
 nyx_service_id
 offered_by
+offline_access
 org_id
 org_memberships
 owner_sub

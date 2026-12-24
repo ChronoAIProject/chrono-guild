@@ -5,6 +5,7 @@ use std::{
 	ffi::OsString,
 	fs, io,
 	io::Write,
+	os::unix::fs::OpenOptionsExt,
 	path::{Path, PathBuf},
 };
 
@@ -104,7 +105,7 @@ impl Folder {
 
 	/// A program that this process started, until everything of it has ended.
 	pub fn put_process(&self, mark: &Mark) -> io::Result<()> {
-		self.put(&self.process(mark), mark)
+		put(&self.process(mark), mark)
 	}
 
 	pub fn done_process(&self, mark: &Mark) -> io::Result<()> {
@@ -116,7 +117,7 @@ impl Folder {
 	}
 
 	pub fn put_event(&self, event: &Event) -> io::Result<()> {
-		self.put(&self.event(&event.id), event)
+		put(&self.event(&event.id), event)
 	}
 
 	pub fn done_event(&self, event: &EventId) -> io::Result<()> {
@@ -131,7 +132,7 @@ impl Folder {
 	}
 
 	pub fn put_run(&self, run: &Run) -> io::Result<()> {
-		self.put(&self.run(&run.held.run_id), run)
+		put(&self.run(&run.held.run_id), run)
 	}
 
 	pub fn done_run(&self, run: &RunId) -> io::Result<()> {
@@ -141,7 +142,7 @@ impl Folder {
 
 	/// How the agent of a run wants to end it, until Guild has heard it.
 	pub fn put_decision(&self, run: &RunId, decision: &Decision) -> io::Result<()> {
-		self.put(&self.decision_of(run), decision)
+		put(&self.decision_of(run), decision)
 	}
 
 	/// None also if it cannot be read, because the agent can decide again.
@@ -176,16 +177,6 @@ impl Folder {
 		self.0.join("runs").join(format!("{id}.json"))
 	}
 
-	/// The file is there in full or not at all, also after a power cut.
-	fn put(&self, path: &Path, value: &impl Serialize) -> io::Result<()> {
-		let new = path.with_extension("new");
-		let mut file = fs::File::create(&new)?;
-		file.write_all(&serde_json::to_vec(value)?)?;
-		file.sync_all()?;
-		fs::rename(&new, path)?;
-		fs::File::open(path.parent().expect("it is in a folder"))?.sync_all()
-	}
-
 	fn all<T: DeserializeOwned>(&self, part: &str) -> io::Result<Vec<T>> {
 		let mut found = vec![];
 		for entry in fs::read_dir(self.0.join(part))? {
@@ -201,7 +192,17 @@ impl Folder {
 	}
 }
 
-fn remove(path: &Path) -> io::Result<()> {
+/// The file is there in full or not at all, also after a power cut. Only this user can read it.
+pub fn put(path: &Path, value: &impl Serialize) -> io::Result<()> {
+	let new = path.with_extension("new");
+	let mut file = fs::File::options().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
+	file.write_all(&serde_json::to_vec(value)?)?;
+	file.sync_all()?;
+	fs::rename(&new, path)?;
+	fs::File::open(path.parent().expect("it is in a folder"))?.sync_all()
+}
+
+pub fn remove(path: &Path) -> io::Result<()> {
 	match fs::remove_file(path) {
 		Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
 		_ => Ok(()),

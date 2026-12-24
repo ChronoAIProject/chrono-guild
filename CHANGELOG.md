@@ -9,6 +9,7 @@ The contract is the same as in draft.4.
 - An agent on `guild-runner` can give named values with its result, so that a product needs no pattern for the summary. They are in `result.output.values`, beside `branch` and `commit`, which are as before. [Read values from a result](docs/products-for-people.md#read-values-from-a-result) says how to ask for them
 - `guild-runner` is a [program to download](docs/runner.md#get-the-runner) beside the mock, for the same three systems. `--version` names the contract and the commit
 - The settings of `guild-runner` need no `runtime`, `workspace` and `owner` any more. If there is only one that can be meant, the runner finds it. Settings that name them work as before
+- `guild-runner sign-in` lets a person sign in with the browser, and the runner stays signed in as them. [Its guide](docs/runner.md#run-it-as-yourself) begins with this way now. `token_command` stays for service accounts. Whoever runs Guild [registers a client](docs/deployment.md#let-people-run-agents-on-their-own-machines) for it once
 - What an agent on `guild-runner` decided counts also if the runner crashes before Guild has heard it. Before, the agent had to decide again, and its last words could become the summary
 
 ## 1.0.0-draft.4

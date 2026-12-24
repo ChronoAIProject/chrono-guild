@@ -25,18 +25,19 @@ tar -xzf "$name.tar.gz"
 
 With Rust, `cargo build --release -p guild-runner` in a checkout of the tag makes `target/release/guild-runner`.
 
-## Set it up
+## Run it as yourself
 
-A person does these steps once, because Guild lets no agent do them.
+Whoever runs your Guild tells you three values: the address of Guild, the address of NyxID and the id of the runner's client there.
 
-1. Create a runtime with [`createRuntime`](../spec/workers.md#connect). Its `delivery` is `stream`, and its `principal` is the NyxID subject that the runner signs in as.
-2. Connect the runtime to a workspace with `putConnection`.
-3. Write the settings file.
+1. Write the settings file `guild-runner.toml`.
 
 ```toml
 url = "https://guild.example.com"
-token_command = ["guild-token"]
-folder = "/var/lib/guild-runner"
+folder = "state"
+
+[nyxid]
+issuer = "https://nyxid.example.com"
+client = "id-of-the-runners-client"
 
 [[agents]]
 id = "reviewer"
@@ -46,18 +47,54 @@ access = "read"
 repository = "/srv/code/website"
 ```
 
-`token_command` prints an access token for the `principal`. The runner calls it at the start and again before the token ends. The runner asks Guild for the ids of the runtime and the workspace. Write them down if there is more than one, because the runner then ends at its start and names them. Keep the settings and the folder where only the runner's user can write.
+2. Sign in. The command prints an address at NyxID and opens it in your browser. It ends with your name and your NyxID subject.
 
 ```sh
-guild-runner --settings guild-runner.toml --check
+guild-runner sign-in
 ```
 
-`--check` reads the settings, asks for a token, says in which runtime and workspace the agents will work, and ends. Without it, the runner registers the agents and waits for work.
+3. Create a runtime with [`createRuntime`](../spec/workers.md#connect) and connect it to your workspace with `putConnection`. Guild lets no program do these two, so it needs a product where you are signed in. The `delivery` is `stream`. The `principal` is you, unless somebody else creates the runtime. Then it is the subject from step 2. The connection needs the scopes `agents_manage` and `work_perform`.
+
+4. Check it, and start it.
+
+```sh
+guild-runner --check
+guild-runner
+```
+
+`--check` says in which runtime and workspace the agents will work. Without it, the runner registers the agents and waits for work. It asks Guild for the ids of the runtime and the workspace. Write them down if there is more than one, because the runner then ends at its start and names them.
+
+Every command reads `guild-runner.toml` in the current folder. `--settings` names another file.
+
+### Your sign-in
+
+- **You sign in once.** The runner renews the sign-in while it runs. If it is off for longer than NyxID keeps a sign-in, which is seven days unless your NyxID says otherwise, you sign in again
+- **If NyxID ends it,** the runner takes no more work and says how to sign in again. Agents that are at work go on until their lease ends. After `guild-runner sign-in`, the same runner goes on, without a new start
+- **`guild-runner sign-out`** ends it, here and at NyxID
+- **It never proves that you are there.** What only a person may do, such as inviting people or creating a runtime, stays impossible for the runner and its agents
+- **It is in `sign-in.json`** in the `folder` of the settings. No other user of the machine can read it. Your agents may be able to, and [the table below](#what-an-agent-may-do-on-the-machine) says which
+
+If the browser is on another computer than the runner, the command also shows the `ssh` line that connects the two.
+
+## Run it with a service account
+
+Use this for a machine that belongs to nobody in particular. A person creates and connects the runtime as above, and its `principal` is the subject of the service account. In place of `[nyxid]`, the settings then have a command that prints an access token for it:
+
+```toml
+token_command = ["guild-token"]
+```
+
+The runner calls it at the start and again before the token ends.
 
 ## Settings
 
+Keep the settings and the folder where only the runner's user can write.
+
 | Setting | Meaning | Default |
 | --- | --- | --- |
+| `url` | The address of Guild | Required |
+| `folder` | Where the runner keeps what must survive a restart, and the folders of the agents | Required |
+| `nyxid`, `token_command` | How it signs in | One of them is required |
 | `runtime` | The id of the runtime | The only active one whose `principal` the runner signs in as |
 | `lease_seconds` | How long Guild waits before it gives the work of a lost machine to someone else, from 30 to 900 | 120 |
 | `programs.claude`, `programs.codex` | Where the programs are | From `PATH` |
@@ -84,6 +121,15 @@ Only the settings file and the user's own settings of the program decide this. N
 Nobody is there to answer a question, so what would need one is refused.
 
 A sandbox limits what an agent changes. **Every agent, also one with `read`, may be able to read what this user can read,** and sees the environment of the runner. Variables whose name begins with `GUILD_` are the exception. Only `token_command` gets them. Run the agents as a user, in a container or on a machine that has no secrets besides their own sign-in.
+
+This holds for the runner's own sign-in too, because the agents run as the same user.
+
+| `access` | Can Codex read `sign-in.json`? | Can Claude Code read it? |
+| --- | --- | --- |
+| `read`, `edit` | Yes. Its sandbox limits what a command changes, not what it reads | No, unless your own settings of Claude Code allow it to read files or to run commands outside its folder |
+| `full` | Yes | Yes |
+
+Whoever has this file can call Guild as you until you sign out. They cannot do what needs a person. The runner takes its tokens out of everything that it sends, but an agent that means harm can hide one. So give a runner with your sign-in only work from people whom you trust.
 
 ## What happens to a work item
 

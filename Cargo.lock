@@ -1162,6 +1162,7 @@ dependencies = [
  "getrandom 0.4.4",
  "guild-client",
  "jiff 1.1.1",
+ "nyxid-client",
  "reqwest 0.12.28",
  "rustix",
  "serde",
@@ -2278,6 +2279,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "nyxid-client"
+version = "0.1.0"
+source = "git+https://github.com/ChronoAIProject/NyxID?rev=3e93d031714a0df1ba60ec740929b2fcf4282c14#3e93d031714a0df1ba60ec740929b2fcf4282c14"
+dependencies = [
+ "base64 0.23.1",
+ "getrandom 0.4.4",
+ "hmac",
+ "http",
+ "jsonwebtoken",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

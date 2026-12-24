@@ -27,6 +27,8 @@ owner = "alice"
 program = "codex"
 "#;
 
+const NYXID: &str = "[nyxid]\nissuer = \"http://127.0.0.1:1\"\nclient = \"runner\"\n";
+
 #[test]
 fn settings_are_checked_before_anything_starts() {
 	let (works, said) = check("good", GOOD);
@@ -38,9 +40,21 @@ fn settings_are_checked_before_anything_starts() {
 		("program", "\"codex\"", "\"other\"", "other"),
 		("twice", "[[agents]]", twice, "twice"),
 		("repository", "program =", "repository = \"nowhere\"\nprogram =", "not a Git repository"),
+		(
+			"no source",
+			"token_command = [\"echo\", \"a-token-for-the-test\"]\n",
+			"",
+			"either `token_command` or `[nyxid]`",
+		),
+		("two sources", "[[agents]]", &format!("{NYXID}[[agents]]"), "either `token_command` or `[nyxid]`"),
 		("token", "[\"echo\", \"a-token-for-the-test\"]", "[\"false\"]", "printed no token"),
 	] {
 		let (works, said) = check(name, &GOOD.replace(from, to));
 		assert!(!works && said.contains(why), "{name}: {said}");
 	}
+	let signed_in = GOOD
+		.replace("token_command = [\"echo\", \"a-token-for-the-test\"]\n", "")
+		.replace("[[agents]]", &format!("{NYXID}[[agents]]"));
+	let (works, said) = check("nobody", &signed_in);
+	assert!(!works && said.contains("nobody is signed in. Run `guild-runner sign-in --settings "), "{said}");
 }

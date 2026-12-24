@@ -11,16 +11,23 @@ mod results;
 mod runner;
 mod secrets;
 mod settings;
+mod sign_in;
 mod state;
 mod tools;
 mod work;
 mod worktree;
 
-use std::{path::PathBuf, process::ExitCode, sync::LazyLock};
+use std::{
+	io::{IsTerminal, stderr},
+	path::PathBuf,
+	process::ExitCode,
+	sync::{Arc, LazyLock},
+};
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use guild_client::contract::CONTRACT_VERSION;
 use settings::{Failure, Settings};
+use sign_in::SignIn;
 use tokio::{
 	signal::unix::{SignalKind, signal},
 	sync::watch,
@@ -33,18 +40,29 @@ static VERSION: LazyLock<String> =
 #[derive(Parser)]
 #[command(version = VERSION.as_str(), about = "Runs Codex and Claude Code on work from Guild")]
 struct Args {
+	#[command(subcommand)]
+	only: Option<Only>,
 	/// The settings file.
-	#[arg(long, default_value = "guild-runner.toml")]
+	#[arg(long, default_value = "guild-runner.toml", global = true)]
 	settings: PathBuf,
 	/// Read the settings, ask Guild where the agents belong, and end.
 	#[arg(long)]
 	check: bool,
 }
 
+/// What it does in place of work.
+#[derive(Subcommand)]
+enum Only {
+	/// Sign in to NyxID with the browser. The runner then stays signed in as you.
+	SignIn,
+	/// End that sign-in, here and at NyxID.
+	SignOut,
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
 	let filter = tracing_subscriber::EnvFilter::try_from_env("GUILD_LOG").unwrap_or_else(|_| "info".into());
-	tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+	tracing_subscriber::fmt().with_env_filter(filter).with_writer(stderr).with_ansi(stderr().is_terminal()).init();
 	match start(Args::parse()).await {
 		Ok(()) => ExitCode::SUCCESS,
 		Err(error) => {
@@ -56,8 +74,13 @@ async fn main() -> ExitCode {
 
 async fn start(args: Args) -> Result<(), Failure> {
 	let settings = Settings::read(&args.settings)?;
+	match args.only {
+		Some(Only::SignIn) => return SignIn::new(&settings)?.begin().await,
+		Some(Only::SignOut) => return SignIn::new(&settings)?.end().await,
+		None => {}
+	}
+	let guild = Arc::new(guild::Guild::new(&settings)?);
 	if args.check {
-		let guild = guild::Guild::new(&settings.url, settings.token_command.clone())?;
 		guild.client().await?;
 		let place = place::Place::find(&guild, &settings).await?;
 		println!("The settings are fine. The runtime is {}.", place.runtime);
@@ -75,5 +98,7 @@ async fn start(args: Args) -> Result<(), Failure> {
 		}
 		stop.send_replace(true);
 	});
-	runner::run(settings, stopping).await
+	let ended = runner::run(settings, guild.clone(), stopping).await;
+	guild.rest().await;
+	ended
 }

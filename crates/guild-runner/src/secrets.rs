@@ -1,6 +1,9 @@
 //! Takes secrets out of everything that leaves this machine. Rule W13.
 
-use std::sync::{LazyLock, RwLock};
+use std::{
+	collections::VecDeque,
+	sync::{LazyLock, RwLock},
+};
 
 use serde_json::Value;
 
@@ -8,8 +11,13 @@ const GONE: &str = "[removed]";
 /// Shorter values are too likely to be ordinary words.
 const SHORTEST: usize = 8;
 
-/// Values that this process knows to be secret.
-static KNOWN: LazyLock<RwLock<Vec<String>>> = LazyLock::new(|| {
+/// Tokens that this process got or made. It gets new ones for as long as it runs. No run of an agent lasts
+/// for so many of them, so what is dropped opens nothing any more.
+static NEWEST: RwLock<VecDeque<String>> = RwLock::new(VecDeque::new());
+const NEWEST_KEPT: usize = 1000;
+
+/// Secrets in the environment.
+static KNOWN: LazyLock<Vec<String>> = LazyLock::new(|| {
 	let named = |name: &str| {
 		let name = name.to_uppercase();
 		["TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL"]
@@ -19,7 +27,7 @@ static KNOWN: LazyLock<RwLock<Vec<String>>> = LazyLock::new(|| {
 	let values =
 		std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
 	let values = values.filter(|(name, value)| named(name) && value.len() >= SHORTEST);
-	RwLock::new(values.map(|(_, value)| value).collect())
+	values.map(|(_, value)| value).collect()
 });
 
 /// How secrets of common services begin. What follows must be long enough to be one.
@@ -44,15 +52,19 @@ const BEGINNINGS: &[(&str, usize)] = &[
 ];
 
 pub fn remember(secret: &str) {
-	let mut known = KNOWN.write().expect("nobody panics while it is held");
-	if secret.len() >= SHORTEST && !known.iter().any(|value| value == secret) {
-		known.push(secret.into());
+	let mut newest = NEWEST.write().expect("nobody panics while it is held");
+	if secret.len() >= SHORTEST && !newest.iter().any(|value| value == secret) {
+		newest.push_back(secret.into());
+		if newest.len() > NEWEST_KEPT {
+			newest.pop_front();
+		}
 	}
 }
 
 pub fn remove(text: &str) -> String {
 	let mut text = text.to_owned();
-	for secret in KNOWN.read().expect("nobody panics while it is held").iter() {
+	let newest = NEWEST.read().expect("nobody panics while it is held");
+	for secret in KNOWN.iter().chain(newest.iter()) {
 		if text.contains(secret.as_str()) {
 			text = text.replace(secret.as_str(), GONE);
 		}

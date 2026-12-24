@@ -43,15 +43,19 @@ struct Known {
 	agent_keys: BTreeMap<String, (String, String)>,
 	/// Every question about a token gets this status and body instead of an answer.
 	instead: Option<(u16, String)>,
-	/// Codes that a browser brings back to the web board.
+	/// Codes that a browser brings back.
 	codes: BTreeMap<String, Code>,
-	/// Whose each refresh token is. It counts once.
-	refresh: BTreeMap<String, String>,
-	/// Every access token that the web board ever got.
+	/// The client and the person of each refresh token. It counts once.
+	refresh: BTreeMap<String, (String, String)>,
+	/// What came after each refresh token that was used.
+	next: BTreeMap<String, String>,
+	/// Every access token that a client ever got for a person who signed in.
 	access: Vec<String>,
 	renewals: usize,
-	/// How many seconds a new access token of the web board lives.
+	/// How many seconds such an access token lives.
 	lifetime: i64,
+	/// New tokens arrive this long after they began to count.
+	late: Duration,
 	/// Whether Guild may ask who belongs to an organization.
 	approved: bool,
 	/// Questions about organizations get no answer, and all others do.
@@ -65,7 +69,9 @@ struct Known {
 }
 
 struct Code {
+	client: String,
 	subject: String,
+	nonce: Option<String>,
 	challenge: String,
 	redirect_uri: String,
 }
@@ -115,9 +121,11 @@ impl NyxId {
 			instead: None,
 			codes: BTreeMap::new(),
 			refresh: BTreeMap::new(),
+			next: BTreeMap::new(),
 			access: vec![],
 			renewals: 0,
 			lifetime: 900,
+			late: Duration::ZERO,
 			approved: false,
 			organizations_silent: false,
 			organizations_slow: Duration::ZERO,
@@ -233,18 +241,24 @@ impl NyxId {
 
 	/// The person signs in at the address to which Guild sent them. Returns the code.
 	pub fn approve(&self, authorize: &reqwest::Url, subject: &str) -> String {
-		let field = |name: &str| authorize.query_pairs().find(|(n, _)| n == name).unwrap().1.into_owned();
+		let given = |name: &str| Some(authorize.query_pairs().find(|(n, _)| n == name)?.1.into_owned());
+		let field = |name: &str| given(name).unwrap();
 		assert_eq!((&*field("response_type"), &*field("code_challenge_method")), ("code", "S256"));
-		assert_eq!(field("client_id"), "board");
 		let (challenge, redirect_uri) = (field("code_challenge"), field("redirect_uri"));
 		let code = random();
-		let known = Code { subject: subject.into(), challenge, redirect_uri };
+		let (client, nonce) = (field("client_id"), given("nonce"));
+		let known = Code { client, subject: subject.into(), nonce, challenge, redirect_uri };
 		self.state.lock().unwrap().codes.insert(code.clone(), known);
 		code
 	}
 
 	pub fn access_lives(&self, seconds: i64) {
 		self.state.lock().unwrap().lifetime = seconds;
+	}
+
+	/// New tokens count at once, and arrive after this time.
+	pub fn answers_late(&self, by: Duration) {
+		self.state.lock().unwrap().late = by;
 	}
 
 	/// How often it was asked for new tokens.
@@ -262,7 +276,9 @@ impl NyxId {
 	}
 
 	pub fn forget_refresh_tokens(&self) {
-		self.state.lock().unwrap().refresh.clear();
+		let mut known = self.state.lock().unwrap();
+		known.refresh.clear();
+		known.next.clear();
 	}
 
 	/// How often it was asked for its keys.
@@ -472,42 +488,74 @@ async fn token(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
 	let refused = |why: &str| Err((StatusCode::BAD_REQUEST, Json(json!({ "error": why }))));
 	let field = |name: &str| asked.get(name).cloned().unwrap_or_default();
-	let (subject, lifetime, slow) = {
+	let client = field("client_id");
+	let refresh = format!("refresh-{}", random());
+	let (subject, nonce, refresh, lifetime, slow) = {
 		let mut known = nyxid.state.lock().unwrap();
 		if known.silent {
 			return Err((StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)));
 		}
-		if field("client_id") != "board" || asked.contains_key("client_secret") {
+		if !["board", "runner"].contains(&&*client) || asked.contains_key("client_secret") {
 			return refused("invalid_client");
 		}
-		let subject = if field("grant_type") == "refresh_token" {
+		let (subject, nonce, refresh) = if field("grant_type") == "refresh_token" {
 			known.renewals += 1;
-			known.refresh.remove(&field("refresh_token"))
+			let mut old = field("refresh_token");
+			// Whoever did not hear the answer asks again, and gets what is newest now.
+			let again = known.next.contains_key(&old);
+			while let Some(next) = known.next.get(&old) {
+				old = next.clone();
+			}
+			match known.refresh.get(&old).cloned() {
+				Some((theirs, subject)) if theirs == client && again => (subject, None, old),
+				Some((theirs, subject)) if theirs == client => {
+					known.refresh.remove(&old);
+					known.next.insert(old, refresh.clone());
+					(subject, None, refresh)
+				}
+				_ => return refused("invalid_grant"),
+			}
 		} else {
 			let proof = URL_SAFE_NO_PAD.encode(<Sha256 as sha2::Digest>::digest(field("code_verifier")));
-			let code = known.codes.remove(&field("code"));
-			code.filter(|code| code.challenge == proof && code.redirect_uri == field("redirect_uri")).map(|c| c.subject)
+			let right = |code: &Code| {
+				(&code.challenge, &code.redirect_uri, &code.client) == (&proof, &field("redirect_uri"), &client)
+			};
+			match known.codes.remove(&field("code")).filter(right) {
+				Some(code) => (code.subject, code.nonce, refresh),
+				None => return refused("invalid_grant"),
+			}
 		};
-		let Some(subject) = subject else { return refused("invalid_grant") };
-		(subject, known.lifetime, known.slow)
+		known.refresh.insert(refresh.clone(), (client.clone(), subject.clone()));
+		(subject, nonce, refresh, known.lifetime, known.slow + known.late)
 	};
-	let mut claims = NyxId::claims(Some("board"), &subject);
+	let mut claims = NyxId::claims(Some(&client), &subject);
 	claims["name"] = "Someone in a token".into();
-	claims["exp"] = (jiff::Timestamp::now().as_second() + lifetime).into();
-	let (access, refresh) = (nyxid.sign(&claims), format!("refresh-{}", random()));
-	{
-		let mut known = nyxid.state.lock().unwrap();
-		known.refresh.insert(refresh.clone(), subject);
-		known.access.push(access.clone());
+	let now = jiff::Timestamp::now().as_second();
+	claims["exp"] = (now + lifetime).into();
+	let access = nyxid.sign(&claims);
+	nyxid.state.lock().unwrap().access.push(access.clone());
+	let mut answer = json!({
+		"access_token": access, "refresh_token": refresh, "expires_in": lifetime, "token_type": "Bearer",
+	});
+	if let Some(nonce) = nonce {
+		answer["id_token"] = nyxid
+			.sign(&json!({
+				"iss": nyxid.url, "aud": client, "sub": subject, "nonce": nonce, "name": "Someone who signed in",
+				"iat": now, "exp": now + 300,
+			}))
+			.into();
 	}
 	tokio::time::sleep(slow).await;
-	Ok(Json(json!({
-		"access_token": access, "refresh_token": refresh, "expires_in": lifetime, "token_type": "Bearer",
-	})))
+	Ok(Json(answer))
 }
 
-async fn revoke(State(nyxid): State<NyxId>, Form(asked): Form<BTreeMap<String, String>>) {
-	nyxid.state.lock().unwrap().refresh.remove(&asked["token"]);
+async fn revoke(State(nyxid): State<NyxId>, Form(asked): Form<BTreeMap<String, String>>) -> StatusCode {
+	let mut known = nyxid.state.lock().unwrap();
+	if known.silent {
+		return StatusCode::SERVICE_UNAVAILABLE;
+	}
+	known.refresh.remove(&asked["token"]);
+	StatusCode::OK
 }
 
 async fn memberships(

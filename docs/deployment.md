@@ -87,7 +87,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_NYXID_SERVICE_ID` | Yes | The id of Guild's service in NyxID |
 | `GUILD_NYXID_ASSERTION_AUDIENCE` | Yes | `aud` of the assertion that NyxID's proxy adds, as set for Guild's service. It must differ from `GUILD_NYXID_SERVICE_ID` |
 | `GUILD_NYXID_CLIENT_ID` | Yes | The id of the confidential client |
-| `GUILD_NYXID_CLIENTS` | To let people sign in | Ids of the clients whose access tokens count, separated by commas |
+| `GUILD_NYXID_CLIENTS` | To let people sign in | Ids of the clients whose access tokens count, separated by commas. The [client of the runner](#let-people-run-agents-on-their-own-machines) belongs here only |
 | `GUILD_NYXID_PEOPLE_CLIENTS` | To let people make changes | Those of them that sign people in to a product with pages. They must allow the authorization code flow only, and the product keeps to [the rules for a person's token](../spec/security.md#what-proves-that-a-person-is-there) |
 | `GUILD_NYXID_SERVICE_ACCOUNTS` | For products | Ids of the service accounts whose tokens count, separated by commas |
 | `GUILD_NYXID_DIRECTORY_ACCOUNTS` | No | Those of the service accounts that may ask in which workspaces a named person can work, such as the one of NyxID. [Security](../spec/security.md#find-a-persons-workspaces) has the rules |
@@ -102,6 +102,16 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_MONGODB_DATABASE` | No | The database, if the connection string does not name it |
 | `GUILD_LISTEN`, `GUILD_METRICS_LISTEN` | No | The defaults are `0.0.0.0:8080` and `0.0.0.0:9090` |
 | `GUILD_LOG` | No | The log level. The default is `info`. Logs go to standard output as one JSON object per line, with the text in `message`. Successful health and readiness checks appear only at `debug` |
+
+### Let people run agents on their own machines
+
+`guild-runner sign-in` signs a person in with a client of its own. Register it in NyxID once for each installation of Guild:
+
+- a public client, so without a secret, with the authorization code flow and PKCE
+- the redirect address `http://127.0.0.1/callback`. NyxID accepts it with every port, and the runner takes a free one
+- the scopes `openid`, `profile` and `offline_access`
+
+Put its id in `GUILD_NYXID_CLIENTS` and never in `GUILD_NYXID_PEOPLE_CLIENTS`. The runner renews its sign-in when nobody is there, so its token must not prove that a person is. Then tell people the address of Guild, the address of NyxID and this id. [The guide of the runner](runner.md#run-it-as-yourself) starts with these three.
 
 ## Limits
 

@@ -63,7 +63,7 @@ pub struct Runner {
 	earlier: Mutex<Vec<state::Run>>,
 }
 
-pub async fn run(settings: Settings, stopping: watch::Receiver<bool>) -> Result<(), Failure> {
+pub async fn run(settings: Settings, guild: Arc<Guild>, stopping: watch::Receiver<bool>) -> Result<(), Failure> {
 	let (folder, _lock) = Folder::open(&settings.folder)?;
 	let runs = folder.runs()?;
 	// A program of an earlier process must not go on without its lease.
@@ -74,7 +74,6 @@ pub async fn run(settings: Settings, stopping: watch::Receiver<bool>) -> Result<
 			tracing::warn!(%error, repository = %repository.display(), "the repository still names old folders");
 		}
 	}
-	let guild = Arc::new(Guild::new(&settings.url, settings.token_command.clone())?);
 	let mut waits = stopping.clone();
 	let place = tokio::select! {
 		place = find(&guild, &settings) => place?,

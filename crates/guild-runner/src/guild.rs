@@ -9,7 +9,11 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use guild_client::{Client, Credential, Error, contract::error::ErrorCode};
 use tokio::{process::Command, sync::Mutex};
 
-use crate::{secrets, settings::Failure};
+use crate::{
+	secrets,
+	settings::{Failure, Settings},
+	sign_in::SignIn,
+};
 
 /// For a token that does not say when it ends.
 const UNKNOWN_END: u64 = 300;
@@ -18,9 +22,14 @@ const EARLY: u64 = 60;
 
 pub struct Guild {
 	client: Client,
-	command: Vec<String>,
+	source: Source,
 	/// The token, and the second since 1970 in which another one is needed.
 	token: Mutex<Option<(String, u64)>>,
+}
+
+enum Source {
+	Command(Vec<String>),
+	SignIn(SignIn),
 }
 
 /// Nobody knows whether the call had an effect. The same call with the same key finds out.
@@ -29,22 +38,35 @@ pub struct NoAnswer(Failure);
 
 impl std::fmt::Display for NoAnswer {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		write!(f, "Guild did not answer in time: {}", self.0)
+		write!(f, "there is no answer from Guild yet: {}", self.0)
 	}
 }
 
 impl std::error::Error for NoAnswer {}
 
 impl Guild {
-	pub fn new(url: &str, command: Vec<String>) -> Result<Self, Failure> {
+	pub fn new(settings: &Settings) -> Result<Self, Failure> {
 		let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
-		Ok(Self { client: Client::new(http, url, None), command, token: Mutex::default() })
+		let source = match &settings.nyxid {
+			Some(_) => Source::SignIn(SignIn::new(settings)?),
+			None => Source::Command(settings.token_command.clone()),
+		};
+		Ok(Self { client: Client::new(http, &settings.url, None), source, token: Mutex::default() })
 	}
 
 	pub async fn client(&self) -> Result<Client, Failure> {
 		let mut token = self.token.lock().await;
+		if let Source::SignIn(sign_in) = &self.source
+			&& !sign_in.is_there()
+		{
+			// Somebody signed out, and the token would count for some minutes more.
+			token.take();
+		}
 		if token.as_ref().is_none_or(|(_, until)| *until <= now()) {
-			let fresh = self.ask().await?;
+			let fresh = match &self.source {
+				Source::Command(command) => ask(command).await?,
+				Source::SignIn(sign_in) => sign_in.token().await?,
+			};
 			secrets::remember(&fresh);
 			let until = end(&fresh).map_or(now() + UNKNOWN_END, |end| end.saturating_sub(EARLY).max(now() + 5));
 			*token = Some((fresh, until));
@@ -53,15 +75,10 @@ impl Guild {
 		Ok(self.client.with(Credential::Bearer(token.clone())))
 	}
 
-	async fn ask(&self) -> Result<String, Failure> {
-		let mut command = Command::new(&self.command[0]);
-		command.args(&self.command[1..]).stdin(Stdio::null()).stderr(Stdio::inherit()).kill_on_drop(true);
-		let output = tokio::time::timeout(Duration::from_secs(30), command.output());
-		let output = output.await.map_err(|_| "token_command took longer than 30 seconds")??;
-		let token = String::from_utf8(output.stdout).map_err(|_| "token_command did not print text")?;
-		match token.trim() {
-			token if output.status.success() && !token.is_empty() => Ok(token.into()),
-			_ => Err(format!("token_command printed no token and ended with {}", output.status).into()),
+	/// Call it before the process ends.
+	pub async fn rest(&self) {
+		if let Source::SignIn(sign_in) = &self.source {
+			sign_in.rest().await;
 		}
 	}
 
@@ -102,6 +119,18 @@ impl Guild {
 			tokio::time::sleep(wait).await;
 			wait = (wait * 2).min(Duration::from_secs(20));
 		}
+	}
+}
+
+async fn ask(command: &[String]) -> Result<String, Failure> {
+	let mut process = Command::new(&command[0]);
+	process.args(&command[1..]).stdin(Stdio::null()).stderr(Stdio::inherit()).kill_on_drop(true);
+	let output = tokio::time::timeout(Duration::from_secs(30), process.output());
+	let output = output.await.map_err(|_| "token_command took longer than 30 seconds")??;
+	let token = String::from_utf8(output.stdout).map_err(|_| "token_command did not print text")?;
+	match token.trim() {
+		token if output.status.success() && !token.is_empty() => Ok(token.into()),
+		_ => Err(format!("token_command printed no token and ended with {}", output.status).into()),
 	}
 }
 

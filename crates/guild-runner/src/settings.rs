@@ -9,7 +9,7 @@ use guild_client::contract::{
 	ids::{RuntimeId, WorkspaceId},
 	runtime::{AgentAccess, NewAgentOwner, PutAgent},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -21,7 +21,10 @@ pub struct Settings {
 	/// Without one, the runner looks for the only runtime that signs in as it does.
 	pub runtime: Option<RuntimeId>,
 	/// Prints an access token for the runtime's `principal`. It runs again before the token ends.
+	#[serde(default)]
 	pub token_command: Vec<String>,
+	/// Where a person signs in, in place of `token_command`.
+	pub nyxid: Option<Nyxid>,
 	/// For everything that must survive a restart, and for the worktrees.
 	pub folder: PathBuf,
 	/// Until Guild gives the work to someone else when this machine is gone.
@@ -30,6 +33,18 @@ pub struct Settings {
 	#[serde(default)]
 	pub programs: Programs,
 	pub agents: Vec<Agent>,
+	/// Of this file.
+	#[serde(skip)]
+	pub path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nyxid {
+	/// The address of NyxID, which its tokens name as their issuer.
+	pub issuer: String,
+	/// The id of the runner's client there.
+	pub client: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -117,6 +132,7 @@ impl Settings {
 		let text = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
 		let mut settings: Self = toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
 		let beside = path.parent().unwrap_or(Path::new("."));
+		settings.path = std::path::absolute(path)?;
 		settings.folder = std::path::absolute(beside.join(&settings.folder))?;
 		for agent in &mut settings.agents {
 			if let Some(repository) = &mut agent.repository {
@@ -131,8 +147,8 @@ impl Settings {
 		if !(30..=900).contains(&self.lease_seconds) {
 			return Err("lease_seconds must be from 30 to 900".into());
 		}
-		if self.token_command.is_empty() {
-			return Err("token_command is empty".into());
+		if self.token_command.is_empty() == self.nyxid.is_none() {
+			return Err("the settings need either `token_command` or `[nyxid]`".into());
 		}
 		if self.agents.is_empty() {
 			return Err("there is no agent".into());
