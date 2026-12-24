@@ -7,7 +7,10 @@
 
 use std::{
 	collections::BTreeMap,
-	sync::Mutex,
+	sync::{
+		Mutex,
+		atomic::{AtomicBool, Ordering},
+	},
 	time::{Duration, Instant},
 };
 
@@ -93,6 +96,8 @@ pub struct Agreement {
 	alone: bool,
 	/// A word on its way and taking it back must reach Valkey one after the other.
 	speaking: tokio::sync::RwLock<()>,
+	/// Whether it has had a whole round on the list since it started.
+	took_part: AtomicBool,
 	state: Mutex<State>,
 }
 
@@ -122,6 +127,7 @@ impl Agreement {
 			replica,
 			alone: false,
 			speaking: Default::default(),
+			took_part: Default::default(),
 			state: Mutex::new(state),
 		}
 	}
@@ -232,6 +238,11 @@ impl Agreement {
 	pub async fn confirm(&self, run: &str, caller: &str, fence: u64) -> Option<(u32, String)> {
 		let (session, _) = self.session()?;
 		self.heard(session.confirm(run, caller, fence).await)
+	}
+
+	/// Before this, the replica refuses to end any run. Afterwards that happens only while Valkey is away.
+	pub fn took_part(&self) -> bool {
+		self.took_part.load(Ordering::Relaxed)
 	}
 
 	pub async fn all_away(&self) -> bool {
@@ -409,6 +420,7 @@ async fn take_part(app: &Shared) -> Result<(), Fault> {
 			store(cx, &old, &new).await?;
 		}
 	}
+	agreement.took_part.store(true, Ordering::Relaxed);
 	Ok(())
 }
 

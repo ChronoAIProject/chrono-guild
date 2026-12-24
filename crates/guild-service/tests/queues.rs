@@ -4,8 +4,9 @@ mod support;
 
 use guild_client::{
 	Held,
-	contract::{common::*, error::ErrorCode, lifecycle::*, runtime::*, work::*},
+	contract::{common::*, erasure::*, error::ErrorCode, lifecycle::*, runtime::*, work::*},
 };
+use mongodb::bson::{Document, doc};
 use support::*;
 
 const MANY: usize = 260;
@@ -100,5 +101,27 @@ async fn an_agent_that_comes_back_keeps_what_was_not_taken_away_yet() -> Outcome
 	assert!(kept <= MANY - 100, "{kept}");
 	assert_eq!(setup.count(offered).await?, kept);
 	assert_eq!(setup.count(|item| item.status == Status::Waiting).await?, MANY - kept);
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rest_of_a_queue_goes_with_its_workspace() -> Outcome {
+	let setup = Setup::new().await?;
+	let (guild, id) = (&setup.guild, &setup.office.workspace.id);
+	let queues = guild.data().await?.collection::<Document>("queues");
+	setup.office.worker(0).claim_work_item(id, &setup.queue[0].id, &claim(None), &random()).await?;
+	let rest = queues.find_one(doc! {}).await?.ok_or("the queue was done too soon")?;
+	let whole =
+		CreateErasure { workspace_id: id.clone(), member: "alice".into(), erase_text: false, erase_workspace: true };
+	let root = client(&guild.url, "dev-person-root");
+	let erasure = root.create_erasure(&whole, &random()).await?;
+	until("the workspace is gone", 30, async || Ok(guild.all("workspaces").await?.is_empty().then_some(()))).await?;
+	// As a request does that began before the erasure and ends after it.
+	queues.replace_one(doc! { "_id": rest.get_str("_id")? }, &rest).upsert(true).await?;
+	until("the erasure is done", 60, async || {
+		Ok((root.get_erasure(&erasure.id).await?.state == ErasureState::Done).then_some(()))
+	})
+	.await?;
+	assert!(guild.all("queues").await?.is_empty());
 	setup.guild.clean().await
 }

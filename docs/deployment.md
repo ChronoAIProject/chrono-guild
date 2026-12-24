@@ -139,7 +139,7 @@ The next limits are on what people keep and use. A refusal is `409 limit_reached
 | 8080 | `/v1/…` | The API. Put TLS in front of it |
 | 8080 | `/`, `/auth/…` | The web board, if it is on. Everything that is no other path here is a page of it |
 | 8080 | `/healthz` | Liveness. It answers `204` while the program runs |
-| 8080 | `/readyz` | Readiness. It answers `503` when MongoDB does not answer, and at the start until the data keys are loaded |
+| 8080 | `/readyz` | Readiness. It answers `503` when MongoDB does not answer, and at the start until the data keys are loaded and the replica is on the list of those that run |
 | 9090 | `/metrics` | Prometheus. Keep it off the public network |
 
 A start can take 30 seconds when Valkey does not answer, so give the start that long before a liveness check counts. Use `/healthz` if the platform has only one path.

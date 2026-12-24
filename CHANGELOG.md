@@ -9,6 +9,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - When a person leaves a workspace, Guild also disconnects their `private` runtimes there. An admin can connect them again if the person comes back
 - Every call in the name of an archived agent is refused with `forbidden`. A call for a run that it held still gets `stale_fence`
 - A repeat with the same `Idempotency-Key` needs the access that the request needed. Whoever lost it since then is refused and does not get the first answer again
+- `/readyz` answers 503 until a new replica may end runs. Before, it could report `ready` a moment too early, and a request that ended a run there got 503 and had to be repeated
 - The audit record of `moveAgent` has the new field `moved` with the old and the new runtime
 
 ## 1.0.0-draft.3

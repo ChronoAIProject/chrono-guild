@@ -597,3 +597,26 @@ async fn heartbeats_hold_up_nobody_who_ends_the_run() -> Outcome {
 	check_records(&guild).await?;
 	guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_is_ready_only_once_it_may_end_runs() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let data = guild.data().await?;
+	// While this transaction is open, nobody else can write the list of the replicas.
+	let mut session = data.client().start_session().await?;
+	session.start_transaction().await?;
+	let list = data.collection::<Document>("agreement");
+	list.update_one(doc! {}, doc! { "$set": { "held": true } }).session(&mut session).await?;
+	let replica = guild.launch().await?;
+	let begun = std::time::Instant::now();
+	while begun.elapsed().as_secs() < 5 {
+		let (status, said) = replica.readiness().await?;
+		assert_eq!(status, 503, "{said}");
+		tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+	}
+	assert!(replica.readiness().await?.1.contains("has not joined"));
+	session.abort_transaction().await?;
+	until("it is ready", 20, async || Ok((replica.readiness().await?.0 == 200).then_some(()))).await?;
+	guild.join(replica);
+	guild.clean().await
+}

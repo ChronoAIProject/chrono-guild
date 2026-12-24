@@ -200,6 +200,9 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if cx.app.keys.waits_for().is_some() {
 		return Err(unavailable("The encryption keys are not loaded."));
 	}
+	if !cx.app.agreement.took_part() {
+		return Err(unavailable("This replica has not joined the others yet."));
+	}
 	let valkey = match &cx.app.valkey {
 		Some(valkey) => valkey.ping().await,
 		None => Ok(()),
