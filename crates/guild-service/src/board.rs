@@ -475,7 +475,7 @@ async fn begin(app: Shared, memory: SignInMemory, uri: Uri) -> Result<String, Pr
 	let (person, granted) = (signed_in.person, signed_in.tokens);
 	let mut headers = HeaderMap::new();
 	headers.insert(header::AUTHORIZATION, bearer(&granted.access).ok_or(Problem::Refused)?);
-	let caller: Caller = nyxid.verify(&headers, true).await?;
+	let caller: Caller = nyxid.verify(&headers, None, true).await?;
 	if !caller.person_present || caller.subject != person.subject {
 		return Err(Problem::Refused);
 	}

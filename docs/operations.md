@@ -233,7 +233,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_unstored_heartbeats_total` | Heartbeats that were confirmed while MongoDB was away |
 | `guild_valkey_up` | Whether this replica is using Valkey |
 | `guild_valkey_errors_total` | Calls to Valkey that failed |
-| `guild_limited_total`, by limit | Which limit on requests or open streams refuses how often |
+| `guild_limited_total`, by limit | Which limit on requests, open streams or [wrong agent keys](deployment.md#limits) refuses how often |
 | `guild_valkey_fallback_total`, by use | How often a rate limit was checked without Valkey |
 | `guild_cache_requests_total`, by cache and result | Hits and misses of remembered sign-ins |
 | `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer |

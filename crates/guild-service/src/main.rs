@@ -1,6 +1,6 @@
 mod settings;
 
-use std::{process::ExitCode, sync::Arc, time::Duration};
+use std::{net::SocketAddr, process::ExitCode, sync::Arc, time::Duration};
 
 use clap::{Parser, Subcommand};
 #[cfg(feature = "mock")]
@@ -151,16 +151,17 @@ async fn run(app: Shared, listener: TcpListener, stop_delay: Duration) -> Result
 	let worker = tokio::spawn(background::work(app.clone(), last_request));
 	let (stop, store) = (app.clone(), app.store.clone());
 	let (asked, stopping) = watch::channel(None);
-	let server = axum::serve(listener, http::router(app)).with_graceful_shutdown(async move {
-		stop_signal().await;
-		let now = Instant::now();
-		asked.send_replace(Some(now));
-		stop.answers_by.send_replace(Some((now + LAST_ANSWER).into_std()));
-		tracing::info!(serves_for_seconds = stop_delay.as_secs(), "asked to stop");
-		tokio::time::sleep_until(now + stop_delay).await;
-		tracing::info!("draining");
-		stop.draining.send_replace(true);
-	});
+	let server = axum::serve(listener, http::router(app).into_make_service_with_connect_info::<SocketAddr>())
+		.with_graceful_shutdown(async move {
+			stop_signal().await;
+			let now = Instant::now();
+			asked.send_replace(Some(now));
+			stop.answers_by.send_replace(Some((now + LAST_ANSWER).into_std()));
+			tracing::info!(serves_for_seconds = stop_delay.as_secs(), "asked to stop");
+			tokio::time::sleep_until(now + stop_delay).await;
+			tracing::info!("draining");
+			stop.draining.send_replace(true);
+		});
 	let end = |limit: Duration| {
 		let mut stopping = stopping.clone();
 		async move {

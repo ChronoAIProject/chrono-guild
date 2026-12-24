@@ -2,13 +2,14 @@
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
+	net::{IpAddr, SocketAddr},
 	time::{Duration, Instant},
 };
 
 use axum::{
 	Router,
 	body::{Body, Bytes, to_bytes},
-	extract::{RawPathParams, Request, State},
+	extract::{ConnectInfo, RawPathParams, Request, State},
 	http::{HeaderName, HeaderValue, StatusCode, header, request::Parts},
 	response::Response,
 	routing::{MethodFilter, get, on, post},
@@ -25,7 +26,7 @@ use guild_contract::{
 use tokio::sync::{MutexGuard, RwLockWriteGuard};
 
 use crate::{
-	app::Shared,
+	app::{App, Shared},
 	asks,
 	auth::{Called, Caller},
 	bills, board,
@@ -300,6 +301,19 @@ fn new_request_id() -> String {
 	random::<16>().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Where the request came from. None if the settings do not say how Guild can know that.
+fn address(app: &App, request: &Parts) -> Option<IpAddr> {
+	match app.address_position? {
+		0 => Some(request.extensions.get::<ConnectInfo<SocketAddr>>()?.ip()),
+		// A caller can put any address before those that the proxies add.
+		position => {
+			let all = request.headers.get_all("x-forwarded-for").iter().rev();
+			let all = all.filter_map(|value| value.to_str().ok()).flat_map(|value| value.rsplit(','));
+			all.map(str::trim).nth(position - 1)?.parse().ok()
+		}
+	}
+}
+
 async fn serve(
 	app: Shared,
 	operation: &'static Operation,
@@ -358,6 +372,7 @@ async fn run(
 	request_id: &str,
 ) -> Result<(Reply, Option<Opened>), Fault> {
 	let received = Instant::now();
+	let from = address(app, &parts);
 	let query = parts.uri.query().unwrap_or_default().to_owned();
 	let mut headers = parts.headers;
 	let mut session = None;
@@ -375,7 +390,7 @@ async fn run(
 			// `getMe` says whether a person is signed in, and only a fresh answer from NyxID shows that.
 			session = board::sign_in_by_cookie(app, &mut headers, operation.method != Method::Get).await?;
 			let fresh = operation.method != Method::Get || operation.person || operation.id == "getMe";
-			app.identity.verify(&headers, fresh).await?
+			app.identity.verify(&headers, from, fresh).await?
 		}
 	};
 	if !matches!(operation.access, Access::Public | Access::Signed) {

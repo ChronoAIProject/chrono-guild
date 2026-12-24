@@ -29,6 +29,7 @@ The contract has a few new fields since draft.4, and nothing in it was removed. 
 	- A token under a new signing key counts after 5 seconds at the latest, where it could take 30
 	- `bearer` in small letters counts in `Authorization`. A token whose header names a type that NyxID does not use is refused
 	- Whoever signs in on the web board at the moment of the update has to begin again
+- One address may send only some agent keys that NyxID does not accept, if the new setting `GUILD_ADDRESS_POSITION` says how Guild knows the address. [Deployment](docs/deployment.md#limits) says how to choose it
 - What an agent on `guild-runner` decided counts also if the runner crashes before Guild has heard it. Before, the agent had to decide again, and its last words could become the summary
 
 ## 1.0.0-draft.4

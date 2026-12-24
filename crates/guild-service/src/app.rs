@@ -39,6 +39,8 @@ pub struct App {
 	pub spend_reporters: BTreeSet<String>,
 	/// Shared with NyxID. Without it, no NyxID event is accepted.
 	pub identity_secret: Option<String>,
+	/// Where the address of a caller stands in `X-Forwarded-For`, counted from the end. 0 is the connection's own.
+	pub address_position: Option<usize>,
 	pub push: PushPolicy,
 	/// Every new runtime gets this secret, so that a receiver can be set up before the mock starts.
 	pub fixed_signing_secret: Option<String>,
@@ -104,6 +106,7 @@ impl App {
 			directory_accounts: BTreeSet::new(),
 			spend_reporters: BTreeSet::new(),
 			identity_secret: None,
+			address_position: None,
 			push,
 			fixed_signing_secret: None,
 			checks: Checks::from_contract(),

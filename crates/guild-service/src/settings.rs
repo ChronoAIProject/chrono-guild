@@ -358,6 +358,10 @@ pub struct Serve {
 	/// Signs the events that NyxID sends. Without it none is accepted.
 	#[arg(long, env = "GUILD_NYXID_EVENT_SECRET", hide_env_values = true)]
 	nyxid_event_secret: Option<String>,
+	/// Where the address of a caller stands in `X-Forwarded-For`, counted from the end. It is 1 behind one proxy
+	/// that adds the address of its caller, more behind several, and 0 if callers reach Guild without a proxy.
+	#[arg(long, env = "GUILD_ADDRESS_POSITION")]
+	address_position: Option<usize>,
 	#[command(flatten)]
 	board: BoardSettings,
 	#[command(flatten)]
@@ -487,6 +491,7 @@ impl Serve {
 		let identity = Identity::NyxId(NyxId::new(nyxid, Some(valkey.clone()))?.into());
 		let mut app = App::new(store, identity, keys, PushPolicy::Public);
 		app.identity_secret = some(self.nyxid_event_secret);
+		app.address_position = self.address_position;
 		app.board = board;
 		app.directory_accounts = directory_accounts;
 		app.spend_reporters = spend_reporters;

@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use guild_client::{
 	Client, Credential, Error,
@@ -370,5 +370,56 @@ async fn an_archived_agent_acts_no_more() -> Outcome {
 	}
 	put(AgentState::Active).await?;
 	own.create_work_item(id, &task, &random()).await?;
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_that_guesses_keys_has_to_wait() -> Outcome {
+	let mut setup = Setup::new(1).await?;
+	setup.guild.settings.push(("GUILD_ADDRESS_POSITION", "1".into()));
+	setup.guild.add().await?;
+	let http = reqwest::Client::new();
+	let ask = async |replica: usize, from: &str, key: &str| -> Outcome<(u16, Option<u64>)> {
+		let url = format!("{}/v1/workspaces/{}", setup.guild.replicas[replica].url, setup.workspace.id);
+		// Only the last address is from the proxy. The caller can write the others.
+		let from = format!("{}, {from}", random());
+		let request = http.get(url).bearer_auth(key).header("x-forwarded-for", from);
+		let answer = request.send().await?;
+		let wait = answer.headers().get("retry-after").and_then(|value| value.to_str().ok()?.parse().ok());
+		Ok((answer.status().as_u16(), wait))
+	};
+	let tied = async || -> Outcome<String> {
+		let (key, id) = setup.nyxid.agent_key("alice");
+		setup.alice.put_agent_key(&setup.workspace.id, &setup.agent.id, &id).await?;
+		Ok(key)
+	};
+	let (known, other) = (tied().await?, tied().await?);
+	let guess = || format!("nyxid_ag_{}", random());
+	let [here, there] = ["203.0.113.9", "203.0.113.10"];
+
+	for _ in 0..80 {
+		assert_eq!(ask(0, here, &guess()).await?, (401, None), "this replica does not know the addresses");
+	}
+	// A key that counts takes no room.
+	for _ in 0..80 {
+		assert_eq!(ask(1, here, &known).await?, (200, None));
+	}
+	let started = Instant::now();
+	let mut guesses = 0;
+	let wait = loop {
+		match ask(1, here, &guess()).await? {
+			(401, None) if guesses < 200 => guesses += 1,
+			(429, wait) => break wait,
+			answer => return Err(format!("{answer:?}").into()),
+		}
+	};
+	assert_eq!(wait, Some(1));
+	let most = 61 + started.elapsed().as_secs();
+	assert!((60..=most).contains(&guesses), "{guesses} guesses, and at most {most} have room");
+
+	assert_eq!(ask(1, there, &guess()).await?, (401, None));
+	assert_eq!(ask(1, there, &other).await?, (200, None));
+	assert_eq!(ask(1, here, &known).await?, (200, None));
+	assert_eq!(ask(1, here, &setup.nyxid.person("alice")).await?, (200, None));
 	setup.guild.clean().await
 }

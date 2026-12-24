@@ -304,7 +304,7 @@ impl Stream {
 	/// Asks again who the caller is, and which workspaces the runtime is connected to.
 	async fn check(&mut self) -> Result<(), Fault> {
 		let started = Instant::now();
-		self.app.identity.verify(&self.call.headers, false).await?;
+		self.app.identity.verify(&self.call.headers, None, false).await?;
 		if let Some(session) = &self.call.session {
 			crate::board::still_signed_in(&self.app, session).await?;
 		}

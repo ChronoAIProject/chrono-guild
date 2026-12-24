@@ -4,6 +4,7 @@
 
 use std::{
 	collections::{BTreeSet, HashMap},
+	net::IpAddr,
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicBool, Ordering},
@@ -12,7 +13,7 @@ use std::{
 };
 
 use axum::http::HeaderMap;
-use guild_contract::{error::ErrorCode, org::MyOrganization};
+use guild_contract::{ask::StopReason, error::ErrorCode, org::MyOrganization};
 use guild_valkey::{Answers, Everything, Place, Valkey};
 use nyxid_client::{
 	Accepted, AccessToken, Agent, AgentKey, Client, Error, Holder, Refusal, Service, bearer, identity_token,
@@ -60,6 +61,7 @@ pub struct NyxId {
 	asking: Mutex<HashMap<String, Question>>,
 	/// Whose each agent key is, by its hash. This never changes, and it does not say that the key still counts.
 	agent_keys: Mutex<HashMap<String, (AgentKey, Option<i64>)>>,
+	wrong_keys: WrongKeys,
 	/// NyxID was asked about Guild's client and did not refuse it.
 	client_counts: AtomicBool,
 	heard: Mutex<Heard>,
@@ -130,6 +132,7 @@ impl NyxId {
 			everything: Mutex::default(),
 			asking: Mutex::default(),
 			agent_keys: Mutex::default(),
+			wrong_keys: WrongKeys::default(),
 			client_counts: AtomicBool::new(false),
 			heard: Mutex::default(),
 			away: AtomicBool::new(false),
@@ -168,8 +171,8 @@ impl NyxId {
 	}
 
 	/// `changes` says that the request writes something. A person who writes is confirmed by NyxID at
-	/// that moment.
-	pub async fn verify(&self, headers: &HeaderMap, changes: bool) -> Result<Caller, Fault> {
+	/// that moment. `from` is the address of the caller, if Guild can tell it.
+	pub async fn verify(&self, headers: &HeaderMap, from: Option<IpAddr>, changes: bool) -> Result<Caller, Fault> {
 		let assertion = identity_token(headers).map_err(not_counted)?;
 		let token = bearer(headers).map_err(not_counted)?;
 		// Known before any question, so that no answer can be newer than the clear it is stored under.
@@ -186,7 +189,7 @@ impl NyxId {
 			return asserted.ok_or_else(|| refused("No NyxID token was sent."));
 		};
 		let mut caller = if is_agent_key(token) {
-			self.agent_key(token, everything.as_ref()).await?
+			self.agent_key(token, from, everything.as_ref()).await?
 		} else {
 			self.access(token, everything.as_ref(), changes).await?
 		};
@@ -364,9 +367,16 @@ impl NyxId {
 	}
 
 	/// An agent that signs in with a key of its own. Which agent it is depends on the workspace.
-	async fn agent_key(&self, token: &str, everything: Option<&Everything>) -> Result<Caller, Fault> {
+	async fn agent_key(
+		&self,
+		token: &str,
+		from: Option<IpAddr>,
+		everything: Option<&Everything>,
+	) -> Result<Caller, Fault> {
 		let hash = sha256(&[token.as_bytes()]);
 		let known = self.agent_keys.lock().expect("no holder panics").get(&hash).cloned();
+		// A key that counted before is no guess.
+		let from = from.filter(|_| known.is_none());
 		let mut kept = None;
 		if let (Some((key, expires)), Some(answers), Some(all)) = (known, &self.answers, everything)
 			&& let Ok((place, stored)) = answers.get(all, &key.owner, token).await
@@ -379,8 +389,15 @@ impl NyxId {
 			}
 			kept = Some((answers, place));
 		}
+		if let Some(from) = from {
+			self.wrong_keys.take(from)?;
+		}
 		let asked = Instant::now();
-		let Ok((key, expires)) = self.ask_key(token).await? else {
+		let said = self.ask_key(token).await;
+		if let Some(from) = from.filter(|_| !matches!(said, Ok(Err(_)))) {
+			self.wrong_keys.give_back(from);
+		}
+		let Ok((key, expires)) = said? else {
 			self.agent_keys.lock().expect("no holder panics").remove(&hash);
 			return Err(wrong_key());
 		};
@@ -478,6 +495,52 @@ fn wrong_key() -> Fault {
 	)
 }
 
+/// How often one address may send an agent key that does not count, and how many at once.
+const WRONG_KEY_EVERY: Duration = Duration::from_secs(1);
+const WRONG_KEYS: u32 = 60;
+const ADDRESSES: usize = 10_000;
+
+/// Each agent key that nobody knows costs a question to NyxID, so each address has room for only some of them.
+/// It holds the time at which the room of an address is empty again. It is in memory, because the address of a
+/// person belongs in no store.
+#[derive(Default)]
+struct WrongKeys(Mutex<HashMap<IpAddr, Instant>>);
+
+impl WrongKeys {
+	fn take(&self, from: IpAddr) -> Result<(), Fault> {
+		let now = Instant::now();
+		let mut all = self.0.lock().expect("no holder panics");
+		if all.len() >= ADDRESSES {
+			all.retain(|_, empty| *empty > now);
+		}
+		let empty = all.entry(network(from)).or_insert(now);
+		let next = (*empty).max(now) + WRONG_KEY_EVERY;
+		let wait = (next - now).saturating_sub(WRONG_KEY_EVERY * WRONG_KEYS);
+		if wait.is_zero() {
+			*empty = next;
+			return Ok(());
+		}
+		metrics::counter!("guild_limited_total", "limit" => "wrong_agent_keys").increment(1);
+		let why = "This address sent too many agent keys that NyxID does not accept.";
+		Err(Fault::Limited { limit: StopReason::RequestsPerCaller, wait, why })
+	}
+
+	/// The key counted, or nobody knows.
+	fn give_back(&self, from: IpAddr) {
+		if let Some(empty) = self.0.lock().expect("no holder panics").get_mut(&network(from)) {
+			*empty = empty.checked_sub(WRONG_KEY_EVERY).unwrap_or(*empty);
+		}
+	}
+}
+
+/// One customer of a provider usually has a whole network of addresses with the same first half in IPv6.
+fn network(address: IpAddr) -> IpAddr {
+	match address.to_canonical() {
+		IpAddr::V6(address) => IpAddr::V6((address.to_bits() >> 64 << 64).into()),
+		address => address,
+	}
+}
+
 const LOOK: Duration = Duration::from_secs(5);
 
 /// Asks until NyxID says that it knows Guild's client. NyxID gives a client with a wrong secret the same answer
@@ -506,5 +569,29 @@ pub async fn watch_client(app: Shared) {
 				 GUILD_NYXID_CLIENT_SECRET"
 			);
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn an_address_has_room_for_some_wrong_keys_and_right_ones_take_none() {
+		let wrong = WrongKeys::default();
+		let from = |text: &str| text.parse::<IpAddr>().unwrap();
+		let fits = |text: &str| (0..200).filter(|_| wrong.take(from(text)).is_ok()).count();
+		for _ in 0..200 {
+			assert!(wrong.take(from("192.0.2.1")).is_ok());
+			wrong.give_back(from("192.0.2.1"));
+		}
+		assert_eq!(fits("192.0.2.1"), 60);
+		assert_eq!(fits("::ffff:192.0.2.1"), 0, "the same address");
+		assert_eq!(fits("192.0.2.2"), 60);
+		assert_eq!(fits("2001:db8::1"), 60);
+		assert_eq!(fits("2001:db8::ffff:1"), 0, "the same network");
+		assert_eq!(fits("2001:db8:0:1::1"), 60);
+		let Err(Fault::Limited { wait, .. }) = wrong.take(from("192.0.2.1")) else { panic!("it was let in") };
+		assert!(wait <= WRONG_KEY_EVERY);
 	}
 }

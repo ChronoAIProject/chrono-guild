@@ -1,5 +1,7 @@
 //! Who is calling.
 
+use std::net::IpAddr;
+
 use axum::http::HeaderMap;
 use guild_contract::{error::ErrorCode, org::MyOrganization};
 #[cfg(feature = "mock")]
@@ -99,9 +101,9 @@ pub enum Identity {
 }
 
 impl Identity {
-	pub async fn verify(&self, headers: &HeaderMap, changes: bool) -> Result<Caller, Fault> {
+	pub async fn verify(&self, headers: &HeaderMap, from: Option<IpAddr>, changes: bool) -> Result<Caller, Fault> {
 		match self {
-			Self::NyxId(nyxid) => nyxid.verify(headers, changes).await,
+			Self::NyxId(nyxid) => nyxid.verify(headers, from, changes).await,
 			Self::Nobody => Err(refuse(ErrorCode::Unauthenticated, "This process serves no requests.")),
 			#[cfg(feature = "mock")]
 			Self::Development(_) => development(headers),

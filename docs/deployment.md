@@ -98,6 +98,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_BOARD_FILES` | No | The folder with the built pages. The image sets it |
 | `GUILD_SEAL_TEXT` | For one step of an update | `true` lets Guild seal work, messages and names in a database from before it could. [Seal the text of work](#seal-the-text-of-work) has the steps |
 | `GUILD_MAX_REPLICAS` | No | The most replicas that ever run. The default is 3. A replica that loses Valkey allows its share of the rate limit |
+| `GUILD_ADDRESS_POSITION` | No | Where the address of a caller stands in `X-Forwarded-For`, counted from the end. Without it, Guild does not limit [wrong agent keys](#limits) |
 | `GUILD_STOP_DELAY_SECONDS` | No | How long a replica still takes requests after `SIGTERM`, from 0 to 8 seconds. The default is 5. [Start, stop and update](#start-stop-and-update) says how to choose it |
 | `GUILD_MONGODB_DATABASE` | No | The database, if the connection string does not name it |
 | `GUILD_LISTEN`, `GUILD_METRICS_LISTEN` | No | The defaults are `0.0.0.0:8080` and `0.0.0.0:9090` |
@@ -126,6 +127,8 @@ Guild refuses a request that goes over one of these limits, with `429`, the name
 
 - **A product has a limit of its own**, because one service account acts for many people.
 - **The total never stops a running worker.** Reports about a run, such as `heartbeatRun` and `submitRun`, do not count toward it. Otherwise a rush of others could end good runs.
+- **One address may send 60 agent keys that NyxID does not accept**, and then one a second. NyxID has to be asked about each key that a replica does not know, so this protects NyxID. Keys that count take no room, and people with a token never wait. After too many wrong keys, an agent at that address whose key is new to the replica waits too.
+  Guild can only do this if `GUILD_ADDRESS_POSITION` says where the address of the caller is. It is 0 if callers reach Guild without a proxy. Otherwise count the addresses in `X-Forwarded-For` from the end up to the caller's. One proxy that adds the address of its caller makes it 1. Some load balancers also add their own address, and then it is 2. With a content delivery network in front of such a load balancer, it is 3. With a number that is too small, callers share the room of a proxy. With one that is too large, a caller can choose their address. They also can if they can go around one of the proxies.
 - **Set the total by what your database can take.** The default was not measured on real infrastructure. `guild_limited_total` shows which limit refuses how often.
 
 The next limits are on what people keep and use. A refusal is `409 limit_reached` and names the limit.
@@ -271,6 +274,7 @@ Go through this list once, and again after a change of the database, the key or 
 | 24 | Practise [a rollback by hand](#deploying-from-github-actions) | The earlier image runs, `/readyz` says `ready`, and the later one is back afterwards |
 | 25 | [Check the deployment](check-a-deployment.md) | The script ends with 0 on an installation with the same settings |
 | 26 | [Cut Guild off from MongoDB](check-a-deployment.md#an-outage-of-mongodb) for longer than a lease while an agent works, on an installation with the same settings | `scripts/check_deployment.py outage` ends with 0. The work stood still, went on by itself, and each result is stored once |
+| 27 | Set [`GUILD_ADDRESS_POSITION`](#limits) to fit what stands in front of Guild | Send a request with `X-Forwarded-For: 203.0.113.7` to a program that shows the headers it gets, behind the same proxies. The number is where your own public address stands, counted from the end. Then send 100 requests to `<url>/v1/me` within 20 seconds, each with another made-up agent key and another made-up `X-Forwarded-For`. The last ones get 429. From another network, the same request still gets 401 |
 
 The next parts explain rows 8, 10, 11 and 12.
 
