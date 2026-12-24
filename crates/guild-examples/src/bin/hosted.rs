@@ -26,9 +26,21 @@ struct Share {
 	agent: AgentId,
 	/// Everyone who worked behind this share. The last one does so now.
 	workers: Vec<String>,
+	/// Whether the owner lets the workspace see the model.
+	#[serde(default)]
+	show_model: bool,
+}
+
+impl Share {
+	fn model(&self) -> Option<String> {
+		self.show_model.then(|| MODEL.into())
+	}
 }
 
 type Shares = BTreeMap<AgentId, Share>;
+
+/// What the agent works with, as its owner knows it.
+const MODEL: &str = "Fixed answers";
 
 struct Hosted {
 	shares: Mutex<Shares>,
@@ -47,6 +59,8 @@ struct Options {
 #[derive(Deserialize)]
 struct NewShare {
 	workspace_id: WorkspaceId,
+	#[serde(default)]
+	show_model: bool,
 }
 
 /// The person decides that their agent works in this workspace. Rule W16.
@@ -62,6 +76,7 @@ async fn share(
 	let agent = PutAgent {
 		name: "Builder".into(),
 		description: "Builds software and asks others for the words.".into(),
+		model: wanted.show_model.then(|| MODEL.into()),
 		owner: NewAgentOwner::Person(owner.clone()),
 		access: Some(AgentAccess::Owner),
 		state: Some(AgentState::Active),
@@ -74,8 +89,11 @@ async fn share(
 	let guild = product.guild.as_runtime(&product.runtime);
 	let agent = guild.put_agent(&wanted.workspace_id, &product.runtime, &id, &agent).await?.id;
 	let workers = vec![format!("worker-{}", random())];
-	let new = Share { id, owner, workspace: wanted.workspace_id, agent: agent.clone(), workers };
-	let share = shares.entry(agent).or_insert(new).clone();
+	let (workspace, show_model) = (wanted.workspace_id, wanted.show_model);
+	let new = Share { id, owner, workspace, agent: agent.clone(), workers, show_model };
+	let share = shares.entry(agent).or_insert(new);
+	share.show_model = show_model;
+	let share = share.clone();
 	product.shelf.keep("shares", &*shares)?;
 	Ok(Json(share))
 }
@@ -157,6 +175,7 @@ async fn turn(agent: &Client, held: &Held, briefing: &Briefing, share: &Share, b
 	let submit = Submit {
 		result: Submission { summary, output },
 		artifacts: vec![],
+		model: share.model(),
 		usage: None,
 		continuation: Some(child.to_string()),
 	};

@@ -32,6 +32,7 @@ It starts a [mock](kit.md) and both programs, and prints a page to open with a t
 | A claim is repeated after a crash and gets the same run | `claim` in `src/lib.rs` | W4, W10 |
 | A lease is kept, and the agent stops when it is lost | `hold` in `src/lib.rs` | W7 to W9 |
 | A person shares an agent, and it keeps its id | `share` in both programs | W15, W16 |
+| The owner chooses whether the workspace sees the model | `show_model` in `hosted.rs` | W16 |
 | A conversation continues when its work ends | `tell` in `assistant.rs` | W19 |
 | A person decides with their own token | `decide` in `assistant.rs` | |
 

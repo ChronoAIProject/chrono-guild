@@ -92,7 +92,7 @@ async fn take(office: &Office, n: usize, item: &WorkItem) -> Result<Held, Error>
 
 async fn submit(office: &Office, n: usize, held: &Held) -> Result<WorkItem, Error> {
 	let result = Submission { summary: "Done".into(), output: None };
-	let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
 	office.worker(n).submit_run(held, &submit, &random()).await
 }
 
@@ -106,6 +106,7 @@ async fn archive(office: &Office, n: usize) -> Outcome {
 	let wanted = PutAgent {
 		name: agent.name.clone(),
 		description: agent.description.clone(),
+		model: None,
 		owner: NewAgentOwner::Person("alice".into()),
 		access: None,
 		state: Some(AgentState::Archived),
@@ -311,6 +312,7 @@ async fn the_coordinator_hears_how_whole_goals_go_and_of_every_stop() -> Outcome
 	let wanted = PutAgent {
 		name: "Coordinator".into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person("alice".into()),
 		access: None,
 		state: None,

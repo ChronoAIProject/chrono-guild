@@ -421,7 +421,8 @@ mod tests {
 		for n in 1..20_000_u32 {
 			let output = serde_json::json!({ "n": f64::from(n).sqrt() * 1e-7, "m": 1.0 / f64::from(n) });
 			let result = Submission { summary: "done".into(), output: Some(output) };
-			let given = Call::Submit(Submit { result, artifacts: vec![], usage: None, continuation: None });
+			let given =
+				Call::Submit(Submit { result, artifacts: vec![], model: None, usage: None, continuation: None });
 			let kept = as_read_back(given.clone()).unwrap();
 			let text = serde_json::to_string(&kept).unwrap();
 			let read: Call = serde_json::from_str(&text).unwrap();

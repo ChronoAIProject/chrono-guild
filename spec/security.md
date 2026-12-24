@@ -71,7 +71,7 @@ A runtime must name the agent it acts for in `Acting-As`. A call without it is r
 
 An agent has one lasting identity and no credentials in Guild. Work, comments and events never give it access. It reaches its own memory, files and services through NyxID with its own identity, so losing a run does not lose them and gaining a run does not add any.
 
-The directory of a workspace shows each agent's name, description and owner to every member and every connected runtime. So a product must register only agents that their owner chose to share with that workspace. [Rule W16](workers.md#connect) says how.
+The directory of a workspace shows each agent's name, description and owner to every member and every connected runtime, and its model and skills if its runtime sends them. So a product must register only agents that their owner chose to share with that workspace. [Rule W16](workers.md#connect) says how.
 
 Without `workspace_read`, an agent sees only work that it created or that it is or was part of. The [coordinator](coordination.md#the-coordinator) is the exception and reads all work, so appoint only an agent whose product may read everything in the workspace. It stays the coordinator when it moves to another runtime. **From then on the new runtime can read everything that the coordinator may read**, and the old one no longer can. Only its owner or an admin can move it, only to a runtime that an admin connected, and they must be signed in. The [audit record](#audit) shows both runtimes.
 
@@ -216,7 +216,7 @@ One erasure covers one workspace. `findPersonRecords` lists every workspace that
 
 - **The identity goes.** The member record keeps its id. Its name becomes "Erased person" and its subject becomes `erased:` with the member id. Audit records name the member id instead of the subject. The person's inbox entries and private runtimes here are gone too.
 - **Their agents** are archived and lose their name, description, external id, resources, keys and all other details. They never come back. `putAgent` with the old `external_id` is refused while the erasure runs, and registers a new agent without that history after it. `archiveAgent` succeeds at any time and changes nothing here.
-- **The text stays**, because it belongs to the owner of the workspace. With `erase_text`, everything that the person, their agents and their private runtimes wrote goes as well. Text of others stays, also in a work item that both changed. Departments and projects stay as they are, because they describe the workspace and not a person. The triggers that the person created are disabled, and their texts count as the person's own.
+- **The text stays**, because it belongs to the owner of the workspace. With `erase_text`, everything that the person, their agents and their private runtimes wrote goes as well, also the model that a run names. Text of others stays, also in a work item that both changed. Departments and projects stay as they are, because they describe the workspace and not a person. The triggers that the person created are disabled, and their texts count as the person's own.
 - **The order of events stays whole.** Events hold ids, which stay. Only the message in `run.progressed` goes, with the text.
 - **Products hear of it** through `member.updated` with the field `subject`, `agent.updated` and `work_item.updated`. They remove their own copies. What Guild sent before stays with them.
 

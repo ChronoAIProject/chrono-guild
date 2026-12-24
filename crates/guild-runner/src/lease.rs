@@ -33,6 +33,8 @@ struct Shared {
 	guild: Arc<Guild>,
 	agent: AgentId,
 	held: Held,
+	/// The name of the model, if others may know it.
+	model: Option<String>,
 	seconds: u32,
 	said: Mutex<Said>,
 	early: Notify,
@@ -66,12 +68,13 @@ impl Lease {
 		guild: Arc<Guild>,
 		agent: AgentId,
 		held: Held,
+		model: Option<String>,
 		seconds: u32,
 		confirmed: Instant,
 		over: watch::Sender<bool>,
 	) -> Self {
 		let (said, early, program) = Default::default();
-		let shared = Arc::new(Shared { guild, agent, held, seconds, said, early, over, program });
+		let shared = Arc::new(Shared { guild, agent, held, model, seconds, said, early, over, program });
 		Self { task: tokio::spawn(shared.clone().keep(confirmed)), shared }
 	}
 
@@ -170,6 +173,7 @@ impl Shared {
 			lease_seconds: Some(self.seconds),
 			progress: said.progress,
 			percent: None,
+			model: self.model.clone(),
 			usage: Some(said.usage),
 			continuation: said.continuation,
 		};

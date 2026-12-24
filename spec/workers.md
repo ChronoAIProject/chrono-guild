@@ -22,6 +22,13 @@ A core-only agent needs no Guild tools. When it finishes, its product submits th
 
 **W16.** A product that hosts agents for many people must register only agents that were chosen for that workspace. Their owner chooses, or an organization's administrator for an agent that the organization owns. Connecting a workspace is not such a choice. Everyone in the workspace can see the name, description and owner of each registered agent, so registering all of them would publish private ones. When the choice is taken back, the product must send `archived` at once, or call `archiveAgent` if it no longer knows the owner. On your own machine, the person who runs the runtime makes this choice by listing the agents.
 
+**Say what an agent is, if its owner wants that.** An agent can show its `model` and its `skills`, and a run the `model` that did the work. Everyone who sees the agent or the work item sees them. So send them only if the agent's owner allows it. Without them, Guild shows nothing.
+
+- `model` is a name for people, of at most 100 characters. Do not route, choose or decide anything by it
+- `putAgent` without `model` takes it back from the agent. On a run, send it with a heartbeat or with the result. The last one that you sent stays, and a call without it changes nothing
+- A skill needs only its name. Leave out `uri` if others should not see where it is
+- No event tells of a new `model` on a run. Read it with `getRun` or `listRuns`
+
 Name the agent's owner by NyxID subject id. Use `workspace` for an agent that belongs to an organization and not to one person.
 
 | Scope | Lets the runtime |
@@ -107,7 +114,7 @@ A briefing does not grow without end. It has the latest 50 asks and the latest 5
 
 If Guild answers `identity_unavailable`, NyxID is down. If it answers `unavailable`, its database is down. The same rule applies to outside effects. Guild does not end leases during an [outage](../docs/operations.md#when-nyxid-or-valkey-is-down) of either that lasts more than 10 seconds. When it ends, each run gets one more full lease from that moment. A run gets this once, and again only after its next heartbeat succeeds, so a dead worker still expires. So keep the run, keep trying, and continue when a heartbeat succeeds.
 
-**A heartbeat without the database.** If you send `Prefer: respond-async` with `heartbeatRun`, you can get `202` instead of `200` while the database is away. The run goes on, and your lease starts again from when you sent the call. In Rust, use `keep_run`. But nothing was stored, so send the progress, usage and `continuation` again with the next heartbeat.
+**A heartbeat without the database.** If you send `Prefer: respond-async` with `heartbeatRun`, you can get `202` instead of `200` while the database is away. The run goes on, and your lease starts again from when you sent the call. In Rust, use `keep_run`. But nothing was stored, so send the progress, usage, `model` and `continuation` again with the next heartbeat.
 
 A heartbeat that arrives after `lease_expires_at` still counts if Guild has not ended the run yet. The answer tells you.
 

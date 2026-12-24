@@ -78,6 +78,7 @@ async fn place(guild: &Guild) -> Outcome<Place> {
 	let wanted = PutAgent {
 		name: "Bob's".into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person("bob".into()),
 		access: Some(AgentAccess::Workspace),
 		state: None,

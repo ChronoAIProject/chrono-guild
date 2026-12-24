@@ -13878,6 +13878,13 @@
           "description": {
             "type": "string"
           },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model that the agent usually works with, if its owner lets others know. It is a label for people.\nNobody may route or decide by it."
+          },
           "owner": {
             "$ref": "#/components/schemas/AgentOwner"
           },
@@ -14021,7 +14028,11 @@
             "maxLength": 100
           },
           "uri": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the skill is. Leave it out to show only the name.",
             "minLength": 1,
             "maxLength": 2048,
             "format": "uri"
@@ -14035,8 +14046,7 @@
           }
         },
         "required": [
-          "name",
-          "uri"
+          "name"
         ],
         "description": "A reusable instruction package held elsewhere. Guild passes the reference to the runtime."
       },
@@ -14053,6 +14063,15 @@
             "type": "string",
             "maxLength": 2000,
             "default": ""
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the model, as people know it. Everyone in the workspace sees it, so send it only if the\nagent's owner allows it. Without it, the agent shows none.",
+            "minLength": 1,
+            "maxLength": 100
           },
           "owner": {
             "$ref": "#/components/schemas/NewAgentOwner",
@@ -15859,6 +15878,13 @@
             "type": "boolean",
             "description": "Whether the holder can take guidance while it works."
           },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model that did the work, if the holder said so. It is a label for people. Nobody may route or decide\nby it."
+          },
           "usage": {
             "$ref": "#/components/schemas/Used"
           },
@@ -16649,6 +16675,15 @@
             "maximum": 100,
             "default": null
           },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model that does the work, as people know it. Send it only if the agent's owner allows it. The last one\nthat was sent stays.",
+            "minLength": 1,
+            "maxLength": 100
+          },
           "usage": {
             "anyOf": [
               {
@@ -16710,6 +16745,15 @@
             },
             "maxItems": 50,
             "default": []
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As in a heartbeat.",
+            "minLength": 1,
+            "maxLength": 100
           },
           "usage": {
             "anyOf": [

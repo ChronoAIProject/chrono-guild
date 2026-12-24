@@ -385,6 +385,7 @@ async fn a_trigger_has_only_the_rights_of_its_originator() -> Outcome {
 	let open_to_all = PutAgent {
 		name: "worker".into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person("alice".into()),
 		access: Some(AgentAccess::Workspace),
 		state: None,

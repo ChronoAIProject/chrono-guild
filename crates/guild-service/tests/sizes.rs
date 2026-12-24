@@ -56,6 +56,7 @@ async fn json_from_a_product_has_a_size() -> Outcome {
 			sha256: None,
 			extensions,
 		}],
+		model: None,
 		usage: None,
 		continuation: None,
 	};
@@ -251,6 +252,7 @@ async fn work_with_very_much_behind_it_can_still_be_claimed() -> Outcome {
 	let result = Submit {
 		result: Submission { summary: "\u{1f98a}".repeat(20_000), output: Some(of_size(65_536)) },
 		artifacts: vec![],
+		model: None,
 		usage: None,
 		continuation: None,
 	};

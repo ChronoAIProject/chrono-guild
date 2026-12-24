@@ -1682,6 +1682,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		lease_expires_at: lease.map(|seconds| cx.after(seconds.into())),
 		progress: None,
 		accepts_guidance: wanted.accepts_guidance,
+		model: None,
 		usage: Used::default(),
 		spend_reporter: bills.first().map(|bill| bill.reporter.clone()),
 		spend_source: SpendSource::Unknown,
@@ -1841,6 +1842,9 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
 		store_item = true;
 	}
+	if beat.model.is_some() {
+		run.run.model = beat.model;
+	}
 	let over = cx.count(&mut doc, &mut run, beat.usage).await?;
 	store_item |= beat.usage.is_some();
 	let old = run.run.progress.clone();
@@ -1870,8 +1874,11 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let (who, run, mut doc) = cx.held().await?;
+	let (who, mut run, mut doc) = cx.held().await?;
 	let wanted: Submit = cx.body()?;
+	if wanted.model.is_some() {
+		run.run.model = wanted.model;
+	}
 	small("output", wanted.result.output.as_ref())?;
 	for (i, artifact) in wanted.artifacts.iter().enumerate() {
 		clean_address(&format!("/artifacts/{i}/uri"), &artifact.uri)?;

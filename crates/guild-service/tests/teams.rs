@@ -86,7 +86,7 @@ async fn take(office: &Office, agent: usize, item: &WorkItem) -> Result<Briefing
 
 async fn done(office: &Office, agent: usize, briefing: &Briefing) -> Result<WorkItem, Error> {
 	let result = Submission { summary: "Done".into(), output: None };
-	let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
 	office.worker(agent).submit_run(&Held::from(briefing), &submit, &random()).await
 }
 
@@ -120,6 +120,7 @@ async fn register(office: &Office, name: &str, owner: &str, change: impl FnOnce(
 	let mut wanted = PutAgent {
 		name: name.into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person(owner.into()),
 		access: None,
 		state: None,
@@ -400,6 +401,7 @@ async fn a_department_offers_work_only_to_those_who_may_do_it() -> Outcome {
 	let private = PutAgent {
 		name: "private".into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person("bob".into()),
 		access: Some(AgentAccess::Owner),
 		state: None,

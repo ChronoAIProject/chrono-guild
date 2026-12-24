@@ -108,6 +108,7 @@ async fn register(office: &Office, owner: &str, access: AgentAccess) -> Outcome<
 	let wanted = PutAgent {
 		name: "shared".into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person(owner.into()),
 		access: Some(access),
 		state: None,

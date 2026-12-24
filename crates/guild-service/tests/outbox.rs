@@ -14,7 +14,7 @@ use support::*;
 
 fn result(text: &str) -> Call {
 	let result = Submission { summary: text.into(), output: None };
-	Call::Submit(Submit { result, artifacts: vec![], usage: None, continuation: None })
+	Call::Submit(Submit { result, artifacts: vec![], model: None, usage: None, continuation: None })
 }
 
 fn folder() -> PathBuf {

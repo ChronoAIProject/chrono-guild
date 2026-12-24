@@ -32,6 +32,7 @@ These lists are complete and get no new value in v1: workspace roles, priorities
 
 - Removing or renaming anything
 - Making an optional request field required
+- Leaving out a field of an answer that was always there
 - A narrower type, range or size
 - A different meaning for an existing value
 - A new way to start an agent

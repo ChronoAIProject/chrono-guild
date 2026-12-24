@@ -87,7 +87,7 @@ async fn take(office: &Office, n: usize, item: &WorkItem) -> Result<Briefing, Er
 
 async fn submit(office: &Office, n: usize, briefing: &Briefing) -> Result<WorkItem, Error> {
 	let result = Submission { summary: "Done".into(), output: None };
-	let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
 	office.worker(n).submit_run(&Held::from(briefing), &submit, &random()).await
 }
 
@@ -111,6 +111,7 @@ async fn set_state(office: &Office, n: usize, state: AgentState) -> Outcome {
 	let wanted = PutAgent {
 		name: agent.name.clone(),
 		description: agent.description.clone(),
+		model: None,
 		owner: NewAgentOwner::Person("alice".into()),
 		access: Some(agent.access),
 		state: Some(state),

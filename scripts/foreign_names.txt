@@ -26,6 +26,7 @@ readWrite
 serde_json
 service_account
 service_id
+show_model
 snake_case
 stream_events
 token_command

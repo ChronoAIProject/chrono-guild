@@ -53,6 +53,7 @@ checks! {
 	requests_are_checked
 	connecting_and_signed_events
 	agents_keep_their_id
+	a_model_is_a_label
 	a_runtime_archives_an_agent_by_its_id
 	an_agent_moves_to_another_runtime
 	an_owner_changes_a_runtime
@@ -109,7 +110,7 @@ fn claim() -> Claim {
 
 fn submit(summary: &str) -> Submit {
 	let result = Submission { summary: summary.into(), output: None };
-	Submit { result, artifacts: vec![], usage: None, continuation: None }
+	Submit { result, artifacts: vec![], model: None, usage: None, continuation: None }
 }
 
 fn release(continuation: Option<&str>) -> Release {
@@ -362,6 +363,51 @@ async fn agents_keep_their_id(kit: Arc<Kit>) -> Outcome {
 	ensure!(office.person().get_agent(id, &first.id).await? == back, "`getAgent` differs");
 	let all = office.person().list_agents(id, &first_page()).await?.items;
 	ensure!(all == [back], "`listAgents` does not hold exactly this agent");
+	Ok(())
+}
+
+/// Others see what an agent is and what a run used only if someone said so.
+async fn a_model_is_a_label(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (desk, id, worker, person) = (&office.desk, &office.workspace.id, office.worker(), office.person());
+	ensure!(office.agent.model.is_none(), "an agent shows a model that nobody named");
+	let mut wanted = agent_named("worker", &kit.person.0);
+	wanted.model = Some("Model one".into());
+	wanted.skills = vec![SkillRef { name: "release-notes".into(), uri: None, version: None }];
+	desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
+	let agent = person.get_agent(id, &office.agent.id).await?;
+	ensure!(agent.model == wanted.model, "the agent shows the model {:?}", agent.model);
+	ensure!(agent.skills == wanted.skills, "a skill without an address became {:?}", agent.skills);
+	for wrong in [String::new(), "x".repeat(101)] {
+		let wrong = PutAgent { model: Some(wrong), ..wanted.clone() };
+		let answer = desk.client.put_agent(id, &desk.runtime.id, "worker", &wrong).await;
+		refused("a model of the wrong length", answer, E::InvalidRequest)?;
+	}
+	let mut leaky = wanted.clone();
+	leaky.skills[0].uri = Some("https://user:word@example.org/x".into());
+	let leaky = desk.client.put_agent(id, &desk.runtime.id, "worker", &leaky).await;
+	refused("a skill address with a password", leaky, E::InvalidRequest)?;
+
+	let item = office.assign(&office.task()).await?;
+	let briefing = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	ensure!(briefing.skills == wanted.skills, "the briefing has other skills");
+	ensure!(briefing.run.model.is_none(), "the run shows a model that its holder has not named");
+	let held = Held::from(&briefing);
+	let beat = |model: Option<&str>| Heartbeat { model: model.map(Into::into), ..Default::default() };
+	refused("a long model", worker.heartbeat_run(&held, &beat(Some(&"x".repeat(101)))).await, E::InvalidRequest)?;
+	for (sent, shown) in [(None, None), (Some("Model two"), Some("Model two")), (None, Some("Model two"))] {
+		let run = worker.heartbeat_run(&held, &beat(sent)).await?;
+		ensure!(run.model.as_deref() == shown, "after {sent:?} the run shows the model {:?}", run.model);
+	}
+	let result = Submit { model: Some("Model three".into()), ..submit("Done") };
+	worker.submit_run(&held, &result, &key()).await?;
+	let run = person.get_run(id, &held.run_id).await?;
+	ensure!(run.model == result.model, "the finished run shows the model {:?}", run.model);
+
+	wanted.model = None;
+	desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
+	let agent = person.get_agent(id, &office.agent.id).await?;
+	ensure!(agent.model.is_none(), "the agent still shows a model that was taken back");
 	Ok(())
 }
 

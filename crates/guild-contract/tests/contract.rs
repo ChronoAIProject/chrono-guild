@@ -393,3 +393,26 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		WaitFor AskBody Answer Delivery TriggerSource HistoryChange
 	}
 }
+
+/// A product can use a newer client than its Guild, which refuses a field that it does not know.
+#[test]
+fn a_model_that_nobody_named_is_not_sent() {
+	let result = Submission { summary: "Done".into(), output: None };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
+	let agent = PutAgent {
+		name: "One".into(),
+		description: String::new(),
+		model: None,
+		owner: NewAgentOwner::Workspace,
+		access: None,
+		state: None,
+		max_concurrent_runs: None,
+		capabilities: vec![],
+		skills: vec![],
+		resources: vec![],
+		extensions: Default::default(),
+	};
+	for sent in [json!(Heartbeat::default()), json!(submit), json!(agent)] {
+		assert!(sent.get("model").is_none(), "{sent}");
+	}
+}

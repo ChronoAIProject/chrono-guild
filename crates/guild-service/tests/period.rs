@@ -257,7 +257,7 @@ async fn a_last_report_counts_and_is_kept() -> Outcome {
 	let run = Held::from(&take(&office, &one).await?);
 	let result = Submission { summary: "Done".into(), output: None };
 	let usage = Some(Usage { spend_micros: 120, ..Default::default() });
-	let submit = Submit { result: result.clone(), artifacts: vec![], usage, continuation: None };
+	let submit = Submit { result: result.clone(), artifacts: vec![], model: None, usage, continuation: None };
 	let item = office.worker(0).submit_run(&run, &submit, &random()).await?;
 	assert_eq!((item.status, item.result, item.usage.spend_micros), (Status::Waiting, Some(result), Some(120)));
 	let (ask, reason) = stopped(&office, &one).await?;
@@ -311,6 +311,7 @@ async fn a_review_by_an_agent_counts_and_is_never_refused() -> Outcome {
 	let submit = || Submit {
 		result: Submission { summary: "Done".into(), output: None },
 		artifacts: vec![],
+		model: None,
 		usage: None,
 		continuation: None,
 	};

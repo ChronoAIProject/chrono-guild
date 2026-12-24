@@ -22,7 +22,7 @@ fn bill(on: SpendOn, payer: &str, spend_micros: u64) -> ReportSpend {
 
 fn submit(usage: Option<Usage>) -> Submit {
 	let result = Submission { summary: "Done".into(), output: None };
-	Submit { result, artifacts: vec![], usage, continuation: None }
+	Submit { result, artifacts: vec![], model: None, usage, continuation: None }
 }
 
 struct Desk {
@@ -334,6 +334,7 @@ async fn whoever_owned_the_agent_at_the_claim_pays_also_after_it_got_another_own
 		let wanted = PutAgent {
 			name: "worker".into(),
 			description: String::new(),
+			model: None,
 			owner: NewAgentOwner::Person(owner.into()),
 			access: Some(access),
 			state: None,

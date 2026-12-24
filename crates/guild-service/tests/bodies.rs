@@ -88,6 +88,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 	let agent = PutAgent {
 		name: text("worker"),
 		description: text("does"),
+		model: None,
 		owner: NewAgentOwner::Person("alice".into()),
 		access: None,
 		state: None,
@@ -169,7 +170,13 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 	let second = office.worker(1);
 	let run = Held::from(&second.claim_work_item(id, &item.id, &claim(None), &random()).await?);
 	let result = Submission { summary: text("done"), output: Some(json!({ "values": { WORD: text("output") } })) };
-	let submit = Submit { result, artifacts: vec![artifact("two")], usage: None, continuation: Some(text("later")) };
+	let submit = Submit {
+		result,
+		artifacts: vec![artifact("two")],
+		model: None,
+		usage: None,
+		continuation: Some(text("later")),
+	};
 	assert_eq!(second.submit_run(&run, &submit, &random()).await?.status, Status::Completed);
 	let failing = alice.create_work_item(id, &task, &random()).await?;
 	let run = Held::from(&worker.claim_work_item(id, &failing.id, &claim(None), &random()).await?);
@@ -305,7 +312,7 @@ async fn a_database_with_data_is_sealed_while_work_goes_on() -> Outcome {
 		let item = office.assign(1).await?;
 		let briefing = office.worker(1).claim_work_item(&item.workspace_id, &item.id, &claim(None), &random()).await?;
 		let result = Submission { summary: "Done".into(), output: None };
-		let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+		let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
 		office.worker(1).submit_run(&Held::from(&briefing), &submit, &random()).await?;
 		work.push(item);
 	}

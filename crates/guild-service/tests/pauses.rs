@@ -174,7 +174,7 @@ async fn a_pause_ends_when_the_last_child_closes() -> Outcome {
 	let done = |held: &Held| {
 		let result = Submission { summary: "Done".into(), output: None };
 		let (held, worker) = (held.clone(), worker.clone());
-		let done = Submit { result, artifacts: vec![], usage: None, continuation: None };
+		let done = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
 		async move { worker.submit_run(&held, &done, &random()).await }
 	};
 	let failure = Failure { code: "broken".into(), message: "It broke".into() };

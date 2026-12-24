@@ -74,6 +74,7 @@ async fn share(State(product): Here, headers: HeaderMap, Json(wanted): Json<Shar
 		let agent = PutAgent {
 			name: name.into(),
 			description: String::new(),
+			model: None,
 			owner: NewAgentOwner::Person(me.subject.clone()),
 			access: Some(AgentAccess::Owner),
 			state: Some(AgentState::Active),
@@ -259,7 +260,7 @@ async fn write(writer: &Client, event: &Event, item: &WorkItemId) -> Outcome {
 	let held = Held::from(&briefing);
 	let about = briefing.work_item.goal.split_once(": ").map_or("", |(_, about)| about);
 	let result = Submission { summary: format!("It is here at last: {about}"), output: None };
-	let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
 	let key = format!("submit-{}", held.run_id);
 	match hold(writer, &held, answered(|| writer.submit_run(&held, &submit, &key))).await {
 		Some(sent) => Ok(sent.map(drop)?),

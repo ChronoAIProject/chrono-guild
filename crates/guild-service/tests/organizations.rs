@@ -137,6 +137,7 @@ fn agent_of(person: &str) -> PutAgent {
 	PutAgent {
 		name: "helper".into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person(person.into()),
 		access: Some(AgentAccess::Workspace),
 		state: None,

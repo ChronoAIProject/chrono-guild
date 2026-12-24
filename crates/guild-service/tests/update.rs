@@ -48,7 +48,7 @@ impl Work {
 						worker.heartbeat_run(&run, &beat).await?;
 					}
 					let result = Submission { summary: "Done".into(), output: None };
-					let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+					let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
 					worker.submit_run(&run, &submit, &random()).await?;
 					done += 1;
 				}

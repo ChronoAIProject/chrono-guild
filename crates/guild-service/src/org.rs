@@ -906,7 +906,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
 	}
 	for (i, skill) in wanted.skills.iter().enumerate() {
-		clean_address(&format!("/skills/{i}/uri"), &skill.uri)?;
+		skill.uri.iter().try_for_each(|uri| clean_address(&format!("/skills/{i}/uri"), uri))?;
 	}
 	let private = runtime.visibility == RuntimeVisibility::Private;
 	let owner = match wanted.owner {
@@ -953,6 +953,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		external_id,
 		name: wanted.name,
 		description: wanted.description,
+		model: wanted.model,
 		owner,
 		access: wanted.access.unwrap_or(AgentAccess::Owner),
 		state,

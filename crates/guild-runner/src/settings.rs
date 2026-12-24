@@ -98,6 +98,9 @@ pub struct Agent {
 	pub offered_by: Option<AgentAccess>,
 	pub program: Program,
 	pub model: Option<String>,
+	/// Whether the workspace sees the name of the model, on the agent and on its work.
+	#[serde(default)]
+	pub show_model: bool,
 	#[serde(default)]
 	pub access: Access,
 	/// Told to the program in addition to the work.
@@ -157,6 +160,12 @@ impl Settings {
 			if agent.at_once == 0 {
 				return Err(format!("the agent `{}` has at_once = 0", agent.id).into());
 			}
+			if agent.show_model && agent.model.as_ref().is_none_or(|model| !(1..=100).contains(&model.chars().count()))
+			{
+				return Err(
+					format!("the agent `{}` has show_model, so `model` needs 1 to 100 characters", agent.id).into()
+				);
+			}
 			if let Some(repository) = &agent.repository
 				&& !repository.join(".git").exists()
 			{
@@ -168,10 +177,16 @@ impl Settings {
 }
 
 impl Agent {
+	/// The model, if others may know it.
+	pub fn shown_model(&self) -> Option<String> {
+		self.model.clone().filter(|_| self.show_model)
+	}
+
 	pub fn registration(&self, usual_owner: &NewAgentOwner) -> PutAgent {
 		PutAgent {
 			name: self.name.clone(),
 			description: self.description.clone(),
+			model: self.shown_model(),
 			owner: self.owner.clone().map_or_else(|| usual_owner.clone(), NewAgentOwner::Person),
 			access: self.offered_by,
 			state: None,

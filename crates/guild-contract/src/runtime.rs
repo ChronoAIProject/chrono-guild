@@ -268,8 +268,10 @@ pub enum NewAgentOwner {
 pub struct SkillRef {
 	#[schemars(length(min = 1, max = 100))]
 	pub name: String,
+	/// Where the skill is. Leave it out to show only the name.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(min = 1, max = 2048), extend("format" = "uri"))]
-	pub uri: String,
+	pub uri: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(max = 100))]
 	pub version: Option<String>,
@@ -285,6 +287,10 @@ pub struct Agent {
 	pub external_id: String,
 	pub name: String,
 	pub description: String,
+	/// The model that the agent usually works with, if its owner lets others know. It is a label for people.
+	/// Nobody may route or decide by it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub model: Option<String>,
 	pub owner: AgentOwner,
 	pub access: AgentAccess,
 	/// Set by the runtime.
@@ -320,6 +326,11 @@ pub struct PutAgent {
 	#[serde(default)]
 	#[schemars(length(max = 2000))]
 	pub description: String,
+	/// The name of the model, as people know it. Everyone in the workspace sees it, so send it only if the
+	/// agent's owner allows it. Without it, the agent shows none.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 100))]
+	pub model: Option<String>,
 	/// For a `private` runtime it must be the runtime's own owner.
 	pub owner: NewAgentOwner,
 	#[serde(default, skip_serializing_if = "Option::is_none")]

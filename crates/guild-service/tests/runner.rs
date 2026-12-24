@@ -357,6 +357,34 @@ async fn both_programs_work_in_folders_of_their_own() -> Outcome {
 	setup.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn others_see_a_model_only_if_the_settings_show_it() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let models = |settings: String| {
+		let shown = settings.replace("id = \"w0\"", "id = \"w0\"\nmodel = \"model-a\"\nshow_model = true");
+		shown.replace("id = \"w1\"", "id = \"w1\"\nmodel = \"model-b\"")
+	};
+	setup.again(models).await?;
+	let id = &setup.office.workspace.id;
+	for (n, model) in [(0, Some("model-a")), (1, None)] {
+		let finish = json!([["write", "ready.txt", "x"], ["hear"], ["tool", "finish", { "summary": "Done" }]]);
+		let item = setup.give(n, finish).await?;
+		setup.wait_for_file(&item.id, "ready.txt").await?;
+		if model.is_some() {
+			// The run says it while the agent still works.
+			let told = async || Ok(setup.runs(&item.id).await?.remove(0).model);
+			until("the run names its model", 20, told).await?;
+		}
+		let message = SendGuidance { text: "Go on".into(), to: Recipient::Worker, restart: false };
+		setup.office.person.send_guidance(id, &item.id, &message, &random()).await?;
+		setup.reach(&item.id, Status::Completed, 30).await?;
+		assert_eq!(setup.runs(&item.id).await?[0].model.as_deref(), model);
+		let agent = setup.office.person.get_agent(id, &setup.office.agents[n].id).await?;
+		assert_eq!(agent.model.as_deref(), model);
+	}
+	setup.clean().await
+}
+
 /// Settings without the lines that have these names.
 fn without(settings: &str, names: &[&str]) -> String {
 	let named = |line: &str| names.iter().any(|name| line.starts_with(&format!("{name} =")));

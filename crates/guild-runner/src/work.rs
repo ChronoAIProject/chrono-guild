@@ -122,8 +122,8 @@ pub async fn work(
 ) -> Result<(), Failure> {
 	let (id, item_id) = (run.held.workspace_id.clone(), run.work_item.clone());
 	let seconds = machine.settings.lease_seconds;
-	let lease =
-		Lease::keep(machine.guild.clone(), run.agent.clone(), run.held.clone(), seconds, claimed, ended.clone());
+	let (held, model) = (run.held.clone(), agent.shown_model());
+	let lease = Lease::keep(machine.guild.clone(), run.agent.clone(), held, model, seconds, claimed, ended.clone());
 	lease.say(|said| said.usage = run.used);
 	let path = machine.folder.work(&item_id, agent.repository.as_deref());
 	let worktree = Worktree::new(path, agent.repository.as_deref(), item_id.as_str());
@@ -511,7 +511,10 @@ impl Working<'_> {
 				let output: Map<_, _> = parts.map(|(name, part)| (name.to_owned(), part)).collect();
 				let output = Some(output).filter(|output| !output.is_empty()).map(Value::Object);
 				let result = Submission { summary: cut(&summary, LONGEST_SUMMARY), output };
-				Outcome::Kept("finish", Call::Submit(Submit { result, artifacts: vec![], usage, continuation }))
+				Outcome::Kept(
+					"finish",
+					Call::Submit(Submit { result, artifacts: vec![], model: None, usage, continuation }),
+				)
 			}
 			Decision::Fail { reason, another_try_may_help } => {
 				let fail = Fail { failure: failure("agent_gave_up", &reason), retryable: another_try_may_help, usage };

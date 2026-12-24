@@ -46,6 +46,7 @@ impl Place {
 		let wanted = PutAgent {
 			name: name.into(),
 			description: String::new(),
+			model: None,
 			owner: NewAgentOwner::Person("alice".into()),
 			access: None,
 			state: Some(state),

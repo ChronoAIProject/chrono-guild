@@ -171,7 +171,7 @@ async fn only_the_holder_and_people_add_artifacts() -> Outcome {
 
 	// The result brings its own, and nothing is added after the end. A comment still is.
 	let result = Submission { summary: "Done".into(), output: None };
-	let done = Submit { result, artifacts: vec![report(good)], usage: None, continuation: None };
+	let done = Submit { result, artifacts: vec![report(good)], model: None, usage: None, continuation: None };
 	office.worker(0).submit_run(&Held::from(&briefing), &done, &random()).await?;
 	assert_eq!(code(add(&office.person, good).await), Some(ErrorCode::InvalidState));
 	office.person.create_comment(id, &item.id, &comment("Thanks"), &random()).await?;

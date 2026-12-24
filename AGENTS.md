@@ -81,6 +81,8 @@ The stores stay up between runs. Use `docker compose down` when done. This disca
   Reports by a run holder are exempt from the deployment total.
 - [Keep changes additive](spec/versioning.md). Allow extra response fields and unknown events.
   Read new values of extensible enums as `Unknown`. Treat an unknown work status as open.
+- Leave a new request field out when it is absent, with `skip_serializing_if`.
+  An older Guild refuses a field that it does not know, also with the value `null`.
 - [Let old and new replicas run together](docs/decisions/0011-seal-the-text-of-work.md).
   Deploy readers for both formats before enabling writes in a new format.
 - [Version search fields](docs/decisions/0009-stored-documents.md) so replicas can rebuild them for old documents.

@@ -299,6 +299,19 @@ async fn each_person_has_their_own_agents_and_conversations() -> Outcome {
 	assert!(setup.assistant.ask("bob", &path, Some(json!({ "approve": true }))).await.is_err());
 	assert_eq!(setup.root().await?.status, Status::InReview);
 
+	// The workspace sees the model behind Alice's agent when she says so.
+	let builder = setup.root().await?.assignee.unwrap();
+	let builder = async || {
+		let agents = setup.alice.list_agents(&setup.workspace, &PageQuery::default()).await?.items;
+		Outcome::Ok(agents.into_iter().find(|agent| Assignee::Agent(agent.id.clone()) == builder).unwrap().model)
+	};
+	assert_eq!(builder().await?, None);
+	for (shown, model) in [(true, Some("Fixed answers")), (false, None)] {
+		let wanted = json!({ "workspace_id": setup.workspace, "show_model": shown });
+		setup.hosted.ask("alice", "/shares", Some(wanted)).await?;
+		assert_eq!(builder().await?.as_deref(), model);
+	}
+
 	// The other product says nothing about Alice's agent to Bob, or to someone who is not signed in.
 	assert_eq!(setup.hosted.ask("alice", "/shares", None).await?.as_array().unwrap().len(), 1);
 	assert_eq!(setup.hosted.ask("bob", "/shares", None).await?, json!([]));

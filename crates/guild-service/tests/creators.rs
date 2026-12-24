@@ -49,6 +49,7 @@ async fn hire_elsewhere(guild: &Guild, office: &Office) -> Outcome<(Client, Runt
 	let agent = PutAgent {
 		name: "other".into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person("alice".into()),
 		access: None,
 		state: None,
@@ -64,7 +65,7 @@ async fn hire_elsewhere(guild: &Guild, office: &Office) -> Outcome<(Client, Runt
 
 fn submission() -> Submit {
 	let result = Submission { summary: "Done".into(), output: None };
-	Submit { result, artifacts: vec![], usage: None, continuation: None }
+	Submit { result, artifacts: vec![], model: None, usage: None, continuation: None }
 }
 
 async fn list(reader: &Client, office: &Office) -> Outcome<Vec<WorkItem>> {

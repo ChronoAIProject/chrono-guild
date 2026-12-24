@@ -63,6 +63,7 @@ async fn the_team_shows_departments_agents_and_what_they_do() -> Outcome {
 	let wanted = PutAgent {
 		name: gone.name.clone(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person("alice".into()),
 		access: None,
 		state: Some(AgentState::Archived),

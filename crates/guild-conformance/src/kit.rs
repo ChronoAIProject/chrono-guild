@@ -215,6 +215,7 @@ pub fn agent_named(name: &str, owner: &Login) -> PutAgent {
 	PutAgent {
 		name: name.into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person(owner.subject.clone()),
 		access: None,
 		state: None,

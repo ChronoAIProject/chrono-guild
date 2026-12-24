@@ -104,6 +104,7 @@ Keep the settings and the folder where only the runner's user can write.
 | `owner` | The NyxID subject of the agent's owner. A `private` runtime takes only agents of its own owner | The owner of a `private` runtime. Otherwise the workspace |
 | `offered_by` | Who may give it work, as in `putAgent` | As in `putAgent` |
 | `program`, `model`, `arguments` | `claude` or `codex`, its model and more arguments | `program` is required |
+| `show_model` | Whether the workspace sees the name in `model`, on the agent and on its work. It needs a Guild that knows the field `model` | `false` |
 | `access` | What the program may do, see below | `edit` |
 | `repository`, `base` | A Git repository, and where a new branch starts | An empty folder, `HEAD` |
 | `at_once` | How many work items it does at the same time | 1 |

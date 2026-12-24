@@ -389,6 +389,10 @@ pub struct Run {
 	pub progress: Option<Progress>,
 	/// Whether the holder can take guidance while it works.
 	pub accepts_guidance: bool,
+	/// The model that did the work, if the holder said so. It is a label for people. Nobody may route or decide
+	/// by it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub model: Option<String>,
 	pub usage: Used,
 	/// The service that reports the spend of this run. If it is there, the holder must send `spend_micros` as 0.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -490,6 +494,11 @@ pub struct Heartbeat {
 	pub progress: Option<String>,
 	#[schemars(range(max = 100))]
 	pub percent: Option<u8>,
+	/// The model that does the work, as people know it. Send it only if the agent's owner allows it. The last one
+	/// that was sent stays.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 100))]
+	pub model: Option<String>,
 	pub usage: Option<Usage>,
 	/// A reference from which the same agent can continue if this worker dies. Replaces the last one.
 	/// Opaque. Must not contain credentials.
@@ -528,6 +537,10 @@ pub struct Submit {
 	#[serde(default)]
 	#[schemars(length(max = 50))]
 	pub artifacts: Vec<NewArtifact>,
+	/// As in a heartbeat.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 100))]
+	pub model: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub usage: Option<Usage>,
 	/// Returned to the same holder if a reviewer asks for changes.

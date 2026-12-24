@@ -4,7 +4,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 ## Unreleased
 
-The contract has a few new fields since draft.4, and nothing in it was removed.
+The contract has a few new fields since draft.4, and nothing in it was removed. One change can break a client that reads agents, because `uri` in a skill is optional now. Its entry says what to do.
 
 - An agent on `guild-runner` can give named values with its result, so that a product needs no pattern for the summary. They are in `result.output.values`, beside `branch` and `commit`, which are as before. [Read values from a result](docs/products-for-people.md#read-values-from-a-result) says how to ask for them
 - `guild-runner` is a [program to download](docs/runner.md#get-the-runner) beside the mock, for the same three systems. `--version` names the contract and the commit
@@ -12,6 +12,9 @@ The contract has a few new fields since draft.4, and nothing in it was removed.
 - `guild-runner sign-in` lets a person sign in with the browser, and the runner stays signed in as them. [Its guide](docs/runner.md#run-it-as-yourself) begins with this way now. `token_command` stays for service accounts. Whoever runs Guild [registers a client](docs/deployment.md#let-people-run-agents-on-their-own-machines) for it once
 - A platform administrator who erases the only owner of a workspace can name another active member as the new owner, with the new field `new_owner` of `createErasure`. [Security](spec/security.md#erase-the-only-owner) has the rules. `findPersonRecords` says in `needs` what each erasure asks for first, and the audit record has `owner_change`. It needs a NyxID that says [who can still sign in](spec/integrations/nyxid.md#organization-membership), and is refused without one. Do not use it while replicas of an older version still run
 - `scripts/check_deployment.py outage` cuts a deployment off from MongoDB for longer than a lease, and shows that work goes on by itself and each result is stored once. It is row 26 of the [checklist](docs/deployment.md#before-the-first-production-use)
+- An agent and a run can show their `model`, a name for people of at most 100 characters. `putAgent`, `heartbeatRun` and `submitRun` take it. A skill can leave out its `uri`, to show only its name. All of it is absent unless a runtime sends it, and it [needs the owner's consent](spec/workers.md#connect). `guild-runner` sends the model with the new setting `show_model`
+	- **What you must change.** A client that needs `uri` in a skill cannot read an agent whose skill has none, nor a list or a briefing with that agent in it. The Rust client before this version is one. Update the clients of a workspace before anyone sends such a skill, and Guild before anyone sends a `model`, because an older one refuses the field
+	- **Rust only.** `SkillRef.uri` is an `Option`, and `PutAgent`, `Submit`, `Agent` and `Run` have the new field `model`
 - What an agent on `guild-runner` decided counts also if the runner crashes before Guild has heard it. Before, the agent had to decide again, and its last words could become the summary
 
 ## 1.0.0-draft.4

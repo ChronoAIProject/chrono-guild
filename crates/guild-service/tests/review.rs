@@ -55,7 +55,7 @@ async fn hold(office: &Office, agent: usize, item: &WorkItem) -> Outcome<(Briefi
 
 async fn hand_in(office: &Office, agent: usize, held: &Held) -> Result<WorkItem, Error> {
 	let result = Submission { summary: "Done".into(), output: None };
-	let submit = Submit { result, artifacts: vec![], usage: None, continuation: Some("session 7".into()) };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: Some("session 7".into()) };
 	office.worker(agent).submit_run(held, &submit, &random()).await
 }
 
@@ -173,6 +173,7 @@ async fn a_review_that_nobody_can_do_goes_to_a_person() -> Outcome {
 		let gone = PutAgent {
 			name: "gone".into(),
 			description: String::new(),
+			model: None,
 			owner: NewAgentOwner::Person("alice".into()),
 			access: Some(AgentAccess::Owner),
 			state: Some(guild_client::contract::runtime::AgentState::Archived),
@@ -196,7 +197,7 @@ async fn a_review_that_nobody_can_do_goes_to_a_person() -> Outcome {
 	hand_in(&office, 0, &held).await?;
 	let run = alice.claim_work_item(id, &mine.id, &claim(None), &random()).await?;
 	let result = Submission { summary: "Done".into(), output: None };
-	let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
 	alice.submit_run(&Held::from(&run), &submit, &random()).await?;
 	archive(1).await?;
 	let ask = asked(&office, &item).await?;

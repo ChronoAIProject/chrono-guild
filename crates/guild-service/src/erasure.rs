@@ -657,12 +657,14 @@ async fn forget_agent(cx: &mut Cx<'_>, doc: AgentDoc) -> Result<(), Fault> {
 	agent.external_id = nobody;
 	agent.name = "Erased agent".into();
 	agent.description = String::new();
+	agent.model = None;
 	(agent.capabilities, agent.skills, agent.resources, agent.key_ids) = (vec![], vec![], vec![], vec![]);
 	agent.extensions = Extensions::default();
 	agent.revision = next(agent.revision);
 	agent.updated_at = cx.time();
 	cx.tx.put(&doc).await?;
-	let fields = ["external_id", "name", "description", "capabilities", "skills", "resources", "key_ids", "extensions"];
+	let fields =
+		["external_id", "name", "description", "model", "capabilities", "skills", "resources", "key_ids", "extensions"];
 	cx.agent_changed(&doc.agent, fields.map(str::to_owned).to_vec()).await
 }
 
@@ -733,6 +735,7 @@ impl Own {
 				let run = &mut doc.run;
 				if mine {
 					run.note = None;
+					run.model = None;
 					run.progress.iter_mut().for_each(|progress| progress.message = GONE.into());
 					run.failure.iter_mut().for_each(|failure| failure.message = GONE.into());
 					run.result.iter_mut().for_each(forget_result);

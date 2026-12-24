@@ -545,6 +545,7 @@ fn new_agent() -> PutAgent {
 	PutAgent {
 		name: "new".into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person("alice".into()),
 		access: None,
 		state: None,

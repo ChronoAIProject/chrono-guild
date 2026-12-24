@@ -15,7 +15,7 @@ use tokio::task::JoinSet;
 
 fn submission() -> Submit {
 	let result = Submission { summary: "Done".into(), output: None };
-	Submit { result, artifacts: vec![], usage: None, continuation: None }
+	Submit { result, artifacts: vec![], model: None, usage: None, continuation: None }
 }
 
 fn spent(spend_micros: u64) -> Option<Usage> {
@@ -23,7 +23,7 @@ fn spent(spend_micros: u64) -> Option<Usage> {
 }
 
 fn beat() -> Heartbeat {
-	Heartbeat { lease_seconds: None, progress: None, percent: None, usage: None, continuation: None }
+	Heartbeat { lease_seconds: None, progress: None, percent: None, model: None, usage: None, continuation: None }
 }
 
 #[tokio::test(flavor = "multi_thread")]

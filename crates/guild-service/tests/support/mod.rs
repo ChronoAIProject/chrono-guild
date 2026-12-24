@@ -982,6 +982,7 @@ impl Office {
 			let wanted = PutAgent {
 				name: format!("worker {n}"),
 				description: String::new(),
+				model: None,
 				owner: NewAgentOwner::Person("alice".into()),
 				access: None,
 				state: None,

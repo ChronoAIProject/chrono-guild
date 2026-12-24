@@ -25,6 +25,7 @@ async fn share(office: &Office, n: usize, access: AgentAccess) -> Outcome {
 	let wanted = PutAgent {
 		name: format!("worker {n}"),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person("alice".into()),
 		access: Some(access),
 		state: None,

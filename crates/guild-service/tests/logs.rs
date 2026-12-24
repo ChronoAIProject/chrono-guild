@@ -54,7 +54,7 @@ fn after(after: u64, limit: Option<u32>) -> LogQuery {
 
 fn submit() -> Submit {
 	let result = Submission { summary: "Done".into(), output: None };
-	Submit { result, artifacts: vec![], usage: None, continuation: None }
+	Submit { result, artifacts: vec![], model: None, usage: None, continuation: None }
 }
 
 async fn take(office: &Office, agent: usize) -> Outcome<(Client, Held)> {

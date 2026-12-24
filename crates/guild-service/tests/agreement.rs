@@ -156,7 +156,7 @@ fn impatient(url: &str, token: &str) -> Client {
 
 fn result() -> Submit {
 	let result = Submission { summary: "Done".into(), output: None };
-	Submit { result, artifacts: vec![], usage: None, continuation: None }
+	Submit { result, artifacts: vec![], model: None, usage: None, continuation: None }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -34,6 +34,7 @@ async fn open(guild: &Guild) -> Outcome<Office> {
 	let agent = PutAgent {
 		name: "worker of Alice".into(),
 		description: String::new(),
+		model: Some("model of Alice".into()),
 		owner: NewAgentOwner::Person("alice".into()),
 		access: Some(AgentAccess::Workspace),
 		state: None,
@@ -131,6 +132,7 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 		let beat = Heartbeat {
 			progress: Some(said(THEIRS, "reading")),
 			continuation: Some(said(THEIRS, "saved")),
+			model: Some(said(THEIRS, "model")),
 			..Default::default()
 		};
 		worker.heartbeat_run(&run, &beat).await?;
@@ -189,7 +191,7 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 		} else {
 			let output = Some(json!({ "all": said(THEIRS, "output") }));
 			let result = Submission { summary: said(THEIRS, "done"), output };
-			let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+			let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
 			worker.submit_run(&run, &submit, &random()).await?;
 		}
 	}
@@ -527,6 +529,7 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 		let agent = PutAgent {
 			name: "worker".into(),
 			description: String::new(),
+			model: None,
 			owner: NewAgentOwner::Person(owner.into()),
 			access: None,
 			state: None,

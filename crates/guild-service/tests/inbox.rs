@@ -59,7 +59,7 @@ async fn hold(office: &Office, agent: usize, item: &WorkItem) -> Outcome<(Held, 
 
 fn done() -> Submit {
 	let result = Submission { summary: "Done".into(), output: None };
-	Submit { result, artifacts: vec![], usage: None, continuation: None }
+	Submit { result, artifacts: vec![], model: None, usage: None, continuation: None }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -256,6 +256,7 @@ async fn work_and_questions_that_move_reach_the_next_person() -> Outcome {
 		let shared = PutAgent {
 			name: agent.name.clone(),
 			description: String::new(),
+			model: None,
 			owner: NewAgentOwner::Person("alice".into()),
 			access: Some(AgentAccess::Workspace),
 			state: None,

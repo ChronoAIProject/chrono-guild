@@ -43,6 +43,7 @@ pub async fn create(url: &str, push_to: Option<String>) -> Result<(String, Vec<(
 	let agent = PutAgent {
 		name: "Sample agent".into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person("sample".into()),
 		access: None,
 		state: None,

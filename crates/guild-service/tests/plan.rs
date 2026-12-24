@@ -188,7 +188,7 @@ async fn the_holder_of_the_parent_plans_and_only_people_raise_limits() -> Outcom
 
 fn done() -> Submit {
 	let result = Submission { summary: "Done".into(), output: None };
-	Submit { result, artifacts: vec![], usage: None, continuation: None }
+	Submit { result, artifacts: vec![], model: None, usage: None, continuation: None }
 }
 
 /// Fails for good, the way a runtime does that thinks another attempt cannot help.
@@ -494,7 +494,7 @@ async fn whoever_waits_hears_of_each_blocker() -> Outcome {
 	person.put_blocker(id, &item.id, &second.id).await?;
 	let (run, _) = hold(&office, 0, &first).await?;
 	let result = Submission { summary: "Done".into(), output: None };
-	let done = Submit { result, artifacts: vec![], usage: None, continuation: None };
+	let done = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
 	office.worker(0).submit_run(&run, &done, &random()).await?;
 	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
 	person.close_work_item(id, &second.id, &close, &random()).await?;

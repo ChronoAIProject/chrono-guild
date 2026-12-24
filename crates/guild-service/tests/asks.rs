@@ -181,6 +181,7 @@ async fn an_ask_that_nobody_answers_moves_to_a_person_once() -> Outcome {
 	let gone = PutAgent {
 		name: "gone".into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person("alice".into()),
 		access: None,
 		state: Some(AgentState::Archived),
@@ -221,6 +222,7 @@ async fn only_the_holder_asks_and_withdraws() -> Outcome {
 	let private = PutAgent {
 		name: "private".into(),
 		description: String::new(),
+		model: None,
 		owner: NewAgentOwner::Person("bob".into()),
 		access: None,
 		state: None,

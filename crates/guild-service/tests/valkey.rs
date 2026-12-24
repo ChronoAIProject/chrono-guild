@@ -177,7 +177,8 @@ async fn a_full_deployment_still_hears_its_workers() -> Outcome {
 	let worker = office.worker(0);
 	let claimed = worker.claim_work_item(&office.workspace.id, &item.id, &claim(None), &random()).await?;
 	let held = guild_client::Held::from(&claimed);
-	let beat = Heartbeat { lease_seconds: None, progress: None, percent: None, usage: None, continuation: None };
+	let beat =
+		Heartbeat { lease_seconds: None, progress: None, percent: None, model: None, usage: None, continuation: None };
 	let http = reqwest::Client::new();
 	let mut refused = vec![];
 	for _ in 0..10 {

@@ -40,6 +40,7 @@ fn settings_are_checked_before_anything_starts() {
 		("program", "\"codex\"", "\"other\"", "other"),
 		("twice", "[[agents]]", twice, "twice"),
 		("repository", "program =", "repository = \"nowhere\"\nprogram =", "not a Git repository"),
+		("no model", "program =", "show_model = true\nprogram =", "`one` has show_model, so `model`"),
 		(
 			"no source",
 			"token_command = [\"echo\", \"a-token-for-the-test\"]\n",
