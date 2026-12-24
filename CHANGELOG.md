@@ -25,6 +25,7 @@ The contract has a few new fields since draft.4, and nothing in it was removed. 
 - Guild checks tokens, agent keys, events and sign-ins with the client library of NyxID now, as `guild-runner` does. Callers get the same answers as before, except for this
 	- When all sign-ins of a person are ended in NyxID, or the person is disabled, their sessions on the web board end too. [Security](spec/security.md#when-access-is-withdrawn) says what ends when
 	- An event from NyxID of a kind that this version does not know makes Guild forget everything that it remembers of NyxID. Before, it was ignored. The metric is called `guild_identity_events_unknown_total` now, and was `guild_identity_events_ignored_total`
+	- A new replica answers 503 at `/readyz` as long as NyxID refuses Guild's own client, for example because of a wrong secret
 	- A token under a new signing key counts after 5 seconds at the latest, where it could take 30
 	- `bearer` in small letters counts in `Authorization`. A token whose header names a type that NyxID does not use is refused
 	- Whoever signs in on the web board at the moment of the update has to begin again

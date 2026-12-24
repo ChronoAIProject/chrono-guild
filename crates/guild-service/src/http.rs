@@ -211,6 +211,9 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !cx.app.agreement.took_part() {
 		return Err(unavailable("This replica has not joined the others yet."));
 	}
+	if !cx.app.identity.client_counts() {
+		return Err(unavailable("NyxID refuses Guild's own client, or was not asked about it yet."));
+	}
 	let valkey = match &cx.app.valkey {
 		Some(valkey) => valkey.ping().await,
 		None => Ok(()),

@@ -465,6 +465,38 @@ async fn a_product_has_more_room_than_a_person() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_replica_whose_client_nyxid_refuses_takes_no_requests() -> Outcome {
+	let mut setup = Setup::new().await?;
+	setup.nyxid.expect_secret("a-newer-secret");
+	let mut replica = setup.guild.launch().await?;
+	let refused = |line: &String| line.contains("NyxID refuses Guild's own client");
+	let said = async || Ok(replica.log.lock().unwrap().iter().any(refused).then_some(()));
+	until("the replica says what is wrong", 20, said).await?;
+	// It asks again several times in this time.
+	tokio::time::sleep(Duration::from_secs(12)).await;
+	let (status, body) = replica.readiness().await?;
+	assert!(status == 503 && body.contains("NyxID refuses Guild's own client"), "{status} {body}");
+	assert_eq!(
+		replica.log.lock().unwrap().iter().filter(|line| refused(line)).count(),
+		1,
+		"it says so again and again"
+	);
+	assert!(!replica.ended());
+	assert_eq!(setup.alice[0].get_readiness().await?.status, ReadinessStatus::Ready, "one that runs goes on");
+
+	setup.nyxid.expect_secret("guild-secret");
+	until("the replica is ready", 20, async || Ok((replica.readiness().await?.0 == 200).then_some(()))).await?;
+
+	// A NyxID that says nothing is no reason to refuse requests.
+	setup.nyxid.silence(true);
+	setup.guild.add().await?;
+	let new = client(&setup.guild.replicas[2].url, &setup.nyxid.person("alice"));
+	let unknown = new.get_workspace(&setup.workspace).await.unwrap_err();
+	assert_eq!(unknown.code(), Some(ErrorCode::IdentityUnavailable), "it has never seen a key of NyxID");
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_assertion_counts_again_when_the_proxy_repeats_a_request() -> Outcome {
 	let setup = Setup::new().await?;
 	let http = reqwest::Client::new();

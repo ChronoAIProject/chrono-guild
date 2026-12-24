@@ -21,7 +21,9 @@ use nyxid_client::{
 use tokio::sync::OnceCell;
 
 use crate::{
+	app::Shared,
 	auth::{Called, Caller, Named, Profile, display_name},
+	background::{drained, interval},
 	fault::{Fault, refuse},
 	memberships::{Memberships, role},
 	vault::sha256,
@@ -58,6 +60,8 @@ pub struct NyxId {
 	asking: Mutex<HashMap<String, Question>>,
 	/// Whose each agent key is, by its hash. This never changes, and it does not say that the key still counts.
 	agent_keys: Mutex<HashMap<String, (AgentKey, Option<i64>)>>,
+	/// NyxID was asked about Guild's client and did not refuse it.
+	client_counts: AtomicBool,
 	heard: Mutex<Heard>,
 	/// Some replica finds NyxID away.
 	away: AtomicBool,
@@ -126,6 +130,7 @@ impl NyxId {
 			everything: Mutex::default(),
 			asking: Mutex::default(),
 			agent_keys: Mutex::default(),
+			client_counts: AtomicBool::new(false),
 			heard: Mutex::default(),
 			away: AtomicBool::new(false),
 		})
@@ -133,6 +138,10 @@ impl NyxId {
 
 	pub fn answers(&self) -> bool {
 		!matches!(self.contact(), Some(Contact::Silent(_)))
+	}
+
+	pub fn client_counts(&self) -> bool {
+		self.client_counts.load(Ordering::Relaxed)
 	}
 
 	/// None before the first question.
@@ -467,4 +476,35 @@ fn wrong_key() -> Fault {
 		"NyxID does not accept this agent key for Guild. The key must be active and allowed to use Guild's service, \
 		 and its owner must have signed in to Guild once.",
 	)
+}
+
+const LOOK: Duration = Duration::from_secs(5);
+
+/// Asks until NyxID says that it knows Guild's client. NyxID gives a client with a wrong secret the same answer
+/// as for a token that has ended, so without this everyone would seem to be signed out. A NyxID that does not
+/// answer is no reason to refuse work, because each request finds that out.
+pub async fn watch_client(app: Shared) {
+	let Some(nyxid) = app.identity.nyxid() else { return };
+	let mut draining = app.draining.subscribe();
+	let mut tick = interval(LOOK);
+	let mut told = false;
+	loop {
+		tokio::select! {
+			_ = tick.tick() => {}
+			() = drained(&mut draining) => return,
+		}
+		let said = nyxid.library.check_client(&nyxid.settings.client).await;
+		let refused = said == Err(Error::Misconfigured);
+		nyxid.client_counts.store(!refused, Ordering::Relaxed);
+		if said.is_ok() {
+			return;
+		}
+		if refused && !told {
+			told = true;
+			tracing::error!(
+				"NyxID refuses Guild's own client, so this replica is not ready. Check GUILD_NYXID_CLIENT_ID and \
+				 GUILD_NYXID_CLIENT_SECRET"
+			);
+		}
+	}
 }

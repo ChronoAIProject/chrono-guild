@@ -155,6 +155,11 @@ impl Identity {
 		}
 	}
 
+	/// Whether NyxID was asked about Guild's own client and did not refuse it.
+	pub fn client_counts(&self) -> bool {
+		self.nyxid().is_none_or(NyxId::client_counts)
+	}
+
 	/// Whether NyxID answered the last question.
 	pub fn answers(&self) -> bool {
 		self.nyxid().is_none_or(NyxId::answers)

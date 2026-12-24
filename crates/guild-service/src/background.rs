@@ -78,6 +78,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	app.shards.renew().await;
 	let clock = tokio::spawn(watch_clock(app.clone()));
 	tokio::spawn(crate::identity::watch_clears(app.clone()));
+	tokio::spawn(crate::nyxid::watch_client(app.clone()));
 	// The record of outages needs it, also in the first second.
 	crate::agreement::join(&app).await;
 	let agreement = tokio::spawn(crate::agreement::watch(app.clone()));

@@ -36,6 +36,8 @@ struct Known {
 	questions: usize,
 	key_questions: usize,
 	silent: bool,
+	/// The secret of Guild's own client.
+	secret: String,
 	slow: Duration,
 	/// Single tokens that were withdrawn.
 	revoked_tokens: BTreeSet<String>,
@@ -130,6 +132,7 @@ impl NyxId {
 			questions: 0,
 			key_questions: 0,
 			silent: false,
+			secret: "guild-secret".into(),
 			slow: Duration::ZERO,
 			revoked_tokens: BTreeSet::new(),
 			agent_keys: BTreeMap::new(),
@@ -419,6 +422,11 @@ impl NyxId {
 		self.state.lock().unwrap().silent = silent;
 	}
 
+	/// The secret that Guild's own client has at NyxID from now on.
+	pub fn expect_secret(&self, secret: &str) {
+		self.state.lock().unwrap().secret = secret.into();
+	}
+
 	/// The answer is decided at once and arrives after this time.
 	pub fn slow(&self, by: Duration) {
 		self.state.lock().unwrap().slow = by;
@@ -484,7 +492,7 @@ async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> 
 		let payload = asked.token.split('.').nth(1).and_then(|part| URL_SAFE_NO_PAD.decode(part).ok());
 		let claims: Value = payload.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
 		let subject = claims["sub"].as_str().unwrap_or_default();
-		let trusted = asked.client_id == "guild" && asked.client_secret == "guild-secret";
+		let trusted = asked.client_id == "guild" && asked.client_secret == known.secret;
 		let withdrawn = known.revoked.contains(subject) || known.revoked_tokens.contains(&asked.token);
 		let answer = if !trusted || withdrawn {
 			json!({ "active": false })
@@ -611,7 +619,7 @@ async fn memberships(
 
 fn roles(nyxid: &NyxId, headers: &axum::http::HeaderMap, asked: &Value) -> axum::response::Response {
 	let mut known = nyxid.state.lock().unwrap();
-	let basic = base64::engine::general_purpose::STANDARD.encode("guild:guild-secret");
+	let basic = base64::engine::general_purpose::STANDARD.encode(format!("guild:{}", known.secret));
 	if headers.get("authorization").is_none_or(|sent| sent != format!("Basic {basic}").as_str()) {
 		return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid_client" }))).into_response();
 	}
