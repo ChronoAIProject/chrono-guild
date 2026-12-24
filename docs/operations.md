@@ -204,6 +204,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 
 - MongoDB does not answer, or the replica is draining: `503`. The one exception is the case below in which no replica reaches MongoDB.
 - The data keys are not loaded: `503`. This happens only at the start. The log has one plain reason, such as `the sign-in to the key service failed`. It never has the name of a key or the words of the provider. The replica tries again every second.
+- The replica is not yet on the list of those that run: `503`. This takes a moment at the start. Until then it could not end a run.
 - NyxID does not answer: `200` with `degraded`.
 - No replica reaches MongoDB, and all agree on that: `200` with `degraded`, because `503` everywhere would also stop the heartbeats.
 - Valkey does not answer: `200` with `degraded`. Every replica loses Valkey at the same moment, so `503` would turn a slow service into none.

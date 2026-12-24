@@ -53,7 +53,7 @@ Steps marked **core** make the first integration. A NyxBot can then take work, f
 15. **Register Guild as a confidential OAuth client (core)** so that it can call `POST /oauth/introspect`. The endpoint exists. Guild uses it to check tokens, and asks again without any cache for each operation that needs a person.
 16. **Send an event when access is withdrawn (core).** See the next section.
 17. **Let Guild read organization membership.** See [Organization membership](#organization-membership).
-18. **Say who made a request, down to the agent (core for lasting identity).** **Q1**
+18. **Say who made a request, down to the agent (core for lasting identity).** Turn on `identity_include_principal` for Guild's service. See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself).
 
 ### Organization membership
 
@@ -93,24 +93,23 @@ NyxID runs automations from the server with the owner's authority and a budget o
 
 An agent keeps its identity only if each service can tell that it is the same agent as yesterday.
 
-For direct calls by an agent, Guild needs four claims in the assertion that the proxy adds, and in the introspection answer.
+NyxID says who made a request in the assertion that its proxy adds. A platform administrator of NyxID turns this on with the setting `identity_include_principal` of Guild's service. It is off for a new service. The same setting adds the claims to the introspection answer for an ordinary key.
 
-| Claim | Values | Why |
+| Claim | When | Meaning |
 | --- | --- | --- |
-| Principal kind | `person`, `agent`, `service_account` | An agent is never mistaken for its owner |
-| Agent id | Present for an agent. Never changes, also when its key is rotated or replaced | It is the same agent after a restart, a move or a new key |
-| Owner | The subject id of the person or organization that answers for it | Guild checks who may give it work |
-| Organization | The id of the organization it acts in, if any | Guild refuses it in another organization's workspace |
+| `principal_kind` | Always | `person`, `agent` or `service_account`. An agent is never mistaken for its owner |
+| `api_key_id` | For an agent with a key | The id of the agent key. It is the `jti` of the introspection answer |
+| `owner_sub` | For an agent with a key | The subject id of the person or organization that answers for the agent |
+| `org_id` | For an agent of an organization | The id of that organization |
+| `agent_id` | For a NyxBot or a specialist | Its lasting id. It stays the same when its key is rotated or replaced |
 
-**What Guild reads today.** The assertion of the proxy may say `principal_kind`. With `agent` it must also have `api_key_id`, the id of the agent key, and `owner_sub`, whose key it is. Both are the same values that introspection gives in `jti` and `sub`. Guild then treats the call like one with the key itself. An assertion that says `agent` and lacks one of them is refused. One without `principal_kind` keeps its meaning of today.
+**What Guild does with them.** Guild treats a call with `principal_kind` `agent` like one with the key itself. The key must be tied to an agent in the workspace, and then Guild sees that agent. A key that is tied to no agent gets `401`. An operation that needs a person gets `403 person_required`. An assertion that says `agent` and lacks `api_key_id` or `owner_sub` is refused. This holds for a delegated token, which names no key.
 
-Guild does not read an agent id yet. It must be the one that NyxID uses as `external_id` in Guild. A key's own id changes when the key is replaced, so `putAgentKey` must tie the new one.
-
-Without these claims, NyxID's server names the agent in `Acting-As`, and Guild trusts it for NyxID's own agents.
+**What Guild does not read yet.** Guild ignores `org_id` and `agent_id`. A key's own id changes when the key is replaced, so `putAgentKey` must tie the new one. NyxID's own agents can also be named in `Acting-As` by NyxID's server, and Guild trusts it for them.
 
 **Agents outside NyxID.** NyxID checks an ordinary, general-purpose agent key for a registered resource server. `POST /oauth/introspect` with `token_type_hint` set to `api_key` and Guild's `service_id` answers with the key's owner in `sub` and the key's id in `jti`. Guild ties that id to one agent with `putAgentKey`. So an agent on a laptop can call Guild as itself. Several ids can be tied to one agent, so its identity survives a rotation.
 
-This is for ordinary keys only. NyxBot and the specialists use the claims above.
+This is for ordinary keys only. NyxBot and the specialists use the claims above or `Acting-As`.
 
 For this, NyxID must list Guild's confidential client in the service's `introspection_client_ids`, and the service must use `auth_method` of `none`.
 
@@ -157,7 +156,7 @@ NyxID has its own limits on hand-offs, event turns and turns at once. Keep them 
 
 | | Question | If nobody answers |
 | --- | --- | --- |
-| **Q1** | How will the assertion and introspection carry the principal kind, a stable agent id, the owner and the organization? See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself) | The first integration can start through NyxID's server with `Acting-As`. An ordinary agent key that is tied to its agent can call directly |
+| **Q1** | Answered. The assertion and introspection carry the principal kind, the key, its owner, the organization and a lasting agent id. See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself) | Nothing is open |
 | **Q8** | Which client ids do the web board and the runner get, and which id and assertion audience does Guild's service have? The web board's client must allow the authorization code flow only, because its tokens prove that a person is there. Its access tokens must be short-lived, and introspection decides whether one still counts | Guild accepts a token only if its `client_id` is on the deployment's list, and an assertion only if its `nyx_service_id` is Guild's own. It reads the issuer, the audiences and these ids from its settings and refuses every other token. Without them nobody can create a workspace or connect a runtime outside development |
 | **Q2, events** | When can NyxID send the events for withdrawn access, and who owns the shared secret? | This does not stop development. Guild relies on its time limits, and an operator can clear by hand. Set the events up before production use |
 

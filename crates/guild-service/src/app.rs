@@ -264,3 +264,38 @@ fn check(validator: Option<&Validator>, value: &Value) -> Result<(), Fault> {
 }
 
 pub type Shared = Arc<App>;
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_push_goes_only_to_a_named_host_over_https() {
+		let fits = |url: &str| PushPolicy::Public.check(&Delivery::Push { url: url.into(), max_batch: None }).is_ok();
+		for url in ["https://example.com/events", "https://example.com:8443/", "https://EXAMPLE.com:443/a?b=c"] {
+			assert!(fits(url), "{url}");
+		}
+		let refused = [
+			"http://example.com/",
+			"ftp://example.com/",
+			"https://example.com:22/",
+			"https://example.com:80/",
+			"https://1.1.1.1/",
+			"https://127.0.0.1/",
+			"https://2130706433/",
+			"https://0x7f.1/",
+			"https://[::1]/",
+			"https://[2606:4700::1111]/",
+			"https://user:secret@example.com/",
+			"https://user@example.com/",
+			"https://example.com/#part",
+			"http://localhost:8080/",
+			"file:///etc/passwd",
+			"//example.com",
+			"",
+		];
+		for url in refused {
+			assert!(!fits(url), "{url}");
+		}
+	}
+}

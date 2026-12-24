@@ -500,3 +500,149 @@ async fn the_key_service_is_not_asked_under_load() -> Outcome {
 	assert_eq!(asked(), before);
 	guild.clean().await
 }
+
+/// Whoever reads the logs or the metrics page learns no secret and none of the text.
+#[tokio::test(flavor = "multi_thread")]
+async fn logs_and_metrics_hold_no_secret_and_no_text() -> Outcome {
+	let (nyxid, kms) = (NyxId::start().await?, Kms::start().await?);
+	let mut guild = serve(&nyxid, kms.settings("one")).await?;
+	guild.settings.push(("GUILD_LOG", "debug".into()));
+	guild.kms = Some(kms.clone());
+	guild.add().await?;
+	let (alice, bob) = (nyxid.person("alice"), nyxid.person("bob"));
+	let (person, other) = (client(&guild.url, &alice), client(&guild.url, &bob));
+	let id = create(&person, &random()).await?;
+	let workspace: WorkspaceId = id.clone().try_into()?;
+	let (_, hook_secret) = create_hook(&person, &id).await?;
+	// The push fails, and its address has a secret in its path.
+	let delivery = Delivery::Push { url: "https://receiver.invalid/hidden-path".into(), max_batch: None };
+	let runtime = CreateRuntime { name: "hidden-name".into(), principal: None, visibility: None, delivery };
+	let runtime = person.create_runtime(&runtime, &random()).await?;
+	let scopes = PutConnection::new(vec![Scope::WorkspaceRead]);
+	person.put_connection(&workspace, &runtime.runtime.id, &scopes).await?;
+	let invitation = person.create_invitation(&workspace, &CreateInvitation { role: Role::Viewer }, &random()).await?;
+	let work = json!({ "title": "hidden-title", "goal": "hidden-goal", "input": { "a": "hidden-input" } });
+	let sent = async |token: &str, body: String| {
+		let there = format!("{}/v1/workspaces/{workspace}/work-items", guild.url);
+		let sent = reqwest::Client::new()
+			.post(there)
+			.bearer_auth(token)
+			.header("idempotency-key", format!("hidden-{}", random()));
+		Outcome::Ok(sent.header("content-type", "application/json").body(body).send().await?.status().as_u16())
+	};
+	assert_eq!(sent(&alice, work.to_string()).await?, 201);
+	assert_eq!(sent(&alice, "{\"hidden-field\": 1}".into()).await?, 400);
+	assert_eq!(sent(&bob, work.to_string()).await?, 404);
+	assert_eq!(sent("hidden-token", work.to_string()).await?, 401);
+	other.get_workspace(&workspace).await.unwrap_err();
+	until("the push was tried", 20, async || {
+		Ok(guild.all("connections").await?.iter().any(|doc| doc["failures"].as_u64() > Some(0)).then_some(()))
+	})
+	.await?;
+	kms.mood(Mood::Away);
+	guild.check_keys().await.ok();
+	let metrics = reqwest::get(&guild.replicas[0].metrics).await?.text().await?;
+	let said = guild.log().join("\n") + &metrics;
+	assert!(said.contains("createWorkItem") && said.contains("\"DEBUG\""), "the log is there");
+	let runtime_secret = runtime.signing_secret.ok_or("no secret")?.secret;
+	// Only the name of what was found is printed.
+	for (name, value) in [
+		("the token of Alice", alice.as_str()),
+		("the token of Bob", &bob),
+		("the trigger's secret", &hook_secret),
+		("the runtime's signing secret", &runtime_secret),
+		("the token of the invitation", &invitation.token),
+		("a text, a name or a key of a request", "hidden-"),
+	] {
+		assert!(!said.contains(value), "the log or the metrics page has {name}");
+	}
+	for (name, value) in guild.settings.iter().filter(|(name, _)| name.contains("SECRET") || name.contains("PASSWORD"))
+	{
+		assert!(value.is_empty() || !said.contains(value.as_str()), "it says {name}");
+	}
+	guild.clean().await
+}
+
+/// `docs/deployment.md` tells an operator to do this. It needs a container that has MongoDB and its tools.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs GUILD_TEST_MONGODB_CONTAINER"]
+async fn a_dump_comes_back_with_the_key_and_without_whom_was_erased() -> Outcome {
+	use guild_client::contract::{common::PageQuery, erasure::*};
+	use tokio::{io::AsyncWriteExt, process::Command};
+	let container = std::env::var("GUILD_TEST_MONGODB_CONTAINER")?;
+	let tool = |name: &str, more: Vec<String>| {
+		let mut command = Command::new("docker");
+		command.args(["exec", "-i", &container, name, "--port", &mongodb_port().to_string(), "--archive", "--quiet"]);
+		command.args(more).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+		command
+	};
+	let run = async |mut command: Command, input: Vec<u8>| -> Outcome<Vec<u8>> {
+		let mut child = command.spawn()?;
+		child.stdin.take().ok_or("no input")?.write_all(&input).await?;
+		let output = child.wait_with_output().await?;
+		assert!(output.status.success(), "{output:?}");
+		Ok(output.stdout)
+	};
+	let (nyxid, kms) = (NyxId::start().await?, Kms::start().await?);
+	nyxid.make_operator("root");
+	let mut guild = serve(&nyxid, kms.settings("one")).await?;
+	guild.kms = Some(kms.clone());
+	guild.add().await?;
+	let (person, root) = (client(&guild.url, &nyxid.person("alice")), client(&guild.url, &nyxid.person("root")));
+	let id: WorkspaceId = create(&person, &random()).await?.try_into()?;
+	let bob = PutMember { role: Role::Member, display_name: "Bob the builder".into() };
+	person.put_member(&id, "bob-subject", &bob).await?;
+	let dumped = std::time::Instant::now();
+	let dump = run(tool("mongodump", vec!["--db".into(), guild.database.clone()]), vec![]).await?;
+	eprintln!("dump: {} bytes in {:?}", dump.len(), dumped.elapsed());
+
+	person.remove_member(&id, "bob-subject").await?;
+	let wanted = CreateErasure {
+		workspace_id: id.clone(),
+		member: "bob-subject".into(),
+		erase_text: false,
+		erase_workspace: false,
+	};
+	let erasure = root.create_erasure(&wanted, &random()).await?;
+	until("the erasure is done", 60, async || {
+		Ok((root.get_erasure(&erasure.id).await?.state == ErasureState::Done).then_some(()))
+	})
+	.await?;
+	let (well, list) = guild.command(&["erasures", "export"]).await?;
+	assert!(well);
+
+	// Into another database, as in a real one. The old one goes on.
+	let mut copy = serve(&nyxid, kms.settings("one")).await?;
+	copy.kms = Some(kms.clone());
+	let (from, to) = (format!("{}.*", guild.database), format!("{}.*", copy.database));
+	let begun = std::time::Instant::now();
+	run(tool("mongorestore", vec!["--nsFrom".into(), from, "--nsTo".into(), to]), dump).await?;
+	let known = async |guild: &Guild| -> Outcome<bool> {
+		Ok(guild.all("members").await?.iter().any(|member| member.to_string().contains("Bob the builder")))
+	};
+	assert!(known(&copy).await? && !known(&guild).await?);
+	let mut apply = copy.stored_command(&["erasures", "apply"]);
+	apply.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+	let said = String::from_utf8(run(apply, list.into_bytes()).await?)?;
+	assert!(said.contains("erasures repeated: 1"), "{said}");
+	assert!(!known(&copy).await?);
+	let (current, said) = copy.command(&["keys"]).await?;
+	assert!(current && said.contains("sealed with the current key"), "{said}");
+	let show = ["show", "--kind", "workspaces", "--key", id.as_str(), "--by", "drill"];
+	let (well, said) = copy.command(&show).await?;
+	assert!(well && said.contains("\"name\":\"Test\""), "{said}");
+	eprintln!("restored and checked in {:?}", begun.elapsed());
+
+	copy.add().await?;
+	let again = client(&copy.url, &nyxid.person("alice"));
+	assert_eq!(again.get_workspace(&id).await?.name, "Test");
+	let members = again.list_members(&id, &PageQuery::default()).await?.items;
+	assert_eq!(members.iter().filter(|member| member.active).count(), 1);
+	// Without the key, nothing opens.
+	copy.settings.retain(|(name, _)| *name != "GUILD_KMS_KEY");
+	copy.settings.push(("GUILD_KMS_KEY", key_name("two")));
+	let mut apply = copy.stored_command(&["erasures", "apply"]);
+	assert!(!apply.stdin(std::process::Stdio::null()).status().await?.success());
+	copy.clean().await?;
+	guild.clean().await
+}

@@ -202,7 +202,37 @@ After step 2 no replica of a version before step 1 can run on this database, and
 
 ## Before the first production use
 
-Go through this list once, and again after a change of the database, the key or the Valkey service.
+Go through this list once, and again after a change of the database, the key or the Valkey service. Each row is done when its check gives this result on the real installation. `<url>` is the public address of Guild. `$TOKEN` is an access token of a signed-in person.
+
+| # | Do | Check |
+| --- | --- | --- |
+| 1 | Use MongoDB 8.0 or later as a replica set, with a database for Guild alone. The cluster can be shared | In `mongosh`, `db.version()` starts with 8 or more, and `db.hello().setName` has a value |
+| 2 | Give Guild's user `readWrite` on Guild's database and nothing else | As that user, `db.runCommand({connectionStatus: 1}).authInfo.authenticatedUserRoles` lists that one role |
+| 3 | Leave `transactionLifetimeLimitSeconds` at its default of 60 if other services use the cluster, because it holds for all of them. In a cluster for Guild alone, 10 makes the wait after a crash shorter | As an administrator, `db.adminCommand({getParameter: 1, transactionLifetimeLimitSeconds: 1})` shows 60, or 10 in a cluster for Guild alone. At 60, the changes in a workspace can wait up to a minute and a half if a replica crashes while it stores something there. Nothing is lost, and other workspaces go on |
+| 4 | Use Valkey 8.0 with TLS and a password, one shard, cluster mode off and the memory policy `volatile-lru` | The settings of the service show it. In Guild, `guild_valkey_up` is 1 on every replica |
+| 5 | Set `GUILD_ENVIRONMENT` to a name that no other installation uses | It is not `development`, and no other installation on the same Valkey has it |
+| 6 | Leave `GUILD_VALKEY_COPIES` unset for a managed Valkey service | The settings of the service do not have it. [The rules](#let-runs-go-on-while-mongodb-is-away) say why |
+| 7 | Set `GUILD_KEY_PROVIDER` to `gcp-kms` and `GUILD_KMS_KEY`. Give the workload an identity of its own that can only encrypt and decrypt with this key | `guild keys` ends with 0 and says `sealed with the current key`. The key's list of permissions has Guild with `roles/cloudkms.cryptoKeyEncrypterDecrypter` and nobody else with a role that can use it |
+| 8 | [Protect the key](#protect-the-key) | The key shows 120 days until destruction, the project has a lien, and a test call that disables a version of a **test** key raises the alert |
+| 9 | Seal the text, if the database is older than sealing | The log has no line `work, messages and names are stored as plain text` |
+| 10 | Keep every backup for less than 30 days | Read each schedule in the settings of the service, also monthly, yearly and copies elsewhere. The oldest backup in the list is younger than 30 days |
+| 11 | Store the output of `guild erasures export` every day, apart from the database | The newest stored list is less than a day old, and its number of lines is the number of erasures in `listErasures` |
+| 12 | [Test a restore](#test-a-restore) | Each of its steps gave the named result, and the time it took is written down |
+| 13 | Set up Guild in NyxID with [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) | `curl -H "Authorization: Bearer $TOKEN" <url>/v1/me` shows the person with `person_present` true. The same call without a token answers 401. If agents call through NyxID's proxy, `identity_include_principal` is on for Guild's service, and a claim with a tied agent key shows that agent as the holder |
+| 14 | Turn on the [setting for organizations](../spec/integrations/nyxid.md#organization-membership) for both clients | The log has no line `NyxID does not tell this client who belongs to an organization`, and an admin of an organization can create a workspace for it |
+| 15 | Name the platform administrators with `GUILD_NYXID_OPERATOR_ROLE` | `listOperatorAudit` answers 200 for one of them and 403 for everyone else |
+| 16 | Let NyxID send its events, with `GUILD_NYXID_EVENT_SECRET` | Revoke a test person in NyxID. Their next request gets 401 within a few seconds |
+| 17 | Run two replicas or more, and set `GUILD_MAX_REPLICAS` to the most that ever run, also during an update | `guild_shards_held` of all replicas adds up to 64, and no more replicas run during an update than the setting says |
+| 18 | Allow 20 seconds after `SIGTERM`, use `/readyz` for readiness and `/healthz` for liveness, and replace one replica at a time | Do an update while someone calls `<url>/v1/me` once a second. Every answer is 200 |
+| 19 | Keep port 9090 off the public network, and TLS in front of port 8080 | `<url>/metrics` does not show the metrics, and `http://` leads to `https://` or to nothing |
+| 20 | Allow outgoing HTTPS to NyxID, the key service and the receivers of pushes on ports 443 and 8443 | `/readyz` says `ready`, and a push to a test receiver on the internet arrives |
+| 21 | Set the [limits](#limits) to what your database can take | `guild_limited_total` with the limit `requests_per_deployment` stays at 0 in normal use |
+| 22 | Set up the alerts of [Running Guild](operations.md#metrics) | Stop Valkey on a test installation for two minutes. The alert arrives |
+| 23 | Limit the GitHub environments. `staging` takes only `main`. `production` takes only `v*` tags, needs a reviewer and has secrets of its own | The settings of the repository show it, and a tag on a test repository waits for approval |
+| 24 | Practise [a rollback by hand](#deploying-from-github-actions) | The earlier image runs, `/readyz` says `ready`, and the later one is back afterwards |
+| 25 | [Check the deployment](check-a-deployment.md) | The script ends with 0 on an installation with the same settings |
+
+The next parts explain rows 8, 10, 11 and 12.
 
 ### Backups
 

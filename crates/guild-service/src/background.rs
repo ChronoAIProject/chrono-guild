@@ -729,6 +729,46 @@ mod tests {
 		}
 	}
 
+	/// Answers every connection with this, and counts them.
+	async fn listen(answer: String) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+		use tokio::io::{AsyncReadExt, AsyncWriteExt};
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let (port, count) = (listener.local_addr().unwrap().port(), Arc::<std::sync::atomic::AtomicUsize>::default());
+		let counted = count.clone();
+		tokio::spawn(async move {
+			while let Ok((mut stream, _)) = listener.accept().await {
+				counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+				let _ = stream.read(&mut [0; 4096]).await;
+				let _ = stream.write_all(answer.as_bytes()).await;
+			}
+		});
+		(port, count)
+	}
+
+	/// The name is fine when the runtime is created, and leads here when the push is sent.
+	#[tokio::test]
+	async fn a_name_that_leads_to_this_machine_gets_no_connection() {
+		let (port, count) = listen("HTTP/1.1 204 No Content\r\n\r\n".into()).await;
+		let send = async |policy| client(policy).post(format!("http://localhost:{port}/")).body("x").send().await;
+		let refused = send(PushPolicy::Public).await.unwrap_err();
+		assert!(format!("{refused:?}").contains("not allowed"), "{refused:?}");
+		assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
+		assert_eq!(send(PushPolicy::Local).await.unwrap().status(), 204, "the test itself works");
+	}
+
+	#[tokio::test]
+	async fn a_redirect_is_not_followed() {
+		let (elsewhere, count) = listen("HTTP/1.1 204 No Content\r\n\r\n".into()).await;
+		for status in [301, 302, 303, 307, 308] {
+			let there = format!("http://127.0.0.1:{elsewhere}/");
+			let (port, _) =
+				listen(format!("HTTP/1.1 {status} Go\r\nlocation: {there}\r\ncontent-length: 0\r\n\r\n")).await;
+			let sent = client(PushPolicy::Local).post(format!("http://127.0.0.1:{port}/")).body("x").send().await;
+			assert_eq!(sent.unwrap().status(), status);
+		}
+		assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
+	}
+
 	#[test]
 	fn waits_grow_to_five_minutes() {
 		for (failures, seconds) in [(1, 1), (2, 2), (8, 128), (9, 300), (50, 300)] {
