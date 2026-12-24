@@ -245,7 +245,7 @@ Go through this list once, and again after a change of the database, the key or 
 | 10 | Keep every backup for less than 30 days | Read each schedule in the settings of the service, also monthly, yearly and copies elsewhere. The oldest backup in the list is younger than 30 days |
 | 11 | Store the output of `guild erasures export` every day, apart from the database | The newest stored list is less than a day old, and its number of lines is the number of erasures in `listErasures` |
 | 12 | [Test a restore](#test-a-restore) | Each of its steps gave the named result, and the time it took is written down |
-| 13 | Set up Guild in NyxID with [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) | `curl -H "Authorization: Bearer $TOKEN" <url>/v1/me` shows the person with `person_present` true. The same call without a token answers 401. If agents call through NyxID's proxy, `identity_include_principal` is on for Guild's service, and a claim with a tied agent key shows that agent as the holder |
+| 13 | Set up Guild in NyxID with [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) | `curl -H "Authorization: Bearer $TOKEN" <url>/v1/me` shows the person with `person_present` true. The same call without a token answers 401. If agents call through NyxID's proxy, `identity_include_principal` is on for Guild's service, and [the check with a key](check-a-deployment.md#an-agent-with-a-key-of-its-own) passes through the proxy |
 | 14 | Turn on the [setting for organizations](../spec/integrations/nyxid.md#organization-membership) for both clients | The log has no line `NyxID does not tell this client who belongs to an organization`, and an admin of an organization can create a workspace for it |
 | 15 | Name the platform administrators with `GUILD_NYXID_OPERATOR_ROLE` | `listOperatorAudit` answers 200 for one of them and 403 for everyone else |
 | 16 | Let NyxID send its events, with `GUILD_NYXID_EVENT_SECRET` | Revoke a test person in NyxID. Their next request gets 401 within a few seconds |
@@ -305,7 +305,7 @@ Keep [`GUILD_VALKEY_COPIES`](#let-runs-go-on-while-mongodb-is-away) at 0 unless 
 
 ### Try it
 
-[Check a deployment](check-a-deployment.md) tests failed work, the runner and the view of a viewer against your own installation.
+[Check a deployment](check-a-deployment.md) tests failed work, the runner, the view of a viewer and an agent with a key of its own against your own installation.
 
 ## After the first start
 
