@@ -109,6 +109,7 @@ A confirmation counts for one list and needs everyone on it. So a list is dead a
 - **A replica ends a run only when every list without it is dead.** This is so when a member that is allowed to end runs has adopted the new list, or when Valkey and all its copies have it. Until then, the new replica answers `503` to a call that would end a run.
 - **If neither happens, it waits.** Without Valkey, a new replica waits until a member returns, or until it has been on the list for 80 minutes. By then every confirmation has ended by the limit below, and so has the longest lease.
 - **Whoever reads a newer list is silent for the older ones from then on.** This is so even if the rest of that round fails.
+- **A replica speaks for a list only after it has read it again.** It gives the list to Valkey, reads in MongoDB that the list is still the newest, and only then adopts it. So nobody speaks for an old list that came back to an emptied server.
 - **Without this part, nobody waits.** A replica whose setting is 0 is on the list too and never says `away`. A list with such a member can confirm nothing.
 - **Valkey marks each copy of the list with the moment at which it got it.** After Valkey was emptied, the same list has another mark. So nothing that was on its way before counts any more, and the replicas start a new list.
 

@@ -331,13 +331,13 @@ impl Agreement {
 		self.heard(session.say_away(&list, now, WORD).await);
 	}
 
-	/// Gives Valkey the newest list, over a new connection if the last one is lost. Returns its number if
-	/// the server and all its copies have it.
-	async fn put_list(&self, seen: &Members) -> Option<u64> {
+	/// Gives Valkey the newest list, over a new connection if the last one is lost. Returns it if the server and
+	/// all its copies have it.
+	async fn put_list(&self, seen: &Members) -> Option<List> {
 		let valkey = self.valkey.as_ref()?;
 		if let Some((session, list)) = self.session().filter(|(_, list)| list.number == seen.number) {
 			return match self.heard(session.has_list(&list).await)? {
-				true => Some(seen.number),
+				true => Some(list),
 				false => {
 					self.lose_session();
 					None
@@ -346,12 +346,16 @@ impl Agreement {
 		}
 		let session = self.connect(valkey).await?;
 		let members: Vec<&str> = seen.members.keys().map(String::as_str).collect();
-		let list = self.heard(session.put_list(seen.number, &members).await)?;
+		self.heard(session.put_list(seen.number, &members).await)
+	}
+
+	/// The list was still the newest after the server had it. Without that check the server could have lost a newer
+	/// one just before, and others may count on it that nobody speaks for an older one then.
+	fn adopt(&self, list: List) {
 		let mut state = self.state();
-		if seen.number > state.silent_up_to && state.session.is_some() {
+		if state.session.is_some() {
 			state.list = Some(list);
 		}
-		Some(seen.number)
 	}
 
 	async fn connect(&self, valkey: &Valkey) -> Option<Session> {
@@ -468,13 +472,20 @@ async fn take_part(app: &Shared) -> Result<(), Fault> {
 	if wrote {
 		agreement.has_read(began, &new);
 	}
-	if agreement.put_list(&new).await.is_some_and(|put| put > new.dead_below) {
-		// No server with an older list can support anything now.
+	if let Some(put) = agreement.put_list(&new).await
+		&& (put.number > new.dead_below || agreement.list().as_ref() != Some(&put))
+	{
+		let began = Moment::now();
 		let mut cx = Cx::begin(app, None).await?;
 		let old = read(&mut cx).await?.unwrap_or_default();
-		if old.dead_below < new.number {
-			new = Members { dead_below: new.number, ..old.clone() };
-			store(cx, &old, &new).await?;
+		agreement.never_speak_below(old.number);
+		// No server with an older list can support anything now.
+		let new = Members { dead_below: old.dead_below.max(put.number), ..old.clone() };
+		cx.tx.put(&ReplicaDoc { id: me.to_owned(), seen_ms: cx.now_ms() }).await?;
+		store(cx, &old, &new).await?;
+		agreement.has_read(began, &new);
+		if put.number == new.number {
+			agreement.adopt(put);
 		}
 	}
 	agreement.took_part.store(true, Ordering::Relaxed);
