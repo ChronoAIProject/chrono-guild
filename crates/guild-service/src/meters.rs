@@ -172,6 +172,7 @@ pub async fn get_period_use(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(id) = &query.department_id {
 		scopes.push(cx.department_scope(id).await?);
 	}
+	cx.load_meters(&scopes).await?;
 	let now = cx.now_ms();
 	let (mut limits, mut longest) = (vec![], None::<UsedUp>);
 	for scope in scopes {
@@ -253,7 +254,14 @@ impl Cx<'_> {
 				None => None,
 			};
 		}
+		self.load_meters(&scopes).await?;
 		Ok(scopes)
+	}
+
+	/// Reads them all at once, for `meter`.
+	async fn load_meters(&mut self, scopes: &[Scope]) -> Result<(), Fault> {
+		let workspace = self.workspace_id();
+		self.tx.load::<MeterDoc>(scopes.iter().map(|scope| within(&workspace, &scope.key))).await
 	}
 
 	/// Read once in each transaction, which is the only one that can change it.

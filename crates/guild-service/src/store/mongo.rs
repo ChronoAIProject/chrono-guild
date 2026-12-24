@@ -298,6 +298,10 @@ fn filter(query: &Query) -> Document {
 			Term::OneOf(field, values) => {
 				doc! { format!("i.{field}"): { "$in": values.iter().map(bson).collect::<Vec<_>>() } }
 			}
+			Term::Either(fields) => {
+				let any = fields.iter().map(|(field, value)| doc! { format!("i.{field}"): bson(value) });
+				doc! { "$or": any.collect::<Vec<_>>() }
+			}
 			Term::Without(field) => doc! { format!("i.{field}"): Bson::Null },
 			Term::Before(field, first) => {
 				let older = (1..*first).map(Bson::Int64);

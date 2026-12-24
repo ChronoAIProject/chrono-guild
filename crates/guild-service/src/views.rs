@@ -46,11 +46,14 @@ impl Cx<'_> {
 	pub async fn load<D: Doc>(&mut self, ids: impl IntoIterator<Item = String>) -> Result<BTreeMap<String, D>, Fault> {
 		let workspace = self.workspace_id();
 		let keys: BTreeSet<String> = ids.into_iter().map(|id| within(&workspace, id)).collect();
-		if keys.is_empty() {
-			return Ok(BTreeMap::new());
+		self.tx.load::<D>(keys.clone()).await?;
+		let mut found = BTreeMap::new();
+		for key in keys {
+			if let Some(doc) = self.tx.get(&key).await? {
+				found.insert(key, doc);
+			}
 		}
-		let found: Vec<D> = self.tx.find(Query::default().among(keys)).await?;
-		Ok(found.into_iter().map(|doc| (doc.key(), doc)).collect())
+		Ok(found)
 	}
 
 	fn as_of(&self) -> Sequence {

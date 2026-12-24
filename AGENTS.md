@@ -138,6 +138,8 @@ Look for the crate under `crates/`. File names refer to its `src/` directory.
   Race claims through both and check the stored result.
 - For faults, follow `outage.rs` to cut a connection, `agreement.rs` to isolate one replica, or `failover.rs` to change the primary.
   Check what callers see both during the fault and after recovery.
+- `commands.rs` counts how often a create, a claim, and a submit ask MongoDB. If yours adds one, read it with
+  something else, for example with `Tx::load`. Otherwise raise the number and say why in the pull request.
 - For a regression, run the new test on the old code first. Check that the intended assertion fails.
   Apply the fix and run the same test again. Include both results in the pull request.
 

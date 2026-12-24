@@ -69,7 +69,7 @@ async fn some_events(app: &Shared) -> Result<usize, Fault> {
 	let old: Vec<EventDoc> = tx.find(Query::default().before(INDEX_VERSION, EVENTS_VERSION).limit(AT_ONCE)).await?;
 	// All at once, so that the look at each event finds them read.
 	let items = old.iter().filter_map(|doc| Some(within(&doc.event.workspaceid, work_item(&doc.event.body)?)));
-	let _: Vec<ItemDoc> = tx.find(Query::default().among(items.collect())).await?;
+	tx.load::<ItemDoc>(items).await?;
 	for mut doc in old.iter().cloned() {
 		doc.about = Some(about(&mut tx, &doc.event).await?);
 		tx.put(&doc).await?;

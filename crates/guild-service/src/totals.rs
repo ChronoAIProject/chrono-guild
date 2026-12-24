@@ -150,16 +150,19 @@ impl Cx<'_> {
 			(UsageBy::Root, item.map(|item| item.root_id.to_string())),
 			(UsageBy::Agent, agent),
 		];
-		for (kind, id) in rows {
-			let Some(id) = id else { continue };
-			let mut total = TotalDoc {
+		let new = |(by, id): (UsageBy, Option<String>)| {
+			Some(TotalDoc {
 				workspace_id: workspace_id.clone(),
-				by: kind,
-				id,
+				by,
+				id: id?,
 				month: Date(counted.on.0.first_of_month()),
 				days: BTreeMap::new(),
 				spenders: Some(BTreeSet::new()),
-			};
+			})
+		};
+		let totals: Vec<TotalDoc> = rows.into_iter().filter_map(new).collect();
+		self.tx.load::<TotalDoc>(totals.iter().map(Doc::key)).await?;
+		for mut total in totals {
 			if let Some(stored) = self.tx.get(&total.key()).await? {
 				total = stored;
 			}

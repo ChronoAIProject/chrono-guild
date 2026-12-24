@@ -185,10 +185,57 @@ pub struct Line {
 	held: tokio::sync::watch::Sender<Stall>,
 	opened: Arc<AtomicUsize>,
 	late_ms: Arc<AtomicU64>,
+	/// Every command that passed, if the server is a MongoDB and someone listens.
+	heard: Option<Arc<Mutex<Vec<Asked>>>>,
+}
+
+/// One command to MongoDB, as its protocol carries it.
+pub struct Asked {
+	/// Such as `find agents`.
+	pub what: String,
+	/// The session and its number in it.
+	pub transaction: Option<(String, i64)>,
+	message: Vec<u8>,
+}
+
+impl Asked {
+	/// Takes the first message, once all of it has arrived. None in the result is no command.
+	fn first(arrived: &mut Vec<u8>) -> Option<Option<Self>> {
+		/// The kind of message that holds a command.
+		const COMMAND: i32 = 2013;
+		let number = |at: usize| Some(i32::from_le_bytes(arrived.get(at..at + 4)?.try_into().ok()?));
+		let (length, kind) = (number(0)? as usize, number(12)?);
+		if arrived.len() < length {
+			return None;
+		}
+		let message: Vec<u8> = arrived.drain(..length).collect();
+		// The header has 16 bytes, the flags 4, and one says what follows.
+		let Some(command) = (kind == COMMAND).then(|| Document::from_reader(&message[21..]).ok()).flatten() else {
+			return Some(None);
+		};
+		let transaction = command.get("lsid").map(ToString::to_string).zip(command.get_i64("txnNumber").ok());
+		let (name, of) = command.iter().next()?;
+		let what = of.as_str().map_or_else(|| name.clone(), |of| format!("{name} {of}"));
+		Some(Some(Self { what, transaction, message }))
+	}
+
+	pub fn names(&self, collection: &str) -> bool {
+		let name = format!(".{collection}\0");
+		self.message.windows(name.len()).any(|part| part == name.as_bytes())
+	}
 }
 
 impl Line {
+	/// It also writes down each command that goes to this MongoDB.
+	pub async fn listening(server: u16) -> Outcome<Self> {
+		Self::start(server, Some(Arc::default())).await
+	}
+
 	pub async fn to(server: u16) -> Outcome<Self> {
+		Self::start(server, None).await
+	}
+
+	async fn start(server: u16, heard: Option<Arc<Mutex<Vec<Asked>>>>) -> Outcome<Self> {
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 		let line = Self {
 			port: listener.local_addr()?.port(),
@@ -197,12 +244,13 @@ impl Line {
 			held: tokio::sync::watch::Sender::new(Stall::Nothing),
 			opened: Arc::default(),
 			late_ms: Arc::default(),
+			heard,
 		};
-		let Self { server, open, held, opened, late_ms, .. } = line.clone();
+		let Self { server, open, held, opened, late_ms, heard, .. } = line.clone();
 		tokio::spawn(async move {
 			while let Ok((here, _)) = listener.accept().await {
 				let this = opened.fetch_add(1, Ordering::Relaxed);
-				let (mut open, held, late_ms) = (open.subscribe(), held.clone(), late_ms.clone());
+				let (mut open, held, late_ms, heard) = (open.subscribe(), held.clone(), late_ms.clone(), heard.clone());
 				let server = server.load(Ordering::Relaxed);
 				tokio::spawn(async move {
 					if !*open.borrow() {
@@ -211,8 +259,8 @@ impl Line {
 					let Ok(there) = tokio::net::TcpStream::connect(("127.0.0.1", server)).await else { return };
 					let ((from_here, to_here), (from_there, to_there)) = (here.into_split(), there.into_split());
 					tokio::select! {
-						_ = carry(from_here, to_there, held.subscribe(), this, &late_ms) => {}
-						_ = carry(from_there, to_here, held.subscribe(), this, &late_ms) => {}
+						_ = carry(from_here, to_there, held.subscribe(), this, &late_ms, heard.as_deref()) => {}
+						_ = carry(from_there, to_here, held.subscribe(), this, &late_ms, None) => {}
 						_ = open.wait_for(|open| !open) => {}
 					}
 				});
@@ -244,6 +292,11 @@ impl Line {
 	pub fn hold_open(&self) {
 		self.hold(Stall::Before(self.opened.load(Ordering::Relaxed)));
 	}
+
+	/// What it heard since the last call.
+	pub fn heard(&self) -> Vec<Asked> {
+		self.heard.as_ref().map(|heard| std::mem::take(&mut *heard.lock().unwrap())).unwrap_or_default()
+	}
 }
 
 async fn carry(
@@ -252,10 +305,17 @@ async fn carry(
 	mut held: tokio::sync::watch::Receiver<Stall>,
 	this: usize,
 	late_ms: &AtomicU64,
+	heard: Option<&Mutex<Vec<Asked>>>,
 ) -> Outcome {
-	let mut bytes = vec![0; 1 << 16];
+	let (mut bytes, mut arrived) = (vec![0; 1 << 16], vec![]);
 	loop {
 		let count = from.read(&mut bytes).await?;
+		if let Some(heard) = heard {
+			arrived.extend_from_slice(&bytes[..count]);
+			while let Some(asked) = Asked::first(&mut arrived) {
+				heard.lock().unwrap().extend(asked);
+			}
+		}
 		held.wait_for(|held| !held.holds(this, &bytes[..count])).await?;
 		if count == 0 {
 			return Ok(());

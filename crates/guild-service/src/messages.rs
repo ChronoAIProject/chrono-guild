@@ -112,15 +112,12 @@ impl Cx<'_> {
 
 	/// The oldest messages that nobody has confirmed, for whoever claims this work item or for this holder.
 	pub async fn waiting_messages(&mut self, doc: &ItemDoc, holder: &Party) -> Result<Vec<Guidance>, Fault> {
-		let mut found: Vec<GuidanceDoc> =
-			self.tx.find(Query::default().is("for_item", doc.item.id.as_str()).limit(IN_BRIEFING)).await?;
+		let mut to = vec![("for_item", doc.item.id.as_str())];
 		if let Party::Agent(id) = holder {
-			found.extend(self.tx.find(Query::default().is("for_agent", id.as_str()).limit(IN_BRIEFING)).await?);
+			to.push(("for_agent", id.as_str()));
 		}
-		let mut messages: Vec<Guidance> = found.into_iter().map(|d| d.guidance).collect();
-		messages.sort_by(|a, b| a.id.cmp(&b.id));
-		messages.truncate(IN_BRIEFING);
-		Ok(messages)
+		let found: Vec<GuidanceDoc> = self.tx.find(Query::default().either(to).limit(IN_BRIEFING)).await?;
+		Ok(found.into_iter().map(|d| d.guidance).collect())
 	}
 }
 
