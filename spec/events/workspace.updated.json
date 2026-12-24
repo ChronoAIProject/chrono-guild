@@ -1,7 +1,7 @@
 {
   "type": "object",
   "title": "workspace.updated",
-  "description": "A workspace's settings, limits or state changed.",
+  "description": "A workspace's settings, limits or state changed, or a platform administrator stopped it or ended the stop. Then `fields` has `stopped`, and every connected runtime gets it.",
   "properties": {
     "specversion": {
       "const": "1.0"
@@ -86,6 +86,10 @@
         },
         "state": {
           "$ref": "#/$defs/Lifecycle"
+        },
+        "stopped": {
+          "type": "boolean",
+          "description": "True while a platform administrator has stopped the workspace."
         }
       },
       "required": [

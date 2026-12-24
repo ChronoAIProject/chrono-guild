@@ -26,7 +26,8 @@ use guild_contract::{
 	org::{
 		CreateDepartment, CreateInvitation, CreateProject, CreateWorkspace, Department, FindWorkspaces,
 		FoundWorkspaces, Invitation, InvitationPreview, InvitationToken, Member, MyWorkspaces, NewInvitation,
-		PeriodUse, PeriodUseQuery, Project, PutMember, UpdateDepartment, UpdateProject, UpdateWorkspace, Workspace,
+		PeriodUse, PeriodUseQuery, Project, PutMember, StopWorkspace, StoppedWorkspace, UpdateDepartment,
+		UpdateProject, UpdateWorkspace, Workspace,
 	},
 	runtime::{
 		Acknowledge, Agent, Connection, CreateRuntime, IssuedSecret, MoveAgent, PutAgent, PutConnection, RotateSecret,
@@ -309,6 +310,19 @@ impl Client {
 	/// The newest first.
 	pub async fn list_erasures(&self, query: &PageQuery) -> Reply<Page<Erasure>> {
 		self.call("listErasures", &[]).query(query).json().await
+	}
+
+	/// Ends all work in the workspace until [`Client::resume_workspace`]. Every member reads the reason.
+	pub async fn stop_workspace(&self, id: &WorkspaceId, body: &StopWorkspace) -> Reply<StoppedWorkspace> {
+		self.call("stopWorkspace", &[id.as_str()]).body(body).json().await
+	}
+
+	pub async fn resume_workspace(&self, id: &WorkspaceId) -> Reply<()> {
+		self.call("resumeWorkspace", &[id.as_str()]).empty().await
+	}
+
+	pub async fn list_stopped_workspaces(&self, query: &PageQuery) -> Reply<Page<StoppedWorkspace>> {
+		self.call("listStoppedWorkspaces", &[]).query(query).json().await
 	}
 
 	pub async fn list_operator_audit(&self, query: &PageQuery) -> Reply<Page<AuditRecord>> {

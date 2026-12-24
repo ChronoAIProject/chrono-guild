@@ -15,7 +15,7 @@ use tokio::{
 	time::Instant,
 };
 
-use crate::{guild::Guild, process::Mark, settings::Failure};
+use crate::{guild::Guild, halted::Halted, process::Mark, settings::Failure, state::Run as Record, work::Machine};
 
 /// Stopping the processes takes a moment, and must be done when the lease ends.
 const MARGIN: Duration = Duration::from_secs(2);
@@ -31,6 +31,7 @@ pub struct Said {
 
 struct Shared {
 	guild: Arc<Guild>,
+	halted: Arc<Halted>,
 	agent: AgentId,
 	held: Held,
 	/// The name of the model, if others may know it.
@@ -65,16 +66,16 @@ impl Drop for Lease {
 impl Lease {
 	/// `confirmed` is when the last call was sent that Guild has confirmed.
 	pub fn keep(
-		guild: Arc<Guild>,
-		agent: AgentId,
-		held: Held,
+		machine: &Machine,
+		run: &Record,
 		model: Option<String>,
-		seconds: u32,
 		confirmed: Instant,
 		over: watch::Sender<bool>,
 	) -> Self {
 		let (said, early, program) = Default::default();
-		let shared = Arc::new(Shared { guild, agent, held, model, seconds, said, early, over, program });
+		let (guild, halted) = (machine.guild.clone(), machine.halted.clone());
+		let (agent, held, seconds) = (run.agent.clone(), run.held.clone(), machine.settings.lease_seconds);
+		let shared = Arc::new(Shared { guild, halted, agent, held, model, seconds, said, early, over, program });
 		Self { task: tokio::spawn(shared.clone().keep(confirmed)), shared }
 	}
 
@@ -106,13 +107,15 @@ impl Lease {
 impl Shared {
 	async fn keep(self: Arc<Self>, mut confirmed: Instant) {
 		let lease = Duration::from_secs(self.seconds.into());
-		let (mut next, mut still) = (confirmed + lease / 3, false);
+		let (mut next, mut still, mut halted) = (confirmed + lease / 3, false, false);
 		loop {
 			let (at, mut end) = (next, confirmed + lease - MARGIN);
 			let beat = async {
 				tokio::select! {
 					() = tokio::time::sleep_until(at) => {}
 					() = self.early.notified() => {}
+					// The answer ends the run.
+					() = self.halted.until(&self.held.workspace_id), if !halted => halted = true,
 				}
 				(Instant::now(), self.heartbeat().await)
 			};

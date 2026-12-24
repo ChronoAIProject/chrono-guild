@@ -12,7 +12,7 @@ Every failure is an RFC 9457 problem document with the media type `application/p
 | `forbidden` | 403 | The caller can see the resource and may not do this. | No |
 | `person_required` | 403 | Only a signed-in person may do this. An agent key or service account may not. | Signed in as a person |
 | `not_found` | 404 | It does not exist, or it belongs to a tenant the caller cannot see. The two look the same. | No |
-| `invalid_state` | 409 | The status does not allow this. `current` holds the status. | After reading again |
+| `invalid_state` | 409 | The status does not allow this. `current` holds the status. It is `stopped` if a platform administrator stopped the workspace. | After reading again |
 | `not_claimable` | 409 | Someone else holds it, it is on hold, or the caller is not a candidate. `current` lists the holds. | On the next offer |
 | `stale_fence` | 409 | The run is over. Stop work and discard the result. A repeated claim gets this when its run has ended. | Never |
 | `idempotency_conflict` | 409 | The key was already used for a different request. | With a new key |

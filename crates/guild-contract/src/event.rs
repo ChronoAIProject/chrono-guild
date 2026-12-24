@@ -20,6 +20,9 @@ pub struct WorkspaceChanged {
 	#[serde(flatten)]
 	pub change: Changed<WorkspaceId>,
 	pub state: Lifecycle,
+	/// True while a platform administrator has stopped the workspace.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub stopped: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -399,7 +402,7 @@ macro_rules! events {
 
 events! {
 	WorkspaceCreated(WorkspaceChanged) "workspace.created" "A workspace was created.";
-	WorkspaceUpdated(WorkspaceChanged) "workspace.updated" "A workspace's settings, limits or state changed.";
+	WorkspaceUpdated(WorkspaceChanged) "workspace.updated" "A workspace's settings, limits or state changed, or a platform administrator stopped it or ended the stop. Then `fields` has `stopped`, and every connected runtime gets it.";
 	DepartmentCreated(DepartmentChanged) "department.created" "A department was created.";
 	DepartmentUpdated(DepartmentChanged) "department.updated" "A department changed, including its leader, members and state.";
 	ProjectCreated(ProjectChanged) "project.created" "A project was created.";

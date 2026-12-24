@@ -112,7 +112,7 @@ fn marker(member: &MemberId) -> String {
 	format!("{ERASED}{member}")
 }
 
-fn need_operator(cx: &Cx<'_>) -> Result<(), Fault> {
+pub fn need_operator(cx: &Cx<'_>) -> Result<(), Fault> {
 	if cx.call().caller.operator { Ok(()) } else { Err(forbidden("This needs a platform administrator.")) }
 }
 

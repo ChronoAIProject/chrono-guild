@@ -199,6 +199,19 @@ impl Cx<'_> {
 		Ok(Firing { trigger_id: id.clone(), outcome, work_item_id, fired_for })
 	}
 
+	/// The stop is over. Each schedule whose time came meanwhile is due now, and its `missed` decides.
+	pub async fn release_schedules(&mut self) -> Result<(), Fault> {
+		let all = Query::default().is("workspace", self.workspace_id().as_str());
+		for mut doc in self.tx.find::<TriggerDoc>(all).await? {
+			let Some(held) = doc.held_fire.take() else { continue };
+			if doc.trigger.enabled {
+				doc.trigger.next_fire_at = Some(held);
+			}
+			self.tx.put(&doc).await?;
+		}
+		Ok(())
+	}
+
 	/// Fires a schedule for the last moment that has come, and moves it to the next one.
 	async fn fire_schedule(&mut self, mut doc: TriggerDoc) -> Result<(), Fault> {
 		let TriggerSource::Schedule { missed, overlap, .. } = doc.trigger.source else { return Ok(()) };
@@ -207,6 +220,10 @@ impl Cx<'_> {
 		};
 		let Some(schedule) = schedule_of(&doc.trigger.source, self.now)? else { return Ok(()) };
 		doc.trigger.next_fire_at = schedule.after(self.now).map(Timestamp);
+		if self.is_stopped() {
+			doc.held_fire = doc.held_fire.or(Some(due));
+			return self.tx.put(&doc).await;
+		}
 		if self.open_workspace().is_err() {
 			return self.tx.put(&doc).await;
 		}
@@ -277,8 +294,13 @@ pub async fn create_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		created_at: cx.time(),
 		updated_at: cx.time(),
 	};
-	let mut doc =
-		TriggerDoc { workspace_id: cx.workspace_id(), trigger: trigger.clone(), secrets: vec![], last_item: None };
+	let mut doc = TriggerDoc {
+		workspace_id: cx.workspace_id(),
+		trigger: trigger.clone(),
+		secrets: vec![],
+		last_item: None,
+		held_fire: None,
+	};
 	let mut signing_secret = None;
 	if trigger.source == TriggerSource::Webhook {
 		let secret = cx.app.new_signing_secret();
@@ -369,6 +391,7 @@ pub async fn receive_hook(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !doc.trigger.enabled || cx.open_workspace().is_err() {
 		return Err(not_found());
 	}
+	cx.may_go_on()?;
 	let HookPayload(input) = cx.body()?;
 	small("input", Some(&input))?;
 	let Some(firing) = cx.fire(&mut doc, Some(input), cx.time()).await? else {

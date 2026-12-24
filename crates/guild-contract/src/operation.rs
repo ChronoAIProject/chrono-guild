@@ -86,6 +86,9 @@ pub struct Operation {
 	pub repeat: Repeat,
 	/// `If-Match` can be sent, and is checked if it is.
 	pub may_match: bool,
+	/// It works in a workspace that a platform administrator stopped, although it is no read. See
+	/// [`Operation::works_while_stopped`].
+	pub while_stopped: bool,
 	pub query: Option<TypeFn>,
 	pub body: Option<TypeFn>,
 	pub output: Output,
@@ -115,6 +118,7 @@ const fn op(
 		acting_run: false,
 		repeat,
 		may_match: false,
+		while_stopped: false,
 		query: None,
 		body: None,
 		output: Output::NoContent,
@@ -141,6 +145,11 @@ impl Operation {
 
 	const fn may_match(mut self) -> Self {
 		self.may_match = true;
+		self
+	}
+
+	const fn while_stopped(mut self) -> Self {
+		self.while_stopped = true;
 		self
 	}
 
@@ -188,6 +197,17 @@ impl Operation {
 		}
 	}
 
+	/// Whether a stopped workspace still allows this. Reads do, and so do platform administrators. Everything else
+	/// has to say so, and then it starts no work.
+	pub fn works_while_stopped(&self) -> bool {
+		self.while_stopped || self.method == Method::Get || self.access == Access::Operator
+	}
+
+	/// Whether it is about one workspace.
+	fn in_a_workspace(&self) -> bool {
+		self.path.starts_with("/v1/workspaces/{workspace_id}") || self.access == Access::Signed && self.tag == TRIGGERS
+	}
+
 	/// Errors that follow from how the operation is called, plus its own.
 	pub fn all_errors(&self) -> Vec<ErrorCode> {
 		use ErrorCode::*;
@@ -215,6 +235,9 @@ impl Operation {
 		}
 		if self.body.is_some() {
 			all.push(PayloadTooLarge);
+		}
+		if self.in_a_workspace() && !self.works_while_stopped() {
+			all.push(InvalidState);
 		}
 		all.extend(self.errors);
 		all.sort_by_key(|code| (code.status(), code.as_str()));
@@ -331,6 +354,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.query(of::<InboxQuery>)
 		.ok(of::<Page<InboxEntry>>),
 	op("updateInboxEntry", Put, "/v1/me/inbox/{inbox_entry_id}", PEOPLE, A::Subject, R::Natural, "Mark an inbox entry")
+		.while_stopped()
 		.body(of::<UpdateInboxEntry>)
 		.ok(of::<InboxEntry>),
 	op("createWorkspace", Post, "/v1/workspaces", WORKSPACES, A::Subject, R::Key, "Create a workspace")
@@ -399,6 +423,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Report what a run or an answer of someone else cost",
 	)
+	.while_stopped()
 	.notes("For a service that calls the model for the agent and so knows the price. It also counts after the run has ended. The answer is `not_found` unless the run or ask names you as its `spend_reporter` and `payer` owns the agent.")
 	.body(of::<ReportSpend>)
 	.ok(of::<SpendReported>),
@@ -439,7 +464,9 @@ pub const OPERATIONS: &[Operation] = &[
 		A::Admin,
 		R::Natural,
 		"Remove a person",
-	)	.person()
+	)
+	.while_stopped()
+	.person()
 
 	.notes("Archives their agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed.")
 	.errors(&[E::InvalidState]),
@@ -477,6 +504,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Revoke an invitation link",
 	)
+	.while_stopped()
 	.notes("Also works for a link that is used, expired or revoked already.")
 	.person(),
 	op(
@@ -488,6 +516,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"See what an invitation link offers",
 	)
+	.while_stopped()
 	.notes("Changes nothing. The token is in the body, so that it is in no address. An unknown, used, revoked or expired link always gets the same `not_found`.")
 	.body(of::<InvitationToken>)
 	.ok(of::<InvitationPreview>),
@@ -630,6 +659,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Disconnect a runtime",
 	)
+	.while_stopped()
 	.person()
 	.notes("Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection. Events that Guild kept only for this runtime can then be deleted."),
 	op(
@@ -684,6 +714,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Archive an agent without naming its owner",
 	)
+	.while_stopped()
 	.notes("Needs the `agents_manage` scope. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again."),
 	op(
 		"updateAgent",
@@ -733,6 +764,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Stop a NyxID agent key from signing in as this agent",
 	)
+	.while_stopped()
 	.person(),
 	op("listWorkItems", Get, "/v1/workspaces/{workspace_id}/work-items", WORK, A::Viewer, R::Safe, "List work items")
 		.query(of::<WorkItemQuery>)
@@ -931,11 +963,13 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Renew the lease and report progress and usage",
 	)
-	.notes("Usage is stored even if it uses up a limit. Then the run ends, and `state` in the response says so. While its database is away, Guild can say that the run goes on and store nothing. It answers `202` then, and only to a caller that sends `Prefer: respond-async`.")
+	.while_stopped()
+	.notes("Usage is stored even if it uses up a limit. Then the run ends, and `state` in the response says so. It also ends in a workspace that is stopped. While its database is away, Guild can say that the run goes on and store nothing. It answers `202` then, and only to a caller that sends `Prefer: respond-async`.")
 	.body(of::<Heartbeat>)
 	.ok(of::<Run>)
 	.unstored(of::<Confirmation>),
 	op("submitRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/submit", RUNS, A::Holder, R::Key, "Submit the result")
+		.while_stopped()
 		.notes("Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it.")
 		.body(of::<Submit>)
 		.ok(of::<WorkItem>)
@@ -949,12 +983,15 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<WorkItem>)
 		.errors(&[E::LimitReached, E::NotIndependent]),
 	op("releaseRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/release", RUNS, A::Holder, R::Key, "Give the work back to the queue")
+		.while_stopped()
 		.body(of::<Release>)
 		.ok(of::<WorkItem>),
 	op("failRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/fail", RUNS, A::Holder, R::Key, "Report a failure")
+		.while_stopped()
 		.body(of::<Fail>)
 		.ok(of::<WorkItem>),
 	op("appendRunLog", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/log", RUNS, A::Holder, R::Natural, "Append to the run's log")
+		.while_stopped()
 		.notes("Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that. A log takes at most 10,000 entries and 10 MB of text. `invalid_state` says that it is full, and the run goes on.")
 		.body(of::<AppendLog>)
 		.ok(of::<LogPosition>)
@@ -1157,6 +1194,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.stream(of::<crate::event::Event>)
 		.errors(&[E::InvalidState]),
 	op("acknowledgeEvents", Post, "/v1/runtimes/{runtime_id}/events/acknowledge", EVENTS, A::Runtime, R::Natural, "Record what a stream has processed")
+		.while_stopped()
 		.body(of::<Acknowledge>)
 		.ok(of::<Connection>)
 		.errors(&[E::InvalidState]),
@@ -1187,6 +1225,33 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<Page<Erasure>>),
 	op("getErasure", Get, "/v1/admin/erasures/{erasure_id}", OPERATIONS_TAG, A::Operator, R::Safe, "Read an erasure")
 		.ok(of::<Erasure>),
+	op(
+		"stopWorkspace",
+		Put,
+		"/v1/admin/workspaces/{workspace_id}/stop",
+		OPERATIONS_TAG,
+		A::Operator,
+		R::Natural,
+		"Stop all work in a workspace",
+	)
+	.person()
+	.notes("For abuse, or cost that nobody else can end. From the answer on, no work, question or schedule starts there, and nobody can change anything but to take a right away. A run ends with its next heartbeat, or else with its lease, and its work waits in the queue. What runs submit counts. Everyone can still read. **Every member of the workspace reads `reason`, so name no person in it.** They learn that a platform administrator stopped it, and not who. The same `reason` again changes nothing, and another one replaces it. `findPersonRecords` finds the workspaces of a person.")
+	.body(of::<StopWorkspace>)
+	.ok(of::<StoppedWorkspace>),
+	op(
+		"resumeWorkspace",
+		Delete,
+		"/v1/admin/workspaces/{workspace_id}/stop",
+		OPERATIONS_TAG,
+		A::Operator,
+		R::Natural,
+		"End the stop of a workspace",
+	)
+	.person()
+	.notes("Queued work is on offer again, and whoever has a question to answer hears of it now. The time of the stop does not count against anyone who has to answer or to take work. It changes nothing in a workspace that is not stopped."),
+	op("listStoppedWorkspaces", Get, "/v1/admin/stopped-workspaces", OPERATIONS_TAG, A::Operator, R::Safe, "List the workspaces that are stopped")
+		.query(of::<PageQuery>)
+		.ok(of::<Page<StoppedWorkspace>>),
 	op("getHealth", Get, "/healthz", OPERATIONS_TAG, A::Public, R::Safe, "Report that the process serves requests"),
 	op("getReadiness", Get, "/readyz", OPERATIONS_TAG, A::Public, R::Safe, "Report that the service can do work")
 		.notes("Answers 503 while draining or when the database does not answer.")

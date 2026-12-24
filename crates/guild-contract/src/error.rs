@@ -43,7 +43,7 @@ errors! {
 	Forbidden "forbidden" 403 "No" "The caller can see the resource and may not do this.";
 	PersonRequired "person_required" 403 "Signed in as a person" "Only a signed-in person may do this. An agent key or service account may not.";
 	NotFound "not_found" 404 "No" "It does not exist, or it belongs to a tenant the caller cannot see. The two look the same.";
-	InvalidState "invalid_state" 409 "After reading again" "The status does not allow this. `current` holds the status.";
+	InvalidState "invalid_state" 409 "After reading again" "The status does not allow this. `current` holds the status. It is `stopped` if a platform administrator stopped the workspace.";
 	NotClaimable "not_claimable" 409 "On the next offer" "Someone else holds it, it is on hold, or the caller is not a candidate. `current` lists the holds.";
 	StaleFence "stale_fence" 409 "Never" "The run is over. Stop work and discard the result. A repeated claim gets this when its run has ended.";
 	IdempotencyConflict "idempotency_conflict" 409 "With a new key" "The key was already used for a different request.";

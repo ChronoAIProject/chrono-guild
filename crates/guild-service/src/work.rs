@@ -52,8 +52,8 @@ struct Round {
 	teams: Teams,
 	/// By root.
 	spent: BTreeMap<WorkItemId, u64>,
-	/// How long all outages were so far.
-	outages_ms: Option<i64>,
+	/// How long all outages and stops were so far.
+	away_ms: Option<i64>,
 }
 
 impl Cx<'_> {
@@ -431,6 +431,9 @@ impl Cx<'_> {
 	}
 
 	async fn settle(&mut self, doc: &mut ItemDoc, round: &mut Round) -> Result<(), Fault> {
+		if self.is_stopped() {
+			return self.hold_for_stop(doc).await;
+		}
 		let mut holds = Vec::new();
 		let mut failed = false;
 		for blocker in doc.item.blocked_by.clone() {
@@ -517,12 +520,13 @@ impl Cx<'_> {
 		let to_people = open_to_people(&doc.item, &candidates) && !busy;
 		let mut unheard = unrouted && !doc.unrouted_told || to_people && !doc.unclaimed_told;
 		// Agents get their whole time, also if only people were asked before them.
-		let same = to_people == open_to_people(&doc.item, &doc.candidates);
+		let was_stopped = doc.item.holds.contains(&Hold::Stopped);
+		let same = was_stopped || to_people == open_to_people(&doc.item, &doc.candidates);
 		let since = doc.offered_since_ms.filter(|_| same);
 		let mut unclaimed_until = since.unwrap_or(now) + unclaimed_after;
 		if (runs_out || unheard) && unclaimed_until <= now {
 			let outages = crate::outage::read(self).await?;
-			unclaimed_until += outages.total_ms() - doc.outages_before_ms;
+			unclaimed_until += (self.away_with(&outages) - doc.outages_before_ms).max(0);
 			let over = unclaimed_until <= now && outages.steady();
 			if over && runs_out {
 				return self.send_back(doc, Back { declined_reason: None, unclaimed: true }).await;
@@ -565,9 +569,9 @@ impl Cx<'_> {
 		doc.wake_ms = wake;
 		doc.item.holds = holds;
 		if on_the_clock && since.is_none() {
-			doc.outages_before_ms = match round.outages_ms {
+			doc.outages_before_ms = match round.away_ms {
 				Some(total) => total,
-				None => *round.outages_ms.insert(crate::outage::read(self).await?.total_ms()),
+				None => *round.away_ms.insert(self.away_ms().await?),
 			};
 		}
 		doc.offered_since_ms = if on_the_clock { since.or(Some(now)) } else { None };
@@ -1052,6 +1056,9 @@ impl Cx<'_> {
 	/// Called by the background worker when a lease has run out.
 	pub async fn expire(&mut self, run: &RunDoc) -> Result<(), Fault> {
 		let mut doc = self.item(&run.run.work_item_id).await?;
+		if self.is_stopped() {
+			return self.end_for_stop(&mut doc).await.map(drop);
+		}
 		self.end_run(&mut doc, RunState::Expired, |_| {}).await?;
 		self.again(&mut doc, Cause::LeaseExpired, true, None).await
 	}
@@ -1635,7 +1642,8 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if matches!(&who, Who::Member(member) if member.role < Role::Member) {
 		return Err(forbidden("This needs the role `member` or higher."));
 	}
-	if cx.waits_for_a_look(&doc).await? {
+	// After the end of a stop, the sweep may not have come to it yet.
+	if doc.item.holds.contains(&Hold::Stopped) || cx.waits_for_a_look(&doc).await? {
 		cx.recheck.insert(crate::store::Doc::key(&doc));
 		boxed(|| cx.settle_all()).await?;
 		doc = cx.item(&doc.item.id).await?;
@@ -1865,6 +1873,11 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
 		return Reply::json(200, &cx.shown_run(&who, ended).await?);
 	}
+	// A person works without a lease, and keeps the work.
+	if cx.is_stopped() && run.lease_seconds.is_some() {
+		let ended = cx.end_for_stop(&mut doc).await?;
+		return Reply::json(200, &cx.shown_run(&who, ended).await?);
+	}
 	cx.keep(&run);
 	Reply::json(200, &cx.shown_run(&who, run.run).await?)
 }
@@ -1916,6 +1929,9 @@ pub async fn release_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.end_run(&mut doc, RunState::Released, |run| run.note = note.clone()).await?;
 	if let Some(reason) = over {
 		cx.stop(&mut doc, Cause::LimitReached, reason, note).await?;
+	} else if cx.is_stopped() && !wanted.counts {
+		doc.ready_ms = 0;
+		cx.go(&mut doc, Cause::Release, note).await?;
 	} else {
 		cx.again(&mut doc, Cause::Release, wanted.counts, note).await?;
 	}

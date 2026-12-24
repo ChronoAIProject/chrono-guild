@@ -5,7 +5,7 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use guild_client::contract::operation::{Method, OPERATIONS, Operation, Output, Repeat};
+use guild_client::contract::operation::{Access, Method, OPERATIONS, Operation, Output, Repeat};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{nyxid::NyxId, *};
@@ -48,13 +48,13 @@ fn body(operation: &str) -> Option<Value> {
 		"putConnection" => json!({ "scopes": ["workspace_read"] }),
 		"seekConnection" => json!({ "acknowledged": "0000000000000000000" }),
 		"updateAgent" => json!({ "enabled": false }),
-		"putAgent" => json!({ "name": "Taken", "owner": { "type": "workspace" } }),
+		"putAgent" => json!({ "name": "Taken", "owner": { "type": "person", "id": "{subject}" } }),
 		"moveAgent" => json!({ "runtime_id": "{runtime_id}", "external_id": "taken" }),
 		"createWorkItem" => json!({
 			"title": "Mine", "goal": "Mine", "department_id": "{department_id}", "project_id": "{project_id}",
 			"assignee": { "type": "agent", "id": "{agent_id}" },
 		}),
-		"updateWorkItem" => json!({ "department_id": "{department_id}", "project_id": "{project_id}" }),
+		"updateWorkItem" => json!({ "title": "Taken", "project_id": "{project_id}" }),
 		"assignWorkItem" => json!({ "assignee": { "type": "agent", "id": "{agent_id}" } }),
 		"declineWorkItem" => json!({ "reason": "No" }),
 		"closeWorkItem" => json!({ "outcome": "canceled" }),
@@ -73,6 +73,7 @@ fn body(operation: &str) -> Option<Value> {
 		"createArtifact" => json!({ "name": "Taken", "uri": "https://example.com/taken" }),
 		"createTrigger" => json!({ "name": "Taken", "source": { "type": "webhook" }, "template": task }),
 		"updateTrigger" => json!({ "enabled": false }),
+		"stopWorkspace" => json!({ "reason": WORD }),
 		_ => return None,
 	})
 }
@@ -256,8 +257,10 @@ fn named(operation: &Operation) -> BTreeSet<&'static str> {
 	names.filter(|name| !["workspace_id", "subject", "external_id", "key_id"].contains(name)).collect()
 }
 
+/// For those who belong to it.
 fn in_a_workspace() -> impl Iterator<Item = &'static Operation> {
-	OPERATIONS.iter().filter(|operation| operation.path.contains("{workspace_id}"))
+	let inside = |one: &&Operation| one.path.contains("{workspace_id}") && one.access != Access::Operator;
+	OPERATIONS.iter().filter(inside)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -374,8 +377,63 @@ async fn a_filter_finds_nothing_of_another_workspace() -> Outcome {
 	guild.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_workspace_takes_only_what_the_contract_says() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let ids = full(&guild, "alice", "svc").await?;
+	let root = client(&guild.url, "dev-person-root");
+	let workspace = ids["workspace_id"].clone().try_into()?;
+	let because = serde_json::from_value(json!({ "reason": "Too much" }))?;
+	root.stop_workspace(&workspace, &because).await?;
+	let callers = [
+		Caller::new("a person", "dev-person-alice", None),
+		Caller::new("an agent", "dev-service-svc", Some(&ids["agent_id"])),
+		Caller::new("a runtime", "dev-service-svc", Some(&ids["runtime_id"])),
+	];
+	let stranger = Caller::new("a stranger", "dev-person-mallory", None);
+	let told = |answer: &(StatusCode, String)| {
+		let said: Value = serde_json::from_str(&answer.1).unwrap_or_default();
+		(answer.0, &said["code"], &said["current"])
+			== (StatusCode::CONFLICT, &json!("invalid_state"), &json!("stopped"))
+	};
+	let kinds = ["work_items", "agents", "members", "connections", "departments", "asks", "runs", "triggers"];
+	let before = until("the queue is held", 20, async || {
+		let now = guild.snapshot(kinds).await?;
+		let queued = |doc: &&Value| doc["item"]["status"] == "queued";
+		let held = now[0].iter().filter(queued).all(|doc| doc["item"]["holds"] == json!(["stopped"]));
+		Ok(held.then_some(now))
+	})
+	.await?;
+	let (passes, held): (Vec<_>, Vec<_>) = in_a_workspace().partition(|operation| operation.works_while_stopped());
+	let mut silent = BTreeMap::new();
+	for operation in &held {
+		let mut answers = vec![];
+		for caller in &callers {
+			let answer = call(&guild.url, caller, operation, &ids, "").await?;
+			assert!(!answer.0.is_success(), "{} by {}: {answer:?}", operation.id, caller.name);
+			answers.push(answer);
+		}
+		if !answers.iter().any(told) {
+			silent.insert(operation.id, answers);
+		}
+		let answer = call(&guild.url, &stranger, operation, &ids, "").await?;
+		assert!(!told(&answer), "{} tells a stranger of the stop", operation.id);
+	}
+	// These look at something else first, which is not good here.
+	assert!(silent.keys().eq(&["acceptInvitation", "recoverWorkspace"]), "{silent:#?}");
+	assert_eq!(before, guild.snapshot(kinds).await?);
+	for operation in &passes {
+		for caller in &callers {
+			let answer = call(&guild.url, caller, operation, &ids, "").await?;
+			assert!(!told(&answer), "{} by {}", operation.id, caller.name);
+		}
+	}
+	assert!(held.len() > 40 && passes.len() > 40, "{} are held and {} pass", held.len(), passes.len());
+	guild.clean().await
+}
+
 /// What the page on security lists. Removing one from the contract's table must be a decision.
-const FOR_PEOPLE: [&str; 26] = [
+const FOR_PEOPLE: [&str; 28] = [
 	"acceptInvitation",
 	"clearIdentity",
 	"createDepartment",
@@ -394,9 +452,11 @@ const FOR_PEOPLE: [&str; 26] = [
 	"removeAgentKey",
 	"removeConnection",
 	"removeMember",
+	"resumeWorkspace",
 	"revokeInvitation",
 	"rotateRuntimeSecret",
 	"rotateTriggerSecret",
+	"stopWorkspace",
 	"updateAgent",
 	"updateDepartment",
 	"updateRuntime",

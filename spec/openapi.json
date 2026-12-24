@@ -320,7 +320,7 @@
           "Me"
         ],
         "summary": "Mark an inbox entry",
-        "description": "Any verified caller.",
+        "description": "It also works while the workspace is stopped. Any verified caller.",
         "parameters": [
           {
             "name": "inbox_entry_id",
@@ -615,7 +615,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `limit_reached`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -701,6 +701,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_state`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -929,7 +933,7 @@
           "Workspaces"
         ],
         "summary": "Report what a run or an answer of someone else cost",
-        "description": "For a service that calls the model for the agent and so knows the price. It also counts after the run has ended. The answer is `not_found` unless the run or ask names you as its `spend_reporter` and `payer` owns the agent. A service account that this deployment accepts spend from.",
+        "description": "For a service that calls the model for the agent and so knows the price. It also counts after the run has ended. The answer is `not_found` unless the run or ask names you as its `spend_reporter` and `payer` owns the agent. It also works while the workspace is stopped. A service account that this deployment accepts spend from.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1278,7 +1282,7 @@
           "Workspaces"
         ],
         "summary": "Remove a person",
-        "description": "Archives their agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed. Workspace admins and above. Must be signed in as a person.",
+        "description": "Archives their agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1523,7 +1527,7 @@
           "Workspaces"
         ],
         "summary": "Revoke an invitation link",
-        "description": "Also works for a link that is used, expired or revoked already. Workspace admins and above. Must be signed in as a person.",
+        "description": "Also works for a link that is used, expired or revoked already. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1589,7 +1593,7 @@
           "Workspaces"
         ],
         "summary": "See what an invitation link offers",
-        "description": "Changes nothing. The token is in the body, so that it is in no address. An unknown, used, revoked or expired link always gets the same `not_found`. Any verified caller.",
+        "description": "Changes nothing. The token is in the body, so that it is in no address. An unknown, used, revoked or expired link always gets the same `not_found`. It also works while the workspace is stopped. Any verified caller.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1738,7 +1742,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `limit_reached`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -3290,6 +3294,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_state`"
+          },
           "413": {
             "$ref": "#/components/responses/Problem",
             "description": "`payload_too_large`"
@@ -3325,7 +3333,7 @@
           "Runtimes"
         ],
         "summary": "Disconnect a runtime",
-        "description": "Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection. Events that Guild kept only for this runtime can then be deleted. Workspace admins and above. Must be signed in as a person.",
+        "description": "Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection. Events that Guild kept only for this runtime can then be deleted. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -3453,7 +3461,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -3544,7 +3552,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
           },
           "410": {
             "$ref": "#/components/responses/Problem",
@@ -3835,7 +3843,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -3980,7 +3988,7 @@
           "Agents"
         ],
         "summary": "Archive an agent without naming its owner",
-        "description": "Needs the `agents_manage` scope. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again. The runtime's own principal.",
+        "description": "Needs the `agents_manage` scope. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again. It also works while the workspace is stopped. The runtime's own principal.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4244,7 +4252,7 @@
           "Agents"
         ],
         "summary": "Stop a NyxID agent key from signing in as this agent",
-        "description": "The agent's owner, or a workspace admin. Must be signed in as a person.",
+        "description": "It also works while the workspace is stopped. The agent's owner, or a workspace admin. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5985,6 +5993,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_state`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -6057,6 +6069,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_state`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -6152,7 +6168,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `not_claimable`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `not_claimable`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -6380,7 +6396,7 @@
           "Runs"
         ],
         "summary": "Renew the lease and report progress and usage",
-        "description": "Usage is stored even if it uses up a limit. Then the run ends, and `state` in the response says so. While its database is away, Guild can say that the run goes on and store nothing. It answers `202` then, and only to a caller that sends `Prefer: respond-async`. The run's holder, with the run's fence.",
+        "description": "Usage is stored even if it uses up a limit. Then the run ends, and `state` in the response says so. It also ends in a workspace that is stopped. While its database is away, Guild can say that the run goes on and store nothing. It answers `202` then, and only to a caller that sends `Prefer: respond-async`. It also works while the workspace is stopped. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6516,7 +6532,7 @@
           "Runs"
         ],
         "summary": "Submit the result",
-        "description": "Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. The run's holder, with the run's fence.",
+        "description": "Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. It also works while the workspace is stopped. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6725,7 +6741,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -6850,7 +6866,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `limit_reached`, `not_independent`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -6892,7 +6908,7 @@
           "Runs"
         ],
         "summary": "Give the work back to the queue",
-        "description": "The run's holder, with the run's fence.",
+        "description": "It also works while the workspace is stopped. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7018,7 +7034,7 @@
           "Runs"
         ],
         "summary": "Report a failure",
-        "description": "The run's holder, with the run's fence.",
+        "description": "It also works while the workspace is stopped. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7144,7 +7160,7 @@
           "Runs"
         ],
         "summary": "Append to the run's log",
-        "description": "Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that. A log takes at most 10,000 entries and 10 MB of text. `invalid_state` says that it is full, and the run goes on. The run's holder, with the run's fence.",
+        "description": "Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that. A log takes at most 10,000 entries and 10 MB of text. `invalid_state` says that it is full, and the run goes on. It also works while the workspace is stopped. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7770,7 +7786,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`stale_fence`"
+            "description": "`invalid_state`, `stale_fence`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -8443,7 +8459,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_answered`, `idempotency_conflict`, `idempotency_in_flight`"
+            "description": "`already_answered`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -8781,7 +8797,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -9603,6 +9619,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_state`"
+          },
           "413": {
             "$ref": "#/components/responses/Problem",
             "description": "`payload_too_large`"
@@ -10083,7 +10103,7 @@
           "Events"
         ],
         "summary": "Record what a stream has processed",
-        "description": "The runtime's own principal.",
+        "description": "It also works while the workspace is stopped. The runtime's own principal.",
         "parameters": [
           {
             "name": "runtime_id",
@@ -10632,6 +10652,206 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Erasure"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/admin/workspaces/{workspace_id}/stop": {
+      "put": {
+        "operationId": "stopWorkspace",
+        "tags": [
+          "Service"
+        ],
+        "summary": "Stop all work in a workspace",
+        "description": "For abuse, or cost that nobody else can end. From the answer on, no work, question or schedule starts there, and nobody can change anything but to take a right away. A run ends with its next heartbeat, or else with its lease, and its work waits in the queue. What runs submit counts. Everyone can still read. **Every member of the workspace reads `reason`, so name no person in it.** They learn that a platform administrator stopped it, and not who. The same `reason` again changes nothing, and another one replaces it. `findPersonRecords` finds the workspaces of a person. Platform administrators. Must be signed in as a person.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoppedWorkspace"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopWorkspace"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "resumeWorkspace",
+        "tags": [
+          "Service"
+        ],
+        "summary": "End the stop of a workspace",
+        "description": "Queued work is on offer again, and whoever has a question to answer hears of it now. The time of the stop does not count against anyone who has to answer or to take work. It changes nothing in a workspace that is not stopped. Platform administrators. Must be signed in as a person.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/admin/stopped-workspaces": {
+      "get": {
+        "operationId": "listStoppedWorkspaces",
+        "tags": [
+          "Service"
+        ],
+        "summary": "List the workspaces that are stopped",
+        "description": "Platform administrators.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoppedWorkspacePage"
                 }
               }
             }
@@ -11433,6 +11653,16 @@
             "type": "string",
             "const": "events_held",
             "description": "A connected runtime does not take its events, so Guild keeps them longer than it should. For admins."
+          },
+          {
+            "type": "string",
+            "const": "workspace_stopped",
+            "description": "A platform administrator stopped the workspace. For admins. `stopped` in the workspace says why."
+          },
+          {
+            "type": "string",
+            "const": "workspace_resumed",
+            "description": "The stop is over. For admins."
           }
         ]
       },
@@ -11522,6 +11752,17 @@
               }
             ],
             "description": "Only for a workspace of an organization. If it is missing there, it is `invite_only`."
+          },
+          "stopped": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Stopped"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present while a platform administrator has stopped the workspace. No work starts then, whatever `state` is."
           },
           "extensions": {
             "$ref": "#/components/schemas/Extensions"
@@ -11726,6 +11967,23 @@
           }
         ],
         "description": "How people of the organization get into its workspace."
+      },
+      "Stopped": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "reason": {
+            "type": "string",
+            "description": "In the words of the platform administrator. Every member reads it."
+          }
+        },
+        "required": [
+          "at",
+          "reason"
+        ],
+        "description": "Since when a workspace is stopped, and why."
       },
       "Extensions": {
         "type": "object",
@@ -12696,7 +12954,7 @@
           },
           "subject": {
             "type": "string",
-            "description": "The NyxID subject that authenticated."
+            "description": "The NyxID subject that authenticated. In a workspace, `platform_administrator` stands for the one who\nstopped it, and only `listOperatorAudit` says who that was."
           },
           "operation": {
             "type": "string",
@@ -12739,6 +12997,13 @@
               }
             ],
             "description": "Only for a `createErasure` that named a new owner."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the workspace was stopped. Only for a `stopWorkspace` that changed something."
           }
         },
         "required": [
@@ -14750,6 +15015,11 @@
             "type": "string",
             "const": "limit",
             "description": "A period limit or the root's spend limit is used up. Ends when the period moves on or\nsomeone raises the limit."
+          },
+          {
+            "type": "string",
+            "const": "stopped",
+            "description": "A platform administrator stopped the workspace. Other reasons show again after that."
           }
         ],
         "description": "Why a queued work item is not on offer."
@@ -18123,7 +18393,7 @@
           },
           {
             "title": "workspace.updated",
-            "description": "A workspace's settings, limits or state changed.",
+            "description": "A workspace's settings, limits or state changed, or a platform administrator stopped it or ended the stop. Then `fields` has `stopped`, and every connected runtime gets it.",
             "type": "object",
             "properties": {
               "specversion": {
@@ -20045,6 +20315,10 @@
           },
           "state": {
             "$ref": "#/components/schemas/Lifecycle"
+          },
+          "stopped": {
+            "type": "boolean",
+            "description": "True while a platform administrator has stopped the workspace."
           }
         },
         "required": [
@@ -21415,6 +21689,69 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Erasure"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace position read before this page. Stream events after it to miss nothing."
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "StoppedWorkspace": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          },
+          "stopped": {
+            "$ref": "#/components/schemas/Stopped"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "stopped"
+        ],
+        "description": "For platform administrators, who do not learn the name of a workspace here."
+      },
+      "StopWorkspace": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Every member of the workspace reads this, so name no person in it.",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      },
+      "StoppedWorkspacePage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoppedWorkspace"
             }
           },
           "next_cursor": {

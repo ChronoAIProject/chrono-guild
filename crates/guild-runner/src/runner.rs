@@ -27,6 +27,7 @@ use tokio::{
 use crate::{
 	answer,
 	guild::{Guild, NoAnswer, random},
+	halted::Halted,
 	place::Place,
 	results::Results,
 	settings::{Agent, Failure, Settings},
@@ -83,8 +84,17 @@ pub async fn run(settings: Settings, guild: Arc<Guild>, stopping: watch::Receive
 	};
 	let results = Results::open(folder.outbox(), guild.clone()).await?;
 	let tools = Tools::serve(guild.clone()).await?;
-	let machine =
-		Machine { settings, place, guild, folder, tools, results, folders: Locks::new(), stopping: stopping.clone() };
+	let machine = Machine {
+		settings,
+		place,
+		guild,
+		folder,
+		tools,
+		results,
+		folders: Locks::new(),
+		halted: Arc::new(Halted::default()),
+		stopping: stopping.clone(),
+	};
 	let runner = Arc::new(Runner {
 		machine,
 		agents: Mutex::default(),
@@ -339,6 +349,12 @@ impl Runner {
 					runner.look();
 				}
 			}),
+			// It ends what goes on there, or finds what waited.
+			EventBody::WorkspaceUpdated(workspace)
+				if workspace.change.fields.iter().any(|field| field == "stopped") =>
+			{
+				self.look();
+			}
 			_ => {}
 		}
 	}
@@ -385,7 +401,12 @@ impl Runner {
 		let patience = Duration::from_secs(60);
 		let query = &WorkItemQuery { claimable: Some(true), limit: Some(50), ..Default::default() };
 		let read = |c: Client| async move { c.as_agent(agent).list_work_items(workspace, query).await };
-		for item in self.machine.guild.settle(patience, read).await?.items {
+		let halted = self.machine.halted.ask(&self.machine.guild, agent, workspace);
+		let (halted, items) = tokio::join!(halted, self.machine.guild.settle(patience, read));
+		if halted? {
+			return Ok(());
+		}
+		for item in items?.items {
 			self.start(agent, workspace, &item.id);
 		}
 		let query = &guild_client::contract::ask::AskQuery {

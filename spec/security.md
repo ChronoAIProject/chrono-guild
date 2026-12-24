@@ -92,6 +92,7 @@ A limit is only hard if an agent cannot lift it. These need a signed-in person, 
 - Moving an agent to another runtime, and tying a key to an agent
 - Registering a runtime, changing it, connecting it and replacing its secret
 - Triggers and their secrets
+- Stopping a workspace, and ending that
 
 If NyxID does not answer, Guild refuses them.
 
@@ -213,7 +214,30 @@ Push is the only outgoing request that a user can aim. [Delivery](delivery.md#ad
 
 ## Audit
 
-Every change to members, invitation links, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change, if whoever asked is or was in the workspace or runs a runtime that is connected to it. Someone else gets `not_found` and leaves no record there. What Guild changes by itself is in the events and not in the audit, for example when it suspends a connection. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. For an erasure that named a new owner, it holds both members, the workspace and the erasure in `owner_change`. It never holds content.
+Every change to members, invitation links, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change, if whoever asked is or was in the workspace or runs a runtime that is connected to it. Someone else gets `not_found` and leaves no record there. What Guild changes by itself is in the events and not in the audit, for example when it suspends a connection. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. For an erasure that named a new owner, it holds both members, the workspace and the erasure in `owner_change`. For a [stopped workspace](#stop-a-workspace) it holds the reason. It never holds other content.
+
+## Stop a workspace
+
+A platform administrator can stop all work in one workspace with `stopWorkspace`, for example because it is abused or because its cost rises without end. `resumeWorkspace` ends that. The owners cannot do either, and cannot archive the workspace meanwhile.
+
+**What starts.** Nothing. From the moment of the answer, no work item is on offer, nobody can claim one, and no trigger creates one. Work that waits has `stopped` in `holds`. A runtime can still get an event from before the stop, and is refused when it acts on it.
+
+**What runs.** A run ends as `revoked` with its next heartbeat, or else with its lease. Its work item waits in the queue, and that counts as no attempt and no return. What the run reported stays, and so does its `continuation`. A run can still submit, fail or release, and a submitted result counts as always. A person who works on something keeps it, because their run has no lease.
+
+**What waits.** What a result would start is stored and begins after the stop. That is the ask to a reviewer or a leader, and work that was blocked. `ask.created` for such an ask is sent only then, so no agent answers during the stop. An ask from before it cannot be answered, passed on or withdrawn. The time to answer an ask and `max_unclaimed_seconds` do not run meanwhile. After the stop, an ask can move to a person up to a minute late. A schedule goes by its own `missed`, as after [any other time](coordination.md#schedules) in which it could not fire. A webhook gets `invalid_state`, and its sender can send the message again.
+
+**What still works.** Everyone reads as before, and events are delivered. So does whatever takes a right away or closes the books.
+
+| Who | What |
+| --- | --- |
+| Admins | `removeMember`, `revokeInvitation`, `removeConnection`, `removeAgentKey` |
+| Runtimes | `archiveAgent`, `heartbeatRun`, `submitRun`, `releaseRun`, `failRun`, `appendRunLog`, `acknowledgeEvents` |
+| A service that [reports the spend](#who-reports-what-work-cost) | `reportSpend` |
+| Everyone | `updateInboxEntry`, `previewInvitation` |
+
+Every other change gets `409 invalid_state` with `stopped` in `current`. Such a refusal is not kept for a repeat, so the same request with the same `Idempotency-Key` works after the stop. In `openapi.json`, each of these operations says that it still works.
+
+**Who learns of it.** `stopped` in the workspace has the time and the reason, and every member can read both. **So name no person in the reason.** Every connected runtime gets `workspace.updated` with `stopped` in `fields`, whatever its scopes are, and the admins get an inbox entry. They all learn that a platform administrator did it, and not who. In the workspace's audit records the subject is `platform_administrator`. `listOperatorAudit` has the real one.
 
 ## Erase a person
 

@@ -20,6 +20,7 @@ use tokio::{
 
 use crate::{
 	guild::{Guild, random},
+	halted::Halted,
 	lease::{Lease, over},
 	place::Place,
 	program::{Program, Said, Start},
@@ -59,6 +60,7 @@ pub struct Machine {
 	pub results: Results,
 	/// One run at a time works in a folder, and nobody removes it meanwhile.
 	pub folders: Locks,
+	pub halted: Arc<Halted>,
 	/// True once this process must end.
 	pub stopping: watch::Receiver<bool>,
 }
@@ -121,9 +123,7 @@ pub async fn work(
 	mut news: mpsc::UnboundedReceiver<News>,
 ) -> Result<(), Failure> {
 	let (id, item_id) = (run.held.workspace_id.clone(), run.work_item.clone());
-	let seconds = machine.settings.lease_seconds;
-	let (held, model) = (run.held.clone(), agent.shown_model());
-	let lease = Lease::keep(machine.guild.clone(), run.agent.clone(), held, model, seconds, claimed, ended.clone());
+	let lease = Lease::keep(machine, &run, agent.shown_model(), claimed, ended.clone());
 	lease.say(|said| said.usage = run.used);
 	let path = machine.folder.work(&item_id, agent.repository.as_deref());
 	let worktree = Worktree::new(path, agent.repository.as_deref(), item_id.as_str());

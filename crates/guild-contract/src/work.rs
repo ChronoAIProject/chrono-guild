@@ -82,6 +82,8 @@ pub enum Hold {
 	/// A period limit or the root's spend limit is used up. Ends when the period moves on or
 	/// someone raises the limit.
 	Limit,
+	/// A platform administrator stopped the workspace. Other reasons show again after that.
+	Stopped,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]
 	#[schemars(skip)]

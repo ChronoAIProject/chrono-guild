@@ -10,9 +10,10 @@ use crate::{
 	docs::*,
 	fault::{Fault, not_found, refuse},
 	org::{forbidden, next},
+	stops::LOOK_AGAIN_MS,
 	store::Query,
 	totals::Counted,
-	work::{ask_changed, at_limit},
+	work::at_limit,
 };
 
 pub const DEFAULT_ESCALATION_SECONDS: u32 = 3600;
@@ -47,13 +48,13 @@ impl Cx<'_> {
 			created_at: self.time(),
 			answered_at: None,
 		};
-		let outages_before_ms = crate::outage::read(self).await?.total_ms();
+		let outages_before_ms = self.away_ms().await?;
 		let counted = self.count_ask(Some(doc), &ask.to).await?;
 		let workspace_id = self.workspace_id();
-		let mut stored = AskDoc { workspace_id, ask, line: None, outages_before_ms, counted, bills: vec![] };
+		let mut stored =
+			AskDoc { workspace_id, ask, line: None, outages_before_ms, untold: false, counted, bills: vec![] };
 		self.bill_ask(&mut stored).await?;
-		self.tx.put(&stored).await?;
-		self.emit_about(doc, EventBody::AskCreated(ask_changed(&stored.ask))).await?;
+		self.put_to_them(Some(doc), &mut stored).await?;
 		Ok(stored.ask)
 	}
 
@@ -61,6 +62,9 @@ impl Cx<'_> {
 		ask.ask.state = AskState::Canceled;
 		ask.ask.revision = next(ask.ask.revision);
 		self.tx.put(ask).await?;
+		if ask.untold {
+			return Ok(());
+		}
 		self.emit_ask(doc, &ask.ask, EventBody::AskCanceled).await
 	}
 
@@ -81,6 +85,9 @@ impl Cx<'_> {
 		ask.ask.escalates_at = None;
 		ask.ask.revision = next(ask.ask.revision);
 		self.tx.put(&ask).await?;
+		if ask.untold {
+			return Ok(());
+		}
 		let doc = match &ask.ask.work_item_id {
 			Some(id) => Some(self.item(id).await?),
 			None => None,
@@ -116,7 +123,7 @@ impl Cx<'_> {
 	}
 
 	/// Called by the background worker when the time to answer has run out. That time moves by the length
-	/// of every outage in it.
+	/// of every outage and every stop in it.
 	pub async fn ask_is_late(&mut self, key: &str) -> Result<(), Fault> {
 		let Some(mut ask) = self.tx.get::<AskDoc>(key).await? else { return Ok(()) };
 		let Some(at) = ask.ask.escalates_at.filter(|_| ask.ask.state == AskState::Open) else { return Ok(()) };
@@ -124,7 +131,10 @@ impl Cx<'_> {
 		if at.0 > self.now || !outages.steady() {
 			return Ok(());
 		}
-		let away = outages.total_ms() - ask.outages_before_ms;
+		let mut away = self.away_with(&outages) - ask.outages_before_ms;
+		if self.is_stopped() {
+			away = away.max(self.now_ms() + LOOK_AGAIN_MS - at.0.as_millisecond());
+		}
 		if away > 0 {
 			ask.outages_before_ms += away;
 			ask.ask.escalates_at = Some(Timestamp(at.0 + jiff::SignedDuration::from_millis(away)));
@@ -289,14 +299,13 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		created_at: cx.time(),
 		answered_at: None,
 	};
-	let outages_before_ms = crate::outage::read(cx).await?.total_ms();
+	let outages_before_ms = cx.away_ms().await?;
 	let counted = cx.count_ask(Some(&mut doc), &ask.to).await?;
 	cx.tx.put(&doc).await?;
 	let workspace_id = cx.workspace_id();
-	let mut stored = AskDoc { workspace_id, ask, line, outages_before_ms, counted, bills: vec![] };
+	let mut stored = AskDoc { workspace_id, ask, line, outages_before_ms, untold: false, counted, bills: vec![] };
 	cx.bill_ask(&mut stored).await?;
-	cx.tx.put(&stored).await?;
-	cx.emit_about(&doc, EventBody::AskCreated(ask_changed(&stored.ask))).await?;
+	cx.put_to_them(Some(&doc), &mut stored).await?;
 	Reply::json(201, &stored.ask)
 }
 

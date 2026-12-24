@@ -71,17 +71,21 @@ pub async fn answer(
 		Ok(mut program) => {
 			let mut stopping = machine.stopping.clone();
 			let decided = tokio::select! {
+				biased;
+				() = machine.halted.until(workspace) => None,
 				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, item.as_ref()))) => {
-					decided.unwrap_or(Ok(Err(PassReason::TookTooLong)))
+					Some(decided.unwrap_or(Ok(Err(PassReason::TookTooLong))))
 				}
-				() = stop(&mut stopping) => Err("this program stops".into()),
+				() = stop(&mut stopping) => Some(Err("this program stops".into())),
 			};
 			program.end().await;
 			decided
 		}
-		Err(error) => Err(error),
+		Err(error) => Some(Err(error)),
 	};
 	worktree.forget().await?;
+	// Guild would refuse an answer. The question stays open and is found after the undo.
+	let Some(decided) = decided else { return Ok(()) };
 	let decided = match decided {
 		Ok(decided) => decided,
 		Err(error) => {

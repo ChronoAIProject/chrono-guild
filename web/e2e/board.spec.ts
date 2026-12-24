@@ -116,6 +116,27 @@ test('an owner renames, archives and restores a workspace', async ({ page }) => 
 	await expect(name).toHaveValue('Huge garden')
 })
 
+test('a stopped workspace says why and offers no change', async ({ page }) => {
+	const [ada, root] = [new Person('Ada'), new Person('Root')]
+	const id = await ada.owns('Garden')
+	await root.becomes('operator')
+	const stop = `/v1/admin/workspaces/${id}/stop`
+	await root.call('PUT', stop, { reason: 'Costs rise without a result' })
+	await page.goto(`/w/${id}`)
+	await ada.signIn(page)
+	const notice = page.getByText('Stopped by a platform administrator')
+	await expect(notice).toBeVisible()
+	await expect(page.getByText('Costs rise without a result')).toBeVisible()
+	await expect(page.getByRole('listitem').filter({ hasText: `${ada.name} (you)` })).toBeVisible()
+	await expect(page.getByRole('heading', { name: 'Settings' })).toBeHidden()
+	await expectGoodPage(page)
+
+	await root.call('DELETE', stop)
+	await page.reload()
+	await expect(page.getByLabel('Workspace name')).toBeVisible()
+	await expect(notice).toBeHidden()
+})
+
 test('everyone is offered only what their role can do', async ({ page }) => {
 	const [ada, ben] = [new Person('Ada'), new Person('Ben')]
 	const id = await ada.owns('Garden')

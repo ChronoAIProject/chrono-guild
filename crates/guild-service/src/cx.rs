@@ -142,6 +142,8 @@ pub struct Cx<'a> {
 	pub(crate) moved: Option<AgentMove>,
 	/// What it says about an owner who was named with an erasure.
 	pub(crate) owner_change: Option<OwnerChange>,
+	/// Why a workspace was stopped, as it says too.
+	pub(crate) reason: Option<String>,
 }
 
 pub struct Reply {
@@ -208,6 +210,7 @@ impl<'a> Cx<'a> {
 			changed_fields: vec![],
 			moved: None,
 			owner_change: None,
+			reason: None,
 		})
 	}
 
@@ -307,6 +310,10 @@ impl<'a> Cx<'a> {
 		Ok(query)
 	}
 
+	pub fn has_workspace(&self) -> bool {
+		self.workspace.is_some()
+	}
+
 	pub fn workspace(&self) -> &WorkspaceDoc {
 		self.workspace.as_ref().expect("the workspace is loaded first")
 	}
@@ -338,6 +345,7 @@ impl<'a> Cx<'a> {
 			writes: 0,
 			counted_since: Some(self.time()),
 			same_prefix: false,
+			stopped_ms: 0,
 		});
 		self.workspace_changed = true;
 	}
@@ -362,8 +370,14 @@ impl<'a> Cx<'a> {
 	}
 
 	/// Loads the workspace in the path and finds out who the caller is in it. Someone with no place in
-	/// it learns nothing, not even that it exists.
+	/// it learns nothing, not even that it exists. While it is stopped, only what the contract allows gets in.
 	pub async fn enter(&mut self) -> Result<Who, Fault> {
+		let who = self.come_in().await?;
+		self.may_go_on()?;
+		Ok(who)
+	}
+
+	async fn come_in(&mut self) -> Result<Who, Fault> {
 		if let Some(key) = &self.call().caller.agent_key {
 			let who = self.by_key(key).await?;
 			self.actor = who.actor();

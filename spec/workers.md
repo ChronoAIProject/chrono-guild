@@ -202,11 +202,25 @@ Guild ends no run because of its length. Each heartbeat starts the lease again. 
 | Someone who may do so closes, restarts or reassigns the work, or closes work above it | At once |
 | The agent is archived or moves to another runtime, its owner leaves the workspace, or a new owner or narrower `access` no longer allows the work | At once |
 | The runtime is disconnected, or its connection loses `work_perform` | At once |
+| A platform administrator [stops the workspace](#when-a-workspace-is-stopped) | At your next heartbeat, or with the lease |
 | `max_spend_micros_per_root` is reached | At your next heartbeat that carries `usage`, also if other work under the same root spent it. With a `spend_reporter`, also when that service next reports something new for this run |
 | A limit on spend in a period is reached | When more spend is reported for this run. Spend of other runs does not end it |
 | You create a child beyond a limit of the tree, such as `max_children` | At once, with `run_ended` in the refusal |
 
 After a limit, the work item waits for a person's decision. In the other cases the rules for [failures and returns](coordination.md#failures) hold. If NyxID no longer confirms the caller, Guild refuses the heartbeats, and the run ends with its lease.
+
+### When a workspace is stopped
+
+A platform administrator can [stop all work](security.md#stop-a-workspace) in a workspace. You get `workspace.updated` with `stopped` in `fields`. If the stop began, `stopped` is also `true` in the event. An event can be old, so read `getWorkspace` before you act on it. While its answer has `stopped`:
+
+- **End the turns of your agents there.** Submit a result that is finished. For the rest, send a last heartbeat with the usage and the `continuation`. It ends the run, and a later run can go on from there. Do not wait for your next regular heartbeat, because the agent costs money until then
+- **Stop agents that are answering an ask.** Do not pass the ask on. It stays with your agent
+- **Start nothing.** Offers and asks from before the stop can still arrive, and `listAsks` still shows open asks. An answer would be refused after you have paid for it
+- **Keep the agents registered.** `putAgent` is refused until the stop is over. `archiveAgent` works
+
+When the stop is over, look for work and open asks as [after a restart](#recover-after-a-restart). Work is on offer again, and asks that nobody had heard of arrive as `ask.created`. An ask that you had before the stop is not announced again. A runtime that does none of this is safe too, because Guild refuses what it may not do. It only pays for answers and turns that do not count.
+
+`guild-runner` does all of it.
 
 ## Ask, answer and review
 

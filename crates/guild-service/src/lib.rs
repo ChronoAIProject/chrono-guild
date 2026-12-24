@@ -44,6 +44,7 @@ mod runtimes;
 #[cfg(feature = "mock")]
 pub mod sample;
 mod schedule;
+mod stops;
 pub mod store;
 mod streams;
 mod talk;

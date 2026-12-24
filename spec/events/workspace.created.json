@@ -86,6 +86,10 @@
         },
         "state": {
           "$ref": "#/$defs/Lifecycle"
+        },
+        "stopped": {
+          "type": "boolean",
+          "description": "True while a platform administrator has stopped the workspace."
         }
       },
       "required": [

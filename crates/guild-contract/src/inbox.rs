@@ -25,6 +25,10 @@ pub enum InboxReason {
 	DeliverySuspended,
 	/// A connected runtime does not take its events, so Guild keeps them longer than it should. For admins.
 	EventsHeld,
+	/// A platform administrator stopped the workspace. For admins. `stopped` in the workspace says why.
+	WorkspaceStopped,
+	/// The stop is over. For admins.
+	WorkspaceResumed,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]
 	#[schemars(skip)]
@@ -104,7 +108,8 @@ pub struct AuditRecord {
 	/// Absent for a platform administrator who acts outside a workspace.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub actor: Option<Actor>,
-	/// The NyxID subject that authenticated.
+	/// The NyxID subject that authenticated. In a workspace, `platform_administrator` stands for the one who
+	/// stopped it, and only `listOperatorAudit` says who that was.
 	pub subject: String,
 	/// The operation id in the OpenAPI document.
 	pub operation: String,
@@ -119,6 +124,9 @@ pub struct AuditRecord {
 	/// Only for a `createErasure` that named a new owner.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub owner_change: Option<OwnerChange>,
+	/// Why the workspace was stopped. Only for a `stopWorkspace` that changed something.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reason: Option<String>,
 }
 
 /// The owner who was erased, and the one who took their place in the same step.

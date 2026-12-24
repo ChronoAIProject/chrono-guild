@@ -86,11 +86,10 @@ impl Cx<'_> {
 		ask.to = to;
 		ask.escalates_at = Some(self.after(DEFAULT_ESCALATION_SECONDS.into()));
 		ask.revision = next(ask.revision);
-		doc.outages_before_ms = crate::outage::read(self).await?.total_ms();
+		doc.outages_before_ms = self.away_ms().await?;
 		doc.counted = self.count_ask(None, &doc.ask.to).await?;
 		self.bill_ask(&mut doc).await?;
-		self.tx.put(&doc).await?;
-		self.emit_ask(None, &doc.ask, EventBody::AskCreated).await
+		self.put_to_them(None, &mut doc).await
 	}
 
 	/// Whoever asked is gone, or everyone is.
@@ -204,11 +203,10 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		created_at: cx.time(),
 		answered_at: None,
 	};
-	let outages_before_ms = crate::outage::read(cx).await?.total_ms();
+	let outages_before_ms = cx.away_ms().await?;
 	let (workspace_id, counted) = (cx.workspace_id(), cx.count_ask(None, &ask.to).await?);
-	let mut stored = AskDoc { workspace_id, ask, line: None, outages_before_ms, counted, bills: vec![] };
+	let mut stored = AskDoc { workspace_id, ask, line: None, outages_before_ms, untold: false, counted, bills: vec![] };
 	cx.bill_ask(&mut stored).await?;
-	cx.tx.put(&stored).await?;
-	cx.emit_ask(None, &stored.ask, EventBody::AskCreated).await?;
+	cx.put_to_them(None, &mut stored).await?;
 	Reply::json(201, &stored.ask)
 }

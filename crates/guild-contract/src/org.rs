@@ -83,10 +83,36 @@ pub struct Workspace {
 	/// Only for a workspace of an organization. If it is missing there, it is `invite_only`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub organization_access: Option<OrganizationAccess>,
+	/// Present while a platform administrator has stopped the workspace. No work starts then, whatever `state` is.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub stopped: Option<Stopped>,
 	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
 	pub extensions: Extensions,
 	pub created_at: Timestamp,
 	pub updated_at: Timestamp,
+}
+
+/// Since when a workspace is stopped, and why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Stopped {
+	pub at: Timestamp,
+	/// In the words of the platform administrator. Every member reads it.
+	pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StopWorkspace {
+	/// Every member of the workspace reads this, so name no person in it.
+	#[schemars(length(min = 1, max = 500))]
+	pub reason: String,
+}
+
+/// For platform administrators, who do not learn the name of a workspace here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StoppedWorkspace {
+	pub workspace_id: WorkspaceId,
+	pub stopped: Stopped,
 }
 
 /// The caller becomes the first owner and the escalation contact.

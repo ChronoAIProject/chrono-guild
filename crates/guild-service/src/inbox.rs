@@ -79,6 +79,10 @@ impl Cx<'_> {
 				}
 				None => self.tell_admins(InboxReason::LimitReached, None).await,
 			},
+			EventBody::WorkspaceUpdated(change) if change.change.fields.iter().any(|field| field == "stopped") => {
+				let reason = if change.stopped { InboxReason::WorkspaceStopped } else { InboxReason::WorkspaceResumed };
+				self.tell_admins(reason, None).await
+			}
 			EventBody::ConnectionUpdated(change)
 				if self.actor == Actor::System && change.delivery_state == DeliveryState::Suspended =>
 			{

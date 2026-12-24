@@ -78,6 +78,9 @@ export const en = {
 		created: (date: string) => `Created on ${date}`,
 		archived: 'Archived',
 		archivedText: 'This workspace takes no new work. Everything in it can still be read.',
+		stopped: 'Stopped by a platform administrator',
+		stoppedText: 'No work starts here until they end that. Everything in it can still be read.',
+		stoppedReason: (reason: string) => `Their reason: ${reason}`,
 		people: 'People',
 		peopleHint: 'Who can enter this workspace, and what each of them may do.',
 		peopleOrganization:

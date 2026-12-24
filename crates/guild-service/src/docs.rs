@@ -137,6 +137,9 @@ pub struct WorkspaceDoc {
 	/// never changes, so this one leaves it to the other.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub same_prefix: bool,
+	/// How long all stops were that have ended.
+	#[serde(default)]
+	pub stopped_ms: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -195,6 +198,9 @@ pub struct TriggerDoc {
 	pub secrets: Vec<SealedSecret>,
 	/// What the last firing created.
 	pub last_item: Option<WorkItemId>,
+	/// The first time that came while the workspace was stopped. After that, `missed` says what becomes of it.
+	#[serde(default)]
+	pub held_fire: Option<Timestamp>,
 }
 
 /// How long the id of a message to a webhook is remembered.
@@ -304,7 +310,7 @@ pub struct ItemDoc {
 	/// The originator was told that none of the people who could take it did.
 	#[serde(default)]
 	pub unclaimed_told: bool,
-	/// How long all outages were before that.
+	/// How long all outages and stops were before that.
 	#[serde(default)]
 	pub outages_before_ms: i64,
 	/// The run that paused last, and when.
@@ -446,9 +452,12 @@ pub struct AskDoc {
 	/// The first root of the line, if an agent asked it. The limit counts these.
 	#[serde(default)]
 	pub line: Option<WorkItemId>,
-	/// How long all outages were before it, or before its time last moved.
+	/// How long all outages and stops were before it, or before its time last moved.
 	#[serde(default)]
 	pub outages_before_ms: i64,
+	/// It was put to someone while the workspace was stopped, so they hear of it after that.
+	#[serde(default)]
+	pub untold: bool,
 	/// Until the cost of the answer is known.
 	#[serde(default)]
 	pub counted: Option<Counted>,
@@ -838,6 +847,8 @@ docs! {
 		"prefix" => [prefix_key(d)],
 		"organization" => match &d.workspace.owner { Owner::Organization(id) => Some(id.as_str()), _ => None },
 		"owner" => (d.workspace.state == Lifecycle::Active).then(|| owner_key(&d.workspace.owner)),
+		// No older document can have it, so this needs no new version.
+		"stopped" => d.workspace.stopped.is_some().then_some(1),
 		"v" => [WORKSPACES_VERSION]
 	];
 	MemberDoc "members" together, |d| within(&d.workspace_id, &d.member.subject), [
@@ -951,6 +962,7 @@ docs! {
 		"line" => d.line.as_ref().map(|id| id.as_str()),
 		"open_on" => d.open_on(),
 		"open_to" => (d.ask.state == AskState::Open).then(|| party_id(&d.ask.to)),
+		"untold" => (d.untold && d.ask.state == AskState::Open).then_some(d.workspace_id.as_str()),
 		"late" => (d.ask.state == AskState::Open).then(|| d.ask.escalates_at.map(|t| t.0.as_millisecond())).flatten(),
 		"shard" => [shard(&d.workspace_id)],
 		"v" => [ASKS_VERSION]

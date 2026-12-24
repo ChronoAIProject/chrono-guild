@@ -8,15 +8,15 @@ What a product needs that shows Guild to people, beyond the [core set](core.md).
 | --- | --- | --- |
 | `getMyWorkspaces` | List where the signed-in person can work | Shows the workspaces that the person is in, and those of their organizations that they can enter. The names of organizations come from NyxID, which tells them only to clients that it approved. Any verified caller. Must be signed in as a person. |
 | `listInbox` | List the caller's inbox across workspaces | Any verified caller. |
-| `updateInboxEntry` | Mark an inbox entry | Any verified caller. |
+| `updateInboxEntry` | Mark an inbox entry | It also works while the workspace is stopped. Any verified caller. |
 | `updateWorkspace` | Change a workspace | Workspace admins and above. Must be signed in as a person. |
 | `getPeriodUse` | Read how much of each period limit is used | Counts the same numbers as a claim. Work can also wait for a limit of its own, of work above it, or of another department above it. A runtime needs the `workspace_read` scope. Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `getUsage` | Read what was used on some days, by department, root or agent | For costs over time. How much room a limit has is in `getPeriodUse`. A runtime needs the `workspace_read` scope. Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `getTeam` | Read who is here and what they work on | Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only. Workspace viewers and above, and every connected runtime. |
 | `listInvitations` | List open invitation links | Workspace admins and above. |
 | `createInvitation` | Make an invitation link | The link works once, for 7 days. No link gives `owner`, and only an owner's link gives `admin`. A workspace can have 50 open links. A repeat with the same key gets a new `token`, and the earlier one stops working. Workspace admins and above. Must be signed in as a person. |
-| `revokeInvitation` | Revoke an invitation link | Also works for a link that is used, expired or revoked already. Workspace admins and above. Must be signed in as a person. |
-| `previewInvitation` | See what an invitation link offers | Changes nothing. The token is in the body, so that it is in no address. An unknown, used, revoked or expired link always gets the same `not_found`. Any verified caller. |
+| `revokeInvitation` | Revoke an invitation link | Also works for a link that is used, expired or revoked already. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person. |
+| `previewInvitation` | See what an invitation link offers | Changes nothing. The token is in the body, so that it is in no address. An unknown, used, revoked or expired link always gets the same `not_found`. It also works while the workspace is stopped. Any verified caller. |
 | `acceptInvitation` | Join a workspace with an invitation link | Uses the link up. The caller's name comes from their sign-in. Someone who is in the workspace already gets `already_exists`, keeps their role and leaves the link unused. An unknown, used, revoked or expired link always gets the same `not_found`. Any verified caller. Must be signed in as a person. |
 | `listDepartments` | List departments | Workspace viewers and above, and every connected runtime. |
 | `createDepartment` | Create a department | Workspace admins and above. Must be signed in as a person. |

@@ -5,7 +5,7 @@
 | `type` | Sent when | Schema |
 | --- | --- | --- |
 | `workspace.created` | A workspace was created. | [workspace.created.json](../events/workspace.created.json) |
-| `workspace.updated` | A workspace's settings, limits or state changed. | [workspace.updated.json](../events/workspace.updated.json) |
+| `workspace.updated` | A workspace's settings, limits or state changed, or a platform administrator stopped it or ended the stop. Then `fields` has `stopped`, and every connected runtime gets it. | [workspace.updated.json](../events/workspace.updated.json) |
 | `department.created` | A department was created. | [department.created.json](../events/department.created.json) |
 | `department.updated` | A department changed, including its leader, members and state. | [department.updated.json](../events/department.updated.json) |
 | `project.created` | A project was created. | [project.created.json](../events/project.created.json) |

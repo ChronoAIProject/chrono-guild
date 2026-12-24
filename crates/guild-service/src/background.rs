@@ -44,7 +44,7 @@ const SWEEP: Duration = Duration::from_secs(15);
 /// How often streams look for new events while no signal from another replica can arrive.
 const DEAF: Duration = Duration::from_secs(1);
 const RENEW: Duration = Duration::from_secs(5);
-const AT_ONCE: usize = 100;
+pub const AT_ONCE: usize = 100;
 /// Fewer than the driver's pool has connections by default, so that requests get some too.
 const LOOKS_AT_ONCE: usize = 8;
 /// How long a step may keep its turn when the database is silent.
@@ -334,8 +334,8 @@ async fn wake(app: &Shared, doc: &ItemDoc) -> Result<(), Fault> {
 	cx.commit().await
 }
 
-/// A limit on a period was reached. The claim already refuses more, so holding the queue can take
-/// several steps, however long it is.
+/// A limit on a period was reached, or the workspace was stopped. The claim already refuses more, so holding
+/// the queue can take several steps, however long it is. The end of either goes the same way.
 async fn sweeps(app: &Shared) -> Result<(), Fault> {
 	let mut look = Cx::begin(app, None).await?;
 	let due = own(app, Query::default().is("sweep", 1)).limit(AT_ONCE);
@@ -353,10 +353,11 @@ async fn sweep(app: &Shared, seen: &MeterDoc) -> Result<(), Fault> {
 	cx.load_workspace(seen.workspace_id.as_str()).await?;
 	let Some(mut meter) = cx.tx.get::<MeterDoc>(&seen.key()).await? else { return Ok(()) };
 	let Some(last) = meter.sweep.take() else { return Ok(()) };
-	let queued = Query::default().is("queued", seen.workspace_id.as_str()).after(Some(last)).limit(AT_ONCE);
+	let queued = Query::default().is("queued", seen.workspace_id.as_str()).after(Some(last.clone())).limit(AT_ONCE);
 	let queued: Vec<ItemDoc> = cx.tx.find(queued).await?;
-	if queued.len() == AT_ONCE {
-		meter.sweep = queued.last().map(Doc::key);
+	let more = cx.tell_held_asks().await?;
+	if queued.len() == AT_ONCE || more {
+		meter.sweep = Some(queued.last().map_or(last, Doc::key));
 	}
 	cx.tx.put(&meter).await?;
 	cx.recheck.extend(queued.iter().map(Doc::key));

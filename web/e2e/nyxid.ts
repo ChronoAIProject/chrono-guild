@@ -8,6 +8,8 @@ export const GUILD = { id: 'guild', secret: 'guild-secret' }
 const SCOPES = 'openid profile org_memberships:read'
 /** The service accounts of the example products. */
 export const PRODUCTS = ['svc-assistant', 'svc-hosted']
+/** The role that platform administrators have. */
+export const OPERATOR = 'guild-operator'
 const LIFETIME = 900
 
 interface Code {
@@ -50,6 +52,7 @@ export function startNyxId(url: string, issuer: string) {
 	/** Subjects about whom it does not answer, and those whom it has signed out everywhere. */
 	const silent = new Set<string>()
 	const revoked = new Set<string>()
+	const operators = new Set<string>()
 
 	const signed = (name: string, rest: object) => {
 		const now = Math.floor(Date.now() / 1000)
@@ -155,7 +158,8 @@ export function startNyxId(url: string, issuer: string) {
 				if (silent.has(subject)) return json(503, {})
 				const trusted = asked.get('client_id') === GUILD.id && asked.get('client_secret') === GUILD.secret
 				if (!trusted || !subject || revoked.has(subject)) return json(200, { active: false })
-				return json(200, { active: true, sub: subject, token_type: 'access', roles: [] })
+				const roles = operators.has(subject) ? [OPERATOR] : []
+				return json(200, { active: true, sub: subject, token_type: 'access', roles })
 			}
 			case '/test/token':
 				return json(200, { token: access(query.get('name') ?? '', SCOPES) })
@@ -175,6 +179,7 @@ export function startNyxId(url: string, issuer: string) {
 				for (const [set, name] of [
 					[silent, 'silent'],
 					[revoked, 'revoked'],
+					[operators, 'operator'],
 				] as const)
 					if (query.get('is') === name) set.add(subject)
 					else set.delete(subject)

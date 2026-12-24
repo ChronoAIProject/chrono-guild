@@ -16,7 +16,7 @@ use guild_client::contract::{
 	common::*,
 	ids::*,
 	lifecycle::Status,
-	org::{CreateWorkspace, Lifecycle, Owner, UpdateWorkspace},
+	org::{CreateWorkspace, Lifecycle, Owner, StopWorkspace, UpdateWorkspace},
 	runtime::{CreateRuntime, Delivery, PutConnection, Scope, UpdateRuntime},
 	work::*,
 };
@@ -809,6 +809,7 @@ async fn a_runner_that_dies_early_in_a_later_run_still_knows_the_first_session()
 #[tokio::test(flavor = "multi_thread")]
 async fn a_runner_that_dies_before_it_knows_of_its_claim_gets_the_work_again() -> Outcome {
 	let mut setup = Setup::new().await?;
+	setup.says(" connected").await?;
 	setup.line.slow(Duration::from_secs(3));
 	let item = setup.give(0, json!([["tool", "finish", { "summary": "Began" }]])).await?;
 	until("it is claimed", 30, async || Ok((!setup.runs(&item.id).await?.is_empty()).then_some(()))).await?;
@@ -872,6 +873,85 @@ async fn a_runner_that_is_stopped_gives_its_work_back() -> Outcome {
 	setup.run()?;
 	let done = setup.reach(&item.id, Status::Completed, 40).await?;
 	assert_eq!((setup.committed(&done, "half.txt").as_str(), done.attempts), ("half", 0));
+	setup.clean().await
+}
+
+/// A platform administrator stops the workspace while one agent works and another one answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_workspace_starts_no_program_and_goes_on_after_it() -> Outcome {
+	let mut setup = Setup::new().await?;
+	// No heartbeat comes in the time of this test unless something asks for it.
+	setup.again(|settings| settings.replace("lease_seconds = 30", "lease_seconds = 600")).await?;
+	let (id, person) = (setup.office.workspace.id.clone(), setup.office.person.clone());
+	let root = client(&setup.guild.url, "dev-person-root");
+	let stop = StopWorkspace { reason: "Too much".into() };
+	let goal = json!({
+		"first": [["write", "half.txt", "half"], ["beat", "beat.txt"], ["sleep", 600]],
+		"again": [["tool", "finish", { "summary": "Both halves" }]],
+	});
+	let item = setup.give(1, goal).await?;
+	let work = setup.wait_for_file(&item.id, "beat.txt").await?;
+	let (answers, go) = (setup.folder.join("answers.txt"), setup.folder.join("go"));
+	let steps = json!([
+		["beat", answers.to_str().unwrap()],
+		["wait_for_file", go.to_str().unwrap()],
+		["tool", "answer", { "text": "All is well" }],
+	]);
+	let to = Party::Agent(setup.office.agents[0].id.clone());
+	let ask = CreateAsk { to: to.clone(), text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+	// About work that stays open.
+	let about = CreateWorkItem { assignee: None, ..setup.office.task(0) };
+	let about = person.create_work_item(&id, &about, &random()).await?;
+	let ask = person.create_ask(&id, &about.id, &ask, &random()).await?;
+	until("the agent looks at the question", 30, async || Ok(answers.exists().then_some(()))).await?;
+	assert!(grows(&work).await && grows(&answers).await);
+
+	root.stop_workspace(&id, &stop).await?;
+	until("both programs end", 30, async || {
+		Ok((setup.programs()? == 0 && !grows(&work).await && !grows(&answers).await).then_some(()))
+	})
+	.await?;
+	let held = setup.read(&item.id).await?;
+	assert_eq!((held.status, held.holds, held.attempts), (Status::Queued, vec![Hold::Stopped], 0));
+	assert_eq!(setup.runs(&item.id).await?[0].state, RunState::Revoked);
+	// Nobody else is asked because of that.
+	let open = person.get_ask(&id, &ask.id).await?;
+	assert_eq!((open.state, &open.to, open.revision), (AskState::Open, &to, ask.revision));
+
+	// The runner looks again when its stream comes back, finds the question and must leave it alone. Every
+	// program is on record in this folder before it starts, however short its life is.
+	let records = setup.folder.join("state/processes");
+	let before = fs::metadata(&records)?.modified()?;
+	let connected = || Outcome::Ok(setup.log()?.lines().filter(|line| line.ends_with(" connected")).count());
+	let earlier = connected()?;
+	setup.line.set(false);
+	seconds(1).await;
+	setup.line.set(true);
+	until("the stream is back", 30, async || Ok((connected()? > earlier).then_some(()))).await?;
+	seconds(2).await;
+	assert_eq!(fs::metadata(&records)?.modified()?, before, "a program was started");
+
+	// So must a new process.
+	setup.again(|settings| settings).await?;
+	setup.says("A platform administrator stopped this workspace").await?;
+	seconds(3).await;
+	assert_eq!(fs::metadata(&records)?.modified()?, before, "a program was started");
+	fs::write(&go, "")?;
+	root.resume_workspace(&id).await?;
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
+	assert_eq!((done.result.unwrap().summary.as_str(), done.attempts), ("Both halves", 0));
+	until("the question is answered", 30, async || {
+		Ok((person.get_ask(&id, &ask.id).await?.state == AskState::Answered).then_some(()))
+	})
+	.await?;
+
+	// The same process sees one more stop from its beginning to its end.
+	let next = setup.give(1, json!([["last", "Quick"]])).await?;
+	setup.reach(&next.id, Status::Completed, 40).await?;
+	root.stop_workspace(&id, &stop).await?;
+	root.resume_workspace(&id).await?;
+	let last = setup.give(1, json!([["last", "Quick again"]])).await?;
+	setup.reach(&last.id, Status::Completed, 40).await?;
 	setup.clean().await
 }
 

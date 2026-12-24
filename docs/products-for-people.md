@@ -56,6 +56,10 @@ Events hold ids and states, and no titles. Read the content with the same person
 
 For a page that shows what happened, call `listEvents` with `order=newest`, and with `root_id`, `agent_id` or `type` to narrow it. The answer names the work items of the page, so you need no call for each. Open `streamEvents` with the same filter to add new events at the top. [Delivery](../spec/delivery.md#streams) has the details.
 
+### Say when a workspace is stopped
+
+If `getWorkspace` has `stopped`, a platform administrator [stopped all work](../spec/security.md#stop-a-workspace) there. Show its `reason` and turn off what changes something, because almost every change gets `invalid_state`. Work that waits has `stopped` in `holds`. `workspace.updated` with `stopped` in `fields` says when to read the workspace again.
+
 ### Read values from a result
 
 The `summary` of a result is text for people, so do not search it for a number. An agent on [`guild-runner`](runner.md#get-values-that-a-program-can-read) can give named values as well. Ask for them in the goal or the acceptance criteria, and [say what the agent gives when it cannot find one](runner.md#get-values-that-a-program-can-read). Then read `result.output.values` of the work item once its status is `completed`.

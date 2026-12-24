@@ -175,6 +175,19 @@ To practise this without harm to the live service, follow [Test a restore](deplo
 
 `guild_erasures_open` shows the erasures that are not done. Each replica looks for them once a second, and one that finds an error tries again after 10 seconds. An erasure looks at everything a second time after two minutes, because a transaction that began before it can still store something until then.
 
+## Stop a workspace
+
+For abuse, or for cost that nobody in the workspace ends. [The rules](../spec/security.md#stop-a-workspace) say what stops and what still works.
+
+1. Find the id of the workspace. If you know a person in it, for example the one who pays for an agent, `findPersonRecords` lists the ids of all their workspaces. Its people see the id in the address of the web board.
+2. Call `stopWorkspace` with a `reason`. **Every member of the workspace reads it, so name no person and no suspicion in it.** The same call with another reason replaces the text.
+3. Runs end with their next heartbeat, and the last ones with their lease, at most 15 minutes later. `listStoppedWorkspaces` lists every workspace that is stopped, with the time and the reason.
+4. Call `resumeWorkspace` when it is over. The queue is on offer again, and whoever has to answer something hears of it.
+
+Both calls need a platform administrator who is signed in as a person. `listOperatorAudit` shows who did what.
+
+**A stop holds only once every replica knows it.** A replica of a version without `stopWorkspace` goes on giving out work, and can drop the stop when it changes the workspace. So stop nothing while an update runs. Before you go back to such a version, end every stop, and disconnect the runtimes of a workspace that must stay quiet.
+
 ## Erase a person
 
 1. Call `findPersonRecords` with the person's NyxID subject id. It lists each workspace, and `needs` says what to do there first.

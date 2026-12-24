@@ -220,6 +220,7 @@ The inbox holds what one person should look at, from all their workspaces, newes
 | `limit_reached` | The originator, or the escalation contact if the originator left. For a limit on a period, the admins |
 | `delivery_suspended` | The admins. The entry names the runtime |
 | `events_held` | The admins, when a connected runtime [holds back events](delivery.md#deleted-events) that are over a year old. The entry names the runtime |
+| `workspace_stopped`, `workspace_resumed` | The admins, when a platform administrator [stops the workspace](security.md#stop-a-workspace) or ends that |
 
 Nobody gets an entry for something they did themselves, except for `ask`, `unrouted` and `unclaimed`. An entry holds ids and no text. Whoever leaves a workspace no longer sees its entries. Agents have no inbox. They get [events](workers.md).
 
@@ -234,7 +235,7 @@ A schedule has five cron fields and an IANA time zone. It can fire at most once 
 - When clocks go forward and the local time does not exist, it fires at the first moment after the gap.
 - When clocks go back and the local time happens twice, it fires the first time.
 - A firing that is up to 5 minutes late is on time. Everything later was missed.
-- `missed` says what happens to times that were missed because Guild or NyxID was down. `skip` creates nothing for them and records one skipped firing. `fire_once` fires once for the latest.
+- `missed` says what happens to times that were missed because Guild or NyxID was down, or because the workspace [was stopped](security.md#stop-a-workspace). `skip` creates nothing for them and records one skipped firing. `fire_once` fires once for the latest.
 - If both the day of the month and the day of the week are named, either is enough. `SUN` to `SAT` and `JAN` to `DEC` work too, and Sunday is 0 or 7.
 - `overlap` says what happens when the previous work item is still open. `skip` records a skipped firing. `allow` creates another.
 

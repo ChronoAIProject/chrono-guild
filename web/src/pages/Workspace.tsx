@@ -50,7 +50,7 @@ function Person({ member, me }: { member: Member; me: Me }) {
 
 function People({ workspace, me, role }: { workspace: Shape; me: Me; role: Role }) {
 	const { id } = workspace
-	const invites = workspace.state === 'active' && (role === 'owner' || role === 'admin')
+	const invites = workspace.state === 'active' && !workspace.stopped && (role === 'owner' || role === 'admin')
 	const text = useText()
 	const members = useInfiniteQuery(membersQuery(id))
 	const all = members.data?.pages.flatMap((page) => page.items) ?? []
@@ -239,7 +239,7 @@ function Archive({ workspace }: { workspace: Shape }) {
 
 function Settings({ workspace, role }: { workspace: Shape; role: Role }) {
 	const text = useText()
-	if (role !== 'owner' && role !== 'admin') return null
+	if ((role !== 'owner' && role !== 'admin') || workspace.stopped) return null
 	const archived = workspace.state === 'archived'
 	// The only change that an archived workspace takes is to use it again, and archiving is for owners.
 	if (archived && role !== 'owner') return null
@@ -290,6 +290,12 @@ function Open({ workspace, me }: { workspace: Shape; me: Me }) {
 					<p className="rounded-lg bg-sunk p-4">
 						<strong className="font-semibold">{text.workspace.archived}.</strong>{' '}
 						{text.workspace.archivedText}
+					</p>
+				)}
+				{workspace.stopped && (
+					<p className="wrap-anywhere rounded-lg bg-sunk p-4">
+						<strong className="font-semibold">{text.workspace.stopped}.</strong> {text.workspace.stoppedText}{' '}
+						{text.workspace.stoppedReason(workspace.stopped.reason)}
 					</p>
 				)}
 			</div>

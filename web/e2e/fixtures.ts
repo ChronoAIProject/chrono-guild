@@ -27,7 +27,7 @@ export class Person {
 	}
 
 	/** What NyxID does about this person from now on. */
-	async becomes(is: 'silent' | 'revoked' | 'normal') {
+	async becomes(is: 'silent' | 'revoked' | 'operator' | 'normal') {
 		await fetch(`${NYXID}/test/person?${new URLSearchParams({ name: this.name, is })}`)
 	}
 
@@ -44,7 +44,7 @@ export class Person {
 			...(body && { body: JSON.stringify(body) }),
 		})
 		if (!response.ok) throw new Error(`${method} ${path}: ${await response.text()}`)
-		return (await response.json()) as T
+		return (response.status === 204 ? undefined : await response.json()) as T
 	}
 
 	/** Creates a workspace without the board. Returns its id. */

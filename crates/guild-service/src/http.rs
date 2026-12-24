@@ -37,11 +37,11 @@ use crate::{
 	fault::{Fault, no_database, not_found, refuse, unavailable},
 	identity, inbox, invitations, logs,
 	memberships::{Check, Held, Missing, learn, learn_people},
-	messages, meters, org, plan, questions, runtimes,
+	messages, meters, org, plan, questions, runtimes, stops,
 	store::{Doc, Key},
 	streams::{self, Opening, Place},
 	talk, teams, totals, triggers,
-	vault::{random, sha256},
+	vault::{new_id, random, sha256},
 	views, waits, work,
 };
 
@@ -51,6 +51,8 @@ const LONGEST_NAME: usize = 200;
 /// MongoDB takes no document over 16 MiB, and sealing makes the text longer. The answer to a claim can be
 /// larger than this, and is then made again for a repeat.
 const LARGEST_KEPT: usize = 8 << 20;
+/// Who stopped a workspace, in the audit records of that workspace.
+const PLATFORM_ADMINISTRATOR: &str = "platform_administrator";
 /// How long a caller may take to send a body.
 const LONGEST_BODY: Duration = Duration::from_secs(30);
 /// How long one request may wait for its turn and start again.
@@ -185,6 +187,9 @@ operations! {
 	"createErasure" => erasure::create_erasure,
 	"listErasures" => erasure::list_erasures,
 	"getErasure" => erasure::get_erasure,
+	"stopWorkspace" => stops::stop_workspace,
+	"resumeWorkspace" => stops::resume_workspace,
+	"listStoppedWorkspaces" => stops::list_stopped_workspaces,
 	"getHealth" => health,
 	"getReadiness" => readiness,
 }
@@ -639,7 +644,11 @@ async fn attempt(
 		cx.commit().await?;
 		return Ok(reply);
 	}
-	let outcome = handle(&mut cx).await;
+	let mut outcome = handle(&mut cx).await;
+	if outcome.is_ok() {
+		// Not every handler enters the workspace, but each one loads it before it changes something there.
+		outcome = cx.may_go_on().and(outcome);
+	}
 	if outcome.is_ok() {
 		boxed(|| cx.settle_all()).await?;
 	}
@@ -662,7 +671,7 @@ async fn attempt(
 			cx.commit().await?;
 			Ok(reply)
 		}
-		Err(Fault::Refused(refusal)) if refusal.code.status() < 429 => {
+		Err(Fault::Refused(refusal)) if refusal.code.status() < 429 && !cx.held_back() => {
 			drop(cx);
 			// What follows touches nothing that others write.
 			*turn = None;
@@ -786,6 +795,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		return Ok(());
 	}
 	let workspace_id = call.path.get("workspace_id").and_then(|id| WorkspaceId::try_from(id.clone()).ok());
+	let by_operator = call.operation.access == Access::Operator;
 	let names = [
 		"invitation_id",
 		"subject",
@@ -813,8 +823,17 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		fields: cx.changed_fields.clone(),
 		moved: cx.moved.clone(),
 		owner_change: cx.owner_change.clone(),
+		reason: cx.reason.clone(),
 	};
-	cx.tx.put(&AuditDoc { workspace_id, record }).await
+	if !by_operator {
+		return cx.tx.put(&AuditDoc { workspace_id, record }).await;
+	}
+	if workspace_id.is_some() && !cx.changed_fields.is_empty() {
+		let mut told = record.clone();
+		(told.id, told.subject) = (new_id(call.arrived), PLATFORM_ADMINISTRATOR.to_owned());
+		cx.tx.put(&AuditDoc { workspace_id, record: told }).await?;
+	}
+	cx.tx.put(&AuditDoc { workspace_id: None, record }).await
 }
 
 /// Whether the caller is or was in the workspace in the path, or runs the runtime that is connected there.

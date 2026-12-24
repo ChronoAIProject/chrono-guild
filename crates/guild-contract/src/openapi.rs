@@ -100,7 +100,8 @@ fn describe(operation: &Operation, generator: &mut SchemaGenerator) -> Value {
 }
 
 pub(crate) fn prose(operation: &Operation) -> String {
-	format!("{} {}", operation.notes, who(operation)).trim().to_owned()
+	let stopped = if operation.while_stopped { "It also works while the workspace is stopped." } else { "" };
+	format!("{} {stopped} {}", operation.notes, who(operation)).trim().replace("  ", " ")
 }
 
 fn who(operation: &Operation) -> String {

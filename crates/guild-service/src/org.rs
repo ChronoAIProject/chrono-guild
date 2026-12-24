@@ -306,6 +306,7 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		spend_unit: wanted.spend_unit.unwrap_or_else(|| "usd".into()),
 		limits: wanted.limits,
 		organization_access,
+		stopped: None,
 		extensions: wanted.extensions,
 		created_at: cx.time(),
 		updated_at: cx.time(),
@@ -319,7 +320,7 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.actor = Actor::Member(member.id.clone());
 	cx.tx.put(&doc).await?;
 	let change = Changed { id: workspace_id.clone(), revision: first(), fields: vec![] };
-	let body = EventBody::WorkspaceCreated(WorkspaceChanged { change, state: Lifecycle::Active });
+	let body = EventBody::WorkspaceCreated(WorkspaceChanged { change, state: Lifecycle::Active, stopped: false });
 	cx.emit(workspace_id.as_str(), nobody(), body).await?;
 	Reply::json(201, &workspace)
 }
@@ -364,15 +365,25 @@ pub async fn get_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Reply::json(200, &cx.workspace().workspace)
 }
 
+/// Every runtime that is connected, also one that may not read everything.
+async fn runtimes_in(cx: &mut Cx<'_>) -> Result<BTreeSet<String>, Fault> {
+	let connected = Query::default().is("workspace", cx.workspace_id().as_str());
+	let connected: Vec<ConnectionDoc> = cx.tx.find(connected).await?;
+	Ok(connected.into_iter().map(|doc| doc.connection.runtime_id.to_string()).collect())
+}
+
 pub async fn workspace_changed(cx: &mut Cx<'_>, fields: &[&str]) -> Result<(), Fault> {
 	let time = cx.time();
 	let workspace = &mut cx.change_workspace().workspace;
 	workspace.revision = next(workspace.revision);
 	workspace.updated_at = time;
 	let (id, revision, state) = (workspace.id.clone(), workspace.revision, workspace.state);
+	let stopped = workspace.stopped.is_some();
+	let seen_by = if fields.contains(&"stopped") { runtimes_in(cx).await? } else { nobody() };
 	let fields = fields.iter().map(|f| (*f).to_owned()).collect();
 	let change = Changed { id: id.clone(), revision, fields };
-	cx.emit(id.as_str(), nobody(), EventBody::WorkspaceUpdated(WorkspaceChanged { change, state })).await?;
+	let body = EventBody::WorkspaceUpdated(WorkspaceChanged { change, state, stopped });
+	cx.emit(id.as_str(), seen_by, body).await?;
 	Ok(())
 }
 

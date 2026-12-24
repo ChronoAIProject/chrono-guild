@@ -2,6 +2,7 @@
 
 mod answer;
 mod guild;
+mod halted;
 mod lease;
 mod place;
 mod process;
