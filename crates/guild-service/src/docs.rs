@@ -140,6 +140,9 @@ pub struct WorkspaceDoc {
 	/// How long all stops were that have ended.
 	#[serde(default)]
 	pub stopped_ms: i64,
+	/// The time in the ids that the last change here gave out.
+	#[serde(default)]
+	pub last_ids_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -26,6 +26,7 @@ This draft has 113 operations, where draft.4 had 109. The new ones are `passAsk`
 - When all sign-ins of a person are ended in NyxID, or the person is disabled, their sessions on the web board end too
 - An agent on `guild-runner` is the same on every machine. One that uses Codex begins a new session once for work that was open during the update
 - What an agent on `guild-runner` had finished counts, also after a crash or a stop
+- A tree of work and the lists of comments, asks and messages keep the order of creation also for what is made at almost the same moment. Before, a part could come before its parent
 
 **For products that run agents**
 

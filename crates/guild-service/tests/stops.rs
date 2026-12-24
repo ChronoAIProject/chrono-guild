@@ -142,7 +142,10 @@ async fn what_a_result_starts_waits_for_the_end_of_the_stop() -> Outcome {
 	let (office, root) = open(&guild, 4).await?;
 	let id = &office.workspace.id;
 	// As an older version stored it.
-	guild.edit("workspaces", id.as_str(), |doc| drop(doc.as_object_mut().unwrap().remove("stopped_ms"))).await?;
+	let older = |doc: &mut serde_json::Value| {
+		doc.as_object_mut().unwrap().retain(|k, _| k != "stopped_ms" && k != "last_ids_at")
+	};
+	guild.edit("workspaces", id.as_str(), older).await?;
 	let department = CreateDepartment {
 		name: "Paint".into(),
 		description: String::new(),

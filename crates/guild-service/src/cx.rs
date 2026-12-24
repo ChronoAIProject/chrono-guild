@@ -217,8 +217,10 @@ impl<'a> Cx<'a> {
 	pub async fn commit(mut self) -> Result<(), Fault> {
 		boxed(|| self.settle_all()).await?;
 		if !self.deleted && (self.workspace_changed || self.tx.wrote_together) {
+			let ids_at = self.ids_at();
 			let workspace = self.change_workspace();
 			workspace.writes += 1;
+			workspace.last_ids_at = Some(Timestamp(ids_at));
 			self.tx.put(self.workspace.as_ref().expect("it was just changed")).await?;
 		}
 		if self.deleted || !self.ended.is_empty() {
@@ -273,8 +275,15 @@ impl<'a> Cx<'a> {
 		Timestamp(self.now + jiff::SignedDuration::from_millis(milliseconds))
 	}
 
+	/// Sorts after every id that an earlier change to this workspace gave out.
 	pub fn id<I: Id>(&self) -> I {
-		new_id(self.now)
+		new_id(self.ids_at())
+	}
+
+	/// Two changes can fall into one millisecond, and the clock of the replica before this one can be ahead.
+	fn ids_at(&self) -> jiff::Timestamp {
+		let last = self.workspace.as_ref().and_then(|workspace| workspace.last_ids_at);
+		last.map_or(self.now, |last| self.now.max(last.0 + jiff::SignedDuration::from_millis(1)))
 	}
 
 	pub fn header(&self, name: &str) -> Option<&'a str> {
@@ -346,6 +355,7 @@ impl<'a> Cx<'a> {
 			counted_since: Some(self.time()),
 			same_prefix: false,
 			stopped_ms: 0,
+			last_ids_at: None,
 		});
 		self.workspace_changed = true;
 	}
@@ -825,4 +835,48 @@ pub fn open_cursor(cursor: &str) -> Result<String, Fault> {
 	use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 	let bytes = URL_SAFE_NO_PAD.decode(cursor).ok();
 	bytes.and_then(|b| String::from_utf8(b).ok()).ok_or_else(|| Fault::field("cursor", "is not a cursor from a list"))
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::Arc;
+
+	use super::*;
+	use crate::{
+		app::{App, PushPolicy},
+		auth::Identity,
+		keys::Keys,
+		store::Store,
+	};
+
+	/// Makes something in the workspace on a replica whose clock is this much off.
+	async fn make(app: &Shared, workspace: &str, off_ms: i64) -> CommentId {
+		let mut cx = Cx::begin(app, None).await.unwrap();
+		cx.now += jiff::SignedDuration::from_millis(off_ms);
+		cx.load_workspace(workspace).await.unwrap();
+		cx.change_workspace();
+		let id = cx.id();
+		cx.commit().await.unwrap();
+		id
+	}
+
+	#[tokio::test]
+	async fn ids_sort_in_the_order_of_the_changes() {
+		let keys = Keys::local(&[7; 32], false, Arc::default());
+		let app = Arc::new(App::new(Store::memory(), Identity::Nobody, keys, PushPolicy::Local));
+		let mut cx = Cx::begin(&app, None).await.unwrap();
+		let (id, member): (WorkspaceId, MemberId) = (cx.id(), cx.id());
+		let workspace = serde_json::json!({
+			"id": id, "revision": 1, "owner": { "type": "person", "id": "alice" }, "name": "Clocks",
+			"key_prefix": "CLK", "state": "active", "escalation_contact": member, "spend_unit": "usd", "limits": {},
+			"created_at": cx.time(), "updated_at": cx.time(),
+		});
+		cx.new_workspace(serde_json::from_value(workspace).unwrap());
+		cx.commit().await.unwrap();
+		let mut ids = vec![];
+		for off_ms in [0, 0, 0, 2_000, 0, -2_000, 1_000, 0] {
+			ids.push(make(&app, id.as_str(), off_ms).await);
+		}
+		assert!(ids.is_sorted(), "{ids:?}");
+	}
 }
