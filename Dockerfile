@@ -4,16 +4,19 @@ FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2
 ENV RUSTUP_TOOLCHAIN=1.100.1 \
 	CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross \
+	&& apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross python3 \
 	&& rustup target add x86_64-unknown-linux-gnu
 WORKDIR /src
 # Keep compiled dependencies in a layer that BuildKit can export to the CI cache.
-COPY --parents Cargo.toml Cargo.lock crates/*/Cargo.toml ./
+COPY --parents Cargo.toml Cargo.lock crates/*/Cargo.toml scripts/licenses.py ./
 ENV CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu
 RUN set -eu; \
 	for crate in crates/*; do mkdir "$crate/src"; touch "$crate/src/lib.rs"; done; \
 	mkdir -p crates/guild-contract/src/bin crates/guild-contract/tests; \
 	touch crates/guild-contract/src/bin/spec.rs crates/guild-contract/tests/contract.rs crates/guild-service/src/main.rs; \
+	mkdir /licenses; \
+	python3 scripts/licenses.py guild-service $CARGO_BUILD_TARGET --no-default-features >/licenses/program.txt; \
+	cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /licenses/rust-library.html; \
 	cargo build --release --locked -p guild-service --no-default-features --lib; \
 	cargo clean --release -p guild-service -p guild-contract -p guild-rules -p guild-valkey; \
 	rm -rf crates
@@ -38,6 +41,7 @@ LABEL org.opencontainers.image.title="Chrono Guild" \
 COPY --from=build /guild /guild
 COPY --from=board /src/web/dist /board
 COPY LICENSE /LICENSE
+COPY --from=build /licenses /licenses
 ENV GUILD_BOARD_FILES=/board
 USER 65532:65532
 EXPOSE 8080 9090

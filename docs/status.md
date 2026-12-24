@@ -26,9 +26,8 @@ The code has what [decision 8](decisions/0008-erase-a-person.md) and [decision 1
 - The counts for the limits on a period, and those for the limits of a day, began at zero when a service first ran a version that has them. A replica of an older version does not count.
 - Events and audit records are deleted after one year. A platform administrator can [erase a person](../spec/security.md#erase-a-person). `findPersonRecords` lists the workspaces that still need one. It has run only on small test databases. The restore of a backup has run with `mongodump` and `mongorestore` on a test machine, with a stand-in for the key service. So has the way over a separate database, with a master key.
 - The limit on the requests of a whole deployment was not measured on real infrastructure. The limit on wrong agent keys has run only with made-up addresses, and is off until `GUILD_ADDRESS_POSITION` is set.
-- An answer with `If-Match`, and an ask that an agent passes on, have run only with stand-ins for the agents.
+- An answer with `If-Match`, and an ask that an agent passes on, have run only with stand-ins for the agents. `passAsk` has also worked with the real NyxID in a test installation.
 - The Release workflow, which updates a production installation, has not run to its end yet. Its scripts have tests, and the one that deploys also runs after a push to `main`.
-- The image holds Guild's own licence, but not the notices of the libraries in it. The archives of the mock and of the runner have them.
 - The text of work is sealed in a new database. An installation from before that has to [turn it on](deployment.md#seal-the-text-of-work).
 - Pushes to a receiver outside a test, failover and load have run only on one machine, with stand-ins. Of the events from NyxID, only the end of all sign-ins of a person has arrived from the real one.
 - On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. Neither is measured on real infrastructure.

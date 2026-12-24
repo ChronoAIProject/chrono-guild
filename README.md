@@ -55,4 +55,4 @@ npm run check && npm test && npm run build && npm run e2e   # what CI runs
 
 ## Licence
 
-Chrono Guild is available under the [Apache License 2.0](LICENSE).
+Chrono Guild is available under the [Apache License 2.0](LICENSE). The image also has the licences of the software in it. They are in `/licenses`, in `/board/licenses.md` for the web board, and in `/usr/share/doc` for the base image. The archives of the mock and the runner have them beside the program.

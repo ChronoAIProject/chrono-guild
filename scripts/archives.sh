@@ -31,6 +31,7 @@ pack() { # <name of the archive> <package> <program>
 	mkdir "$work/$folder"
 	cp "$programs/$3" LICENSE "$work/$folder/"
 	python3 scripts/licenses.py "$2" $target >"$work/$folder/THIRD-PARTY-LICENSES.txt"
+	cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/$folder/RUST-LIBRARY-LICENSES.html"
 	if [ "$(uname -s)" = Linux ]; then
 		# An image with this one file and nothing else is older than every distribution.
 		empty=$(tar -c -C "$work/$folder" "$3" | docker import - "$1-alone")

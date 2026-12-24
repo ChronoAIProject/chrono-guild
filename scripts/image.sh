@@ -20,8 +20,19 @@ name=chrono-guild-image-check-$$
 trap 'docker rm -f "$name" >/dev/null 2>&1 || true; docker compose -p "$name" down -v; rm -rf "$tmp"' EXIT
 made=$(docker create --platform linux/amd64 "$image")
 docker cp -q "$made:/guild" "$tmp/guild"
+docker cp -q "$made:/licenses" "$tmp"
+docker cp -q "$made:/board/licenses.md" "$tmp/licenses"
 docker rm "$made" >/dev/null
 if grep -aqE 'dev-(person|service)-' "$tmp/guild"; then fail "the program holds the development sign-in"; fi
+while read -r file package; do
+	grep -q "^$package" "$tmp/licenses/$file" || fail "the licence of $package is not in the image"
+done <<'LIST'
+program.txt mongodb
+program.txt nyxid-client
+licenses.md ## react
+licenses.md ## tailwindcss
+rust-library.html <h1>Copyright notices for The Rust Standard Library
+LIST
 if docker run --rm --platform linux/amd64 "$image" >/dev/null 2>&1; then fail "it started without settings"; fi
 
 # It shares Valkey's network, because Valkey's certificate is for localhost. NyxID is not there.

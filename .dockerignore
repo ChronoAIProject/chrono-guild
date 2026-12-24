@@ -3,6 +3,7 @@
 !Cargo.lock
 !crates
 !LICENSE
+!scripts/licenses.py
 !spec/openapi.json
 !web
 web/dist
