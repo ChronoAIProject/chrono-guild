@@ -128,7 +128,7 @@ impl Kept {
 /// A load balancer still sends requests for a moment, also over connections that were idle at the signal.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replica_serves_for_a_while_after_the_signal() -> Outcome {
-	let mut guild = Guild::with(1, stops_after(5)).await?;
+	let mut guild = Guild::with(1, stops_after(8)).await?;
 	let address = guild.replicas[0].url.strip_prefix("http://").unwrap().to_owned();
 	let mut idle = vec![];
 	for _ in 0..60 {
@@ -140,8 +140,15 @@ async fn a_replica_serves_for_a_while_after_the_signal() -> Outcome {
 	let asked = Instant::now();
 	guild.replicas[0].stop().await?;
 	tokio::time::sleep(Duration::from_millis(500)).await;
-	let (mut idle_lost, mut new_lost) = (0, 0);
+	let ready = Kept::open(&address).await?.ask("/readyz").await?;
+	assert!(ready.starts_with("http/1.1 503"), "{ready}");
+	let (mut pairs, mut idle_lost, mut new_lost) = (0, 0, 0);
 	for mut line in idle {
+		// After 8 seconds it may refuse. A slow machine asks fewer times before that.
+		if asked.elapsed() > Duration::from_secs(6) {
+			break;
+		}
+		pairs += 1;
 		match line.ask("/v1/me").await {
 			Ok(answer) => {
 				assert!(answer.starts_with("http/1.1 200") && answer.contains("connection: close"), "{answer}");
@@ -152,9 +159,8 @@ async fn a_replica_serves_for_a_while_after_the_signal() -> Outcome {
 		new_lost += u32::from(!answer.is_ok_and(|answer| answer.starts_with("http/1.1 200")));
 		tokio::time::sleep(Duration::from_millis(20)).await;
 	}
-	assert_eq!((idle_lost, new_lost), (0, 0), "lost over idle and over new connections, of 60 each");
-	let ready = Kept::open(&address).await?.ask("/readyz").await?;
-	assert!(ready.starts_with("http/1.1 503"), "{ready}");
+	assert!(pairs >= 10, "only {pairs} pairs of requests were sent in time");
+	assert_eq!((idle_lost, new_lost), (0, 0), "lost over idle and over new connections, of {pairs} each");
 	until("it has stopped", 20, async || Ok(guild.replicas[0].ended().then_some(()))).await?;
 	assert!(asked.elapsed() < GRACE, "it took {:?} to stop", asked.elapsed());
 	guild.clean().await
