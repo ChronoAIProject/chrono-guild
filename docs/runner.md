@@ -79,7 +79,9 @@ An agent ends its work with a summary, which is text for people. If a product mu
 
 Say which names you expect in the goal, in the acceptance criteria or in the agent's `instructions`. Say also what each one means and what the agent gives when it does not know. For example:
 
-> Finish with the values `signups`, the number of sign-ups that you verified today, and `channel`, either `email` or `chat`. Leave out a value that you could not find out.
+> Finish with the values `signups`, the number of sign-ups that you verified today, and `channel`, either `email` or `chat`. Give `null` for a value that you cannot find out.
+
+**Do not leave out that last sentence.** An agent that cannot find a value otherwise decides by itself what to do. It can ask a person and wait for the answer, or give up, and then the work waits or starts again.
 
 The tool tells the agent to give values only if somebody asked for them. The runner checks no names, so an agent can still forget one. It refuses values that are not a JSON object, that have more than 63 KiB or that have more than 32 levels. The agent hears why and can correct them, and its run goes on.
 

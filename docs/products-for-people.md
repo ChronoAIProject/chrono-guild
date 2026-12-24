@@ -58,7 +58,7 @@ For a page that shows what happened, call `listEvents` with `order=newest`, and 
 
 ### Read values from a result
 
-The `summary` of a result is text for people, so do not search it for a number. An agent on [`guild-runner`](runner.md#get-values-that-a-program-can-read) can give named values as well. Ask for them in the goal or the acceptance criteria. Then read `result.output.values` of the work item once its status is `completed`.
+The `summary` of a result is text for people, so do not search it for a number. An agent on [`guild-runner`](runner.md#get-values-that-a-program-can-read) can give named values as well. Ask for them in the goal or the acceptance criteria, and [say what the agent gives when it cannot find one](runner.md#get-values-that-a-program-can-read). Then read `result.output.values` of the work item once its status is `completed`.
 
 ```json
 {
@@ -71,7 +71,7 @@ The `summary` of a result is text for people, so do not search it for a number. 
 }
 ```
 
-- **Show a missing value as unknown, never as 0.** `output`, `values` and each name can be absent. Guild does not check that an agent gave what you asked for
+- **Show a missing value as unknown, never as 0.** `output`, `values` and each name can be absent, and a value can be `null`. Guild does not check that an agent gave what you asked for
 - **Check the type of each value.** It is what an agent wrote, so treat it as input from outside
 - **Expect other shapes from other runtimes.** `output` is free data of up to 64 KiB, and each product that runs agents decides what it puts there
 - **Take the whole object again after a review.** A new result replaces the one before
