@@ -155,7 +155,7 @@ One replica used about 115 MiB, both idle and with 64 callers at once. At 100 wr
 
 ## Start, stop and update
 
-- **Stop.** On `SIGTERM`, a replica takes no new connections, finishes what it has begun and gives its background work to the others. Keep sending traffic away from it for a few seconds before the signal, and allow 20 seconds after it.
+- **Stop.** On `SIGTERM`, a replica takes no new connections, finishes what it has begun and gives its background work to the others. Keep sending traffic away from it for a few seconds before the signal, and allow 20 seconds after it. A caller that stops in the middle of a request is cut off after 13 seconds, so it holds up nothing.
 - **Update.** Replace one replica at a time.
 - **New master key.** Put the new key first and keep the old one, as in `2:<new>,1:<old>`. Then follow the steps below.
 - **New password for MongoDB or Valkey.** Change the setting and restart one replica at a time, while the old one still works.

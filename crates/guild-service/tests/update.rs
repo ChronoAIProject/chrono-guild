@@ -1,0 +1,210 @@
+//! Replicas are replaced one at a time while work goes on, also with those of another version.
+
+mod support;
+
+use std::{
+	sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	},
+	time::{Duration, Instant},
+};
+
+use guild_client::{Held, contract::work::*};
+use support::*;
+use tokio::{io::AsyncWriteExt, task::JoinSet};
+
+/// How long a platform waits after it asked a replica to stop.
+const GRACE: Duration = Duration::from_secs(20);
+
+/// Work that comes and gets done until someone says stop. No call may fail, and nobody tries one again.
+struct Work {
+	stop: Arc<AtomicBool>,
+	workers: JoinSet<Outcome<u64>>,
+}
+
+impl Work {
+	fn start(office: &Arc<Office>) -> Self {
+		let (stop, mut workers) = (Arc::new(AtomicBool::new(false)), JoinSet::new());
+		for _ in 0..8 {
+			let (office, stop) = (office.clone(), stop.clone());
+			workers.spawn(async move {
+				let (id, mut done) = (&office.workspace.id, 0);
+				while !stop.load(Ordering::Relaxed) {
+					let item = office.assign(0).await?;
+					let worker = office.worker(0);
+					let run = Held::from(&worker.claim_work_item(id, &item.id, &claim(None), &random()).await?);
+					for part in ["reading", "writing"] {
+						tokio::time::sleep(Duration::from_millis(50)).await;
+						let beat = Heartbeat { progress: Some(part.into()), ..Default::default() };
+						worker.heartbeat_run(&run, &beat).await?;
+					}
+					let result = Submission { summary: "Done".into(), output: None };
+					let submit = Submit { result, artifacts: vec![], usage: None, continuation: None };
+					worker.submit_run(&run, &submit, &random()).await?;
+					done += 1;
+				}
+				Ok(done)
+			});
+		}
+		Self { stop, workers }
+	}
+
+	async fn end(self) -> Outcome<u64> {
+		self.stop.store(true, Ordering::Relaxed);
+		Ok(self.workers.join_all().await.into_iter().collect::<Outcome<Vec<_>>>()?.iter().sum())
+	}
+}
+
+/// Asks the oldest replica to stop, and waits until it has.
+async fn retire(guild: &mut Guild) -> Outcome<Duration> {
+	let mut replica = guild.replicas.remove(0);
+	let asked = Instant::now();
+	replica.stop().await?;
+	until("it has stopped", 40, async || Ok(replica.ended().then_some(()))).await?;
+	Ok(asked.elapsed())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rolling_update_fails_no_request() -> Outcome {
+	let mut guild = Guild::start(2).await?;
+	let office = Arc::new(Office::open(&guild, &Receiver::start().await?, 1, 50).await?);
+	let work = Work::start(&office);
+	for _ in 0..4 {
+		tokio::time::sleep(Duration::from_secs(1)).await;
+		guild.add().await?;
+		let took = retire(&mut guild).await?;
+		assert!(took < GRACE, "it took {took:?} to stop");
+	}
+	let done = work.end().await?;
+	assert!(done > 20, "only {done} were done");
+	settled(&guild, &office).await?;
+	assert_eq!(guild.all("runs").await?.len() as u64, done, "some work was done again");
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+/// A caller that sends half a request and goes silent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_caller_does_not_keep_a_replica_from_stopping() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let address = guild.replicas[0].url.strip_prefix("http://").unwrap().to_owned();
+	let mut headers = tokio::net::TcpStream::connect(&address).await?;
+	headers.write_all(b"GET /v1/me HTTP/1.1\r\nHost: guild\r\n").await?;
+	let mut body = tokio::net::TcpStream::connect(&address).await?;
+	let half = "POST /v1/workspaces HTTP/1.1\r\nHost: guild\r\nAuthorization: Bearer dev-person-alice\r\n\
+		Idempotency-Key: half\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{";
+	body.write_all(half.as_bytes()).await?;
+	tokio::time::sleep(Duration::from_millis(500)).await;
+	let took = retire(&mut guild).await?;
+	assert!(took < GRACE, "it took {took:?} to stop");
+	guild.clean().await
+}
+
+/// Runs a version's own conformance checks.
+async fn check(program: &str, guild: &Guild) -> Outcome {
+	let run = tokio::process::Command::new(program).args(["--url", &guild.url]).output().await?;
+	let said = String::from_utf8_lossy(&run.stdout).into_owned();
+	println!("{}", said.lines().filter(|line| !line.starts_with("ok ")).collect::<Vec<_>>().join("\n"));
+	let known = std::env::var("GUILD_TEST_DIFFERENT").unwrap_or_default();
+	let failed = said.lines().filter_map(|line| line.strip_prefix("FAIL")?.split_whitespace().next());
+	let surprise = failed.filter(|name| known.split(',').all(|known| known != *name)).count();
+	if run.status.success() || (surprise == 0 && said.contains("FAIL ")) {
+		return Ok(());
+	}
+	Err(format!("{program}: {said}").into())
+}
+
+/// The load starts more runs than a workspace has in a day by default.
+async fn allow_more(guild: &Guild, office: &Office) -> Outcome {
+	let id = office.workspace.id.as_str();
+	guild.edit("workspaces", id, |doc| doc["workspace"]["limits"]["max_runs_per_period"] = 5000.into()).await
+}
+
+fn complaints(guild: &Guild) {
+	let mut lines: Vec<_> =
+		guild.log().into_iter().filter(|line| line.contains("ERROR") || line.contains("WARN")).collect();
+	lines.sort();
+	println!("{} complaints", lines.len());
+	lines.iter().take(12).for_each(|line| println!("  {}", &line[..line.len().min(400)]));
+}
+
+/// `GUILD_TEST_PREVIOUS=<folder with guild and guild-conformance> cargo test -p guild-service --test update
+/// another_version -- --ignored --nocapture`. `GUILD_TEST_DIFFERENT` names checks of the other version that
+/// this one no longer passes, on purpose.
+#[ignore = "needs a build of another version"]
+#[tokio::test(flavor = "multi_thread")]
+async fn another_version_works_beside_this_one() -> Outcome {
+	let folder = std::env::var("GUILD_TEST_PREVIOUS")?;
+	let (old, old_checks) = (format!("{folder}/guild"), format!("{folder}/guild-conformance"));
+	let new_checks = std::env::var("GUILD_TEST_CHECKS")?;
+	let mut guild = Guild::with(0, vec![]).await?;
+	guild.program = Some(old.clone());
+	guild.add().await?;
+	guild.add().await?;
+	let office = Arc::new(Office::open(&guild, &Receiver::start().await?, 1, 50).await?);
+	allow_more(&guild, &office).await?;
+	println!("== the old version alone");
+	check(&old_checks, &guild).await?;
+
+	println!("== half updated, while work goes on");
+	let work = Work::start(&office);
+	guild.program = None;
+	guild.add().await?;
+	retire(&mut guild).await?;
+	let mixed = check(&old_checks, &guild).await;
+	complaints(&guild);
+	println!("{} done", work.end().await?);
+	mixed?;
+
+	println!("== back to the old version");
+	let work = Work::start(&office);
+	guild.program = Some(old);
+	guild.add().await?;
+	guild.replicas.swap(0, 1);
+	retire(&mut guild).await?;
+	let back = check(&old_checks, &guild).await;
+	complaints(&guild);
+	println!("{} done", work.end().await?);
+	back?;
+
+	// The old version may not know the limit, and then dropped it.
+	allow_more(&guild, &office).await?;
+	println!("== the new version alone");
+	let work = Work::start(&office);
+	guild.program = None;
+	for _ in 0..2 {
+		guild.add().await?;
+		retire(&mut guild).await?;
+	}
+	let alone = check(&new_checks, &guild).await;
+	complaints(&guild);
+	println!("{} done", work.end().await?);
+	alone?;
+
+	println!("== sealed");
+	guild.settings.push(("GUILD_SEAL_TEXT", "true".into()));
+	for _ in 0..2 {
+		guild.add().await?;
+		retire(&mut guild).await?;
+	}
+	// The change is announced some time ahead, and the test does not wait for that.
+	for key in guild.all("data_keys").await? {
+		guild.edit("data_keys", key["id"].as_str().unwrap(), |key| key["starts_ms"] = 1.into()).await?;
+	}
+	until("the change is announced", 60, async || Ok(guild.all("sealing").await?.pop())).await?;
+	guild.edit("sealing", "all", |state| state["starts_ms"] = 1.into()).await?;
+	for _ in 0..2 {
+		guild.add().await?;
+		retire(&mut guild).await?;
+	}
+	until("everything is sealed", 120, async || {
+		let state = guild.all("sealing").await?.pop();
+		Ok(state.filter(|state| !state["complete_for"].is_null()))
+	})
+	.await?;
+	let sealed = check(&new_checks, &guild).await;
+	complaints(&guild);
+	sealed?;
+	guild.clean().await
+}

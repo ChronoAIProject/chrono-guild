@@ -9,7 +9,11 @@ use guild_service::{app::Shared, background, http};
 #[cfg(feature = "mock")]
 use guild_service::{auth::Identity, sample};
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
-use tokio::{net::TcpListener, sync::oneshot};
+use tokio::{
+	net::TcpListener,
+	sync::{oneshot, watch},
+	time::Instant,
+};
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
 /// The log target of the line with the real addresses. A port of 0 lets the system choose.
@@ -130,21 +134,46 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 	run(app, listener).await
 }
 
+/// Counted from the signal to stop. A platform waits about 20 seconds and then kills the process, which would
+/// leave leases and transactions behind. A request that Guild works on is over before the first of these, so
+/// only a caller that has gone silent is still there.
+const LAST_REQUEST: Duration = Duration::from_secs(13);
+const LAST_WORK: Duration = Duration::from_secs(17);
+const LAST_CLOSE: Duration = Duration::from_secs(19);
+
 /// Serves until a signal to stop, then finishes what has begun.
 async fn run(app: Shared, listener: TcpListener) -> Result<(), Failure> {
 	let (served, last_request) = oneshot::channel();
 	let worker = tokio::spawn(background::work(app.clone(), last_request));
 	let (stop, store) = (app.clone(), app.store.clone());
+	let (asked, stopping) = watch::channel(None);
 	let server = axum::serve(listener, http::router(app)).with_graceful_shutdown(async move {
 		stop_signal().await;
 		tracing::info!("draining");
+		asked.send_replace(Some(Instant::now()));
 		stop.draining.send_replace(true);
 	});
-	server.await?;
+	let end = |limit: Duration| {
+		let mut stopping = stopping.clone();
+		async move {
+			match stopping.wait_for(Option::is_some).await.ok().and_then(|asked| *asked) {
+				Some(asked) => tokio::time::sleep_until(asked + limit).await,
+				None => std::future::pending().await,
+			}
+		}
+	};
+	tokio::select! {
+		ended = server => ended?,
+		() = end(LAST_REQUEST) => tracing::warn!("a caller stopped in the middle of a request and is cut off"),
+	}
 	let _ = served.send(());
-	let _ = tokio::time::timeout(Duration::from_secs(12), worker).await;
-	if tokio::time::timeout(Duration::from_secs(3), store.close()).await.is_err() {
-		tracing::warn!("a transaction may stay open for a minute");
+	tokio::select! {
+		_ = worker => {}
+		() = end(LAST_WORK) => tracing::warn!("some background work is left to the other replicas"),
+	}
+	tokio::select! {
+		() = store.close() => {}
+		() = end(LAST_CLOSE) => tracing::warn!("a transaction may stay open for a minute"),
 	}
 	Ok(())
 }
