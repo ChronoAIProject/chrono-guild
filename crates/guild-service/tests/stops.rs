@@ -5,8 +5,8 @@ mod support;
 use std::{
 	collections::BTreeSet,
 	sync::{
-		Arc,
-		atomic::{AtomicBool, Ordering},
+		Arc, Mutex,
+		atomic::{AtomicBool, AtomicUsize, Ordering},
 	},
 	time::{Duration, Instant},
 };
@@ -576,42 +576,47 @@ async fn nothing_slips_through_while_a_stop_begins() -> Outcome {
 	let office = Arc::new(office);
 	let id = &office.workspace.id;
 	for round in 0..6 {
-		let over = Arc::new(AtomicBool::new(false));
+		let (over, taken) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+		let last_refusal = Arc::new(Mutex::new(String::new()));
 		let workers: Vec<_> = (0..4)
 			.map(|n| {
-				let (office, over) = (office.clone(), over.clone());
+				let (office, over, taken, refusal) =
+					(office.clone(), over.clone(), taken.clone(), last_refusal.clone());
 				tokio::spawn(async move {
-					let (mut taken, mut late) = (0, vec![]);
+					let mut late = vec![];
 					while !over.load(Ordering::Relaxed) {
-						let began = Instant::now();
-						let made = create(&office, |task| {
-							task.assignee = Some(Assignee::Agent(office.agents[n].id.clone()));
-						});
-						let Ok(item) = made.await else { continue };
-						late.push(began);
-						let began = Instant::now();
-						let Ok(briefing) = hold(&office, n, &item).await else { continue };
-						late.push(began);
-						taken += 1;
-						let _ = office.worker(n).submit_run(&Held::from(&briefing), &done(), &random()).await;
+						let work = async {
+							let began = Instant::now();
+							let agent = Assignee::Agent(office.agents[n].id.clone());
+							let item = create(&office, |task| task.assignee = Some(agent)).await?;
+							late.push(began);
+							let began = Instant::now();
+							let briefing = hold(&office, n, &item).await?;
+							late.push(began);
+							taken.fetch_add(1, Ordering::Relaxed);
+							office.worker(n).submit_run(&Held::from(&briefing), &done(), &random()).await
+						};
+						if let Err(error) = work.await {
+							*refusal.lock().unwrap() = error.to_string();
+						}
 					}
-					(taken, late)
+					late
 				})
 			})
 			.collect();
-		tokio::time::sleep(Duration::from_millis(300 + pick(300) as u64)).await;
+		// If this takes too long, something keeps the agents busy after the stop before.
+		until("a worker takes work", 30, async || Ok((taken.load(Ordering::Relaxed) > 0).then_some(())))
+			.await
+			.map_err(|error| format!("round {round}: {error}. The last refusal: {}", last_refusal.lock().unwrap()))?;
+		tokio::time::sleep(Duration::from_millis(pick(300) as u64)).await;
 		root.stop_workspace(id, &because(WHY)).await?;
 		let stopped = Instant::now();
 		tokio::time::sleep(Duration::from_millis(700)).await;
 		over.store(true, Ordering::Relaxed);
-		let mut all = 0;
 		for worker in workers {
-			let (taken, late) = worker.await?;
-			all += taken;
-			let after = late.iter().filter(|began| **began > stopped).count();
+			let after = worker.await?.iter().filter(|began| **began > stopped).count();
 			assert_eq!(after, 0, "round {round}: a request that began after the stop had an effect");
 		}
-		assert!(all > 0, "round {round}: nobody worked before the stop");
 		root.resume_workspace(id).await?;
 	}
 	until("all that is left is on offer", 30, async || {
