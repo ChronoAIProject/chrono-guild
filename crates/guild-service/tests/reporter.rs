@@ -315,3 +315,67 @@ async fn it_reports_answers_too() -> Outcome {
 	assert_eq!(desk.costs(&item, &held.run_id).await?, ([Some(1), Some(7), Some(27)], 0));
 	desk.guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_owned_the_agent_at_the_claim_pays_also_after_it_got_another_owner() -> Outcome {
+	let mut desk = Desk::open(Some("costs")).await?;
+	let alice = &desk.office.person;
+	let id = desk.office.workspace.id.clone();
+	alice.put_member(&id, "bob", &PutMember { role: Role::Member, display_name: "Bob".into() }).await?;
+	let product = CreateRuntime {
+		name: "Product".into(),
+		principal: Some("svc".into()),
+		visibility: Some(RuntimeVisibility::Public),
+		delivery: Delivery::Stream,
+	};
+	desk.office.runtime_id = alice.create_runtime(&product, &random()).await?.runtime.id;
+	desk.name(Some("costs")).await?;
+	let belongs_to = async |owner: &str, access| {
+		let wanted = PutAgent {
+			name: "worker".into(),
+			description: String::new(),
+			owner: NewAgentOwner::Person(owner.into()),
+			access: Some(access),
+			state: None,
+			max_concurrent_runs: Some(9),
+			capabilities: vec![],
+			skills: vec![],
+			resources: vec![],
+			extensions: Default::default(),
+		};
+		desk.office.runtime.put_agent(&id, &desk.office.runtime_id, "shared", &wanted).await
+	};
+	let agent = belongs_to("alice", AgentAccess::Workspace).await?;
+	let start = async || {
+		let task = CreateWorkItem { assignee: Some(Assignee::Agent(agent.id.clone())), ..desk.office.task(0) };
+		let item = desk.office.person.create_work_item(&id, &task, &random()).await?;
+		let worker = desk.office.runtime.as_agent(&agent.id);
+		Outcome::Ok((item.clone(), Held::from(&worker.claim_work_item(&id, &item.id, &claim(None), &random()).await?)))
+	};
+	let pays = async |payer: &str, run: &Held, total| {
+		let bill = bill(SpendOn::Run(run.run_id.clone()), payer, total);
+		desk.costs.report_spend(&id, &bill).await.map(|reported| reported.spend_micros)
+	};
+	let state = async |run: &Held| Outcome::Ok(desk.office.person.get_run(&id, &run.run_id).await?.state);
+	let (first_item, first) = start().await?;
+	assert_eq!(pays("alice", &first, 10).await?, 10);
+
+	// The run goes on, and stays Alice's. Only the next one is Bob's.
+	belongs_to("bob", AgentAccess::Workspace).await?;
+	assert_eq!(state(&first).await?, RunState::Active);
+	assert_eq!(code(pays("bob", &first, 90).await), Some(ErrorCode::NotFound));
+	assert_eq!(pays("alice", &first, 30).await?, 30);
+	let (second_item, second) = start().await?;
+	assert_eq!(code(pays("alice", &second, 90).await), Some(ErrorCode::NotFound));
+	assert_eq!(pays("bob", &second, 5).await?, 5);
+
+	// Now Bob's agent may no longer do what Alice gave it, so both runs end before the last reports.
+	belongs_to("bob", AgentAccess::Owner).await?;
+	assert_ne!(state(&first).await?, RunState::Active);
+	assert_eq!(code(pays("bob", &first, 90).await), Some(ErrorCode::NotFound));
+	assert_eq!(pays("alice", &first, 40).await?, 40);
+	assert_eq!(pays("bob", &second, 7).await?, 7);
+	assert_eq!(desk.costs(&first_item, &first.run_id).await?.0, [Some(40), Some(40), Some(47)]);
+	assert_eq!(desk.costs(&second_item, &second.run_id).await?.0, [Some(7), Some(7), Some(47)]);
+	desk.guild.clean().await
+}

@@ -260,8 +260,11 @@ pub struct ItemDoc {
 	pub ready_ms: i64,
 	/// When the background worker must look at it again.
 	pub wake_ms: Option<i64>,
-	/// Since when it waits for an agent that could take it and does not.
+	/// Since when it waits for an agent that could take it and does not, or for anyone to be named.
 	pub offered_since_ms: Option<i64>,
+	/// The originator was told that nobody is asked to do it.
+	#[serde(default)]
+	pub unrouted_told: bool,
 	/// How long all outages were before that.
 	#[serde(default)]
 	pub outages_before_ms: i64,

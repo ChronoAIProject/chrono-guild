@@ -58,6 +58,10 @@ impl Cx<'_> {
 					_ => Ok(()),
 				}
 			}
+			EventBody::WorkItemUnrouted(notice) => {
+				let item = &notice.work_item;
+				self.tell_originator(&item.originator, InboxReason::Unrouted, on(&item.id)).await
+			}
 			EventBody::CommentCreated(comment) => {
 				for id in &comment.mentions {
 					self.tell(id, InboxReason::Mentioned, on(&comment.work_item_id)).await?;
@@ -67,9 +71,7 @@ impl Cx<'_> {
 			EventBody::LimitReached(limit) => match &limit.root_id {
 				Some(root) => {
 					let originator = self.item(root).await?.item.originator.clone();
-					let there = self.member(&originator).await?.is_some_and(|m| m.active);
-					let contact = self.workspace().workspace.escalation_contact.clone();
-					self.tell(if there { &originator } else { &contact }, InboxReason::LimitReached, on(root)).await
+					self.tell_originator(&originator, InboxReason::LimitReached, on(root)).await
 				}
 				None => self.tell_admins(InboxReason::LimitReached, None).await,
 			},
@@ -80,6 +82,13 @@ impl Cx<'_> {
 			}
 			_ => Ok(()),
 		}
+	}
+
+	/// Or the escalation contact, if the originator left.
+	async fn tell_originator(&mut self, id: &MemberId, reason: InboxReason, about: About) -> Result<(), Fault> {
+		let there = self.member(id).await?.is_some_and(|member| member.active);
+		let contact = self.workspace().workspace.escalation_contact.clone();
+		self.tell(if there { id } else { &contact }, reason, about).await
 	}
 
 	async fn tell_of_ask(&mut self, ask: &AskChanged) -> Result<(), Fault> {
@@ -112,9 +121,10 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	/// Nobody hears of what they did themselves, except of an ask, which they still have to answer.
+	/// Nobody hears of what they did themselves, except of an ask, which they still have to answer. That work
+	/// waits for someone to be named is nobody's doing, and any request can be the one that finds out.
 	async fn tell(&mut self, id: &MemberId, reason: InboxReason, about: About) -> Result<(), Fault> {
-		if reason != InboxReason::Ask && self.actor == Actor::Member(id.clone()) {
+		if !matches!(reason, InboxReason::Ask | InboxReason::Unrouted) && self.actor == Actor::Member(id.clone()) {
 			return Ok(());
 		}
 		let Some(member) = self.member(id).await?.filter(|member| member.active) else { return Ok(()) };

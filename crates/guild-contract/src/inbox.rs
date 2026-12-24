@@ -14,6 +14,8 @@ pub enum InboxReason {
 	Finished,
 	/// `due_at` passed. For the originator and an assigned person.
 	Overdue,
+	/// Nobody was asked to do the work item for `max_unclaimed_seconds`. For the originator, once.
+	Unrouted,
 	/// A period limit or a limit on a root was used up. Sent once for each limit and period.
 	LimitReached,
 	/// A runtime's delivery was suspended. For admins.
@@ -108,6 +110,16 @@ pub struct AuditRecord {
 	pub outcome: AuditOutcome,
 	/// Names of the fields that changed.
 	pub fields: Vec<String>,
+	/// Where the agent ran before and where it runs now. Only for a `moveAgent` that changed something.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub moved: Option<AgentMove>,
+}
+
+/// An agent's change from one runtime to another. Both are the same if only its `external_id` changed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentMove {
+	pub from_runtime_id: RuntimeId,
+	pub to_runtime_id: RuntimeId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

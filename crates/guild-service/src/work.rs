@@ -502,14 +502,23 @@ impl Cx<'_> {
 		let due = doc.wake_ms.is_some_and(|wake| wake <= now);
 		let unclaimed_after = i64::from(self.limits(&doc.item).await?.max_unclaimed_seconds.unwrap_or(u32::MAX)) * 1000;
 		let runs_out = agents_only && !candidates.is_empty() || switched_off && holds == [Hold::Capacity];
+		// Without a coordinator nobody is asked, so whoever wants the work has to hear that it waits.
+		let mut unheard = holds == [Hold::Unrouted] && led.is_none() && doc.route_ask.is_none() && !doc.unrouted_told;
 		let mut unclaimed_until = doc.offered_since_ms.unwrap_or(now) + unclaimed_after;
-		if runs_out && unclaimed_until <= now {
+		if (runs_out || unheard) && unclaimed_until <= now {
 			let outages = crate::outage::read(self).await?;
 			unclaimed_until += outages.total_ms() - doc.outages_before_ms;
-			if unclaimed_until <= now && outages.steady() {
+			let over = unclaimed_until <= now && outages.steady();
+			if over && runs_out {
 				return self.send_back(doc, Back { declined_reason: None, unclaimed: true }).await;
 			}
+			if over {
+				(doc.unrouted_told, unheard) = (true, false);
+				let notice = WorkItemNotice { work_item: Self::state_of(&doc.item) };
+				self.emit_about(doc, EventBody::WorkItemUnrouted(notice)).await?;
+			}
 		}
+		let on_the_clock = runs_out || unheard;
 		let look_again = now + REPEAT_OFFER_MS.min(unclaimed_after);
 		// Nobody hears again of an offer because someone else can no longer take it.
 		let offer = !candidates.is_empty() && (candidates.iter().any(|c| !doc.candidates.contains(c)) || due);
@@ -519,7 +528,7 @@ impl Cx<'_> {
 		} else if let Some(used_up) = used_up {
 			used_up.until_ms
 		} else if candidates.is_empty() {
-			runs_out.then_some(if unclaimed_until > now { unclaimed_until } else { look_again })
+			on_the_clock.then_some(if unclaimed_until > now { unclaimed_until } else { look_again })
 		} else if agents == 0 {
 			None
 		} else {
@@ -535,13 +544,13 @@ impl Cx<'_> {
 		}
 		doc.wake_ms = wake;
 		doc.item.holds = holds;
-		if runs_out && doc.offered_since_ms.is_none() {
+		if on_the_clock && doc.offered_since_ms.is_none() {
 			doc.outages_before_ms = match round.outages_ms {
 				Some(total) => total,
 				None => *round.outages_ms.insert(crate::outage::read(self).await?.total_ms()),
 			};
 		}
-		doc.offered_since_ms = if runs_out { doc.offered_since_ms.or(Some(now)) } else { None };
+		doc.offered_since_ms = if on_the_clock { doc.offered_since_ms.or(Some(now)) } else { None };
 		doc.involved.extend(candidates.iter().map(|c| party_id(c).to_owned()));
 		doc.candidates = candidates.clone();
 		if offer {
@@ -855,6 +864,7 @@ impl Cx<'_> {
 			ready_ms: 0,
 			wake_ms: None,
 			offered_since_ms: None,
+			unrouted_told: false,
 			outages_before_ms: 0,
 			paused_run: None,
 			paused_ms: 0,

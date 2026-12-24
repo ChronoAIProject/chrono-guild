@@ -9,6 +9,7 @@ use guild_client::{
 	contract::{
 		ask::CreateAsk,
 		common::{Limits, Party},
+		inbox::{InboxQuery, InboxReason},
 		lifecycle::Status,
 		runtime::Delivery,
 		work::*,
@@ -136,6 +137,12 @@ async fn offers_and_asks_wait_longer_by_the_length_of_the_outage() -> Outcome {
 	let limits = Limits { max_unclaimed_seconds: Some(60), ..Default::default() };
 	let task = CreateWorkItem { limits, ..office.task(0) };
 	let item = office.person.create_work_item(&office.workspace.id, &task, &random()).await?;
+	let loose = CreateWorkItem { assignee: None, ..task };
+	office.person.create_work_item(&office.workspace.id, &loose, &random()).await?;
+	let told = async || {
+		let entries = office.person.list_inbox(&InboxQuery::default()).await?.items;
+		Outcome::Ok(entries.iter().any(|entry| entry.reason == InboxReason::Unrouted))
+	};
 	let wanted = CreateAsk {
 		to: Party::Agent(office.agents[0].id.clone()),
 		text: "Why?".into(),
@@ -154,11 +161,13 @@ async fn offers_and_asks_wait_longer_by_the_length_of_the_outage() -> Outcome {
 	until("the replicas answer", 20, async || Ok(status().await.ok())).await?;
 	tokio::time::sleep(Duration::from_secs(74).saturating_sub(offered.elapsed())).await;
 	assert_eq!(status().await?, Status::Queued);
+	assert!(!told().await?, "the outage counted");
 	let read = async || office.person.get_ask(&office.workspace.id, &ask.id).await;
 	let moved = read().await?;
 	assert_eq!((&moved.to, moved.revision), (&ask.to, ask.revision));
 	assert!(moved.escalates_at > ask.escalates_at, "its time did not move");
 	until("a person is asked", 20, async || Ok((status().await? == Status::Waiting).then_some(()))).await?;
+	until("the originator is told", 20, async || Ok(told().await?.then_some(()))).await?;
 	until("the ask moves on", 20, async || Ok((read().await?.to != ask.to).then_some(()))).await?;
 	guild.clean().await
 }

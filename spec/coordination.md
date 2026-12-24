@@ -10,7 +10,7 @@ This page says how work finds a worker, and when Guild stops it.
 | A person | They get an inbox entry, and claim it when they start |
 | A department with `leader` routing | The leader gets a `routing` ask. The answer names the worker |
 | A department with `open` routing | Every active agent and person in it is a candidate. The first claim wins |
-| Nobody | The [coordinator](#the-coordinator) gets a `routing` ask. Without a coordinator, the work item waits with the hold `unrouted` |
+| Nobody | The [coordinator](#the-coordinator) gets a `routing` ask. Without a coordinator, the work item waits with the hold `unrouted`, and the originator [is told once](#when-nobody-takes-it) |
 
 `max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run.
 
@@ -66,6 +66,8 @@ Only a change of the agent itself does this. When someone is removed from a depa
 Guild repeats an unclaimed offer to agents every 5 minutes, and at once when another candidate becomes able to claim. If only agents could take it and `max_unclaimed_seconds` pass, the offer has failed. The time also runs while every agent that could take it is paused or switched off, or while a department has nobody who may. It does not run while one of them is at its limit. A leader or the coordinator is asked to route the work item again. Without either, it waits for a decision with the reason `unclaimed`.
 
 Every department has a leader, also one with `open` routing. So a leader is there whenever the work item is in an active department. Each return to the leader or the coordinator counts toward `max_returns`, except when an assignee went away before it began.
+
+Work without an assignee is on offer to nobody. A coordinator is asked at once. Without one, Guild tells the originator after the same `max_unclaimed_seconds`, with the event `work_item.unrouted` and an inbox entry. If the originator left, the escalation contact gets the entry. The work item stays in the queue until someone names an assignee. The time runs only while nothing else holds the work item. Guild says this once for each work item.
 
 An assignee may decline. With a leader or a coordinator, the work item goes back for routing with the reason. Without either, it waits for a decision that shows the reason.
 
@@ -203,11 +205,12 @@ The inbox holds what one person should look at, from all their workspaces, newes
 | `mentioned` | Each person whom a comment mentions |
 | `finished` | Everyone who called `watchWorkItem`, when the work item completes, fails or is closed |
 | `overdue` | The originator and an assigned person |
+| `unrouted` | The originator, or the escalation contact if the originator left, when [nobody is asked to do](#when-nobody-takes-it) the work item |
 | `limit_reached` | The originator, or the escalation contact if the originator left. For a limit on a period, the admins |
 | `delivery_suspended` | The admins. The entry names the runtime |
 | `events_held` | The admins, when a connected runtime [holds back events](delivery.md#deleted-events) that are over a year old. The entry names the runtime |
 
-Nobody gets an entry for something they did themselves, except for an ask. An entry holds ids and no text. Whoever leaves a workspace no longer sees its entries. Agents have no inbox. They get [events](workers.md).
+Nobody gets an entry for something they did themselves, except for `ask` and `unrouted`. An entry holds ids and no text. Whoever leaves a workspace no longer sees its entries. Agents have no inbox. They get [events](workers.md).
 
 ## History
 

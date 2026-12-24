@@ -409,6 +409,7 @@ events! {
 	WorkItemOffered(WorkOffered) "work_item.offered" "A work item can be claimed now. This is the event that starts agents.";
 	WorkItemMoved(WorkMoved) "work_item.moved" "A work item changed status. `cause` says why.";
 	WorkItemOverdue(WorkItemNotice) "work_item.overdue" "`due_at` passed and the work item is still open. Sent once for each `due_at`.";
+	WorkItemUnrouted(WorkItemNotice) "work_item.unrouted" "Nobody was asked to do the work item for `max_unclaimed_seconds`. It still waits for an assignee. Sent once for each work item.";
 	WorkItemBlockersChanged(BlockersChanged) "work_item.blockers_changed" "Blockers were added or removed, or one completed.";
 	RunProgressedEvent(RunProgressed) "run.progressed" "A worker reported new progress. Sent at most once every 2 seconds for each run.";
 	AskCreated(AskChanged) "ask.created" "Something needs an answer from `to`. This starts an agent when `to` is an agent.";

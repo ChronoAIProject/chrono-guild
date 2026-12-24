@@ -707,6 +707,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		request_id: call.request_id.clone(),
 		outcome,
 		fields: cx.changed_fields.clone(),
+		moved: cx.moved.clone(),
 	};
 	cx.tx.put(&AuditDoc { workspace_id, record }).await
 }

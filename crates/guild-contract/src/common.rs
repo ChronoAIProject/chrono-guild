@@ -256,6 +256,7 @@ pub struct Limits {
 	#[schemars(range(min = 0, max = 100))]
 	pub max_returns: Option<u32>,
 	/// Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.
+	/// After the same time, the originator is told of work that nobody was asked to do.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 60, max = 604_800))]
 	pub max_unclaimed_seconds: Option<u32>,

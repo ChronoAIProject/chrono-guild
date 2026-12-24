@@ -9504,6 +9504,7 @@
                 "work_item.offered",
                 "work_item.moved",
                 "work_item.overdue",
+                "work_item.unrouted",
                 "work_item.blockers_changed",
                 "run.progressed",
                 "ask.created",
@@ -9678,6 +9679,7 @@
                 "work_item.offered",
                 "work_item.moved",
                 "work_item.overdue",
+                "work_item.unrouted",
                 "work_item.blockers_changed",
                 "run.progressed",
                 "ask.created",
@@ -11171,6 +11173,11 @@
           },
           {
             "type": "string",
+            "const": "unrouted",
+            "description": "Nobody was asked to do the work item for `max_unclaimed_seconds`. For the originator, once."
+          },
+          {
+            "type": "string",
             "const": "limit_reached",
             "description": "A period limit or a limit on a root was used up. Sent once for each limit and period."
           },
@@ -11419,7 +11426,7 @@
             ],
             "format": "uint32",
             "minimum": 60,
-            "description": "Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.",
+            "description": "Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.\nAfter the same time, the originator is told of work that nobody was asked to do.",
             "maximum": 604800
           },
           "max_runs_per_period": {
@@ -12465,6 +12472,17 @@
               "type": "string"
             },
             "description": "Names of the fields that changed."
+          },
+          "moved": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentMove"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the agent ran before and where it runs now. Only for a `moveAgent` that changed something."
           }
         },
         "required": [
@@ -12577,6 +12595,22 @@
           "allowed",
           "denied"
         ]
+      },
+      "AgentMove": {
+        "type": "object",
+        "properties": {
+          "from_runtime_id": {
+            "$ref": "#/components/schemas/RuntimeId"
+          },
+          "to_runtime_id": {
+            "$ref": "#/components/schemas/RuntimeId"
+          }
+        },
+        "required": [
+          "from_runtime_id",
+          "to_runtime_id"
+        ],
+        "description": "An agent's change from one runtime to another. Both are the same if only its `external_id` changed."
       },
       "DepartmentPage": {
         "type": "object",
@@ -12841,7 +12875,7 @@
             ],
             "format": "uint32",
             "minimum": 60,
-            "description": "Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.",
+            "description": "Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.\nAfter the same time, the originator is told of work that nobody was asked to do.",
             "maximum": 604800
           },
           "max_runs_per_period": {
@@ -18510,6 +18544,74 @@
               },
               "dataschema": {
                 "const": "https://spec.chrono-ai.fun/coordination/v1/events/work_item.overdue.json"
+              },
+              "workspaceid": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              },
+              "sequence": {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              "actortype": {
+                "$ref": "#/components/schemas/ActorType"
+              },
+              "actorid": {
+                "description": "Absent when `actortype` is `system`.",
+                "type": "string"
+              },
+              "traceparent": {
+                "description": "W3C Trace Context of the request that caused the event.",
+                "type": "string"
+              },
+              "data": {
+                "$ref": "#/components/schemas/WorkItemNotice"
+              }
+            },
+            "required": [
+              "specversion",
+              "id",
+              "source",
+              "type",
+              "subject",
+              "time",
+              "datacontenttype",
+              "dataschema",
+              "workspaceid",
+              "sequence",
+              "actortype",
+              "data"
+            ]
+          },
+          {
+            "title": "work_item.unrouted",
+            "description": "Nobody was asked to do the work item for `max_unclaimed_seconds`. It still waits for an assignee. Sent once for each work item.",
+            "type": "object",
+            "properties": {
+              "specversion": {
+                "const": "1.0"
+              },
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "source": {
+                "description": "The workspace, as a path relative to the API root.",
+                "type": "string",
+                "pattern": "^/v1/workspaces/wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+              },
+              "type": {
+                "const": "work_item.unrouted"
+              },
+              "subject": {
+                "description": "The id of the resource the event is about.",
+                "type": "string"
+              },
+              "time": {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              "datacontenttype": {
+                "const": "application/json"
+              },
+              "dataschema": {
+                "const": "https://spec.chrono-ai.fun/coordination/v1/events/work_item.unrouted.json"
               },
               "workspaceid": {
                 "$ref": "#/components/schemas/WorkspaceId"

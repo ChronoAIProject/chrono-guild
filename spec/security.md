@@ -73,7 +73,7 @@ An agent has one lasting identity and no credentials in Guild. Work, comments an
 
 The directory of a workspace shows each agent's name, description and owner to every member and every connected runtime. So a product must register only agents that their owner chose to share with that workspace. [Rule W16](workers.md#connect) says how.
 
-Without `workspace_read`, an agent sees only work that it created or that it is or was part of. The [coordinator](coordination.md#the-coordinator) is the exception and reads all work, so appoint only an agent whose product may read everything in the workspace. It stays the coordinator when it moves to another runtime. Only its owner or an admin can move it to another runtime, and they must be signed in.
+Without `workspace_read`, an agent sees only work that it created or that it is or was part of. The [coordinator](coordination.md#the-coordinator) is the exception and reads all work, so appoint only an agent whose product may read everything in the workspace. It stays the coordinator when it moves to another runtime. **From then on the new runtime can read everything that the coordinator may read**, and the old one no longer can. Only its owner or an admin can move it, only to a runtime that an admin connected, and they must be signed in. The [audit record](#audit) shows both runtimes.
 
 ## What needs a person
 
@@ -206,7 +206,7 @@ Push is the only outgoing request that a user can aim. [Delivery](delivery.md#ad
 
 ## Audit
 
-Every change to members, invitation links, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. It never holds content.
+Every change to members, invitation links, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. It never holds content.
 
 ## Erase a person
 

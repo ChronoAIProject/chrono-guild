@@ -11,6 +11,7 @@ use guild_client::{
 		event::EventBody,
 		ids::MemberId,
 		inbox::*,
+		lifecycle::Status,
 		operation::EventQuery,
 		org::{PutMember, Role},
 		runtime::{AgentAccess, Delivery, DeliveryState, NewAgentOwner, PutAgent},
@@ -166,6 +167,63 @@ async fn late_work_and_used_up_limits_reach_the_originator_once() -> Outcome {
 	}
 	let limits = inbox(alice).await?.into_iter().filter(|entry| entry.reason == InboxReason::LimitReached);
 	assert_eq!(limits.map(|entry| entry.work_item_id).collect::<Vec<_>>(), [Some(item.id.clone())]);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_nobody_is_asked_to_do_reaches_the_originator_once() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	alice.put_member(id, "bob", &PutMember { role: Role::Member, display_name: "Bob".into() }).await?;
+	let bob = client(&guild.url, "dev-person-bob");
+	let limits = Limits { max_unclaimed_seconds: Some(60), ..Default::default() };
+	let loose = CreateWorkItem { assignee: None, limits, ..office.task(0) };
+	let started = std::time::Instant::now();
+	let item = alice.create_work_item(id, &loose, &random()).await?;
+	let his = bob.create_work_item(id, &loose, &random()).await?;
+	let first = office.assign(0).await?;
+	let blocked = CreateWorkItem { blocked_by: vec![first.id.clone()], ..loose.clone() };
+	let blocked = alice.create_work_item(id, &blocked, &random()).await?;
+	let told = async || {
+		let entries = inbox(alice).await?.into_iter().filter(|entry| entry.reason == InboxReason::Unrouted);
+		Outcome::Ok(entries.filter_map(|entry| entry.work_item_id).collect::<Vec<_>>())
+	};
+
+	// Whoever's request finds out that the time is over hears of it too.
+	let own = CreateWorkItem { assignee: None, ..office.task(0) };
+	let own = alice.create_work_item(id, &own, &random()).await?;
+	let long_ago = async |item: &WorkItem| {
+		let key = format!("{id}/{}", item.id);
+		guild.edit("work_items", &key, |doc| doc["offered_since_ms"] = 1.into()).await?;
+		let now = alice.get_work_item(id, item.id.as_str()).await?.revision;
+		let urgent = UpdateWorkItem { priority: Some(Priority::Urgent), ..Default::default() };
+		let normal = UpdateWorkItem { priority: Some(Priority::Normal), ..Default::default() };
+		let raised = alice.update_work_item(id, &item.id, now, &urgent, &random()).await?;
+		Outcome::Ok(alice.update_work_item(id, &item.id, raised.revision, &normal, &random()).await?)
+	};
+	// Just after a start, Guild does not trust the time yet.
+	until("alice hears of her own", 20, async || {
+		long_ago(&own).await?;
+		Ok((told().await? == std::slice::from_ref(&own.id)).then_some(()))
+	})
+	.await?;
+
+	bob.get_workspace(id).await?;
+	alice.remove_member(id, "bob").await?;
+	tokio::time::sleep(std::time::Duration::from_secs(50).saturating_sub(started.elapsed())).await;
+	assert_eq!(told().await?.len(), 1, "it is told too early");
+	until("the time is over", 40, async || Ok((told().await?.len() == 3).then_some(()))).await?;
+	let entries = told().await?;
+	assert!(entries.contains(&item.id) && entries.contains(&his.id), "{entries:?} without {}", blocked.id);
+
+	let waits = alice.get_work_item(id, item.id.as_str()).await?;
+	assert_eq!((waits.status, waits.holds), (Status::Queued, vec![Hold::Unrouted]));
+	long_ago(&item).await?;
+	assert_eq!(told().await?.len(), 3, "it is told twice");
+	let query = EventQuery { limit: Some(200), ..Default::default() };
+	let events = alice.list_events(id, &query).await?.items;
+	assert_eq!(events.iter().filter(|e| matches!(e.body, EventBody::WorkItemUnrouted(_))).count(), 3);
 	guild.clean().await
 }
 

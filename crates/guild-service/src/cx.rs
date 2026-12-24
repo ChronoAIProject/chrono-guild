@@ -7,7 +7,7 @@ use std::{
 
 use axum::{body::Bytes, http::HeaderMap};
 use guild_contract::{
-	common::*, error::ErrorCode, event::*, ids::*, operation::Operation, org::*, request, runtime::*,
+	common::*, error::ErrorCode, event::*, ids::*, inbox::AgentMove, operation::Operation, org::*, request, runtime::*,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -123,6 +123,8 @@ pub struct Cx<'a> {
 	pub(crate) target: Option<String>,
 	/// What the audit record names as changed.
 	pub(crate) changed_fields: Vec<String>,
+	/// What the audit record says about an agent that moved.
+	pub(crate) moved: Option<AgentMove>,
 }
 
 pub struct Reply {
@@ -186,6 +188,7 @@ impl<'a> Cx<'a> {
 			told: BTreeSet::new(),
 			target: None,
 			changed_fields: vec![],
+			moved: None,
 		})
 	}
 

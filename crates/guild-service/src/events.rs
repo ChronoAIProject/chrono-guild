@@ -80,7 +80,7 @@ impl Sight {
 fn creator_ref<'a>(body: &'a mut EventBody, creator: &AgentId) -> Option<&'a mut Option<String>> {
 	use EventBody as B;
 	match body {
-		B::WorkItemCreated(e) | B::WorkItemOverdue(e) => Some(&mut e.work_item.creator_ref),
+		B::WorkItemCreated(e) | B::WorkItemOverdue(e) | B::WorkItemUnrouted(e) => Some(&mut e.work_item.creator_ref),
 		B::WorkItemUpdated(e) => Some(&mut e.work_item.creator_ref),
 		B::WorkItemOffered(e) => Some(&mut e.work_item.creator_ref),
 		B::WorkItemMoved(e) => Some(&mut e.work_item.creator_ref),
@@ -104,7 +104,7 @@ pub fn changes_rights(body: &EventBody) -> bool {
 fn state(body: &EventBody) -> Option<&WorkState> {
 	use EventBody as B;
 	match body {
-		B::WorkItemCreated(e) | B::WorkItemOverdue(e) => Some(&e.work_item),
+		B::WorkItemCreated(e) | B::WorkItemOverdue(e) | B::WorkItemUnrouted(e) => Some(&e.work_item),
 		B::WorkItemUpdated(e) => Some(&e.work_item),
 		B::WorkItemOffered(e) => Some(&e.work_item),
 		B::WorkItemMoved(e) => Some(&e.work_item),
@@ -119,6 +119,7 @@ pub fn work_item(body: &EventBody) -> Option<&WorkItemId> {
 	match body {
 		B::WorkItemCreated(_)
 		| B::WorkItemOverdue(_)
+		| B::WorkItemUnrouted(_)
 		| B::WorkItemUpdated(_)
 		| B::WorkItemOffered(_)
 		| B::WorkItemMoved(_)

@@ -271,6 +271,24 @@ async fn a_coordinator_that_goes_leaves_its_asks_to_a_person() -> Outcome {
 	assert_eq!(asked(&office, &item).await?.ok_or("nobody was asked")?.to, agent(&office, 0));
 	assert_eq!(appoint(&office, None).await?.coordinator, None);
 	assert_eq!(asked(&office, &item).await?.ok_or("nobody is asked")?.to, contact(&office));
+
+	// Someone is asked, so the originator need not hear that nobody is. Of the other work they hear.
+	let id = &office.workspace.id;
+	let other = create(&office, |_| ()).await?;
+	let time_is_over = async |item: &WorkItem| {
+		let key = format!("{id}/{}", item.id);
+		guild.edit("work_items", &key, |doc| doc["offered_since_ms"] = 1.into()).await?;
+		let now = read(&office, item).await?;
+		let priority = if now.priority == Priority::Urgent { Priority::Normal } else { Priority::Urgent };
+		let change = UpdateWorkItem { priority: Some(priority), ..Default::default() };
+		office.person.update_work_item(id, &item.id, now.revision, &change, &random()).await?;
+		let events = office.person.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
+		let told = events.items.into_iter().filter(|event| matches!(event.body, EventBody::WorkItemUnrouted(_)));
+		Outcome::Ok(told.map(|event| event.subject).collect::<Vec<_>>())
+	};
+	// Just after a start, Guild does not trust the time yet.
+	until("they hear", 20, async || Ok((!time_is_over(&other).await?.is_empty()).then_some(()))).await?;
+	assert_eq!(time_is_over(&item).await?, [other.id.to_string()]);
 	guild.clean().await
 }
 

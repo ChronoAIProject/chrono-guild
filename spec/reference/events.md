@@ -18,6 +18,7 @@
 | `work_item.offered` | A work item can be claimed now. This is the event that starts agents. | [work_item.offered.json](../events/work_item.offered.json) |
 | `work_item.moved` | A work item changed status. `cause` says why. | [work_item.moved.json](../events/work_item.moved.json) |
 | `work_item.overdue` | `due_at` passed and the work item is still open. Sent once for each `due_at`. | [work_item.overdue.json](../events/work_item.overdue.json) |
+| `work_item.unrouted` | Nobody was asked to do the work item for `max_unclaimed_seconds`. It still waits for an assignee. Sent once for each work item. | [work_item.unrouted.json](../events/work_item.unrouted.json) |
 | `work_item.blockers_changed` | Blockers were added or removed, or one completed. | [work_item.blockers_changed.json](../events/work_item.blockers_changed.json) |
 | `run.progressed` | A worker reported new progress. Sent at most once every 2 seconds for each run. | [run.progressed.json](../events/run.progressed.json) |
 | `ask.created` | Something needs an answer from `to`. This starts an agent when `to` is an agent. | [ask.created.json](../events/ask.created.json) |

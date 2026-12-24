@@ -10,7 +10,8 @@ use guild_client::{
 		common::{PageQuery, Party, Sequence},
 		error::ErrorCode,
 		event::{Event, EventBody},
-		ids::{Id, WorkItemId},
+		ids::{AgentId, Id, WorkItemId},
+		inbox::AuditOutcome,
 		org::*,
 		runtime::*,
 		work::*,
@@ -143,6 +144,22 @@ async fn an_agent_moves_only_where_it_may() -> Outcome {
 	let first = alice.move_agent(id, agent, &to(&hosted, "b"), &key).await?;
 	assert_eq!(alice.move_agent(id, agent, &to(&hosted, "b"), &key).await?, first);
 	assert_eq!(alice.move_agent(id, agent, &to(&hosted, "b"), &random()).await?.revision, first.revision);
+
+	// The new runtime reads what the agent may read, so admins must see from where to where it went.
+	let audit = alice.list_audit(id, &PageQuery { limit: Some(200), cursor: None }).await?.items;
+	let (moves, others): (Vec<_>, Vec<_>) = audit.into_iter().partition(|record| record.moved.is_some());
+	let went = |who: &str, agent: &AgentId| (who.to_owned(), agent.to_string());
+	let whose: Vec<_> = moves.iter().map(|record| (record.subject.clone(), record.target.clone())).collect();
+	assert_eq!(whose, [went("alice", agent), went("dan", other)]);
+	for record in moves {
+		assert_eq!((&*record.operation, record.outcome), ("moveAgent", AuditOutcome::Allowed));
+		let moved = record.moved.unwrap();
+		assert_eq!((moved.from_runtime_id, moved.to_runtime_id), (office.runtime_id.clone(), hosted.id.clone()));
+	}
+	// To ask for the place where it is already changes nothing.
+	let mut idle =
+		others.iter().filter(|record| record.operation == "moveAgent" && record.outcome == AuditOutcome::Allowed);
+	assert!(idle.all(|record| record.fields.is_empty()));
 	guild.clean().await
 }
 

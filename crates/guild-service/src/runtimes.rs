@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use guild_contract::{ask::StopReason, common::*, error::ErrorCode, event::*, ids::*, org::*, runtime::*, work::*};
+use guild_contract::{
+	ask::StopReason, common::*, error::ErrorCode, event::*, ids::*, inbox::AgentMove, org::*, runtime::*, work::*,
+};
 
 use crate::{
 	background::ATTEMPT_MS,
@@ -268,6 +270,7 @@ pub async fn move_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(refuse(ErrorCode::AlreadyExists, "The runtime has another agent with this `external_id`."));
 	}
 	let old_runtime = std::mem::replace(&mut doc.agent.runtime_id, wanted.runtime_id);
+	cx.moved = Some(AgentMove { from_runtime_id: old_runtime.clone(), to_runtime_id: doc.agent.runtime_id.clone() });
 	doc.agent.external_id = wanted.external_id;
 	doc.agent.revision = next(doc.agent.revision);
 	doc.agent.updated_at = cx.time();
