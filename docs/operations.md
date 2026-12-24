@@ -107,14 +107,14 @@ Operations that need a signed-in person never use these caches.
 
 ### When MongoDB is down
 
-Every request gets `unavailable`, except a heartbeat while [`GUILD_VALKEY_COPIES`](deployment.md#let-runs-go-on-while-mongodb-is-away) is set. The rest of this section is [decision 10](decisions/0010-database-outage.md).
+Every request gets `unavailable`. Work pauses, goes on by itself when MongoDB is back, and each result is stored once. You need to do nothing for that. [A check](check-a-deployment.md#an-outage-of-mongodb) shows it. The rest of this section is [decision 10](decisions/0010-database-outage.md).
 
 - **Leases, offers and asks.** The outage goes into the same record as one of NyxID, with the same rules. MongoDB holds the time at which any replica last reached it. If that is more than 10 seconds old, the next replica records the outage. Outages that overlap, or lie less than 10 seconds apart, become one. No replica ends a lease or an offer before it has read the record in the same transaction. The log says `an outage was recorded`. If no replica runs for more than 10 seconds, that counts as an outage too.
-- **Heartbeats.** This is off by default. While every replica says that MongoDB is away, a heartbeat gets `202` from a copy of the run in Valkey. This ends one hour after the outage began. Valkey only keeps a run going that already has a lease. It never confirms a claim, a result or the end of a lease.
+- **Heartbeats.** They get `unavailable`. A worker stands still when its lease ends by its own clock. After the outage each run has one more lease, so the next heartbeat succeeds and the worker goes on.
+- **Heartbeats from Valkey.** This is [off by default](deployment.md#let-runs-go-on-while-mongodb-is-away), and we recommend to leave it off. With it, a heartbeat gets `202` from a copy of the run in Valkey while every replica says that MongoDB is away. This ends one hour after the outage began. Valkey only keeps a run going that already has a lease. It never confirms a claim, a result or the end of a lease.
 - **Claims, results, comments and every other change.** They get `unavailable`. The outcome of a call that was running when the outage began is unknown. The caller keeps each call and sends it again with the same key, which is safe either way.
 - **Rights.** Sign-ins are checked with NyxID as always. An event from NyxID clears Valkey at once and gets `503`, so that NyxID repeats it. Rights in Guild cannot change during the outage. To stop a runtime at that time, disable its subject in NyxID.
 - **One replica alone has lost MongoDB.** It confirms nothing and answers `503` at `/readyz`, so the others take its traffic.
-- **Valkey is lost too.** Heartbeats get `unavailable`. Work pauses when its lease ends by the worker's clock, and goes on when MongoDB is back.
 - **After a restore from a backup.** Follow [these steps](#restore-a-backup).
 
 Work items, runs and asks are not cached. They change often, and a wrong status misleads people. We will add a cache only for a read that measurements show to be hot.

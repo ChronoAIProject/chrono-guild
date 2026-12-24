@@ -73,7 +73,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | --- | --- | --- |
 | `GUILD_VALKEY_URL` | Yes | `rediss://<host>:<port>` |
 | `GUILD_VALKEY_USER` | No | The user name |
-| `GUILD_VALKEY_COPIES` | No | How many replicas the Valkey server has, not counting itself. With it, runs go on while MongoDB is away, and the [rules](#let-runs-go-on-while-mongodb-is-away) below hold. The default is 0, which means off |
+| `GUILD_VALKEY_COPIES` | No | Leave it at 0, the default. Work then pauses while MongoDB is away, and goes on by itself. Above 0, it is the number of replicas that the Valkey server has, not counting itself, and the [rules](#let-runs-go-on-while-mongodb-is-away) below hold |
 | `GUILD_VALKEY_CA` | With a private certificate authority | Its certificate, as PEM text or as the path of a file |
 | `GUILD_ENVIRONMENT` | Yes, in practice | A short name that is part of every key in Valkey. The default is `development` |
 | `GUILD_KEY_PROVIDER` | No | `local`, which is the default, or `gcp-kms`. [Encryption at rest](operations.md#encryption-at-rest) explains both |
@@ -198,7 +198,9 @@ One replica used about 115 MiB, both idle and with 64 callers at once. At 100 wr
 
 ### Let runs go on while MongoDB is away
 
-Without this, a worker pauses when its lease ends by its own clock, and goes on when MongoDB is back. No work is lost either way. [Decision 10](decisions/0010-database-outage.md) says how it works.
+**Leave this off.** A worker then pauses when its lease ends by its own clock, and goes on by itself when MongoDB is back. No work is lost, and each result is stored once. [A check](check-a-deployment.md#an-outage-of-mongodb) shows it on your installation.
+
+Turn it on only if a pause costs you more than the rules below. [Decision 10](decisions/0010-database-outage.md) says how it works.
 
 1. Update every replica of Guild to a version after `1.0.0-draft.3` first. If the setting is above 0 already, set it to 0 on every replica before that update. All replicas must count [the hour and the 80 minutes](decisions/0010-database-outage.md#the-hour-and-the-80-minutes) in the same way.
 2. Set it to the exact number of replicas of the Valkey server. The service must allow `WAIT`, and every replica that could be promoted must count. `INFO replication` shows the number as `connected_slaves`.
@@ -248,7 +250,7 @@ Go through this list once, and again after a change of the database, the key or 
 | 3 | Leave `transactionLifetimeLimitSeconds` at its default of 60 if other services use the cluster, because it holds for all of them. In a cluster for Guild alone, 10 makes the wait after a crash shorter | As an administrator, `db.adminCommand({getParameter: 1, transactionLifetimeLimitSeconds: 1})` shows 60, or 10 in a cluster for Guild alone. At 60, the changes in a workspace can wait up to a minute and a half if a replica crashes while it stores something there. Nothing is lost, and other workspaces go on |
 | 4 | Use Valkey 8.0 with TLS and a password, one shard, cluster mode off and the memory policy `volatile-lru` | The settings of the service show it. In Guild, `guild_valkey_up` is 1 on every replica |
 | 5 | Set `GUILD_ENVIRONMENT` to a name that no other installation uses | It is not `development`, and no other installation on the same Valkey has it |
-| 6 | Leave `GUILD_VALKEY_COPIES` unset for a managed Valkey service | The settings of the service do not have it. [The rules](#let-runs-go-on-while-mongodb-is-away) say why |
+| 6 | Leave `GUILD_VALKEY_COPIES` unset, so that work [pauses](#let-runs-go-on-while-mongodb-is-away) while MongoDB is away | The settings of Guild do not have it, and row 26 passes |
 | 7 | Set `GUILD_KEY_PROVIDER` to `gcp-kms` and `GUILD_KMS_KEY`. Give the workload an identity of its own that can only encrypt and decrypt with this key | `guild keys` ends with 0 and says `sealed with the current key`. The key's list of permissions has Guild with `roles/cloudkms.cryptoKeyEncrypterDecrypter` and nobody else with a role that can use it |
 | 8 | [Protect the key](#protect-the-key) | The key shows 120 days until destruction, the project has a lien, and a test call that disables a version of a **test** key raises the alert |
 | 9 | Seal the text, if the database is older than sealing | The log has no line `work, messages and names are stored as plain text` |
@@ -268,6 +270,7 @@ Go through this list once, and again after a change of the database, the key or 
 | 23 | Limit the GitHub environments. `staging` takes only `main`. `production` takes only `v*` tags, needs a reviewer and has secrets of its own | The settings of the repository show it, and a tag on a test repository waits for approval |
 | 24 | Practise [a rollback by hand](#deploying-from-github-actions) | The earlier image runs, `/readyz` says `ready`, and the later one is back afterwards |
 | 25 | [Check the deployment](check-a-deployment.md) | The script ends with 0 on an installation with the same settings |
+| 26 | [Cut Guild off from MongoDB](check-a-deployment.md#an-outage-of-mongodb) for longer than a lease while an agent works, on an installation with the same settings | `scripts/check_deployment.py outage` ends with 0. The work stood still, went on by itself, and each result is stored once |
 
 The next parts explain rows 8, 10, 11 and 12.
 
@@ -311,11 +314,11 @@ Whoever destroys the key destroys the text of all work, also in every backup.
 
 ### Valkey
 
-Keep [`GUILD_VALKEY_COPIES`](#let-runs-go-on-while-mongodb-is-away) at 0 unless you know the exact number of replicas at every moment. At 0, runs pause during an outage of MongoDB and no work is lost.
+Keep [`GUILD_VALKEY_COPIES`](#let-runs-go-on-while-mongodb-is-away) at 0. Work pauses during an outage of MongoDB and goes on by itself. Another value is safe only if you know the exact number of replicas of the Valkey server at every moment.
 
 ### Try it
 
-[Check a deployment](check-a-deployment.md) tests failed work, the runner, the view of a viewer and an agent with a key of its own against your own installation.
+[Check a deployment](check-a-deployment.md) tests failed work, the runner, the view of a viewer, an agent with a key of its own and an outage of MongoDB against your own installation.
 
 ## After the first start
 

@@ -5,6 +5,7 @@ restart  failed work starts again and gets done
 runner   guild-runner does work, and goes on after a crash
 viewer   someone who may only read in an organization sees that, and can only read
 key      an agent does work with a key of its own, also through a proxy
+outage   work pauses while Guild has lost MongoDB, goes on by itself, and is stored once
 
 It archives everything that it made, also after a failure. Tokens come from the environment, and it prints none.
 """
@@ -16,6 +17,10 @@ TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
 # The folder of built programs to check, instead of those from `cargo build`.
 PROGRAMS = os.environ.get("GUILD_PROGRAMS")
 STAND_IN = ROOT / "crates/guild-service/tests/support/agent.py"
+# Of the runner, in seconds.
+LEASE = 60
+# How long the operator may take to cut a connection or to join it again.
+PATIENCE = 900
 
 
 class Failed(Exception):
@@ -74,6 +79,20 @@ class Caller:
 			except urllib.error.URLError as error:
 				raise Failed("%s cannot be reached: %s" % (self.url, error.reason)) from None
 		raise Failed("%s %s was refused six times with 429 or 503" % (method, path))
+
+	def answers(self, path):
+		"""Asks once. A refusal of the caller is an answer that ends the check."""
+		request = urllib.request.Request(self.url + path)
+		request.headers = {"Authorization": "Bearer " + self.token, "User-agent": "guild-check"}
+		try:
+			with urllib.request.urlopen(request, timeout=5):
+				return True
+		except urllib.error.HTTPError as error:
+			if error.code in (401, 403, 404):
+				raise Failed("GET %s: %s" % (path, error.code)) from None
+			return False
+		except OSError:
+			return False
 
 	@contextlib.contextmanager
 	def stream(self, path):
@@ -258,17 +277,18 @@ def git(folder, *words):
 	return done.stdout.strip()
 
 
-def runner(settings):
-	program = next((path for path in settings.runner if path.exists()), None)
-	ensure(program, "build it first with `cargo build --release -p guild-runner`")
-	stand_in = settings.program == "stand-in"
-	name = "claude" if stand_in else settings.program
-	with Place(settings.person, settings.runtime) as place, tempfile.TemporaryDirectory() as folder:
-		folder = pathlib.Path(folder).resolve()
-		repository = folder / "repository"
-		repository.mkdir()
-		git(repository, "init", "--quiet", "--initial-branch", "main")
-		git(repository, "commit", "--quiet", "--allow-empty", "--message", "Begin")
+class Machine:
+	"""guild-runner on this machine with one agent and a repository, all in a folder that goes away."""
+
+	def __init__(self, settings, place, stand_in, **more):
+		self.program = next((path for path in settings.runner if path.exists()), None)
+		ensure(self.program, "build it first with `cargo build --release -p guild-runner`")
+		self.place, self.temporary = place, tempfile.TemporaryDirectory()
+		self.folder = pathlib.Path(self.temporary.name).resolve()
+		self.repository = self.folder / "repository"
+		self.repository.mkdir()
+		git(self.repository, "init", "--quiet", "--initial-branch", "main")
+		git(self.repository, "commit", "--quiet", "--allow-empty", "--message", "Begin")
 		words = lambda value: json.dumps(str(value))
 		lines = [
 			"url = " + words(settings.url),
@@ -276,71 +296,181 @@ def runner(settings):
 			# The runner gives only this command the variables that start with GUILD_.
 			'token_command = ["printenv", "%s"]' % settings.runtime_token,
 			'folder = "state"',
-			"lease_seconds = 60",
+			"lease_seconds = %d" % LEASE,
 			*(["[programs]", "claude = " + words(STAND_IN)] if stand_in else []),
 			"[[agents]]",
 			"workspace = " + words(place.id),
 			'id = "checker"',
 			'name = "Checker"',
 			"owner = " + words(place.me),
-			"program = " + words(name),
+			"program = " + words("claude" if stand_in else settings.program),
 			'repository = "repository"',
-			*(["model = " + words(settings.model)] if settings.model else []),
+			*("%s = %s" % (name, json.dumps(value)) for name, value in more.items() if value),
 		]
-		(folder / "guild-runner.toml").write_text("\n".join(lines) + "\n")
-		log = open(folder / "log", "a")
-		start = lambda: subprocess.Popen(
-			[program, "--settings", folder / "guild-runner.toml"], stdin=subprocess.DEVNULL, stdout=log, stderr=log
-		)
-		process = start()
-		try:
-			agent = registered(place, process)
-			say("the runner registered its agent")
-			steps = [["write", "made.txt", "hello"], ["say", "I am at work"], ["tool", "finish", {"summary": "Made it"}]]
-			plain = "Create the file made.txt that holds only the word hello. Then finish."
-			item = place.give(agent, json.dumps(steps) if stand_in else plain)
-			made(place, repository, item, place.wait(item, "completed", 60 if stand_in else 300))
-			ensure(place.person.call("GET", "%s/runs/%s/log" % (place.path, place.runs(item)[0]["id"]))["items"], "its log is empty")
-			say("an agent did the work on a branch of its own, and its log arrived")
-			if stand_in:
-				steps = {"first": [["write", "begun.txt", "x"], ["sleep", 600]], "again": steps}
-				item = place.give(agent, json.dumps(steps))
-				begun = time.monotonic()
-				while not list(folder.glob("state/work/%s*/begun.txt" % item)):
-					ensure(time.monotonic() - begun < 60, "the second work did not begin")
-					time.sleep(0.2)
-				process.kill()
-				process.wait()
-				process = start()
-				made(place, repository, item, place.wait(item, "completed", 90))
-				ensure(len(place.runs(item)) == 1, "the runner did not go on with the same run")
-				say("the runner was killed in the middle and went on with the same run")
-			process.send_signal(signal.SIGTERM)
-			ensure(process.wait(30) == 0, "the runner did not stop well")
-			say("it stopped when it was asked to")
-		except BaseException:
-			log.flush()
-			print((folder / "log").read_text()[-4000:], file=sys.stderr)
-			raise
-		finally:
-			process.kill()
-			process.wait()
+		(self.folder / "guild-runner.toml").write_text("\n".join(lines) + "\n")
+
+	def start(self):
+		words = [self.program, "--settings", self.folder / "guild-runner.toml"]
+		self.process = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log)
+
+	def __enter__(self):
+		self.log = open(self.folder / "log", "a")
+		self.start()
+		return self
+
+	def __exit__(self, failed, *_):
+		self.process.kill()
+		self.process.wait()
+		self.log.close()
+		if failed:
+			print((self.folder / "log").read_text()[-4000:], file=sys.stderr)
+		self.temporary.cleanup()
+
+	def agent(self):
+		for _ in range(60):
+			ensure(self.process.poll() is None, "the runner ended")
+			agents = self.place.person.call("GET", self.place.path + "/agents")["items"]
+			if agents:
+				say("the runner registered its agent")
+				return agents[0]["id"]
+			time.sleep(1)
+		raise Failed("the runner registered no agent")
+
+	def until(self, what, seconds, true):
+		begun = time.monotonic()
+		while not true():
+			ensure(self.process.poll() is None, "the runner ended")
+			ensure(time.monotonic() - begun < seconds, "%s: not in %s s" % (what, seconds))
+			time.sleep(0.2)
+
+	def has_made(self, item):
+		shown = ["git", "-C", self.repository, "show", "guild/%s:made.txt" % item]
+		return subprocess.run(shown, capture_output=True, text=True).stdout.strip() == "hello"
+
+	def made(self, item, done):
+		branch = (done["result"].get("output") or {}).get("branch")
+		ensure(branch == "guild/" + item, "the result names the branch %s" % branch)
+		ensure(self.has_made(item), "made.txt has other text")
+
+	def stop(self):
+		self.process.send_signal(signal.SIGTERM)
+		ensure(self.process.wait(30) == 0, "the runner did not stop well")
 
 
-def registered(place, process):
-	for _ in range(60):
-		ensure(process.poll() is None, "the runner ended")
-		agents = place.person.call("GET", place.path + "/agents")["items"]
-		if agents:
-			return agents[0]["id"]
-		time.sleep(1)
-	raise Failed("the runner registered no agent")
+def runner(settings):
+	stand_in = settings.program == "stand-in"
+	with Place(settings.person, settings.runtime) as place, Machine(settings, place, stand_in, model=settings.model) as machine:
+		agent = machine.agent()
+		steps = [["write", "made.txt", "hello"], ["say", "I am at work"], ["tool", "finish", {"summary": "Made it"}]]
+		plain = "Create the file made.txt that holds only the word hello. Then finish."
+		item = place.give(agent, json.dumps(steps) if stand_in else plain)
+		machine.made(item, place.wait(item, "completed", 60 if stand_in else 300))
+		ensure(place.person.call("GET", "%s/runs/%s/log" % (place.path, place.runs(item)[0]["id"]))["items"], "its log is empty")
+		say("an agent did the work on a branch of its own, and its log arrived")
+		if stand_in:
+			steps = {"first": [["write", "begun.txt", "x"], ["sleep", 600]], "again": steps}
+			item = place.give(agent, json.dumps(steps))
+			machine.until("the second work began", 60, lambda: list(machine.folder.glob("state/work/%s*/begun.txt" % item)))
+			machine.process.kill()
+			machine.process.wait()
+			machine.start()
+			machine.made(item, place.wait(item, "completed", 90))
+			ensure(len(place.runs(item)) == 1, "the runner did not go on with the same run")
+			say("the runner was killed in the middle and went on with the same run")
+		machine.stop()
+		say("it stopped when it was asked to")
 
 
-def made(place, repository, item, done):
-	branch = (done["result"].get("output") or {}).get("branch")
-	ensure(branch == "guild/" + item, "the result names the branch %s" % branch)
-	ensure(git(repository, "show", branch + ":made.txt").strip() == "hello", "made.txt has other text")
+class Database:
+	"""The connection of all replicas to MongoDB, which the operator cuts and joins."""
+
+	def __init__(self, settings, place):
+		self.settings, self.place, self.cut = settings, place, False
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *_):
+		# Whatever went wrong, the installation must not stay without its database.
+		if self.cut:
+			self.connect()
+
+	def do(self, command, plain):
+		if not command:
+			return say(plain)
+		done = subprocess.run(command, shell=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+		ensure(done.returncode == 0, "`%s` ended with %s: %s" % (command, done.returncode, done.stderr.strip()[-500:]))
+
+	def answers(self):
+		return self.place.person.answers(self.place.path)
+
+	def disconnect(self):
+		"""Returns a time from which on Guild stored nothing."""
+		self.cut = True
+		self.do(self.settings.disconnect, "NOW: cut the connection between every replica of Guild and MongoDB")
+		begun = time.monotonic()
+		while True:
+			ensure(time.monotonic() - begun < PATIENCE, "Guild still reached MongoDB after %d minutes" % (PATIENCE / 60))
+			if not self.answers():
+				gone = time.monotonic()
+				if not self.answers():
+					return gone
+			time.sleep(1)
+
+	def stay_away(self, until):
+		while time.monotonic() < until:
+			ensure(not self.answers(), "Guild reached MongoDB again before the lease ended. Were all replicas cut off?")
+			time.sleep(1)
+
+	def connect(self):
+		self.do(self.settings.reconnect, "NOW: let every replica of Guild reach MongoDB again")
+		begun = time.monotonic()
+		while not self.answers():
+			ensure(time.monotonic() - begun < PATIENCE, "Guild did not reach MongoDB after %d minutes" % (PATIENCE / 60))
+			time.sleep(1)
+		self.cut = False
+
+
+def outage(settings):
+	with Place(settings.person, settings.runtime) as place, Machine(settings, place, True, at_once=2) as machine:
+		agent, beats = machine.agent(), machine.folder / "beats"
+		at_work = lambda: beats.stat().st_size if beats.exists() else 0
+
+		def work(name, *more):
+			ready, go = (str(machine.folder / name) + end for end in ("-ready", "-go"))
+			steps = [["write", "made.txt", "hello"], *more, ["write", ready, "x"], ["wait_for_file", go]]
+			item = place.give(agent, json.dumps([*steps, ["tool", "finish", {"summary": "Made it"}]]))
+			machine.until("the agent began", 60, pathlib.Path(ready).exists)
+			return item, pathlib.Path(go)
+
+		(early, end_early), (late, end_late) = work("early"), work("late", ["beat", str(beats)])
+		before = {item: place.runs(item) for item in (early, late)}
+		say("an agent is at work on two work items, with leases of %d s" % LEASE)
+		with Database(settings, place) as database:
+			gone = database.disconnect()
+			say("Guild has lost MongoDB. Leave it like that for now")
+			end_early.touch()
+			machine.until("the agent ends its first work", 25, lambda: machine.has_made(early))
+			database.stay_away(gone + LEASE + 3)
+			seen = at_work()
+			database.stay_away(time.monotonic() + 3)
+			ensure(at_work() == seen, "the agent works on without a lease, or `GUILD_VALKEY_COPIES` is above 0")
+			say("its first work is done, and the second one stands still because the lease ended")
+			database.connect()
+			say("Guild has MongoDB again, after %d s" % (time.monotonic() - gone))
+		machine.until("the second work goes on", 60, lambda: at_work() > seen)
+		say("the second work goes on by itself")
+		end_late.touch()
+		for item in (early, late):
+			done = place.wait(item, "completed", 90)
+			same = [[(run["id"], run["fence"]) for run in runs] for runs in (before[item], place.runs(item))]
+			ensure(same[0] == same[1], "Guild took the work away, and it needed another run")
+			machine.made(item, done)
+			told = place.person.call("GET", "%s/events?limit=200&work_item_id=%s" % (place.path, item))["items"]
+			ends = [event for event in told if (event["data"].get("work_item") or {}).get("status") == "completed"]
+			ensure(len(ends) == 1, "the events say so: %s" % [event["type"] for event in ends])
+		say("both results are stored once, each on the run from before")
+		machine.stop()
 
 
 def viewer(settings):
@@ -424,7 +554,7 @@ def proxy(guild):
 
 
 def main():
-	parts = {"restart": restart, "runner": runner, "viewer": viewer, "key": key}
+	parts = {"restart": restart, "runner": runner, "viewer": viewer, "key": key, "outage": outage}
 	parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 	parser.add_argument("parts", nargs="+", choices=parts)
 	parser.add_argument("--url", default=os.environ.get("GUILD_URL"), help="the address of Guild, or GUILD_URL")
@@ -434,7 +564,11 @@ def main():
 	parser.add_argument("--model", help="for a real program")
 	parser.add_argument("--key-id", help="for `key`, the id of the agent key in NyxID")
 	parser.add_argument("--proxy-url", help="for `key`, the address of Guild's service at NyxID's proxy")
+	parser.add_argument("--disconnect", help="for `outage`, a command that cuts Guild off from MongoDB, instead of doing it by hand")
+	parser.add_argument("--reconnect", help="for `outage`, the command that undoes it")
 	settings = parser.parse_args()
+	if settings.mock and "outage" in settings.parts:
+		parser.error("a mock has no MongoDB, so there is nothing to cut")
 	process = None
 	try:
 		if settings.mock:

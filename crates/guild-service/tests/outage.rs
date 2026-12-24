@@ -2,7 +2,10 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
+use std::{
+	path::Path,
+	time::{Duration, Instant},
+};
 
 use guild_client::{
 	Held,
@@ -203,5 +206,38 @@ async fn a_silent_nyxid_costs_no_live_worker_its_run() -> Outcome {
 	assert_eq!(beat(&office, 0, &live).await?.state, RunState::Active);
 	// Its lease ran out before anybody could know that NyxID was away.
 	println!("the run without heartbeats: {}", stored(&guild, &dead).await?["run"]["state"]);
+	guild.clean().await
+}
+
+/// What an operator runs before the first production use. Here a file tells the line to MongoDB when to stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_check_for_operators_shows_that_work_goes_on() -> Outcome {
+	let (guild, line) = behind_a_line().await?;
+	let away = std::env::temp_dir().join(format!("guild-away-{}", random()));
+	let guild_program = guild.program.as_deref().unwrap_or(env!("CARGO_BIN_EXE_guild"));
+	let programs = Path::new(guild_program).parent().unwrap();
+	if !programs.join("guild-runner").exists() {
+		return Err("build the workspace first, because this test needs `guild-runner`".into());
+	}
+	let mut check = tokio::process::Command::new("python3");
+	check.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/check_deployment.py")).arg("outage");
+	check.args(["--url", &guild.url]);
+	check.arg("--disconnect").arg(format!("touch {}", away.display()));
+	check.arg("--reconnect").arg(format!("rm {}", away.display()));
+	check.env("GUILD_PROGRAMS", programs).env("GUILD_CHECK_PERSON_TOKEN", "dev-person-ann").kill_on_drop(true);
+	let ended = check.output();
+	tokio::pin!(ended);
+	let ended = loop {
+		tokio::select! {
+			ended = &mut ended => break ended?,
+			() = tokio::time::sleep(Duration::from_millis(100)) => {
+				line.hold(if away.exists() { Stall::Everything } else { Stall::Nothing });
+			}
+		}
+	};
+	let said = String::from_utf8_lossy(&ended.stdout).into_owned() + &String::from_utf8_lossy(&ended.stderr);
+	println!("{said}");
+	assert!(ended.status.success(), "the check failed");
+	assert!(guild.logged("an outage was recorded") == 1, "both replicas recorded it");
 	guild.clean().await
 }

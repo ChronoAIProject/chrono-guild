@@ -32,11 +32,11 @@ The code has what [decision 8](decisions/0008-erase-a-person.md) and [decision 1
 - The text of work is sealed in a new database. An installation from before that has to [turn it on](deployment.md#seal-the-text-of-work).
 - Pushes to a receiver outside a test, events from a real NyxID, failover and load have run only on one machine, with stand-ins.
 - On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. Neither is measured on real infrastructure.
-- Guild cannot see how many replicas its Valkey server has. A managed service that adds one during maintenance needs `GUILD_VALKEY_COPIES` at 0, so runs pause there during an outage of MongoDB. [Deployment](deployment.md#let-runs-go-on-while-mongodb-is-away) has the rule.
-- [Four checks for a deployment](check-a-deployment.md) have run only against the mock, the runner in them only with a stand-in for the agent program, and the key only with a stand-in for the proxy.
+- During an outage of MongoDB, work pauses and goes on by itself afterwards. That is how Guild is meant to run, with `GUILD_VALKEY_COPIES` at 0. Work can go on [during the outage](deployment.md#let-runs-go-on-while-mongodb-is-away) only if you know the exact number of replicas of the Valkey server at every moment, because Guild cannot see it. No test covers a failover of a managed Valkey service.
+- [Four checks for a deployment](check-a-deployment.md) have run only against the mock, the runner in them only with a stand-in for the agent program, and the key only with a stand-in for the proxy. The fifth, an outage of MongoDB, runs in our tests against two replicas on one machine.
 - After a crash of one replica, its share of leases and pushes can wait up to 20 seconds for another replica.
 - With three or more replicas, an event for the share of a crashed replica also waits until another one takes that share. A test measured 17 seconds.
 - When five commands to Valkey fail within 10 seconds, the replica stops using it for a moment. All replicas then ask NyxID again for every caller. Nobody keeps a right for longer because of it.
-- After an outage of MongoDB or NyxID, each run gets one more lease. During an outage of MongoDB, runs go on only where [`GUILD_VALKEY_COPIES`](deployment.md#let-runs-go-on-while-mongodb-is-away) is set. No test covers a failover of a managed Valkey service.
+- After an outage of MongoDB or NyxID, each run gets one more lease.
 - One replica held 1,000 open streams on a busy laptop, with a build for debugging. Half of the events arrived within 81 ms of the start of their transaction and 95 of 100 within 172 ms. The limit of a replica is not known.
 - A request is checked with NyxID before its rate limit counts. So one signed-in caller can cause as many questions to NyxID as they can send requests, with at most 64 at once for each replica.

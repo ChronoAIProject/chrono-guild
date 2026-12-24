@@ -1,6 +1,6 @@
 # 10. Keep held work going while MongoDB is away
 
-**State.** Parts 1 and 2 and the outbox of part 3 are built. Part 4 was measured and decided against. Part 2 is off until `GUILD_VALKEY_COPIES` says how many replicas the Valkey server has.
+**State.** Parts 1 and 2 and the outbox of part 3 are built. Part 4 was measured and decided against. Guild relies on part 1. While MongoDB is away, work pauses. It goes on by itself afterwards, and each result is stored once. Part 2 stays off, with `GUILD_VALKEY_COPIES` at 0. It is there for an installation that knows the exact number of replicas of its Valkey server at every moment.
 
 **Decision.** MongoDB stays the only authority. When it does not answer, Guild ends no run, starts no run and confirms no result. It can still tell a worker that its run goes on, from a copy in Valkey, and only while every replica agrees that MongoDB is away. Workers keep their results on their own side and send them again. Events come from MongoDB and are never copied to Valkey.
 

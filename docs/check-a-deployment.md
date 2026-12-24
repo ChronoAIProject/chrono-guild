@@ -67,6 +67,28 @@ The script [ties the key](../spec/workers.md#connect) to an agent. With the key 
 
 A proxy often forwards only the headers that it knows. So each [header](../spec/http.md#headers) that a worker sends is in a call that cannot succeed without it, and the script says which one is missing. Run it again after every update of the proxy. Without `--proxy-url`, the script checks only the direct way and says so.
 
+## An outage of MongoDB
+
+**All work of the installation pauses while this runs.** Use a test deployment with the settings of the real one, and tell whoever uses it.
+
+```sh
+scripts/check_deployment.py outage
+```
+
+The [runner](#the-runner) starts as above, and a small program does two work items with leases of 60 seconds.
+
+1. The script tells you to cut the connection between **every** replica of Guild and MongoDB. Take the way that your installation has, such as a firewall rule or a stopped database container. The open connections must end or go silent too. A rule that only refuses new ones changes nothing. The script notices the outage by itself.
+2. The program ends its first work item at once. Guild cannot store the result yet. After a minute the lease of the second one has ended, and the script checks that the program stands still.
+3. The script tells you to connect them again. The second work item must go on by itself. Both must get done on the run from before, and the event feed must say so once for each.
+
+It takes two minutes and the time that you need. The tokens must live that long. After a failure the script asks you to connect them again before it ends, so that nothing stays cut off.
+
+To leave both steps to the script, give it a command for each.
+
+```sh
+scripts/check_deployment.py outage --disconnect "docker pause <container>" --reconnect "docker unpause <container>"
+```
+
 ## If something fails
 
 The script says which step failed and with which answer of Guild. For the runner it also prints the end of its log.
@@ -79,4 +101,6 @@ The script says which step failed and with which answer of Guild. For the runner
 | `428` in `key` | The proxy drops the named header |
 | `401` in `key` | Directly, the key may not use Guild's service, or its owner never signed in to Guild. Through the proxy, [`identity_include_principal`](../spec/integrations/nyxid.md#claims-that-keep-an-agent-itself) is off |
 | `404` for the viewer, or they find no workspace | Their role in NyxID, and the [setting for organizations](../spec/integrations/nyxid.md#organization-membership) of the client that signed them in |
+| `Guild still reached MongoDB` or `reached MongoDB again` | At least one replica was not cut off, or its open connections went on |
+| `the agent works on without a lease` | `GUILD_VALKEY_COPIES` in the settings of Guild. It must be 0 |
 | `please archive this by hand` | The named workspace or runtime is still active |
