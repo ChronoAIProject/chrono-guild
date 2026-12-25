@@ -362,7 +362,8 @@ async fn a_missed_time_is_skipped_or_made_up_once() -> Outcome {
 		assert_eq!(alice.get_trigger(id, &made.id).await?.next_fire_at, made.next_fire_at);
 	}
 	// A little late is on time, and only those before it were missed.
-	let (cron, at) = daily(240);
+	// The schedule has whole minutes, so this is up to 60 seconds longer ago. On time ends at 300.
+	let (cron, at) = daily(120);
 	let made =
 		alice.create_trigger(id, &schedule(&office, &cron, Missed::Skip, Overlap::Skip), &random()).await?.trigger;
 	due_since(&guild, &office, &made.id, at - SignedDuration::from_hours(48)).await?;
