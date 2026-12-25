@@ -15,7 +15,14 @@ After `1.0.0`, the rules below hold for everything. Until then there are two pro
 
 **Everything else.** It can change in any draft. The changelog lists each change.
 
-Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.6`. Depend on a tag and never on a branch. Other tags that start with `v` mark releases of our own service and say nothing about the contract.
+Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.6`. Depend on a tag and never on a branch.
+
+## Releases of the service
+
+Our own service has a version of its own, and the first will be `v0.1.0`. It says nothing about the contract. A release can go into production while the contract is a draft, and the promises above hold for it too. So a product follows a draft tag, also in production.
+
+- `X-Guild-Version` in the answer of [`/readyz`](http.md#headers) begins with the draft that a service serves. It can be newer than yours.
+- Read the changelog when a new draft comes. If it breaks something that you use, move to the new form before the day that it names.
 
 ## Changes that keep v1
 

@@ -32,7 +32,7 @@ A push to `main` that changes more than documentation publishes `main-<12 hex di
 **To release to production:**
 
 1. Choose a commit of `main` whose `staging sha256:…` job in Actions was successful. Keep that run available, because the release takes the image digest from it.
-2. Push a tag on that commit that starts with `v` and has no `-draft.` in it. We suggest the date, such as `v2027.01.15`, because the contract has its own version.
+2. Push a tag on that commit that starts with `v` and has no `-draft.` in it. The first is `v0.1.0`. It [says nothing about the contract](../spec/versioning.md#releases-of-the-service), which can still be a draft.
 3. Approve the `production` job of the Release workflow. It checks the staging job and the image again, refuses a commit older than the one that runs, and then makes the same checks as staging.
 
 **To rehearse a release**, start the Release workflow by hand on a `v` tag and approve it. A draft tag will do:
