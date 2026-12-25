@@ -92,29 +92,39 @@ async fn lost_signals_are_made_up_for_without_reading_all_connections_at_once() 
 	let receiver = Receiver::start().await?;
 	let (runtime, workspaces) = connect(&guild, &receiver, 230).await?;
 	all_sent(&guild).await?;
-	guild.replicas[0].kill().await;
-	for chunk in workspaces.chunks(20) {
-		let back = chunk.iter().map(|workspace| {
-			let key = format!("{}/{runtime}", workspace.id);
-			let guild = &guild;
-			async move {
-				guild.edit("connections", &key, |doc| doc["connection"]["acknowledged"] = "0".repeat(19).into()).await
-			}
-		});
-		futures_util::future::try_join_all(back).await?;
-	}
-	let before = receiver.arrivals().len();
 	let data = guild.data().await?;
 	data.create_collection("system.profile").capped(true).size(64 << 20).await?;
-	data.run_command(doc! { "profile": 2 }).await?;
-	guild.add().await?;
-	all_sent(&guild).await?;
-	data.run_command(doc! { "profile": 0 }).await?;
-	assert!(receiver.arrivals().len() >= before + workspaces.len());
-	// The searches of the service use its search fields, and those of this test do not. A longer read goes on
-	// with `getmore`.
-	let reads = doc! { "ns": format!("{}.connections", data.name()), "planSummary": { "$regex": "IXSCAN . i\\." } };
-	let reads: Vec<Document> = data.collection("system.profile").find(reads).await?.try_collect().await?;
+	let mut reads: Vec<Document> = vec![];
+	let mut tries = 0;
+	// MongoDB leaves out of its profile what it cannot write down within 1 ms. Then the next try says more.
+	while reads.iter().filter_map(|read| read.get_i32("nreturned").ok()).sum::<i32>() < workspaces.len() as i32 {
+		tries += 1;
+		assert!(tries <= 3, "the profile is not complete: {reads:?}");
+		guild.replicas.pop().ok_or("no replica")?.kill().await;
+		for chunk in workspaces.chunks(20) {
+			let back = chunk.iter().map(|workspace| {
+				let key = format!("{}/{runtime}", workspace.id);
+				let guild = &guild;
+				async move {
+					guild
+						.edit("connections", &key, |doc| doc["connection"]["acknowledged"] = "0".repeat(19).into())
+						.await
+				}
+			});
+			futures_util::future::try_join_all(back).await?;
+		}
+		let before = receiver.arrivals().len();
+		data.run_command(doc! { "profile": 2 }).await?;
+		guild.add().await?;
+		all_sent(&guild).await?;
+		data.run_command(doc! { "profile": 0 }).await?;
+		assert!(receiver.arrivals().len() >= before + workspaces.len());
+		// The searches of the service use its search fields, and those of this test do not. A longer read goes on
+		// with `getmore`.
+		let ns = format!("{}.connections", data.name());
+		let searches = doc! { "ns": ns, "planSummary": { "$regex": "IXSCAN . i\\." } };
+		reads = data.collection("system.profile").find(searches).await?.try_collect().await?;
+	}
 	assert!(
 		reads.iter().all(|read| read.get_str("op").is_ok_and(|op| op != "getmore")),
 		"one read goes over all connections"
