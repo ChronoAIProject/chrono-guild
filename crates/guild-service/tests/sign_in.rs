@@ -34,6 +34,12 @@ struct Setup {
 	line: Line,
 }
 
+/// Alice through each replica, with a new sign-in.
+fn signed_in(nyxid: &NyxId, guild: &Guild) -> [Client; 2] {
+	let token = nyxid.person("alice");
+	[0, 1].map(|n| client(&guild.replicas[n].url, &token))
+}
+
 impl Setup {
 	async fn new() -> Outcome<Self> {
 		let nyxid = NyxId::start().await?;
@@ -42,8 +48,7 @@ impl Setup {
 		guild.add().await?;
 		guild.settings.push(("GUILD_VALKEY_URL", format!("rediss://localhost:{}", line.port)));
 		guild.add().await?;
-		let token = nyxid.person("alice");
-		let alice = [0, 1].map(|n| client(&guild.replicas[n].url, &token));
+		let alice = signed_in(&nyxid, &guild);
 		let workspace = alice[0].create_workspace(&wanted(), &random()).await?.id;
 		Ok(Self { nyxid, guild, workspace, alice, line })
 	}
@@ -192,7 +197,7 @@ async fn only_tokens_meant_for_guild_count() -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_is_shared_and_an_event_ends_it_on_both_replicas() -> Outcome {
-	let setup = Setup::new().await?;
+	let mut setup = Setup::new().await?;
 	setup.warm().await;
 	let before = setup.nyxid.questions();
 	for _ in 0..10 {
@@ -206,8 +211,9 @@ async fn a_yes_is_shared_and_an_event_ends_it_on_both_replicas() -> Outcome {
 	assert_eq!(status, StatusCode::NO_CONTENT);
 	setup.refused_after(&[0, 1], 5).await?;
 
-	// A no is never remembered.
+	// A no holds for its token alone.
 	setup.nyxid.allow("alice");
+	setup.alice = signed_in(&setup.nyxid, &setup.guild);
 	setup.warm().await;
 	setup.guild.clean().await
 }
@@ -258,7 +264,7 @@ async fn a_slow_answer_cannot_undo_a_clear() -> Outcome {
 /// The replica that gets the event has lost its way to Valkey. The other one still forgets in time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replica_without_valkey_holds_up_no_clear() -> Outcome {
-	let setup = Setup::new().await?;
+	let mut setup = Setup::new().await?;
 	setup.warm().await;
 	setup.line.set(false);
 	setup.nyxid.revoke("alice");
@@ -267,6 +273,7 @@ async fn a_replica_without_valkey_holds_up_no_clear() -> Outcome {
 	// It comes back and trusts nothing from before.
 	setup.line.set(true);
 	setup.nyxid.allow("alice");
+	setup.alice = signed_in(&setup.nyxid, &setup.guild);
 	setup.warm().await;
 	setup.guild.clean().await
 }

@@ -36,6 +36,12 @@ struct Setup {
 	line: Line,
 }
 
+/// Alice through each replica, with a new sign-in.
+fn signed_in(nyxid: &NyxId, guild: &Guild) -> [Client; 2] {
+	let token = nyxid.person("alice");
+	[0, 1].map(|n| client(&guild.replicas[n].url, &token))
+}
+
 impl Setup {
 	async fn new(port: u16) -> Outcome<Self> {
 		let valkey = OwnValkey::on(port).await?;
@@ -46,8 +52,7 @@ impl Setup {
 		guild.add().await?;
 		guild.settings.push(("GUILD_VALKEY_URL", format!("rediss://localhost:{}", line.port)));
 		guild.add().await?;
-		let token = nyxid.person("alice");
-		let alice = [0, 1].map(|n| client(&guild.replicas[n].url, &token));
+		let alice = signed_in(&nyxid, &guild);
 		let workspace = alice[0].create_workspace(&wanted(), &random()).await?.id;
 		Ok(Self { nyxid, guild, valkey, workspace, alice, line })
 	}
@@ -59,6 +64,15 @@ impl Setup {
 	/// Both replicas read once, so that both use what is remembered.
 	async fn warm(&self) {
 		assert_eq!((self.read(0).await, self.read(1).await), (Ok(()), Ok(())));
+	}
+
+	/// The same with a second sign-in. A replica remembers a no for its token, so only a token that no replica
+	/// has refused yet shows whether an old yes comes back. Returns that one.
+	async fn warm_twice(&mut self) -> [Client; 2] {
+		self.warm().await;
+		let first = std::mem::replace(&mut self.alice, signed_in(&self.nyxid, &self.guild));
+		self.warm().await;
+		first
 	}
 
 	/// Reads through each replica in turn for this long. Returns when the last read that each replica
@@ -261,8 +275,8 @@ async fn an_event_that_arrives_in_a_burst_is_still_done_within_five_seconds() ->
 /// Valkey freezes for 12 seconds and loses nothing. The event arrives while it is frozen.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_frozen_valkey_brings_no_old_yes_back() -> Outcome {
-	let setup = Setup::new(port()).await?;
-	setup.warm().await;
+	let mut setup = Setup::new(port()).await?;
+	let unused = setup.warm_twice().await;
 	setup.valkey.pause().await?;
 	setup.nyxid.revoke("alice");
 	let accepted =
@@ -271,11 +285,13 @@ async fn a_frozen_valkey_brings_no_old_yes_back() -> Outcome {
 	assert_eq!(accepted, StatusCode::NO_CONTENT);
 	let during = setup.watch(received, 11.0).await;
 	setup.valkey.resume().await?;
+	setup.alice = unused;
 	let after = setup.watch(received, 20.0).await;
 	println!("frozen Valkey: last yes during the freeze {during:?}, after it {after:?}");
 	assert_eq!((during, after), ([None, None], [None, None]), "an old yes counted after the event was received");
 	// It works again afterwards.
 	setup.nyxid.allow("alice");
+	setup.alice = signed_in(&setup.nyxid, &setup.guild);
 	setup.warm().await;
 	until("both replicas use Valkey again", 20, async || {
 		Ok((setup.metric(0, "guild_valkey_up").await? == "guild_valkey_up 1"
@@ -290,9 +306,9 @@ async fn a_frozen_valkey_brings_no_old_yes_back() -> Outcome {
 /// confirmed. The rules allow the old yes until 30 seconds after the question.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_valkey_that_comes_back_with_old_data_brings_no_old_yes_back() -> Outcome {
-	let setup = Setup::new(port()).await?;
+	let mut setup = Setup::new(port()).await?;
 	let asked = Instant::now();
-	setup.warm().await;
+	let unused = setup.warm_twice().await;
 	setup.valkey.cli(&["save"]).await?;
 	setup.nyxid.revoke("alice");
 	setup.nyxid.tell(&setup.guild.replicas[0].url, "user.disabled", json!({ "user_id": "alice" })).await?;
@@ -303,11 +319,13 @@ async fn a_valkey_that_comes_back_with_old_data_brings_no_old_yes_back() -> Outc
 	println!("before the crash: {}", setup.entries().await?);
 	setup.valkey.crash_and_start().await?;
 	println!("after the crash: {}", setup.entries().await?);
+	setup.alice = unused;
 	let last_yes = setup.watch(asked, 32.0).await;
 	println!("Valkey came back with the old yes. Seconds after the question of each replica's last yes: {last_yes:?}");
 	assert!(last_yes.iter().flatten().all(|at| *at <= 30.0), "{last_yes:?}");
 	// The empty kind of loss.
 	setup.nyxid.allow("alice");
+	setup.alice = signed_in(&setup.nyxid, &setup.guild);
 	setup.warm().await;
 	setup.nyxid.revoke("alice");
 	setup.valkey.cli(&["flushall"]).await?;

@@ -401,12 +401,13 @@ async fn what_nyxid_answers_wrongly_or_not_at_all_is_never_a_yes() -> Outcome {
 			wrong.push(format!("{what}: got {got:?}, the rules ask for {expected:?}"));
 		}
 	}
-	// Nothing of the wrong answers was remembered.
+	// A no counts against its token alone, whatever NyxID said.
 	setup.nyxid.answer_instead(Some((200, r#"{"active":true,"sub":"mallory","token_type":"access"}"#)));
 	let token = fresh();
 	assert_eq!(setup.send(0, false, &token).await?.0, 401);
 	setup.nyxid.answer_instead(None);
-	assert_eq!(setup.send(0, false, &token).await?.0, 200, "a refusal was remembered");
+	assert_eq!(setup.send(0, false, &token).await?.0, 401, "NyxID was asked again");
+	assert_eq!(setup.send(0, false, &fresh()).await?.0, 200);
 
 	// An answer that takes longer than 5 s is no answer.
 	setup.nyxid.slow(Duration::from_secs(7));

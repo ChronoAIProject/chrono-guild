@@ -125,7 +125,10 @@ async fn a_key_acts_as_its_agent_and_as_nobody_else() -> Outcome {
 	assert_eq!(refused.code(), Some(ErrorCode::Unauthenticated));
 	assert!(refused.to_string().contains("its owner must have signed in to Guild once"), "{refused}");
 	setup.nyxid.answer_instead(None);
-	stray.get_work_item(id, item.id.as_str()).await?;
+	// Guild asks again at once if NyxID says that something changed.
+	let told = json!({ "user_id": "alice" });
+	assert!(setup.nyxid.tell(&setup.guild.url, "user.sessions_revoked", told).await?.is_success());
+	until("the key counts", 10, async || Ok(stray.get_work_item(id, item.id.as_str()).await.ok())).await?;
 
 	check_records(&setup.guild).await?;
 	// Without the scope, the key gives nothing either.
