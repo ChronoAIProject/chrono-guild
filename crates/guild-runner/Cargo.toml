@@ -17,7 +17,7 @@ clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"
 guild-client = { path = "../guild-client" }
 jiff = "1"
-nyxid-client = { git = "https://github.com/ChronoAIProject/NyxID", rev = "a9d0a3d8dc6343f381bae720b0d767f375fd2b95" }
+nyxid-client = { git = "https://github.com/ChronoAIProject/NyxID", rev = "d9a89e9ed8c2f6f8718a250d1d879a2fa2bd1df3" }
 reqwest = { version = "0.12", default-features = false, features = ["http2", "rustls-tls"] }
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 serde = { version = "1", features = ["derive"] }

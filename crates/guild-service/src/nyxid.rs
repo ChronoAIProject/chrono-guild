@@ -206,9 +206,10 @@ impl NyxId {
 		self.client.counted.load(Ordering::Relaxed)
 	}
 
-	/// Whether NyxID refused the token, and not Guild's client. A client with a wrong secret can get the same
-	/// answer. A look counts for 5 seconds, so many refused tokens cost one more question in that time. If
-	/// something changed since the look, the next one finds out and ends the refusals that were remembered.
+	/// Whether NyxID refused the token, and not Guild's client. An older NyxID gives a client with a wrong
+	/// secret the same answer. A look counts for 5 seconds, so many refused tokens cost one more question in
+	/// that time. If something changed since the look, the next one finds out and ends the refusals that were
+	/// remembered.
 	async fn means_the_token(&self, asked: Instant) -> bool {
 		let mut looks = self.client.last.subscribe();
 		if looks.borrow().is_none_or(|look| !look.is_fresh() || look.asked < asked) {

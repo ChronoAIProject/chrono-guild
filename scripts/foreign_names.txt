@@ -15,6 +15,7 @@ guild_identity_events_ignored_total
 identity_include_principal
 in_progress
 introspection_client_ids
+invalid_client
 keep_run
 maxPoolSize
 model_provider
