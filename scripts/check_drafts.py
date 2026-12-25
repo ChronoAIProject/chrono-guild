@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Compares the contract in spec/ with the one of the newest draft tag, and fails if something was taken away.
+
+What spec/versioning.md calls breaking is allowed only in a draft with a higher number, and CHANGELOG.md must name
+it there. The tag has to be in this clone. `git fetch --tags` gets it.
+
+It reads openapi.json, events/ and signing/vectors.json. It sees no change in what a text promises.
+"""
+import glob, json, re, subprocess, sys
+from collections import namedtuple
+
+# What spec/versioning.md calls complete. Every other list of values and kinds can grow.
+COMPLETE = {"Role", "Priority", "ReviewPolicy", "Owner", "Party", "Assignee", "Actor", "ActorType"}
+DRAFT = r"1\.0\.0-draft\.(\d+)"
+CHANGES = "**What you must change**"
+
+LEAST = ("minLength", "minItems", "minimum")
+MOST = ("maxLength", "maxItems", "maxProperties", "maximum")
+SAME = ("format", "pattern")
+# Of these, a new one needs a rule here before the contract can use it.
+KNOWN = {*LEAST, *MOST, *SAME, "type", "enum", "const", "oneOf", "anyOf", "$ref", "items", "properties", "required"}
+KNOWN |= {"additionalProperties", "propertyNames", "title", "description", "default", "$schema", "$id", "$defs"}
+
+ANYTHING = {}
+# The field that tells the kinds of an object apart.
+TAGS = ("type", "kind", "event_type")
+
+# `name` is what the changelog has to mention.
+Break = namedtuple("Break", "place name what")
+
+
+def git(*arguments):
+	return subprocess.run(["git", *arguments], check=True, capture_output=True, text=True).stdout
+
+
+class Contract:
+	def __init__(self, names, read):
+		self.api = json.loads(read("spec/openapi.json"))
+		self.vectors = json.loads(read("spec/signing/vectors.json"))["cases"]
+		events = [name for name in names if name.startswith("spec/events/") and name.endswith(".json")]
+		self.events = {name[len("spec/events/") : -len(".json")]: json.loads(read(name)) for name in events}
+		self.version = self.api["info"]["version"]
+		self.operations = {
+			operation["operationId"]: (method.upper() + " " + path, operation)
+			for path, methods in self.api["paths"].items()
+			for method, operation in methods.items()
+		}
+
+	def draft(self):
+		number = re.fullmatch(DRAFT, self.version)
+		return int(number[1]) if number else 0
+
+
+def resolve(root, node):
+	"""The node behind a reference, and its name."""
+	name, node = None, ANYTHING if node is True else node
+	while "$ref" in node:
+		path = node["$ref"].split("/")[1:]
+		name, node = path[-1], root
+		for step in path:
+			node = node[step]
+	return name, node
+
+
+def forms(root, node):
+	"""Every form that a value can have: one of the listed values, a kind of object, or a type."""
+	name, node = resolve(root, node)
+	found = []
+	for choice in node.get("oneOf") or node.get("anyOf") or []:
+		found += forms(root, choice).items()
+	for value in node.get("enum", [node["const"]] if "const" in node else []):
+		found.append((("value", value), node))
+	if not found:
+		tags = [node.get("properties", {}).get(tag, {}).get("const") for tag in TAGS]
+		kinds = [("kind", tag) for tag in tags if tag is not None]
+		types = node.get("type", "anything")
+		found = [(form, node) for form in kinds[:1] or [("type", t) for t in ([types] if isinstance(types, str) else types)]]
+	if len(dict(found)) < len(found):
+		sys.exit("%s: scripts/check_drafts.py cannot tell two forms of it apart" % (name or json.dumps(node)[:200]))
+	return dict(found)
+
+
+class Comparison:
+	def __init__(self, old, new):
+		self.old, self.new = old, new
+		self.breaks, self.seen, self.inside = {}, set(), []
+		for name, (address, operation) in old.operations.items():
+			self.operation(name, address, operation)
+		for name in old.api["components"]["schemas"]:
+			if name not in new.api["components"]["schemas"]:
+				self.found(name, name, "is gone")
+		for name, event in old.events.items():
+			if name in new.events:
+				self.schema(name, name, event, new.events[name], event, new.events[name], sent=False)
+			else:
+				self.found("the event " + name, name, "is gone")
+		for case in old.vectors:
+			if case not in new.vectors:
+				self.found("signing/vectors.json", case["name"], "`%s` has changed or is gone" % case["name"])
+
+	def found(self, place, name, what):
+		self.breaks[Break(place, name, what)] = None
+
+	def operation(self, name, address, old):
+		if name not in self.new.operations:
+			now = [other for other, (at, _) in self.new.operations.items() if at == address]
+			return self.found(name, name, "is called `%s` now" % now[0] if now else "is gone")
+		moved, new = self.new.operations[name]
+		if moved != address:
+			self.found(name, name, "moved from `%s` to `%s`" % (address, moved))
+		for key, called in (("x-core", "the core set"), ("x-people", "the set for people")):
+			if old.get(key) and not new.get(key):
+				self.found(name, name, "is not in %s any more" % called)
+		if old.get("security") == [] != new.get("security"):
+			self.found(name, name, "needs a token now")
+
+		# Those in the path are part of the address.
+		before, after = (
+			{(p["in"], p["name"]): p for p in o.get("parameters", []) if p["in"] != "path"} for o in (old, new)
+		)
+		for key in {**before, **after}:
+			place, needed = "%s, %s `%s`" % (name, *key), after.get(key, {}).get("required")
+			if key not in after:
+				self.found(place, key[1], "is gone")
+			elif needed and not before.get(key, {}).get("required"):
+				self.found(place, key[1], "is required now")
+			if key in before and key in after:
+				self.api_schema(place, key[1], before[key]["schema"], after[key]["schema"], sent=True)
+
+		before, after = old.get("requestBody"), new.get("requestBody")
+		if after and after.get("required") and not (before and before.get("required")):
+			self.found(name, name, "needs a body now")
+		if before:
+			self.content(name, "the body", before, after or {}, sent=True)
+		for status, before in old["responses"].items():
+			if status in new["responses"]:
+				before, after = resolve(self.old.api, before)[1], resolve(self.new.api, new["responses"][status])[1]
+				self.content(name, "the answer " + status, before, after, sent=False)
+				for header in before.get("headers", {}):
+					if header not in after.get("headers", {}):
+						self.found("%s, the answer %s, header `%s`" % (name, status, header), header, "is gone")
+			# An error that no longer comes harms nobody.
+			elif int(status) < 400:
+				self.found(name, name, "does not answer %s any more" % status)
+		if "x-stream-item" in old:
+			self.api_schema(name + ", the stream", name, old["x-stream-item"], new.get("x-stream-item", {}), sent=False)
+
+	def content(self, name, part, old, new, sent):
+		for kind, before in old.get("content", {}).items():
+			after = new.get("content", {}).get(kind)
+			place = "%s, %s" % (name, part)
+			if after is None:
+				self.found(place, name, "is not `%s` any more" % kind)
+			else:
+				self.api_schema(place, name, before.get("schema", {}), after.get("schema", {}), sent)
+
+	def api_schema(self, place, name, old, new, sent):
+		self.schema(place, name, self.old.api, self.new.api, old, new, sent)
+
+	def schema(self, place, name, old_root, new_root, old, new, sent):
+		"""`sent` is whether callers write it. Otherwise they read it, and then it must not get wider either."""
+		(old_name, old), (new_name, new) = resolve(old_root, old), resolve(new_root, new)
+		if old_name and old_name == new_name:
+			place = name = old_name
+		pair = (id(old), id(new), sent)
+		if pair in self.inside or (place, *pair) in self.seen:
+			return
+		self.seen.add((place, *pair))
+		self.inside.append(pair)
+		before, after = forms(old_root, old), forms(new_root, new)
+		for form, was in before.items():
+			kind, value = form
+			if form in after:
+				if kind != "value":
+					inner = place if kind == "type" or len(before) == 1 else "%s `%s`" % (place, value)
+					self.form(inner, name, old_root, new_root, was, after[form], sent)
+			elif kind == "type":
+				self.found(place, name, "cannot be %s any more" % value)
+			elif not (sent and ("type", was.get("type", "object")) in after):
+				self.found(place, str(value), "`%s` is gone" % value)
+		for kind, value in after.keys() - before.keys():
+			if kind == "type" and not sent and ("type", "anything") not in before:
+				self.found(place, name, "can also be %s now" % value)
+			elif kind != "type" and old_name in COMPLETE:
+				self.found(place, str(value), "`%s` is new, and this list is complete" % value)
+		self.inside.pop()
+
+	def form(self, place, name, old_root, new_root, old, new, sent):
+		if unknown := new.keys() - KNOWN:
+			sys.exit("%s: teach scripts/check_drafts.py what `%s` means" % (place, min(unknown)))
+		for key in LEAST:
+			if key in new and new[key] > old.get(key, 0 if key != "minimum" else float("-inf")):
+				self.found(place, name, "has a higher `%s` now, %s" % (key, new[key]))
+		for key in MOST:
+			if key in new and new[key] < old.get(key, float("inf")):
+				self.found(place, name, "has a lower `%s` now, %s" % (key, new[key]))
+		for key in SAME:
+			if old.get(key) != new.get(key) and not (sent and key not in new):
+				self.found(place, name, "has another `%s` now" % key)
+		for key in ("items", "additionalProperties", "propertyNames"):
+			before, after = old.get(key, True), new.get(key, True)
+			if isinstance(before, dict) and isinstance(after, dict):
+				self.schema(place, name, old_root, new_root, before, after, sent)
+			elif before is not False and after is not True and before != after:
+				self.found(place, name, "allows less in `%s` now" % key)
+		before, after = old.get("properties", {}), new.get("properties", {})
+		had, needs = set(old.get("required", [])), set(new.get("required", []))
+		for field in before:
+			inner = "%s.%s" % (place, field)
+			if field not in after:
+				self.found(inner, field, "is gone")
+				continue
+			self.schema(inner, field, old_root, new_root, before[field], after[field], sent)
+			if not sent and field in had - needs:
+				self.found(inner, field, "can be absent now")
+		if sent:
+			for field in needs - had:
+				self.found("%s.%s" % (place, field), field, "is required now")
+
+
+def newest_draft():
+	numbers = [re.fullmatch("v" + DRAFT, tag) for tag in git("tag", "--list", "v1.0.0-draft.*").split()]
+	if not any(numbers):
+		sys.exit("There is no draft tag in this clone. Get it with `git fetch --tags`.")
+	return max((int(number[1]), number[0]) for number in numbers if number)[1]
+
+
+def must_change(changelog, version):
+	"""What the changelog tells callers to change for this draft. None if it does not have the draft."""
+	section = re.search(r"^## %s\n(.*?)(?=^## |\Z)" % re.escape(version), changelog, re.S | re.M)
+	if not section:
+		return None
+	return section[1].partition(CHANGES)[2].partition("\n**")[0]
+
+
+def main(tag=None):
+	tag = tag or newest_draft()
+	old = Contract(git("ls-tree", "-r", "--name-only", tag, "spec").split(), lambda name: git("show", tag + ":" + name))
+	read = lambda name: open(name, encoding="utf-8").read()
+	new = Contract(glob.glob("spec/events/*.json"), read)
+	# It meets everything in the branch, also what is new. So a rule that is missing here shows now and not later.
+	Comparison(new, new)
+	breaks = list(Comparison(old, new).breaks)
+	size = "%d operations and %d events" % (len(old.operations), len(old.events))
+	if not breaks:
+		return print("Everything in %s is still there: %s" % (tag, size))
+	for place, _, what in breaks:
+		print("%s: %s" % (place, what))
+	print()
+	if new.draft() <= old.draft():
+		sys.exit("""%s has this, and a product can be built on it. Keep the old form and add the new one beside it.
+If it has to go, raise CONTRACT_VERSION in guild-contract above %s, and say what to change in CHANGELOG.md,
+under "## 1.0.0-draft.%d" and "%s". In the core set and the set for people, the new form comes
+one draft before the old one goes. spec/versioning.md has the rules.""" % (tag, old.version, old.draft() + 1, CHANGES))
+	entry = must_change(read("CHANGELOG.md"), new.version)
+	if entry is None:
+		sys.exit("CHANGELOG.md needs the part \"## %s\" with \"%s\"." % (new.version, CHANGES))
+	unnamed = sorted({name for _, name, _ in breaks if "`%s`" % name not in entry})
+	if unnamed:
+		sys.exit("Say in CHANGELOG.md what to change on the other side, under \"## %s\" and \"%s\". It does not name %s."
+			% (new.version, CHANGES, ", ".join("`%s`" % name for name in unnamed)))
+	print("%s breaks this, and CHANGELOG.md says what to change." % new.version)
+
+
+if __name__ == "__main__":
+	main(*sys.argv[1:])

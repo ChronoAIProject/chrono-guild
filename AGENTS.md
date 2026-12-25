@@ -46,6 +46,7 @@ scripts/check.sh suites        # about 11 min for the tests once compiled
 scripts/check.sh units         # 46 s, run unit and documentation tests
 scripts/conformance.sh         # 77 s, build and call a fresh mock
 python3 scripts/check_docs.py  # under a second, check Markdown links and contract names
+python3 scripts/check_drafts.py  # under a second, find what the newest draft has and this contract lacks
 ```
 
 [check.sh](scripts/check.sh) with no arguments runs the first three parts.
@@ -150,7 +151,8 @@ Look for the crate under `crates/`. File names refer to its `src/` directory.
    Review and commit the changes to [OpenAPI](spec/openapi.json), [events](spec/events/),
    [reference](spec/reference/), and [signing vectors](spec/signing/vectors.json) with the Rust source.
 2. Describe changes callers or operators need to know in [Unreleased](CHANGELOG.md#unreleased).
-   For a breaking core change, follow [versioning](spec/versioning.md) and give migration steps.
+   For a breaking change, follow [versioning](spec/versioning.md) and give migration steps.
+   CI compares the contract with the newest draft tag and says which operation or field is missing.
 3. Use a short commit subject like `fix: reject a stale claim` or `docs: explain lease renewal`.
    Open against `main`. Say what changed, why, and what you ran.
 4. Watch [CI](.github/workflows/ci.yml). The `rust` check collects lint, the split suites, units, and conformance.

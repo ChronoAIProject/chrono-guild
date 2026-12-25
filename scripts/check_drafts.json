@@ -1,0 +1,423 @@
+{
+	"about": "A small contract, and what somebody might do to it. `change` is a merge patch (RFC 7396) for the files, and `says` is what scripts/check_drafts.py must find.",
+	"draft": {
+		"spec/openapi.json": {
+			"info": { "version": "1.0.0-draft.10" },
+			"security": [{ "token": [] }],
+			"paths": {
+				"/v1/parcels/{id}": {
+					"get": {
+						"operationId": "getParcel",
+						"parameters": [
+							{ "in": "path", "name": "id", "required": true, "schema": { "type": "string" } },
+							{ "in": "query", "name": "at", "required": true, "schema": { "type": "string", "enum": ["now"] } }
+						],
+						"responses": { "200": {}, "404": {} }
+					}
+				},
+				"/v1/parcels": {
+					"get": {
+						"operationId": "listParcels",
+						"x-core": true,
+						"parameters": [
+							{ "in": "query", "name": "limit", "schema": { "type": "integer", "minimum": 1, "maximum": 100 } },
+							{ "in": "query", "name": "state", "schema": { "$ref": "#/components/schemas/State" } }
+						],
+						"responses": {
+							"200": {
+								"content": {
+									"application/json": {
+										"schema": { "type": "array", "items": { "$ref": "#/components/schemas/Parcel" } }
+									}
+								}
+							},
+							"401": { "$ref": "#/components/responses/Problem" }
+						}
+					},
+					"post": {
+						"operationId": "sendParcel",
+						"parameters": [{ "in": "header", "name": "Idempotency-Key", "schema": { "type": "string" } }],
+						"requestBody": {
+							"content": { "application/json": { "schema": { "$ref": "#/components/schemas/SendParcel" } } },
+							"required": true
+						},
+						"responses": {
+							"201": {
+								"content": { "application/json": { "schema": { "$ref": "#/components/schemas/Parcel" } } }
+							}
+						}
+					}
+				},
+				"/v1/news": {
+					"get": {
+						"operationId": "readNews",
+						"x-people": true,
+						"x-stream-item": {
+							"type": "object",
+							"properties": { "at": { "type": "string", "format": "date-time" }, "text": { "type": "string" } }
+						},
+						"responses": { "200": { "headers": { "Next": {} } } }
+					}
+				},
+				"/v1/health": {
+					"get": { "operationId": "getHealth", "security": [], "responses": { "200": {} } }
+				}
+			},
+			"components": {
+				"responses": {
+					"Problem": {
+						"content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+					}
+				},
+				"schemas": {
+					"Problem": { "type": "object", "properties": { "code": { "type": "string" } }, "required": ["code"] },
+					"State": { "type": "string", "enum": ["packed", "sent"] },
+					"Priority": { "type": "string", "enum": ["normal", "urgent"] },
+					"Way": {
+						"oneOf": [
+							{
+								"type": "object",
+								"properties": {
+									"kind": { "type": "string", "const": "ship" },
+									"port": { "type": "string" }
+								},
+								"required": ["kind", "port"]
+							},
+							{
+								"type": "object",
+								"properties": { "kind": { "type": "string", "const": "road" } },
+								"required": ["kind"]
+							}
+						]
+					},
+					"SendParcel": {
+						"type": "object",
+						"properties": {
+							"note": { "type": "string", "maxLength": 100 },
+							"to": { "type": "string", "pattern": "^to_" },
+							"priority": { "$ref": "#/components/schemas/Priority" },
+							"tags": { "type": "array", "items": { "type": "string" }, "minItems": 0, "maxItems": 9 },
+							"extra": { "type": "object", "additionalProperties": true, "propertyNames": { "maxLength": 9 }, "maxProperties": 9 },
+							"way": { "$ref": "#/components/schemas/Way" }
+						},
+						"required": ["way"],
+						"additionalProperties": false
+					},
+					"Parcel": {
+						"type": "object",
+						"properties": {
+							"id": { "type": "string", "pattern": "^par_" },
+							"inside": { "type": "array", "items": { "$ref": "#/components/schemas/Parcel" } },
+							"note": { "type": "string" },
+							"seen": true,
+							"priority": { "$ref": "#/components/schemas/Priority" },
+							"state": { "$ref": "#/components/schemas/State" },
+							"way": { "$ref": "#/components/schemas/Way" }
+						},
+						"required": ["id", "state", "way"]
+					}
+				}
+			}
+		},
+		"spec/events/parcel.sent.json": {
+			"type": "object",
+			"properties": {
+				"type": { "const": "parcel.sent" },
+				"data": { "$ref": "#/$defs/ParcelSent" }
+			},
+			"required": ["type", "data"],
+			"$defs": {
+				"ParcelSent": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }
+			}
+		},
+		"spec/signing/vectors.json": { "cases": [{ "name": "one signature", "result": "valid" }] }
+	},
+	"cases": [
+		{
+			"name": "all that can be added",
+			"change": {
+				"spec/openapi.json": {
+					"paths": {
+						"/v1/parcels": {
+							"get": {
+								"parameters": [
+									{ "in": "query", "name": "limit", "schema": { "type": "integer", "minimum": 1, "maximum": 200 } },
+									{ "in": "query", "name": "state", "schema": { "$ref": "#/components/schemas/State" } },
+									{ "in": "query", "name": "after", "schema": { "type": "string" } }
+								]
+							},
+							"delete": { "operationId": "deleteParcels", "responses": { "204": {} } }
+						},
+						"/v1/parcels/{id}": {
+							"get": {
+								"parameters": [{ "in": "query", "name": "at", "schema": { "type": "string" } }],
+								"responses": { "404": null }
+							}
+						}
+					},
+					"components": {
+						"schemas": {
+							"State": { "enum": ["packed", "sent", "lost"] },
+							"SendParcel": {
+								"properties": {
+									"note": { "type": ["string", "null"], "maxLength": 200 },
+									"to": { "pattern": null },
+									"color": { "type": "string", "enum": ["red"] }
+								},
+								"required": []
+							},
+							"Parcel": {
+								"properties": { "color": { "type": "string" } },
+								"required": ["id", "state", "way", "note", "color"]
+							}
+						}
+					}
+				},
+				"spec/events/parcel.lost.json": { "type": "object", "properties": { "type": { "const": "parcel.lost" } } },
+				"spec/signing/vectors.json": {
+					"cases": [{ "name": "two signatures", "result": "valid" }, { "name": "one signature", "result": "valid" }]
+				}
+			},
+			"says": []
+		},
+		{
+			"name": "an operation is gone",
+			"change": { "spec/openapi.json": { "paths": { "/v1/parcels": { "get": null } } } },
+			"says": ["listParcels: is gone"]
+		},
+		{
+			"name": "an operation has another name",
+			"change": { "spec/openapi.json": { "paths": { "/v1/parcels": { "get": { "operationId": "findParcels" } } } } },
+			"says": ["listParcels: is called `findParcels` now"]
+		},
+		{
+			"name": "an operation leaves the core set, and one needs a token",
+			"change": {
+				"spec/openapi.json": {
+					"paths": {
+						"/v1/parcels": { "get": { "x-core": null } },
+						"/v1/health": { "get": { "security": null } }
+					}
+				}
+			},
+			"says": ["listParcels: is not in the core set any more", "getHealth: needs a token now"]
+		},
+		{
+			"name": "an operation has another address, answer and type of body",
+			"change": {
+				"spec/openapi.json": {
+					"paths": {
+						"/v1/parcels": { "post": null },
+						"/v2/parcels": {
+							"post": {
+								"operationId": "sendParcel",
+								"parameters": [{ "in": "header", "name": "Idempotency-Key", "schema": { "type": "string" } }],
+								"requestBody": { "content": { "text/csv": {} }, "required": true },
+								"responses": { "202": {} }
+							}
+						}
+					},
+					"components": { "schemas": { "SendParcel": null } }
+				}
+			},
+			"says": [
+				"sendParcel: moved from `POST /v1/parcels` to `POST /v2/parcels`",
+				"sendParcel, the body: is not `application/json` any more",
+				"sendParcel: does not answer 201 any more",
+				"SendParcel: is gone"
+			]
+		},
+		{
+			"name": "a stream has other events, an answer lost a header, and a call needs a body",
+			"change": {
+				"spec/openapi.json": {
+					"paths": {
+						"/v1/news": {
+							"get": {
+								"x-people": null,
+								"x-stream-item": { "properties": { "text": null, "at": { "format": "date" } } },
+								"requestBody": { "content": { "application/json": {} }, "required": true },
+								"responses": { "200": { "headers": { "Next": null } } }
+							}
+						}
+					}
+				}
+			},
+			"says": [
+				"readNews: is not in the set for people any more",
+				"readNews: needs a body now",
+				"readNews, the answer 200, header `Next`: is gone",
+				"readNews, the stream.at: has another `format` now",
+				"readNews, the stream.text: is gone"
+			]
+		},
+		{
+			"name": "a request needs more, and a parameter allows less",
+			"change": {
+				"spec/openapi.json": {
+					"paths": {
+						"/v1/parcels": {
+							"get": { "parameters": [{ "in": "query", "name": "limit", "schema": { "type": "integer", "minimum": 1, "maximum": 50 } }] },
+							"post": {
+								"parameters": [{ "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string" } }]
+							}
+						}
+					},
+					"components": {
+						"schemas": {
+							"SendParcel": {
+								"properties": {
+									"note": { "minLength": 1, "maxLength": 20 },
+									"color": { "type": "string" },
+									"tags": { "items": { "maxLength": 5 }, "minItems": 1, "maxItems": 8 },
+									"extra": { "additionalProperties": { "type": "string" }, "propertyNames": { "maxLength": 8 }, "maxProperties": 8 }
+								},
+								"required": ["way", "color"]
+							}
+						}
+					}
+				}
+			},
+			"says": [
+				"listParcels, query `limit`: has a lower `maximum` now, 50",
+				"listParcels, query `state`: is gone",
+				"sendParcel, header `Idempotency-Key`: is required now",
+				"SendParcel.note: has a higher `minLength` now, 1",
+				"SendParcel.note: has a lower `maxLength` now, 20",
+				"SendParcel.tags: has a higher `minItems` now, 1",
+				"SendParcel.tags: has a lower `maxItems` now, 8",
+				"SendParcel.tags: has a lower `maxLength` now, 5",
+				"SendParcel.extra: allows less in `additionalProperties` now",
+				"SendParcel.extra: has a lower `maxProperties` now, 8",
+				"SendParcel.extra: has a lower `maxLength` now, 8",
+				"SendParcel.color: is required now"
+			]
+		},
+		{
+			"name": "an answer has less, also in a list and in itself",
+			"change": {
+				"spec/openapi.json": {
+					"components": {
+						"schemas": {
+							"Parcel": {
+								"properties": { "id": { "pattern": "^p_" }, "note": null, "seen": { "type": "string" }, "way": { "$ref": null, "type": "string" } },
+								"required": ["id", "way"]
+							}
+						}
+					}
+				}
+			},
+			"says": [
+				"Parcel.id: has another `pattern` now",
+				"Parcel.note: is gone",
+				"Parcel.seen: cannot be anything any more",
+				"Parcel.state: can be absent now",
+				"Parcel.way: `road` is gone",
+				"Parcel.way: `ship` is gone",
+				"Parcel.way: can also be string now"
+			]
+		},
+		{
+			"name": "an answer that is null where it never was",
+			"change": {
+				"spec/openapi.json": {
+					"components": {
+						"schemas": {
+							"Parcel": {
+								"properties": {
+									"state": { "$ref": null, "anyOf": [{ "$ref": "#/components/schemas/State" }, { "type": "null" }] }
+								}
+							}
+						}
+					}
+				}
+			},
+			"says": ["Parcel.state: can also be null now"]
+		},
+		{
+			"name": "a value is gone, a complete list grows, and one kind of a union loses a field",
+			"change": {
+				"spec/openapi.json": {
+					"components": {
+						"schemas": {
+							"State": { "enum": ["packed", "on_its_way"] },
+							"Priority": { "enum": ["normal", "urgent", "low"] },
+							"Way": {
+								"oneOf": [
+									{
+										"type": "object",
+										"properties": { "kind": { "type": "string", "const": "ship" } },
+										"required": ["kind"]
+									},
+									{
+										"type": "object",
+										"properties": { "kind": { "type": "string", "const": "road" } },
+										"required": ["kind"]
+									}
+								]
+							}
+						}
+					}
+				}
+			},
+			"says": [
+				"State: `sent` is gone",
+				"Priority: `low` is new, and this list is complete",
+				"Way `ship`.port: is gone"
+			]
+		},
+		{
+			"name": "an event loses a field, and a signature is another one",
+			"change": {
+				"spec/events/parcel.sent.json": {
+					"$defs": { "ParcelSent": { "properties": { "id": null, "parcel_id": { "type": "string" } }, "required": ["parcel_id"] } }
+				},
+				"spec/signing/vectors.json": { "cases": [{ "name": "one signature", "result": "expired" }] }
+			},
+			"says": ["ParcelSent.id: is gone", "signing/vectors.json: `one signature` has changed or is gone"]
+		},
+		{
+			"name": "a type that holds itself has another name",
+			"change": {
+				"spec/openapi.json": {
+					"paths": {
+						"/v1/parcels": {
+							"get": {
+								"responses": {
+									"200": { "content": { "application/json": { "schema": { "items": { "$ref": "#/components/schemas/Box" } } } } }
+								}
+							},
+							"post": {
+								"responses": { "201": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Box" } } } } }
+							}
+						}
+					},
+					"components": {
+						"schemas": {
+							"Parcel": null,
+							"Box": {
+								"type": "object",
+								"properties": {
+									"id": { "type": "string", "pattern": "^par_" },
+									"inside": { "type": "array", "items": { "$ref": "#/components/schemas/Box" } },
+									"note": { "type": "string" },
+									"seen": true,
+									"priority": { "$ref": "#/components/schemas/Priority" },
+									"state": { "$ref": "#/components/schemas/State" },
+									"way": { "$ref": "#/components/schemas/Way" }
+								},
+								"required": ["id", "state", "way"]
+							}
+						}
+					}
+				}
+			},
+			"says": ["Parcel: is gone"]
+		},
+		{
+			"name": "an event is gone",
+			"change": { "spec/events/parcel.sent.json": null },
+			"says": ["the event parcel.sent: is gone"]
+		}
+	]
+}

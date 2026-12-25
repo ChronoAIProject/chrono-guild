@@ -218,6 +218,10 @@ jobs:
           node-version: 22
       - run: python3 scripts/check_docs.py
       - run: python3 -m unittest discover -s .github/scripts -v
+      - run: python3 -m unittest discover -s scripts -v
+      # The checkout brings no tags, and a fork may have none.
+      - run: git fetch -q --depth 1 https://github.com/ChronoAIProject/chrono-guild 'refs/tags/v1.0.0-draft.*:refs/tags/v1.0.0-draft.*'
+      - run: python3 scripts/check_drafts.py
       - run: npx --yes @redocly/cli@2.98.0 lint spec/openapi.json
 
   supply-chain:

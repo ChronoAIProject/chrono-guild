@@ -54,4 +54,12 @@ If v2 comes, v1 keeps working for at least 6 months after v2 is available. Opera
 
 ## How this is enforced
 
-The types live in `crates/guild-contract`. `scripts/check.sh` generates the files again and fails if one differs. CI runs it on every pull request. From the first stable version, CI will also compare `openapi.json` with the last release and fail on a breaking change. Until then, no program does this. Before each new draft, we compare the file with the one of the last draft, and run the last draft's conformance checks against the new Guild.
+The types live in `crates/guild-contract`. `scripts/check.sh` generates the files again and fails if one differs. CI runs it on every pull request.
+
+CI also compares the contract with the newest draft tag, with [`scripts/check_drafts.py`](../scripts/check_drafts.py). It reads `openapi.json`, the event schemas and the signing vectors, for all operations and not only for the two sets.
+
+- Additions pass. What is gone, renamed, narrower or newly required fails. So does an answer that can now be null or leave out a field that was always there, and a new value in a list that is complete.
+- Such a change passes only in a draft with a higher number, and only if the changelog names it for that draft under "What you must change".
+- From the first stable version on, it will fail in every case.
+
+The program does not see whether a text promises something else, for example another default or another order. Before each new draft, we also run the last draft's conformance checks against the new Guild.

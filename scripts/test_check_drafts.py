@@ -1,0 +1,108 @@
+"""Runs check_drafts.py in a repository of its own, on the small contracts in check_drafts.json."""
+import copy, json, pathlib, subprocess, sys, tempfile, unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+DATA = json.loads((HERE / "check_drafts.json").read_text())
+GONE = {"spec/openapi.json": {"paths": {"/v1/parcels": {"get": None}}}}
+CHANGELOG = "# Changelog\n\n## Unreleased\n\n## %s\n\nIt is new.\n\n%s\n\n- **%s**\n\n**What acts differently**\n\n- %s\n\n## 1.0.0-draft.10\n\n`listParcels`\n"
+
+
+def patched(old, patch):
+	if not isinstance(patch, dict):
+		return patch
+	old = old if isinstance(old, dict) else {}
+	new = {key: patched(old.get(key), value) for key, value in patch.items() if value is not None}
+	return {**{key: value for key, value in old.items() if key not in patch}, **new}
+
+
+class Drafts(unittest.TestCase):
+	maxDiff = None
+
+	def setUp(self):
+		folder = tempfile.TemporaryDirectory()
+		self.addCleanup(folder.cleanup)
+		self.root = pathlib.Path(folder.name)
+		self.git("init", "-q")
+		self.write(DATA["draft"])
+		self.commit("v1.0.0-draft.10")
+
+	def git(self, *arguments):
+		who = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+		subprocess.run(["git", *who, *arguments], cwd=self.root, check=True, capture_output=True)
+
+	def commit(self, *tags):
+		self.git("add", "-A")
+		self.git("commit", "-q", "--allow-empty", "-m", "a draft")
+		for tag in tags:
+			self.git("-c", "tag.gpgsign=false", "tag", tag)
+
+	def write(self, files):
+		subprocess.run(["rm", "-rf", str(self.root / "spec")], check=True)
+		for name, content in files.items():
+			(self.root / name).parent.mkdir(parents=True, exist_ok=True)
+			(self.root / name).write_text(json.dumps(content))
+
+	def change(self, *patches):
+		files = copy.deepcopy(DATA["draft"])
+		for patch in patches:
+			files = patched(files, patch)
+		self.write(files)
+
+	def check(self):
+		command = [sys.executable, str(HERE / "check_drafts.py")]
+		done = subprocess.run(command, cwd=self.root, capture_output=True, text=True)
+		self.assertNotIn("Traceback", done.stderr)
+		return done.returncode, done.stdout, done.stderr
+
+	def test_each_case(self):
+		for case in DATA["cases"]:
+			with self.subTest(case["name"]):
+				self.change(case["change"])
+				status, said, advice = self.check()
+				if case["says"]:
+					self.assertCountEqual(said.strip().splitlines(), case["says"])
+					self.assertIn("Keep the old form and add the new one beside it.", advice)
+					self.assertEqual(status, 1)
+				else:
+					self.assertEqual(said, "Everything in v1.0.0-draft.10 is still there: 5 operations and 1 events\n")
+					self.assertEqual(status, 0)
+
+	def test_a_new_draft_can_break_what_its_changelog_names(self):
+		version = {"spec/openapi.json": {"info": {"version": "1.0.0-draft.11"}}}
+		self.change(GONE, version)
+		changelog = self.root / "CHANGELOG.md"
+		title = "**What you must change**"
+		for text, status, says in [
+			("# Changelog\n\n## Unreleased\n\n`listParcels`\n", 1, 'needs the part "## 1.0.0-draft.11"'),
+			(CHANGELOG % ("1.0.0-draft.11", title, "Something else.", "`listParcels` is gone."), 1, "does not name `listParcels`"),
+			(CHANGELOG % ("1.0.0-draft.11", title, "Keep your own list, not `listParcels`.", "More."), 0, ""),
+		]:
+			changelog.write_text(text)
+			done = self.check()
+			self.assertEqual(done[0], status, done)
+			self.assertIn(says, done[2])
+
+	def test_the_newest_draft_counts_and_no_other_tag(self):
+		self.git("tag", "v1.0.0-draft.9")
+		self.change(GONE, {"spec/openapi.json": {"info": {"version": "1.0.0-draft.11"}}})
+		self.commit("v1.0.0-draft.11", "v2.0.0", "v0.1.0")
+		self.assertEqual(self.check()[:2], (0, "Everything in v1.0.0-draft.11 is still there: 4 operations and 1 events\n"))
+		self.git("tag", "-d", "v1.0.0-draft.9", "v1.0.0-draft.10", "v1.0.0-draft.11")
+		status, _, says = self.check()
+		self.assertEqual(status, 1)
+		self.assertIn("git fetch --tags", says)
+
+	def test_a_schema_that_it_cannot_read_is_no_pass(self):
+		same = {"type": "object", "properties": {"color": {"const": "red"}}}
+		for schema, why in [
+			({"not": {}}, "Parcel.new: teach scripts/check_drafts.py what `not` means"),
+			({"oneOf": [same, same]}, "scripts/check_drafts.py cannot tell two forms of it apart"),
+		]:
+			self.change({"spec/openapi.json": {"components": {"schemas": {"Parcel": {"properties": {"new": schema}}}}}})
+			status, _, says = self.check()
+			self.assertEqual(status, 1)
+			self.assertIn(why, says)
+
+
+if __name__ == "__main__":
+	unittest.main()
