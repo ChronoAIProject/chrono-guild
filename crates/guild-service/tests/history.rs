@@ -160,7 +160,7 @@ async fn a_filter_shows_an_agent_nothing_that_it_does_not_see() -> Outcome {
 		name: "Both".into(),
 		description: String::new(),
 		instructions: String::new(),
-		leader: Party::Agent(office.agents[0].id.clone()),
+		leader: Leader::Agent(office.agents[0].id.clone()),
 		members: office.agents.iter().map(|agent| Party::Agent(agent.id.clone())).collect(),
 		routing: Routing::Open,
 		max_concurrent_runs: None,

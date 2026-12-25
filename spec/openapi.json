@@ -12814,11 +12814,11 @@
                 "type": "null"
               }
             ],
-            "description": "The agent that leads it. Absent if a person does."
+            "description": "The agent that leads it. Missing only in an old department that a person led."
           },
           "person": {
             "type": "boolean",
-            "description": "A person leads it or is a member. `getDepartment` says who."
+            "description": "A person is a member. `getDepartment` says who."
           },
           "member_count": {
             "type": "integer",
@@ -13618,8 +13618,15 @@
             "description": "Guidance given to every worker in the department."
           },
           "leader": {
-            "$ref": "#/components/schemas/Party",
-            "description": "An agent. Only a department from before this rule can still have a person here."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Leader"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Missing only in an old department that a person led. It goes on without a leader until someone names one."
           },
           "members": {
             "type": "array",
@@ -13659,7 +13666,6 @@
           "name",
           "description",
           "instructions",
-          "leader",
           "members",
           "routing",
           "max_concurrent_runs",
@@ -13668,6 +13674,27 @@
           "created_at",
           "updated_at"
         ]
+      },
+      "Leader": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "agent"
+              },
+              "id": {
+                "$ref": "#/components/schemas/AgentId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          }
+        ],
+        "description": "Who leads a department. Today that is always an agent. This list can grow in v1."
       },
       "Party": {
         "oneOf": [
@@ -13888,8 +13915,8 @@
             "default": ""
           },
           "leader": {
-            "$ref": "#/components/schemas/Party",
-            "description": "An agent. People can be members."
+            "$ref": "#/components/schemas/Leader",
+            "description": "People can be members."
           },
           "members": {
             "type": "array",
@@ -13946,8 +13973,7 @@
             "maxLength": 20000
           },
           "leader": {
-            "description": "An agent. A person who leads the department already can stay.",
-            "$ref": "#/components/schemas/Party"
+            "$ref": "#/components/schemas/Leader"
           },
           "members": {
             "type": "array",

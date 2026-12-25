@@ -104,7 +104,7 @@ Two reads give a whole picture in a few calls, so a page needs no list for each 
 - **`getTeam`** has the departments, their leaders, the agents, and what each agent works on and is asked
 - **`getWorkTree`** has a goal with everything below it. Each work item says who has it, who worked on it last, what blocks it and who is asked. If an agent passed an ask on, `pass_reason` says why
 
-Both come in pages. Read until there is no `next_cursor`, and only then say that the picture is complete. Archived agents and departments are not in the team, and `person` marks a department that a person leads or is in. The tree names each agent that it mentions in `agents`, so you need no second read, also for one that is archived.
+Both come in pages. Read until there is no `next_cursor`, and only then say that the picture is complete. Archived agents and departments are not in the team, and `person` marks a department with a person in it. The tree names each agent that it mentions in `agents`, so you need no second read, also for one that is archived.
 
 To open a chat with an agent, use its `runtime_id` and `external_id`. The first says which product runs the agent, and the second is that product's own id for it.
 

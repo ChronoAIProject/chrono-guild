@@ -624,10 +624,7 @@ impl Cx<'_> {
 		reason: StopReason,
 		detail: Option<String>,
 	) -> Result<(), Fault> {
-		let mut person = self.leading_person(&doc.item).await?;
-		if person.is_none() {
-			person = self.member(&doc.item.originator).await?.filter(|m| m.active && m.role >= Role::Member);
-		}
+		let person = self.member(&doc.item.originator).await?.filter(|m| m.active && m.role >= Role::Member);
 		let to = person.map_or_else(|| self.workspace().workspace.escalation_contact.clone(), |m| m.id);
 		let mut options = vec![Choice::Reassign, Choice::Cancel];
 		if reason != StopReason::AssigneeGone {
@@ -962,9 +959,7 @@ impl Cx<'_> {
 			_ => Default::default(),
 		};
 		let mut involved: BTreeSet<String> = item.assignee.iter().map(|a| assignee_id(a).to_owned()).collect();
-		if let Some(leader) = self.leader_of(&item).await? {
-			involved.insert(party_id(&leader).to_owned());
-		}
+		involved.extend(self.leader_of(&item).await?.map(|leader| leader.to_string()));
 		let mut doc = ItemDoc {
 			item: item.into(),
 			spenders: Some(BTreeSet::new()),
@@ -1563,8 +1558,8 @@ impl Cx<'_> {
 		doc.item.assignee = assignee;
 		let moved = to.is_some();
 		if let Some(id) = &to {
-			let leader = self.department(id).await?.department.leader;
-			doc.involved.insert(party_id(&leader).to_owned());
+			let department = self.department(id).await?;
+			doc.involved.extend(department.leader().map(ToString::to_string));
 		}
 		if moved && let Some(left) = std::mem::replace(&mut doc.item.department_id, to) {
 			// It may have taken a place there.

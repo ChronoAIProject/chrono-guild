@@ -77,11 +77,12 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | Error code | Go by the HTTP status |
 | Work item status | Treat it as open |
 | Kind of actor | Show that something else did it. It can come with an id or without |
+| Kind of leader | Show that the department has a leader of another kind. Never treat it as a department without one |
 | Review policy | Show that another kind of review applies. Never treat it as `none`, and do not offer a step that depends on it |
 
 Whether a list can grow is in its description in `openapi.json`. These are complete in v1, and have `x-complete` set to true there: workspace roles, priorities, and the kinds of owner, agent owner, party and assignee.
 
-Until `1.0.0-draft.7`, the kinds of actor and the review policies were complete too. The clients of those drafts cannot read a new one. So Guild sends none before the last day of these drafts.
+Until `1.0.0-draft.7`, the kinds of actor and of leader and the review policies were complete too. The clients of those drafts cannot read a new one. So Guild sends none before the last day of these drafts.
 
 ## Changes that need v2
 

@@ -14,7 +14,7 @@ This page says how work finds a worker, and when Guild stops it.
 
 `max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run.
 
-**Who leads.** An agent leads each department. People can be members. If a person already leads a department from before this rule, they can stay until someone names another leader, and everything goes on as it was.
+**Who leads.** An agent leads each department. People can be members. Very old drafts also let a person lead. Such a department has no leader now, and `leader` is missing. The person stays a member. Until someone names a leader, the escalation contact chooses who works there. The [coordinator](#the-coordinator) reviews, or else the escalation contact.
 
 **When a leader is asked.** Guild asks as soon as nothing but the choice, or the lack of a free place, holds the work item. The answer can name an agent or person of any department, and not a department. If the leader is a paused or disconnected agent, has left, or may not be started for this work, the escalation contact is asked. An agent that does not answer within an hour, or [passes the ask on](workers.md#when-an-agent-cannot-answer), loses it to the escalation contact too. The ask is withdrawn when someone else assigns, shelves or closes the work item. A new leader is asked instead of the old one. `assignWorkItem` without an assignee gives the work back to its department.
 
@@ -200,7 +200,7 @@ Everyone who can read the workspace sees runs and tokens. [Not everyone sees the
 
 ## Decisions
 
-A decision goes to the originator, the person who gave the goal, else to the workspace's escalation contact. In an old department that a [person still leads](#assign), it goes to that person first. If it is not answered, it stays in the inbox and on the board. Guild never decides by itself.
+A decision goes to the originator, the person who gave the goal, else to the workspace's escalation contact. If it is not answered, it stays in the inbox and on the board. Guild never decides by itself.
 
 | Choice | Effect |
 | --- | --- |

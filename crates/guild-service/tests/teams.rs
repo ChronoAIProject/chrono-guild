@@ -18,6 +18,7 @@ use guild_client::{
 		work::*,
 	},
 };
+use serde_json::{Value, json};
 use support::*;
 
 async fn open(guild: &Guild, agents: usize, at_once: u32) -> Outcome<Office> {
@@ -38,7 +39,7 @@ fn team(name: &str, members: Vec<Party>) -> CreateDepartment {
 		name: name.into(),
 		description: String::new(),
 		instructions: "Cite every source".into(),
-		leader: members.iter().find(|m| matches!(m, Party::Agent(_))).unwrap_or(&members[0]).clone(),
+		leader: leads(members.iter().find(|m| matches!(m, Party::Agent(_))).unwrap()),
 		members,
 		routing: Routing::Open,
 		max_concurrent_runs: None,
@@ -59,6 +60,23 @@ fn plan(name: &str, address: &str) -> CreateProject {
 
 fn link(address: &str) -> ResourceRef {
 	serde_json::from_value(serde_json::json!({ "kind": "document", "uri": address, "name": address })).unwrap()
+}
+
+/// Sends what the client cannot say. Returns the status and the field that is wrong.
+async fn wrong(
+	guild: &Guild,
+	method: reqwest::Method,
+	place: &str,
+	revision: Revision,
+	body: &Value,
+) -> Outcome<(u16, String)> {
+	let request = reqwest::Client::new().request(method, format!("{}/v1/{place}", guild.url));
+	let request = request.bearer_auth("dev-person-alice").header("idempotency-key", random());
+	let request = request.header("content-type", "application/json").body(body.to_string());
+	let answer = request.header("if-match", format!("\"{}\"", revision.0)).send().await?;
+	let status = answer.status().as_u16();
+	let problem: Value = serde_json::from_str(&answer.text().await?)?;
+	Ok((status, problem["errors"][0]["field"].as_str().unwrap_or_default().to_owned()))
 }
 
 async fn founded(office: &Office, wanted: &CreateDepartment) -> Outcome<Department> {
@@ -173,8 +191,11 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	assert_eq!(code(office.worker(0).create_department(id, &sales, &random()).await), Some(ErrorCode::PersonRequired));
 	let watched = team("Watched", vec![agent(&office, 0), vera_id]);
 	assert_eq!(code(alice.create_department(id, &watched, &random()).await), Some(ErrorCode::InvalidRequest));
-	let by_bob = CreateDepartment { leader: bob_id.clone(), ..sales.clone() };
-	assert_eq!(code(alice.create_department(id, &by_bob, &random()).await), Some(ErrorCode::InvalidRequest));
+	let mut by_bob = json!(sales);
+	by_bob["leader"] = json!(bob_id);
+	let places = format!("workspaces/{id}/departments");
+	let by_bob = wrong(&guild, reqwest::Method::POST, &places, Revision(1), &by_bob).await?;
+	assert_eq!(by_bob, (400, "/leader".into()));
 	let sales = founded(&office, &sales).await?;
 
 	let change = |change: UpdateDepartment, revision: Revision| {
@@ -183,9 +204,11 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	};
 	let taken = UpdateDepartment { name: Some("Sales".into()), ..Default::default() };
 	assert_eq!(code(change(taken, research.revision).await), Some(ErrorCode::AlreadyExists));
-	let leads = |who: &Party| UpdateDepartment { leader: Some(who.clone()), ..Default::default() };
-	assert_eq!(code(change(leads(&bob_id), research.revision).await), Some(ErrorCode::InvalidRequest));
-	let leader = leads(&agent(&office, 0));
+	let to_bob = json!({ "leader": bob_id });
+	let place = format!("{places}/{}", research.id);
+	let to_bob = wrong(&guild, reqwest::Method::PATCH, &place, research.revision, &to_bob).await?;
+	assert_eq!(to_bob, (400, "/leader".into()));
+	let leader = UpdateDepartment { leader: Some(leads(&agent(&office, 0))), ..Default::default() };
 	let led = change(leader.clone(), research.revision).await?;
 	assert_eq!(led.members, [agent(&office, 0), agent(&office, 1), bob_id.clone()]);
 	assert_eq!(code(change(leader.clone(), research.revision).await), Some(ErrorCode::RevisionMismatch));
@@ -208,20 +231,6 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	let audit = alice.list_audit(id, &PageQuery::default()).await?.items;
 	let changed = audit.iter().find(|r| r.fields == ["leader", "members"]).ok_or("the change is not on record")?;
 	assert_eq!((changed.target.as_str(), changed.outcome), (research.id.as_str(), AuditOutcome::Allowed));
-
-	// A person who leads since before the rule can stay, also through other changes, and cannot come back.
-	let old = guild.led_by_person(&office, &sales, &bob_id).await?;
-	let sale = |change: UpdateDepartment, revision: Revision| {
-		let (alice, sales) = (alice.clone(), sales.id.clone());
-		async move { alice.update_department(id, &sales, revision, &change, &random()).await }
-	};
-	let members = Some(vec![agent(&office, 1)]);
-	let old = sale(UpdateDepartment { members, ..leads(&bob_id) }, old.revision).await?;
-	assert_eq!((&old.leader, &old.members[..]), (&bob_id, &[bob_id.clone(), agent(&office, 1)][..]));
-	let quiet = UpdateDepartment { description: Some("Quiet".into()), ..Default::default() };
-	let old = sale(quiet, old.revision).await?;
-	let new = sale(leads(&agent(&office, 1)), old.revision).await?;
-	assert_eq!(code(sale(leads(&bob_id), new.revision).await), Some(ErrorCode::InvalidRequest));
 
 	// Projects belong to everyone who works.
 	let launch = bob.create_project(id, &plan("Launch", "https://example.com/a"), &random()).await?;
@@ -248,7 +257,7 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	let events = alice.list_events(id, &query).await?.items;
 	let count = |kind: fn(&EventBody) -> bool| events.iter().filter(|event| kind(&event.body)).count();
 	assert_eq!(count(|body| matches!(body, EventBody::DepartmentCreated(_))), 2);
-	assert_eq!(count(|body| matches!(body, EventBody::DepartmentUpdated(_))), 7);
+	assert_eq!(count(|body| matches!(body, EventBody::DepartmentUpdated(_))), 3);
 	assert_eq!(count(|body| matches!(body, EventBody::ProjectCreated(_))), 1);
 	assert_eq!(count(|body| matches!(body, EventBody::ProjectUpdated(_))), 2);
 	guild.clean().await
@@ -574,7 +583,7 @@ async fn the_originator_hears_once_that_no_person_took_the_work_of_a_department(
 	let passed_on = create(&office, alice, wanted(&fresh)).await?;
 	age(&passed_on).await?;
 	let instead = UpdateDepartment {
-		leader: Some(agent(&office, 1)),
+		leader: Some(leads(&agent(&office, 1))),
 		members: Some(vec![agent(&office, 1)]),
 		..Default::default()
 	};

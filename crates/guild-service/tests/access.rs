@@ -96,7 +96,7 @@ impl Shared {
 			name: name.into(),
 			description: String::new(),
 			instructions: String::new(),
-			leader: Party::Agent(self.office.agents[0].id.clone()),
+			leader: Leader::Agent(self.office.agents[0].id.clone()),
 			members,
 			routing: Routing::Open,
 			max_concurrent_runs: None,

@@ -31,7 +31,7 @@ async fn founded(office: &Office, name: &str, leader: Party, members: Vec<Party>
 		name: name.into(),
 		description: String::new(),
 		instructions: String::new(),
-		leader,
+		leader: leads(&leader),
 		members,
 		routing: Routing::Leader,
 		max_concurrent_runs: Some(3),

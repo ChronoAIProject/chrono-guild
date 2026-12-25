@@ -28,32 +28,20 @@ impl Router {
 }
 
 impl Cx<'_> {
-	pub async fn leader_of(&mut self, item: &WorkItem) -> Result<Option<Party>, Fault> {
+	pub async fn leader_of(&mut self, item: &WorkItem) -> Result<Option<AgentId>, Fault> {
 		match &item.department_id {
-			Some(id) => Ok(Some(self.department(id).await?.department.leader)),
+			Some(id) => Ok(self.department(id).await?.leader().cloned()),
 			None => Ok(None),
 		}
 	}
 
 	pub async fn leads(&mut self, who: &Who, item: &WorkItem) -> Result<bool, Fault> {
-		let party = who.party();
-		Ok(party.is_some() && self.leader_of(item).await? == party)
-	}
-
-	/// The leader, if it is a person who can decide.
-	pub async fn leading_person(&mut self, item: &WorkItem) -> Result<Option<Member>, Fault> {
-		match self.leader_of(item).await? {
-			Some(Party::Member(id)) => Ok(self.member(&id).await?.filter(|m| m.active && m.role >= Role::Member)),
-			_ => Ok(None),
-		}
+		let Some(Party::Agent(id)) = who.party() else { return Ok(false) };
+		Ok(self.leader_of(item).await? == Some(id))
 	}
 
 	/// Whether an ask can go to this leader. Its agent must be at work, and `access` must allow to start it.
-	pub async fn can_lead(&mut self, doc: &ItemDoc, leader: &Party) -> Result<bool, Fault> {
-		let id = match leader {
-			Party::Member(id) => return Ok(self.member(id).await?.is_some_and(|m| m.active && m.role >= Role::Member)),
-			Party::Agent(id) => id,
-		};
+	pub async fn can_lead(&mut self, doc: &ItemDoc, id: &AgentId) -> Result<bool, Fault> {
 		let agent = self.agent(id).await?.agent;
 		Ok(self.is_there(&agent).await? && self.may_do(&agent, doc).await?)
 	}
@@ -73,13 +61,16 @@ impl Cx<'_> {
 			return self.tx.put(doc).await;
 		}
 		let leader = match router {
-			Router::Department(id) => self.department(&id).await?.department.leader,
-			Router::Coordinator(id) => Party::Agent(id),
+			Router::Department(id) => self.department(&id).await?.leader().cloned(),
+			Router::Coordinator(id) => Some(id),
 		};
-		let (to, escalated_from) = if self.can_lead(doc, &leader).await? {
-			(leader, None)
-		} else {
-			(Party::Member(self.workspace().workspace.escalation_contact.clone()), Some(leader))
+		let able = match &leader {
+			Some(id) => self.can_lead(doc, id).await?,
+			None => false,
+		};
+		let (to, escalated_from) = match leader.map(Party::Agent) {
+			Some(leader) if able => (leader, None),
+			leader => (Party::Member(self.workspace().workspace.escalation_contact.clone()), leader),
 		};
 		let Back { declined_reason, unclaimed } = doc.back.clone().unwrap_or_default();
 		let ask = self.put_ask(doc, to, AskBody::Routing { declined_reason, unclaimed }, escalated_from).await?;
@@ -199,11 +190,11 @@ impl Cx<'_> {
 
 	/// The department has another leader or another way to route. Whoever leads it now is asked, and sees
 	/// its open work.
-	pub async fn new_leader(&mut self, department: &Department) -> Result<(), Fault> {
-		let open = Query::default().is("department", department.id.as_str()).is("open", 1);
+	pub async fn new_leader(&mut self, department: &DepartmentDoc) -> Result<(), Fault> {
+		let open = Query::default().is("department", department.department.id.as_str()).is("open", 1);
 		for mut doc in self.tx.find::<ItemDoc>(open).await? {
 			self.withdraw_route(&mut doc).await?;
-			doc.involved.insert(party_id(&department.leader).to_owned());
+			doc.involved.extend(department.leader().map(ToString::to_string));
 			self.tx.put(&doc).await?;
 			if doc.item.status == Status::InReview && doc.item.review == ReviewPolicy::Leader {
 				self.replace_reviewer(&mut doc).await?;

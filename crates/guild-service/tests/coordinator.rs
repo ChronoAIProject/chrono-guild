@@ -55,7 +55,7 @@ async fn department(office: &Office, leader: usize, member: usize, routing: Rout
 		name: format!("Department {}", random()),
 		description: String::new(),
 		instructions: String::new(),
-		leader: agent(office, leader),
+		leader: Leader::Agent(office.agents[leader].id.clone()),
 		members: vec![agent(office, member)],
 		routing,
 		max_concurrent_runs: None,

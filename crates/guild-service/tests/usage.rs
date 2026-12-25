@@ -94,7 +94,7 @@ async fn place(guild: &Guild) -> Outcome<Place> {
 		name: "Research".into(),
 		description: String::new(),
 		instructions: String::new(),
-		leader: theirs.clone(),
+		leader: leads(&theirs),
 		members: vec![theirs],
 		routing: Routing::Leader,
 		max_concurrent_runs: None,

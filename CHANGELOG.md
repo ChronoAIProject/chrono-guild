@@ -6,7 +6,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.0.0-draft.8
 
-**You can go back** to `1.0.0-draft.5`, as from draft.7. The form of what Guild stores has not changed. An older version tells a stream that is more than 30 days behind to [read again](spec/delivery.md#deleted-events), where old progress is gone.
+**You can go back** to `1.0.0-draft.5`, as from draft.7. The form of what Guild stores has not changed. An older version tells a stream that is more than 30 days behind to [read again](spec/delivery.md#deleted-events), where old progress is gone. If a department has no leader because a person led it, name an agent before you go back.
 
 **What you must change**
 
@@ -14,6 +14,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 - **If you send very large numbers.** Every number now has a highest value in the contract, and Guild refuses more with `invalid_request`. It is 9007199254740991, which every reader of JSON keeps exactly. This holds for `input_tokens`, `output_tokens` and `spend_micros` of a report, `max_spend_micros_per_period` and `max_spend_micros_per_root` of the limits, `size_bytes` of an artifact, and `number` and `after` of a log. Sums stop at the same number
 - **If you filter by an id.** `assignee_id`, `involves_id` and `to_id` have at most 64 characters, and `cursor` of `findPersonRecords` has at most 512. No id and no cursor of Guild is longer
 - **If your worker sends the header `Prefer` with `heartbeatRun`.** Leave it out. The answer `202` and its type `Confirmation` are gone. A heartbeat gets `200` when it is stored, and `503` while the database is away. In Rust, call `Client::heartbeat_run` instead of `keep_run`, and the type `Kept` is gone. Guild gave this answer only with a setting that we recommended to leave off, and we know of no installation that used it. So nobody can lose something, and it goes without the usual draft in between. A header that you still send changes nothing. [Decision 10](docs/decisions/0010-database-outage.md#part-2-no-heartbeats-without-mongodb) says why
+- **If you read or name the leader of a department.** On the wire nothing changes for a leader that is an agent. In Rust, `leader` has a type of its own, `Leader`, with one kind today and a case `Unknown`. More kinds can come in v1. The type `member` is gone, which only a department from before draft.3 could still have. `leader` is missing there now, and the person stays a member. Until someone names an agent, [the escalation contact chooses who works there](spec/coordination.md#assign)
 
 **New**
 

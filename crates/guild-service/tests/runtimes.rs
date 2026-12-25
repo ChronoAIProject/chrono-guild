@@ -460,7 +460,7 @@ async fn a_runtime_finds_the_work_of_all_its_agents_in_one_list() -> Outcome {
 		name: "Team".into(),
 		description: String::new(),
 		instructions: String::new(),
-		leader: Party::Agent(first.clone()),
+		leader: leads(&Party::Agent(first.clone())),
 		members: agents.map(|agent| Party::Agent(agent.clone())).to_vec(),
 		routing: Routing::Open,
 		max_concurrent_runs: None,

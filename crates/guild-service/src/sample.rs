@@ -100,7 +100,7 @@ async fn company(person: &Client, team: Client, id: &WorkspaceId) -> Result<Comp
 	person.update_workspace(id, revision, &body(appoint)?, "sample-coordinator").await?;
 	let found = async |name: &str, leader: &AgentId, members: &[&AgentId]| {
 		let members: Vec<_> = members.iter().map(|&agent| Party::Agent(agent.clone())).collect();
-		let leader = Party::Agent(leader.clone());
+		let leader = Leader::Agent(leader.clone());
 		let wanted = json!({ "name": name, "leader": leader, "members": members, "routing": Routing::Leader });
 		person.create_department(id, &body(wanted)?, &format!("sample-{name}")).await.map(|made| made.id)
 	};

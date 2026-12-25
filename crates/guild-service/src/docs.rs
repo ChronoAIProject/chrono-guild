@@ -16,7 +16,7 @@ use guild_contract::{
 	trigger::*,
 	work::*,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -285,7 +285,21 @@ pub struct AgentDoc {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DepartmentDoc {
 	pub workspace_id: WorkspaceId,
+	#[serde(deserialize_with = "led_by_an_agent")]
 	pub department: Department,
+}
+
+impl DepartmentDoc {
+	pub fn leader(&self) -> Option<&AgentId> {
+		self.department.leader.as_ref()?.agent()
+	}
+}
+
+/// Before `leader` had to be an agent, a person could lead a department. Such a record has no leader now.
+fn led_by_an_agent<'de, D: Deserializer<'de>>(from: D) -> Result<Department, D::Error> {
+	let mut department = Department::deserialize(from)?;
+	department.leader = department.leader.filter(|leader| leader.agent().is_some());
+	Ok(department)
 }
 
 #[derive(Clone, Serialize, Deserialize)]

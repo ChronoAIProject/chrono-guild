@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use guild_contract::{
 	ask::*,
-	common::{Actor, UpdateLimits, UpdateWorkspaceLimits},
+	common::{Actor, Leader, UpdateLimits, UpdateWorkspaceLimits},
 	erasure::{ErasureNeed, ErasureState},
 	event::{ActorType, AskKind, CORE_EVENTS, EVENT_TYPES, Event, EventSlice, WaitKind},
 	identity::*,
@@ -418,7 +418,7 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
 		Recipient OrganizationRole;
-		WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor
+		WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor Leader
 	};
 	// A client reads the status beside an error code, and an unknown event through `Received`.
 	let otherwise = HashSet::from(["ErrorCode", "Event"]);

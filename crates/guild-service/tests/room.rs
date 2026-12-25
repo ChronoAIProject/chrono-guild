@@ -28,7 +28,7 @@ struct Place {
 	runtime: Client,
 	id: WorkspaceId,
 	runtime_id: RuntimeId,
-	leader: Party,
+	leader: Leader,
 }
 
 impl Place {
@@ -38,7 +38,7 @@ impl Place {
 			runtime: client(url, "dev-service-svc"),
 			id: office.workspace.id.clone(),
 			runtime_id: office.runtime_id.clone(),
-			leader: Party::Agent(office.agents[0].id.clone()),
+			leader: Leader::Agent(office.agents[0].id.clone()),
 		}
 	}
 

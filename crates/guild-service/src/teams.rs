@@ -272,14 +272,15 @@ impl Cx<'_> {
 		if here { Ok(()) } else { Err(Fault::field(field, "is not an active agent or member of this workspace")) }
 	}
 
-	/// The leader is always a member, and nobody is one twice. A department from before this rule can keep the
-	/// person who leads it.
-	async fn crew(&mut self, leader: &Party, members: Vec<Party>, old: Option<&Party>) -> Result<Vec<Party>, Fault> {
-		if matches!(leader, Party::Member(_)) && old != Some(leader) {
-			return Err(Fault::field("/leader/type", "must be `agent`, because an agent leads a department"));
+	/// The leader is always a member, and nobody is one twice.
+	async fn crew(&mut self, leader: Option<&Leader>, members: Vec<Party>) -> Result<Vec<Party>, Fault> {
+		let (mut seen, mut crew) = (BTreeSet::new(), vec![]);
+		if let Some(id) = leader.and_then(Leader::agent) {
+			let leader = Party::Agent(id.clone());
+			self.present(&leader, "/leader/id").await?;
+			seen.insert(id.to_string());
+			crew.push(leader);
 		}
-		self.present(leader, "/leader/id").await?;
-		let (mut seen, mut crew) = (BTreeSet::from([party_id(leader).to_owned()]), vec![leader.clone()]);
 		for (i, member) in members.into_iter().enumerate() {
 			if seen.insert(party_id(&member).to_owned()) {
 				self.present(&member, &format!("/members/{i}/id")).await?;
@@ -376,7 +377,7 @@ pub async fn create_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: CreateDepartment = cx.body()?;
 	cx.open_workspace()?;
 	cx.free_name::<DepartmentDoc>(&wanted.name, "department").await?;
-	let members = cx.crew(&wanted.leader, wanted.members, None).await?;
+	let members = cx.crew(Some(&wanted.leader), wanted.members).await?;
 	cx.room_here::<DepartmentDoc>(StopReason::DepartmentsPerWorkspace).await?;
 	let department = Department {
 		id: cx.id(),
@@ -384,7 +385,7 @@ pub async fn create_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		name: wanted.name,
 		description: wanted.description,
 		instructions: wanted.instructions,
-		leader: wanted.leader,
+		leader: Some(wanted.leader),
 		members,
 		routing: wanted.routing,
 		max_concurrent_runs: wanted.max_concurrent_runs.unwrap_or(DEFAULT_CONCURRENT_RUNS),
@@ -410,13 +411,14 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.free_name::<DepartmentDoc>(name, "department").await?;
 	}
 	if wanted.leader.is_some() || wanted.members.is_some() {
-		let leader = wanted.leader.as_ref().unwrap_or(&old.leader);
+		let leader = wanted.leader.as_ref().or(old.leader.as_ref());
 		// Someone who left since then does not stop a change of the leader alone.
 		wanted.members = Some(match wanted.members {
-			Some(members) => cx.crew(leader, members, Some(&old.leader)).await?,
+			Some(members) => cx.crew(leader, members).await?,
 			None => {
-				let mut members = cx.crew(leader, vec![], Some(&old.leader)).await?;
-				members.extend(old.members.iter().filter(|m| *m != leader).cloned());
+				let mut members = cx.crew(leader, vec![]).await?;
+				let others: Vec<Party> = old.members.iter().filter(|m| !members.contains(m)).cloned().collect();
+				members.extend(others);
 				members
 			}
 		});
@@ -435,7 +437,7 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.department_changed(&doc.department, &fields).await?;
 		cx.recheck_queue_of(id.as_str()).await?;
 		if fields.contains(&"leader") || fields.contains(&"routing") {
-			cx.new_leader(&doc.department).await?;
+			cx.new_leader(&doc).await?;
 		}
 		if fields.contains(&"limits") {
 			// Its limits also hold for whatever is below its work.

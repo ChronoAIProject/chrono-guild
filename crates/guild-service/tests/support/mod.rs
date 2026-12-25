@@ -72,6 +72,12 @@ pub fn exactly(limits: &WorkspaceLimits) -> UpdateWorkspaceLimits {
 	serde_json::from_value(change.into()).unwrap()
 }
 
+/// The agent as the leader of a department.
+pub fn leads(party: &Party) -> Leader {
+	let Party::Agent(id) = party else { panic!("{party:?} is a person") };
+	Leader::Agent(id.clone())
+}
+
 pub fn random() -> String {
 	let mut bytes = [0; 8];
 	getrandom::fill(&mut bytes).unwrap();
@@ -759,7 +765,7 @@ impl Guild {
 		self.edit("erasures", id.as_str(), |doc| doc["erasure"]["created_at"] = created.to_string().into()).await
 	}
 
-	/// Lets this person lead the department, as only one from before `leader` had to be an agent can have it.
+	/// Lets this person lead the department, as before `leader` had to be an agent.
 	pub async fn led_by_person(&self, office: &Office, department: &Department, person: &Party) -> Outcome<Department> {
 		let (workspace, id) = (&office.workspace.id, &department.id);
 		let members = department.members.iter().chain([person]).cloned().collect();

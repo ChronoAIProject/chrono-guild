@@ -37,10 +37,10 @@ pub struct TeamDepartment {
 	pub id: DepartmentId,
 	pub revision: Revision,
 	pub name: String,
-	/// The agent that leads it. Absent if a person does.
+	/// The agent that leads it. Missing only in an old department that a person led.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub leader: Option<AgentId>,
-	/// A person leads it or is a member. `getDepartment` says who.
+	/// A person is a member. `getDepartment` says who.
 	pub person: bool,
 	/// The agents and people in it, with the leader.
 	pub member_count: u32,

@@ -1701,20 +1701,20 @@ async fn a_leader_routes(kit: Arc<Kit>) -> Outcome {
 		name: "Research".into(),
 		description: String::new(),
 		instructions: String::new(),
-		leader: Party::Agent(office.agent.id.clone()),
+		leader: Leader::Agent(office.agent.id.clone()),
 		members: vec![Party::Agent(second.id.clone())],
 		routing: Routing::Leader,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
 		extensions: Default::default(),
 	};
-	let contact = Party::Member(office.workspace.escalation_contact.clone());
-	let by_person = CreateDepartment { leader: contact.clone(), ..wanted.clone() };
-	refused("a person as the leader", person.create_department(id, &by_person, &key()).await, E::InvalidRequest)?;
+	let by_other = CreateDepartment { leader: Leader::Unknown, ..wanted.clone() };
+	refused("a leader of a new kind", person.create_department(id, &by_other, &key()).await, E::InvalidRequest)?;
 	let department = person.create_department(id, &wanted, &key()).await?;
-	let to_person = UpdateDepartment { leader: Some(contact), ..Default::default() };
-	let changed = person.update_department(id, &department.id, department.revision, &to_person, &key()).await;
-	refused("a person as the new leader", changed, E::InvalidRequest)?;
+	ensure!(department.leader.as_ref() == Some(&wanted.leader), "the leader is {:?}", department.leader);
+	let to_other = UpdateDepartment { leader: Some(Leader::Unknown), ..Default::default() };
+	let changed = person.update_department(id, &department.id, department.revision, &to_other, &key()).await;
+	refused("a new leader of a new kind", changed, E::InvalidRequest)?;
 	let task = CreateWorkItem {
 		assignee: Some(Assignee::Department(department.id.clone())),
 		review: ReviewPolicy::Leader,
@@ -1774,7 +1774,7 @@ async fn a_coordinator_routes_and_reads(kit: Arc<Kit>) -> Outcome {
 		name: "Research".into(),
 		description: String::new(),
 		instructions: String::new(),
-		leader: Party::Agent(second.id.clone()),
+		leader: Leader::Agent(second.id.clone()),
 		members: vec![Party::Agent(second.id.clone())],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
@@ -1887,7 +1887,7 @@ async fn a_map_can_be_drawn(kit: Arc<Kit>) -> Outcome {
 		name: "Research".into(),
 		description: String::new(),
 		instructions: String::new(),
-		leader: Party::Agent(office.agent.id.clone()),
+		leader: Leader::Agent(office.agent.id.clone()),
 		members: vec![Party::Agent(second.id.clone())],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
@@ -2034,7 +2034,7 @@ async fn departments_and_projects(kit: Arc<Kit>) -> Outcome {
 		name: "Research".into(),
 		description: String::new(),
 		instructions: "Cite every source".into(),
-		leader: Party::Agent(office.agent.id.clone()),
+		leader: Leader::Agent(office.agent.id.clone()),
 		members: vec![Party::Agent(second.id.clone())],
 		routing: Routing::Open,
 		max_concurrent_runs: Some(1),

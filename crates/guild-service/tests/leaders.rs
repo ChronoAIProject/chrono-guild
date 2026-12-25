@@ -4,7 +4,7 @@ mod support;
 
 use guild_client::{
 	Client, Error, Held,
-	contract::{ask::*, common::*, error::ErrorCode, inbox::*, lifecycle::Status, org::*, runtime::*, work::*},
+	contract::{ask::*, common::*, error::ErrorCode, lifecycle::Status, org::*, runtime::*, work::*},
 };
 use support::*;
 
@@ -31,7 +31,7 @@ async fn led_by(office: &Office, leader: &Party, routing: Routing) -> Outcome<De
 		name: "Research".into(),
 		description: String::new(),
 		instructions: String::new(),
-		leader: leader.clone(),
+		leader: leads(leader),
 		members: (0..office.agents.len()).map(|n| agent(office, n)).collect(),
 		routing,
 		max_concurrent_runs: None,
@@ -242,7 +242,8 @@ async fn someone_can_always_answer() -> Outcome {
 	// A new leader gets what the old one left.
 	let old = asked(&office, &first).await?;
 	assert_eq!(old.to, agent(&office, 0));
-	change(&office, &research, UpdateDepartment { leader: Some(agent(&office, 1)), ..Default::default() }).await?;
+	change(&office, &research, UpdateDepartment { leader: Some(leads(&agent(&office, 1))), ..Default::default() })
+		.await?;
 	let new = asked(&office, &first).await?;
 	assert_eq!(new.to, agent(&office, 1));
 	assert_eq!(asks(&office, &first).await?[0].state, AskState::Canceled);
@@ -358,32 +359,44 @@ async fn a_leader_plans_and_steers_the_work_of_the_department() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn decisions_go_to_a_person_who_leads_an_old_department() -> Outcome {
+async fn a_department_that_a_person_led_goes_on_without_a_leader() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 2, Limits { max_attempts: Some(1), ..Default::default() }).await?;
-	let (id, alice, bob) = (&office.workspace.id, &office.person, client(&guild.url, "dev-person-bob"));
+	let (id, alice) = (&office.workspace.id, &office.person);
 	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
-	let bob_id = Party::Member(alice.put_member(id, "bob", &member).await?.id);
-	let research = led_by(&office, &agent(&office, 0), Routing::Open).await?;
-	let research = guild.led_by_person(&office, &research, &bob_id).await?;
-	let fail = async |item: &WorkItem| -> Outcome<Ask> {
-		let held = Held::from(&take(&office, 1, item).await?);
-		let release = Release { counts: true, reason: "Broken".into(), usage: None, continuation: None };
-		office.worker(1).release_run(&held, &release, &random()).await?;
-		asked(&office, item).await
-	};
-	let item = work_for(&office, &research).await?;
-	let ask = fail(&item).await?;
-	assert_eq!(ask.to, bob_id);
-	let inbox = bob.list_inbox(&InboxQuery::default()).await?.items;
-	assert!(inbox.iter().any(|entry| entry.ask_id.as_ref() == Some(&ask.id)), "{inbox:?}");
-	let go = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
-	bob.answer_ask(id, &ask.id, &AnswerAsk { answer: go, usage: None }, &random()).await?;
-	assert_eq!(read(&office, &item).await?.status, Status::Queued);
+	let bob = Party::Member(alice.put_member(id, "bob", &member).await?.id);
+	let research = led_by(&office, &agent(&office, 0), Routing::Leader).await?;
+	let research = guild.led_by_person(&office, &research, &bob).await?;
+	assert_eq!(research.leader, None);
+	assert!(research.members.contains(&bob), "{:?}", research.members);
+	assert_eq!(alice.list_departments(id, &PageQuery::default()).await?.items, std::slice::from_ref(&research));
 
-	// An agent cannot decide, so the originator does.
-	change(&office, &research, UpdateDepartment { leader: Some(agent(&office, 0)), ..Default::default() }).await?;
-	assert_eq!(fail(&work_for(&office, &research).await?).await?.to, contact(&office));
+	// The escalation contact chooses who works, and reviews.
+	let item = create(&office, |task| {
+		task.assignee = Some(Assignee::Department(research.id.clone()));
+		task.review = ReviewPolicy::Leader;
+	});
+	let item = item.await?;
+	let ask = asked(&office, &item).await?;
+	assert!(matches!(ask.body, AskBody::Routing { .. }), "{ask:?}");
+	assert_eq!((&ask.to, &ask.escalated_from), (&contact(&office), &None));
+	let to = Answer::Routing { assignee: Assignee::Agent(office.agents[1].id.clone()), note: String::new() };
+	alice.answer_ask(id, &ask.id, &AnswerAsk { answer: to, usage: None }, &random()).await?;
+	submit(&office, 1, &take(&office, 1, &item).await?).await?;
+	let ask = asked(&office, &item).await?;
+	assert!(matches!(ask.body, AskBody::Review { .. }), "{ask:?}");
+	assert_eq!((&ask.to, &ask.escalated_from), (&contact(&office), &None));
+
+	// Everything else can change without a leader. A new one gets what still waits.
+	let others = Some(vec![agent(&office, 1), bob.clone()]);
+	let quiet = UpdateDepartment { members: others.clone(), description: Some("Quiet".into()), ..Default::default() };
+	let quiet = change(&office, &research, quiet).await?;
+	assert_eq!((&quiet.leader, Some(&quiet.members)), (&None, others.as_ref()));
+	let led = UpdateDepartment { leader: Some(leads(&agent(&office, 0))), ..Default::default() };
+	let led = change(&office, &quiet, led).await?;
+	assert_eq!(led.leader, Some(leads(&agent(&office, 0))));
+	assert_eq!(led.members, [agent(&office, 0), agent(&office, 1), bob]);
+	assert_eq!(asked(&office, &item).await?.to, agent(&office, 0));
 	guild.clean().await
 }
 
@@ -420,7 +433,8 @@ async fn the_leader_reviews_unless_they_did_the_work() -> Outcome {
 	// A new leader reviews what still waits.
 	let waits = create(&office, reviewed).await?;
 	submit(&office, 1, &take(&office, 1, &waits).await?).await?;
-	change(&office, &research, UpdateDepartment { leader: Some(agent(&office, 2)), ..Default::default() }).await?;
+	change(&office, &research, UpdateDepartment { leader: Some(leads(&agent(&office, 2))), ..Default::default() })
+		.await?;
 	assert_eq!(asked(&office, &waits).await?.to, agent(&office, 2));
 	guild.clean().await
 }

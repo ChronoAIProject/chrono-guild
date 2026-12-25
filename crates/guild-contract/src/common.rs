@@ -190,6 +190,48 @@ pub enum Party {
 	Member(MemberId),
 }
 
+/// Who leads a department. Today that is always an agent.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, JsonSchema)]
+#[serde(tag = "type", content = "id", rename_all = "snake_case")]
+pub enum Leader {
+	Agent(AgentId),
+	/// Reads a kind that is newer than this build. Guild never sends it.
+	#[schemars(skip)]
+	Unknown,
+}
+
+impl Leader {
+	pub fn agent(&self) -> Option<&AgentId> {
+		match self {
+			Self::Agent(id) => Some(id),
+			Self::Unknown => None,
+		}
+	}
+}
+
+/// `#[serde(other)]` refuses a kind that comes with an `id`.
+impl<'de> Deserialize<'de> for Leader {
+	fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+		#[derive(Deserialize)]
+		struct Sent {
+			r#type: String,
+			id: Option<Value>,
+		}
+		let sent = Sent::deserialize(from)?;
+		if sent.r#type != "agent" {
+			return Ok(Self::Unknown);
+		}
+		let id = sent.id.ok_or_else(|| de::Error::missing_field("id"))?;
+		serde_json::from_value(id).map(Self::Agent).map_err(de::Error::custom)
+	}
+}
+
+impl Change<Option<Leader>> for Leader {
+	fn on(self, _: &Option<Leader>) -> Option<Leader> {
+		Some(self)
+	}
+}
+
 /// Who is responsible for a work item.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]

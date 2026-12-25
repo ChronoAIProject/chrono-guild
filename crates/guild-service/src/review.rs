@@ -115,26 +115,30 @@ impl Cx<'_> {
 	/// coordinator does it, and else the escalation contact.
 	pub async fn ask_reviewer(&mut self, doc: &mut ItemDoc, run_id: RunId) -> Result<(), Fault> {
 		let (reviewer, can) = match (doc.item.review.clone(), self.leader_of(&doc.item).await?) {
-			(ReviewPolicy::Reviewer { reviewer }, _) => (reviewer, true),
+			(ReviewPolicy::Reviewer { reviewer }, _) => (Some(reviewer), true),
 			(ReviewPolicy::Leader, Some(leader)) => {
 				let can = self.can_lead(doc, &leader).await?;
-				(leader, can)
+				(Some(Party::Agent(leader)), can)
 			}
+			(ReviewPolicy::Leader, None) => (None, false),
 			_ => return Err(Fault::Internal("the work item has no reviewer".into())),
 		};
 		let contact = Party::Member(self.workspace().workspace.escalation_contact.clone());
-		let coordinator = self.workspace().workspace.coordinator.clone().map(Party::Agent);
+		let coordinator = self.workspace().workspace.coordinator.clone();
 		let coordinator = coordinator.filter(|_| doc.item.review == ReviewPolicy::Leader);
-		let (to, escalated_from) = if can && self.may_review(doc, &reviewer).await? {
-			(reviewer, None)
-		} else if let Some(coordinator) = coordinator
-			&& coordinator != reviewer
-			&& self.can_lead(doc, &coordinator).await?
-			&& self.may_review(doc, &coordinator).await?
+		let (to, escalated_from) = if let Some(first) = reviewer.clone().filter(|_| can)
+			&& self.may_review(doc, &first).await?
 		{
-			(coordinator, Some(reviewer))
+			(first, None)
+		} else if let Some(coordinator) = coordinator
+			&& let party = Party::Agent(coordinator.clone())
+			&& reviewer.as_ref() != Some(&party)
+			&& self.can_lead(doc, &coordinator).await?
+			&& self.may_review(doc, &party).await?
+		{
+			(party, reviewer)
 		} else if self.may_review(doc, &contact).await? {
-			(contact, Some(reviewer))
+			(contact, reviewer)
 		} else {
 			return self.stop(doc, Cause::NoReviewer, StopReason::NoReviewer, None).await;
 		};

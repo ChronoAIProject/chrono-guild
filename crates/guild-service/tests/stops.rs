@@ -158,7 +158,7 @@ async fn what_a_result_starts_waits_for_the_end_of_the_stop() -> Outcome {
 		name: "Paint".into(),
 		description: String::new(),
 		instructions: String::new(),
-		leader: agent(&office, 2),
+		leader: leads(&agent(&office, 2)),
 		members: vec![agent(&office, 2), agent(&office, 3)],
 		routing: Routing::Leader,
 		max_concurrent_runs: None,

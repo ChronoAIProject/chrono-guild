@@ -111,7 +111,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 		name: text("research"),
 		description: text("looks"),
 		instructions: text("cite"),
-		leader: Party::Agent(office.agents[0].id.clone()),
+		leader: Leader::Agent(office.agents[0].id.clone()),
 		members: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: None,

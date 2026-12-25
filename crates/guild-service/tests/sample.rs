@@ -28,8 +28,8 @@ async fn the_sample_is_a_company_of_agents_at_work() -> Outcome {
 	let departments = person.list_departments(&id, &Default::default()).await?.items;
 	assert_eq!(departments.len(), 2);
 	for Department { name, leader, members, .. } in &departments {
-		let everyone = members.iter().chain([leader]);
-		assert!(everyone.clone().all(|party| matches!(party, Party::Agent(_))), "{name}: {members:?}");
+		assert!(matches!(leader, Some(Leader::Agent(_))), "{name}: {leader:?}");
+		assert!(members.iter().all(|party| matches!(party, Party::Agent(_))), "{name}: {members:?}");
 	}
 
 	let root = items.iter().find(|item| item.title == "Launch the website").ok_or("no goal")?;
