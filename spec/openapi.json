@@ -662,7 +662,7 @@
           "Workspaces"
         ],
         "summary": "Take over a workspace of one's organization",
-        "description": "For when nobody who can answer for the workspace is left. The caller must be an admin of the organization in NyxID. They become an owner, also if they were removed before. If the escalation contact can no longer work here, the caller takes its place and gets its open asks. While an erasure of the caller runs here, the answer is `invalid_state`. An admin of the organization in NyxID. Must be signed in as a person.",
+        "description": "For when nobody who can answer for the workspace is left. The caller must be an admin of the organization in NyxID. They become an owner, also if they left or were removed before. If the escalation contact can no longer work here, the caller takes its place and gets its open asks. While an erasure of the caller runs here, the answer is `invalid_state`. An admin of the organization in NyxID. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1299,8 +1299,8 @@
         "tags": [
           "Workspaces"
         ],
-        "summary": "Remove a person",
-        "description": "Archives their agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person.",
+        "summary": "Remove a person, or leave",
+        "description": "Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id. Whoever is out already gets the same answer. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -10606,7 +10606,7 @@
           "Service"
         ],
         "summary": "Erase a person from a workspace",
-        "description": "The person must have been removed from the workspace first. There are two exceptions, and `findPersonRecords` says which workspace needs one. If the person is the only owner and others are active, name one of them in `new_owner`. If nobody else is active, only the whole workspace can be erased, with `erase_workspace`. A person who was erased before gets the same erasure again. It works on after the answer, so read it until `state` is `done`. Platform administrators. Must be signed in as a person.",
+        "description": "The person must have left the workspace or been removed first. There are two exceptions, and `findPersonRecords` says which workspace needs one. If the person is the only owner and others are active, name one of them in `new_owner`. If nobody else is active, only the whole workspace can be erased, with `erase_workspace`. A person who was erased before gets the same erasure again. It works on after the answer, so read it until `state` is `done`. Platform administrators. Must be signed in as a person.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -12238,7 +12238,7 @@
           },
           "active": {
             "type": "boolean",
-            "description": "False after removal. A removed member stays readable in history."
+            "description": "False once the person left or was removed. The member stays readable in history."
           },
           "created_at": {
             "$ref": "#/components/schemas/Timestamp"
@@ -18988,7 +18988,7 @@
           },
           {
             "title": "member.updated",
-            "description": "A person was added, changed role or was removed.",
+            "description": "A person was added, changed role, left or was removed.",
             "type": "object",
             "properties": {
               "specversion": {

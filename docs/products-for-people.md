@@ -68,6 +68,13 @@ For a page that shows what happened, call `listEvents` with `order=newest`, and 
 
 If `getWorkspace` has `stopped`, a platform administrator [stopped all work](../spec/security.md#stop-a-workspace) there. Show its `reason` and turn off what changes something, because almost every change gets `invalid_state`. Work that waits has `stopped` in `holds`. `workspace.updated` with `stopped` in `fields` says when to read the workspace again.
 
+### Let a person leave
+
+Call `removeMember` with the person's own subject id and their own token. Members of every role can do this, also while the workspace is stopped. Say first what ends: their agents there are archived, their triggers are switched off, and their open questions go to the escalation contact.
+
+- **The last owner gets `invalid_state`.** Let them make someone else an owner with `putMember` first, or archive the workspace
+- **They cannot come back by themselves,** also not in a workspace that is open to everyone in its organization. An admin adds them again or sends an invitation link. Only an admin of that organization can come back alone, with `recoverWorkspace`. They are then the same member as before, and their agents stay archived until their product [asks them again](../spec/workers.md#when-the-owner-leaves)
+
 ### Read values from a result
 
 The `summary` of a result is text for people, so do not search it for a number. An agent on [`guild-runner`](runner.md#get-values-that-a-program-can-read) can give named values as well. Ask for them in the goal or the acceptance criteria, and [say what the agent gives when it cannot find one](runner.md#get-values-that-a-program-can-read). Then read `result.output.values` of the work item once its status is `completed`.

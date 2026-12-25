@@ -388,7 +388,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Take over a workspace of one's organization",
 	)
 	.person()
-	.notes("For when nobody who can answer for the workspace is left. The caller must be an admin of the organization in NyxID. They become an owner, also if they were removed before. If the escalation contact can no longer work here, the caller takes its place and gets its open asks. While an erasure of the caller runs here, the answer is `invalid_state`.")
+	.notes("For when nobody who can answer for the workspace is left. The caller must be an admin of the organization in NyxID. They become an owner, also if they left or were removed before. If the escalation contact can no longer work here, the caller takes its place and gets its open asks. While an erasure of the caller runs here, the answer is `invalid_state`.")
 	.ok(of::<Member>)
 	.errors(&[E::InvalidState]),
 	op(
@@ -464,12 +464,12 @@ pub const OPERATIONS: &[Operation] = &[
 		WORKSPACES,
 		A::Admin,
 		R::Natural,
-		"Remove a person",
+		"Remove a person, or leave",
 	)
 	.while_stopped()
 	.person()
 
-	.notes("Archives their agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. The last owner cannot be removed.")
+	.notes("Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id. Whoever is out already gets the same answer.")
 	.errors(&[E::InvalidState]),
 	op(
 		"listInvitations",
@@ -1226,7 +1226,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.errors(&[E::Unavailable]),
 	op("createErasure", Post, "/v1/admin/erasures", OPERATIONS_TAG, A::Operator, R::Key, "Erase a person from a workspace")
 		.person()
-		.notes("The person must have been removed from the workspace first. There are two exceptions, and `findPersonRecords` says which workspace needs one. If the person is the only owner and others are active, name one of them in `new_owner`. If nobody else is active, only the whole workspace can be erased, with `erase_workspace`. A person who was erased before gets the same erasure again. It works on after the answer, so read it until `state` is `done`.")
+		.notes("The person must have left the workspace or been removed first. There are two exceptions, and `findPersonRecords` says which workspace needs one. If the person is the only owner and others are active, name one of them in `new_owner`. If nobody else is active, only the whole workspace can be erased, with `erase_workspace`. A person who was erased before gets the same erasure again. It works on after the answer, so read it until `state` is `done`.")
 		.body(of::<CreateErasure>)
 		.created(of::<Erasure>)
 		.errors(&[E::InvalidState]),

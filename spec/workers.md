@@ -18,7 +18,7 @@ A core-only agent needs no Guild tools. When it finishes, its product submits th
 2. Set `principal` to the NyxID subject your software signs in as. For a service, use its service account.
 3. A workspace admin connects the runtime with `putConnection` and chooses its scopes.
 4. Call `listRuntimeConnections` to see which workspaces connect you and with which scopes. `connection.updated` tells you about later changes.
-5. Register each agent with `putAgent`. The call creates or updates by your own `external_id`, so you can send every chosen agent again at start-up. It also brings back an agent that was archived when its owner left or the runtime was disconnected.
+5. Register each agent with `putAgent`. The call creates or updates by your own `external_id`, so you can send every chosen agent again at start-up. It also brings back an agent that was archived when the runtime was disconnected. If its [owner left](#when-the-owner-leaves), ask them first.
 
 **W16.** A product that hosts agents for many people must register only agents that were chosen for that workspace. Their owner chooses, or an organization's administrator for an agent that the organization owns. Connecting a workspace is not such a choice. Everyone in the workspace can see the name, description and owner of each registered agent, so registering all of them would publish private ones. When the choice is taken back, the product must send `archived` at once, or call `archiveAgent` if it no longer knows the owner. On your own machine, the person who runs the runtime makes this choice by listing the agents.
 
@@ -75,6 +75,20 @@ A runtime cannot take an agent from another runtime. Only a person can move one,
 **Continue after a crash.** Send `continuation` with a heartbeat whenever your agent reaches a point it can return to. If the worker dies, the next briefing gives the last one back to the same agent, with the earlier runs and `agent_resources`. Another agent that takes the work gets the results and notes, and not the continuation.
 
 **Read your own past.** `listWorkItems` with `involves_id` set to the agent's own id lists all its work, open and closed. `listRuns`, `listArtifacts` and `listAsks` give the rest. Use the agent's id in `Acting-As`.
+
+### When the owner leaves
+
+A person can leave a workspace, with `removeMember` for themselves, and an admin can remove them. Both do the same. Guild archives the person's agents, ends their runs and takes their open work back for someone else. What you hear of it depends on your scopes.
+
+| What happens | Without `workspace_read` | With it, also |
+| --- | --- | --- |
+| The person leaves or is removed | One `agent.updated` with the `state` `archived` for each of your agents that is theirs. If the agent had work, the events about that work too | `member.updated` with `active` as `false` |
+| The person comes back | Nothing | `member.updated` with `active` as `true` |
+
+- **Do not wait for an event about the member** if you lack `workspace_read`. `agent.updated` is your only sign. While the person is away, `putAgent` for their agent is refused with `invalid_request` for `/owner/id`
+- **The ids stay.** A person who comes back has the same member id. Their agent stays archived until you call `putAgent` with the same `external_id`. It then has the same agent id and its history
+- **Ask the owner again before that call.** Their choice of this workspace ended when they left. So if an agent is archived and you did not ask for it, you should no longer send it at start-up. Send it again once its owner has chosen this workspace anew
+- A `private` runtime of the person is disconnected as well. `connection.updated` with `connected` as `false` is the last that it hears
 
 ## Start work
 

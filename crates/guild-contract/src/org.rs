@@ -220,7 +220,7 @@ pub struct Member {
 	/// Only for people to read. NyxID says it, unless an admin chose one. The subject id if there is none yet.
 	pub display_name: String,
 	pub role: Role,
-	/// False after removal. A removed member stays readable in history.
+	/// False once the person left or was removed. The member stays readable in history.
 	pub active: bool,
 	pub created_at: Timestamp,
 }

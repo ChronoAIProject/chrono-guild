@@ -10,7 +10,7 @@
 | `department.updated` | A department changed, including its leader, members and state. | [department.updated.json](../events/department.updated.json) |
 | `project.created` | A project was created. | [project.created.json](../events/project.created.json) |
 | `project.updated` | A project changed. | [project.updated.json](../events/project.updated.json) |
-| `member.updated` | A person was added, changed role or was removed. | [member.updated.json](../events/member.updated.json) |
+| `member.updated` | A person was added, changed role, left or was removed. | [member.updated.json](../events/member.updated.json) |
 | `agent.updated` | An agent was registered, changed, paused or archived. | [agent.updated.json](../events/agent.updated.json) |
 | `connection.updated` | A runtime was connected or disconnected, its scopes changed, or its delivery was suspended or resumed. | [connection.updated.json](../events/connection.updated.json) |
 | `work_item.created` | A work item was created. | [work_item.created.json](../events/work_item.created.json) |

@@ -496,3 +496,46 @@ async fn the_agent_keys_of_a_person_share_their_streams() -> Outcome {
 	drop(theirs);
 	setup.guild.clean().await
 }
+
+/// Leaving is for the person who is there. Nothing that acts for them can do it, whoever it says it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_that_acts_for_a_person_can_take_them_out() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, alice, robot) = (&setup.workspace.id, &setup.alice, &setup.robot);
+	let member = |name: &str, role| PutMember { display_name: name.into(), role };
+	// The runtime of this product signs in as a member, and it holds an agent of Bob.
+	for (subject, role) in [("bob", Role::Member), ("robot", Role::Member), ("eve", Role::Owner)] {
+		alice.put_member(id, subject, &member(subject, role)).await?;
+	}
+	let bob = client(&setup.guild.url, &setup.nyxid.person("bob"));
+	let wanted = json!({ "name": "Laptop", "principal": "bob", "delivery": { "type": "stream" } });
+	let laptop = bob.create_runtime(&serde_json::from_value(wanted)?, &random()).await?.runtime.id;
+	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkspaceRead];
+	alice.put_connection(id, &laptop, &PutConnection::new(scopes)).await?;
+	let agent = bob.put_agent(id, &laptop, "helper", &agent_of("bob")).await?.id;
+	let (key, key_id) = setup.nyxid.agent_key("bob");
+	bob.put_agent_key(id, &agent, &key_id).await?;
+
+	let proxied = through_proxy(&setup, &NyxId::assertion_claims("bob"));
+	let runner = client(&setup.guild.url, &setup.nyxid.access_for("runner", "bob"));
+	for (what, caller, subject) in [
+		("the agent's key", setup.with(&key).remove(0), "bob"),
+		("a service account", robot.clone(), "robot"),
+		("a runtime", robot.as_runtime(&setup.runtime.id), "robot"),
+		("an agent", robot.as_agent(&setup.agent.id), "robot"),
+		("an assertion that names the person", proxied, "bob"),
+		("the runner's sign-in", runner, "bob"),
+	] {
+		caller.get_workspace(id).await?;
+		assert_eq!(code(caller.remove_member(id, subject).await), Some(ErrorCode::PersonRequired), "{what}");
+	}
+	// Bob is there and speaks for the runtime or the agent.
+	for caller in [bob.as_runtime(&laptop), bob.as_agent(&agent)] {
+		assert_eq!(code(caller.remove_member(id, "bob").await), Some(ErrorCode::Forbidden));
+	}
+	let members = alice.list_members(id, &PageQuery::default()).await?.items;
+	assert!(members.len() == 4 && members.iter().all(|one| one.active), "{members:?}");
+	bob.remove_member(id, "bob").await?;
+	assert_eq!(code(bob.as_agent(&agent).remove_member(id, "bob").await), Some(ErrorCode::NotFound));
+	setup.guild.clean().await
+}

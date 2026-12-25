@@ -52,13 +52,13 @@ A CMA agent's log has a hard limit, so an agent that takes work for months must 
 
 What moves into the new `agt_…`, such as memory and files, is CMA's part. A first version can start it with a summary and the addresses in `resources`.
 
-**When the id stays.** An owner takes the sharing back, and later shares the same agent with the same workspace again. `putAgent` with the same id makes the agent active again, with its history. Its earlier runs stay ended, and new work arrives as new offers. If someone had set `enabled` to `false`, that stays too. Store the owner's authorization before you call `putAgent`, because an offer can follow at once.
+**When the id stays.** An owner takes the sharing back, and later shares the same agent with the same workspace again. `putAgent` with the same id makes the agent active again, with its history. Its earlier runs stay ended, and new work arrives as new offers. If someone had set `enabled` to `false`, that stays too. The same holds for an owner who left the workspace and comes back. Let them share the agent anew first. Store the owner's authorization before you call `putAgent`, because an offer can follow at once.
 
 **When CMA creates a new id.** The agent has another owner, or goes to another workspace. The owner deleted the agent and creates another one. The owner's data was erased. Never use the old id for a new agent after an erasure.
 
 **When CMA has erased the owner.** `putAgent` needs an owner who is an active member, and CMA may keep only the share id and the workspace id. `archiveAgent` needs nothing else. It ends the agent's runs and returns its open work, as `putAgent` with `archived` does. Repeat it until Guild has answered `204` or `not_found`. `204` does not say whether there was such an agent. With the runtime's own sign-in, `not_found` means that the workspace is gone or your runtime is no longer connected there. In both cases the agent was archived or deleted before.
 
-Most often there is nothing left to do. When a person leaves a workspace, Guild archives their agents there by itself. CMA cannot rely on that, because a person can end their account in CMA and stay in the workspace.
+Most often there is nothing left to do. When a person leaves a workspace or is removed, Guild [archives their agents there](../workers.md#when-the-owner-leaves) by itself. CMA cannot rely on that, because a person can end their account in CMA and stay in the workspace.
 
 Start with the share id. `putAgent` with another `external_id` registers a second agent, and the history does not follow. `moveAgent` changes the id and keeps the history, but a person must call it for each agent.
 

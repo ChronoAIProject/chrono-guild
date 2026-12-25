@@ -555,10 +555,10 @@ async fn everyone_hears_of_the_stop_and_nobody_who_made_it() -> Outcome {
 	let callers = [person("alice"), client(&guild.url, &nyxid.access_for("runner", "svc"))];
 	let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
 	let (id, alice, root) = (&office.workspace.id, &office.person, person("root"));
-	for (name, role) in [("bob", Role::Admin), ("carol", Role::Viewer)] {
+	for (name, role) in [("bob", Role::Admin), ("carol", Role::Viewer), ("erin", Role::Member)] {
 		alice.put_member(id, name, &PutMember { display_name: name.into(), role }).await?;
 	}
-	let (bob, carol) = (person("bob"), person("carol"));
+	let (bob, carol, erin) = (person("bob"), person("carol"), person("erin"));
 	assert_eq!(code(office.runtime.stop_workspace(id, &because(WHY)).await), Some(ErrorCode::PersonRequired));
 	for who in [alice, &bob, &carol] {
 		assert_eq!(code(who.stop_workspace(id, &because(WHY)).await), Some(ErrorCode::Forbidden));
@@ -606,7 +606,10 @@ async fn everyone_hears_of_the_stop_and_nobody_who_made_it() -> Outcome {
 	held_back(person("dave").accept_invitation(id, &link.invitation.id, &token, &random()).await);
 	// To take a right away is always possible.
 	alice.remove_member(id, "carol").await?;
-	assert_eq!(code(carol.get_workspace(id).await), Some(ErrorCode::NotFound));
+	erin.remove_member(id, "erin").await?;
+	for gone in [&carol, &erin] {
+		assert_eq!(code(gone.get_workspace(id).await), Some(ErrorCode::NotFound));
+	}
 
 	root.resume_workspace(id).await?;
 	assert!(!heard().await?);

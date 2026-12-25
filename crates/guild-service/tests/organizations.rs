@@ -386,6 +386,38 @@ async fn whoever_an_admin_removed_stays_out() -> Outcome {
 	setup.clean().await
 }
 
+/// Everyone in the organization can enter, and any request does it. So whoever leaves has to stay out, or their next
+/// look would bring them back.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_leaves_an_open_workspace_stays_out() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let id = &setup.workspace.id;
+	let [ann, bob, moe] = ["ann", "bob", "moe"].map(|name| setup.person(name));
+	let first = bob.get_me().await?.memberships.remove(0).member_id;
+	bob.remove_member(id, "bob").await?;
+	bob.remove_member(id, "bob").await?;
+	// Moe never came in, and does not want to.
+	setup.nyxid.set_role(ORG, "moe", Some("member"));
+	moe.remove_member(id, "moe").await?;
+	for (name, person) in [("bob", &bob), ("moe", &moe)] {
+		assert_eq!(code(person.get_workspace(id).await), Some(ErrorCode::NotFound), "{name}");
+		assert_eq!(person.get_my_workspaces().await?.workspaces, [], "{name}");
+	}
+	let members = ann.list_members(id, &PageQuery::default()).await?.items;
+	let away: Vec<_> = members.iter().filter(|one| !one.active).map(|one| &*one.subject).collect();
+	assert_eq!(away, ["bob", "moe"]);
+
+	let link = ann.create_invitation(id, &CreateInvitation { role: Role::Member }, &random()).await?;
+	let token = InvitationToken { token: link.token };
+	let back = bob.accept_invitation(id, &link.invitation.id, &token, &random()).await?;
+	assert_eq!((back.id, back.active), (first, true));
+	// Who has no role in the organization is not here, so there is nothing to leave.
+	setup.change("bob", None).await?;
+	setup.has_role("bob", None).await?;
+	assert_eq!(code(bob.remove_member(id, "bob").await), Some(ErrorCode::NotFound));
+	setup.clean().await
+}
+
 impl Setup {
 	/// Removes the person, and then erases them. Returns their old id too.
 	async fn erase(&self, name: &str) -> Outcome<(MemberId, ErasureId)> {

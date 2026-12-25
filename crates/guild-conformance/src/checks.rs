@@ -48,6 +48,7 @@ macro_rules! checks {
 checks! {
 	sign_in
 	workspaces_and_members
+	who_leaves_and_returns_is_the_same
 	a_chosen_name_stays
 	where_a_person_can_work
 	idempotency_keys
@@ -187,6 +188,14 @@ async fn workspaces_and_members(kit: Arc<Kit>) -> Outcome {
 	let added = alice.1.put_member(id, &bob.0.subject, &member).await?;
 	bob.1.get_workspace(id).await?;
 	refused("a viewer", bob.1.create_work_item(id, &task(None), &key()).await, E::Forbidden)?;
+	refused("a viewer removing an owner", bob.1.remove_member(id, &alice.0.subject).await, E::Forbidden)?;
+	for _ in 0..2 {
+		bob.1.remove_member(id, &bob.0.subject).await?;
+		refused("whoever left", bob.1.get_workspace(id).await, E::NotFound)?;
+	}
+	let back = alice.1.put_member(id, &bob.0.subject, &member).await?;
+	ensure!(back.id == added.id && back.active, "who comes back is {back:?}, and was {added:?}");
+	let added = back;
 
 	let one = PageQuery { limit: Some(1), cursor: None };
 	let page = alice.1.list_members(id, &one).await?;
@@ -217,6 +226,50 @@ async fn alice_returns(kit: Arc<Kit>, id: &WorkspaceId) -> Outcome {
 	let member = |role| PutMember { display_name: "Someone".into(), role };
 	bob.1.put_member(id, &alice.0.subject, &member(Role::Owner)).await?;
 	alice.1.put_member(id, &bob.0.subject, &member(Role::Viewer)).await?;
+	Ok(())
+}
+
+async fn who_leaves_and_returns_is_the_same(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (desk, id, runtime) = (&office.desk, &office.workspace.id, &office.desk.runtime.id);
+	let (alice, bob) = (&kit.person, &kit.other_person);
+	let owner = |name: &str| PutMember { display_name: name.into(), role: Role::Owner };
+	alice.1.put_member(id, &bob.0.subject, &owner("Second")).await?;
+	let all = alice.1.list_members(id, &first_page()).await?.items;
+	let was = all.into_iter().find(|one| one.subject == alice.0.subject).context("the owner is not listed")?;
+	refused(
+		"a runtime that takes its owner out",
+		{ desk.client.remove_member(id, &alice.0.subject).await },
+		E::PersonRequired,
+	)?;
+	let own = alice.1.as_agent(&office.agent.id).remove_member(id, &alice.0.subject).await;
+	ensure!(own.is_err(), "a person left in the name of an agent");
+	desk.caught_up(&bob.1).await?;
+	let before = desk.events()?.len();
+
+	alice.1.remove_member(id, &alice.0.subject).await?;
+	// The runtime is `private`, so it goes with its owner, and this is the last that it hears.
+	let gone =
+		|body: &EventBody| matches!(body, EventBody::ConnectionUpdated(change) if !change.connected).then_some(());
+	desk.event("the end of the connection", runtime.as_str(), 15, gone).await?;
+	let heard = desk.events()?.split_off(before);
+	let about = heard.iter().filter(|event| event.subject == office.agent.id.as_str()).map(|event| &event.body);
+	let states: Vec<_> = about
+		.map(|body| match body {
+			EventBody::AgentUpdated(change) => Some((change.state, &*change.external_id)),
+			_ => None,
+		})
+		.collect();
+	ensure!(states == [Some((AgentState::Archived, "worker"))], "of the agent, the runtime heard {heard:?}");
+	ensure!(heard.len() == 2, "the runtime heard {heard:?}");
+
+	let back = bob.1.put_member(id, &alice.0.subject, &owner(&was.display_name)).await?;
+	ensure!(back.id == was.id && back.active, "who comes back is {back:?}, and was {was:?}");
+	alice.1.put_connection(id, runtime, &PutConnection::new(vec![Scope::AgentsManage])).await?;
+	let agent = alice.1.get_agent(id, &office.agent.id, &Default::default()).await?;
+	ensure!(agent.state == AgentState::Archived, "the agent came back by itself as {:?}", agent.state);
+	let again = desk.hire("worker", &alice.0).await?;
+	ensure!(again.id == agent.id && again.state == AgentState::Active, "it came back as {again:?}");
 	Ok(())
 }
 

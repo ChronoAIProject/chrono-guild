@@ -270,3 +270,197 @@ async fn a_person_has_only_so_many_active_private_runtimes() -> Outcome {
 	assert_eq!(code(update(&own[0], state(Lifecycle::Active)).await), Some(ErrorCode::LimitReached));
 	guild.clean().await
 }
+
+fn joins(role: Role) -> PutMember {
+	PutMember { role, display_name: "Bob".into() }
+}
+
+impl Office {
+	async fn everything(&self) -> Outcome<Vec<Event>> {
+		let query = EventQuery { limit: Some(200), ..Default::default() };
+		Ok(self.person.list_events(&self.workspace.id, &query).await?.items)
+	}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_of_any_role_can_leave() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, Limits::default()).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let first = alice.put_member(id, "bob", &joins(Role::Viewer)).await?;
+	for (n, role) in [Role::Viewer, Role::Member, Role::Admin, Role::Owner].into_iter().enumerate() {
+		let [bob, there] = [n % 2, (n + 1) % 2].map(|at| client(&guild.replicas[at].url, "dev-person-bob"));
+		let came = alice.put_member(id, "bob", &joins(role)).await?;
+		assert_eq!((&came.id, came.active), (&first.id, true), "coming back made another member");
+		bob.remove_member(id, "bob").await?;
+		for bob in [&bob, &there] {
+			assert_eq!(code(bob.get_workspace(id).await), Some(ErrorCode::NotFound), "{role:?}");
+		}
+		assert!(bob.get_my_workspaces().await?.workspaces.iter().all(|one| one.id != *id));
+
+		// The answer was lost, so it comes again. That changes nothing.
+		let before = office.everything().await?.len();
+		for bob in [&bob, &there] {
+			bob.remove_member(id, "bob").await?;
+		}
+		assert_eq!(office.everything().await?.len(), before);
+		let members = alice.list_members(id, &PageQuery::default()).await?.items;
+		let left = members.into_iter().find(|one| one.id == first.id).ok_or("the record is gone")?;
+		assert_eq!((left.active, left.revision.0), (false, came.revision.0 + 1));
+		// Whoever left can do no more than a stranger.
+		assert_eq!(code(bob.remove_member(id, "alice").await), Some(ErrorCode::NotFound));
+	}
+	let audit = alice.list_audit(id, &PageQuery { limit: Some(200), cursor: None }).await?.items;
+	let left = audit.iter().filter(|r| r.operation == "removeMember" && r.fields == ["active"]);
+	let left: Vec<_> = left.map(|r| (&*r.subject, &*r.target, r.actor.clone())).collect();
+	assert_eq!(left, vec![("bob", "bob", Some(Actor::Member(first.id.clone()))); 4]);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_admin_takes_out_others() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, Limits::default()).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let [bob, carol, eve] = ["bob", "carol", "eve"].map(|name| client(&guild.url, &format!("dev-person-{name}")));
+	alice.put_member(id, "carol", &joins(Role::Viewer)).await?;
+	for role in [Role::Viewer, Role::Member] {
+		alice.put_member(id, "bob", &joins(role)).await?;
+		for other in ["alice", "carol", "eve"] {
+			assert_eq!(code(bob.remove_member(id, other).await), Some(ErrorCode::Forbidden), "{other}");
+		}
+	}
+	for other in ["alice", "bob", "eve"] {
+		assert_eq!(code(eve.remove_member(id, other).await), Some(ErrorCode::NotFound), "{other}");
+	}
+	alice.put_member(id, "bob", &joins(Role::Admin)).await?;
+	assert_eq!(code(bob.remove_member(id, "alice").await), Some(ErrorCode::Forbidden));
+	bob.remove_member(id, "carol").await?;
+	bob.remove_member(id, "carol").await?;
+	assert_eq!(code(carol.get_workspace(id).await), Some(ErrorCode::NotFound));
+
+	assert_eq!(code(alice.remove_member(id, "alice").await), Some(ErrorCode::InvalidState), "the last owner left");
+	// Of two owners who leave at the same moment, one stays.
+	for _ in 0..5 {
+		alice.put_member(id, "bob", &joins(Role::Owner)).await?;
+		let [first, second] = [("alice", 0), ("bob", 1)].map(async |(name, at)| {
+			client(&guild.replicas[at].url, &format!("dev-person-{name}")).remove_member(id, name).await
+		});
+		let left = tokio::join!(first, second);
+		let (stays, gone) = match left {
+			(Ok(()), Err(error)) if error.code() == Some(ErrorCode::InvalidState) => (&bob, "alice"),
+			(Err(error), Ok(())) if error.code() == Some(ErrorCode::InvalidState) => (alice, "bob"),
+			other => return Err(format!("both asked to leave, and got {other:?}").into()),
+		};
+		stays.put_member(id, gone, &joins(Role::Owner)).await?;
+	}
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+/// It is the same whether Bob leaves or an admin removes them. A product that cannot read the whole workspace hears
+/// only that the agent is archived.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_does_the_same_as_a_removal() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, Limits::default()).await?;
+	let (id, alice, bob) = (&office.workspace.id, &office.person, client(&guild.url, "dev-person-bob"));
+	let connect = async |name: &str, visibility, scopes| {
+		let (principal, delivery) = (Some(format!("svc-{name}")), Delivery::Stream);
+		let wanted = CreateRuntime { name: name.into(), principal, visibility: Some(visibility), delivery };
+		let maker = if name == "laptop" { &bob } else { alice };
+		let runtime = maker.create_runtime(&wanted, &random()).await?.runtime.id;
+		alice.put_connection(id, &runtime, &PutConnection::new(scopes)).await?;
+		Outcome::Ok((client(&guild.url, &format!("dev-service-svc-{name}")), runtime))
+	};
+	let hosts = vec![Scope::AgentsManage, Scope::WorkPerform];
+	let (product, hosted) = connect("product", RuntimeVisibility::Public, hosts.clone()).await?;
+	let (reader, reads) = connect("reader", RuntimeVisibility::Private, vec![Scope::WorkspaceRead]).await?;
+	let (narrow, wide) = (product.as_runtime(&hosted), reader.as_runtime(&reads));
+	let of_bob: PutAgent = serde_json::from_value(serde_json::json!({
+		"name": "Helper", "owner": { "type": "person", "id": "bob" }, "access": "workspace"
+	}))?;
+	let hire = async |name: &str| product.put_agent(id, &hosted, name, &of_bob).await;
+
+	alice.put_member(id, "bob", &joins(Role::Member)).await?;
+	let (idle, busy) = (hire("idle").await?, hire("busy").await?);
+	let mut ids = None;
+	for who in [&bob, alice] {
+		let member = alice.put_member(id, "bob", &joins(Role::Member)).await?;
+		assert_eq!(ids.get_or_insert(member.id.clone()), &member.id);
+		for (name, agent) in [("idle", &idle), ("busy", &busy)] {
+			let back = hire(name).await?;
+			assert_eq!((&back.id, back.state), (&agent.id, AgentState::Active));
+		}
+		// Bob answers for the workspace, one of Bob's agents works, and Bob has a private runtime and a schedule.
+		let contact = UpdateWorkspace { escalation_contact: Some(member.id.clone()), ..Default::default() };
+		change(&office, alice, &contact).await?;
+		let mut task = office.task(0);
+		task.assignee = Some(Assignee::Agent(busy.id.clone()));
+		let item = alice.create_work_item(id, &task, &random()).await?;
+		let worker = product.as_agent(&busy.id);
+		let held = Held::from(&worker.claim_work_item(id, &item.id, &claim(None), &random()).await?);
+		let (_, laptop) = connect("laptop", RuntimeVisibility::Private, hosts.clone()).await?;
+		let daily = serde_json::json!({
+			"name": "Daily", "source": { "type": "schedule", "cron": "0 9 * * *", "time_zone": "UTC" },
+			"template": { "title": "Daily", "goal": "Look", "assignee": { "type": "member", "id": member.id } }
+		});
+		let trigger = bob.create_trigger(id, &serde_json::from_value(daily)?, &random()).await?.trigger;
+
+		let since = alice.get_team(id, &Default::default()).await?.as_of;
+		who.remove_member(id, "bob").await?;
+		assert_eq!(
+			worker.heartbeat_run(&held, &Heartbeat::default()).await.unwrap_err().code(),
+			Some(ErrorCode::StaleFence)
+		);
+		let left = alice.get_work_item(id, item.id.as_str()).await?;
+		assert_eq!((left.status, &left.assignee), (Status::Waiting, &None));
+		assert_eq!(alice.get_workspace(id).await?.escalation_contact, office.workspace.escalation_contact);
+		assert!(!alice.get_trigger(id, &trigger.id).await?.enabled);
+		let connected = alice.list_connections(id, &PageQuery::default()).await?.items;
+		assert!(connected.iter().all(|one| one.runtime_id != laptop), "the private runtime is still connected");
+
+		let after = EventQuery { after: Some(since), limit: Some(200), ..Default::default() };
+		let heard = narrow.list_events(id, &after).await?.items;
+		let about = |events: &[Event], agent: &Agent| -> Vec<EventBody> {
+			events.iter().filter(|event| event.subject == agent.id.as_str()).map(|event| event.body.clone()).collect()
+		};
+		let archived = |events: &[EventBody]| match events {
+			[EventBody::AgentUpdated(change)] => (change.state == AgentState::Archived
+				&& change.change.fields == ["state"])
+			.then(|| change.external_id.clone()),
+			_ => None,
+		};
+		assert_eq!(archived(&about(&heard, &idle)).as_deref(), Some("idle"), "{heard:?}");
+		assert_eq!(archived(&about(&heard, &busy)).as_deref(), Some("busy"), "{heard:?}");
+		// The rest is about the work that its agent had.
+		let others: Vec<_> = heard
+			.iter()
+			.filter(|event| ![&idle, &busy].iter().any(|agent| event.subject == agent.id.as_str()))
+			.collect();
+		assert!(
+			others.iter().all(|event| event.subject == item.id.as_str() || event.subject == held.run_id.as_str()),
+			"{others:?}"
+		);
+
+		let all = wide.list_events(id, &after).await?.items;
+		let gone = all.iter().filter_map(|event| match &event.body {
+			EventBody::MemberUpdated(change) => Some((change.change.id.clone(), change.active)),
+			_ => None,
+		});
+		assert_eq!(gone.collect::<Vec<_>>(), [(member.id.clone(), false)]);
+		assert_eq!(code(hire("idle").await), Some(ErrorCode::InvalidRequest), "its owner is away");
+
+		// Who comes back is the same member. Nothing says so to this product, and the agent stays archived.
+		let since = alice.get_team(id, &Default::default()).await?.as_of;
+		let back = alice.put_member(id, "bob", &joins(Role::Member)).await?;
+		assert_eq!((back.id, back.active), (member.id, true));
+		let after = EventQuery { after: Some(since), ..after };
+		assert_eq!(narrow.list_events(id, &after).await?.items, []);
+		for agent in [&idle, &busy] {
+			assert_eq!(alice.get_agent(id, &agent.id, &Default::default()).await?.state, AgentState::Archived);
+		}
+	}
+	check_records(&guild).await?;
+	guild.clean().await
+}

@@ -407,7 +407,7 @@ events! {
 	DepartmentUpdated(DepartmentChanged) "department.updated" "A department changed, including its leader, members and state.";
 	ProjectCreated(ProjectChanged) "project.created" "A project was created.";
 	ProjectUpdated(ProjectChanged) "project.updated" "A project changed.";
-	MemberUpdated(MemberChanged) "member.updated" "A person was added, changed role or was removed.";
+	MemberUpdated(MemberChanged) "member.updated" "A person was added, changed role, left or was removed.";
 	AgentUpdated(AgentChanged) "agent.updated" "An agent was registered, changed, paused or archived.";
 	ConnectionUpdated(ConnectionChanged) "connection.updated" "A runtime was connected or disconnected, its scopes changed, or its delivery was suspended or resumed.";
 	WorkItemCreated(WorkItemNotice) "work_item.created" "A work item was created.";

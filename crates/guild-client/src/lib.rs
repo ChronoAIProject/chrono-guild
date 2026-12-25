@@ -374,6 +374,7 @@ impl Client {
 		self.call("putMember", &[id.as_str(), subject]).body(body).json().await
 	}
 
+	/// Everyone can take themselves out with their own `subject`. Only an admin removes someone else.
 	pub async fn remove_member(&self, id: &WorkspaceId, subject: &str) -> Reply<()> {
 		self.call("removeMember", &[id.as_str(), subject]).empty().await
 	}

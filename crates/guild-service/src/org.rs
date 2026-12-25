@@ -45,6 +45,10 @@ pub fn forbidden(why: &str) -> Fault {
 	refuse(ErrorCode::Forbidden, why)
 }
 
+fn needs(least: Role) -> Fault {
+	forbidden(&format!("This needs the role `{}` or higher.", word(least)))
+}
+
 fn nobody() -> BTreeSet<String> {
 	BTreeSet::new()
 }
@@ -54,8 +58,19 @@ impl Cx<'_> {
 	pub async fn enter_as(&mut self, least: Role) -> Result<Member, Fault> {
 		match self.enter().await? {
 			Who::Member(member) if member.role >= least => Ok(member),
-			_ => Err(forbidden(&format!("This needs the role `{}` or higher.", word(least)))),
+			_ => Err(needs(least)),
 		}
+	}
+
+	/// Whether the caller names themselves and is out already. Whoever takes themselves out may have lost the
+	/// answer, and then gets the same one again.
+	async fn has_left(&mut self, subject: &str) -> Result<bool, Fault> {
+		if self.call().caller.subject != subject || self.header("acting-as").is_some() {
+			return Ok(false);
+		}
+		self.load_workspace(self.segment("workspace_id")).await?;
+		let doc: Option<MemberDoc> = self.tx.get(&within(&self.workspace_id(), subject)).await?;
+		Ok(doc.is_some_and(|doc| !doc.member.active))
 	}
 
 	async fn runtime_agents(&mut self, runtime: &RuntimeId) -> Result<Vec<AgentDoc>, Fault> {
@@ -553,9 +568,16 @@ pub async fn seat(
 	Ok(member)
 }
 
+/// An admin removes others. Everyone can take themselves out.
 pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let caller = cx.enter_as(Role::Admin).await?;
 	let subject = cx.segment("subject").to_owned();
+	if cx.has_left(&subject).await? {
+		return Ok(Reply::empty());
+	}
+	let caller = match cx.enter().await? {
+		Who::Member(member) if member.role >= Role::Admin || member.subject == subject => member,
+		_ => return Err(needs(Role::Admin)),
+	};
 	let doc: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), &subject)).await?;
 	let doc = doc.ok_or_else(not_found)?;
 	if !doc.member.active {

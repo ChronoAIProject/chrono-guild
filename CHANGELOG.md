@@ -6,7 +6,16 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 ## Unreleased
 
-**You can go back** to `1.0.0-draft.5`, as from draft.7. Nothing has changed yet.
+**You can go back** to `1.0.0-draft.5`, as from draft.7. Nothing that Guild stores has changed.
+
+**New**
+
+- **A person can leave a workspace.** `removeMember` works for oneself with every role, and needs the person signed in, as before. It does the same as a removal by an admin. The last owner still cannot leave. An older Guild answers `forbidden` to everyone below `admin`
+- **Whoever is out already gets `204` for `removeMember` with their own subject id.** Before, a repeat after a lost answer got `not_found`
+
+**Written down for the first time**
+
+- [When the owner leaves](spec/workers.md#when-the-owner-leaves) says what a product hears when the owner of an agent leaves or is removed, with and without `workspace_read`. A product should ask the owner again before it brings the agent back
 
 ## 1.0.0-draft.7
 

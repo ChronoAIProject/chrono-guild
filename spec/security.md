@@ -87,7 +87,7 @@ A limit is only hard if an agent cannot lift it. These need a signed-in person, 
 - Decisions, and any change to work that waits for one
 - Every other answer to an ask that was put to a person, such as a review
 - Switching an agent off or on
-- Members, invitation links, roles, departments, workspace settings and limits
+- Members, invitation links, roles, departments, workspace settings and limits. Leaving a workspace too, so no agent can take its owner out
 - Raising a limit or changing a review that is already set
 - Moving an agent to another runtime, and tying a key to an agent
 - Registering a runtime, changing it, connecting it and replacing its secret
@@ -149,9 +149,9 @@ Guild moves nothing to someone else because of a lowered role. Work and question
 | `members`, the default for a new workspace | Everyone in the organization, with any request. They are stored as `member`, and the ceiling makes a viewer a `viewer`. A higher role needs an admin of the workspace |
 | `invite_only` | Whom an admin adds with `putMember`. A workspace without the field is `invite_only` |
 
-`putMember` refuses someone who has no role in the organization, and a role above their ceiling. Whoever an admin removed stays out until an admin adds them again, with `putMember` or an invitation link. That holds also while they are [erased](#erase-a-person) and after it. If the workspace has [as many members as it may](coordination.md#limits), someone new gets `limit_reached` for any request until an admin removes someone.
+`putMember` refuses someone who has no role in the organization, and a role above their ceiling. Whoever left, or was removed by an admin, stays out until an admin adds them again, with `putMember` or an invitation link. That holds also while they are [erased](#erase-a-person) and after it. Without this rule, their next request would bring them back. If the workspace has [as many members as it may](coordination.md#limits), someone new gets `limit_reached` for any request until an admin removes someone.
 
-**When nobody can answer for it.** With `recoverWorkspace`, an admin of the organization becomes an owner at any time, also after an admin of the workspace removed them. If the escalation contact can no longer work there, the caller takes its place and gets its open questions. It writes an audit record.
+**When nobody can answer for it.** With `recoverWorkspace`, an admin of the organization becomes an owner at any time, also after they left or an admin of the workspace removed them. If the escalation contact can no longer work there, the caller takes its place and gets its open questions. It writes an audit record.
 
 **How long an answer counts.** Guild asks NyxID with one call for up to 100 people, remembers each role for less than 60 seconds, and forgets it when NyxID [says so](#when-access-is-withdrawn). NyxID sends no event when someone joins, so Guild remembers for less than 10 seconds that someone has no role. A change to members, owners, connections, agents, keys or the workspace always asks again. If NyxID does not answer and nothing is remembered, Guild refuses with `identity_unavailable`. It never lets someone in without the answer, and never takes the silence for a removal. A workspace of a person needs none of this.
 
@@ -233,7 +233,7 @@ A platform administrator can stop all work in one workspace with `stopWorkspace`
 | Admins | `removeMember`, `revokeInvitation`, `removeConnection`, `removeAgentKey` |
 | Runtimes | `archiveAgent`, `heartbeatRun`, `submitRun`, `releaseRun`, `failRun`, `appendRunLog`, `acknowledgeEvents`, `confirmStream` |
 | A service that [reports the spend](#who-reports-what-work-cost) | `reportSpend` |
-| Everyone | `updateInboxEntry`, `previewInvitation` |
+| Everyone | `updateInboxEntry`, `previewInvitation`, and `removeMember` to leave |
 
 Every other change gets `409 invalid_state` with `stopped` in `current`. Such a refusal is not kept for a repeat, so the same request with the same `Idempotency-Key` works after the stop. In `openapi.json`, each of these operations says that it still works.
 
@@ -241,7 +241,7 @@ Every other change gets `409 invalid_state` with `stopped` in `current`. Such a 
 
 ## Erase a person
 
-A platform administrator removes who a person was from one workspace with `createErasure`. The person must have been removed from the workspace first, unless they are its [only owner](#erase-the-only-owner) or its only person. `getErasure` says when it is done, usually after two to three minutes.
+A platform administrator removes who a person was from one workspace with `createErasure`. The person must have left the workspace or been removed first, unless they are its [only owner](#erase-the-only-owner) or its only person. `getErasure` says when it is done, usually after two to three minutes.
 
 One erasure covers one workspace. `findPersonRecords` lists every workspace that still holds a record of the person, also those that they left long ago. Each needs an erasure of its own, and `needs` says what that erasure asks for first. A workspace leaves the list when its erasure begins. So nothing that says who they were is left when the list is empty and no erasure is `running`.
 

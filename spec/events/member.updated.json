@@ -1,7 +1,7 @@
 {
   "type": "object",
   "title": "member.updated",
-  "description": "A person was added, changed role or was removed.",
+  "description": "A person was added, changed role, left or was removed.",
   "properties": {
     "specversion": {
       "const": "1.0"
