@@ -1,7 +1,7 @@
 //! Codex through its app server, because only that takes a text in the middle of a turn.
 
 use std::{
-	collections::VecDeque,
+	collections::{BTreeSet, VecDeque},
 	fs, io,
 	os::unix::fs::symlink,
 	path::{Path, PathBuf},
@@ -15,7 +15,7 @@ use tokio::{
 	sync::mpsc,
 };
 
-use super::{Said, Start, program, theirs};
+use super::{Said, Start, program, skills, theirs};
 use crate::{
 	settings::{Access, Failure},
 	state,
@@ -32,7 +32,7 @@ pub fn command(start: &Start) -> Result<Command, Failure> {
 		prepare(&home, &sign_in())?;
 		command.env("CODEX_HOME", home);
 		// The first two come with the user's account. The third would also list skills that appear in the folder
-		// while the agent works.
+		// while the agent works, and it says only their names. So `choose_skills` lists those of the agent.
 		for off in ["features.apps", "features.plugins", "skills.include_instructions"] {
 			command.arg("-c").arg(format!("{off}=false"));
 		}
@@ -90,10 +90,14 @@ pub struct Begin {
 	settings: Value,
 	/// Whether the skills of the user count.
 	personal: bool,
+	/// Where the settings say that the agent has skills of its own.
+	root: Option<PathBuf>,
+	/// The folder of each one.
+	own: BTreeSet<PathBuf>,
 }
 
 impl Begin {
-	pub fn new(start: &Start) -> Self {
+	pub fn new(start: &Start) -> Result<Self, Failure> {
 		// The files in the folder can come from another agent, and Codex trusts a folder that it may change.
 		// Settings in there could then start programs.
 		let folder = start.folder.canonicalize().unwrap_or(start.folder.into());
@@ -115,19 +119,48 @@ impl Begin {
 				"tool_timeout_sec": 120,
 			} },
 		});
-		Self { session: start.session.clone(), settings, personal: start.agent.personal_settings }
+		let own = skills(start.agent)?.into_values().collect();
+		Ok(Self {
+			session: start.session.clone(),
+			settings,
+			personal: start.agent.personal_settings,
+			root: start.agent.skills.clone(),
+			own,
+		})
+	}
+
+	/// Whether a file that Codex names belongs to one of the agent's own skills.
+	fn is_own(&self, skill: &Value) -> bool {
+		let file = skill["path"].as_str().and_then(|path| Path::new(path).canonicalize().ok());
+		file.as_deref().and_then(Path::parent).is_some_and(|folder| self.own.contains(folder))
 	}
 
 	/// Codex loads skills from the folder although it does not trust it, and from the user's `~/.agents` whatever its
 	/// home is. A text that names one of them would bring it in.
-	fn without_skills(&mut self, listed: &Value) {
-		let all = listed["data"].as_array().into_iter().flatten().filter_map(|of| of["skills"].as_array()).flatten();
-		let off = all.filter(|skill| match skill["scope"].as_str() {
+	fn choose_skills(&mut self, listed: &Value) {
+		let each = |what| listed["data"].as_array().into_iter().flatten().filter_map(move |of| of[what].as_array());
+		for error in each("errors").flatten().filter(|error| self.is_own(error)) {
+			tracing::warn!(path = %error["path"], why = %error["message"], "Codex cannot read this skill");
+		}
+		let (own, others): (Vec<_>, Vec<_>) = each("skills").flatten().partition(|skill| self.is_own(skill));
+		let off = others.into_iter().filter(|skill| match skill["scope"].as_str() {
 			Some("system" | "admin") => false,
 			Some("user") => !self.personal,
 			_ => true,
 		});
 		let off: Vec<_> = off.map(|skill| json!({ "path": skill["path"], "enabled": false })).collect();
+		if !own.is_empty() {
+			let mut told = self.settings["developerInstructions"].as_str().unwrap_or_default().to_owned();
+			told += "\n\nYou have these skills. If what you do fits the description of one, read its file completely \
+				before you begin, and do what it says. Paths in it start at its folder.\n";
+			for skill in own {
+				let [name, about, path] =
+					["name", "description", "path"].map(|of| skill[of].as_str().unwrap_or_default());
+				let about: Vec<_> = about.split_whitespace().collect();
+				told += &format!("\n- `{name}`: {} The file is {path}", about.join(" "));
+			}
+			self.settings["developerInstructions"] = told.into();
+		}
 		self.settings["config"]["skills.config"] = off.into();
 	}
 }
@@ -136,6 +169,8 @@ impl Begin {
 #[derive(Clone, Copy, PartialEq)]
 enum Asked {
 	Initialize,
+	/// To take the agent's own skills.
+	Take,
 	Skills,
 	Resume,
 	Start,
@@ -212,6 +247,11 @@ impl Server {
 		self.write(json!({ "id": self.asked.len() - 1, "method": method, "params": params })).await
 	}
 
+	async fn list_skills(&mut self) -> Option<()> {
+		let here = json!({ "cwds": [self.begin.settings["cwd"]] });
+		self.ask(Asked::Skills, "skills/list", here).await
+	}
+
 	/// Hands over what waits, to the turn that is running or to a new one.
 	async fn go_on(&mut self) -> Option<()> {
 		let Some(thread) = self.thread.clone() else { return Some(()) };
@@ -256,11 +296,23 @@ impl Server {
 		match (asked, error) {
 			(Asked::Initialize, None) => {
 				self.write(json!({ "method": "initialized" })).await?;
-				let here = json!({ "cwds": [self.begin.settings["cwd"]] });
-				self.ask(Asked::Skills, "skills/list", here).await
+				match &self.begin.root {
+					Some(root) => {
+						let roots = json!({ "extraRoots": [root] });
+						self.ask(Asked::Take, "skills/extraRoots/set", roots).await
+					}
+					None => self.list_skills().await,
+				}
+			}
+			(Asked::Take, None) => self.list_skills().await,
+			(Asked::Take, Some(error)) => {
+				let error: String = error.chars().take(100).collect();
+				let why = format!("This Codex takes no folder with skills. A newer one may do it. It says: {error}");
+				said.push(Said::Turn(Err(why)));
+				None
 			}
 			(Asked::Skills, None) => {
-				self.begin.without_skills(&message["result"]);
+				self.begin.choose_skills(&message["result"]);
 				let mut settings = self.begin.settings.clone();
 				match self.begin.session.take() {
 					Some(session) => {

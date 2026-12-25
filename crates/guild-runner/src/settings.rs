@@ -111,6 +111,8 @@ pub struct Agent {
 	/// Told to the program in addition to the work.
 	#[serde(default)]
 	pub instructions: String,
+	/// The agent's own skills, with a folder for each one and a `SKILL.md` in it.
+	pub skills: Option<PathBuf>,
 	/// Each work item gets a worktree of its own. Without a repository it gets an empty folder.
 	pub repository: Option<PathBuf>,
 	/// Where a new branch starts.
@@ -147,8 +149,8 @@ impl Settings {
 		settings.path = std::path::absolute(path)?;
 		settings.folder = std::path::absolute(beside.join(&settings.folder))?;
 		for agent in &mut settings.agents {
-			if let Some(repository) = &mut agent.repository {
-				*repository = std::path::absolute(beside.join(&*repository))?;
+			for path in [&mut agent.repository, &mut agent.skills].into_iter().flatten() {
+				*path = std::path::absolute(beside.join(&*path))?;
 			}
 		}
 		settings.check()?;
@@ -179,6 +181,11 @@ impl Settings {
 				&& !repository.join(".git").exists()
 			{
 				return Err(format!("{} is not a Git repository", repository.display()).into());
+			}
+			if let Some(skills) = agent.skills.as_ref().filter(|skills| !skills.is_dir()) {
+				return Err(
+					format!("the agent `{}` has skills in {}, which is no folder", agent.id, skills.display()).into()
+				);
 			}
 		}
 		Ok(())

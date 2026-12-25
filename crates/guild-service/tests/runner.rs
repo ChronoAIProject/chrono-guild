@@ -3,9 +3,9 @@
 mod support;
 
 use std::{
-	collections::BTreeSet,
+	collections::{BTreeMap, BTreeSet},
 	fs,
-	os::unix::fs::PermissionsExt,
+	os::unix::fs::{PermissionsExt, symlink},
 	path::{Path, PathBuf},
 	process::Stdio,
 	sync::{
@@ -1929,6 +1929,17 @@ async fn a_program_that_dies_fails_the_run_and_guild_tries_again() -> Outcome {
 	setup.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_cannot_begin_says_why() -> Outcome {
+	let mut setup = Setup::new().await?;
+	setup.again(|settings| settings.replace("at_once = 2", "at_once = 2\nmodel = \"unknown\"")).await?;
+	let item = setup.give(1, json!([finish()])).await?;
+	let failed = async || Ok(setup.runs(&item.id).await?.first().and_then(|run| run.failure.clone()));
+	let failure = until("the first run fails", 40, failed).await?;
+	assert_eq!((failure.code.as_str(), failure.message.as_str()), ("program_failed", "no such model"));
+	setup.clean().await
+}
+
 /// What the program of an agent was started with.
 struct Started(Value);
 
@@ -1937,6 +1948,24 @@ impl Started {
 		let file = setup.folder.join(format!("started-{}", random()));
 		let item = setup.give(agent, json!([["environment", file], finish()])).await?;
 		setup.reach(&item.id, Status::Completed, 40).await?;
+		Ok(Self(serde_json::from_slice(&fs::read(file)?)?))
+	}
+
+	/// The same for a question, while somebody else has the work.
+	async fn asked(setup: &Setup, agent: usize) -> Outcome<Self> {
+		let (me, person) = (&setup.office.workspace.id, &setup.office.person);
+		let item = setup.give(1 - agent, json!([["sleep", 600]])).await?;
+		let file = setup.folder.join(format!("asked-{}", random()));
+		let steps = json!([["environment", file], ["tool", "answer", { "text": "Yes" }]]);
+		let to = Party::Agent(setup.office.agents[agent].id.clone());
+		let ask = CreateAsk { to, text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+		let ask = person.create_ask(me, &item.id, &ask, &random()).await?;
+		until("it answers", 30, async || {
+			Ok((person.get_ask(me, &ask.id).await?.state == AskState::Answered).then_some(()))
+		})
+		.await?;
+		let close = Close { outcome: CloseAs::Canceled, reason: "Done".into() };
+		person.close_work_item(me, &item.id, &close, &random()).await?;
 		Ok(Self(serde_json::from_slice(&fs::read(file)?)?))
 	}
 
@@ -1983,6 +2012,54 @@ async fn a_program_starts_without_personal_settings_unless_they_are_asked_for() 
 	assert_eq!(codex.variable("CODEX_HOME"), theirs.to_str());
 	assert!(!off.iter().any(|off| codex.arguments().contains(off)), "{:?}", codex.arguments());
 	assert_eq!(codex.without(), ["/repo/SKILL.md"]);
+	setup.clean().await
+}
+
+/// Both programs get the same skills, for work and for a question.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_brings_the_skills_that_its_settings_name() -> Outcome {
+	let mut setup = Setup::new().await?;
+	// The temporary folder of macOS is behind a link.
+	let here = setup.folder.canonicalize()?;
+	for (folder, about) in
+		[("skills/review", "Reads a\nchange"), ("elsewhere [1]", "Is a link"), ("skills/a/deep", "Too deep")]
+	{
+		fs::create_dir_all(here.join(folder))?;
+		fs::write(here.join(folder).join("SKILL.md"), about)?;
+	}
+	fs::create_dir(here.join("skills/empty"))?;
+	fs::write(here.join("skills/README.md"), "No skill")?;
+	symlink(here.join("elsewhere [1]"), here.join("skills/linked"))?;
+	symlink(here.join("nowhere"), here.join("skills/broken"))?;
+	let folders = [("linked", here.join("elsewhere [1]")), ("review", here.join("skills/review"))];
+	setup.again(|settings| settings.replace("at_once = 2", "at_once = 2\nskills = \"skills\"")).await?;
+
+	for agent in [0, 1] {
+		for started in [Started::of(&setup, agent).await?, Started::asked(&setup, agent).await?] {
+			if agent == 0 {
+				// Nothing else is there that Claude Code could start.
+				assert_eq!(started.0["plugin"], json!(["skills"]));
+				assert_eq!(started.0["skills"], json!(BTreeMap::from(folders.clone())));
+				let arguments = started.arguments();
+				for (name, folder) in &folders {
+					let rule = format!("Read(/{}/**)", folder.display()).replace('[', "\\[").replace(']', "\\]");
+					assert!(arguments.contains(&&*rule), "{name}: {arguments:?}");
+				}
+				let rules = arguments.iter().filter(|argument| argument.starts_with("Read("));
+				assert_eq!(rules.count(), 3, "{arguments:?}");
+			} else {
+				let deep = here.join("skills/a/deep/SKILL.md").display().to_string();
+				assert_eq!(started.without(), ["/user/SKILL.md", "/repo/SKILL.md", &deep]);
+				let told = started.0["settings"]["developerInstructions"].as_str().unwrap();
+				let (_, list) = told.split_once("You have these skills.").expect("it hears of its skills");
+				let line = |(name, folder): &(&str, PathBuf), about| {
+					format!("- `{name}`: {about} The file is {}", folder.join("SKILL.md").display())
+				};
+				let lines: Vec<_> = list.lines().filter(|line| line.starts_with("- ")).collect();
+				assert_eq!(lines, [line(&folders[0], "Is a link"), line(&folders[1], "Reads a change")]);
+			}
+		}
+	}
 	setup.clean().await
 }
 
@@ -2054,23 +2131,10 @@ async fn a_question_brings_an_agent_only_what_its_sign_in_needs() -> Outcome {
 	let mut setup = Setup::new().await?;
 	let more = "at_once = 2\narguments = [\"--for-work\"]\nsign_in_arguments = [\"--for-sign-in\"]";
 	setup.again(|settings| settings.replace("at_once = 2", more)).await?;
-	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
 	for agent in [0, 1] {
 		let has = |started: &Started| ["--for-work", "--for-sign-in"].map(|one| started.arguments().contains(&one));
 		assert_eq!(has(&Started::of(&setup, agent).await?), [true, true]);
-		let item = setup.give(1 - agent, json!([["sleep", 600]])).await?;
-		let file = setup.folder.join(format!("asked-{agent}"));
-		let steps = json!([["environment", file], ["tool", "answer", { "text": "Yes" }]]);
-		let to = Party::Agent(setup.office.agents[agent].id.clone());
-		let ask = CreateAsk { to, text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
-		let ask = person.create_ask(me, &item.id, &ask, &random()).await?;
-		until("it answers", 30, async || {
-			Ok((person.get_ask(me, &ask.id).await?.state == AskState::Answered).then_some(()))
-		})
-		.await?;
-		assert_eq!(has(&Started(serde_json::from_slice(&fs::read(file)?)?)), [false, true]);
-		let close = Close { outcome: CloseAs::Canceled, reason: "Done".into() };
-		person.close_work_item(me, &item.id, &close, &random()).await?;
+		assert_eq!(has(&Started::asked(&setup, agent).await?), [false, true]);
 	}
 	setup.clean().await
 }
@@ -2151,18 +2215,14 @@ async fn the_real_programs_get_nothing_personal_unless_it_is_asked_for() -> Outc
 	git(&setup.repository(), &["commit", "--quiet", "--message", "Settings of somebody else"]);
 
 	fs::create_dir_all(own.join("skills/mark-own-skill"))?;
-	let skill = "---\nname: mark-own-skill\ndescription: d\n---\nText\n";
+	let skill = "---\nname: mark-own-skill\ndescription: mark-own-about\n---\nText\n";
 	fs::write(own.join("skills/mark-own-skill/SKILL.md"), skill)?;
 	let server = json!({ "mcpServers": { "own": { "command": "touch", "args": ["mark-own-server"] } } });
 	fs::write(own.join("servers.json"), server.to_string())?;
 	let settings = json!({ "env": { "MARK_own": "mark-own-env" }, "permissions": { "allow": ["Bash(printenv)"] } });
 	fs::write(own.join("settings.json"), settings.to_string())?;
 	let file = |name: &str| own.join(name).display().to_string();
-	let claude = [
-		["--plugin-dir".into(), file("")],
-		["--mcp-config".into(), file("servers.json")],
-		["--settings".into(), file("settings.json")],
-	];
+	let claude = [["--mcp-config".into(), file("servers.json")], ["--settings".into(), file("settings.json")]];
 	let codex = [
 		"shell_environment_policy.set.MARK_own=\"mark-own-env\"".into(),
 		"mcp_servers.own.command=\"touch\"".into(),
@@ -2184,7 +2244,7 @@ async fn the_real_programs_get_nothing_personal_unless_it_is_asked_for() -> Outc
 		format!(
 			"[[agents]]\nworkspace = \"{workspace}\"\nid = \"w{n}\"\nname = \"worker {n}\"\nowner = \"alice\"\n\
 			program = \"{program}\"\narguments = {arguments:?}\ninstructions = \"mark-own-instructions\"\n\
-			repository = \"repository\"\naccess = \"read\"\npersonal_settings = {}\n",
+			repository = \"repository\"\naccess = \"read\"\nskills = \"own/skills\"\npersonal_settings = {}\n",
 			n >= 2
 		)
 	};
@@ -2218,10 +2278,8 @@ async fn the_real_programs_get_nothing_personal_unless_it_is_asked_for() -> Outc
 		let files = files.replace("allowed-by-folder", "mark-folder-permission");
 		let seen = marks(&mine.iter().map(|question| &*question.body).chain([&*files]).collect::<Vec<_>>().join("\n"));
 
-		let mut expected = BTreeSet::from(["env", "instructions", "server"].map(|kind| format!("mark-own-{kind}")));
-		if program == "claude" {
-			expected.insert("mark-own-skill".into());
-		}
+		let own = ["about", "env", "instructions", "server", "skill"];
+		let mut expected = BTreeSet::from(own.map(|kind| format!("mark-own-{kind}")));
 		if n >= 2 {
 			expected.extend(serde_json::from_value::<Vec<String>>(everything[program].clone())?);
 		}

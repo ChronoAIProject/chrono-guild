@@ -1,5 +1,7 @@
 //! Claude Code without a screen. It reads and writes one JSON message on each line.
 
+use std::{os::unix::fs::symlink, path::Path};
+
 use guild_client::contract::{
 	common::{Usage, plus},
 	work::LogKind,
@@ -11,8 +13,11 @@ use tokio::{
 	sync::mpsc,
 };
 
-use super::{Own, Said, Start, program, theirs};
-use crate::settings::{Access, Failure};
+use super::{Own, Said, Start, program, skills, theirs};
+use crate::{
+	settings::{Access, Agent, Failure},
+	state,
+};
 
 pub fn command(start: &Start, own: &Own) -> Result<Command, Failure> {
 	let mut command = program(&start.programs.claude);
@@ -24,10 +29,9 @@ pub fn command(start: &Start, own: &Own) -> Result<Command, Failure> {
 		"url": start.tools.url,
 		"headers": { "Authorization": format!("Bearer {}", start.tools.token) },
 	} } });
-	command
-		.arg("--mcp-config")
-		.arg(own.put("servers.json", &guild.to_string())?)
-		.args(["--allowedTools", "mcp__guild"]);
+	command.arg("--mcp-config").arg(own.put("servers.json", &guild.to_string())?);
+	command.args(["--allowedTools", "mcp__guild"]);
+	bring_skills(&mut command, start.agent, &own.0.join("agent"))?;
 	// Never those of the folder, because its files can come from another agent. They could allow more and start
 	// programs.
 	command.args(["--setting-sources", if start.agent.personal_settings { "user" } else { "" }, "--strict-mcp-config"]);
@@ -50,6 +54,37 @@ pub fn command(start: &Start, own: &Own) -> Result<Command, Failure> {
 		command.arg("--resume").arg(session);
 	}
 	Ok(command)
+}
+
+/// Claude Code takes skills from the folder of a plugin. It also starts hooks and servers that it finds there, so this
+/// one has links to the skills and nothing else. The agent may read what a skill comes with. A skill that allows
+/// commands by itself needs a permission that only `arguments` can give.
+fn bring_skills(command: &mut Command, agent: &Agent, plugin: &Path) -> Result<(), Failure> {
+	let skills = skills(agent)?;
+	if skills.is_empty() {
+		return Ok(());
+	}
+	let links = plugin.join("skills");
+	state::private(&links)?;
+	command.arg(may_read(plugin));
+	for (name, folder) in skills {
+		symlink(&folder, links.join(name))?;
+		command.arg(may_read(&folder));
+	}
+	command.arg("--plugin-dir").arg(plugin);
+	Ok(())
+}
+
+/// A rule for everything in a folder. Two slashes begin a full path.
+fn may_read(folder: &Path) -> String {
+	let mut rule = "Read(/".to_owned();
+	for letter in folder.to_string_lossy().chars() {
+		if "\\*?[]".contains(letter) {
+			rule.push('\\');
+		}
+		rule.push(letter);
+	}
+	rule + "/**)"
 }
 
 pub fn brings_in() -> String {

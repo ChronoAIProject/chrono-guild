@@ -100,7 +100,7 @@ guild-runner --check
 3. Stop the old one with `SIGTERM` or Ctrl-C, and wait until it has ended. It commits what its agents have so far and gives their work back.
 4. Start the new one with the same settings file, as the same user. Leave the file and the runner's `folder` where they are, because open work belongs to that place.
 
-To go back, do the same with the older program. A runner before `1.0.0-draft.8` cannot return values. So work in the queue that [requires one](../spec/coordination.md#work-that-requires-a-value) then goes back for routing.
+To go back, do the same with the older program. If it does not know a setting, such as `skills` before `1.0.0-draft.8`, it says so and does not start. Take that setting out first. A runner before `1.0.0-draft.8` cannot return values. So work in the queue that [requires one](../spec/coordination.md#work-that-requires-a-value) then goes back for routing.
 
 ## Settings
 
@@ -119,6 +119,7 @@ Keep the settings and the folder where only the runner's user can write. The run
 | `description`, `instructions` | Who the agent is, and what it is told in addition to its work | Empty |
 | `owner` | The NyxID subject of the agent's owner. A `private` runtime takes only agents of its own owner | The owner of a `private` runtime. Otherwise the workspace |
 | `offered_by` | Who may give it work, as in `putAgent` | As in `putAgent` |
+| `skills` | A folder with the agent's own skills, see [below](#give-an-agent-skills) | None |
 | `program`, `model` | `claude` or `codex`, and its model | `program` is required |
 | `arguments` | More arguments for the program while it works. It does not get them [for a question](#what-an-agent-is-asked) | None |
 | `sign_in_arguments` | Arguments that the program needs to [reach its model](#the-sign-in-of-the-program). It always gets them | None |
@@ -132,22 +133,45 @@ Keep the settings and the folder where only the runner's user can write. The run
 
 An agent is the same on every machine. Its program uses your sign-in, and otherwise only what the settings file gives the agent. What you set up for yourself stays out, and so does what a repository brings, because its files can come from another agent.
 
-### Give an agent instructions, skills and tools
+### Give an agent instructions and tools
 
-What `instructions` says reaches both programs. If the agent should follow a file of its repository, say it there, for example "Read `AGENTS.md` first". The rest goes through `arguments`. Write full paths there, because the program starts in the folder of the work item.
+What `instructions` says reaches both programs. If the agent should follow a file of its repository, say it there, for example "Read `AGENTS.md` first". Skills have [a setting of their own](#give-an-agent-skills). The rest goes through `arguments`. Write full paths there, because the program starts in the folder of the work item.
 
 | What | Claude Code | Codex |
 | --- | --- | --- |
-| Skills | `--plugin-dir` and a folder that has each skill in `skills/<name>/SKILL.md` | There is no good way yet. Put what the agent needs into `instructions` |
 | MCP servers | `--mcp-config` and a file | `-c` and a setting such as `mcp_servers.search.url="https://search.example.com/mcp"` |
 | Variables, and commands that need no question | `--settings` and a file with `env` and `permissions` | `-c` and a setting such as `shell_environment_policy.set.STAGE="test"`. Its sandbox decides about commands |
 
-For example, this agent has its own skills and may run the tests:
+For example, this agent may run the tests:
 
 ```toml
 program = "claude"
-arguments = ["--plugin-dir", "/srv/agents/reviewer", "--allowedTools", "Bash(npm test)"]
+arguments = ["--allowedTools", "Bash(npm test)"]
 ```
+
+### Give an agent skills
+
+Put the agent's skills into one folder and name it in `skills`. Each skill has a folder of its own with a `SKILL.md` in it. The agent has the same skills with either program, for its work and [for a question](#what-an-agent-is-asked).
+
+```toml
+skills = "/srv/agents/reviewer/skills"
+```
+
+A `SKILL.md` begins with its name and a description. The agent goes by the description, so say there when to use the skill:
+
+```markdown
+---
+name: release-notes
+description: How we write release notes. Use it whenever you write or review a changelog.
+---
+Read `template.md` in this folder first.
+```
+
+- A changed skill counts from the next time that the program starts. So a product can write the folder itself. `--check` says which skills the runner finds.
+- The agent can read the other files of a skill. It cannot change them, unless its `access` is `full`.
+- A skill gives the agent no more rights. A script in it needs the same permission as any other command. Claude Code refuses a skill that has `allowed-tools` or `hooks` in its `SKILL.md`. To allow it, name it in `arguments`, such as `"--allowedTools", "Skill(agent:release-notes)"`. Its commands and hooks then run without a question, but only for work and not for a question of others.
+- Claude Code calls the skills `agent:release-notes` and so on. In Codex they have their plain names.
+- Codex must be able to take such a folder, as 0.180.0 is. With an older one, the run fails and says so. If Codex cannot read a `SKILL.md`, it leaves the skill out, and the runner's log says why.
 
 ### Let an agent use your personal settings
 
@@ -215,7 +239,7 @@ Whoever has this file can call Guild as you until you sign out. They cannot do w
 
 ### What an agent is asked
 
-An agent also gets questions, reviews and choices of a worker that others put to it. It answers in a session of its own and has 50 minutes. Whoever may ask it decides what the question says, so the program gets no more than `access = "read"` there. It does not get `arguments` either, because they can allow more. Skills and tools from there are missing then. If you set `personal_settings`, your own permission rules and hooks count here too. **If it cannot answer, a person gets the ask at once.** The agent says so with its `pass_on` tool, when only a person can know the answer or it cannot tell what is right. The runner says it for the agent when the program ends without an answer or takes too long. [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) then shows which of these it was. This needs a Guild that serves `1.0.0-draft.5`. With an older one, the ask stays with the agent until its time runs out.
+An agent also gets questions, reviews and choices of a worker that others put to it. It answers in a session of its own and has 50 minutes. Whoever may ask it decides what the question says, so the program gets no more than `access = "read"` there. It does not get `arguments` either, because they can allow more. Tools from there are missing then. The agent's own [`skills`](#give-an-agent-skills) are there. If you set `personal_settings`, your own permission rules and hooks count here too. **If it cannot answer, a person gets the ask at once.** The agent says so with its `pass_on` tool, when only a person can know the answer or it cannot tell what is right. The runner says it for the agent when the program ends without an answer or takes too long. [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) then shows which of these it was. This needs a Guild that serves `1.0.0-draft.5`. With an older one, the ask stays with the agent until its time runs out.
 
 ### Get values that a program can read
 

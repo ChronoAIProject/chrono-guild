@@ -9,6 +9,7 @@ import json, os, queue, re, subprocess, sys, threading, time, urllib.request
 CODEX = "app-server" in sys.argv
 heard, waiting, session = queue.Queue(), queue.Queue(), None
 settings, turn, turns = {}, None, 0
+roots = []
 mark = None
 
 
@@ -37,7 +38,16 @@ def read_codex():
 		result = {}
 		if method == "skills/list":
 			known = [{"path": "/%s/SKILL.md" % scope, "scope": scope} for scope in ("user", "repo", "system", "admin")]
+			for root in roots:
+				# Codex also looks into deeper folders.
+				found = sorted(folder for folder, _, files in os.walk(root, followlinks=True) if "SKILL.md" in files)
+				for folder in found:
+					path = os.path.join(os.path.realpath(folder), "SKILL.md")
+					about = {"name": os.path.basename(folder), "description": open(path).read()}
+					known.append({"path": path, "scope": "user", **about})
 			result = {"data": [{"cwd": params["cwds"][0], "skills": known, "errors": []}]}
+		elif method == "skills/extraRoots/set":
+			roots[:] = params["extraRoots"]
 		elif method in ("thread/start", "thread/resume"):
 			settings.update(params)
 			session = params.get("threadId") or "thread-" + os.urandom(4).hex()
@@ -46,6 +56,8 @@ def read_codex():
 				sys.exit("it would read settings from its folder")
 			if session == "gone":
 				error, session = {"code": -1, "message": "no such thread"}, None
+			elif params.get("model") == "unknown":
+				error, session = {"code": -1, "message": "no such model"}, None
 			result = {"thread": {"id": session}}
 		elif method == "turn/start":
 			turns += 1
@@ -160,7 +172,14 @@ def follow(steps):
 		elif what == "mark_end":
 			mark = rest[0]
 		elif what == "environment":
-			json.dump({"environment": dict(os.environ), "arguments": sys.argv, "settings": settings}, open(rest[0], "w"))
+			started = {"environment": dict(os.environ), "arguments": sys.argv, "settings": settings}
+			plugin = argument("--plugin-dir")
+			if plugin:
+				# It goes with the program.
+				started["plugin"] = os.listdir(plugin)
+				skills = os.path.join(plugin, "skills")
+				started["skills"] = {name: os.path.realpath(os.path.join(skills, name)) for name in os.listdir(skills)}
+			json.dump(started, open(rest[0], "w"))
 		elif what == "die":
 			os._exit(1)
 	return last

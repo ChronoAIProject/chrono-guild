@@ -4,6 +4,7 @@ mod claude;
 mod codex;
 
 use std::{
+	collections::BTreeMap,
 	fs,
 	io::Write,
 	os::unix::fs::OpenOptionsExt,
@@ -101,6 +102,7 @@ impl Program {
 	pub async fn start(start: Start<'_>) -> Result<Self, Failure> {
 		let tag = random();
 		let own = Own::new(start.known, &tag)?;
+		let begin = codex::Begin::new(&start)?;
 		let mut command = match start.agent.program {
 			settings::Program::Claude => claude::command(&start, &own)?,
 			settings::Program::Codex => codex::command(&start)?,
@@ -139,10 +141,7 @@ impl Program {
 		});
 		match start.agent.program {
 			settings::Program::Claude => drop(tokio::spawn(claude::drive(input, output, texts, say))),
-			settings::Program::Codex => {
-				let begin = codex::Begin::new(&start);
-				drop(tokio::spawn(codex::drive(input, output, texts, say, begin)));
-			}
+			settings::Program::Codex => drop(tokio::spawn(codex::drive(input, output, texts, say, begin))),
 		}
 		Ok(Self { child, own, known: start.known.clone(), mark, tell, said })
 	}
@@ -162,13 +161,37 @@ impl Program {
 }
 
 /// What a person should know about an agent before it starts.
-pub fn note(agent: &settings::Agent) -> Option<String> {
-	match (agent.program, agent.personal_settings) {
+pub fn notes(agent: &settings::Agent) -> Result<Vec<String>, Failure> {
+	let sign_in = match (agent.program, agent.personal_settings) {
 		(settings::Program::Claude, true) => Some(claude::brings_in()),
 		(settings::Program::Codex, true) => Some(codex::brings_in()),
 		(settings::Program::Codex, false) => codex::no_sign_in(),
 		(settings::Program::Claude, false) => None,
+	};
+	let mut notes: Vec<_> = sign_in.into_iter().collect();
+	if let Some(folder) = &agent.skills {
+		let names: Vec<_> = skills(agent)?.into_keys().map(|name| format!("`{name}`")).collect();
+		notes.push(match &*names {
+			[] => format!("It finds no skill in {}. Each one needs a folder with a `SKILL.md`", folder.display()),
+			names => format!("Its skills are {}", names.join(", ")),
+		});
 	}
+	Ok(notes)
+}
+
+/// The names of the agent's own skills, and where each one really is. Whoever keeps them may change them between two
+/// starts.
+fn skills(agent: &settings::Agent) -> Result<BTreeMap<String, PathBuf>, Failure> {
+	let Some(folder) = &agent.skills else { return Ok(BTreeMap::new()) };
+	let entries = fs::read_dir(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+	let mut found = BTreeMap::new();
+	for entry in entries {
+		let entry = entry?;
+		if entry.path().join("SKILL.md").is_file() {
+			found.insert(entry.file_name().to_string_lossy().into(), entry.path().canonicalize()?);
+		}
+	}
+	Ok(found)
 }
 
 /// The folder in which a program keeps the settings of the user.

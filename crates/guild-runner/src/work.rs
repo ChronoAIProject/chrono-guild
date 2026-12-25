@@ -334,6 +334,8 @@ impl Working<'_> {
 		let mut flush = tokio::time::interval(Duration::from_secs(1));
 		flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
 		let mut refusals = 0;
+		// Why it could not begin. It ends then without a turn that has seen the work.
+		let mut early = None;
 		loop {
 			let said = tokio::select! {
 				biased;
@@ -350,7 +352,9 @@ impl Working<'_> {
 			// A session that the program has not named by the end of a good turn does not come any more.
 			self.settled |= matches!(said, Some(Said::Turn(Ok(_))));
 			match said {
-				None => return Ok(End::Broken("The program ended before its turn did".into())),
+				None => {
+					return Ok(End::Broken(early.unwrap_or_else(|| "The program ended before its turn did".into())));
+				}
 				Some(Said::Session(session)) => {
 					self.run.session = Some(session);
 					self.machine.folder.put_run(&self.run)?;
@@ -375,12 +379,13 @@ impl Working<'_> {
 				}
 				Some(Said::Took(took)) => {
 					self.took = took;
+					early = None;
 					if self.settled {
 						self.messages_taken().await;
 					}
 				}
 				// It has not seen everything yet, so another turn follows.
-				Some(Said::Turn(_)) if self.took < self.sent => {}
+				Some(Said::Turn(ended)) if self.took < self.sent => early = ended.err(),
 				Some(Said::Turn(Err(why))) => return Ok(End::Broken(why)),
 				Some(Said::Turn(Ok(last))) => match self.finish(last).await? {
 					Finished::Told => return Ok(End::Told),

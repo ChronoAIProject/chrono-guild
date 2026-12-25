@@ -40,6 +40,7 @@ fn settings_are_checked_before_anything_starts() {
 		("program", "\"codex\"", "\"other\"", "other"),
 		("twice", "[[agents]]", twice, "twice"),
 		("repository", "program =", "repository = \"nowhere\"\nprogram =", "not a Git repository"),
+		("skills", "program =", "skills = \"nowhere\"\nprogram =", "nowhere, which is no folder"),
 		("no model", "program =", "show_model = true\nprogram =", "`one` has show_model, so `model`"),
 		(
 			"no source",
@@ -74,6 +75,8 @@ fn the_check_says_what_personal_settings_bring_in() {
 	assert!(said.contains("Claude Code gets your personal settings from ") && said.contains("hooks"), "{said}");
 	let said = says("codex-personal", &personal(GOOD));
 	assert!(said.contains("Codex gets your personal settings from ") && said.contains("AGENTS.md"), "{said}");
+	let own = |settings: &str| format!("{settings}skills = \".\"\n");
+	assert!(says("no-skill", &own(&claude)).contains("It finds no skill in "));
 	// Nobody signed in there.
 	let said = says("codex", GOOD);
 	assert!(said.contains("Codex finds no sign-in in ") && said.contains("codex/auth.json"), "{said}");
