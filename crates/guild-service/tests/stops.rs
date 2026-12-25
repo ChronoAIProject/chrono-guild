@@ -29,7 +29,6 @@ use guild_client::{
 		work::*,
 	},
 };
-use mongodb::bson::{Document, doc};
 use support::{nyxid::NyxId, *};
 
 const WHY: &str = "Costs rise without a result";
@@ -131,9 +130,18 @@ async fn seconds(seconds: u64) {
 	tokio::time::sleep(Duration::from_secs(seconds)).await;
 }
 
-/// Every timer has come round at least once.
+/// Every replica has looked for due work at least once. Without hearing of a commit, it looks every 5 seconds.
 async fn a_while() {
-	seconds(4).await;
+	seconds(6).await;
+}
+
+/// Lets a stop that still lasts have begun this many hours earlier.
+async fn stopped_earlier(guild: &Guild, id: &WorkspaceId, hours: i64) -> Outcome {
+	let earlier = |doc: &mut serde_json::Value| {
+		let at: jiff::Timestamp = doc["workspace"]["stopped"]["at"].as_str().unwrap().parse().unwrap();
+		doc["workspace"]["stopped"]["at"] = (at - jiff::SignedDuration::from_hours(hours)).to_string().into();
+	};
+	guild.edit("workspaces", id.as_str(), earlier).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -238,36 +246,33 @@ async fn a_question_stands_still_during_a_stop() -> Outcome {
 	held_back(worker.pass_ask(id, &ask.id, ask.revision, &pass, &random()).await);
 	held_back(alice.cancel_ask(id, &ask.id, &random()).await);
 
-	// Its time runs out meanwhile.
-	make_late(&guild, &office, &ask).await?;
-	a_while().await;
-	let still = alice.get_ask(id, &ask.id).await?;
+	// Its time ran out a second ago, and no stop has been added to it yet. This waits until a replica has noticed.
+	let runs_out = async || {
+		let late = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
+		let change = |doc: &mut serde_json::Value| {
+			doc["ask"]["escalates_at"] = late.to_string().into();
+			doc["outages_before_ms"] = 0.into();
+		};
+		guild.edit_due(("asks", "i.late"), &format!("{id}/{}", ask.id), late, change).await?;
+		let moved = async || {
+			Ok(Some(alice.get_ask(id, &ask.id).await?).filter(|now| now.escalates_at != Some(Timestamp(late))))
+		};
+		Outcome::Ok((late, until("a replica notices it", 30, moved).await?))
+	};
+	let (_, still) = runs_out().await?;
 	assert_eq!((still.state, &still.to, still.revision), (AskState::Open, &ask.to, ask.revision));
+	// It gets the length of the stop, which is much longer than the time until a replica looks again. After a stop of
+	// a few seconds it could be late again by then, and would rightly go to a person.
+	stopped_earlier(&guild, id, 1).await?;
 	root.resume_workspace(id).await?;
-	let away = jiff::SignedDuration::try_from(begun.elapsed())?;
-	// It had a second left when the stop began, and gets that and the length of the stop.
-	guild.edit("asks", &format!("{id}/{}", ask.id), |doc| doc["outages_before_ms"] = 0.into()).await?;
-	make_late(&guild, &office, &ask).await?;
-	let late = jiff::Timestamp::now();
-	let moved = until("its time moves", 10, async || {
-		Ok(Some(alice.get_ask(id, &ask.id).await?).filter(|ask| ask.escalates_at.is_some_and(|at| at.0 > late)))
-	});
-	let moved = moved.await?;
-	assert!(moved.escalates_at.unwrap().0 < late + away, "it moved by more than the stop: {moved:?}");
-	assert_eq!(moved.to, ask.to);
+	let most = jiff::SignedDuration::from_hours(1) + jiff::SignedDuration::try_from(begun.elapsed())?;
+	let (late, moved) = runs_out().await?;
+	let by = moved.escalates_at.ok_or("it went to a person")?.0.duration_since(late);
+	assert!(jiff::SignedDuration::from_hours(1) <= by && by <= most, "it moved by {by}, and the stop took {most}");
+	assert_eq!((moved.state, &moved.to, moved.revision), (AskState::Open, &ask.to, ask.revision));
 	// The refusal was not kept as the answer to this key.
 	assert_eq!(worker.answer_ask(id, &ask.id, &answer, &key).await?.state, AskState::Answered);
 	guild.clean().await
-}
-
-/// Lets the time to answer run out.
-async fn make_late(guild: &Guild, office: &Office, ask: &Ask) -> Outcome {
-	let key = format!("{}/{}", office.workspace.id, ask.id);
-	let past = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
-	guild.edit("asks", &key, |doc| doc["ask"]["escalates_at"] = past.to_string().into()).await?;
-	let field = doc! { "$set": { "i.late": [past.as_millisecond()] } };
-	guild.data().await?.collection::<Document>("asks").update_one(doc! { "_id": key }, field).await?;
-	Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -417,20 +422,13 @@ async fn work_that_nobody_may_take_is_not_late() -> Outcome {
 	root.stop_workspace(id, &because(WHY)).await?;
 	until("it is on hold", 20, async || Ok((read(&office, &item).await?.holds == [Hold::Stopped]).then_some(())))
 		.await?;
-	// The offer and the stop began long ago.
-	let day = 24 * 3600 * 1000;
+	// The offer and the stop began a day ago.
 	guild
 		.edit("work_items", &format!("{id}/{}", item.id), |doc| {
-			doc["offered_since_ms"] = (doc["offered_since_ms"].as_i64().unwrap() - day).into();
+			doc["offered_since_ms"] = (doc["offered_since_ms"].as_i64().unwrap() - 24 * 3600 * 1000).into();
 		})
 		.await?;
-	guild
-		.edit("workspaces", id.as_str(), |doc| {
-			let at: jiff::Timestamp = doc["workspace"]["stopped"]["at"].as_str().unwrap().parse().unwrap();
-			let at = at - jiff::SignedDuration::from_millis(day);
-			doc["workspace"]["stopped"]["at"] = at.to_string().into();
-		})
-		.await?;
+	stopped_earlier(&guild, id, 24).await?;
 	// Before that, nothing ends for being late.
 	let steady = async || Ok(guild.all("outages").await?.first().and_then(|doc| doc["outages"]["reached_ms"].as_i64()));
 	until("the record of outages begins", 20, steady).await?;
@@ -453,10 +451,8 @@ fn daily(seconds: i64) -> (String, jiff::Timestamp) {
 /// Lets a schedule have waited since this moment.
 async fn due_since(guild: &Guild, office: &Office, trigger: &TriggerId, at: jiff::Timestamp) -> Outcome {
 	let key = format!("{}/{trigger}", office.workspace.id);
-	guild.edit("triggers", &key, |doc| doc["trigger"]["next_fire_at"] = at.to_string().into()).await?;
-	let fire = doc! { "$set": { "i.fire": at.as_millisecond() } };
-	guild.data().await?.collection::<Document>("triggers").update_one(doc! { "_id": key }, fire).await?;
-	Ok(())
+	let change = |doc: &mut serde_json::Value| doc["trigger"]["next_fire_at"] = at.to_string().into();
+	guild.edit_due(("triggers", "i.fire"), &key, at, change).await
 }
 
 async fn firings(office: &Office, trigger: &TriggerId) -> Outcome<Vec<(FiringOutcome, jiff::Timestamp)>> {

@@ -188,10 +188,8 @@ async fn a_question_ends_with_whoever_can_answer_or_asked() -> Outcome {
 	let past = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(5);
 	for ask in [&late, &own] {
 		let key = format!("{id}/{}", ask.id);
-		guild.edit("asks", &key, |doc| doc["ask"]["escalates_at"] = past.to_string().into()).await?;
-		let field = mongodb::bson::doc! { "$set": { "i.late": past.as_millisecond() } };
-		let asks = guild.data().await?.collection::<mongodb::bson::Document>("asks");
-		asks.update_one(mongodb::bson::doc! { "_id": key }, field).await?;
+		let change = |doc: &mut serde_json::Value| doc["ask"]["escalates_at"] = past.to_string().into();
+		guild.edit_due(("asks", "i.late"), &key, past, change).await?;
 	}
 	let over = async || Ok(Some(state(&office, &late.id).await?).filter(|ask| ask.to == alice));
 	assert_eq!(until("it goes to a person", 30, over).await?.escalated_from, Some(agent(&office, 1)));

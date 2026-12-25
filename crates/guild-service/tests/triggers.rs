@@ -131,10 +131,8 @@ fn message<'a>(trigger: &'a TriggerId, secret: &'a str, id: &'a str) -> Message<
 /// Lets a schedule have waited since this moment.
 async fn due_since(guild: &Guild, office: &Office, trigger: &TriggerId, at: Moment) -> Outcome {
 	let key = format!("{}/{trigger}", office.workspace.id);
-	guild.edit("triggers", &key, |doc| doc["trigger"]["next_fire_at"] = at.to_string().into()).await?;
-	let fire = doc! { "$set": { "i.fire": at.as_millisecond() } };
-	guild.data().await?.collection::<Document>("triggers").update_one(doc! { "_id": key }, fire).await?;
-	Ok(())
+	let change = |doc: &mut serde_json::Value| doc["trigger"]["next_fire_at"] = at.to_string().into();
+	guild.edit_due(("triggers", "i.fire"), &key, at, change).await
 }
 
 /// What a trigger did so far, in order.
@@ -461,7 +459,8 @@ async fn a_trigger_has_only_the_rights_of_its_originator() -> Outcome {
 	}
 	assert_eq!(sent("five").await?, Err((404, Some(ErrorCode::NotFound))));
 	due_since(&guild, &office, &plain.id, at).await?;
-	tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+	// No replica hears of this change, and each looks every 5 seconds.
+	tokio::time::sleep(std::time::Duration::from_secs(6)).await;
 	assert_eq!(firings(&office, &plain.id).await?, []);
 	check_records(&guild).await?;
 	guild.clean().await

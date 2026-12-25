@@ -60,10 +60,7 @@ async fn heard(stream: &mut Events, wanted: fn(&EventBody) -> Option<&AskChanged
 async fn make_late(guild: &Guild, office: &Office, ask: &Ask) -> Outcome {
 	let key = format!("{}/{}", office.workspace.id, ask.id);
 	let past = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
-	guild.edit("asks", &key, |doc| doc["ask"]["escalates_at"] = past.to_string().into()).await?;
-	let field = doc! { "$set": { "i.late": [past.as_millisecond()] } };
-	guild.data().await?.collection::<mongodb::bson::Document>("asks").update_one(doc! { "_id": key }, field).await?;
-	Ok(())
+	guild.edit_due(("asks", "i.late"), &key, past, |doc| doc["ask"]["escalates_at"] = past.to_string().into()).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -158,7 +155,7 @@ async fn an_ask_that_nobody_answers_moves_to_a_person_once() -> Outcome {
 	let to = Party::Agent(office.agents[1].id.clone());
 	let ask = asker.create_ask(id, item, &question(to.clone()), &random()).await?;
 	make_late(&guild, &office, &ask).await?;
-	let moved = until("the ask moves", 10, async || {
+	let moved = until("the ask moves", 30, async || {
 		Ok(Some(office.person.get_ask(id, &ask.id).await?).filter(|ask| ask.escalated_from.is_some()))
 	});
 	let moved = moved.await?;

@@ -808,13 +808,31 @@ impl Guild {
 	}
 
 	/// Changes one stored document, as time would. It is stored as it is then, which every replica can read.
+	///
+	/// Replicas hear of commits and not of this. They see it with their next look, up to 5 seconds later.
 	pub async fn edit(&self, name: &str, key: &str, change: impl FnOnce(&mut Value)) -> Outcome {
+		self.edit_with(name, key, doc! {}, change).await
+	}
+
+	/// The same for work that is due since then. `field` is where a replica looks for it. No replica can come in
+	/// between, because all of it is stored at once.
+	pub async fn edit_due(
+		&self,
+		(name, field): (&str, &str),
+		key: &str,
+		since: jiff::Timestamp,
+		change: impl FnOnce(&mut Value),
+	) -> Outcome {
+		self.edit_with(name, key, doc! { field: [since.as_millisecond()] }, change).await
+	}
+
+	async fn edit_with(&self, name: &str, key: &str, mut set: Document, change: impl FnOnce(&mut Value)) -> Outcome {
 		let table = self.data().await?.collection::<Document>(name);
 		let found = table.find_one(doc! { "_id": key }).await?.ok_or("there is no such document")?;
 		let mut body = opened(&self.data_keys().await?, name, &found)?;
 		change(&mut body);
-		let plain = doc! { "$set": { "b": body.to_string() }, "$unset": { "k": "", "s": "" } };
-		table.update_one(doc! { "_id": key }, plain).await?;
+		set.insert("b", body.to_string());
+		table.update_one(doc! { "_id": key }, doc! { "$set": set, "$unset": { "k": "", "s": "" } }).await?;
 		Ok(())
 	}
 

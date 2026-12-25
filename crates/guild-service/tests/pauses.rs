@@ -18,7 +18,6 @@ use guild_client::{
 		work::*,
 	},
 };
-use mongodb::bson::{Document, doc};
 use support::*;
 
 async fn open(guild: &Guild, agents: usize, at_once: u32) -> Outcome<Office> {
@@ -306,10 +305,9 @@ async fn a_pause_outlives_its_replica() -> Outcome {
 	// An older version withdrew this ask and did not know that work waits for it.
 	guild.edit("asks", &format!("{id}/{}", ask.id), |doc| doc["ask"]["state"] = "canceled".into()).await?;
 	let key = format!("{id}/{}", other.id);
-	let due = jiff::Timestamp::now().as_millisecond();
-	guild.edit("work_items", &key, |doc| doc["wake_ms"] = due.into()).await?;
-	let field = doc! { "$set": { "i.wake": [due] } };
-	guild.data().await?.collection::<Document>("work_items").update_one(doc! { "_id": key }, field).await?;
+	let due = jiff::Timestamp::now();
+	let wake = |doc: &mut serde_json::Value| doc["wake_ms"] = due.as_millisecond().into();
+	guild.edit_due(("work_items", "i.wake"), &key, due, wake).await?;
 
 	let person = client(&guild.replicas[1].url, "dev-person-alice");
 	for item in [&item, &other] {
