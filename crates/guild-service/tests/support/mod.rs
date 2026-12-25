@@ -978,6 +978,18 @@ impl Receiver {
 		self.arrivals.lock().unwrap().clone()
 	}
 
+	/// How long each event was on its way, in milliseconds. One that is sent again counts again.
+	pub fn waits_ms(&self) -> Outcome<Vec<i64>> {
+		let mut waits = vec![];
+		for ((_, body, _), at) in self.attempts.lock().unwrap().iter().zip(self.arrivals()) {
+			for event in serde_json::from_slice::<Vec<Value>>(body)? {
+				let stored: jiff::Timestamp = event["time"].as_str().ok_or("an event has no time")?.parse()?;
+				waits.push(at.as_millisecond() - stored.as_millisecond());
+			}
+		}
+		Ok(waits)
+	}
+
 	/// Each attempt with its checked signature, and whether it was accepted.
 	pub fn attempts(&self, secret: &str) -> Outcome<Vec<(Push, Bytes, bool)>> {
 		let secrets = [Secret::parse(secret)?];

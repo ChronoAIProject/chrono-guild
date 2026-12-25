@@ -11,7 +11,12 @@ use std::{
 use futures_util::{TryStreamExt, future::join_all};
 use guild_client::{
 	Error, Held,
-	contract::{error::ErrorCode, runtime::Delivery, work::*},
+	contract::{
+		error::ErrorCode,
+		operation::EventQuery,
+		runtime::{Acknowledge, Delivery},
+		work::*,
+	},
 };
 use mongodb::bson::{Document, doc};
 use serde_json::Value;
@@ -31,6 +36,8 @@ struct Seen {
 	connections: usize,
 	/// How often the replica gave up on the database.
 	silent: usize,
+	/// Milliseconds from an event to the push that has it, from the shortest to the longest.
+	pushed: Vec<i64>,
 }
 
 /// One replica with this many connections, a little away from its database, does the work of many callers.
@@ -100,7 +107,9 @@ async fn under_load(pool: u32, callers: usize) -> Outcome<Seen> {
 	join_all(offices.iter().map(|office| settled_here(&guild, office))).await.into_iter().collect::<Outcome<()>>()?;
 	let silent = guild.logged("does not answer");
 	guild.clean().await?;
-	Ok(Seen { took, refused, late, connections, silent })
+	let mut pushed = receiver.waits_ms()?;
+	pushed.sort_unstable();
+	Ok(Seen { took, refused, late, connections, silent, pushed })
 }
 
 fn beat() -> Heartbeat {
@@ -170,7 +179,7 @@ fn at_once(heard: &[Asked]) -> usize {
 
 /// Many more callers than connections come at once. They wait before their transaction begins, so none of them
 /// holds up one that is open. Whoever waits too long hears that they can come again. Meanwhile a worker keeps its
-/// run, and the replica says that it can work.
+/// run, whoever follows the work hears of it at once, and the replica says that it can work.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crowd_waits_before_it_begins() -> Outcome {
 	const CONNECTIONS: usize = 10;
@@ -186,28 +195,52 @@ async fn a_crowd_waits_before_it_begins() -> Outcome {
 	let item = office.assign(0).await?;
 	let held = Held::from(&office.worker(0).claim_work_item(id, &item.id, &claim(None), &random()).await?);
 
+	let mut stream = office.person.stream_events(id, &EventQuery::default()).await?;
+	let mut offers = office.runtime.stream_runtime_events(&office.runtime_id).await?;
+	let stream_id = offers.stream_id().cloned().ok_or("the stream has no id")?;
+	let through = next(&mut offers, 20).await?.ok_or("the stream ended")?.sequence;
+	let seen = Acknowledge { stream_id, workspace_id: id.clone(), through };
+
 	// Each of them takes a quarter of a second, so in 10 seconds there is time for about 320.
 	line.slow(Duration::from_millis(40));
 	line.heard();
+	let came = Instant::now();
 	let crowd = join_all((0..CROWD).map(|_| office.person.get_workspace(id)));
 	let others = async {
 		tokio::time::sleep(Duration::from_millis(500)).await;
-		let mut beats = vec![];
-		for _ in 0..2 {
-			let sent = Instant::now();
-			office.worker(0).heartbeat_run(&held, &beat()).await?;
-			beats.push(sent.elapsed());
-			assert_eq!(guild.replicas[0].readiness().await?.0, 200);
-		}
-		Outcome::Ok(beats)
+		let sent = Instant::now();
+		office.worker(0).heartbeat_run(&held, &beat()).await?;
+		let beaten = sent.elapsed();
+		let asked = Instant::now();
+		assert_eq!(guild.replicas[0].readiness().await?.0, 200);
+		let ready = asked.elapsed();
+		let sent = Instant::now();
+		office.runtime.acknowledge_events(&office.runtime_id, &seen).await?;
+		let acknowledged = sent.elapsed();
+		// By now the stream has to check again what its reader may see. About half of the crowd still waits.
+		tokio::time::sleep_until(came + Duration::from_secs(5)).await;
+		let progress = Heartbeat { progress: Some("half".into()), ..beat() };
+		office.worker(0).heartbeat_run(&held, &progress).await?;
+		let stored = Instant::now();
+		while next(&mut stream, 20).await?.ok_or("the stream ended")?.body.name() != "run.progressed" {}
+		let heard = stored.elapsed();
+		Outcome::Ok([
+			("a heartbeat", beaten),
+			("readiness", ready),
+			("an acknowledgement", acknowledged),
+			("an event", heard),
+		])
 	};
-	let (answers, beats) = tokio::join!(crowd, others);
-	let (most, beats) = (at_once(&line.heard()), beats?);
+	let (answers, others) = tokio::join!(crowd, others);
+	let (most, others) = (at_once(&line.heard()), others?);
 	line.slow(Duration::ZERO);
 
 	let refused: Vec<_> = answers.into_iter().filter_map(Result::err).collect();
-	println!("{most} transactions at once, {} of {CROWD} refused, heartbeats took {beats:?}", refused.len());
+	println!("{most} at once, {} of {CROWD} refused, {others:?}", refused.len());
 	assert!(most <= CONNECTIONS + 4, "{most} transactions were open at once");
+	for (what, took) in others {
+		assert!(took < Duration::from_secs(3), "{what} took {took:?}");
+	}
 	for error in &refused {
 		assert_eq!(error.code(), Some(ErrorCode::Unavailable), "{error}");
 		assert!(error.repeat().is_some_and(|wait| wait >= Duration::from_secs(1)), "{error}");
@@ -228,7 +261,7 @@ async fn sizes_under_load() -> Outcome {
 		let seen = under_load(pool.parse()?, callers).await?;
 		let at = |part: usize| seen.took[(seen.took.len() - 1) * part / 100];
 		println!(
-			"pool {pool:>2}: {:>5} requests, ms p50 {} p95 {} p99 {} most {}, refused {:?}, leases late by ms {:?}, {} connections, silent {}",
+			"pool {pool:>2}: {:>5} requests, ms p50 {} p95 {} p99 {} most {}, refused {:?}, leases late by ms {:?}, {} connections, silent {}, pushes ms p50 {} p95 {} most {}",
 			seen.took.len(),
 			at(50),
 			at(95),
@@ -237,7 +270,10 @@ async fn sizes_under_load() -> Outcome {
 			seen.refused,
 			seen.late,
 			seen.connections,
-			seen.silent
+			seen.silent,
+			seen.pushed[seen.pushed.len() / 2],
+			seen.pushed[seen.pushed.len() * 95 / 100],
+			seen.pushed[seen.pushed.len() - 1]
 		);
 	}
 	Ok(())

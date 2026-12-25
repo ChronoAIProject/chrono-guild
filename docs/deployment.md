@@ -166,13 +166,14 @@ The next limits are on what people keep and use. A refusal is `409 limit_reached
 
 ## Connections to MongoDB
 
-A replica opens at most 24 connections for its work, and two more that watch the server. `maxPoolSize` in the connection string sets another number. So the primary sees at most that many times the replicas that run, also during an update.
+A replica opens at most 24 connections for its work, and two more that watch the server. `maxPoolSize` in the connection string sets another number than 24. Give the database room for 26 connections times the replicas that run at the same time, and count one more replica for an update. For example, three replicas need room for 104. The other members of the replica set see only the two that watch.
 
-**Callers wait for a place.** A replica helps two callers fewer than it has connections at the same time. The others wait before they have read or locked anything, first come, first served. A caller that has no place after 10 seconds gets `503` with `Retry-After`. So a crowd makes answers slower, and does not make the replica do less. Three things do not wait with the others:
+**Callers wait for a place.** Three quarters of the connections are for callers, one for each. The other callers wait before they have read or locked anything, first come, first served. A caller that has no place after 10 seconds gets `503` with `Retry-After`. So a crowd makes answers slower, and does not make the replica do less. These do not wait with the others:
 
 - Heartbeats have two places of their own. A crowd does not cost a worker its run.
+- Event streams, and what their readers acknowledge, have places of their own, six with 24 connections. An agent hears about its work also while a crowd waits.
 - `/readyz` stays at `200`. A replica that has much to do still works, and the others could not take its callers as well.
-- Work that is due, such as an ended lease, goes on.
+- Pushes, and work that is due, such as an ended lease, go on.
 
 **If callers wait**, `guild_queue_seconds` rises. Look at what is used up first:
 
