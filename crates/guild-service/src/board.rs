@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 use axum::{
 	body::{Body, Bytes},
 	extract::State,
-	http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header},
+	http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header, request::Parts},
 	response::Response,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -413,19 +413,25 @@ fn not_signed_in(problem: Problem, back: &str) -> Response {
 }
 
 /// NyxID sends the browser back to here.
-pub async fn callback(State(app): State<Shared>, uri: Uri, headers: HeaderMap) -> Response {
-	let Some(board) = &app.board else { return crate::http::unknown().await };
-	let started = cookie(&headers, SIGN_IN).and_then(|value| value.split_once('.'));
+pub async fn callback(State(app): State<Shared>, request: Parts) -> Response {
+	let (Some(board), Some(nyxid)) = (&app.board, app.identity.nyxid()) else { return crate::http::unknown().await };
+	let started = cookie(&request.headers, SIGN_IN).and_then(|value| value.split_once('.'));
 	let back = started.and_then(|(_, back)| String::from_utf8(URL_SAFE_NO_PAD.decode(back).ok()?).ok());
 	let back = board.local(back.as_deref());
 	let memory = started.and_then(|(memory, _)| {
 		serde_json::from_slice::<SignInMemory>(&Zeroizing::new(URL_SAFE_NO_PAD.decode(memory).ok()?)).ok()
 	});
+	let from = crate::http::address(&app, &request);
 	let outcome = match memory {
+		Some(_) if from.is_some_and(|from| nyxid.wrong_sign_ins.take(from).is_err()) => Err(Problem::Unavailable),
 		// It goes on when the browser leaves, because NyxID takes a code only once.
 		Some(memory) => {
-			let task = tokio::spawn(begin(app.clone(), memory, uri));
-			task.await.unwrap_or(Err(Problem::Unavailable))
+			let task = tokio::spawn(begin(app.clone(), memory, request.uri));
+			let outcome = task.await.unwrap_or(Err(Problem::Unavailable));
+			if let Some(from) = from.filter(|_| !matches!(outcome, Err(Problem::Expired | Problem::Refused))) {
+				nyxid.wrong_sign_ins.give_back(from);
+			}
+			outcome
 		}
 		// It took too long, or it began in another browser.
 		None => Err(Problem::Expired),
@@ -475,7 +481,7 @@ async fn begin(app: Shared, memory: SignInMemory, uri: Uri) -> Result<String, Pr
 	let (person, granted) = (signed_in.person, signed_in.tokens);
 	let mut headers = HeaderMap::new();
 	headers.insert(header::AUTHORIZATION, bearer(&granted.access).ok_or(Problem::Refused)?);
-	let caller: Caller = nyxid.verify(&headers, None, true).await?;
+	let caller: Caller = nyxid.verify(&headers, None, true, None).await?;
 	if !caller.person_present || caller.subject != person.subject {
 		return Err(Problem::Refused);
 	}

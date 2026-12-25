@@ -109,7 +109,7 @@ Guild remembers what NyxID said for a short time, because asking on every reques
 | Agent key | Within 5 seconds after Guild receives it, where the credential names the key | When the assertion expires |
 | Signing key | Within 5 seconds after Guild receives it | 60 seconds |
 
-These are the longest times that v1 allows. An access token counts for NyxID until it expires, also after a sign-out, so a product must end its own sessions. The times count from the moment Guild asked NyxID, not from when the answer came. They hold on every replica. Nothing is remembered past the token's own expiry, and no time is added to it for clocks that differ. When NyxID or the shared cache is down, the times do not grow. Guild refuses with `identity_unavailable` instead. If the cache fails over and loses a clear that it had confirmed, the last column applies.
+These are the longest times that v1 allows. An access token counts for NyxID until it expires, also after a sign-out, so a product must end its own sessions. The times count from the moment Guild asked NyxID, not from when the answer came. They hold on every replica. Guild also remembers a refusal for up to 30 seconds, so an agent key that you allow again in NyxID can take that long to count. Nothing is remembered past the token's own expiry, and no time is added to it for clocks that differ. When NyxID or the shared cache is down, the times do not grow. Guild refuses with `identity_unavailable` instead. If the cache fails over and loses a clear that it had confirmed, the last column applies.
 
 | Withdrawn in Guild | Takes effect |
 | --- | --- |

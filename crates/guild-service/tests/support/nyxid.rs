@@ -49,6 +49,8 @@ struct Known {
 	instead: Option<(u16, String)>,
 	/// Codes that a browser brings back.
 	codes: BTreeMap<String, Code>,
+	/// How often someone brought a code, right or wrong.
+	codes_tried: usize,
 	/// The client and the person of each refresh token. It counts once.
 	refresh: BTreeMap<String, (String, String)>,
 	/// What came after each refresh token that was used.
@@ -147,6 +149,7 @@ impl NyxId {
 			agent_keys: BTreeMap::new(),
 			instead: None,
 			codes: BTreeMap::new(),
+			codes_tried: 0,
 			refresh: BTreeMap::new(),
 			next: BTreeMap::new(),
 			access: vec![],
@@ -294,6 +297,10 @@ impl NyxId {
 	/// How often it was asked for new tokens.
 	pub fn renewals(&self) -> usize {
 		self.state.lock().unwrap().renewals
+	}
+
+	pub fn codes_tried(&self) -> usize {
+		self.state.lock().unwrap().codes_tried
 	}
 
 	/// The refresh tokens that still count.
@@ -594,6 +601,7 @@ async fn token(
 				_ => return refused("invalid_grant"),
 			}
 		} else {
+			known.codes_tried += 1;
 			let proof = URL_SAFE_NO_PAD.encode(<Sha256 as sha2::Digest>::digest(field("code_verifier")));
 			let right = |code: &Code| {
 				(&code.challenge, &code.redirect_uri, &code.client) == (&proof, &field("redirect_uri"), &client)

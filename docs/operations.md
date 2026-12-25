@@ -70,13 +70,14 @@ One Lua script applies all limits that a request counts toward and reads the tim
 | --- | --- | --- |
 | NyxID: token, session, consent and user status | 30 seconds, never past the token's expiry | A NyxID event for the user, `clearIdentity` |
 | NyxID: organization membership and role | 60 seconds, and 10 seconds for no role | A NyxID event for the member or the organization, `clearIdentity` |
+| NyxID: a refused token or agent key | 30 seconds, on the replica that asked | Any NyxID event, any `clearIdentity` |
 | NyxID: signing keys | 60 seconds | A NyxID event, `clearIdentity`, or a token that names an unknown key |
 
 Guild's own roles, scopes and settings are not cached. Each request reads them from MongoDB in the same snapshot as its data, so a change counts for the next request on every replica.
 
 An assertion from the NyxID proxy is checked on every request and never cached. It proves who the subject is and carries its own short expiry.
 
-Refusals are not cached. An unknown key id makes a replica ask for the keys again, at most every 5 seconds.
+No refusal of Guild's own is cached. One of NyxID is only in the memory of the replica that asked, because it gives nobody anything. An unknown key id makes a replica ask for the keys again, at most every 5 seconds.
 
 ### How a clear works
 
@@ -130,7 +131,7 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 **Rights of open streams.** Nothing is sent on a check that is older than 4 seconds. The check asks who the caller is, with the remembered sign-in, and reads their rights from MongoDB. An event that can change rights leads to a new check before anything after it is sent. While MongoDB or NyxID is away, a stream stays open and sends nothing.
 
-**Stopping a replica** closes its streams at once, and each client opens another one elsewhere. One caller can have 100 open streams on a replica, and all callers together [as many as `GUILD_MAX_STREAMS` says](deployment.md#limits). A reader that takes nothing for 30 seconds loses its stream.
+**Stopping a replica** closes its streams at once, and each client opens another one elsewhere. One person can have 100 open streams on a replica, together with their agent keys, and all callers together [as many as `GUILD_MAX_STREAMS` says](deployment.md#limits). A reader that takes nothing for 30 seconds loses its stream.
 
 **Long queues.** A request looks at up to 100 work items of a queue in its own transaction. The background work looks at the rest in steps of 100, for example after an agent became full or its runtime was disconnected. Until then such work can still look as if it were on offer. A claim checks it again, so nobody gets more than their limits allow.
 
@@ -253,7 +254,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_unstored_heartbeats_total` | Heartbeats that were confirmed while MongoDB was away |
 | `guild_valkey_up` | Whether this replica is using Valkey |
 | `guild_valkey_errors_total` | Calls to Valkey that failed |
-| `guild_limited_total`, by limit | Which limit on requests, open streams, wrong agent keys or [open questions to NyxID](deployment.md#limits) refuses how often |
+| `guild_limited_total`, by limit | Which limit on requests, open streams, wrong agent keys, wrong sign-ins on the web board or [open questions to NyxID](deployment.md#limits) refuses how often |
 | `guild_valkey_fallback_total`, by use | How often a rate limit was checked without Valkey |
 | `guild_cache_requests_total`, by cache and result | Hits and misses of remembered sign-ins |
 | `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer |

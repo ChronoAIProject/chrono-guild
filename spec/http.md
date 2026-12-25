@@ -81,7 +81,7 @@ Over a limit you get `429 rate_limited`. `limit` names the limit, and `Retry-Aft
 | `requests_per_caller` | Requests of one person over all workspaces, together with their agent keys. A product's service account has a higher limit of its own. `confirmStream` is counted alone |
 | `requests_per_deployment` | Requests of everyone together, without the reports about a run, `streamRuntimeEvents`, `acknowledgeEvents` and `confirmStream` |
 | `requests_per_trigger` | Messages to one webhook. 60 a minute, and 60 at once |
-| `open_streams` | Open streams of one caller, 100 on each replica |
+| `open_streams` | Open streams of one person, together with their agent keys. 100 on each replica. Each agent key of a product's service account has 100 of its own |
 
 The deployment sets the first three. [Limits](../docs/deployment.md#limits) has the defaults. All replicas share one count. While the shared count is unavailable, limits stay in force and are less exact. If all replicas lost it, the limit is lower. If only some did, a caller who reaches both kinds can get more, but never more than twice the limit. A single slow answer of the shared count has the same effect for that request.
 

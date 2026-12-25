@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use guild_client::{
 	Client, Credential, Error,
-	contract::{common::*, error::ErrorCode, event::EventBody, operation::EventQuery, org::*, runtime::*, work::*},
+	contract::{
+		ask::StopReason, common::*, error::ErrorCode, event::EventBody, operation::EventQuery, org::*, runtime::*,
+		work::*,
+	},
 };
 use serde_json::json;
 use support::{nyxid::NyxId, *};
@@ -421,5 +424,68 @@ async fn an_address_that_guesses_keys_has_to_wait() -> Outcome {
 	assert_eq!(ask(1, there, &other).await?, (200, None));
 	assert_eq!(ask(1, here, &known).await?, (200, None));
 	assert_eq!(ask(1, here, &setup.nyxid.person("alice")).await?, (200, None));
+	setup.guild.clean().await
+}
+
+/// Whatever keys someone uses, they can have 100 streams on a replica.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_keys_of_a_person_share_their_streams() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	let member = PutMember { display_name: "Bob".into(), role: Role::Member };
+	setup.alice.put_member(id, "bob", &member).await?;
+	let mut keys = vec![];
+	for name in ["one", "two"] {
+		let agent = setup.robot.put_agent(id, &setup.runtime.id, name, &agent_of("alice")).await?;
+		let (key, key_id) = setup.nyxid.agent_key("alice");
+		setup.alice.put_agent_key(id, &agent.id, &key_id).await?;
+		keys.push(client(&setup.guild.url, &key));
+	}
+	let open = async |caller: &Client, count: usize| -> Outcome<Vec<guild_client::Events>> {
+		let all = (0..count).map(|_| async { caller.stream_events(id, &EventQuery::default()).await });
+		Ok(futures_util::future::join_all(all).await.into_iter().collect::<Result<_, _>>()?)
+	};
+	let full = async |caller: &Client| match caller.stream_events(id, &EventQuery::default()).await {
+		Err(Error::Refused(refusal)) => refusal.problem.limit,
+		_ => None,
+	};
+	let mut hers = open(&setup.alice, 50).await?;
+	hers.extend(open(&keys[0], 30).await?);
+	let last = open(&keys[1], 20).await?;
+	for caller in [&setup.alice, &keys[0], &keys[1]] {
+		assert_eq!(full(caller).await, Some(StopReason::OpenStreams));
+	}
+	let bobs = open(&client(&setup.guild.url, &setup.nyxid.person("bob")), 1).await?;
+	drop(last);
+	until("she has room again", 20, async || {
+		let more = futures_util::future::join_all([&setup.alice, &keys[0]].map(|caller| open(caller, 1))).await;
+		let more: Vec<_> = more.into_iter().filter_map(Result::ok).flatten().collect();
+		Ok((more.len() == 2).then_some(()))
+	})
+	.await?;
+	drop((hers, bobs));
+
+	// A product acts for many people, so each of its keys has as many.
+	setup.nyxid.make_operator("alice");
+	let member = PutMember { display_name: "Robot".into(), role: Role::Member };
+	setup.alice.put_member(id, "robot", &member).await?;
+	let wanted = CreateRuntime {
+		name: "Cloud".into(),
+		principal: Some("robot".into()),
+		visibility: Some(RuntimeVisibility::Public),
+		delivery: Delivery::Stream,
+	};
+	let runtime = setup.alice.create_runtime(&wanted, &random()).await?.runtime;
+	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform];
+	setup.alice.put_connection(id, &runtime.id, &PutConnection::new(scopes)).await?;
+	let mut theirs = vec![];
+	for name in ["one", "two"] {
+		let agent = setup.robot.put_agent(id, &runtime.id, name, &agent_of("robot")).await?;
+		let (key, key_id) = setup.nyxid.agent_key("robot");
+		setup.alice.put_agent_key(id, &agent.id, &key_id).await?;
+		theirs.extend(open(&client(&setup.guild.url, &key), 60).await?);
+	}
+	assert_eq!(theirs.len(), 120);
+	drop(theirs);
 	setup.guild.clean().await
 }

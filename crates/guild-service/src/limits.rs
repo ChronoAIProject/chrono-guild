@@ -149,18 +149,26 @@ pub fn too_many(limit: StopReason, wait: std::time::Duration) -> Fault {
 	Fault::Limited { limit, wait, why: said(limit) }
 }
 
-impl App {
-	/// Counts one signed-in request.
-	pub async fn count_request(&self, caller: &Caller, workspace: &str, operation: &Operation) -> Result<(), Fault> {
-		let limits = &self.limits;
-		let who = caller.agent_key.as_ref().map_or(&caller.subject, |key| &key.owner);
+/// Where a request counts.
+pub struct Counts<'a> {
+	pub app: &'a App,
+	/// Empty for a request about none.
+	pub workspace: &'a str,
+	pub operation: &'a Operation,
+}
+
+impl Counts<'_> {
+	/// Counts it for this caller, or refuses it.
+	pub async fn request(&self, caller: &Caller) -> Result<(), Fault> {
+		let Self { app, workspace, operation } = self;
+		let limits = &app.limits;
 		if operation.id == "confirmStream" {
 			// It takes nothing from the limits that work needs.
 			let own = [caller.subject.as_str(), operation.id];
-			return self.take(&[(StopReason::RequestsPerCaller, count("rate", &own, limits.in_workspace))]).await;
+			return app.take(&[(StopReason::RequestsPerCaller, count("rate", &own, limits.in_workspace))]).await;
 		}
 		let everywhere = if caller.product { limits.product } else { limits.person };
-		let (here, person) = ([caller.subject.as_str(), workspace], [who.as_str()]);
+		let (here, person) = ([caller.subject.as_str(), workspace], [caller.counts_for()]);
 		let mut counts = vec![
 			(StopReason::RequestsPerWorkspace, count("rate", &here, limits.in_workspace)),
 			(StopReason::RequestsPerCaller, count("rate-caller", &person, everywhere)),
@@ -170,9 +178,11 @@ impl App {
 		if operation.access != Access::Holder && !follows {
 			counts.push((StopReason::RequestsPerDeployment, count("rate-all", &[], limits.deployment)));
 		}
-		self.take(&counts).await
+		app.take(&counts).await
 	}
+}
 
+impl App {
 	/// Counts one message of a webhook.
 	pub async fn count_message(&self, trigger: &str) -> Result<(), Fault> {
 		self.take(&[

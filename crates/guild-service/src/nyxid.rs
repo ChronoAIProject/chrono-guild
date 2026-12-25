@@ -26,6 +26,7 @@ use crate::{
 	auth::{Called, Caller, Named, Profile, display_name},
 	background::{drained, interval},
 	fault::{Fault, refuse},
+	limits::Counts,
 	memberships::{Memberships, role},
 	vault::sha256,
 };
@@ -33,6 +34,8 @@ use crate::{
 /// How long the library gives one question.
 const QUESTION: Duration = Duration::from_secs(5);
 const ANSWER_LIVES: Duration = Duration::from_secs(30);
+/// An agent key counts again as soon as its owner allows it, so a no is not remembered for longer than a yes.
+const REFUSAL_LIVES: Duration = Duration::from_secs(30);
 const KNOWN_KEYS: usize = 10_000;
 /// How many questions about one person run at once, and as many about the agent keys of one owner. The library
 /// has room for 32 of each kind, so one caller always leaves room for others.
@@ -63,8 +66,11 @@ pub struct NyxId {
 	/// One question at a time about one token.
 	asking: Mutex<HashMap<String, Question>>,
 	/// Whose each agent key is, by its hash. This never changes, and it does not say that the key still counts.
-	agent_keys: Mutex<HashMap<String, (AgentKey, Option<i64>)>>,
-	wrong_keys: WrongKeys,
+	agent_keys: Mutex<HashMap<String, KnownKey>>,
+	refusals: Refusals,
+	wrong_keys: Guesses,
+	/// Those who come back from NyxID to the board with nothing that counts.
+	pub wrong_sign_ins: Guesses,
 	people: Places,
 	/// Apart from the owners themselves, so that their agents take no place of theirs.
 	owners: Places,
@@ -99,7 +105,8 @@ pub enum Contact {
 }
 
 /// The key and when it expires.
-type KeySaid = Result<(AgentKey, Option<i64>), Refusal>;
+type KnownKey = (AgentKey, Option<i64>);
+type KeySaid = Result<KnownKey, Refusal>;
 
 type Question = Arc<OnceCell<Result<Answer, NoAnswer>>>;
 
@@ -149,7 +156,9 @@ impl NyxId {
 			everything: Mutex::default(),
 			asking: Mutex::default(),
 			agent_keys: Mutex::default(),
-			wrong_keys: WrongKeys::default(),
+			refusals: Refusals::default(),
+			wrong_keys: Guesses::of("wrong_agent_keys"),
+			wrong_sign_ins: Guesses::of("wrong_sign_ins"),
 			people: Places::default(),
 			owners: Places::default(),
 			client_counts: AtomicBool::new(false),
@@ -191,7 +200,16 @@ impl NyxId {
 
 	/// `changes` says that the request writes something. A person who writes is confirmed by NyxID at
 	/// that moment. `from` is the address of the caller, if Guild can tell it.
-	pub async fn verify(&self, headers: &HeaderMap, from: Option<IpAddr>, changes: bool) -> Result<Caller, Fault> {
+	///
+	/// A request that `counts` is counted as soon as Guild knows whose it is, and NyxID is asked only after that.
+	/// So whoever is over a limit causes no question.
+	pub async fn verify(
+		&self,
+		headers: &HeaderMap,
+		from: Option<IpAddr>,
+		changes: bool,
+		counts: Option<&Counts<'_>>,
+	) -> Result<Caller, Fault> {
 		let assertion = identity_token(headers).map_err(not_counted)?;
 		let token = bearer(headers).map_err(not_counted)?;
 		// Known before any question, so that no answer can be newer than the clear it is stored under.
@@ -205,23 +223,17 @@ impl NyxId {
 			None => None,
 		};
 		let Some(token) = token else {
-			return asserted.ok_or_else(|| refused("No NyxID token was sent."));
+			let caller = asserted.ok_or_else(|| refused("No NyxID token was sent."))?;
+			Door { asserted: None, counts }.pass(&caller).await?;
+			return Ok(caller);
 		};
+		let door = Door { asserted: asserted.as_ref(), counts };
 		let mut caller = if is_agent_key(token) {
-			self.agent_key(token, from, everything.as_ref()).await?
+			self.agent_key(token, from, everything.as_ref(), &door).await?
 		} else {
-			self.access(token, everything.as_ref(), changes).await?
+			self.access(token, everything.as_ref(), changes, &door).await?
 		};
 		if let Some(asserted) = asserted {
-			let same = match (&asserted.agent_key, &caller.agent_key) {
-				(None, None) => asserted.subject == caller.subject,
-				(None, Some(key)) => asserted.subject == key.owner,
-				// Only the same key may stand beside it, so that an agent never counts as a person.
-				(Some(_), _) => asserted.agent_key == caller.agent_key,
-			};
-			if !same {
-				return Err(refused("The two tokens name different callers."));
-			}
 			caller.expires = caller.expires.min(asserted.expires);
 		}
 		Ok(caller)
@@ -233,7 +245,7 @@ impl NyxId {
 		let mut last = self.everything.lock().expect("no holder panics");
 		if last.as_ref() != Some(everything) {
 			*last = Some(everything.clone());
-			self.library.forget_keys();
+			self.forget();
 		}
 	}
 
@@ -281,24 +293,37 @@ impl NyxId {
 		self.checked(self.library.access_token(&self.settings.accepted, token).await)
 	}
 
-	async fn access(&self, token: &str, everything: Option<&Everything>, changes: bool) -> Result<Caller, Fault> {
+	async fn access(
+		&self,
+		token: &str,
+		everything: Option<&Everything>,
+		changes: bool,
+		door: &Door<'_>,
+	) -> Result<Caller, Fault> {
 		let token = self.own(token).await?;
+		let ended = || refused("NyxID says that the token no longer counts.");
+		if self.refusals.holds(&hash_of(token.token().expose())) {
+			return Err(ended());
+		}
+		let mut caller = Caller {
+			product: token.holder == Holder::ServiceAccount,
+			subject: token.subject.clone(),
+			name: Called::Nothing,
+			person_present: false,
+			operator: false,
+			expires: Some(token.expires),
+			agent_key: None,
+		};
+		door.pass(&caller).await?;
 		let for_people = token.client.as_ref().is_some_and(|id| self.settings.people_clients.contains(id));
 		let person = for_people && token.person().is_some();
 		let answer =
 			if person && changes { self.ask(&token).await? } else { self.remembered(&token, everything).await? };
-		let Answer::Active { operator, name } = answer else {
-			return Err(refused("NyxID says that the token no longer counts."));
-		};
-		Ok(Caller {
-			product: token.holder == Holder::ServiceAccount,
-			subject: token.subject,
-			name: if person { name } else { Called::Nothing },
-			person_present: person && changes,
-			operator: person && operator,
-			expires: Some(token.expires),
-			agent_key: None,
-		})
+		let Answer::Active { operator, name } = answer else { return Err(ended()) };
+		if person {
+			caller = Caller { name, person_present: changes, operator, ..caller };
+		}
+		Ok(caller)
 	}
 
 	/// The answer that some replica got in the last 30 seconds, or a new one.
@@ -360,8 +385,14 @@ impl NyxId {
 	/// Asks NyxID now.
 	async fn ask(&self, token: &AccessToken) -> Result<Answer, NoAnswer> {
 		let _place = self.place(token).await?;
-		let asked_ms = jiff::Timestamp::now().as_millisecond();
+		let hash = hash_of(token.token().expose());
+		// The refusal may have come while this one waited for a place.
+		if self.refusals.holds(&hash) {
+			return Ok(Answer::Refused);
+		}
+		let (asked, asked_ms) = (Instant::now(), jiff::Timestamp::now().as_millisecond());
 		let Ok(said) = self.counted(self.library.confirm(&self.settings.client, token).await)? else {
+			self.refusals.note(hash, asked);
 			return Ok(Answer::Refused);
 		};
 		let operator = self.settings.operator_role.as_ref().is_some_and(|role| said.roles.contains(role));
@@ -400,11 +431,36 @@ impl NyxId {
 		token: &str,
 		from: Option<IpAddr>,
 		everything: Option<&Everything>,
+		door: &Door<'_>,
 	) -> Result<Caller, Fault> {
-		let hash = sha256(&[token.as_bytes()]);
+		let hash = hash_of(token);
+		if self.refusals.holds(&hash) {
+			return Err(wrong_key());
+		}
 		let known = self.agent_keys.lock().expect("no holder panics").get(&hash).cloned();
+		if let Some((key, expires)) = &known {
+			door.pass(&self.by_key(key.clone(), *expires)).await?;
+		}
+		let new = known.is_none();
+		let (key, expires) = self.confirmed_key(token, &hash, known, from, everything).await?;
+		let caller = self.by_key(key, expires);
+		if new {
+			// Only the answer says whose it is. Until then, the limit for its address stands in.
+			door.pass(&caller).await?;
+		}
+		Ok(caller)
+	}
+
+	async fn confirmed_key(
+		&self,
+		token: &str,
+		hash: &str,
+		known: Option<KnownKey>,
+		from: Option<IpAddr>,
+		everything: Option<&Everything>,
+	) -> Result<KnownKey, Fault> {
 		// A new key counts for itself, because only the answer says whose it is.
-		let whose = known.as_ref().map_or(&hash, |(key, _)| &key.owner).clone();
+		let whose = known.as_ref().map_or(hash, |(key, _)| &key.owner).to_owned();
 		// A key that counted before is no guess.
 		let from = from.filter(|_| known.is_none());
 		let mut kept = None;
@@ -415,7 +471,7 @@ impl NyxId {
 			let result = if hit { "hit" } else { "miss" };
 			metrics::counter!("guild_cache_requests_total", "cache" => "token", "result" => result).increment(1);
 			if hit {
-				return Ok(self.by_key(key, expires));
+				return Ok((key, expires));
 			}
 			kept = Some((answers, place));
 		}
@@ -423,32 +479,38 @@ impl NyxId {
 			self.wrong_keys.take(from)?;
 		}
 		let asked = Instant::now();
-		let said = self.ask_key_of(&whose, token).await;
+		let said = self.ask_key_of(&whose, hash, token).await;
 		if let Some(from) = from.filter(|_| !matches!(said, Ok(Err(_)))) {
 			self.wrong_keys.give_back(from);
 		}
-		let Ok((key, expires)) = said? else {
-			self.agent_keys.lock().expect("no holder panics").remove(&hash);
-			return Err(wrong_key());
-		};
-		self.know(hash, &key, expires);
+		let (key, expires) = said?.map_err(|_| wrong_key())?;
+		self.know(hash.to_owned(), &key, expires);
 		if let Some((answers, place)) = kept {
 			let active = Answer::Active { operator: false, name: Called::Nothing };
 			if !self.remember(answers, &place, &active, expires.unwrap_or(i64::MAX), asked).await {
 				// The owner was cleared during the question, so the answer may be from before that.
-				let (key, expires) = self.ask_key_of(&whose, token).await?.map_err(|_| wrong_key())?;
-				return Ok(self.by_key(key, expires));
+				return self.ask_key_of(&whose, hash, token).await?.map_err(|_| wrong_key());
 			}
 		}
-		Ok(self.by_key(key, expires))
+		Ok((key, expires))
 	}
 
-	async fn ask_key_of(&self, whose: &str, token: &str) -> Result<KeySaid, NoAnswer> {
+	async fn ask_key_of(&self, whose: &str, hash: &str, token: &str) -> Result<KeySaid, NoAnswer> {
 		let _place = match self.settings.accepted.service_accounts.contains(whose) {
 			true => None,
 			false => Some(self.owners.take(whose).await?),
 		};
-		self.ask_key(token).await
+		// The refusal may have come while this one waited for a place.
+		if self.refusals.holds(hash) {
+			return Ok(Err(Refusal::Inactive));
+		}
+		let asked = Instant::now();
+		let said = self.ask_key(token).await?;
+		if said.is_err() {
+			self.refusals.note(hash.to_owned(), asked);
+			self.agent_keys.lock().expect("no holder panics").remove(hash);
+		}
+		Ok(said)
 	}
 
 	async fn ask_key(&self, token: &str) -> Result<KeySaid, NoAnswer> {
@@ -493,8 +555,10 @@ impl NyxId {
 		self.heard(About::Keys, !matches!(said, Err(Error::Unavailable)));
 	}
 
-	pub fn forget_keys(&self) {
+	/// What only this replica remembers of NyxID, and what a clear has to end.
+	pub fn forget(&self) {
 		self.library.forget_keys();
+		self.refusals.forget();
 	}
 
 	/// The name of the person, and their organizations if NyxID tells this client. `token` is the person's
@@ -531,8 +595,66 @@ fn mine(said: nyxid_client::Membership) -> MyOrganization {
 fn wrong_key() -> Fault {
 	refused(
 		"NyxID does not accept this agent key for Guild. The key must be active and allowed to use Guild's service, \
-		 and its owner must have signed in to Guild once.",
+		 and its owner must have signed in to Guild once. Guild asks NyxID again after 30 seconds.",
 	)
+}
+
+fn hash_of(token: &str) -> String {
+	sha256(&[token.as_bytes()])
+}
+
+/// What must hold for a caller before NyxID is asked about them.
+struct Door<'a> {
+	/// The caller whom the other token of the request names.
+	asserted: Option<&'a Caller>,
+	counts: Option<&'a Counts<'a>>,
+}
+
+impl Door<'_> {
+	async fn pass(&self, caller: &Caller) -> Result<(), Fault> {
+		let same = |asserted: &Caller| match (&asserted.agent_key, &caller.agent_key) {
+			(None, None) => asserted.subject == caller.subject,
+			(None, Some(key)) => asserted.subject == key.owner,
+			// Only the same key may stand beside it, so that an agent never counts as a person.
+			(Some(_), _) => asserted.agent_key == caller.agent_key,
+		};
+		if !self.asserted.is_none_or(same) {
+			return Err(refused("The two tokens name different callers."));
+		}
+		match self.counts {
+			Some(counts) => counts.request(caller).await,
+			None => Ok(()),
+		}
+	}
+}
+
+const REFUSED: usize = 10_000;
+
+/// The sign-ins that NyxID refused, by their hash, and until when that counts. A no gives nobody anything, so each
+/// replica remembers its own and no other one has to hear of it.
+#[derive(Default)]
+struct Refusals(Mutex<HashMap<String, Instant>>);
+
+impl Refusals {
+	fn holds(&self, hash: &str) -> bool {
+		self.0.lock().expect("no holder panics").get(hash).is_some_and(|until| *until > Instant::now())
+	}
+
+	fn note(&self, hash: String, asked: Instant) {
+		let mut all = self.0.lock().expect("no holder panics");
+		if all.len() >= REFUSED {
+			let now = Instant::now();
+			all.retain(|_, until| *until > now);
+			if all.len() >= REFUSED {
+				all.clear();
+			}
+		}
+		all.insert(hash, asked + REFUSAL_LIVES);
+	}
+
+	fn forget(&self) {
+		self.0.lock().expect("no holder panics").clear();
+	}
 }
 
 const CALLERS: usize = 10_000;
@@ -566,40 +688,47 @@ impl Places {
 	}
 }
 
-/// How often one address may send an agent key that does not count, and how many at once.
-const WRONG_KEY_EVERY: Duration = Duration::from_secs(1);
-const WRONG_KEYS: u32 = 60;
+/// How often one address may send a sign-in that does not count, and how many at once.
+const GUESS_EVERY: Duration = Duration::from_secs(1);
+const GUESSES: u32 = 60;
 const ADDRESSES: usize = 10_000;
 
-/// Each agent key that nobody knows costs a question to NyxID, so each address has room for only some of them.
-/// It holds the time at which the room of an address is empty again. It is in memory, because the address of a
-/// person belongs in no store.
-#[derive(Default)]
-struct WrongKeys(Mutex<HashMap<IpAddr, Instant>>);
+/// NyxID has to be asked about each sign-in that names nobody, so each address has room for only some that do not
+/// count. It holds the time at which the room of an address is empty again. It is in memory, because the address of
+/// a person belongs in no store.
+pub struct Guesses {
+	/// What the metric calls them.
+	what: &'static str,
+	empty_at: Mutex<HashMap<IpAddr, Instant>>,
+}
 
-impl WrongKeys {
-	fn take(&self, from: IpAddr) -> Result<(), Fault> {
+impl Guesses {
+	fn of(what: &'static str) -> Self {
+		Self { what, empty_at: Mutex::default() }
+	}
+
+	pub fn take(&self, from: IpAddr) -> Result<(), Fault> {
 		let now = Instant::now();
-		let mut all = self.0.lock().expect("no holder panics");
+		let mut all = self.empty_at.lock().expect("no holder panics");
 		if all.len() >= ADDRESSES {
 			all.retain(|_, empty| *empty > now);
 		}
 		let empty = all.entry(network(from)).or_insert(now);
-		let next = (*empty).max(now) + WRONG_KEY_EVERY;
-		let wait = (next - now).saturating_sub(WRONG_KEY_EVERY * WRONG_KEYS);
+		let next = (*empty).max(now) + GUESS_EVERY;
+		let wait = (next - now).saturating_sub(GUESS_EVERY * GUESSES);
 		if wait.is_zero() {
 			*empty = next;
 			return Ok(());
 		}
-		metrics::counter!("guild_limited_total", "limit" => "wrong_agent_keys").increment(1);
-		let why = "This address sent too many agent keys that NyxID does not accept.";
+		metrics::counter!("guild_limited_total", "limit" => self.what).increment(1);
+		let why = "This address sent too many sign-ins that NyxID does not accept.";
 		Err(Fault::Limited { limit: StopReason::RequestsPerCaller, wait, why })
 	}
 
-	/// The key counted, or nobody knows.
-	fn give_back(&self, from: IpAddr) {
-		if let Some(empty) = self.0.lock().expect("no holder panics").get_mut(&network(from)) {
-			*empty = empty.checked_sub(WRONG_KEY_EVERY).unwrap_or(*empty);
+	/// It counted, or nobody knows.
+	pub fn give_back(&self, from: IpAddr) {
+		if let Some(empty) = self.empty_at.lock().expect("no holder panics").get_mut(&network(from)) {
+			*empty = empty.checked_sub(GUESS_EVERY).unwrap_or(*empty);
 		}
 	}
 }
@@ -660,7 +789,7 @@ mod tests {
 
 	#[test]
 	fn an_address_has_room_for_some_wrong_keys_and_right_ones_take_none() {
-		let wrong = WrongKeys::default();
+		let wrong = Guesses::of("wrong_agent_keys");
 		let from = |text: &str| text.parse::<IpAddr>().unwrap();
 		let fits = |text: &str| (0..200).filter(|_| wrong.take(from(text)).is_ok()).count();
 		for _ in 0..200 {
@@ -674,6 +803,6 @@ mod tests {
 		assert_eq!(fits("2001:db8::ffff:1"), 0, "the same network");
 		assert_eq!(fits("2001:db8:0:1::1"), 60);
 		let Err(Fault::Limited { wait, .. }) = wrong.take(from("192.0.2.1")) else { panic!("it was let in") };
-		assert!(wait <= WRONG_KEY_EVERY);
+		assert!(wait <= GUESS_EVERY);
 	}
 }

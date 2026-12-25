@@ -10,6 +10,7 @@ use nyxid_client::{AgentKey, bearer};
 
 use crate::{
 	fault::{Fault, refuse},
+	limits::Counts,
 	memberships::Memberships,
 	nyxid::NyxId,
 };
@@ -45,6 +46,11 @@ impl Caller {
 			expires,
 			agent_key: Some(key),
 		}
+	}
+
+	/// Whose limits the caller uses up. The agent keys of a person share with them.
+	pub fn counts_for(&self) -> &str {
+		self.agent_key.as_ref().map_or(&self.subject, |key| &key.owner)
 	}
 }
 
@@ -101,12 +107,25 @@ pub enum Identity {
 }
 
 impl Identity {
-	pub async fn verify(&self, headers: &HeaderMap, from: Option<IpAddr>, changes: bool) -> Result<Caller, Fault> {
+	/// See [`NyxId::verify`].
+	pub async fn verify(
+		&self,
+		headers: &HeaderMap,
+		from: Option<IpAddr>,
+		changes: bool,
+		counts: Option<&Counts<'_>>,
+	) -> Result<Caller, Fault> {
 		match self {
-			Self::NyxId(nyxid) => nyxid.verify(headers, from, changes).await,
+			Self::NyxId(nyxid) => nyxid.verify(headers, from, changes, counts).await,
 			Self::Nobody => Err(refuse(ErrorCode::Unauthenticated, "This process serves no requests.")),
 			#[cfg(feature = "mock")]
-			Self::Development(_) => development(headers),
+			Self::Development(_) => {
+				let caller = development(headers)?;
+				if let Some(counts) = counts {
+					counts.request(&caller).await?;
+				}
+				Ok(caller)
+			}
 		}
 	}
 

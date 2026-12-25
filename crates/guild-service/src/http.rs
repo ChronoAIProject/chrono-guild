@@ -36,7 +36,9 @@ use crate::{
 	docs::*,
 	erasure, events,
 	fault::{Fault, no_database, not_found, refuse, unavailable},
-	identity, inbox, invitations, logs,
+	identity, inbox, invitations,
+	limits::Counts,
+	logs,
 	memberships::{Check, Held, Missing, learn, learn_people},
 	messages, meters, org, plan, questions, runtimes, stops,
 	store::{Doc, Key},
@@ -315,7 +317,7 @@ fn new_request_id() -> String {
 }
 
 /// Where the request came from. None if the settings do not say how Guild can know that.
-fn address(app: &App, request: &Parts) -> Option<IpAddr> {
+pub(crate) fn address(app: &App, request: &Parts) -> Option<IpAddr> {
 	match app.address_position? {
 		0 => Some(request.extensions.get::<ConnectInfo<SocketAddr>>()?.ip()),
 		// A caller can put any address before those that the proxies add.
@@ -407,16 +409,13 @@ async fn run(
 			// `getMe` says whether a person is signed in, and only a fresh answer from NyxID shows that.
 			session = board::sign_in_by_cookie(app, &mut headers, operation.method != Method::Get).await?;
 			let fresh = operation.method != Method::Get || operation.person || operation.id == "getMe";
-			app.identity.verify(&headers, from, fresh).await?
+			let workspace = path.get("workspace_id").map_or("", String::as_str);
+			app.identity.verify(&headers, from, fresh, Some(&Counts { app, workspace, operation })).await?
 		}
 	};
-	if !matches!(operation.access, Access::Public | Access::Signed) {
-		let workspace = path.get("workspace_id").map_or("", String::as_str);
-		app.count_request(&caller, workspace, operation).await?;
-	}
 	let sees = |value: &HeaderValue| value.to_str().is_ok_and(|text| text.contains("respond-async"));
 	let accepts_unstored = operation.unstored.is_some() && headers.get("prefer").is_some_and(sees);
-	let place = streams.then(|| Place::take(app, &caller.subject, for_runtime)).transpose()?;
+	let place = streams.then(|| Place::take(app, &caller, for_runtime)).transpose()?;
 	let profile = match operation.id {
 		"getMyWorkspaces" if caller.person_present => app.identity.profile(&headers).await?,
 		_ => None,

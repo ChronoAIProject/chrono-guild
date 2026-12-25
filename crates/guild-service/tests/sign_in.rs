@@ -529,3 +529,124 @@ async fn an_assertion_counts_again_when_the_proxy_repeats_a_request() -> Outcome
 	assert_eq!((answers[0].0, &answers[0]), (StatusCode::CREATED, &answers[1]));
 	setup.guild.clean().await
 }
+
+/// A Guild with one replica, on which a person may send so many requests at once and then one a second.
+async fn with_room_for(burst: u32) -> Outcome<(NyxId, Guild)> {
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	let rates = [("GUILD_PERSON_RATE_PER_SECOND", "1".to_owned()), ("GUILD_PERSON_RATE_BURST", burst.to_string())];
+	guild.settings.extend(rates);
+	guild.add().await?;
+	Ok((nyxid, guild))
+}
+
+/// How often each outcome came, by its error code.
+type Counted = std::collections::BTreeMap<&'static str, usize>;
+
+async fn outcomes<T>(sent: impl IntoIterator<Item = impl Future<Output = Result<T, guild_client::Error>>>) -> Counted {
+	let mut all = Counted::new();
+	for outcome in futures_util::future::join_all(sent).await {
+		let code = outcome.err().map(|error| error.code().map_or("no answer", |code| code.as_str()));
+		*all.entry(code.unwrap_or("done")).or_default() += 1;
+	}
+	all
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_over_their_limit_asks_nyxid_nothing() -> Outcome {
+	let (nyxid, guild) = with_room_for(20).await?;
+	let (alice, key) = (client(&guild.url, &nyxid.person("alice")), nyxid.agent_key("alice").0);
+	let key = client(&guild.url, &key);
+	// It has no workspace here, so Guild learns whose it is and lets it do nothing.
+	assert_eq!(key.get_me().await.unwrap_err().code(), Some(ErrorCode::Forbidden));
+	let started = Instant::now();
+	let asked = nyxid.questions();
+	let made = (0..60).map(|_| async { alice.create_workspace(&wanted(), &random()).await.map(drop) });
+	let read = (0..60).map(|_| async { alice.get_me().await.map(drop) });
+	let (made, read) = tokio::join!(outcomes(made), outcomes(read));
+	let limited = made["rate_limited"] + read["rate_limited"];
+	let room = 20 + started.elapsed().as_secs() as usize;
+	assert!(limited >= 120 - room, "{made:?} {read:?}");
+	assert_eq!(nyxid.questions() - asked, 120 - limited, "one for each request that had room");
+
+	// The same without anything that Guild remembers, and for her agent key too.
+	assert!(nyxid.tell(&guild.url, "user.sessions_revoked", json!({ "user_id": "alice" })).await?.is_success());
+	let asked = nyxid.questions();
+	let reads = (0..30).flat_map(|_| [&alice, &key]).map(|caller| caller.get_me());
+	let reads = outcomes(reads).await;
+	let limited = reads["rate_limited"];
+	assert!(limited > 40, "{reads:?}");
+	assert!(nyxid.questions() - asked <= 60 - limited, "{reads:?}");
+	client(&guild.url, &nyxid.person("bob")).get_me().await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_nyxid_refuses_counts_too() -> Outcome {
+	let (nyxid, guild) = with_room_for(5).await?;
+	let ended: Vec<_> = (0..40).map(|_| nyxid.person("alice")).collect();
+	ended.iter().for_each(|token| nyxid.revoke_token(token));
+	let ended: Vec<_> = ended.iter().map(|token| client(&guild.url, token)).collect();
+	let (started, asked) = (Instant::now(), nyxid.questions());
+	let answers = outcomes(ended.iter().map(|alice| alice.get_my_workspaces())).await;
+	let room = 5 + started.elapsed().as_secs() as usize;
+	let refused = answers["unauthenticated"];
+	assert!((5..=room).contains(&refused), "{answers:?}");
+	assert_eq!(answers["rate_limited"], 40 - refused);
+	assert_eq!(nyxid.questions() - asked, refused);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_is_remembered_until_an_event_or_for_thirty_seconds() -> Outcome {
+	let (nyxid, guild) = with_room_for(30).await?;
+	let url = &guild.url;
+	let [alice, bob] = ["alice", "bob"].map(|name| client(url, &nyxid.person(name)));
+	let key = client(url, &nyxid.agent_key("carol").0);
+	for who in ["alice", "bob", "carol"] {
+		nyxid.revoke(who);
+	}
+	let all = [&alice, &bob, &key];
+	let read = async |caller: &Client| caller.get_my_workspaces().await.map_err(|error| error.code());
+	let ended = Err(Some(ErrorCode::Unauthenticated));
+	let from = Instant::now();
+	for caller in all {
+		assert_eq!(read(caller).await.map(drop), ended);
+	}
+	let asked = nyxid.questions();
+	for caller in all {
+		let reads = outcomes((0..40).map(|_| caller.get_my_workspaces())).await;
+		let made = outcomes((0..40).map(|_| async { caller.create_workspace(&wanted(), &random()).await })).await;
+		let refused = Counted::from([("unauthenticated", 40)]);
+		assert_eq!((reads, made), (refused.clone(), refused));
+	}
+	assert_eq!(nyxid.questions(), asked);
+	// It took nothing from what she may send.
+	client(url, &nyxid.person("dora")).get_me().await?;
+
+	for who in ["alice", "bob", "carol"] {
+		nyxid.allow(who);
+	}
+	// They still wait, because nobody told Guild.
+	assert_eq!(read(&bob).await.map(drop), ended);
+	assert_eq!(read(&key).await.map(drop), ended);
+	let again = async |caller: &Client, seconds| {
+		let counts = async || Ok((read(caller).await.map(drop) != ended).then_some(()));
+		until("it counts again", seconds, counts).await
+	};
+	again(&bob, 60).await?;
+	let waited = from.elapsed().as_secs_f64();
+	assert!(waited > 29.5, "{waited} s");
+	again(&key, 20).await?;
+
+	nyxid.revoke("alice");
+	let told = async || nyxid.tell(url, "user.sessions_revoked", json!({ "user_id": "alice" })).await;
+	assert!(told().await?.is_success());
+	until("alice is refused", 5, async || Ok((read(&alice).await.map(drop) == ended).then_some(()))).await?;
+	nyxid.allow("alice");
+	let from = Instant::now();
+	assert!(told().await?.is_success());
+	again(&alice, 10).await?;
+	println!("after an event it counted again in {:?}", from.elapsed());
+	guild.clean().await
+}

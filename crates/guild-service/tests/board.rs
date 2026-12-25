@@ -439,3 +439,38 @@ async fn nyxid_ends_every_session_of_a_person() -> Outcome {
 	assert_eq!((again.status().await?, bob.status().await?), (401, 200));
 	setup.done().await
 }
+
+/// NyxID is asked about each code that a browser brings, and at that moment nobody knows whose browser it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_has_room_for_some_sign_ins_that_fail() -> Outcome {
+	let mut setup = Setup::new(0).await?;
+	setup.guild.settings.push(("GUILD_ADDRESS_POSITION", "1".into()));
+	setup.guild.add().await?;
+	let (address, cookie) = setup.leave("/").await?;
+	let come = async |from: &str, code: &str, state: &str, cookie: &str| -> Outcome<String> {
+		let path = format!("/auth/callback?code={code}&state={state}");
+		let response = setup.get(&path, &[("cookie", cookie), ("x-forwarded-for", from)]).await?;
+		let place = location(&response).to_owned();
+		Ok(place.strip_prefix("/sign-in?problem=").and_then(|rest| rest.split('&').next()).unwrap_or(&place).to_owned())
+	};
+	let [here, there] = ["203.0.113.9", "203.0.113.10"];
+	let right = async |from: &str| -> Outcome<String> {
+		let (address, cookie) = setup.leave("/").await?;
+		come(from, &setup.nyxid.approve(&address, "alice"), &state(&address), &cookie).await
+	};
+	// Those that count take no room.
+	for _ in 0..3 {
+		assert_eq!(right(here).await?, "/");
+	}
+	let started = std::time::Instant::now();
+	let state = state(&address);
+	let guesses = join_all((0..100).map(|_| come(here, "unknown", &state, &cookie))).await;
+	let guesses = guesses.into_iter().collect::<Outcome<Vec<_>>>()?;
+	let let_in = guesses.iter().filter(|problem| *problem == "expired").count();
+	assert!((60..=61 + started.elapsed().as_secs() as usize).contains(&let_in), "{let_in} were let in");
+	assert_eq!(guesses.iter().filter(|problem| *problem == "unavailable").count(), 100 - let_in);
+	assert_eq!(setup.nyxid.codes_tried(), 3 + let_in, "NyxID is asked about no other one");
+	assert_eq!(right(there).await?, "/");
+	until("there is room again", 10, async || Ok((right(here).await? == "/").then_some(()))).await?;
+	setup.done().await
+}

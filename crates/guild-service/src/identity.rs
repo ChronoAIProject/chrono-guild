@@ -128,7 +128,7 @@ async fn clears(
 	// Keys are in the memory of each replica. While Valkey is down, only this tells it to drop them.
 	let keys: std::collections::BTreeSet<String> = recent.into_iter().map(|doc| doc.key).collect();
 	if !keys.is_subset(seen) {
-		nyxid.forget_keys();
+		nyxid.forget();
 	}
 	*seen = keys;
 	if look.keys(ClearDoc::NAME, &Query::default().is("unfinished", 1).limit(1)).await?.is_empty() {

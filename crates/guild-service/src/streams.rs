@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 use crate::{
 	app::Shared,
+	auth::Caller,
 	background::{drained, in_time, interval},
 	cx::{Call, Cx},
 	docs::*,
@@ -37,7 +38,7 @@ const SLOWEST: Duration = Duration::from_secs(30);
 /// How often a connection notes that its stream is open.
 const SEEN: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(1);
-/// For one caller on one replica.
+/// For one person on one replica, together with their agent keys.
 const MOST: usize = 100;
 /// The part of a replica's streams that only runtimes can open, as one in so many. Without its stream, an agent
 /// hears of its work late, and an open page only shows less.
@@ -95,22 +96,24 @@ impl Places {
 
 pub struct Place {
 	app: Shared,
-	subject: String,
+	who: String,
 }
 
 impl Place {
-	pub fn take(app: &Shared, subject: &str, for_runtime: bool) -> Result<Self, Fault> {
+	pub fn take(app: &Shared, caller: &Caller, for_runtime: bool) -> Result<Self, Fault> {
+		// A product acts for many people, so each of its agent keys counts for itself.
+		let who = if caller.product { &caller.subject } else { caller.counts_for() };
 		let mut open = app.places.0.lock().expect("no holder panics");
-		if open.callers.get(subject).is_some_and(|count| *count >= MOST) {
+		if open.callers.get(who).is_some_and(|count| *count >= MOST) {
 			return Err(too_many(StopReason::OpenStreams, Duration::from_secs(1)));
 		}
 		if open.full(app.limits.streams, for_runtime) {
 			return Err(Fault::Full);
 		}
-		*open.callers.entry(subject.to_owned()).or_default() += 1;
+		*open.callers.entry(who.to_owned()).or_default() += 1;
 		open.all += 1;
 		metrics::gauge!("guild_open_streams").increment(1);
-		Ok(Self { app: app.clone(), subject: subject.to_owned() })
+		Ok(Self { app: app.clone(), who: who.to_owned() })
 	}
 }
 
@@ -119,10 +122,10 @@ impl Drop for Place {
 		metrics::gauge!("guild_open_streams").decrement(1);
 		let mut open = self.app.places.0.lock().expect("no holder panics");
 		open.all -= 1;
-		if let Some(count) = open.callers.get_mut(&self.subject) {
+		if let Some(count) = open.callers.get_mut(&self.who) {
 			*count -= 1;
 			if *count == 0 {
-				open.callers.remove(&self.subject);
+				open.callers.remove(&self.who);
 			}
 		}
 	}
@@ -354,7 +357,7 @@ impl Stream {
 	/// Asks again who the caller is, and which workspaces the runtime is connected to.
 	async fn check(&mut self) -> Result<(), Fault> {
 		let started = Instant::now();
-		self.app.identity.verify(&self.call.headers, None, false).await?;
+		self.app.identity.verify(&self.call.headers, None, false, None).await?;
 		if let Some(session) = &self.call.session {
 			crate::board::still_signed_in(&self.app, session).await?;
 		}
