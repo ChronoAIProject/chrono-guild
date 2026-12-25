@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Compares the contract in spec/ with the one of the newest draft tag, and fails if something was taken away.
+"""Compares the contract in spec/ with the one of the newest tag, and fails if something was taken away.
 
-What spec/versioning.md calls breaking is allowed only in a draft with a higher number, and CHANGELOG.md must name
-it there. The tag has to be in this clone. `git fetch --tags` gets it.
+Until the first final version has a tag, a draft with a higher number may do what spec/versioning.md calls breaking,
+and CHANGELOG.md must name it there. After that, nothing may. What is new since a final version needs a higher minor
+number. The tags have to be in this clone. `git fetch --tags` gets them.
 
 It reads openapi.json, events/ and signing/vectors.json. It sees no change in what a text promises.
 """
-import glob, json, re, subprocess, sys
+import glob, json, math, re, subprocess, sys
 from collections import namedtuple
 
 # What spec/versioning.md calls complete. Every other list of values and kinds can grow.
 COMPLETE = {"Role", "Priority", "ReviewPolicy", "Owner", "Party", "Assignee", "Actor", "ActorType"}
-DRAFT = r"1\.0\.0-draft\.(\d+)"
+VERSION = r"1\.(\d+)\.(\d+)(?:-draft\.(\d+))?"
 CHANGES = "**What you must change**"
 
 LEAST = ("minLength", "minItems", "minimum")
@@ -46,10 +47,6 @@ class Contract:
 			for method, operation in methods.items()
 		}
 
-	def draft(self):
-		number = re.fullmatch(DRAFT, self.version)
-		return int(number[1]) if number else 0
-
 
 def resolve(root, node):
 	"""The node behind a reference, and its name."""
@@ -76,7 +73,7 @@ def forms(root, node):
 		types = node.get("type", "anything")
 		found = [(form, node) for form in kinds[:1] or [("type", t) for t in ([types] if isinstance(types, str) else types)]]
 	if len(dict(found)) < len(found):
-		sys.exit("%s: scripts/check_drafts.py cannot tell two forms of it apart" % (name or json.dumps(node)[:200]))
+		sys.exit("%s: scripts/check_contract.py cannot tell two forms of it apart" % (name or json.dumps(node)[:200]))
 	return dict(found)
 
 
@@ -187,7 +184,7 @@ class Comparison:
 
 	def form(self, place, name, old_root, new_root, old, new, sent):
 		if unknown := new.keys() - KNOWN:
-			sys.exit("%s: teach scripts/check_drafts.py what `%s` means" % (place, min(unknown)))
+			sys.exit("%s: teach scripts/check_contract.py what `%s` means" % (place, min(unknown)))
 		for key in LEAST:
 			if key in new and new[key] > old.get(key, 0 if key != "minimum" else float("-inf")):
 				self.found(place, name, "has a higher `%s` now, %s" % (key, new[key]))
@@ -218,11 +215,22 @@ class Comparison:
 				self.found("%s.%s" % (place, field), field, "is required now")
 
 
-def newest_draft():
-	numbers = [re.fullmatch("v" + DRAFT, tag) for tag in git("tag", "--list", "v1.0.0-draft.*").split()]
-	if not any(numbers):
-		sys.exit("There is no draft tag in this clone. Get it with `git fetch --tags`.")
-	return max((int(number[1]), number[0]) for number in numbers if number)[1]
+def order(version):
+	"""Sorts versions of v1. The drafts of a version come before it. None if it is something else."""
+	number = re.fullmatch(VERSION, version)
+	return number and (int(number[1]), int(number[2]), int(number[3]) if number[3] else math.inf)
+
+
+def final(version):
+	return order(version)[2] == math.inf
+
+
+def tagged():
+	"""The versions that have a tag, the newest one last."""
+	versions = [tag[1:] for tag in git("tag", "--list", "v1.*").split() if order(tag[1:])]
+	if not versions:
+		sys.exit("No version has a tag in this clone. Get the tags with `git fetch --tags`.")
+	return sorted(versions, key=order)
 
 
 def must_change(changelog, version):
@@ -233,25 +241,38 @@ def must_change(changelog, version):
 	return section[1].partition(CHANGES)[2].partition("\n**")[0]
 
 
-def main(tag=None):
-	tag = tag or newest_draft()
+def main():
+	versions = tagged()
+	tag = "v" + versions[-1]
 	old = Contract(git("ls-tree", "-r", "--name-only", tag, "spec").split(), lambda name: git("show", tag + ":" + name))
 	read = lambda name: open(name, encoding="utf-8").read()
 	new = Contract(glob.glob("spec/events/*.json"), read)
+	if not order(new.version):
+		sys.exit("%s is no version of v1." % new.version)
 	# It meets everything in the branch, also what is new. So a rule that is missing here shows now and not later.
 	Comparison(new, new)
 	breaks = list(Comparison(old, new).breaks)
 	size = "%d operations and %d events" % (len(old.operations), len(old.events))
 	if not breaks:
-		return print("Everything in %s is still there: %s" % (tag, size))
+		print("Everything in %s is still there: %s" % (tag, size))
+		# Seen from the new contract, what is new looks as if the old one had taken it away.
+		added = sorted({place for place, _, _ in Comparison(new, old).breaks})
+		if added and final(old.version) and order(new.version)[0] == order(old.version)[0]:
+			sys.exit("""This is not in %s: %s.
+Raise CONTRACT_VERSION in guild-contract to 1.%d.0, so that the number says what a Guild can do."""
+				% (tag, ", ".join(added), order(old.version)[0] + 1))
+		return
 	for place, _, what in breaks:
 		print("%s: %s" % (place, what))
 	print()
-	if new.draft() <= old.draft():
-		sys.exit("""%s has this, and a product can be built on it. Keep the old form and add the new one beside it.
+	keep = "%s has this, and a product can be built on it. Keep the old form and add the new one beside it." % tag
+	if any(map(final, versions)):
+		sys.exit(keep + "\nNo version of v1 may take it away. spec/versioning.md has the rules.")
+	if final(new.version) or order(new.version) <= order(old.version):
+		sys.exit(keep + """
 If it has to go, raise CONTRACT_VERSION in guild-contract above %s, and say what to change in CHANGELOG.md,
 under "## 1.0.0-draft.%d" and "%s". In the core set and the set for people, the new form comes
-one draft before the old one goes. spec/versioning.md has the rules.""" % (tag, old.version, old.draft() + 1, CHANGES))
+one draft before the old one goes. spec/versioning.md has the rules.""" % (old.version, order(old.version)[2] + 1, CHANGES))
 	entry = must_change(read("CHANGELOG.md"), new.version)
 	if entry is None:
 		sys.exit("CHANGELOG.md needs the part \"## %s\" with \"%s\"." % (new.version, CHANGES))
@@ -263,4 +284,4 @@ one draft before the old one goes. spec/versioning.md has the rules.""" % (tag, 
 
 
 if __name__ == "__main__":
-	main(*sys.argv[1:])
+	main()

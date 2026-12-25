@@ -3,7 +3,7 @@ run-name: ${{ github.event_name == 'push' && 'Release' || 'Rehearsal of a releas
 
 on:
   push:
-    # A draft tag names a version of the contract. Every other `v*` tag asks for production.
+    # Only a final version asks for production. Downloads builds what every version offers, and waits for nobody.
     tags: ['v*', '!v*-draft.*']
   # A run by hand is always a rehearsal. It has no input, so nobody can turn it into a release.
   workflow_dispatch:
@@ -14,7 +14,10 @@ permissions:
 jobs:
   production:
     name: ${{ github.event_name == 'push' && 'production' || 'Rehearsal, changes nothing in production' }}
+    # Without the variable there is nothing to approve, and the tag is as good. It has to be one of the repository,
+    # because nobody reads those of an environment before the job starts.
     if: >-
+      (vars.GUILD_PRODUCTION == 'on' || github.event_name == 'workflow_dispatch') &&
       startsWith(github.ref, 'refs/tags/v') && !github.event.deleted &&
       !github.event.repository.fork && github.repository == 'ChronoAIProject/chrono-guild'
     environment: production

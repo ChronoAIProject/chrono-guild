@@ -27,12 +27,19 @@ A Guild service of the newest draft serves every draft in this list. The 30 days
 | `1.0.0-draft.6`, `1.0.0-draft.5` | No day is set. Nothing of theirs has gone, and only security fixes refuse something new |
 | `1.0.0-draft.4` | 31 January 2027 or later. Since draft.5, a skill may come without its `uri` |
 
-## Releases of the service
+## One version number
 
-Our own service has a version of its own, and the first will be `v0.1.0`. It says nothing about the contract. A release can go into production while the contract is a draft, and the promises above hold for it too. So a product follows a draft tag, also in production.
+The contract, the service, the mock, the runner and the Rust client have one number, and one git tag names all of them. The first final version is `v1.0.0`. From then on:
 
-- `X-Guild-Version` in the answer of [`/readyz`](http.md#headers) begins with the draft that a service serves. It can be newer than yours.
-- Read the changelog when a new draft comes. If it breaks something that you use, move to the new form before the day that it names.
+| Number | When it rises | Example |
+| --- | --- | --- |
+| The last one | Something was corrected. The contract offers what it offered before | `1.0.1` |
+| The middle one | Something is new. Everything from before still works | `1.1.0` |
+| The first one | Something breaks. The path changes to `/v2` as well | `2.0.0` |
+
+- `X-Guild-Version` in the answer of [`/readyz`](http.md#headers) begins with the version that a service serves. It can be newer than yours. If you use something from `1.1.0`, look there whether the service has it.
+- Each version has the mock and the runner to download, and the image `ghcr.io/chronoaiproject/chrono-guild` under the same number.
+- The crates in this repository keep numbers below 1. They follow the contract, but a field that is new in v1 can make you change a line of Rust when you take a newer tag.
 
 ## Changes that keep v1
 
@@ -66,10 +73,11 @@ If v2 comes, v1 keeps working for at least 6 months after v2 is available. Opera
 
 The types live in `crates/guild-contract`. `scripts/check.sh` generates the files again and fails if one differs. CI runs it on every pull request.
 
-CI also compares the contract with the newest draft tag, with [`scripts/check_drafts.py`](../scripts/check_drafts.py). It reads `openapi.json`, the event schemas and the signing vectors, for all operations and not only for the two sets.
+CI also compares the contract with the newest tag, with [`scripts/check_contract.py`](../scripts/check_contract.py). It reads `openapi.json`, the event schemas and the signing vectors, for all operations and not only for the two sets.
 
 - Additions pass. What is gone, renamed, narrower or newly required fails. So does an answer that can now be null or leave out a field that was always there, and a new value in a list that is complete.
-- Such a change passes only in a draft with a higher number, and only if the changelog names it for that draft under "What you must change".
-- From the first stable version on, it will fail in every case.
+- Until `1.0.0`, such a change passes only in a draft with a higher number, and only if the changelog names it for that draft under "What you must change".
+- From `1.0.0` on, it fails in every case. That also holds for what a later version adds. What `1.1.0` brings stays in `1.2.0`.
+- From `1.0.0` on, something new passes only with a higher middle number.
 
 The program does not see whether a text promises something else, for example another default or another order. Before each new draft, we also run the last draft's conformance checks against the new Guild.

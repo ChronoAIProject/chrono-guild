@@ -32,8 +32,8 @@ A push to `main` that changes more than documentation publishes `main-<12 hex di
 **To release to production:**
 
 1. Choose a commit of `main` whose `staging sha256:…` job in Actions was successful. Keep that run available, because the release takes the image digest from it.
-2. Push a tag on that commit that starts with `v` and has no `-draft.` in it. The first is `v0.1.0`. It [says nothing about the contract](../spec/versioning.md#releases-of-the-service), which can still be a draft.
-3. Approve the `production` job of the Release workflow. It checks the staging job and the image again, refuses a commit older than the one that runs, and then makes the same checks as staging.
+2. Push the tag `v` and the version in the `openapi.json` of that commit, such as `v1.0.0`. The service and the contract have [one number](../spec/versioning.md#one-version-number).
+3. Approve the `production` job of the Release workflow. It checks that the tag names this version. It checks the staging job and the image again, refuses a commit older than the one that runs, and then makes the same checks as staging.
 
 **To rehearse a release**, start the Release workflow by hand on a `v` tag and approve it. A draft tag will do:
 
@@ -47,9 +47,17 @@ gh workflow run release.yml --ref <tag>
 - **It does not hold up a release**, even while it waits for approval.
 - **The tag must have this version of the workflow.** Those up to `v1.0.0-draft.5` are too old.
 
-A tag with `-draft.`, such as `v1.0.0-draft.3`, names a version of the contract. It deploys nothing and asks for no approval. The Downloads workflow builds [the mock](kit.md#get-the-mock-without-rust) and [the runner](runner.md#get-the-runner) for it, signs them and publishes them as a prerelease. The tag must have the version of the contract in its commit. To try the build before you push the tag, start that workflow by hand. It then publishes nothing.
+**Turn production on** once its environment has the three secrets. Set the variable `GUILD_PRODUCTION` of the repository to `on`. It has to be a variable of the repository and not of the environment. Until then, a tag asks for no approval and deploys nothing.
 
-Staging and production wait in groups of their own, so a release that waits for approval does not hold up staging. It does hold up later releases. Reject it if you no longer want it. An empty production environment does nothing.
+**What each tag brings, also without production.** The Downloads workflow builds [the mock](kit.md#get-the-mock-without-rust) and [the runner](runner.md#get-the-runner), signs them and publishes them. A draft becomes a prerelease. Then it gives the image of the commit the version as a second name, such as `ghcr.io/chronoaiproject/chrono-guild:1.0.0`. It waits for no approval, and a rejected release takes nothing back. The tag must be the version of its commit. To try the build before you push the tag, start that workflow by hand. It then publishes nothing.
+
+**If production is approved much later:**
+
+- The approval takes the image of the tag, even if `main` has moved on. It refuses if production already runs a newer commit.
+- A job waits for at most 30 days, and a run can be started again only in the first 30 days. After that, release the next version, such as `v1.0.1`. The old tag stays as it is.
+- The same holds for a tag from before you turned production on.
+
+Staging and production wait in groups of their own, so a release that waits for approval does not hold up staging. It does hold up later releases. Reject it if you no longer want it. An environment without any of the three secrets does nothing.
 
 To roll back by hand, first look in the [changelog](../CHANGELOG.md) how far you can go back from the version that runs, and what to do before. Then pause deployments and wait for active updates to finish. In the deployment platform set only the service image to `ghcr.io/chronoaiproject/chrono-guild@sha256:<digest>` from a known good staging job. Check that `/readyz` reports `ready` and [`X-Guild-Version`](../spec/http.md#headers) matches that commit three times in a row. Check that `/v1/me` without a token returns 401. Land a revert or fix on `main` before resuming.
 

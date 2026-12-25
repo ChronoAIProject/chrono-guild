@@ -1,6 +1,6 @@
 # Changelog
 
-Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says what we promise about changes. For a breaking change to the core set or the set for people, the entry says what you must change on your side, and until which day the draft before it is served. Such a change comes in two steps, first the new form beside the old one.
+Each version is a git tag, for the contract, the service and the programs together. [Versioning](spec/versioning.md) says what we promise about changes. For a breaking change to the core set or the set for people, the entry says what you must change on your side, and until which day the draft before it is served. Such a change comes in two steps, first the new form beside the old one.
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
@@ -12,6 +12,11 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 - **A person can leave a workspace.** `removeMember` works for oneself with every role, and needs the person signed in, as before. It does the same as a removal by an admin. The last owner still cannot leave. An older Guild answers `forbidden` to everyone below `admin`
 - **Whoever is out already gets `204` for `removeMember` with their own subject id.** Before, a repeat after a lost answer got `not_found`
+
+**What acts differently**
+
+- **The service and the contract have [one version number](spec/versioning.md#one-version-number).** The first release for production is `v1.0.0` and not `v0.1.0`. A tag brings the downloads and names the image, also when nobody approves a deployment
+- **If you run Guild from this repository's workflows.** A tag asks for production only when the variable `GUILD_PRODUCTION` of the repository is `on`
 
 **Written down for the first time**
 

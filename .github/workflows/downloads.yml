@@ -2,7 +2,7 @@ name: Downloads
 
 on:
   push:
-    tags: ['v*-draft.*']
+    tags: ['v*']
   # A run by hand builds and checks the archives, and publishes nothing.
   workflow_dispatch:
 
@@ -22,11 +22,11 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Compare the tag with the contract
+      - name: Compare the tag with the version
         if: github.ref_type == 'tag'
         run: |
           version=$(python3 -c 'import json; print(json.load(open("spec/openapi.json"))["info"]["version"])')
-          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "This commit has the contract $version." >&2; exit 1; }
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "This commit has version $version." >&2; exit 1; }
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -qqy --no-install-recommends musl-tools
       - run: scripts/archives.sh "$RUNNER_TEMP/archives"
@@ -41,8 +41,8 @@ jobs:
   attest:
     needs: build
     if: >-
-      github.event_name == 'push' && github.ref_type == 'tag' && contains(github.ref_name, '-draft.') &&
-      !github.event.deleted && !github.event.repository.fork && github.repository == 'ChronoAIProject/chrono-guild'
+      github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
+      !github.event.repository.fork && github.repository == 'ChronoAIProject/chrono-guild'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -86,9 +86,34 @@ jobs:
             done
           done
           sha256sum guild-*.tar.gz | tee SHA256SUMS
+          kind=
+          [[ "$GITHUB_REF_NAME" != *-draft.* ]] || kind=--prerelease
           # It refuses a tag that has a release already, so nobody gets another file under the same address.
-          gh release create "$GITHUB_REF_NAME" guild-*.tar.gz SHA256SUMS --verify-tag --prerelease \
-            --title "Contract ${GITHUB_REF_NAME#v}" --notes "\`guild-runner\` runs agents on your own machine. \
+          gh release create "$GITHUB_REF_NAME" guild-*.tar.gz SHA256SUMS --verify-tag $kind \
+            --title "Chrono Guild ${GITHUB_REF_NAME#v}" --notes "\`guild-runner\` runs agents on your own machine. \
           [Its guide](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/runner.md) says how to check and start it. \
           \`guild-mock\` is the mock server for tests, and [the kit](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/kit.md#get-the-mock-without-rust) \
           says the same for it. The [changelog](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/CHANGELOG.md) says what changed."
+
+  # CI has built, checked and signed the image of this commit on `main`. Here it only gets the version as a second name.
+  # It comes last, so a commit without an image still has its downloads.
+  image:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      packages: write
+      attestations: read
+    steps:
+      - name: Name the image of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          image=ghcr.io/chronoaiproject/chrono-guild
+          digest=$(skopeo inspect --format '{{.Digest}}' "docker://$image:main-${GITHUB_SHA:0:12}")
+          gh attestation verify "oci://$image@$digest" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          printf '%s' "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          skopeo copy --preserve-digests "docker://$image@$digest" "docker://$image:${GITHUB_REF_NAME#v}"

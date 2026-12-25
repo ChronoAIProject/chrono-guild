@@ -1,8 +1,8 @@
-"""Runs check_drafts.py in a repository of its own, on the small contracts in check_drafts.json."""
+"""Runs check_contract.py in a repository of its own, on the small contracts in check_contract.json."""
 import copy, json, pathlib, subprocess, sys, tempfile, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
-DATA = json.loads((HERE / "check_drafts.json").read_text())
+DATA = json.loads((HERE / "check_contract.json").read_text())
 GONE = {"spec/openapi.json": {"paths": {"/v1/parcels": {"get": None}}}}
 CHANGELOG = "# Changelog\n\n## Unreleased\n\n## %s\n\nIt is new.\n\n%s\n\n- **%s**\n\n**What acts differently**\n\n- %s\n\n## 1.0.0-draft.10\n\n`listParcels`\n"
 
@@ -15,7 +15,11 @@ def patched(old, patch):
 	return {**{key: value for key, value in old.items() if key not in patch}, **new}
 
 
-class Drafts(unittest.TestCase):
+def version(number):
+	return {"spec/openapi.json": {"info": {"version": number}}}
+
+
+class Contracts(unittest.TestCase):
 	maxDiff = None
 
 	def setUp(self):
@@ -49,7 +53,7 @@ class Drafts(unittest.TestCase):
 		self.write(files)
 
 	def check(self):
-		command = [sys.executable, str(HERE / "check_drafts.py")]
+		command = [sys.executable, str(HERE / "check_contract.py")]
 		done = subprocess.run(command, cwd=self.root, capture_output=True, text=True)
 		self.assertNotIn("Traceback", done.stderr)
 		return done.returncode, done.stdout, done.stderr
@@ -68,8 +72,7 @@ class Drafts(unittest.TestCase):
 					self.assertEqual(status, 0)
 
 	def test_a_new_draft_can_break_what_its_changelog_names(self):
-		version = {"spec/openapi.json": {"info": {"version": "1.0.0-draft.11"}}}
-		self.change(GONE, version)
+		self.change(GONE, version("1.0.0-draft.11"))
 		changelog = self.root / "CHANGELOG.md"
 		title = "**What you must change**"
 		for text, status, says in [
@@ -84,19 +87,61 @@ class Drafts(unittest.TestCase):
 
 	def test_the_newest_draft_counts_and_no_other_tag(self):
 		self.git("tag", "v1.0.0-draft.9")
-		self.change(GONE, {"spec/openapi.json": {"info": {"version": "1.0.0-draft.11"}}})
-		self.commit("v1.0.0-draft.11", "v2.0.0", "v0.1.0")
+		self.change(GONE, version("1.0.0-draft.11"))
+		self.commit("v1.0.0-draft.11", "v2.0.0", "v0.1.0", "v1", "v1.0.0-draft.x")
 		self.assertEqual(self.check()[:2], (0, "Everything in v1.0.0-draft.11 is still there: 4 operations and 1 events\n"))
 		self.git("tag", "-d", "v1.0.0-draft.9", "v1.0.0-draft.10", "v1.0.0-draft.11")
 		status, _, says = self.check()
 		self.assertEqual(status, 1)
 		self.assertIn("git fetch --tags", says)
 
+	def test_the_final_version_takes_nothing_from_the_last_draft(self):
+		self.change(GONE, version("1.0.0"))
+		(self.root / "CHANGELOG.md").write_text(CHANGELOG % ("1.0.0", "**What you must change**", "`listParcels` is gone.", "More."))
+		status, said, advice = self.check()
+		self.assertEqual((status, said.strip()), (1, "listParcels: is gone"))
+		self.assertIn("Keep the old form", advice)
+
+	def test_nothing_goes_after_the_first_final_version(self):
+		new = {"spec/openapi.json": {"paths": {"/v1/parcels/{id}/seal": {"put": {"operationId": "sealParcel", "responses": {"204": {}}}}}}}
+		self.change(version("1.0.0"))
+		self.commit("v1.0.0")
+
+		# Something new needs a higher minor number, and a fix does not.
+		for number in ("1.0.0", "1.0.1"):
+			self.change(version(number), new)
+			status, _, advice = self.check()
+			self.assertEqual(status, 1)
+			self.assertIn("This is not in v1.0.0: sealParcel.", advice)
+			self.assertIn("to 1.1.0,", advice)
+		self.change(version("1.0.1"), {"spec/openapi.json": {"info": {"description": "Another text"}}})
+		self.assertEqual(self.check()[0], 0)
+		self.change(version("1.1.0"), new)
+		self.assertEqual(self.check()[0], 0)
+		self.commit("v1.1.0")
+
+		# What only a later final version has stays too, whatever the number and the changelog say.
+		for number in ("1.1.1", "1.2.0", "1.2.0-draft.1", "1.10.0"):
+			self.change(version(number))
+			(self.root / "CHANGELOG.md").write_text(CHANGELOG % (number, "**What you must change**", "`sealParcel` is gone.", "More."))
+			status, said, advice = self.check()
+			self.assertEqual((status, said.strip()), (1, "sealParcel: is gone"))
+			self.assertIn("v1.1.0 has this", advice)
+			self.assertIn("No version of v1 may take it away", advice)
+
+	def test_the_numbers_of_the_tags_decide_and_not_their_names(self):
+		for number in ("1.2.0-draft.2", "1.2.0", "1.10.0", "1.9.3"):
+			self.change(version(number))
+			self.commit("v" + number)
+		self.assertIn("Everything in v1.10.0 is still there", self.check()[1])
+		self.git("tag", "-d", "v1.10.0", "v1.9.3")
+		self.assertIn("Everything in v1.2.0 is still there", self.check()[1])
+
 	def test_a_schema_that_it_cannot_read_is_no_pass(self):
 		same = {"type": "object", "properties": {"color": {"const": "red"}}}
 		for schema, why in [
-			({"not": {}}, "Parcel.new: teach scripts/check_drafts.py what `not` means"),
-			({"oneOf": [same, same]}, "scripts/check_drafts.py cannot tell two forms of it apart"),
+			({"not": {}}, "Parcel.new: teach scripts/check_contract.py what `not` means"),
+			({"oneOf": [same, same]}, "scripts/check_contract.py cannot tell two forms of it apart"),
 		]:
 			self.change({"spec/openapi.json": {"components": {"schemas": {"Parcel": {"properties": {"new": schema}}}}}})
 			status, _, says = self.check()

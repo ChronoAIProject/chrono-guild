@@ -6,7 +6,7 @@ It runs on macOS and Linux. It needs Git, the programs that your agents use, and
 
 ## Get the runner
 
-From `v1.0.0-draft.5` on, each draft has the runner as a program to download.
+From `v1.0.0-draft.5` on, each version has the runner as a program to download.
 
 ```sh
 tag=v1.0.0-draft.7
@@ -21,7 +21,7 @@ tar -xzf "$name.tar.gz"
 - The others are `linux-arm64`, `macos-arm64` for a Mac with Apple silicon and `macos-x86_64` for one with an Intel processor. On a Mac, write `shasum -a 256` in place of `sha256sum`, and download with `curl` as above. macOS refuses to start a program that a browser downloaded, because we do not register ours with Apple.
 - The programs for Linux are static. They run on every distribution, also on old ones.
 - Before you start it, ask who built it. `gh attestation verify "$name.tar.gz" --repo ChronoAIProject/chrono-guild` succeeds only for a file that our workflow built. It shows the tag and the commit. It needs the `gh` program and a GitHub account.
-- `--version` names the contract and the commit. Quote both in a problem report. Take the runner of the draft that your Guild serves. `X-Guild-Version` in the answer of `/readyz` begins with it.
+- `--version` names the contract and the commit. Quote both in a problem report. Take the runner of the version that your Guild serves. `X-Guild-Version` in the answer of `/readyz` begins with it.
 
 With Rust, `cargo build --release -p guild-runner` in a checkout of the tag makes `target/release/guild-runner`.
 

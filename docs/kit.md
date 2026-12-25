@@ -48,7 +48,7 @@ The mock never belongs on a network that others can reach. It accepts pushes onl
 
 ## Get the mock without Rust
 
-From `v1.0.0-draft.4` on, each draft has the mock as a program to download. This is all that a CI on Linux needs.
+From `v1.0.0-draft.4` on, each version has the mock as a program to download. This is all that a CI on Linux needs.
 
 ```sh
 tag=v1.0.0-draft.7

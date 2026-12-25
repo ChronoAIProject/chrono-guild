@@ -38,6 +38,7 @@ class DeploymentTests(unittest.TestCase):
         self.fail_signature = None
         self.base = OLD
         self.calls = []
+        self.version = "1.1"
         self.env = dict(GITHUB_SHA=NEW, GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="push", GUILD_DIGEST=SECOND,
                         GUILD_DEPLOY_TARGET=json.dumps(TARGET), GUILD_DEPLOY_CLIENT_ID=CLIENT,
                         GUILD_DEPLOY_CLIENT_SECRET=SECRET)
@@ -48,7 +49,7 @@ class DeploymentTests(unittest.TestCase):
         self.calls.append(args)
         if args[:2] == ("git", "show"):
             self.assertEqual(args[2], NEW + ":spec/openapi.json")
-            return '{"info":{"version":"1.1"}}'
+            return json.dumps({"info": {"version": self.version}})
         if args[:2] == ("git", "merge-base"):
             self.assertEqual(args[2:], (OLD, NEW))
             return self.base
@@ -250,14 +251,26 @@ class DeploymentTests(unittest.TestCase):
             self.run_step()
         self.assertEqual(self.calls + self.requests, [])
 
+    def test_a_tag_names_the_version_of_its_commit(self):
+        for version, ref, event, *options in (("1.1", "refs/tags/v1", "push"), ("1.1", "refs/tags/v1.1.0", "push"),
+                                              ("1.0.0-draft.9", "refs/tags/v1.0.0", "push"),
+                                              ("1.1", "refs/tags/v1.0.0-draft.9", "workflow_dispatch", "--rehearse")):
+            self.version = version
+            self.env.update(GITHUB_REF=ref, GITHUB_EVENT_NAME=event)
+            with patch("deploy.promoted") as promoted, self.assertRaisesRegex(Refused, "not the version of its commit"):
+                self.run_step("production", *options)
+            promoted.assert_not_called()
+        self.assertEqual(self.requests, [])
+
     def test_production_uses_only_staged_digest(self):
-        self.env.update(GITHUB_REF="refs/tags/v1", GUILD_DIGEST=FIRST)
+        self.env.update(GITHUB_REF="refs/tags/v1.1", GUILD_DIGEST=FIRST)
         with patch("deploy.promoted", return_value=SECOND) as promoted:
             self.run_step("production")
         promoted.assert_called_once_with(NEW)
         self.assertEqual(self.writes, [AFTER])
 
     def rehearse(self):
+        self.version = "1.0.0-draft.9"
         self.env.update(GITHUB_REF="refs/tags/v1.0.0-draft.9", GITHUB_EVENT_NAME="workflow_dispatch", GUILD_DIGEST=FIRST)
         with patch("deploy.promoted", return_value=SECOND) as promoted:
             self.run_step("production", "--rehearse")
@@ -273,7 +286,8 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn("nothing was changed", said[-1])
         # A release asks the same until its first change.
         self.requests.clear()
-        self.env.update(GITHUB_REF="refs/tags/v1", GITHUB_EVENT_NAME="push")
+        self.version = "1.1"
+        self.env.update(GITHUB_REF="refs/tags/v1.1", GITHUB_EVENT_NAME="push")
         with patch("deploy.promoted", return_value=SECOND):
             self.run_step("production")
         self.assertEqual(self.requests[:len(release_reads) + 1], [*release_reads, ("PATCH", APP + QUERY)])

@@ -1,5 +1,5 @@
 {
-	"about": "A small contract, and what somebody might do to it. `change` is a merge patch (RFC 7396) for the files, and `says` is what scripts/check_drafts.py must find.",
+	"about": "A small contract, and what somebody might do to it. `change` is a merge patch (RFC 7396) for the files, and `says` is what scripts/check_contract.py must find.",
 	"draft": {
 		"spec/openapi.json": {
 			"info": { "version": "1.0.0-draft.10" },

@@ -46,7 +46,7 @@ scripts/check.sh suites        # about 11 min for the tests once compiled
 scripts/check.sh units         # 46 s, run unit and documentation tests
 scripts/conformance.sh         # 77 s, build and call a fresh mock
 python3 scripts/check_docs.py  # under a second, check Markdown links and contract names
-python3 scripts/check_drafts.py  # under a second, find what the newest draft has and this contract lacks
+python3 scripts/check_contract.py  # under a second, find what the newest version has and this contract lacks
 ```
 
 [check.sh](scripts/check.sh) with no arguments runs the first three parts.
@@ -154,7 +154,8 @@ Look for the crate under `crates/`. File names refer to its `src/` directory.
    If an older version cannot read what this one stores, for example because a field can now be absent,
    say so in the line **You can go back**.
    For a breaking change, follow [versioning](spec/versioning.md) and give migration steps.
-   CI compares the contract with the newest draft tag and says which operation or field is missing.
+   CI compares the contract with the newest tag and says which operation or field is missing.
+   From `1.0.0` on, what is new raises the minor number of `CONTRACT_VERSION`, and nothing can go.
 3. Use a short commit subject like `fix: reject a stale claim` or `docs: explain lease renewal`.
    Open against `main`. Say what changed, why, and what you ran.
 4. Watch [CI](.github/workflows/ci.yml). The `rust` check collects lint, the split suites, units, and conformance.

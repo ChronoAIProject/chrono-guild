@@ -238,13 +238,13 @@ def main(environment, options):
     if not re.fullmatch(COMMIT, sha):
         raise Refused("Invalid commit.")
     ref = os.environ["GITHUB_REF"]
-    if environment == "production" and ref.startswith("refs/tags/v") and (rehearsal or "-draft." not in ref):
-        digest = promoted(sha)
-    elif environment == "staging" and ref == "refs/heads/main":
-        digest = os.getenv("GUILD_DIGEST", "")
-    else:
+    production = environment == "production" and ref.startswith("refs/tags/v") and (rehearsal or "-draft." not in ref)
+    if not production and (environment, ref) != ("staging", "refs/heads/main"):
         raise Refused("Unexpected deployment ref.")
     contract = json.loads(command("git", "show", sha + ":spec/openapi.json"))["info"]["version"]
+    if production and ref != "refs/tags/v" + contract:
+        raise Refused("The tag is not the version of its commit.")
+    digest = promoted(sha) if production else os.getenv("GUILD_DIGEST", "")
     if missing:
         verify(digest, sha)
         print("The image passed staging, and its provenance is right.")
