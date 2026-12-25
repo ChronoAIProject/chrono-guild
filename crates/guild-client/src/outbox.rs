@@ -71,7 +71,8 @@ pub struct Entry {
 pub trait Store: Send + Sync {
 	type Error: Display + Send;
 
-	/// Adds the entry or replaces the one with the same `order`. It must survive a crash after this.
+	/// Adds the entry or replaces the one with the same `order`. It must survive a crash after this. The outbox
+	/// waits for the end of one before it begins the next.
 	fn put(&self, entry: &Entry) -> impl Future<Output = Result<(), Self::Error>> + Send;
 	fn remove(&self, order: u64) -> impl Future<Output = Result<(), Self::Error>> + Send;
 	fn all(&self) -> impl Future<Output = Result<Vec<Entry>, Self::Error>> + Send;
@@ -215,8 +216,10 @@ impl<S: Store> Outbox<S> {
 	}
 
 	async fn change(&self, entry: Entry) -> Result<(), S::Error> {
+		// A new call can come meanwhile, and the store gets one entry at a time.
+		let mut entries = self.entries.lock().await;
 		self.store.put(&entry).await?;
-		self.entries.lock().await.insert(entry.order, entry);
+		entries.insert(entry.order, entry);
 		Ok(())
 	}
 
@@ -496,6 +499,43 @@ mod tests {
 		assert_eq!(requests.len(), 1, "the second call was sent too");
 		assert!(requests[0].contains("idempotency-key: first") && requests[0].contains("fencing-token: 1"));
 		fs::remove_dir_all(path).unwrap();
+	}
+
+	/// Takes its time for each entry.
+	#[derive(Default)]
+	struct Slow(std::sync::atomic::AtomicBool);
+
+	impl Store for Slow {
+		type Error = &'static str;
+
+		async fn put(&self, _: &Entry) -> Result<(), Self::Error> {
+			use std::sync::atomic::Ordering;
+			if self.0.swap(true, Ordering::Relaxed) {
+				return Err("two at once");
+			}
+			tokio::time::sleep(Duration::from_millis(20)).await;
+			self.0.store(false, Ordering::Relaxed);
+			Ok(())
+		}
+
+		async fn remove(&self, _: u64) -> Result<(), Self::Error> {
+			Ok(())
+		}
+
+		async fn all(&self) -> Result<Vec<Entry>, Self::Error> {
+			Ok(vec![])
+		}
+	}
+
+	#[tokio::test]
+	async fn a_call_that_failed_and_a_new_one_are_written_one_after_the_other() {
+		let agent: AgentId = serde_json::from_value("agt_01k6z0000000000000000000aa".into()).unwrap();
+		let outbox = Outbox::open(Slow::default()).await.unwrap();
+		outbox.keep(&agent, &held(), release(), "old").await.unwrap();
+		outbox.entries.lock().await.values_mut().for_each(|entry| entry.kept_ms -= GIVE_UP_MS);
+		let (client, run) = (nobody(), held());
+		let (sent, kept) = tokio::join!(outbox.send(&client), outbox.keep(&agent, &run, release(), "new"));
+		assert_eq!((sent.unwrap().failed.len(), kept.map_err(|error| error.to_string())), (1, Ok(())));
 	}
 
 	#[tokio::test]

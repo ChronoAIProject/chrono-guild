@@ -32,6 +32,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 - **The kinds of `Actor` and the review policies can grow now.** Prepare your client for one that it does not know, as [Versioning](spec/versioning.md#what-a-client-does-with-something-new) says. In Rust, `Actor`, `ActorType` and `ReviewPolicy` have a new case `Unknown`, so a `match` needs a line for it. Guild sends nothing new here before the last day of the drafts up to draft.7
 - **The kinds of `AgentOwner` are complete**, like those of `Owner`
 - **Every list in `openapi.json` says whether it can grow.** A complete one has `x-complete` set to true
+- **The `outbox` of the Rust client writes one entry at a time.** Before, `keep` could fail if Guild refused the call of another run at the same moment. `guild-runner` then did finished work again
 - **A refused `review` of a work item without a department names the right field**, `/review/type`. It named one that does not exist
 - **`run.progressed` is kept for at least 30 days and no longer for a year.** Every other event still is. If you need to know later how a run went on, store it when it arrives. [Deleted events](spec/delivery.md#deleted-events) has the rule
 - **All drafts are served until 28 February 2027.** Before, draft.4 had 31 January, and the later ones had no day. A client changes the tag that it depends on, and does what an entry says under "What you must change"
