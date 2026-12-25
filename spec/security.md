@@ -276,7 +276,7 @@ This exists only as a part of an erasure. Guild refuses it in these cases:
 
 ### What ends later
 
-Three things end by their own time: answers that Guild keeps for repeated requests of agents after 7 days, the external ids of the agents in old events after a year, and backups. [Operations](../docs/operations.md#restore-a-backup) says how a restored backup forgets the person again.
+Three things end by their own time: answers that Guild keeps for repeated requests of agents after 7 days, the external ids of the agents in old events after a year, and backups, on the schedule of the database service. [Operations](../docs/operations.md#restore-a-backup) says how a restored backup forgets the person again.
 
 ## Limits of this design
 

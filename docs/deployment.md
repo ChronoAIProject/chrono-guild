@@ -361,7 +361,7 @@ Go through these seven parts from top to bottom. Go through them again after a c
 | 1 | Use MongoDB 8.0 or later as a replica set, with a database for Guild alone. The cluster can be shared. Leave `maxPoolSize` out of the connection string, or at [10 or more](#connections-to-mongodb) | In `mongosh`, `db.version()` starts with 8 or more, and `db.hello().setName` has a value. The cluster has room for 26 connections from each replica that runs during an update, or for `maxPoolSize` and two more. Its disk has [room for the work](#room-in-mongodb) | |
 | 2 | Give Guild's user `readWrite` on Guild's database and nothing else | As that user, `db.runCommand({connectionStatus: 1}).authInfo.authenticatedUserRoles` lists that one role | |
 | 3 | Leave `transactionLifetimeLimitSeconds` at its default of 60 if other services use the cluster, because it holds for all of them. In a cluster for Guild alone, 10 makes the wait after a crash shorter | As an administrator, `db.adminCommand({getParameter: 1, transactionLifetimeLimitSeconds: 1})` shows 60, or 10 in a cluster for Guild alone. At 60, the changes in a workspace can wait up to a minute and a half if a replica crashes while it stores something there. Nothing is lost, and other workspaces go on | |
-| 4 | Keep [every backup](#backups) for less than 30 days | Read each schedule in the settings of the service, also monthly, yearly and copies elsewhere | After a month, the oldest backup in the list is younger than 30 days |
+| 4 | Know how long the [backups](#backups) live. Turn on restores to a point in time, if the service has them | The number of days is written down for the oldest backup, also of monthly, yearly and other copies. The settings of the service show restores to a point in time | The list of erasures is kept for longer than that number of days |
 | 5 | Use Valkey 8.0 with TLS and a password, one shard, cluster mode off and the memory policy `volatile-lru` | The settings of the service show it | `guild_valkey_up` is 1 on every replica |
 | 6 | Make a key in Google Cloud KMS. Give the workload an identity of its own that can only encrypt and decrypt with this key | The key's list of permissions has Guild with `roles/cloudkms.cryptoKeyEncrypterDecrypter` and nobody else with a role that can use it | `guild keys` ends with 0 and says `sealed with the current key` |
 | 7 | [Protect the key](#protect-the-key) | The key shows 120 days until destruction, the project has a lien, and a test call that disables a version of a **test** key raises the alert | |
@@ -402,7 +402,7 @@ Go through these seven parts from top to bottom. Go through them again after a c
 | --- | --- | --- |
 | 23 | [Seal the text](#seal-the-text-of-work), if the database is older than sealing | The log has no line `work, messages and names are stored as plain text` |
 | 24 | Store the output of `guild erasures export` every day, apart from the database | The newest stored list is less than a day old, and the number in its last line is the number of erasures in `listErasures` |
-| 25 | [Test a restore](#test-a-restore) | Each of its steps gave the named result, and the time it took is written down |
+| 25 | [Test a restore](#test-a-restore) | Each of its steps gave the named result. What was lost and the time it took are written down and within the target |
 | 26 | Set up the [alerts](operations.md#alerts), also the one from outside | Each one has somebody who gets it. A test message reaches them |
 
 ### 6. On the test installation only
@@ -432,15 +432,16 @@ Send many requests to `<url>/v1/me`, each with another made-up agent key and ano
 
 ### Backups
 
-- **Keep no backup for 30 days or more.** An erasure must be complete within 30 days, also in the backups. 28 days leaves room for a late deletion. This holds for every kind of backup, also for copies outside the database service.
-- **In a cluster that others use too, the schedule holds for their data as well.** Agree on it with them, or give Guild a cluster of its own.
-- **Check each schedule.** In MongoDB Atlas, each frequency has a retention of its own. [By default](https://www.mongodb.com/docs/atlas/backup/cloud-backup/configure-backup-policy/), monthly and yearly snapshots live for a year, so remove those two. A shorter retention does not change older snapshots unless you select that. The window for restores to a point in time is a separate setting.
-- **A rule that forbids shorter retention also keeps mistakes.** Set the numbers first, and then turn on such a protection.
+- **They belong to the database service,** which makes and deletes them on its own schedule. Guild does neither.
+- **A backup from before an erasure still knows the person until that backup ends.** In the live database, an [erasure](operations.md#erase-a-person) is complete within 30 days. If you want the same for the backups, shorten the schedule of your service. That holds for everything in the cluster.
 - **Store the list of erasures every day,** apart from the database and for longer than the oldest backup. `guild erasures export --file <file>` writes it, and leaves the older file alone if it fails.
+- **Names and text in a backup are sealed,** so reading them needs the outside key too. Ids, states and times stay readable, and so does everything in a backup from before you [sealed the text](#seal-the-text-of-work).
 
 ### Test a restore
 
 Do this before the first use and then every few months. If you have never done it, [practise it on your own machine](practise-a-restore.md) first. [Restore a backup](operations.md#restore-a-backup) has the steps for a real one.
+
+**The target** is to lose at most 1 hour of data and to serve again within 4 hours. Restores to a point in time give the first number, so look that they are switched on. This test has to show both.
 
 To see that a restore forgets someone, put a test person into a workspace, wait for the next backup, [erase them](operations.md#erase-a-person), and store the list of erasures. Then restore that backup.
 
@@ -451,7 +452,7 @@ To see that a restore forgets someone, put a test person into a workspace, wait 
 5. Run `guild keys`. It must say `sealed with the current key`.
 6. Take the `_id` of a work item from the restored database and run `guild show --kind work_items --key <_id> --by <your name>`. It must print the title as readable text.
 7. Run `guild show --kind members --key <workspace>/<subject> --by <your name>` for the test person that you erased. It must find nothing.
-8. Note how old the newest document was and how long all this took. That is what you lose and how long you are away in a real restore. Then delete the copy.
+8. Note how long all this took, and how far back the newest moment is that you could have restored. That is how long you are away and what you lose in a real restore. Compare both with the target. Then delete the copy.
 
 With the image, the commands look like this. `restore.env` holds the settings. The user 65532 must be able to read the list.
 

@@ -17,6 +17,11 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 - [When the owner leaves](spec/workers.md#when-the-owner-leaves) says what a product hears when the owner of an agent leaves or is removed, with and without `workspace_read`. A product should ask the owner again before it brings the agent back
 
+**If you run Guild**
+
+- **Backups follow the schedule of your database service.** Guild asked you to keep none for 30 days or more, and does not ask that any more. A backup from before an erasure knows the person until it ends. So [keep the list of erasures](docs/deployment.md#backups) for longer than the oldest backup, and apply it after a restore as before
+- [Test a restore](docs/deployment.md#test-a-restore) names a target. Lose at most 1 hour of data, and serve again within 4 hours
+
 ## 1.0.0-draft.7
 
 **You can go back** to `1.0.0-draft.5`. An older version does not know who was erased and has to [stay out](docs/decisions/0008-erase-a-person.md), so it can let them in again where a workspace is open to an organization.

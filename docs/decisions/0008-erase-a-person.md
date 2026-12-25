@@ -26,7 +26,7 @@
 | Private runtimes of the person | Disconnected from the workspace. When the person is active in no other workspace, they are archived and lose their name, owner, address and secrets |
 | Invitation links that the person made | Deleted when the person is removed from the workspace, which comes before an erasure |
 | Sessions of the person on the web board | Deleted when the person is active in no other workspace |
-| Backups | They end by their own time limit. The erasure is applied again after a restore |
+| Backups | They end on the schedule of the database service. The erasure is applied again after a restore |
 
 What products already received by push stays with them. The erasure sends `member.updated`, so a product can remove its own copy.
 
@@ -49,12 +49,14 @@ While the erasure runs, it still removes what it finds of the person. So nobody 
 | --- | --- |
 | Events and deliveries | 1 year |
 | Audit records | 1 year |
-| Backups | 30 days |
+| Backups | As long as the database service keeps them |
 | Work items, with their history, runs, comments and messages | As long as the workspace exists |
 
 A background job deletes what is older. It never deletes an event that a connection still has to receive. Whoever asks for an older event gets the error `events_gone`, never an empty list. If a connection never comes back, an admin releases its events with `removeConnection`.
 
-**The time limit.** An erasure is complete within 30 days after the administrator asked for it, also in the backups. Guild erases the records at once. A backup from before ends within its 30 days, and the erasure is applied again after a restore.
+**The time limit.** An erasure is complete in the live database within 30 days after the administrator asked for it, except for [what ends later](../../spec/security.md#what-ends-later). Guild begins at once and needs two minutes at least.
+
+**Backups.** A backup from before an erasure still knows the person until that backup ends. The database service decides when that is. Names and text in it are sealed, so reading them needs the outside key too. This record first promised 30 days for backups as well. Guild does not make or delete them, so it cannot promise that.
 
 **The last person.** An erasure must not leave a workspace without an owner. If others are active, one of them becomes an owner first. Another owner does that, or an administrator of the organization that owns the workspace. If a person owns the workspace and no owner can do it any more, the platform administrator names one of the active members. They can do this only as a part of the erasure. The new owner, the removal and the start of the erasure are one step with one audit record. If nobody else is active, as in a personal workspace, the erasure takes the whole workspace with it. The administrator must ask for that by name, so that nobody loses a workspace by surprise.
 
