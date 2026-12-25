@@ -368,6 +368,10 @@ async fn the_metrics_page_shows_what_happened() -> Outcome {
 		"guild_request_seconds_bucket{",
 		"guild_identity_checks_total{result=\"active\"} ",
 		"guild_valkey_up 1",
+		// The first failure has to be a rise, or no alert sees it.
+		"guild_pushes_total{result=\"no_answer\"} 0",
+		"guild_key_service_calls_total{call=\"decrypt\",result=\"failed\"} 0",
+		"guild_requests_total{operation=\"receiveIdentityEvent\",status=\"401\"} 0",
 	] {
 		assert!(page.lines().any(|line| line.starts_with(start)), "no {start} in\n{page}");
 	}

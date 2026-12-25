@@ -1,0 +1,172 @@
+# Tests of alerts.yaml. scripts/alerts.sh runs them.
+rule_files: [alerts.yaml]
+evaluation_interval: 30s
+
+tests:
+  - name: nothing is wrong, also during an update
+    interval: 30s
+    input_series:
+      - series: 'guild_shards_held{job="guild", instance="a"}'
+        values: '32x20 0x2 _x400'
+      - series: 'guild_shards_held{job="guild", instance="b"}'
+        values: '32x21 64x400'
+      - series: 'guild_valkey_up{job="guild", instance="a"}'
+        values: '1x20 _x400'
+      - series: 'guild_valkey_up{job="guild", instance="b"}'
+        values: '1x400'
+      # Another installation adds nothing to the first one.
+      - series: 'guild_shards_held{job="other", instance="c"}'
+        values: '64x400'
+      - series: 'guild_requests_total{job="guild", instance="b", operation="getWorkspace", status="200"}'
+        values: '0+30x400'
+      # A replica that starts or stops says 503 here, and one request fails.
+      - series: 'guild_requests_total{job="guild", instance="b", operation="getReadiness", status="503"}'
+        values: '0+10x400'
+      - series: 'guild_requests_total{job="guild", instance="b", operation="getWorkspace", status="500"}'
+        values: '0x100 1x300'
+      - series: 'guild_requests_total{job="guild", instance="b", operation="receiveIdentityEvent", status="401"}'
+        values: '0x400'
+      # One program with an old token, and few others.
+      - series: 'guild_identity_checks_total{job="guild", instance="b", result="refused"}'
+        values: '0+2x400'
+      - series: 'guild_identity_checks_total{job="guild", instance="b", result="active"}'
+        values: '0+1x400'
+      - series: 'guild_identity_checks_total{job="guild", instance="b", result="silent"}'
+        values: '0x100 1x300'
+      - series: 'guild_queue_seconds_bucket{job="guild", instance="b", le="1"}'
+        values: '0+96x400'
+      - series: 'guild_queue_seconds_bucket{job="guild", instance="b", le="+Inf"}'
+        values: '0+100x400'
+      - series: 'guild_commit_to_send_seconds_bucket{job="guild", instance="b", le="1"}'
+        values: '0+100x400'
+      - series: 'guild_commit_to_send_seconds_count{job="guild", instance="b"}'
+        values: '0+100x400'
+      # A receiver was away for three minutes.
+      - series: 'guild_pushes_total{job="guild", instance="b", result="refused"}'
+        values: '0x20 1+1x6 7x370'
+      - series: 'guild_board_sign_ins_total{job="guild", instance="b", result="refused"}'
+        values: '0x100 1x300'
+      - series: 'guild_key_service_calls_total{job="guild", instance="b", call="decrypt", result="failed"}'
+        values: '0x400'
+      - series: 'guild_erasures_open{job="guild", instance="b"}'
+        values: '0x20 1x20 0x360'
+      - series: 'guild_connections_holding_events{job="guild", instance="b"}'
+        values: '1x400'
+    promql_expr_test:
+      - { expr: 'ALERTS{alertstate="firing"}', eval_time: 11m }
+      - { expr: 'ALERTS{alertstate="firing"}', eval_time: 20m }
+      - { expr: 'ALERTS{alertstate="firing"}', eval_time: 55m }
+      - { expr: 'ALERTS{alertstate="firing"}', eval_time: 60m }
+      - { expr: 'ALERTS{alertstate="firing"}', eval_time: 90m }
+      - { expr: 'ALERTS{alertstate="firing"}', eval_time: 180m }
+
+  - name: every replica stops
+    interval: 30s
+    input_series:
+      - series: 'guild_shards_held{job="guild", instance="a"}'
+        values: '64x10 _x40'
+    promql_expr_test:
+      - { expr: 'ALERTS{alertstate="firing"}', eval_time: 10m }
+      - expr: 'ALERTS{alertstate="firing"}'
+        eval_time: 16m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="GuildGivesNoNumbers", alertstate="firing", severity="critical"}', value: 1 }
+
+  - name: everything is wrong
+    interval: 30s
+    input_series:
+      - series: 'guild_shards_held{job="guild", instance="a"}'
+        values: '40x300'
+      - series: 'guild_valkey_up{job="guild", instance="a"}'
+        values: '0x300'
+      - series: 'guild_requests_total{job="guild", instance="a", operation="getWorkspace", status="200"}'
+        values: '0+97x300'
+      - series: 'guild_requests_total{job="guild", instance="a", operation="heartbeatRun", status="503"}'
+        values: '0+3x300'
+      # The questions of a platform hide nothing.
+      - series: 'guild_requests_total{job="guild", instance="a", operation="getReadiness", status="200"}'
+        values: '0+1000x300'
+      - series: 'guild_requests_total{job="guild", instance="a", operation="receiveIdentityEvent", status="401"}'
+        values: '0 1+1x300'
+      - series: 'guild_identity_checks_total{job="guild", instance="a", result="refused"}'
+        values: '0+30x300'
+      - series: 'guild_identity_checks_total{job="guild", instance="a", result="active"}'
+        values: '0+5x300'
+      - series: 'guild_identity_checks_total{job="guild", instance="a", result="silent"}'
+        values: '0+1x300'
+      - series: 'guild_queue_seconds_bucket{job="guild", instance="a", le="1"}'
+        values: '0+90x300'
+      - series: 'guild_queue_seconds_bucket{job="guild", instance="a", le="2.5"}'
+        values: '0+100x300'
+      - series: 'guild_queue_seconds_bucket{job="guild", instance="a", le="+Inf"}'
+        values: '0+100x300'
+      - series: 'guild_commit_to_send_seconds_bucket{job="guild", instance="a", le="1"}'
+        values: '0+98x300'
+      - series: 'guild_commit_to_send_seconds_count{job="guild", instance="a"}'
+        values: '0+100x300'
+      # One attempt every six minutes is what a receiver gets that stays away.
+      - series: 'guild_pushes_total{job="guild", instance="a", result="no_answer"}'
+        values: '0x11 1x11 2x11 3x11 4x11 5x11 6x11 7x11 8x11 9x11 10x11 11x11 12x11 13x11 14x11'
+      - series: 'guild_board_sign_ins_total{job="guild", instance="a", result="refused"}'
+        values: '0x11 1x11 2x11 3x11 4x300'
+      - series: 'guild_key_service_calls_total{job="guild", instance="a", call="encrypt", result="failed"}'
+        values: '0 1x300'
+      - series: 'guild_erasures_open{job="guild", instance="a"}'
+        values: '1x300'
+    promql_expr_test:
+      - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 90s
+        exp_samples:
+          - { labels: '{alertname="GuildKeyServiceFails"}', value: 1 }
+          - { labels: '{alertname="GuildRefusesEventsOfNyxID"}', value: 1 }
+          - { labels: '{alertname="GuildWithoutValkey"}', value: 1 }
+      - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 8m
+        exp_samples:
+          - { labels: '{alertname="GuildCallersWait"}', value: 1 }
+          - { labels: '{alertname="GuildFailsRequests"}', value: 1 }
+          - { labels: '{alertname="GuildHearsNothingFromNyxID"}', value: 1 }
+          - { labels: '{alertname="GuildRefusesEventsOfNyxID"}', value: 1 }
+          - { labels: '{alertname="GuildRefusesSignIns"}', value: 1 }
+          - { labels: '{alertname="GuildSharesDoNotAddUp"}', value: 1 }
+          - { labels: '{alertname="GuildWithoutValkey"}', value: 1 }
+      - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 30m
+        exp_samples:
+          - { labels: '{alertname="GuildBoardRefusesSignIns"}', value: 1 }
+          - { labels: '{alertname="GuildCallersWait"}', value: 1 }
+          - { labels: '{alertname="GuildFailsRequests"}', value: 1 }
+          - { labels: '{alertname="GuildHearsNothingFromNyxID"}', value: 1 }
+          - { labels: '{alertname="GuildPushesLate"}', value: 1 }
+          - { labels: '{alertname="GuildRefusesEventsOfNyxID"}', value: 1 }
+          - { labels: '{alertname="GuildRefusesSignIns"}', value: 1 }
+          - { labels: '{alertname="GuildSharesDoNotAddUp"}', value: 1 }
+          - { labels: '{alertname="GuildWithoutValkey"}', value: 1 }
+      - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 80m
+        exp_samples:
+          - { labels: '{alertname="GuildCallersWait"}', value: 1 }
+          - { labels: '{alertname="GuildErasureStaysOpen"}', value: 1 }
+          - { labels: '{alertname="GuildFailsRequests"}', value: 1 }
+          - { labels: '{alertname="GuildHearsNothingFromNyxID"}', value: 1 }
+          - { labels: '{alertname="GuildPushesLate"}', value: 1 }
+          - { labels: '{alertname="GuildPushesNotAccepted"}', value: 1 }
+          - { labels: '{alertname="GuildRefusesEventsOfNyxID"}', value: 1 }
+          - { labels: '{alertname="GuildRefusesSignIns"}', value: 1 }
+          - { labels: '{alertname="GuildSharesDoNotAddUp"}', value: 1 }
+          - { labels: '{alertname="GuildWithoutValkey"}', value: 1 }
+
+  - name: a runtime takes no events for a week
+    interval: 5m
+    input_series:
+      - series: 'guild_shards_held{job="guild", instance="a"}'
+        values: '64x2100'
+      # Updates came after two and after four days.
+      - series: 'guild_connections_holding_events{job="guild", instance="a"}'
+        values: '1x575 0x0 1x575 0x0 1x900'
+    promql_expr_test:
+      - { expr: 'ALERTS{alertstate="firing"}', eval_time: 6d23h }
+      - expr: 'ALERTS{alertstate="firing"}'
+        eval_time: 7d1h
+        exp_samples:
+          - { labels: 'ALERTS{alertname="GuildKeepsOldEvents", alertstate="firing", severity="warning", job="guild"}', value: 1 }

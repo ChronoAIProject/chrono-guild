@@ -296,7 +296,7 @@ Go through this list once, and again after a change of the database, the key or 
 | 19 | Keep port 9090 off the public network, and TLS in front of port 8080 | `<url>/metrics` does not show the metrics, and `http://` leads to `https://` or to nothing |
 | 20 | Allow outgoing HTTPS to NyxID, the key service and the receivers of pushes on ports 443 and 8443 | `/readyz` says `ready`, and a push to a test receiver on the internet arrives |
 | 21 | Set the [limits](#limits) to what your database can take | `guild_limited_total` with the limit `requests_per_deployment` stays at 0 in normal use |
-| 22 | Set up the alerts of [Running Guild](operations.md#metrics) | Stop Valkey on a test installation for two minutes. The alert arrives |
+| 22 | Set up the [alerts](operations.md#alerts), also the one from outside and those around Guild | On a test installation, stop Valkey for three minutes, and `GuildWithoutValkey` arrives. Then stop every replica for eight minutes. The alert from outside arrives, and `GuildGivesNoNumbers` |
 | 23 | Limit the GitHub environments. `staging` takes only `main`. `production` takes only `v*` tags, needs a reviewer and has secrets of its own | The settings of the repository show it, and a tag on a test repository waits for approval |
 | 24 | Practise [a rollback by hand](#deploying-from-github-actions) | The earlier image runs, `/readyz` says `ready`, and the later one is back afterwards |
 | 25 | [Check the deployment](check-a-deployment.md) | The script ends with 0 on an installation with the same settings |

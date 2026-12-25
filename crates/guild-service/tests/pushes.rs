@@ -14,7 +14,7 @@ use axum::{Router, body::Body, serve::ListenerExt};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use guild_client::contract::{ids::*, org::*, runtime::*};
 use mongodb::bson::{Document, doc};
-use support::*;
+use support::{nyxid::NyxId, *};
 
 /// A receiver whose answer has a body that comes a little after its head.
 #[tokio::test(flavor = "multi_thread")]
@@ -150,5 +150,27 @@ async fn a_receiver_that_never_answers_holds_up_no_other() -> Outcome {
 		until("the other receiver hears of it", 3, sent).await?;
 		tokio::time::sleep(Duration::from_millis(500)).await;
 	}
+	guild.clean().await
+}
+
+/// Whoever runs Guild sees that a receiver fails. The metric does not say which one it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_metric_counts_the_pushes_that_got_no_answer() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.add().await?;
+	let count = async |result: &str| {
+		let page = reqwest::get(&guild.replicas[0].metrics).await?.text().await?;
+		assert!(!page.contains("wsp_") && !page.contains("rtm_"), "{page}");
+		let start = format!("guild_pushes_total{{result=\"{result}\"}} ");
+		let count = page.lines().find_map(|line| line.strip_prefix(&start)?.parse::<u64>().ok());
+		Outcome::Ok(count.ok_or(format!("no {start} in\n{page}"))?)
+	};
+	assert_eq!((count("accepted").await?, count("refused").await?, count("no_answer").await?), (0, 0, 0));
+	let delivery = Delivery::Push { url: "https://receiver.invalid/events".into(), max_batch: None };
+	let callers = [nyxid.person("alice"), nyxid.access_for("runner", "svc")].map(|token| client(&guild.url, &token));
+	let _office = Office::open_as(callers, delivery, 1, 1).await?;
+	until("a second attempt", 20, async || Ok((count("no_answer").await? > 1).then_some(()))).await?;
+	assert_eq!((count("accepted").await?, count("refused").await?), (0, 0));
 	guild.clean().await
 }

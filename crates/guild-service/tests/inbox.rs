@@ -314,8 +314,10 @@ async fn admins_hear_of_a_receiver_that_is_gone() -> Outcome {
 	};
 	until("a failure", 15, async || Ok((connection().await? == DeliveryState::Retrying).then_some(()))).await?;
 	assert!(inbox(&office.person).await?.is_empty());
-	// As if it had failed for more than a day.
 	let key = format!("{}/{}", office.workspace.id, office.runtime_id);
+	let told = |line: &String| line.contains("a push was not accepted") && line.contains(&key) && line.contains("500");
+	assert!(guild.log().iter().any(told), "whoever runs Guild finds in the log which receiver fails");
+	// As if it had failed for more than a day.
 	guild.edit("connections", &key, |doc| doc["failing_since_ms"] = 1.into()).await?;
 	until("the entry", 30, async || Ok((!inbox(&office.person).await?.is_empty()).then_some(()))).await?;
 	assert_eq!(reasons(&office.person).await?, [(InboxReason::DeliverySuspended, InboxState::Unread)]);

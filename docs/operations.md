@@ -269,11 +269,36 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_key_service_calls_total`, by call and result | Calls to the cloud key service |
 | `guild_older_keys_needed` | 1 while a stored value or data key needs a key other than the current one |
 | `guild_shards_held` | How background work is split |
-| `guild_commit_to_send_seconds` | The [delivery target](../spec/delivery.md#how-fast) for pushes. Only the first attempt of a batch counts. A receiver that keeps failing shows in no metric. After 24 hours the admins of its workspace are told |
+| `guild_commit_to_send_seconds` | The [delivery target](../spec/delivery.md#how-fast) for pushes. Only the first attempt of a batch counts |
+| `guild_pushes_total`, by result | Attempts to push. `refused` means that the receiver answered with something other than 2xx, and `no_answer` that it did not answer in 10 seconds or could not be reached. For each of them the log says `a push was not accepted`, with the ids of the workspace and the runtime |
 | `guild_commit_to_stream_seconds` | The same for streams. Events from before a stream opened count too, so look at it together with reconnects |
 | `guild_open_streams` | Open streams on this replica. It takes no more than `GUILD_MAX_STREAMS` |
 | `guild_events_deleted_total` | Events that were deleted because of their age |
 | `guild_connections_holding_events` | Connected runtimes that keep events from being deleted, in this replica's share of the workspaces at its last look |
 | `guild_erasures_open` | Erasures that are not done, in all workspaces |
 
-Alert when `guild_valkey_up` is 0 for 1 minute, when `guild_erasures_open` stays above 0 for an hour, when `guild_identity_checks_total` with the result `silent` rises for 5 minutes, when more than 1 of 100 values of `guild_commit_to_send_seconds` are over 1 second for 10 minutes, when `guild_connections_holding_events` stays above 0 for a week, and with a cloud key, when `guild_key_service_calls_total` counts a failure. [Protect the key](deployment.md#protect-the-key) has one more alert for that.
+### Alerts
+
+[`alerts.yaml`](alerts.yaml) has them ready as rules for Prometheus. Many other services read the same format. Each installation needs a `job` label of its own, and the metrics have to be read every 30 seconds or more often. The limits are first values, so adjust them after two weeks of real use.
+
+Two things need alerts that no metric of Guild can give:
+
+- **From outside.** `<url>/readyz` is not 200 for 2 minutes. Let a service ask that does not run beside Guild. It still works when everything around Guild is gone.
+- **Around Guild.** A replica restarts or runs out of memory, or the disk of MongoDB is 75 % full. The service that runs them has these numbers. With a cloud key, [Protect the key](deployment.md#protect-the-key) has one more.
+
+| Alert | What it means | What to do |
+| --- | --- | --- |
+| `GuildGivesNoNumbers` | No replica runs, or nothing reads the metrics | Call `<url>/readyz`. If it answers, look at what reads port 9090 |
+| `GuildFailsRequests` | More than 1 of 100 requests get a 5xx. `/healthz` and `/readyz` do not count | In the log, the lines with `request` have the operation, the status and the `request_id`. `the database does not answer` and `a request failed` give a reason |
+| `GuildHearsNothingFromNyxID` | Nobody new can sign in, and [no run ends](#when-nyxid-or-valkey-is-down) | The log says if NyxID refuses Guild's own client. If it does not, look at NyxID and the way to it |
+| `GuildRefusesSignIns` | For 5 minutes, NyxID refused more tokens than it accepted, and more than 10 a minute | If everybody is affected, compare the settings of both sides with [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider). If not, a program keeps using a token that has ended |
+| `GuildWithoutValkey` | Guild works on, and [asks MongoDB and NyxID more often](#when-valkey-is-slow-down-or-empty) | Look at Valkey and the way to it |
+| `GuildSharesDoNotAddUp` | The replicas together do not hold the 64 shares of the background work once each. A replica is cut off from Valkey or hangs, or nobody reads its metrics. The work goes on | Compare `guild_shards_held` and `guild_valkey_up` of the replicas. Each one that runs has to be there |
+| `GuildCallersWait` | The replicas have too little room | [Connections to MongoDB](deployment.md#connections-to-mongodb) |
+| `GuildPushesLate` | Events leave more than a second late, which misses the [target](../spec/delivery.md#how-fast) | Look at the processor time of the replicas and at the speed of MongoDB |
+| `GuildPushesNotAccepted` | A receiver has not taken its events for an hour. No event is lost | Find `a push was not accepted` in the log and tell whoever runs that runtime. After 24 hours Guild [suspends the connection](../spec/delivery.md#push) and tells the admins of the workspace. **Then the alert ends, although nothing is repaired** |
+| `GuildBoardRefusesSignIns` | People cannot sign in on the web board | Check the board's client in NyxID, its secret and its addresses. The log has the reason |
+| `GuildRefusesEventsOfNyxID` | An event did not have the right signature. Guild then hears of a change in NyxID up to 30 seconds late | Compare `GUILD_NYXID_EVENT_SECRET` with the secret in NyxID. A stranger who tries the address raises it too |
+| `GuildKeyServiceFails` | A call to the cloud key service failed. Running replicas go on, and a new one may not start | Look at the key, the permissions of Guild's identity and the state of the service |
+| `GuildErasureStaysOpen` | An erasure is not done after an hour | Find it with `listErasures`. If the person is a member again, the log says that it waits for that |
+| `GuildKeepsOldEvents` | A runtime has not taken its events for so long that they cannot be deleted after a year | The log names the runtime. Its owner repairs or disconnects it |

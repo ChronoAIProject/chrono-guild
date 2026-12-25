@@ -283,7 +283,8 @@ async fn a_client_that_nyxid_no_longer_knows(names_it: bool) -> Outcome {
 		let (status, body) = replica.readiness().await?;
 		assert!(status == 200 && body.contains("degraded"), "{status} {body}");
 		let metrics = reqwest::get(&replica.metrics).await?.text().await?;
-		assert!(metrics.contains(r#"guild_identity_checks_total{result="silent"}"#), "{metrics}");
+		let silent = metrics.lines().find_map(|l| l.strip_prefix(r#"guild_identity_checks_total{result="silent"} "#));
+		assert!(silent.is_some_and(|count| count != "0"), "{metrics}");
 	}
 	assert_eq!(guild.logged("Check GUILD_NYXID_CLIENT_ID and GUILD_NYXID_CLIENT_SECRET"), 2, "once on each replica");
 	nyxid.silence_organizations(false);

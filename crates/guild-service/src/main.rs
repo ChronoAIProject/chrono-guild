@@ -83,6 +83,7 @@ async fn serve(settings: settings::Serve) -> Result<(), Failure> {
 	let seconds = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0];
 	let metrics = PrometheusBuilder::new().set_buckets_for_metric(Matcher::Suffix("_seconds".into()), &seconds)?;
 	let metrics = metrics.install_recorder()?;
+	begin_at_zero();
 	let (listen, metrics_listen) = (settings.listen, settings.metrics_listen);
 	let stop_delay = settings.shared.stop_delay(settings::STOP_DELAY);
 	let app = Arc::new(settings.open().await?);
@@ -95,6 +96,23 @@ async fn serve(settings: settings::Serve) -> Result<(), Failure> {
 	let listener = TcpListener::bind(listen).await?;
 	tracing::info!(target: LISTENS, listen = %listener.local_addr()?, %metrics_listen, "ready for requests");
 	run(app, listener, stop_delay).await
+}
+
+/// Prometheus sees no rise in a counter that begins with 1. So the ones whose first failure matters begin here.
+fn begin_at_zero() {
+	for (name, results) in [
+		("guild_board_sign_ins_total", &["signed_in", "refused"][..]),
+		("guild_identity_checks_total", &["active", "refused", "silent"]),
+		("guild_pushes_total", &["accepted", "refused", "no_answer"]),
+	] {
+		for result in results {
+			metrics::counter!(name, "result" => *result).increment(0);
+		}
+	}
+	for call in ["encrypt", "decrypt"] {
+		metrics::counter!("guild_key_service_calls_total", "call" => call, "result" => "failed").increment(0);
+	}
+	metrics::counter!("guild_requests_total", "operation" => "receiveIdentityEvent", "status" => "401").increment(0);
 }
 
 async fn tidy(metrics: PrometheusHandle) {

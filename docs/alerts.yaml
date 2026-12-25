@@ -1,0 +1,102 @@
+# Alert rules for Prometheus, for one or more installations of Guild.
+# https://github.com/ChronoAIProject/chrono-guild/blob/main/docs/operations.md#alerts says what each one means.
+#
+# - Each installation needs a `job` label of its own.
+# - Read the metrics every 30 seconds or more often.
+# - The limits are first values. Adjust them after two weeks of real use.
+groups:
+  - name: guild
+    rules:
+      - alert: GuildGivesNoNumbers
+        # It sees only that all installations are gone. If you read more than one, write one rule for each and name
+        # its job, as in absent(guild_shards_held{job="guild"}).
+        expr: absent(guild_shards_held)
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: No replica of Guild gives any numbers }
+
+      - alert: GuildFailsRequests
+        expr: |
+          sum by (job) (rate(guild_requests_total{status=~"5..", operation!~"getHealth|getReadiness"}[2m]))
+            / sum by (job) (rate(guild_requests_total{operation!~"getHealth|getReadiness"}[2m]))
+            > 0.01
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: Guild answers more than 1 of 100 requests with an error of its own }
+
+      - alert: GuildHearsNothingFromNyxID
+        expr: sum by (job) (increase(guild_identity_checks_total{result="silent"}[2m])) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: NyxID does not tell Guild who calls }
+
+      - alert: GuildRefusesSignIns
+        expr: |
+          sum by (job) (increase(guild_identity_checks_total{result="refused"}[2m]))
+            > sum by (job) (increase(guild_identity_checks_total{result="active"}[2m]))
+          and sum by (job) (increase(guild_identity_checks_total{result="refused"}[2m])) > 20
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: NyxID refuses more tokens than it accepts }
+
+      - alert: GuildWithoutValkey
+        expr: guild_valkey_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: A replica of Guild does not reach Valkey }
+
+      - alert: GuildSharesDoNotAddUp
+        expr: sum by (job) (guild_shards_held) != 64
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: The replicas of Guild do not hold each share of the work once }
+
+      - alert: GuildCallersWait
+        expr: histogram_quantile(0.95, sum by (job, le) (rate(guild_queue_seconds_bucket[2m]))) > 1
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: More than 5 of 100 callers wait over a second for Guild }
+
+      - alert: GuildPushesLate
+        expr: |
+          1 - sum by (job) (rate(guild_commit_to_send_seconds_bucket{le="1"}[2m]))
+            / sum by (job) (rate(guild_commit_to_send_seconds_count[2m]))
+            > 0.01
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: Guild sends more than 1 of 100 batches of events over a second late }
+
+      - alert: GuildPushesNotAccepted
+        expr: sum by (job) (increase(guild_pushes_total{result!="accepted"}[15m])) > 0
+        for: 1h
+        labels: { severity: warning }
+        annotations: { summary: A receiver has not taken its events for an hour }
+
+      - alert: GuildBoardRefusesSignIns
+        expr: sum by (job) (increase(guild_board_sign_ins_total{result="refused"}[10m])) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: People cannot sign in on the web board }
+
+      - alert: GuildRefusesEventsOfNyxID
+        expr: sum by (job) (increase(guild_requests_total{operation="receiveIdentityEvent", status="401"}[10m])) > 0
+        labels: { severity: warning }
+        annotations: { summary: An event of NyxID did not have the right signature }
+
+      - alert: GuildKeyServiceFails
+        expr: sum by (job) (increase(guild_key_service_calls_total{result="failed"}[5m])) > 0
+        labels: { severity: warning }
+        annotations: { summary: A call to the cloud key service failed }
+
+      - alert: GuildErasureStaysOpen
+        expr: max by (job) (guild_erasures_open) > 0
+        for: 1h
+        labels: { severity: warning }
+        annotations: { summary: An erasure is not done after an hour }
+
+      - alert: GuildKeepsOldEvents
+        # A replica that just started has not looked yet.
+        expr: max_over_time(sum by (job) (guild_connections_holding_events)[10m:1m]) > 0
+        for: 7d
+        labels: { severity: warning }
+        annotations: { summary: A runtime has kept old events from being deleted for a week }

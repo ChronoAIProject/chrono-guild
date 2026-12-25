@@ -912,7 +912,7 @@ async fn a_person_with_a_crowd_of_requests_leaves_room_for_others() -> Outcome {
 	let metrics = reqwest::get(&setup.guild.replicas[0].metrics).await?.text().await?;
 	let count = |start: &str| metrics.lines().find_map(|line| line.strip_prefix(start)?.trim().parse().ok());
 	assert_eq!(count(r#"guild_limited_total{limit="questions_to_nyxid"}"#), Some(refused));
-	assert_eq!(count(r#"guild_identity_checks_total{result="silent"}"#), None, "NyxID answered every question");
+	assert_eq!(count(r#"guild_identity_checks_total{result="silent"}"#), Some(0), "NyxID answered every question");
 	setup.nyxid.slow(Duration::ZERO);
 	setup.clean().await
 }
@@ -931,7 +931,7 @@ async fn a_crowd_of_many_people_is_no_outage() -> Outcome {
 	let metrics = reqwest::get(&setup.guild.replicas[0].metrics).await?.text().await?;
 	let count = |start: &str| metrics.lines().find_map(|line| line.strip_prefix(start)?.trim().parse().ok());
 	assert_eq!(count(r#"guild_limited_total{limit="questions_to_nyxid"}"#), Some(refused));
-	assert_eq!(count(r#"guild_identity_checks_total{result="silent"}"#), None, "NyxID answered every question");
+	assert_eq!(count(r#"guild_identity_checks_total{result="silent"}"#), Some(0), "NyxID answered every question");
 	assert_eq!(setup.guild.logged("NyxID does not answer"), 0);
 	setup.nyxid.slow(Duration::ZERO);
 	assert_eq!(crowd(&url, "/v1/me", people).await?, (40, 0));

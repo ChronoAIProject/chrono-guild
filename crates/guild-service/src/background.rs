@@ -565,6 +565,13 @@ async fn deliver(app: &Shared, sender: &Sender, key: &str) -> Result<bool, Fault
 		}
 		Err(_) => (false, None),
 	};
+	let status = sent.as_ref().ok().map(|response| response.status().as_u16());
+	let result = if accepted { "accepted" } else { status.map_or("no_answer", |_| "refused") };
+	metrics::counter!("guild_pushes_total", "result" => result).increment(1);
+	if !accepted {
+		// The metric names nobody. This is the id of the workspace and of the runtime.
+		tracing::warn!(connection = key, status, "a push was not accepted");
+	}
 	let (settled, ()) = tokio::join!(in_time(settle(app, key, &ready.batch.id, accepted, retry_after)), finish(sent));
 	settled
 }

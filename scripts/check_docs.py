@@ -11,6 +11,8 @@ OPERATIONS = {op["operationId"] for path in API["paths"].values() for op in path
 EVENTS = {path.stem for path in (ROOT / "spec/events").glob("*.json")}
 GROUPS = {name.split(".")[0] for name in EVENTS}
 WORDS = set(re.findall(r'"([A-Za-z_]+)"', json.dumps(API)))
+CODE = "".join(path.read_text() for path in (ROOT / "crates").glob("*/src/**/*.rs"))
+METRICS = set(re.findall(r'"(guild_\w+)"', CODE))
 # Names the pages may use that the contract does not define.
 FOREIGN = set((ROOT / "scripts/foreign_names.txt").read_text().split())
 
@@ -37,7 +39,7 @@ def problems(page: Path):
             yield f"unknown operation {name}"
         elif re.fullmatch(r"[a-z_]+\.[a-z_]+", name) and name.split(".")[0] in GROUPS and name not in EVENTS:
             yield f"unknown event {name}"
-        elif re.fullmatch(r"[a-z]+(_[a-z]+)+", name) and name not in WORDS and not name.startswith("guild_"):
+        elif re.fullmatch(r"[a-z]+(_[a-z]+)+", name) and name not in WORDS | METRICS:
             yield f"unknown name {name}"
     if "\u2014" in text:
         yield "contains a long dash"
@@ -47,5 +49,12 @@ def problems(page: Path):
 
 pages = [p for folder in ("spec", "docs") for p in sorted((ROOT / folder).rglob("*.md"))] + [ROOT / "README.md", ROOT / "CHANGELOG.md"]
 failures = [f"{page.relative_to(ROOT)}: {problem}" for page in pages for problem in problems(page)]
+RULES = (ROOT / "docs/alerts.yaml").read_text()
+for name in sorted(set(re.findall(r"\bguild_\w+", RULES))):
+    if re.sub(r"_(bucket|count|sum)$", "", name) not in METRICS:
+        failures.append(f"docs/alerts.yaml: unknown metric {name}")
+ALERTS = set(re.findall(r"- alert: (\w+)", RULES))
+for name in sorted(ALERTS ^ set(re.findall(r"^\| `(Guild\w+)` \|", (ROOT / "docs/operations.md").read_text(), re.M))):
+    failures.append(f"{name} is in only one of docs/alerts.yaml and docs/operations.md")
 print("\n".join(failures) or f"{len(pages)} pages checked")
 sys.exit(bool(failures))

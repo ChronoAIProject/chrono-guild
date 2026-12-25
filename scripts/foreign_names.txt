@@ -11,12 +11,14 @@ connected_slaves
 conversation_output_gap
 data_keys
 developer_app_ids
+guild_identity_events_ignored_total
 identity_include_principal
 in_progress
 introspection_client_ids
 keep_run
 maxPoolSize
 model_provider
+no_answer
 nyx_service_id
 offered_by
 offline_access
