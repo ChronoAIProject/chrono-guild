@@ -722,9 +722,9 @@ fn before(seconds: i64) -> Timestamp {
 	Timestamp(jiff::Timestamp::now() - jiff::SignedDuration::from_secs(seconds))
 }
 
-/// The next look at this stream is 15 seconds away then. Each look sends a comment.
-async fn look(stream: &mut Events) -> Outcome {
-	let alive = async {
+/// Waits for the next comment.
+async fn alive(stream: &mut Events, seconds: u64) -> Outcome {
+	let comment = async {
 		loop {
 			match stream.next().await? {
 				Some(Heard::Alive) => return Outcome::Ok(()),
@@ -733,7 +733,39 @@ async fn look(stream: &mut Events) -> Outcome {
 			}
 		}
 	};
-	tokio::time::timeout(Duration::from_secs(30), alive).await?
+	let heard = tokio::time::timeout(Duration::from_secs(seconds), comment).await;
+	heard.map_err(|_| format!("no sign of life for {seconds} s"))?
+}
+
+/// Whoever reads a stream takes it for dead when it is silent, and has to come back after the outage.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_shows_that_it_is_alive_while_the_database_is_silent() -> Outcome {
+	let line = Line::to(mongodb_port()).await?;
+	let mut guild = Guild::start(0).await?;
+	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
+	guild.add().await?;
+	let office = open(&guild).await?;
+	let mut stream = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await?;
+	read_to(&mut stream, newest(&guild).await?).await?;
+	line.hold(Stall::Everything);
+	let held = Instant::now();
+	while held.elapsed() < Duration::from_secs(60) {
+		// One comes every 15 seconds.
+		alive(&mut stream, 24).await?;
+	}
+	line.hold(Stall::Nothing);
+	until("work is accepted again", 30, async || {
+		Ok(person(&guild, 0).create_work_item(&office.workspace.id, &office.task(0), &random()).await.ok())
+	})
+	.await?;
+	read_to(&mut stream, newest(&guild).await?).await?;
+	guild.clean().await
+}
+
+/// Guild looks at the stream each time that it sends a comment, so one look lies between two comments.
+async fn look(stream: &mut Events) -> Outcome {
+	alive(stream, 30).await?;
+	alive(stream, 30).await
 }
 
 /// What Guild stored about the stream of a runtime in one workspace.
@@ -743,10 +775,13 @@ struct Kept<'a> {
 }
 
 impl Kept<'_> {
+	/// Guild has just looked at the stream then, and looks again 15 seconds later.
 	async fn open(&self, replica: usize) -> Outcome<Events> {
 		let mut stream = runtime(self.guild, replica).stream_runtime_events(&self.office.runtime_id).await?;
 		read_to(&mut stream, newest(self.guild).await?).await?;
-		look(&mut stream).await?;
+		self.last_seen(400).await?;
+		until("a look writes the time", 30, async || Ok((self.seen_at().await? > Some(before(60))).then_some(())))
+			.await?;
 		Ok(stream)
 	}
 
@@ -767,8 +802,8 @@ impl Kept<'_> {
 		Ok(at)
 	}
 
-	/// The runtime began to confirm the stream long ago, and did it for the last time then. Call it after a look at
-	/// a stream that nobody has confirmed, because the stream remembers what it saw.
+	/// The runtime began to confirm the stream long ago, and did it for the last time then. Call it right after
+	/// `open`, because the stream remembers what a look saw.
 	async fn confirmed(&self, stream: &Events, seconds: i64) -> Outcome<Timestamp> {
 		self.confirm(stream).await?;
 		self.first_confirmed(1000).await?;
@@ -787,10 +822,8 @@ async fn a_stream_ends_when_its_runtime_stops_confirming_it() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild).await?;
 	let kept = Kept { guild: &guild, office: &office };
+	// It counts as open for as long as nobody ever confirmed it.
 	let mut stream = kept.open(1).await?;
-	kept.last_seen(400).await?;
-	look(&mut stream).await?;
-	assert!(kept.seen_at().await? > Some(before(60)), "an open stream counts if nobody ever confirmed it");
 	let last = kept.confirmed(&stream, 100).await?;
 	look(&mut stream).await?;
 	assert_eq!(kept.seen_at().await?, Some(last), "the stream wrote it too");

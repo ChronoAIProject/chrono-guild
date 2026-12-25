@@ -13,6 +13,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 **For runtimes with a stream**
 
 - **Say once a minute that the stream arrives.** The new `confirmStream` is for a runtime whose computer can sleep or lose its network, because nobody closes its stream then. After the first call for a stream, Guild closes that stream when nothing has confirmed it for 3 minutes, and the agents show as `offline`. Nothing changes for a runtime that never calls it. An older Guild answers `404`, and the stream stays open. [Streams](spec/delivery.md#streams) has the rules
+- **An outage of the database ends no stream.** Guild sends its comment every 15 seconds then too. Before, a stream could be silent for more than 45 seconds, and whoever read it had to open a new one after the outage
 - `guild-runner` confirms its stream. After its computer woke up, it connects again by itself and starts the work that waits
 
 **For products that let someone choose an agent**

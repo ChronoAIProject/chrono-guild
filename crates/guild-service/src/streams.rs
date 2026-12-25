@@ -26,8 +26,10 @@ use crate::{
 	wakes::Wakes,
 };
 
-/// Keeps proxies from closing a stream on which nothing happens.
+/// Keeps proxies and readers from closing a stream on which nothing happens.
 const COMMENT: Duration = Duration::from_secs(15);
+/// How often to make sure that the stream may stay open, also when nothing happens.
+const LOOK: Duration = Duration::from_secs(15);
 /// Nothing is sent on a check that is older. A withdrawn right ends within 5 seconds.
 const FRESH: Duration = Duration::from_secs(4);
 /// How long a reader may take nothing before its stream ends.
@@ -189,6 +191,7 @@ pub fn start(app: Shared, call: Call, opening: Opening, place: Place) -> Body {
 			},
 			() = expiry(expires) => "expired",
 			() = drained(&mut draining) => "draining",
+			() = comments(&closed) => ErrorCode::InvalidState.as_str(),
 			() = closed.closed() => "left",
 		};
 		tracing::info!(operation, request_id, why, "a stream ended");
@@ -198,6 +201,22 @@ pub fn start(app: Shared, call: Call, opening: Opening, place: Place) -> Body {
 		Some((Ok::<_, std::convert::Infallible>(chunk), chunks))
 	});
 	Body::from_stream(chunks)
+}
+
+/// Until the reader takes nothing. No look at the database can hold it up, so an outage ends no stream.
+async fn comments(out: &mpsc::Sender<Bytes>) {
+	let mut due = interval(COMMENT);
+	loop {
+		due.tick().await;
+		if send(out, ": open\n\n".into()).await.is_err() {
+			return;
+		}
+	}
+}
+
+async fn send(out: &mpsc::Sender<Bytes>, text: String) -> Result<(), Fault> {
+	let sent = tokio::time::timeout(SLOWEST, out.send(text.into())).await;
+	sent.ok().and_then(Result::ok).ok_or_else(|| refuse(ErrorCode::InvalidState, "The reader takes nothing."))
 }
 
 async fn expiry(at: Option<i64>) {
@@ -239,18 +258,13 @@ impl Stream {
 			}
 		}
 		let bell = self.bell.clone();
-		let mut comment = interval(COMMENT);
+		let mut look = interval(LOOK);
 		loop {
 			tokio::select! {
-				_ = comment.tick() => match self.still_open().await {
-					Err(fault) if !passes(&fault) => Err(fault),
-					checked => {
-						if checked.is_err() {
-							self.bell.add(self.opening.name());
-						}
-						self.send(": open\n\n".into()).await
-					}
-				}?,
+				_ = look.tick() => match self.still_open().await {
+					Err(fault) if passes(&fault) => self.bell.add(self.opening.name()),
+					checked => checked?,
+				},
 				names = bell.take() => if self.answer(names).await? {
 					return Ok(());
 				},
@@ -291,7 +305,7 @@ impl Stream {
 				let data = serde_json::to_string(entry).map_err(Fault::internal)?;
 				text.push_str(&sse(&entry.number.to_string(), "log", &data));
 			}
-			self.send(text).await?;
+			send(&self.out, text).await?;
 		}
 		if let Opening::Log { id, after } = &mut self.opening {
 			*after = slice.through;
@@ -464,7 +478,7 @@ impl Stream {
 			}
 		}
 		if !text.is_empty() {
-			self.send(text).await?;
+			send(&self.out, text).await?;
 		}
 		if let (Some(line), Some(reached)) = (self.lines.get_mut(workspace), reached) {
 			line.position = reached;
@@ -493,10 +507,5 @@ impl Stream {
 			// Sequences of several workspaces say nothing next to each other.
 			_ => sse(event.id.as_str(), kind, &data.to_string()),
 		})
-	}
-
-	async fn send(&self, text: String) -> Result<(), Fault> {
-		let sent = tokio::time::timeout(SLOWEST, self.out.send(text.into())).await;
-		sent.ok().and_then(Result::ok).ok_or_else(|| refuse(ErrorCode::InvalidState, "The reader takes nothing."))
 	}
 }

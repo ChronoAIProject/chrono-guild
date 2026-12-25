@@ -159,6 +159,6 @@ The target from commit to the first byte sent is 250 ms at the 95th percentile a
 
 If the shared cache between replicas is down, Guild learns of new events from the database instead. The target does not apply then, and nothing is lost.
 
-If the database is down, no change is stored, so no new event can arise. Push waits, and events from before the outage are sent afterwards.
+If the database is down, no change is stored, so no new event can arise. Push waits, and events from before the outage are sent afterwards. An open stream stays open, with its comment every 15 seconds, and goes on after the outage.
 
 A check every 15 seconds looks for events that the normal path missed. It is a safety net and not the normal path.
