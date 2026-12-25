@@ -928,8 +928,11 @@ async fn proxy(addresses: Addresses) -> Outcome<String> {
 			match sent.headers(parts.headers.clone()).body(body.clone()).send().await {
 				Ok(answer) => return hand_on(answer),
 				// A load balancer may try another replica only when the first one got nothing.
-				Err(error) if error.is_connect() => {}
-				Err(_) => break,
+				Err(error) if error.is_connect() => println!("the balancer could not connect: {error:?}"),
+				Err(error) => {
+					println!("the balancer got no answer: {error:?}");
+					break;
+				}
 			}
 		}
 		let mut response = Response::new(Body::empty());

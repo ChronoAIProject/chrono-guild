@@ -205,7 +205,11 @@ async fn a_crowd_waits_before_it_begins() -> Outcome {
 	line.slow(Duration::from_millis(40));
 	line.heard();
 	let came = Instant::now();
-	let crowd = join_all((0..CROWD).map(|_| office.person.get_workspace(id)));
+	// They come within a second, because a system can refuse a hundred new connections in one moment.
+	let crowd = join_all((0..CROWD as u64).map(async |n| {
+		tokio::time::sleep(Duration::from_millis(2 * n)).await;
+		office.person.get_workspace(id).await
+	}));
 	let others = async {
 		tokio::time::sleep(Duration::from_millis(500)).await;
 		let sent = Instant::now();
