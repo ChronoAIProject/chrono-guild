@@ -1,6 +1,6 @@
 //! Questions that need one answer, and what happens when nobody gives it.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use guild_contract::{ask::*, common::*, error::ErrorCode, event::EventBody, org::*, runtime::Agent};
 
@@ -383,15 +383,18 @@ pub async fn list_asks(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 	}
 	let mut pages = Pages::new(find, query.limit, query.cursor)?;
-	let mut seen = BTreeMap::new();
+	let (mut known, mut visible) = (BTreeSet::new(), BTreeSet::new());
 	while let Some(AskDoc { ask, .. }) = pages.next(cx).await? {
-		let may_see = match ask.work_item_id.as_ref().map(|id| (id, seen.get(id).copied())) {
+		let may_see = match &ask.work_item_id {
 			None => query.to_coordinator && cx.may_see_ask(&who, &ask).await?,
-			Some((_, Some(known))) => known,
-			Some((id, None)) => {
-				let may_see = cx.may_see_ask(&who, &ask).await?;
-				seen.insert(id.clone(), may_see);
-				may_see
+			Some(id) => {
+				if !known.contains(id) {
+					let ahead = pages.ahead().iter().filter_map(|doc| doc.ask.work_item_id.as_ref());
+					let new: BTreeSet<_> = ahead.chain([id]).filter(|id| !known.contains(*id)).cloned().collect();
+					known.extend(new.iter().cloned());
+					visible.extend(cx.visible_among(&who, new).await?);
+				}
+				visible.contains(id)
 			}
 		};
 		if may_see {

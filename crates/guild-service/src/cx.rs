@@ -833,6 +833,11 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 		Ok(doc)
 	}
 
+	/// What was read already, and `next` gives after this.
+	pub fn ahead(&self) -> &[D] {
+		self.read.as_slice()
+	}
+
 	pub fn add(&mut self, item: T) {
 		if self.items.len() == self.limit {
 			self.next_cursor = self.before.as_deref().map(seal_cursor);

@@ -5,8 +5,9 @@ mod support;
 use std::{collections::BTreeSet, sync::atomic::Ordering::Relaxed, time::Duration};
 
 use guild_client::{
-	Client, Error,
+	Client, Error, Held,
 	contract::{
+		ask::*,
 		common::{Assignee, PageQuery, Party, Sequence},
 		error::ErrorCode,
 		event::{Event, EventBody},
@@ -513,5 +514,112 @@ async fn a_runtime_finds_the_work_of_all_its_agents_in_one_list() -> Outcome {
 		office.runtime.as_agent(agent).claim_work_item(id, item, &claim(None), &random()).await?;
 	}
 	assert!(runtime.list_work_items(id, &query).await?.items.is_empty());
+	guild.clean().await
+}
+
+/// The list decides about many questions together. Each caller finds there what it can read alone, and no more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_questions_shows_what_each_caller_may_read() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 3, 9).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	for (subject, role) in [("bob", Role::Viewer), ("carol", Role::Member)] {
+		person.put_member(id, subject, &PutMember { display_name: subject.into(), role }).await?;
+	}
+	let hosted = another(&office, "hosted", &all_scopes()).await?;
+	let theirs = client(&guild.url, "dev-service-hosted");
+	let hosted_agent = theirs.put_agent(id, &hosted.id, "theirs", &put("theirs")).await?.id;
+	let all = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkspaceRead]);
+	let reader = another(&office, "reader", &all).await?;
+	let reads = client(&guild.url, "dev-service-reader");
+	let reading_agent = reads.put_agent(id, &reader.id, "reads", &put("reads")).await?.id;
+	let change = UpdateWorkspace {
+		coordinator: Some(Some(office.agents[2].id.clone())),
+		coordinator_reads_all: true,
+		..Default::default()
+	};
+	person.update_workspace(id, person.get_workspace(id).await?.revision, &change, &random()).await?;
+
+	let myself = Party::Member(person.list_members(id, &PageQuery::default()).await?.items.swap_remove(0).id);
+	let work = async |parent: Option<&WorkItemId>, agent: Option<&AgentId>| -> Outcome<WorkItemId> {
+		let (assignee, start) = (agent.cloned().map(Assignee::Agent), agent.is_some());
+		let task = CreateWorkItem { parent_id: parent.cloned(), assignee, start, ..office.task(0) };
+		Ok(person.create_work_item(id, &task, &random()).await?.id)
+	};
+	let ask = async |item: &WorkItemId, to: &Party| -> Outcome<Ask> {
+		let wanted = CreateAsk { to: to.clone(), text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
+		Ok(person.create_ask(id, item, &wanted, &random()).await?)
+	};
+	let (first, second) = (office.worker(0), office.worker(1));
+	let hosted_worker = theirs.as_agent(&hosted_agent);
+	// Work that an agent holds, a part of it, and a part of that one.
+	let held = work(None, Some(&office.agents[0].id)).await?;
+	first.claim_work_item(id, &held, &claim(None), &random()).await?;
+	let part = work(Some(&held), None).await?;
+	let part_of_part = work(Some(&part), None).await?;
+	// The same of another runtime.
+	let held_there = work(None, Some(&hosted_agent)).await?;
+	hosted_worker.claim_work_item(id, &held_there, &claim(None), &random()).await?;
+	let part_there = work(Some(&held_there), None).await?;
+	// A part of work that an agent gave back.
+	let given_back = work(None, Some(&office.agents[1].id)).await?;
+	let run = second.claim_work_item(id, &given_back, &claim(None), &random()).await?;
+	let part_of_that = work(Some(&given_back), None).await?;
+	let nobodys = work(None, None).await?;
+	let mut asks = vec![];
+	for _ in 0..2 {
+		for item in [&held, &part, &part_of_part, &held_there, &part_there, &given_back, &part_of_that, &nobodys] {
+			asks.push(ask(item, &myself).await?);
+		}
+	}
+	// Whoever is asked can see the work from then on, with every question about it.
+	asks.push(ask(&part_of_part, &Party::Agent(office.agents[1].id.clone())).await?);
+	asks.push(person.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &random()).await?);
+	let answer = AnswerAsk { answer: Answer::Question { text: "This one".into() }, usage: None };
+	person.answer_ask(id, &asks[1].id, &answer, &random()).await?;
+	let release = Release { reason: "Not mine".into(), counts: true, continuation: None, usage: None };
+	second.release_run(&Held::from(&run), &release, &random()).await?;
+
+	let callers = [
+		("alice", person.clone(), 17),
+		("bob, who only reads", client(&guild.url, "dev-person-bob"), 17),
+		("carol", client(&guild.url, "dev-person-carol"), 17),
+		("the agent that holds work", first, 4),
+		("the agent that gave work back", second, 5),
+		("the coordinator", office.worker(2), 17),
+		("their runtime", office.runtime.as_runtime(&office.runtime_id), 9),
+		("the agent of another runtime", hosted_worker, 4),
+		("the other runtime", theirs.as_runtime(&hosted.id), 4),
+		("an agent that reads all", reads.as_agent(&reading_agent), 17),
+		("a runtime that reads all", reads.as_runtime(&reader.id), 17),
+	];
+	for (who, caller, sees) in callers {
+		for to_coordinator in [false, true] {
+			let mut readable = vec![];
+			for ask in asks.iter().filter(|ask| ask.work_item_id.is_none() == to_coordinator) {
+				match caller.get_ask(id, &ask.id).await {
+					Ok(ask) => readable.push(ask),
+					missing => assert_eq!(code(missing), Some(ErrorCode::NotFound), "{who}"),
+				}
+			}
+			if !to_coordinator {
+				assert_eq!(readable.len(), sees, "{who}");
+			}
+			for limit in [1, 3, 200] {
+				let mut query = AskQuery { to_coordinator, limit: Some(limit), ..Default::default() };
+				let mut listed = vec![];
+				loop {
+					let page = caller.list_asks(id, &query).await?;
+					listed.extend(page.items);
+					query.cursor = page.next_cursor;
+					if query.cursor.is_none() {
+						break;
+					}
+				}
+				assert_eq!(listed, readable, "{who}, {limit} at a time");
+			}
+		}
+	}
 	guild.clean().await
 }

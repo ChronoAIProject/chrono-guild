@@ -28,6 +28,7 @@ use crate::{
 	org::{forbidden, next},
 	store::Query,
 	teams::Teams,
+	views::reads_all,
 };
 
 /// An offer that nobody claimed is sent again after this long.
@@ -88,15 +89,42 @@ impl Cx<'_> {
 	}
 
 	pub async fn may_see(&mut self, who: &Who, doc: &ItemDoc) -> Result<bool, Fault> {
-		let Some(connection) = who.connection() else { return Ok(true) };
-		if connection.scopes.contains(&Scope::WorkspaceRead) {
+		if reads_all(who) {
 			return Ok(true);
 		}
 		let own = self.own_ids(who).await?;
-		if doc.concerns(&own) {
+		self.seen_by(&own, doc).await
+	}
+
+	async fn seen_by(&mut self, own: &BTreeSet<String>, doc: &ItemDoc) -> Result<bool, Fault> {
+		if doc.concerns(own) {
 			return Ok(true);
 		}
 		Ok(self.parent_holder(&doc.item).await?.is_some_and(|id| own.contains(&id)))
+	}
+
+	/// Those of these work items that the caller may see. It reads all of them together, so many cost no more
+	/// round trips than one.
+	pub async fn visible_among(&mut self, who: &Who, ids: BTreeSet<WorkItemId>) -> Result<BTreeSet<WorkItemId>, Fault> {
+		if reads_all(who) {
+			return Ok(ids);
+		}
+		let own = self.own_ids(who).await?;
+		let docs: BTreeMap<String, ItemDoc> = self.load(ids.iter().map(ToString::to_string)).await?;
+		// What decides about the rest. After this, no work item needs a read of its own.
+		let rest = docs.values().filter(|doc| !doc.concerns(&own));
+		let parents: BTreeSet<String> =
+			rest.filter_map(|doc| doc.item.parent_id.as_ref()).map(ToString::to_string).collect();
+		let parents: BTreeMap<String, ItemDoc> = self.load(parents).await?;
+		let runs = parents.values().filter_map(|doc| doc.item.run_id.as_ref()).map(ToString::to_string);
+		self.load::<RunDoc>(runs.collect::<Vec<_>>()).await?;
+		let mut visible = BTreeSet::new();
+		for doc in docs.into_values() {
+			if self.seen_by(&own, &doc).await? {
+				visible.insert(doc.item.id.clone());
+			}
+		}
+		Ok(visible)
 	}
 
 	/// A work item that a request names. One that the caller may not see looks like one that is not there.

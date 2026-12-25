@@ -4,7 +4,9 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 ## Unreleased
 
-Nothing yet.
+**For whoever runs Guild**
+
+- `listAsks` asks MongoDB far less when many questions wait in a workspace. It reads the work items behind a page of questions together. Before, it read each one alone. Who sees which question stays the same
 
 ## 1.0.0-draft.6
 

@@ -6,8 +6,8 @@ mod support;
 use std::{collections::BTreeMap, time::Duration};
 
 use guild_client::{
-	Held,
-	contract::{runtime::Delivery, work::*},
+	Client, Held,
+	contract::{ask::*, common::Party, runtime::Delivery, work::*},
 };
 use guild_valkey::{Settings, Shards, Valkey};
 use support::*;
@@ -47,6 +47,54 @@ async fn a_write_asks_the_database_only_as_often_as_it_must() -> Outcome {
 		let least = rounds.iter().map(|round| &round[n]).min_by_key(|asked| asked.len()).ok_or("no round")?;
 		assert_eq!(least.len(), most, "a {name} asks for {least:#?}");
 	}
+	guild.clean().await
+}
+
+/// Each open question is about other work, and to know who may see it, Guild looks at that work, at the work above it
+/// and at who holds that. It does so for all of them together.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_many_questions_asks_the_database_no_more_often() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 2, 60).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let to = Party::Member(person.get_me().await?.memberships[0].member_id.clone());
+	let wanted = CreateAsk { to, text: "Which colour?".into(), choices: vec![], escalate_after_seconds: None };
+	let (holder, other) = (office.worker(0), office.worker(1));
+	let part = async || -> Outcome {
+		let whole = office.assign(0).await?.id;
+		holder.claim_work_item(id, &whole, &claim(None), &random()).await?;
+		let part = CreateWorkItem { parent_id: Some(whole), assignee: None, start: false, ..office.task(0) };
+		let part = person.create_work_item(id, &part, &random()).await?.id;
+		person.create_ask(id, &part, &wanted, &random()).await?;
+		Ok(())
+	};
+	let query = AskQuery { state: Some(AskState::Open), ..Default::default() };
+	let list = async |caller: &Client, sees: usize| -> Outcome<Vec<String>> {
+		line.heard();
+		assert_eq!(caller.list_asks(id, &query).await?.items.len(), sees);
+		let heard = line.heard();
+		let of_asks = heard.iter().find(|asked| asked.what == "find asks" && asked.transaction.is_some());
+		let own = of_asks.and_then(|asked| asked.transaction.as_ref()).ok_or("no transaction looked for asks")?;
+		Ok(heard
+			.iter()
+			.filter(|asked| asked.transaction.as_ref() == Some(own))
+			.map(|asked| asked.what.clone())
+			.collect())
+	};
+	let mut costs = vec![];
+	for (more, all) in [(2, 2), (43, 45)] {
+		for made in futures_util::future::join_all((0..more).map(|_| part())).await {
+			made?;
+		}
+		costs.push([list(&other, 0).await?, list(&holder, all).await?, list(person, all).await?]);
+	}
+	assert_eq!(costs[0], costs[1]);
+	let [hidden, held, _] = &costs[1];
+	println!("{hidden:?}");
+	assert_eq!(hidden, held);
 	guild.clean().await
 }
 
