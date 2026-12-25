@@ -84,11 +84,11 @@ Use this for a machine that belongs to nobody in particular. A person creates an
 token_command = ["guild-token"]
 ```
 
-The runner calls it at the start and again before the token ends.
+The runner calls it at the start and again before the token ends. If the command needs a secret, let it read the secret from a file that only this user can read, or from a keychain. On a Mac, `security find-generic-password -w -s guild-runner` prints one that you stored under that name. Do not hand it over in a variable of the runner. [What an agent can read](#what-an-agent-can-read) says why, and what this does not protect.
 
 ## Settings
 
-Keep the settings and the folder where only the runner's user can write.
+Keep the settings and the folder where only the runner's user can write. The runner closes the folder for the other users of the machine. If it cannot, because the folder belongs to somebody else, it says so in its log.
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
@@ -103,7 +103,9 @@ Keep the settings and the folder where only the runner's user can write.
 | `description`, `instructions` | Who the agent is, and what it is told in addition to its work | Empty |
 | `owner` | The NyxID subject of the agent's owner. A `private` runtime takes only agents of its own owner | The owner of a `private` runtime. Otherwise the workspace |
 | `offered_by` | Who may give it work, as in `putAgent` | As in `putAgent` |
-| `program`, `model`, `arguments` | `claude` or `codex`, its model and more arguments | `program` is required |
+| `program`, `model` | `claude` or `codex`, and its model | `program` is required |
+| `arguments` | More arguments for the program while it works. It does not get them [for a question](#what-an-agent-is-asked) | None |
+| `sign_in_arguments` | Arguments that the program needs to [reach its model](#the-sign-in-of-the-program). It always gets them | None |
 | `show_model` | Whether the workspace sees the name in `model`, on the agent and on its work. It needs a Guild that knows the field `model` | `false` |
 | `access` | What the program may do, see [below](#what-an-agent-may-do-on-the-machine) | `edit` |
 | `personal_settings` | Whether the program also gets what you set up for yourself, see [below](#what-an-agent-brings-along) | `false` |
@@ -146,9 +148,9 @@ If an agent is for yourself and should know your own skills, set `personal_setti
 
 The program finds your sign-in without your personal settings, with these exceptions:
 
-- **Claude Code** with a key that comes from `apiKeyHelper` or `env` in your `settings.json`. Set the variable for the runner, or write a settings file with the same entry for the agent and name it with `--settings` in `arguments`
+- **Claude Code** with a key that comes from `apiKeyHelper` or `env` in your `settings.json`. Set the variable for the runner, or write a settings file with the same entry for the agent and name it with `--settings` in `sign_in_arguments`
 - **Codex** with a sign-in that is in the keychain. Set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml` and run `codex login` again. `--check` tells you when Codex has no sign-in in a file
-- **Codex** with a `model_provider` of your own. Give it to the agent with `-c` in `arguments`
+- **Codex** with a `model_provider` of your own. Give it to the agent with `-c` in `sign_in_arguments`
 
 Codex keeps the sessions of each agent in `codex` in the `folder` of the settings. The sign-in there is a link to yours, so Codex renews it for both.
 
@@ -159,14 +161,24 @@ Only the settings file decides this, together with your own settings of the prog
 | `access` | Codex | Claude Code |
 | --- | --- | --- |
 | `read` | Its read-only sandbox | Only what needs no permission, and what `arguments` allow |
-| `edit` | Changes files in its folder and runs commands in its sandbox | Changes files. It runs only commands that need no permission or that `arguments` allow |
+| `edit` | Changes files in its folder and its temporary files, and runs commands in its sandbox | Changes files. It runs only commands that need no permission or that `arguments` allow |
 | `full` | Everything that this user may do | Everything that this user may do |
 
 Nobody is there to answer a question, so what would need one is refused. With `personal_settings`, your own permission rules count too. In Codex, a command that a rule allows runs outside the sandbox.
 
-A sandbox limits what an agent changes. **Every agent, also one with `read`, may be able to read what this user can read,** and sees the environment of the runner. Variables whose name begins with `GUILD_` are the exception. Only `token_command` gets them. Run the agents as a user, in a container or on a machine that has no secrets besides their own sign-in.
+Each program that the runner starts has a folder of its own for temporary files. It is in the variable `TMPDIR` and goes when the program ends. In its sandbox, Codex cannot write to `/tmp`. An agent that should keep a file for later puts it into its folder.
 
-This holds for the runner's own sign-in too, because the agents run as the same user.
+### What an agent can read
+
+A sandbox limits what an agent changes, and not what it reads. **Every agent, also one with `read`, may be able to read what this user can read.** This includes:
+
+- the files of this user, also those of the runner and of its other agents, and what a keychain gives this user without a question
+- the variables of the runner. The runner leaves out those whose name begins with `GUILD_` when it starts a program. That protects no secret, because a program can look up the variables of another process of the same user
+- whatever `token_command` reads, because it runs as this user too
+
+So run the agents as a user, in a container or on a machine that has no secrets besides their own sign-in.
+
+This holds for the runner's own sign-in as well:
 
 | `access` | Can Codex read `sign-in.json`? | Can Claude Code read it? |
 | --- | --- | --- |
@@ -185,7 +197,7 @@ Whoever has this file can call Guild as you until you sign out. They cannot do w
 
 ### What an agent is asked
 
-An agent also gets questions, reviews and choices of a worker that others put to it. It answers in a session of its own, can only read files, and has 50 minutes. **If it cannot answer, a person gets the ask at once.** The agent says so with its `pass_on` tool, when only a person can know the answer or it cannot tell what is right. The runner says it for the agent when the program ends without an answer or takes too long. [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) then shows which of these it was. This needs a Guild that serves `1.0.0-draft.5`. With an older one, the ask stays with the agent until its time runs out.
+An agent also gets questions, reviews and choices of a worker that others put to it. It answers in a session of its own and has 50 minutes. Whoever may ask it decides what the question says, so the program gets no more than `access = "read"` there. It does not get `arguments` either, because they can allow more. Skills and tools from there are missing then. If you set `personal_settings`, your own permission rules and hooks count here too. **If it cannot answer, a person gets the ask at once.** The agent says so with its `pass_on` tool, when only a person can know the answer or it cannot tell what is right. The runner says it for the agent when the program ends without an answer or takes too long. [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) then shows which of these it was. This needs a Guild that serves `1.0.0-draft.5`. With an older one, the ask stays with the agent until its time runs out.
 
 ### Get values that a program can read
 

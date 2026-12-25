@@ -117,9 +117,13 @@ pub struct Agent {
 	pub base: String,
 	#[serde(default = "one")]
 	pub at_once: u32,
-	/// More arguments for the program.
+	/// More arguments for the program while it works. They can allow it more than to look, so it does not get them for
+	/// a question.
 	#[serde(default)]
 	pub arguments: Vec<String>,
+	/// Arguments that the program always gets, because it finds no model without them.
+	#[serde(default)]
+	pub sign_in_arguments: Vec<String>,
 }
 
 fn lease() -> u32 {

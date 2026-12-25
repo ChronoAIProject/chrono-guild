@@ -79,6 +79,7 @@ pub async fn run(settings: Settings, guild: Arc<Guild>, stopping: watch::Receive
 	// A program of an earlier process must not go on without its lease.
 	end_all(&folder).await?;
 	folder.drop_looks()?;
+	folder.drop_starts()?;
 	for repository in settings.agents.iter().filter_map(|agent| agent.repository.as_deref()).collect::<BTreeSet<_>>() {
 		if let Err(error) = worktree::forget_looks(repository, &folder).await {
 			tracing::warn!(%error, repository = %repository.display(), "the repository still names old folders");

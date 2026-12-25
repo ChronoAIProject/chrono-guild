@@ -1731,6 +1731,145 @@ async fn a_program_starts_without_personal_settings_unless_they_are_asked_for() 
 	setup.clean().await
 }
 
+/// The entries of a folder.
+fn listed(folder: &Path) -> Outcome<Vec<PathBuf>> {
+	Ok(fs::read_dir(folder)?.map(|entry| Ok(entry?.path())).collect::<std::io::Result<_>>()?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_has_files_of_its_own_that_go_with_it() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let shared = setup.folder.join("shared");
+	fs::create_dir(&shared)?;
+	setup.environment.push(("TMPDIR", shared.display().to_string()));
+	setup.again(|settings| settings).await?;
+	let (starts, mode) =
+		(setup.folder.join("state/start"), |path: &Path| fs::metadata(path).unwrap().permissions().mode());
+	let (mut given, mut temporary) = (vec![], vec![]);
+	for agent in [0, 1] {
+		let item = setup.give(agent, json!([["environment", "started"], ["wait_for_file", "go"], finish()])).await?;
+		let file = setup.wait_for_file(&item.id, "started").await?;
+		let started =
+			until("it has written everything", 5, async || Ok(serde_json::from_slice(&fs::read(&file)?).ok()));
+		let started = Started(started.await?);
+		let own = PathBuf::from(started.variable("TMPDIR").unwrap());
+		assert_eq!(own.parent().unwrap().parent(), Some(&*starts), "{}", own.display());
+		assert_eq!(mode(&own) & 0o777, 0o700);
+		// As Go leaves its modules.
+		fs::create_dir(own.join("module"))?;
+		fs::write(own.join("module/file"), "x")?;
+		fs::set_permissions(own.join("module"), fs::Permissions::from_mode(0o500))?;
+		let arguments = started.arguments();
+		if agent == 0 {
+			for name in ["--mcp-config", "--append-system-prompt-file"] {
+				let at = arguments.iter().position(|argument| *argument == name).unwrap();
+				let file = Path::new(arguments[at + 1]);
+				// Beside the folder that the agent may change, and not inside it.
+				assert_eq!((file.parent(), mode(file) & 0o777), (own.parent(), 0o600), "{name}");
+			}
+		} else {
+			assert!(arguments.contains(&"sandbox_workspace_write.exclude_slash_tmp=true"), "{arguments:?}");
+		}
+		given.push(item.id);
+		temporary.push(own);
+	}
+	assert_ne!(temporary[0], temporary[1]);
+	assert_eq!(mode(&setup.folder.join("state")) & 0o777, 0o700);
+	assert_eq!(listed(&shared)?, Vec::<PathBuf>::new());
+
+	// The first program ends as it should, and the second one with the runner.
+	fs::write(setup.file(&given[0], "go"), "")?;
+	setup.reach(&given[0], Status::Completed, 40).await?;
+	let gone = |own: &Path| (!own.parent().unwrap().exists()).then_some(());
+	until("the files of the first program are gone", 10, async || Ok(gone(&temporary[0]))).await?;
+	assert!(temporary[1].join("module/file").exists());
+	setup.again(|settings| settings).await?;
+	until("the files of the second program are gone", 20, async || Ok(gone(&temporary[1]))).await?;
+	fs::write(setup.file(&given[1], "go"), "")?;
+	setup.reach(&given[1], Status::Completed, 60).await?;
+	until("nothing is left", 10, async || Ok(listed(&starts)?.is_empty().then_some(()))).await?;
+	assert_eq!(listed(&shared)?, Vec::<PathBuf>::new());
+	setup.clean().await
+}
+
+/// What `arguments` allow is for the work of the agent. Anyone who may put a question to it decides what is in the
+/// question.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_brings_an_agent_only_what_its_sign_in_needs() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let more = "at_once = 2\narguments = [\"--for-work\"]\nsign_in_arguments = [\"--for-sign-in\"]";
+	setup.again(|settings| settings.replace("at_once = 2", more)).await?;
+	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
+	for agent in [0, 1] {
+		let has = |started: &Started| ["--for-work", "--for-sign-in"].map(|one| started.arguments().contains(&one));
+		assert_eq!(has(&Started::of(&setup, agent).await?), [true, true]);
+		let item = setup.give(1 - agent, json!([["sleep", 600]])).await?;
+		let file = setup.folder.join(format!("asked-{agent}"));
+		let steps = json!([["environment", file], ["tool", "answer", { "text": "Yes" }]]);
+		let to = Party::Agent(setup.office.agents[agent].id.clone());
+		let ask = CreateAsk { to, text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+		let ask = person.create_ask(me, &item.id, &ask, &random()).await?;
+		until("it answers", 30, async || {
+			Ok((person.get_ask(me, &ask.id).await?.state == AskState::Answered).then_some(()))
+		})
+		.await?;
+		assert_eq!(has(&Started(serde_json::from_slice(&fs::read(file)?)?)), [false, true]);
+		let close = Close { outcome: CloseAs::Canceled, reason: "Done".into() };
+		person.close_work_item(me, &item.id, &close, &random()).await?;
+	}
+	setup.clean().await
+}
+
+/// The sandbox of the real Codex, with `access = "edit"`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex. This test is its model"]
+async fn an_agent_in_the_real_sandbox_changes_only_its_own_files() -> Outcome {
+	let model = model::Model::start(&[
+		"echo x > file && echo folder >> seen",
+		"echo x > \"$TMPDIR/file\" && mktemp && echo temporary >> seen",
+		"for other in \"$TMPDIR/..\" \"$TMPDIR/../..\" \"$FOLDER_OF_ALL\" \"$FOLDER_OF_ALL/state\" /tmp /var/tmp; do \
+		 echo x > \"$other/guild-probe\" && echo \"$other\" >> seen; done; true",
+	])
+	.await?;
+	let guild = Guild::start(1).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 2, 1).await?;
+	let mut setup = Setup::with(guild, office, "token_command = [\"echo\", \"dev-service-svc\"]").await?;
+	let home = setup.folder.join("home");
+	let mut fill = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/personal.py"));
+	assert!(fill.arg(&home).arg(setup.folder.join("other")).output().await?.status.success());
+	let sign_in = [
+		format!("openai_base_url=\"{}/v1\"", model.url),
+		format!("chatgpt_base_url=\"{}/backend-api/\"", model.url),
+		"features.enable_request_compression=false".into(),
+		"analytics.enabled=false".into(),
+	];
+	let sign_in = sign_in.map(|setting| ["-c".into(), setting]);
+	// The folder for temporary files of everybody else.
+	let shared = setup.folder.join("shared");
+	fs::create_dir(&shared)?;
+	setup.environment = vec![
+		("HOME", home.display().to_string()),
+		("CODEX_HOME", home.join(".codex").display().to_string()),
+		("TMPDIR", shared.display().to_string()),
+		("FOLDER_OF_ALL", setup.folder.display().to_string()),
+	];
+	let codex = format!(
+		"program = \"codex\"\nmodel = \"gpt-5.5\"\naccess = \"edit\"\nsign_in_arguments = {:?}\n",
+		sign_in.as_flattened()
+	);
+	let change = |settings: String| {
+		let (before, after) = settings.split_once("[programs]").unwrap();
+		before.to_owned() + &after[after.find("[[agents]]").unwrap()..].replace("program = \"codex\"\n", &codex)
+	};
+	setup.again(change).await?;
+	let item = setup.give(1, json!("Look around")).await?;
+	let done = setup.reach(&item.id, Status::Completed, 90).await?;
+	assert_eq!(setup.committed(&done, "seen"), "folder\ntemporary");
+	assert_eq!(listed(&shared)?, Vec::<PathBuf>::new());
+	setup.clean().await
+}
+
 /// Every marker in the text, such as `mark-user-skill`.
 fn marks(text: &str) -> BTreeSet<String> {
 	let end = |rest: &str| rest.find(|c: char| !c.is_ascii_lowercase() && c != '-').unwrap_or(rest.len());

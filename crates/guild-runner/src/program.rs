@@ -56,27 +56,39 @@ pub enum Said {
 	Turn(Result<String, String>),
 }
 
-/// Everyone on this machine can read the arguments of a program, so what is private goes through a file.
-pub struct Private(PathBuf);
+/// The folder with what one program is started with. No sandbox lets an agent change it, except for the folder inside
+/// it for the temporary files of the program.
+pub struct Own(PathBuf);
 
-impl Private {
-	fn new(text: &str) -> Result<Self, Failure> {
-		let path = std::env::temp_dir().join(format!("guild-runner-{}", random()));
+impl Own {
+	fn new(known: &state::Folder, tag: &str) -> Result<Self, Failure> {
+		let own = Self(known.start(tag));
+		state::private(&own.temporary())?;
+		Ok(own)
+	}
+
+	fn temporary(&self) -> PathBuf {
+		self.0.join("tmp")
+	}
+
+	/// Everyone on this machine can read the arguments of a program, so what is private goes through a file.
+	fn put(&self, name: &str, text: &str) -> Result<PathBuf, Failure> {
+		let path = self.0.join(name);
 		fs::File::options().write(true).create_new(true).mode(0o600).open(&path)?.write_all(text.as_bytes())?;
-		Ok(Self(path))
+		Ok(path)
 	}
 }
 
-impl Drop for Private {
+impl Drop for Own {
 	fn drop(&mut self) {
-		let _ = fs::remove_file(&self.0);
+		state::drop_start(&self.0);
 	}
 }
 
 /// A program that runs. If it is dropped, its first process ends and the rest may not, so call `end`.
 pub struct Program {
 	child: Child,
-	_files: Vec<Private>,
+	own: Own,
 	known: state::Folder,
 	pub mark: Mark,
 	/// A text reaches the turn that is running, or starts one.
@@ -87,12 +99,16 @@ pub struct Program {
 
 impl Program {
 	pub async fn start(start: Start<'_>) -> Result<Self, Failure> {
-		let (mut command, files) = match start.agent.program {
-			settings::Program::Claude => claude::command(&start)?,
-			settings::Program::Codex => (codex::command(&start)?, vec![]),
-		};
 		let tag = random();
-		command.env(TAG, &tag).args(&start.agent.arguments).current_dir(start.folder).kill_on_drop(true);
+		let own = Own::new(start.known, &tag)?;
+		let mut command = match start.agent.program {
+			settings::Program::Claude => claude::command(&start, &own)?,
+			settings::Program::Codex => codex::command(&start)?,
+		};
+		// An agent can change every file in the folder that this names, so it is never a shared one.
+		command.env("TMPDIR", own.temporary()).env(TAG, &tag);
+		command.args(&start.agent.sign_in_arguments).args(&start.agent.arguments);
+		command.current_dir(start.folder).kill_on_drop(true);
 		command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
 		// On the disk before it starts. If this program dies now, the next one must know what to end.
 		let mut mark = Mark::new(start.folder, tag)?;
@@ -128,7 +144,7 @@ impl Program {
 				drop(tokio::spawn(codex::drive(input, output, texts, say, begin)));
 			}
 		}
-		Ok(Self { child, _files: files, known: start.known.clone(), mark, tell, said })
+		Ok(Self { child, own, known: start.known.clone(), mark, tell, said })
 	}
 
 	/// Ends the program and everything that it started. Returns what it said that nobody has read yet.
@@ -139,6 +155,8 @@ impl Program {
 		if let Err(error) = ended.and_then(|()| self.known.done_process(&self.mark)) {
 			tracing::warn!(%error, "some processes of a program may still run");
 		}
+		// The agent may have left many files.
+		let _ = tokio::task::spawn_blocking(move || drop(self.own)).await;
 		self.said
 	}
 }

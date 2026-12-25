@@ -234,7 +234,7 @@ impl SignIn {
 
 	/// Nobody else reads or writes the file meanwhile, in this process or in another one.
 	async fn alone(&self) -> Result<fs::File, Failure> {
-		fs::create_dir_all(&self.0.folder)?;
+		state::private(&self.0.folder)?;
 		let lock = fs::File::create(self.0.folder.join("sign-in.lock"))?;
 		Ok(tokio::task::spawn_blocking(move || lock.lock().map(|()| lock)).await??)
 	}

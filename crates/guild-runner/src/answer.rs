@@ -55,7 +55,7 @@ pub async fn answer(
 		Desk::new(&machine.folder, id.clone(), workspace.clone(), asked.work_item_id.clone(), Task::Answer(kind));
 	let voice = Voice::new();
 	let tools = machine.tools.open(desk.clone());
-	let looks = Agent { access: Access::Read, ..agent.clone() };
+	let looks = Agent { access: Access::Read, arguments: vec![], ..agent.clone() };
 	let instructions = voice.instructions(agent, true);
 	let program = Program::start(Start {
 		programs: &machine.settings.programs,

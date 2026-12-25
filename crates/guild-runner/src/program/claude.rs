@@ -8,10 +8,10 @@ use tokio::{
 	sync::mpsc,
 };
 
-use super::{Private, Said, Start, program, theirs};
+use super::{Own, Said, Start, program, theirs};
 use crate::settings::{Access, Failure};
 
-pub fn command(start: &Start) -> Result<(Command, Vec<Private>), Failure> {
+pub fn command(start: &Start, own: &Own) -> Result<Command, Failure> {
 	let mut command = program(&start.programs.claude);
 	command.args(["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"]);
 	// It repeats a text when the agent gets it, which can be in the middle of a turn.
@@ -21,8 +21,10 @@ pub fn command(start: &Start) -> Result<(Command, Vec<Private>), Failure> {
 		"url": start.tools.url,
 		"headers": { "Authorization": format!("Bearer {}", start.tools.token) },
 	} } });
-	let (guild, instructions) = (Private::new(&guild.to_string())?, Private::new(start.instructions)?);
-	command.arg("--mcp-config").arg(&guild.0).args(["--allowedTools", "mcp__guild"]);
+	command
+		.arg("--mcp-config")
+		.arg(own.put("servers.json", &guild.to_string())?)
+		.args(["--allowedTools", "mcp__guild"]);
 	// Never those of the folder, because its files can come from another agent. They could allow more and start
 	// programs.
 	command.args(["--setting-sources", if start.agent.personal_settings { "user" } else { "" }, "--strict-mcp-config"]);
@@ -37,14 +39,14 @@ pub fn command(start: &Start) -> Result<(Command, Vec<Private>), Failure> {
 		Access::Edit => "acceptEdits",
 		Access::Full => "bypassPermissions",
 	});
-	command.arg("--append-system-prompt-file").arg(&instructions.0);
+	command.arg("--append-system-prompt-file").arg(own.put("instructions", start.instructions)?);
 	if let Some(model) = &start.agent.model {
 		command.arg("--model").arg(model);
 	}
 	if let Some(session) = &start.session {
 		command.arg("--resume").arg(session);
 	}
-	Ok((command, vec![guild, instructions]))
+	Ok(command)
 }
 
 pub fn brings_in() -> String {

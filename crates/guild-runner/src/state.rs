@@ -5,7 +5,7 @@ use std::{
 	ffi::OsString,
 	fs, io,
 	io::Write,
-	os::unix::fs::OpenOptionsExt,
+	os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
 	path::{Path, PathBuf},
 };
 
@@ -40,8 +40,9 @@ pub struct Folder(PathBuf);
 impl Folder {
 	/// Fails if another process uses the folder.
 	pub fn open(path: &Path) -> io::Result<(Self, fs::File)> {
-		for part in ["events", "runs", "decisions", "outbox", "processes", "work"] {
-			fs::create_dir_all(path.join(part))?;
+		private(path)?;
+		for part in ["events", "runs", "decisions", "outbox", "processes", "start", "work"] {
+			private(&path.join(part))?;
 		}
 		let lock = fs::File::create(path.join("lock"))?;
 		lock.try_lock().map_err(|_| io::Error::other(format!("another runner uses {}", path.display())))?;
@@ -74,6 +75,19 @@ impl Folder {
 	/// What Codex keeps for one agent.
 	pub fn codex(&self, agent: &AgentId) -> PathBuf {
 		self.0.join("codex").join(agent.as_str())
+	}
+
+	/// What one program is started with.
+	pub fn start(&self, tag: &str) -> PathBuf {
+		self.0.join("start").join(tag)
+	}
+
+	/// The same for programs of an earlier process, which have ended.
+	pub fn drop_starts(&self) -> io::Result<()> {
+		for entry in fs::read_dir(self.0.join("start"))? {
+			drop_start(&entry?.path());
+		}
+		Ok(())
 	}
 
 	/// For an agent that only looks at the work.
@@ -197,6 +211,38 @@ impl Folder {
 	}
 }
 
+/// Makes a folder that only this user can look into. An older version may have made it for everyone.
+pub fn private(path: &Path) -> io::Result<()> {
+	fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+	let open = fs::metadata(path)?.permissions().mode() & 0o077 != 0;
+	// The folder of the settings can be a volume that belongs to somebody else.
+	if open && let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(0o700)) {
+		tracing::warn!(%error, path = %path.display(), "other users of this machine may look into this folder");
+	}
+	Ok(())
+}
+
+/// What an agent left in there must not stop the runner, so a failure is only named.
+pub fn drop_start(path: &Path) {
+	if let Err(error) = fs::remove_dir_all(path).or_else(|_| {
+		unlock(path);
+		fs::remove_dir_all(path)
+	}) && error.kind() != io::ErrorKind::NotFound
+	{
+		tracing::warn!(%error, path = %path.display(), "this folder cannot be removed");
+	}
+}
+
+/// Folders that may not be changed keep what is in them. Go makes its modules like that.
+fn unlock(path: &Path) {
+	if fs::symlink_metadata(path).is_ok_and(|about| about.is_dir()) {
+		let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+		for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+			unlock(&entry.path());
+		}
+	}
+}
+
 /// The file is there in full or not at all, also after a power cut. Only this user can read it.
 pub fn put(path: &Path, value: &impl Serialize) -> io::Result<()> {
 	let new = path.with_extension("new");
@@ -217,6 +263,37 @@ pub fn remove(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn only_this_user_can_look_into_the_folder_and_old_starts_go() {
+		let path = std::env::temp_dir().join(format!("guild-runner-state-{}", crate::guild::random()));
+		let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+		// As an older version made them.
+		fs::create_dir_all(path.join("work")).unwrap();
+		for old in [&path, &path.join("work")] {
+			fs::set_permissions(old, fs::Permissions::from_mode(0o755)).unwrap();
+		}
+		let (folder, _lock) = Folder::open(&path).unwrap();
+		assert_eq!(mode(&path), 0o700);
+		for part in fs::read_dir(&path).unwrap().map(|part| part.unwrap()).filter(|part| part.path().is_dir()) {
+			assert_eq!(mode(&part.path()), 0o700, "{}", part.path().display());
+		}
+
+		let (first, kept) = (folder.start("first"), path.join("kept"));
+		let locked = first.join("tmp/module");
+		fs::create_dir_all(&locked).unwrap();
+		fs::create_dir(&kept).unwrap();
+		fs::write(kept.join("file"), "x").unwrap();
+		fs::write(locked.join("file"), "x").unwrap();
+		std::os::unix::fs::symlink(&kept, first.join("tmp/link")).unwrap();
+		fs::set_permissions(&kept, fs::Permissions::from_mode(0o500)).unwrap();
+		fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+		folder.drop_starts().unwrap();
+		assert_eq!(fs::read_dir(path.join("start")).unwrap().count(), 0);
+		assert_eq!((mode(&kept), kept.join("file").exists()), (0o500, true), "it went through the link");
+		fs::set_permissions(&kept, fs::Permissions::from_mode(0o700)).unwrap();
+		fs::remove_dir_all(path).unwrap();
+	}
 
 	#[test]
 	fn a_decision_stays_until_the_run_is_done() {

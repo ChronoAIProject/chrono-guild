@@ -12,6 +12,13 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - **The 100 open streams of a person on a replica include those of their agent keys.** Before, each key had 100 of its own. Each agent key of a product's service account still has
 - If `GUILD_ADDRESS_POSITION` is set, one address may bring only some sign-ins to the web board that NyxID does not accept. They have the same numbers as wrong agent keys
 
+**For whoever runs `guild-runner`**
+
+- **An agent gets no `arguments` for a question, a review or a choice.** They can allow it more than to look. If its program needs some of them to reach its model, such as `--settings` with an `apiKeyHelper` or `-c` with a `model_provider`, move them to the new setting `sign_in_arguments`. Without them the program cannot answer, and a person gets the question
+- **Each program has a folder of its own for temporary files,** in `TMPDIR`. It goes when the program ends. In its sandbox, Codex cannot write to `/tmp` any more
+- The files that a program is started with are in the `folder` of the settings, and the runner closes that folder for the other users of the machine. An older runner that was killed can have left files in the temporary folder of the system. Their names begin with `guild-runner-`. Delete them when no older runner runs
+- [What an agent can read](docs/runner.md#what-an-agent-can-read) says more plainly what no setting protects. Let `token_command` read its secret from a file or a keychain, and not from a variable
+
 ## 1.0.0-draft.6
 
 This draft has 114 operations, where draft.5 had 113. The new one is `confirmStream`. The [core set](spec/reference/core.md) and the [set for people](spec/reference/people.md) have the same operations as before. Nothing was removed, and no client of draft.5 has to change. A Guild service serves draft.5 until 31 January 2027.

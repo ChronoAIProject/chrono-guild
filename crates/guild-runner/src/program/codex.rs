@@ -3,7 +3,7 @@
 use std::{
 	collections::VecDeque,
 	fs, io,
-	os::unix::fs::{DirBuilderExt, symlink},
+	os::unix::fs::symlink,
 	path::{Path, PathBuf},
 };
 
@@ -24,6 +24,9 @@ use crate::{
 pub fn command(start: &Start) -> Result<Command, Failure> {
 	let mut command = program(&start.programs.codex);
 	command.arg("app-server");
+	// Its sandbox lets commands write to `TMPDIR`, which is the agent's own, and otherwise also to this folder of
+	// everybody.
+	command.args(["-c", "sandbox_workspace_write.exclude_slash_tmp=true"]);
 	if !start.agent.personal_settings {
 		let home = start.known.codex(start.id);
 		prepare(&home, &sign_in())?;
@@ -45,7 +48,7 @@ fn sign_in() -> PathBuf {
 /// Codex reads everything personal from its home, so the agent has one of its own. Only the sign-in is the user's.
 /// Codex stores a renewed one where the link points, so the user stays signed in too.
 fn prepare(home: &Path, sign_in: &Path) -> io::Result<()> {
-	fs::DirBuilder::new().recursive(true).mode(0o700).create(home)?;
+	state::private(home)?;
 	let link = home.join("auth.json");
 	match fs::read_link(&link) {
 		Ok(to) if to == sign_in => return Ok(()),
