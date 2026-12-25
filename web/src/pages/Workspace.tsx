@@ -35,15 +35,14 @@ function Person({ member, me }: { member: Member; me: Me }) {
 	// Until someone gives a name, Guild has only the id.
 	const unnamed = member.display_name === member.subject
 	const name = (unnamed && self && session.data?.name) || member.display_name
+	const role = member.active && (member.effective_role ?? member.role)
 	return (
 		<li className="grid gap-x-4 gap-y-0.5 px-4 py-3 sm:grid-cols-[1fr_auto]">
 			<p className="min-w-0 font-medium wrap-anywhere">
 				{name} {self && <span className="font-normal text-soft">({text.workspace.you})</span>}
 			</p>
-			<p className="text-sm sm:text-right">
-				{member.active ? text.roles[member.role].name : text.workspace.former}
-			</p>
-			{member.active && <p className="text-sm text-soft sm:col-span-2">{text.roles[member.role].may}</p>}
+			<p className="text-sm sm:text-right">{role ? text.roles[role].name : text.workspace.former}</p>
+			{role && <p className="text-sm text-soft sm:col-span-2">{text.roles[role].may}</p>}
 		</li>
 	)
 }

@@ -163,7 +163,8 @@ impl MemberDoc {
 	/// Someone new, who is called by their subject id until somebody says a name.
 	pub fn new(workspace_id: WorkspaceId, id: MemberId, subject: String, role: Role, created_at: Timestamp) -> Self {
 		let (revision, display_name) = (Revision(1), subject.clone());
-		let member = Member { id, revision, subject, display_name, role, active: true, created_at };
+		let member =
+			Member { id, revision, subject, display_name, role, effective_role: None, active: true, created_at };
 		Self { workspace_id, member, named_ms: None }
 	}
 

@@ -205,6 +205,8 @@ async fn workspaces_and_members(kit: Arc<Kit>) -> Outcome {
 	ensure!(rest.next_cursor.is_none(), "the last page has a `next_cursor`");
 	let both = [page.items, rest.items].concat();
 	ensure!(both.len() == 2 && both.contains(&added), "two pages of one do not hold both members");
+	let counts = both.iter().all(|one| one.active && one.effective_role == Some(one.role));
+	ensure!(counts, "in the workspace of a person, the role that counts is the one that was given: {both:?}");
 
 	let owner = PutMember { display_name: "Second".into(), role: Role::Owner };
 	alice.1.put_member(id, &bob.0.subject, &owner).await?;

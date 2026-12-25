@@ -2,7 +2,10 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
+use std::{
+	collections::BTreeMap,
+	time::{Duration, Instant},
+};
 
 use guild_client::{
 	Client,
@@ -208,6 +211,62 @@ async fn people_enter_and_act_by_their_role_in_the_organization() -> Outcome {
 	let refused = eve.update_workspace(&own.id, own.revision, &odd, &random()).await;
 	assert_eq!(code(refused), Some(ErrorCode::InvalidRequest));
 	check_records(guild).await?;
+	setup.clean().await
+}
+
+/// A page that goes by the stored role would offer what Guild refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_shows_the_role_that_counts() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	let ann = setup.person("ann");
+	type Shown = (Role, Option<Role>, bool);
+	let listed = async || -> Outcome<BTreeMap<String, Shown>> {
+		let all = ann.list_members(id, &PageQuery::default()).await?.items;
+		Ok(all.into_iter().map(|one| (one.subject, (one.role, one.effective_role, one.active))).collect())
+	};
+	setup.person("vic").get_workspace(id).await?;
+	let first = listed().await?;
+	assert_eq!(first["ann"], (Role::Owner, Some(Role::Owner), true));
+	assert_eq!(first["bob"], (Role::Member, Some(Role::Member), true));
+	assert_eq!(first["vic"], (Role::Member, Some(Role::Viewer), true));
+
+	setup.change("bob", Some("viewer")).await?;
+	setup.has_role("bob", Some(Role::Viewer)).await?;
+	assert_eq!(listed().await?["bob"], (Role::Member, Some(Role::Viewer), true));
+	setup.change("bob", None).await?;
+	setup.has_role("bob", None).await?;
+	assert_eq!(listed().await?["bob"], (Role::Member, None, true), "they have no access, and the record stays");
+	setup.change("bob", Some("member")).await?;
+	setup.has_role("bob", Some(Role::Member)).await?;
+	assert_eq!(listed().await?["bob"], first["bob"]);
+
+	// Whoever changes a member sees it too.
+	let same = ann.put_member(id, "vic", &PutMember { display_name: "Vic".into(), role: Role::Member }).await?;
+	assert_eq!((same.role, same.effective_role), (Role::Member, Some(Role::Viewer)));
+	let lower = ann.put_member(id, "bob", &member(Role::Viewer)).await?;
+	assert_eq!((lower.role, lower.effective_role), (Role::Viewer, Some(Role::Viewer)));
+	ann.remove_member(id, "vic").await?;
+	assert_eq!(listed().await?["vic"], (Role::Member, None, false));
+
+	// NyxID gets one question for a whole page, however many are on it.
+	for n in 0..20 {
+		let name = format!("crowd-{n}");
+		setup.nyxid.set_role(ORG, &name, Some("member"));
+		ann.put_member(id, &name, &member(Role::Member)).await?;
+	}
+	for n in 0..20 {
+		setup.change(&format!("crowd-{n}"), Some("viewer")).await?;
+	}
+	// A replica may keep an answer in memory for 2 seconds.
+	tokio::time::sleep(Duration::from_millis(2500)).await;
+	let before = setup.nyxid.checks().len();
+	let roles = listed().await?;
+	let lowered = roles.values().filter(|one| **one == (Role::Member, Some(Role::Viewer), true)).count();
+	assert_eq!(lowered, 20);
+	let asked = setup.nyxid.checks().split_off(before);
+	assert!(asked.iter().sum::<usize>() >= 20 && asked.len() <= 2, "{asked:?}");
+	check_records(&setup.guild).await?;
 	setup.clean().await
 }
 

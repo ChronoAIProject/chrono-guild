@@ -379,7 +379,7 @@ pub async fn recover_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		workspace_changed(cx, &["escalation_contact"]).await?;
 		cx.pass_on_asks(contact.as_str()).await?;
 	}
-	Reply::json(200, &member)
+	Reply::json(200, &cx.with_effective_role(member)?)
 }
 
 pub async fn get_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -475,7 +475,18 @@ pub async fn list_members(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.enter().await?;
 	let query: PageQuery = cx.query()?;
 	let members = Query::default().is("workspace", cx.workspace_id().as_str());
-	cx.page(members, query.limit, query.cursor, |doc: MemberDoc| Some(doc.member)).await
+	let mut pages = Pages::<MemberDoc, Member>::new(members, query.limit, query.cursor)?;
+	let owner = cx.workspace().workspace.owner.clone();
+	let mut asked = false;
+	while let Some(doc) = pages.next(cx).await? {
+		if !std::mem::replace(&mut asked, true) {
+			// One question to NyxID for the whole page, which the first read brings.
+			let page = std::iter::once(&doc).chain(pages.ahead()).filter(|doc| doc.member.active);
+			cx.need(page.map(|doc| (&owner, doc.member.subject.as_str())))?;
+		}
+		pages.add(cx.with_effective_role(doc.member)?);
+	}
+	pages.reply(cx)
 }
 
 pub async fn another_owner(cx: &mut Cx<'_>, except: &str) -> Result<Option<Member>, Fault> {
@@ -515,14 +526,14 @@ pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		&& doc.member.active
 		&& (doc.member.role, &doc.member.display_name) == (wanted.role, &wanted.display_name)
 	{
-		return Reply::json(200, &doc.member);
+		return Reply::json(200, &cx.with_effective_role(doc.member.clone())?);
 	}
 	if held.is_none() {
 		cx.room_here::<MemberDoc>(StopReason::MembersPerWorkspace).await?;
 	}
 	let member = seat(cx, existing, subject, wanted.role, Some(wanted.display_name)).await?;
 	end_beyond(cx, &member).await?;
-	Reply::json(200, &member)
+	Reply::json(200, &cx.with_effective_role(member)?)
 }
 
 /// Gives the person this role, also if they are new or were here before. `chosen` is the name that an admin gave

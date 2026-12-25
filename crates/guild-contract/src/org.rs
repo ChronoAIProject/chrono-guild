@@ -219,7 +219,12 @@ pub struct Member {
 	pub subject: String,
 	/// Only for people to read. NyxID says it, unless an admin chose one. The subject id if there is none yet.
 	pub display_name: String,
+	/// The role that they were given here. `effective_role` says which one counts.
 	pub role: Role,
+	/// The role that counts now, which `getMe` and `getMyWorkspaces` show to the person. It is lower than `role`
+	/// while the person's role in the organization allows no more, and missing while they have no access.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub effective_role: Option<Role>,
 	/// False once the person left or was removed. The member stays readable in history.
 	pub active: bool,
 	pub created_at: Timestamp,

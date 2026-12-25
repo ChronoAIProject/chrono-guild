@@ -136,6 +136,8 @@ A workspace belongs to a person or to an organization in NyxID. For an organizat
 
 The ceiling holds for each request, open stream, list and inbox. It also holds for the person who owns an agent. If that person cannot be a `member`, the agent can do nothing in the workspace and hears nothing. Its calls get `403`, so its runtime stops the work. The same holds for a `private` runtime whose owner has no access. The member record stays, so everything works again when the role comes back. Events that passed in between are not sent later. A runtime finds the work that waits for its agents with `listWorkItems`, as after a restart.
 
+**Which role counts now.** `effective_role` of a member is the lower of the two roles, and it is missing while they have no access. `role` stays what the workspace gave them. A page that offers actions goes by `effective_role`. For oneself, `getMe` and `getMyWorkspaces` show the same as `role`. Guild sends no event when a change in NyxID changes `effective_role`, so read it again when a page opens.
+
 Guild moves nothing to someone else because of a lowered role. Work and questions that wait for this person stay with them until an admin gives them to someone else or removes the member.
 
 **Who creates a workspace.** An admin of the organization, or a platform administrator. A platform administrator who has no role in the organization cannot enter the workspace afterwards.

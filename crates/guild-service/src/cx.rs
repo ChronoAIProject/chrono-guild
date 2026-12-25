@@ -528,6 +528,12 @@ impl<'a> Cx<'a> {
 		Ok(Some(member))
 	}
 
+	/// The member as an answer shows it, with the role that counts now. The database never holds that one.
+	pub fn with_effective_role(&self, member: Member) -> Result<Member, Fault> {
+		let counts = self.here(&self.workspace().workspace.owner, member.clone())?;
+		Ok(Member { effective_role: counts.map(|member| member.role), ..member })
+	}
+
 	/// The highest role that this person can have in the loaded workspace. None is no access. The transaction
 	/// starts again if NyxID has to be asked, so pass every error on. An operation that gives a role belongs
 	/// into `memberships::CHANGES_ACCESS`, so that the answer is from that moment.

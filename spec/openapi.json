@@ -12391,7 +12391,19 @@
             "description": "Only for people to read. NyxID says it, unless an admin chose one. The subject id if there is none yet."
           },
           "role": {
-            "$ref": "#/components/schemas/Role"
+            "$ref": "#/components/schemas/Role",
+            "description": "The role that they were given here. `effective_role` says which one counts."
+          },
+          "effective_role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The role that counts now, which `getMe` and `getMyWorkspaces` show to the person. It is lower than `role`\nwhile the person's role in the organization allows no more, and missing while they have no access."
           },
           "active": {
             "type": "boolean",

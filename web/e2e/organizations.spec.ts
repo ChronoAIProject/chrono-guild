@@ -31,7 +31,7 @@ test('an admin creates a workspace that everyone in the organization finds', asy
 	await expectGoodPage(other)
 	await place.click()
 	await expect(other.getByRole('heading', { name: 'Garden' })).toBeVisible()
-	await expect(other.getByRole('listitem').filter({ hasText: `${ben.name} (you)` })).toBeVisible()
+	await expect(other.getByRole('listitem').filter({ hasText: `${ben.name} (you)` })).toContainText('Viewer')
 	await expect(other.getByRole('heading', { name: 'Settings' })).toBeHidden()
 	await other.getByRole('link', { name: 'All workspaces' }).click()
 	await expect(place).toBeVisible()

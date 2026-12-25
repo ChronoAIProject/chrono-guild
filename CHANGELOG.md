@@ -19,6 +19,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 **New**
 
 - **A person can leave a workspace.** `removeMember` works for oneself with every role, and needs the person signed in, as before. It does the same as a removal by an admin. The last owner still cannot leave. An older Guild answers `forbidden` to everyone below `admin`
+- **`effective_role` of a member** is the role that counts now. In a workspace of an organization it is lower than `role` while the person's role in NyxID allows no more, and missing while they have no access. A page that offers actions should go by it, as [Organizations](spec/security.md#organizations) says. An older Guild leaves the field out, so take `role` then only if the person is `active`
 - **Whoever is out already gets `204` for `removeMember` with their own subject id.** Before, a repeat after a lost answer got `not_found`
 
 **What acts differently**
