@@ -68,10 +68,14 @@ jobs:
             target
           key: rust-tests-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: rust-tests-
+      - run: nohup scripts/notes.sh > "$RUNNER_TEMP/notes" 2>&1 &
       - run: scripts/check.sh suites "$SHARE" "$OF"
         env:
           SHARE: ${{ strategy.job-index }}
           OF: ${{ strategy.job-total }}
+      # Every tenth second, and then the 20 seconds with the longest waits for a disk.
+      - if: failure()
+        run: awk 'NR % 10 == 1' "$RUNNER_TEMP/notes"; echo; sort -t= -k2 -rn "$RUNNER_TEMP/notes" | head -20
       # Only what comes from other people. The crates of this repository are built each time anyway.
       - if: github.ref == 'refs/heads/main' && strategy.job-index == 0 && steps.cache.outputs.cache-hit != 'true'
         run: cargo clean --workspace

@@ -2,13 +2,17 @@
 # A second copy on one machine needs its own COMPOSE_PROJECT_NAME and its own two ports.
 name: chrono-guild
 services:
+  # It keeps what was dropped for 300 seconds by default, for reads of the past that Guild never does. The tests drop
+  # thousands of tables, and all of them are in memory here. Over its limit it stops at once instead of swapping,
+  # because a database that waits for a disk fails tests that have nothing to do with it.
   mongodb:
     image: mongo:8.0
     command: >-
       mongod --replSet guild --bind_ip_all --port ${GUILD_TEST_MONGODB_PORT:-28200} --wiredTigerCacheSizeGB 0.5
-      --setParameter transactionLifetimeLimitSeconds=10
+      --setParameter transactionLifetimeLimitSeconds=10 --setParameter minSnapshotHistoryWindowInSeconds=5
     ports: ["127.0.0.1:${GUILD_TEST_MONGODB_PORT:-28200}:${GUILD_TEST_MONGODB_PORT:-28200}"]
-    mem_limit: 2g
+    mem_limit: 4g
+    memswap_limit: 4g
     tmpfs: ["/data/db", "/data/configdb"]
     healthcheck:
       # Starts the replica set on the first run and is healthy once it accepts writes.
