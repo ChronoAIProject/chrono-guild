@@ -5,9 +5,16 @@ mod support;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use guild_client::{
-	Client, Credential,
+	Client, Credential, Heard,
 	contract::{
-		ask::StopReason, error::ErrorCode, ids::WorkspaceId, inbox::ReadinessStatus, lifecycle::Status, work::Heartbeat,
+		ask::StopReason,
+		error::ErrorCode,
+		ids::WorkspaceId,
+		inbox::ReadinessStatus,
+		lifecycle::Status,
+		request::Received,
+		runtime::{Acknowledge, Delivery},
+		work::Heartbeat,
 	},
 };
 use support::*;
@@ -179,6 +186,16 @@ async fn a_full_deployment_still_hears_its_workers() -> Outcome {
 	let held = guild_client::Held::from(&claimed);
 	let beat =
 		Heartbeat { lease_seconds: None, progress: None, percent: None, model: None, usage: None, continuation: None };
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let follower = Office::open_as(callers, Delivery::Stream, 1, 1).await?;
+	let mut stream = follower.runtime.stream_runtime_events(&follower.runtime_id).await?;
+	let stream_id = stream.stream_id().unwrap().clone();
+	let through = loop {
+		let heard = tokio::time::timeout(Duration::from_secs(20), stream.next()).await??;
+		if let Some(Heard::Event(Received::Known(event))) = heard {
+			break event.sequence;
+		}
+	};
 	let http = reqwest::Client::new();
 	let mut refused = vec![];
 	for _ in 0..10 {
@@ -188,9 +205,12 @@ async fn a_full_deployment_still_hears_its_workers() -> Outcome {
 	assert!(refused.len() >= 150, "only {} were refused", refused.len());
 	assert!(refused.iter().all(|limit| *limit == StopReason::RequestsPerDeployment), "{refused:?}");
 	assert_eq!(refused_by(&office.person.get_me().await.unwrap_err()), Some(StopReason::RequestsPerDeployment));
+	let stored = Acknowledge { stream_id, workspace_id: follower.workspace.id.clone(), through };
 	for _ in 0..20 {
 		worker.heartbeat_run(&held, &beat).await?;
+		follower.runtime.acknowledge_events(&follower.runtime_id, &stored).await?;
 	}
+	follower.runtime.stream_runtime_events(&follower.runtime_id).await?;
 	guild.clean().await
 }
 

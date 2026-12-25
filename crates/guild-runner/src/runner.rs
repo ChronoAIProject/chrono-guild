@@ -7,7 +7,7 @@ use std::{
 };
 
 use guild_client::{
-	Client, Heard, Held, Kept,
+	Client, Events, Heard, Held, Kept,
 	contract::{
 		common::*,
 		event::{Event, EventBody},
@@ -243,25 +243,50 @@ impl Runner {
 
 	async fn listen(self: &Arc<Self>) -> Result<(), Failure> {
 		let runtime = &self.machine.place.runtime;
-		let mut stream = self.machine.guild.client().await?.stream_runtime_events(runtime).await?;
+		let stream = self.machine.guild.client().await?.stream_runtime_events(runtime).await?;
 		let id = stream.stream_id().cloned().ok_or("the stream has no id")?;
 		tracing::info!("connected");
 		// Offers can have been lost while nobody listened.
 		self.look();
-		let mut through = BTreeMap::<WorkspaceId, Sequence>::new();
-		let mut acknowledge = tokio::time::interval(Duration::from_millis(300));
+		let (through, stored) = mpsc::unbounded_channel();
+		tokio::select! {
+			ended = self.follow(stream, through) => ended,
+			refused = self.acknowledge(id, stored) => refused,
+		}
+	}
+
+	/// Tells Guild how far the events are stored, a few at a time. A busy Guild is told again, and the stream stays
+	/// open meanwhile, because a new one costs Guild far more. Ends when Guild takes nothing more for this stream.
+	async fn acknowledge(
+		&self,
+		stream_id: StreamId,
+		mut stored: mpsc::UnboundedReceiver<(WorkspaceId, Sequence)>,
+	) -> Result<(), Failure> {
+		let runtime = &self.machine.place.runtime;
+		while let Some(first) = stored.recv().await {
+			tokio::time::sleep(Duration::from_millis(300)).await;
+			let mut newest = BTreeMap::from([first]);
+			while let Ok((workspace, through)) = stored.try_recv() {
+				newest.insert(workspace, through);
+			}
+			for (workspace_id, through) in newest {
+				let body = &Acknowledge { stream_id: stream_id.clone(), workspace_id, through };
+				let tell = |c: Client| async move { c.acknowledge_events(runtime, body).await };
+				self.machine.guild.settle(Duration::MAX, tell).await?;
+			}
+		}
+		Ok(())
+	}
+
+	async fn follow(
+		self: &Arc<Self>,
+		mut stream: Events,
+		through: mpsc::UnboundedSender<(WorkspaceId, Sequence)>,
+	) -> Result<(), Failure> {
 		let mut look = tokio::time::interval_at(Instant::now() + LOOK_AGAIN, LOOK_AGAIN);
 		loop {
 			let heard = tokio::select! {
 				heard = tokio::time::timeout(SILENCE, stream.next()) => heard.map_err(|_| "the stream is silent")??,
-				_ = acknowledge.tick(), if !through.is_empty() => {
-					let client = self.machine.guild.client().await?;
-					for (workspace_id, through) in std::mem::take(&mut through) {
-						let body = Acknowledge { stream_id: id.clone(), workspace_id, through };
-						client.acknowledge_events(runtime, &body).await?;
-					}
-					continue;
-				}
 				_ = look.tick() => {
 					self.look();
 					continue;
@@ -276,7 +301,7 @@ impl Runner {
 					self.machine.folder.put_event(&event)?;
 					self.handle(&event);
 					self.machine.folder.done_event(&event.id)?;
-					through.insert(event.workspaceid.clone(), event.sequence);
+					let _ = through.send((event.workspaceid.clone(), event.sequence));
 				}
 				Some(Heard::Event(Received::Unknown(event))) => {
 					let position = (
@@ -284,7 +309,7 @@ impl Runner {
 						event["sequence"].as_str().and_then(|sequence| sequence.to_owned().try_into().ok()),
 					);
 					if let (Some(workspace), Some(sequence)) = position {
-						through.insert(workspace, sequence);
+						let _ = through.send((workspace, sequence));
 					}
 				}
 			}

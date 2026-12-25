@@ -896,6 +896,20 @@ async fn check(backend: Backend) {
 	}
 }
 
+/// The answer of a replica, for whoever asked a proxy.
+pub fn hand_on(answer: reqwest::Response) -> Response {
+	let mut response = Response::new(Body::empty());
+	*response.status_mut() = answer.status();
+	*response.headers_mut() = answer.headers().clone();
+	// It is about the connection to the replica.
+	response.headers_mut().remove(axum::http::header::CONNECTION);
+	// Piece by piece, because an event stream has no end.
+	*response.body_mut() = Body::from_stream(futures_util::stream::try_unfold(answer, async |mut answer| {
+		Ok::<_, reqwest::Error>(answer.chunk().await?.map(|chunk| (chunk, answer)))
+	}));
+	response
+}
+
 async fn proxy(addresses: Addresses) -> Outcome<String> {
 	static TURN: AtomicUsize = AtomicUsize::new(0);
 	async fn pass(State((addresses, http)): State<(Addresses, reqwest::Client)>, request: Request) -> Response {
@@ -912,19 +926,7 @@ async fn proxy(addresses: Addresses) -> Outcome<String> {
 			let address = &addresses[(turn + n) % addresses.len()].url;
 			let sent = http.request(parts.method.clone(), format!("{address}{}", parts.uri));
 			match sent.headers(parts.headers.clone()).body(body.clone()).send().await {
-				Ok(answer) => {
-					let mut response = Response::new(Body::empty());
-					*response.status_mut() = answer.status();
-					*response.headers_mut() = answer.headers().clone();
-					// It is about the connection to the replica.
-					response.headers_mut().remove(axum::http::header::CONNECTION);
-					// Piece by piece, because an event stream has no end.
-					*response.body_mut() =
-						Body::from_stream(futures_util::stream::try_unfold(answer, async |mut answer| {
-							Ok::<_, reqwest::Error>(answer.chunk().await?.map(|chunk| (chunk, answer)))
-						}));
-					return response;
-				}
+				Ok(answer) => return hand_on(answer),
 				// A load balancer may try another replica only when the first one got nothing.
 				Err(error) if error.is_connect() => {}
 				Err(_) => break,

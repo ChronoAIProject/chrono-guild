@@ -8,8 +8,14 @@ use std::{
 	os::unix::fs::PermissionsExt,
 	path::{Path, PathBuf},
 	process::Stdio,
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, AtomicUsize, Ordering},
+	},
 	time::{Duration, Instant},
 };
+
+use axum::{Router, body::to_bytes, extract::Request, http::StatusCode, response::IntoResponse};
 
 use guild_client::contract::{
 	ask::*,
@@ -19,7 +25,7 @@ use guild_client::contract::{
 	lifecycle::{Cause, Status},
 	operation::EventQuery,
 	org::{CreateWorkspace, Lifecycle, Owner, StopWorkspace, UpdateWorkspace},
-	runtime::{CreateRuntime, Delivery, PutConnection, Scope, UpdateRuntime},
+	runtime::{Acknowledge, CreateRuntime, Delivery, PutConnection, Scope, UpdateRuntime},
 	work::*,
 };
 use serde_json::{Value, json};
@@ -582,6 +588,84 @@ async fn agents_reach_each_other_while_they_work() -> Outcome {
 		!messages.is_empty() && messages.iter().all(|message| message.state == GuidanceState::Taken),
 		"{messages:?}"
 	);
+	setup.clean().await
+}
+
+/// What a runner asked a Guild that has no time for acknowledgements.
+#[derive(Clone, Default)]
+struct Busy {
+	streams: Arc<AtomicUsize>,
+	/// The position in each acknowledgement, and whether Guild got it.
+	positions: Arc<Mutex<Vec<(Sequence, bool)>>>,
+	over: Arc<AtomicBool>,
+}
+
+impl Busy {
+	/// Stands in front of this Guild.
+	async fn before(guild: String) -> Outcome<(Self, String)> {
+		let busy = Self::default();
+		let seen = busy.clone();
+		let http = reqwest::Client::new();
+		let pass = move |request: Request| {
+			let (seen, http, guild) = (seen.clone(), http.clone(), guild.clone());
+			async move {
+				let (parts, body) = request.into_parts();
+				let body = to_bytes(body, usize::MAX).await.unwrap();
+				if parts.uri.path().ends_with("/events/stream") {
+					seen.streams.fetch_add(1, Ordering::Relaxed);
+				}
+				if parts.uri.path().ends_with("/events/acknowledge") {
+					let told: Acknowledge = serde_json::from_slice(&body).unwrap();
+					let over = seen.over.load(Ordering::Relaxed);
+					let mut positions = seen.positions.lock().unwrap();
+					positions.push((told.through, over));
+					if !over {
+						let status =
+							[StatusCode::TOO_MANY_REQUESTS, StatusCode::SERVICE_UNAVAILABLE][positions.len() % 2];
+						return (status, [("retry-after", "1")]).into_response();
+					}
+				}
+				let sent = http.request(parts.method, format!("{guild}{}", parts.uri)).headers(parts.headers);
+				sent.body(body).send().await.map_or_else(|_| StatusCode::BAD_GATEWAY.into_response(), hand_on)
+			}
+		};
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+		let port = listener.local_addr()?.port().to_string();
+		tokio::spawn(async move { axum::serve(listener, Router::new().fallback(pass)).await });
+		Ok((busy, port))
+	}
+
+	fn positions(&self) -> Vec<(Sequence, bool)> {
+		self.positions.lock().unwrap().clone()
+	}
+}
+
+/// A new stream costs Guild far more than the acknowledgement that it had no time for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_guild_keeps_the_stream_of_a_runner() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	let goal = json!({ "first": [["tool", "finish", { "summary": "Done" }]] });
+	let first = setup.give(0, goal.clone()).await?;
+	let refused = async |times| {
+		until("acknowledgements are refused", 30, async || Ok((busy.positions().len() >= times).then_some(()))).await
+	};
+	refused(2).await?;
+	// Events still arrive on the same stream.
+	let second = setup.give(1, goal).await?;
+	for item in [&first, &second] {
+		setup.ends_in_one_run(&item.id, "Done").await?;
+	}
+	refused(3).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	until("an acknowledgement arrives", 30, async || Ok(busy.positions().iter().any(|told| told.1).then_some(())))
+		.await?;
+	let positions = busy.positions();
+	assert_eq!(busy.streams.load(Ordering::Relaxed), 1, "it opened its stream again after {positions:?}");
+	assert_eq!(positions[0].0, positions[1].0, "another position came instead of the refused one");
+	assert!(positions.is_sorted(), "{positions:?}");
 	setup.clean().await
 }
 

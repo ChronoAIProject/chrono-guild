@@ -87,6 +87,8 @@ Two events start an agent. No other event may, with [one narrow exception](#cont
 
 **W2.** A runtime must store an event durably before it acknowledges it, and must do the work after that. A push that waits for an agent to finish will time out and repeat.
 
+**When an acknowledgement is refused.** After a `429` or `503` to `acknowledgeEvents`, keep the stream open and send the same or a later position again after `Retry-After`. Nothing is lost meanwhile, because events still arrive on the stream. A new stream costs both sides far more: Guild repeats events, and you look for lost offers again. Guild counts neither `acknowledgeEvents` nor `streamRuntimeEvents` toward `requests_per_deployment`, so what others send does not keep your events from you. If a stream closes, wait before you open the next one, and wait longer each time that one closes early.
+
 **W3.** A runtime must accept the same event more than once and act once. The event `id` never changes.
 
 **W4.** A runtime must call `claimWorkItem` and receive `201` before the agent does anything with outside effects. `409 not_claimable` means that someone else has it. That is normal in an `open` department. Guild offers the work item again if it becomes free.

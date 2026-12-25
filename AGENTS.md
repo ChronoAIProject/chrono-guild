@@ -78,7 +78,7 @@ The stores stay up between runs. Use `docker compose down` when done. This disca
   Reject reuse for a different request. A repeated claim for an ended run gets `stale_fence`.
 - Check [which requests count](spec/http.md#sizes-and-rates) in [limits.rs](crates/guild-service/src/limits.rs).
   A caller has a limit per workspace. People and products have separate rates across workspaces.
-  Reports by a run holder are exempt from the deployment total.
+  Reports by a run holder are exempt from the deployment total, and so is a runtime that opens its stream or acknowledges.
 - [Keep changes additive](spec/versioning.md). Allow extra response fields and unknown events.
   Read new values of extensible enums as `Unknown`. Treat an unknown work status as open.
 - Leave a new request field out when it is absent, with `skip_serializing_if`.

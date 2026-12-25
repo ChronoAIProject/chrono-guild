@@ -180,7 +180,8 @@ async fn follow<T: Acts>(product: &Arc<Product<T>>) -> Outcome {
 		let (workspace_id, through) = (known.workspaceid.clone(), known.sequence);
 		take(product, event)?;
 		let body = Acknowledge { stream_id: stream_id.clone(), workspace_id, through };
-		guild.acknowledge_events(&product.runtime, &body).await?;
+		// A busy Guild gets it again on the same stream, because a new stream costs it far more.
+		answered(|| guild.acknowledge_events(&product.runtime, &body)).await?;
 	}
 	Ok(())
 }

@@ -1,6 +1,10 @@
 //! How much one caller and the whole deployment may use. The defaults are here and nowhere else.
 
-use guild_contract::{ask::StopReason, common::WorkspaceLimits, operation::Access};
+use guild_contract::{
+	ask::StopReason,
+	common::WorkspaceLimits,
+	operation::{Access, Operation},
+};
 use guild_valkey::{Count, Rate};
 
 use crate::{
@@ -144,7 +148,7 @@ pub fn too_many(limit: StopReason, wait: std::time::Duration) -> Fault {
 
 impl App {
 	/// Counts one signed-in request.
-	pub async fn count_request(&self, caller: &Caller, workspace: &str, access: Access) -> Result<(), Fault> {
+	pub async fn count_request(&self, caller: &Caller, workspace: &str, operation: &Operation) -> Result<(), Fault> {
 		let limits = &self.limits;
 		let who = caller.agent_key.as_ref().map_or(&caller.subject, |key| &key.owner);
 		let everywhere = if caller.product { limits.product } else { limits.person };
@@ -153,8 +157,9 @@ impl App {
 			(StopReason::RequestsPerWorkspace, count("rate", &here, limits.in_workspace)),
 			(StopReason::RequestsPerCaller, count("rate-caller", &person, everywhere)),
 		];
-		// A worker that cannot report would lose its run because of what others send.
-		if access != Access::Holder {
+		// What others send must not take a run from its worker, nor the events from a runtime.
+		let follows = matches!(operation.id, "streamRuntimeEvents" | "acknowledgeEvents");
+		if operation.access != Access::Holder && !follows {
 			counts.push((StopReason::RequestsPerDeployment, count("rate-all", &[], limits.deployment)));
 		}
 		self.take(&counts).await

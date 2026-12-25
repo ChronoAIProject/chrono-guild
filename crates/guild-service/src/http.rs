@@ -405,7 +405,7 @@ async fn run(
 	};
 	if !matches!(operation.access, Access::Public | Access::Signed) {
 		let workspace = path.get("workspace_id").map_or("", String::as_str);
-		app.count_request(&caller, workspace, operation.access).await?;
+		app.count_request(&caller, workspace, operation).await?;
 	}
 	let sees = |value: &HeaderValue| value.to_str().is_ok_and(|text| text.contains("respond-async"));
 	let accepts_unstored = operation.unstored.is_some() && headers.get("prefer").is_some_and(sees);

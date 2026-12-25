@@ -576,7 +576,8 @@ impl Client {
 		self.call("streamRuntimeEvents", &[runtime.as_str()]).stream().await.map(Events::new)
 	}
 
-	/// Call this after the events are stored. A stream that is closed cannot acknowledge.
+	/// Call this after the events are stored. A stream that is closed cannot acknowledge. If Guild has no
+	/// time for it, keep the stream and send the position again when [`Error::repeat`] says so.
 	pub async fn acknowledge_events(&self, runtime: &RuntimeId, body: &Acknowledge) -> Reply<Connection> {
 		self.call("acknowledgeEvents", &[runtime.as_str()]).body(body).json().await
 	}

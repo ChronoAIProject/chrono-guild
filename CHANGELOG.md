@@ -7,6 +7,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 **What acts differently**
 
 - A finished result counts also if [a stop of the workspace](spec/workers.md#when-a-workspace-is-stopped) has already ended its run, for as long as the stop lasts. Before, a heartbeat that met the stop could make Guild refuse the result, and the work was done again. A work item can so go from `queued` straight to `completed`, `in_review` or `failed`. `guild-runner` sends such a result by itself
+- **Keep a stream when `acknowledgeEvents` is refused with `429` or `503`**, and [send the position again](spec/workers.md#start-work) after `Retry-After`. `guild-runner` does so now, where it opened a new stream before. Guild no longer counts `acknowledgeEvents` and `streamRuntimeEvents` toward `requests_per_deployment`
 
 **For whoever runs Guild**
 

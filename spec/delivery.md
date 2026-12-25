@@ -119,7 +119,7 @@ Streams are server-sent events. Each has an `id`, an `event` with the type, and 
 | `streamEvents` | User interfaces. Covers one workspace | After `Last-Event-ID`, else after `after`, else now |
 | `streamRunLog` | Watching one run | After `Last-Event-ID`, else at the start |
 
-A runtime calls `acknowledgeEvents` after it stores events. One call for each workspace with the highest `sequence` is enough. Without it, the next stream repeats everything since the last acknowledgement. Send the stream's id with it, from the `Stream-Id` response header. A second stream for the same runtime closes the first, and so does `seekConnection`. An acknowledgement from a closed stream is refused, so a late one cannot cancel a replay.
+A runtime calls `acknowledgeEvents` after it stores events. One call for each workspace with the highest `sequence` is enough. Without it, the next stream repeats everything since the last acknowledgement. Send the stream's id with it, from the `Stream-Id` response header. A second stream for the same runtime closes the first, and so does `seekConnection`. An acknowledgement from a closed stream is refused, so a late one cannot cancel a replay. After `429` or `503`, keep the stream and [send the position again](workers.md#start-work).
 
 Lists of events and log entries return `through` and `more`. Send `through` as `after` to continue. It can move forward even when `items` is empty, because you may not see every event.
 
