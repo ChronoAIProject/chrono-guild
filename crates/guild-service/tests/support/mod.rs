@@ -8,12 +8,13 @@ pub mod nyxid;
 
 use std::{
 	collections::{BTreeMap, BTreeSet, HashMap},
+	ops::RangeInclusive,
 	process::Stdio,
 	sync::{
 		Arc, Mutex, OnceLock,
 		atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering},
 	},
-	time::Duration,
+	time::{Duration, Instant},
 };
 
 use axum::{
@@ -732,6 +733,16 @@ impl Guild {
 		replica.url = format!("http://{}", said["listen"].as_str().ok_or("it says no address")?);
 		replica.metrics = format!("http://{}/metrics", said["metrics_listen"].as_str().unwrap_or_default());
 		Ok(replica)
+	}
+
+	/// How many requests since `started` can have had room at this replica under a limit of `burst` at once and then
+	/// one a second. If Valkey needed more than 50 ms for one, the replica counted that one in a share of its own.
+	/// Then it can be fewer, and up to twice as many.
+	pub async fn room(&self, replica: usize, burst: usize, started: Instant) -> Outcome<RangeInclusive<usize>> {
+		let later = started.elapsed().as_secs() as usize + 1;
+		let metrics = reqwest::get(&self.replicas[replica].metrics).await?.text().await?;
+		let alone = metrics.lines().any(|line| line.starts_with("guild_valkey_fallback_total"));
+		Ok(if alone { 1..=2 * burst + later } else { burst..=burst + later })
 	}
 
 	pub async fn data(&self) -> Outcome<mongodb::Database> {

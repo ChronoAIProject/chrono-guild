@@ -467,7 +467,7 @@ async fn an_address_has_room_for_some_sign_ins_that_fail() -> Outcome {
 	let guesses = join_all((0..100).map(|_| come(here, "unknown", &state, &cookie))).await;
 	let guesses = guesses.into_iter().collect::<Outcome<Vec<_>>>()?;
 	let let_in = guesses.iter().filter(|problem| *problem == "expired").count();
-	assert!((60..=61 + started.elapsed().as_secs() as usize).contains(&let_in), "{let_in} were let in");
+	assert!(setup.guild.room(0, 60, started).await?.contains(&let_in), "{let_in} were let in");
 	assert_eq!(guesses.iter().filter(|problem| *problem == "unavailable").count(), 100 - let_in);
 	assert_eq!(setup.nyxid.codes_tried(), 3 + let_in, "NyxID is asked about no other one");
 	assert_eq!(right(there).await?, "/");
