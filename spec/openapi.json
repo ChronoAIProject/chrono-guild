@@ -12207,8 +12207,7 @@
             "description": "Must be true to appoint a coordinator. It says that whoever appoints knows that the agent, and with it the\nproduct that runs it, can then read all work of the workspace."
           },
           "limits": {
-            "description": "Replaces all limits.",
-            "$ref": "#/components/schemas/WorkspaceLimits"
+            "$ref": "#/components/schemas/UpdateWorkspaceLimits"
           },
           "organization_access": {
             "description": "Only for a workspace of an organization. Nobody who is in the workspace leaves because of it.",
@@ -12218,10 +12217,171 @@
             "$ref": "#/components/schemas/Lifecycle"
           },
           "extensions": {
-            "description": "Replaces all extensions.",
-            "$ref": "#/components/schemas/Extensions"
+            "$ref": "#/components/schemas/UpdateExtensions"
           }
         }
+      },
+      "UpdateWorkspaceLimits": {
+        "type": "object",
+        "properties": {
+          "max_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Levels below the root work item.",
+            "maximum": 10
+          },
+          "max_children": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Direct children of one work item, open or closed.",
+            "maximum": 100
+          },
+          "max_descendants": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Every work item below one root, open or closed.",
+            "maximum": 500
+          },
+          "max_handoffs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Hand-offs across a root and all its descendants.",
+            "maximum": 100
+          },
+          "max_messages": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Messages that agents send across a root, all its descendants and every root that follows from it.\nThose from people do not count.",
+            "maximum": 2000
+          },
+          "max_asks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Questions that agents ask across a root, all its descendants and every root that follows from it.\nThose from people do not count.",
+            "maximum": 500
+          },
+          "max_follow_ups": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Root work items that follow from one first root, directly or through others.",
+            "maximum": 100
+          },
+          "max_revisions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Times a reviewer may ask for changes on one work item.",
+            "maximum": 10
+          },
+          "max_attempts": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1,
+            "description": "Failed, expired or released runs of one work item before a person decides.",
+            "maximum": 20
+          },
+          "max_returns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,\nexcept a wait for children.",
+            "maximum": 100
+          },
+          "max_unclaimed_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 60,
+            "description": "Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.\nAfter the same time, the originator is told of work that nobody was asked to do, and of work of a\ndepartment that only people could take and nobody did.",
+            "maximum": 604800
+          },
+          "max_runs_per_period": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Runs, plus asks put to agents, started in any `period_seconds` window."
+          },
+          "max_spend_micros_per_period": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`."
+          },
+          "max_spend_micros_per_root": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Reported spend across a root and all its descendants."
+          },
+          "period_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 60,
+            "description": "The rolling window for the two period limits.",
+            "maximum": 2678400
+          }
+        },
+        "description": "Changes only the limits that are sent. Null puts one back to its default."
+      },
+      "UpdateExtensions": {
+        "type": "object",
+        "description": "Changes only the keys that are sent, and null removes one. So the data of other products stays. What is stored then has at most 32 keys and 16 KiB in total.",
+        "propertyNames": {
+          "pattern": "^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?/[a-z0-9][a-z0-9._-]{0,62}$"
+        },
+        "maxProperties": 64,
+        "additionalProperties": true
       },
       "Member": {
         "type": "object",
@@ -13797,15 +13957,158 @@
             "maximum": 1000
           },
           "limits": {
-            "$ref": "#/components/schemas/Limits"
+            "$ref": "#/components/schemas/UpdateLimits"
           },
           "state": {
             "$ref": "#/components/schemas/Lifecycle"
           },
           "extensions": {
-            "$ref": "#/components/schemas/Extensions"
+            "$ref": "#/components/schemas/UpdateExtensions"
           }
         }
+      },
+      "UpdateLimits": {
+        "type": "object",
+        "properties": {
+          "max_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Levels below the root work item.",
+            "maximum": 10
+          },
+          "max_children": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Direct children of one work item, open or closed.",
+            "maximum": 100
+          },
+          "max_descendants": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Every work item below one root, open or closed.",
+            "maximum": 500
+          },
+          "max_handoffs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Hand-offs across a root and all its descendants.",
+            "maximum": 100
+          },
+          "max_messages": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Messages that agents send across a root, all its descendants and every root that follows from it.\nThose from people do not count.",
+            "maximum": 2000
+          },
+          "max_asks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Questions that agents ask across a root, all its descendants and every root that follows from it.\nThose from people do not count.",
+            "maximum": 500
+          },
+          "max_follow_ups": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Root work items that follow from one first root, directly or through others.",
+            "maximum": 100
+          },
+          "max_revisions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Times a reviewer may ask for changes on one work item.",
+            "maximum": 10
+          },
+          "max_attempts": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1,
+            "description": "Failed, expired or released runs of one work item before a person decides.",
+            "maximum": 20
+          },
+          "max_returns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,\nexcept a wait for children.",
+            "maximum": 100
+          },
+          "max_unclaimed_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 60,
+            "description": "Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.\nAfter the same time, the originator is told of work that nobody was asked to do, and of work of a\ndepartment that only people could take and nobody did.",
+            "maximum": 604800
+          },
+          "max_runs_per_period": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Runs, plus asks put to agents, started in any `period_seconds` window."
+          },
+          "max_spend_micros_per_period": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`."
+          },
+          "max_spend_micros_per_root": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Reported spend across a root and all its descendants."
+          }
+        },
+        "description": "Changes only the ceilings that are sent. Null takes one away at this level, and the workspace then has\nthe default."
       },
       "ProjectPage": {
         "type": "object",
@@ -14012,7 +14315,7 @@
             "$ref": "#/components/schemas/Lifecycle"
           },
           "extensions": {
-            "$ref": "#/components/schemas/Extensions"
+            "$ref": "#/components/schemas/UpdateExtensions"
           }
         }
       },
@@ -16373,10 +16676,10 @@
             "maxItems": 50
           },
           "limits": {
-            "$ref": "#/components/schemas/Limits"
+            "$ref": "#/components/schemas/UpdateLimits"
           },
           "extensions": {
-            "$ref": "#/components/schemas/Extensions"
+            "$ref": "#/components/schemas/UpdateExtensions"
           }
         },
         "description": "Absent leaves a field alone. Null clears it where the schema allows null."

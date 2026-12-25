@@ -265,9 +265,9 @@ pub struct UpdateWorkItem {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub resources: Option<Vec<ResourceRef>>,
 	#[serde(skip_serializing_if = "Option::is_none")]
-	pub limits: Option<Limits>,
+	pub limits: Option<UpdateLimits>,
 	#[serde(skip_serializing_if = "Option::is_none")]
-	pub extensions: Option<Extensions>,
+	pub extensions: Option<UpdateExtensions>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

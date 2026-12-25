@@ -7,6 +7,7 @@ use guild_contract::{
 };
 
 use crate::{
+	app::fits,
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
@@ -345,9 +346,12 @@ pub fn frozen(state: Lifecycle, wanted: Option<Lifecycle>, what: &str) -> Result
 macro_rules! take {
 	($wanted:ident into $old:expr, $($field:ident)*) => {{
 		let mut fields: Vec<&str> = vec![];
-		$(if let Some(new) = $wanted.$field && new != $old.$field {
-			$old.$field = new;
-			fields.push(stringify!($field));
+		$(if let Some(change) = $wanted.$field {
+			let new = change.on(&$old.$field);
+			if new != $old.$field {
+				$old.$field = new;
+				fields.push(stringify!($field));
+			}
 		})*
 		fields
 	}};
@@ -418,6 +422,7 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		});
 	}
 	let fields = take!(wanted into old, name description instructions leader members routing max_concurrent_runs limits state extensions);
+	fits(&old.extensions)?;
 	if fields.contains(&"state") && old.state == Lifecycle::Active {
 		cx.room_here::<DepartmentDoc>(StopReason::DepartmentsPerWorkspace).await?;
 	}
@@ -505,6 +510,7 @@ pub async fn update_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	clean_resources(wanted.resources.as_deref().unwrap_or_default())?;
 	let fields = take!(wanted into old, name description lead resources state extensions);
+	fits(&old.extensions)?;
 	if fields.contains(&"state") && old.state == Lifecycle::Active {
 		cx.room_here::<ProjectDoc>(StopReason::ProjectsPerWorkspace).await?;
 	}

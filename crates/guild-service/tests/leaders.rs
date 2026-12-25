@@ -304,7 +304,7 @@ async fn a_leader_is_asked_when_work_can_start_and_that_counts() -> Outcome {
 	assert_eq!(code(take(&office, 1, &blocked).await), Some(ErrorCode::NotClaimable));
 	let more = Limits { max_runs_per_period: Some(9), ..Default::default() };
 	let more = WorkspaceLimits { ceilings: more, period_seconds: None };
-	let more = UpdateWorkspace { limits: Some(more), ..Default::default() };
+	let more = UpdateWorkspace { limits: Some(more.into()), ..Default::default() };
 	office.person.update_workspace(id, office.workspace.revision, &more, &random()).await?;
 	until("the leader is asked", 60, async || Ok(asked(&office, &next).await.ok())).await?;
 	guild.clean().await
@@ -333,11 +333,12 @@ async fn a_leader_plans_and_steers_the_work_of_the_department() -> Outcome {
 	assert!(leader.update_work_item(id, &outside.id, outside.revision, &urgent, &random()).await.is_err());
 	let changed = leader.update_work_item(id, &item.id, item.revision, &urgent, &random()).await?;
 	assert_eq!(changed.priority, Priority::Urgent);
-	let more = Limits { max_children: Some(50), ..Default::default() };
-	let less =
-		UpdateWorkItem { limits: Some(Limits { max_children: Some(1), ..Default::default() }), ..Default::default() };
+	let children = |most| {
+		let limits = UpdateLimits { max_children: Some(most), ..Default::default() };
+		UpdateWorkItem { limits: Some(limits), ..Default::default() }
+	};
+	let (less, more) = (children(Some(1)), children(Some(50)));
 	let lowered = leader.update_work_item(id, &item.id, changed.revision, &less, &random()).await?;
-	let more = UpdateWorkItem { limits: Some(more), ..Default::default() };
 	let raised = leader.update_work_item(id, &item.id, lowered.revision, &more, &random()).await;
 	assert_eq!(code(raised), Some(ErrorCode::PersonRequired));
 

@@ -270,7 +270,7 @@ async fn a_report_stops_work_at_the_limits() -> Outcome {
 		ceilings: Limits { max_spend_micros_per_period: Some(1000), ..Default::default() },
 		period_seconds: Some(3600),
 	};
-	let wanted = UpdateWorkspace { limits: Some(limits), ..Default::default() };
+	let wanted = UpdateWorkspace { limits: Some(limits.into()), ..Default::default() };
 	alice.update_workspace(id, alice.get_workspace(id).await?.revision, &wanted, &random()).await?;
 	let (item, held) = desk.start(Limits::default()).await?;
 	desk.report(&held, 1000).await?;

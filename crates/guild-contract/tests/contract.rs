@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use guild_contract::{
 	ask::*,
-	common::Actor,
+	common::{Actor, UpdateLimits, UpdateWorkspaceLimits},
 	erasure::{ErasureNeed, ErasureState},
 	event::{ActorType, AskKind, CORE_EVENTS, EVENT_TYPES, Event, EventSlice, WaitKind},
 	identity::*,
@@ -240,6 +240,8 @@ fn a_patch_accepts_null_exactly_where_it_clears_something() {
 	nulls_mean_what_the_schema_says::<UpdateRuntime>();
 	nulls_mean_what_the_schema_says::<UpdateWorkItem>();
 	nulls_mean_what_the_schema_says::<UpdateTrigger>();
+	nulls_mean_what_the_schema_says::<UpdateLimits>();
+	nulls_mean_what_the_schema_says::<UpdateWorkspaceLimits>();
 }
 
 #[test]

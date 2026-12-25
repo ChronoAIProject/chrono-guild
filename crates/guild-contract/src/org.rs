@@ -200,17 +200,15 @@ pub struct UpdateWorkspace {
 	/// product that runs it, can then read all work of the workspace.
 	#[serde(skip_serializing_if = "std::ops::Not::not")]
 	pub coordinator_reads_all: bool,
-	/// Replaces all limits.
 	#[serde(skip_serializing_if = "Option::is_none")]
-	pub limits: Option<WorkspaceLimits>,
+	pub limits: Option<UpdateWorkspaceLimits>,
 	/// Only for a workspace of an organization. Nobody who is in the workspace leaves because of it.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub organization_access: Option<OrganizationAccess>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub state: Option<Lifecycle>,
-	/// Replaces all extensions.
 	#[serde(skip_serializing_if = "Option::is_none")]
-	pub extensions: Option<Extensions>,
+	pub extensions: Option<UpdateExtensions>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -369,11 +367,11 @@ pub struct UpdateDepartment {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub max_concurrent_runs: Option<u32>,
 	#[serde(skip_serializing_if = "Option::is_none")]
-	pub limits: Option<Limits>,
+	pub limits: Option<UpdateLimits>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub state: Option<Lifecycle>,
 	#[serde(skip_serializing_if = "Option::is_none")]
-	pub extensions: Option<Extensions>,
+	pub extensions: Option<UpdateExtensions>,
 }
 
 /// Groups work items across departments and gives their workers shared resources.
@@ -428,7 +426,7 @@ pub struct UpdateProject {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub state: Option<Lifecycle>,
 	#[serde(skip_serializing_if = "Option::is_none")]
-	pub extensions: Option<Extensions>,
+	pub extensions: Option<UpdateExtensions>,
 }
 
 /// Where a signed-in person can work.

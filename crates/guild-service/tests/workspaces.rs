@@ -9,6 +9,7 @@ use guild_client::{
 		runtime::*, work::*,
 	},
 };
+use serde_json::{Value, json};
 use support::*;
 
 async fn open(guild: &Guild, ceilings: Limits) -> Outcome<Office> {
@@ -21,7 +22,8 @@ fn runs(most: u32) -> Limits {
 }
 
 fn limited(ceilings: Limits) -> UpdateWorkspace {
-	UpdateWorkspace { limits: Some(WorkspaceLimits { ceilings, period_seconds: None }), ..Default::default() }
+	let limits = exactly(&WorkspaceLimits { ceilings, period_seconds: None });
+	UpdateWorkspace { limits: Some(limits), ..Default::default() }
 }
 
 fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
@@ -107,6 +109,62 @@ async fn a_new_spend_limit_reaches_work_below_a_root() -> Outcome {
 	turns(&office, &child, &[Hold::Limit]).await?;
 	change(&office, &office.person, &limited(spend(60))).await?;
 	turns(&office, &child, &[]).await?;
+	guild.clean().await
+}
+
+/// Two products can each keep something on the same resource, and a change of one limit takes no other away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_patch_changes_only_the_keys_that_it_names() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let ceilings = Limits { max_depth: Some(2), max_children: Some(3), ..Default::default() };
+	let office = open(&guild, ceilings.clone()).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let extensions = |all: Value| serde_json::from_value::<UpdateExtensions>(all).unwrap();
+	let mine = extensions(json!({ "a.example.com/x": 1, "b.example.com/x": { "deep": null } }));
+	let other = extensions(json!({ "a.example.com/x": null, "c.example.com/x": 3, "d.example.com/x": null }));
+	let kept = json!({ "b.example.com/x": { "deep": null }, "c.example.com/x": 3 });
+	let limits = UpdateLimits { max_children: Some(None), max_attempts: Some(Some(1)), ..Default::default() };
+	let left = json!({ "max_depth": 2, "max_attempts": 1 });
+
+	let first = UpdateWorkspace { extensions: Some(mine.clone()), ..Default::default() };
+	change(&office, alice, &first).await?;
+	let ceilings_and_period = UpdateWorkspaceLimits { ceilings: limits.clone(), period_seconds: Some(Some(60)) };
+	let next =
+		UpdateWorkspace { extensions: Some(other.clone()), limits: Some(ceilings_and_period), ..Default::default() };
+	let now = change(&office, alice, &next).await?;
+	assert_eq!(json!(now.extensions), kept);
+	assert_eq!(json!(now.limits), json!({ "max_depth": 2, "max_attempts": 1, "period_seconds": 60 }));
+	assert_eq!(change(&office, alice, &next).await?.revision, now.revision, "a repeat is a change");
+	let nothing = UpdateWorkspace { limits: Some(Default::default()), ..Default::default() };
+	assert_eq!(change(&office, alice, &nothing).await?.limits, now.limits);
+
+	let task = CreateWorkItem { limits: ceilings, extensions: mine.on(&Default::default()), ..office.task(0) };
+	let item = alice.create_work_item(id, &task, &random()).await?;
+	let next = UpdateWorkItem { extensions: Some(other), limits: Some(limits), ..Default::default() };
+	// An agent may set a limit and not take one away.
+	let held = Held::from(&take(&office, &item).await?);
+	let by_agent = office.worker(0).during(&held).update_work_item(id, &item.id, item.revision, &next, &random()).await;
+	assert!(by_agent.is_err(), "{by_agent:?}");
+	let revision = alice.get_work_item(id, item.id.as_str()).await?.revision;
+	let now = alice.update_work_item(id, &item.id, revision, &next, &random()).await?;
+	assert_eq!((json!(now.extensions), json!(now.limits)), (kept, left));
+
+	// What stays and what is new have room together.
+	let many = |from: usize, to: usize| {
+		let all = (from..to).map(|n| (format!("e.example.com/n{n}"), Some(json!(n))));
+		UpdateWorkItem { extensions: Some(UpdateExtensions(all.collect())), ..Default::default() }
+	};
+	let now = alice.update_work_item(id, &item.id, now.revision, &many(0, 30), &random()).await?;
+	assert_eq!(now.extensions.0.len(), 32);
+	let over = alice.update_work_item(id, &item.id, now.revision, &many(30, 31), &random()).await;
+	assert_eq!(code(over), Some(ErrorCode::InvalidRequest));
+	let large = |name: &str| {
+		let all = [(format!("e.example.com/{name}"), Some(json!("x".repeat(9_000))))];
+		UpdateWorkItem { extensions: Some(UpdateExtensions(all.into())), ..Default::default() }
+	};
+	let now = alice.update_work_item(id, &item.id, now.revision, &large("n1"), &random()).await?;
+	let over = alice.update_work_item(id, &item.id, now.revision, &large("n2"), &random()).await;
+	assert_eq!(code(over), Some(ErrorCode::PayloadTooLarge));
 	guild.clean().await
 }
 

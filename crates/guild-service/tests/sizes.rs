@@ -34,9 +34,9 @@ async fn json_from_a_product_has_a_size() -> Outcome {
 	let task = |bytes| CreateWorkItem { extensions: extensions(bytes), ..office.task(0) };
 	assert_eq!(code(person.create_work_item(id, &task(16_385), &random()).await), TOO_LARGE);
 	let item = person.create_work_item(id, &task(16_384), &random()).await?;
-	let change = |bytes| UpdateWorkItem { extensions: Some(extensions(bytes)), ..Default::default() };
+	let change = |bytes| UpdateWorkItem { extensions: Some(extensions(bytes).into()), ..Default::default() };
 	assert_eq!(code(person.update_work_item(id, &item.id, item.revision, &change(16_385), &random()).await), TOO_LARGE);
-	let settings = UpdateWorkspace { extensions: Some(extensions(16_385)), ..Default::default() };
+	let settings = UpdateWorkspace { extensions: Some(extensions(16_385).into()), ..Default::default() };
 	assert_eq!(
 		code(person.update_workspace(id, person.get_workspace(id).await?.revision, &settings, &random()).await),
 		TOO_LARGE
@@ -282,7 +282,7 @@ async fn work_with_very_much_behind_it_can_still_be_claimed() -> Outcome {
 	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
 	let mut limits = office.workspace.limits.clone();
 	limits.ceilings.max_children = Some(100);
-	let settings = UpdateWorkspace { limits: Some(limits), ..Default::default() };
+	let settings = UpdateWorkspace { limits: Some(limits.into()), ..Default::default() };
 	person.update_workspace(id, person.get_workspace(id).await?.revision, &settings, &random()).await?;
 	let whole = CreateWorkItem { start: false, ..office.task(0) };
 	let whole = person.create_work_item(id, &whole, &random()).await?;

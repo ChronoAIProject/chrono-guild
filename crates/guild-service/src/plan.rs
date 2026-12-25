@@ -3,12 +3,14 @@
 use guild_contract::{ask::StopReason, common::*, error::ErrorCode, ids::*, lifecycle::*, work::*};
 
 use crate::{
+	app::fits,
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
 	labels::mark_labels,
 	org::forbidden,
 	store::Query,
+	teams::take,
 	work::{at_limit, clean_address, open_decision, passes, raises},
 };
 
@@ -53,19 +55,13 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	for (i, resource) in wanted.resources.iter().flatten().enumerate() {
 		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
 	}
-	if wanted.limits.as_ref().is_some_and(|new| raises(&doc.item.limits, new)) {
+	let old = doc.item.limits.clone();
+	let item = &mut doc.item;
+	let fields = take!(wanted into item, title goal acceptance_criteria priority labels project_id due_at not_before resources limits review extensions);
+	fits(&item.extensions)?;
+	if raises(&old, &item.limits) {
 		cx.need_member(&who)?;
 	}
-	let mut fields = vec![];
-	macro_rules! set {
-		($($field:ident)*) => {$(
-			if let Some(new) = wanted.$field && new != doc.item.$field {
-				doc.item.$field = new;
-				fields.push(stringify!($field));
-			}
-		)*};
-	}
-	set!(title goal acceptance_criteria priority labels project_id due_at not_before resources limits review extensions);
 	if fields.contains(&"labels") {
 		mark_labels(&mut cx.tx, &mut doc).await?;
 	}

@@ -631,7 +631,7 @@ async fn the_limits_of_a_department_hold_for_all_below_its_work() -> Outcome {
 	office.worker(0).heartbeat_run(&held, &Heartbeat { usage, ..Default::default() }).await?;
 	assert_eq!(read(&office, &child).await?.holds, []);
 	let less = Limits { max_spend_micros_per_root: Some(30), ..Default::default() };
-	let less = UpdateDepartment { limits: Some(less), ..Default::default() };
+	let less = UpdateDepartment { limits: Some(less.into()), ..Default::default() };
 	alice.update_department(id, &research.id, research.revision, &less, &random()).await?;
 	assert_eq!(read(&office, &child).await?.holds, [Hold::Limit]);
 	guild.clean().await

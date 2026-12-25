@@ -4,7 +4,9 @@ use std::{
 	time::Instant,
 };
 
-use guild_contract::{error::ErrorCode, openapi, operation::OPERATIONS, runtime::Delivery, signing::Secret};
+use guild_contract::{
+	common::Extensions, error::ErrorCode, openapi, operation::OPERATIONS, runtime::Delivery, signing::Secret,
+};
 use guild_valkey::{Limiter, Shards, Valkey};
 use jsonschema::Validator;
 use serde_json::{Value, json};
@@ -258,13 +260,25 @@ impl Checks {
 
 const MAX_EXTENSIONS_BYTES: usize = 16_384;
 
+fn small(extensions: &Value) -> Result<(), Fault> {
+	if extensions.to_string().len() > MAX_EXTENSIONS_BYTES {
+		return Err(refuse(ErrorCode::PayloadTooLarge, "`extensions` is over 16 KiB."));
+	}
+	Ok(())
+}
+
+/// A change can be small and still be too much together with what was there.
+pub fn fits(extensions: &Extensions) -> Result<(), Fault> {
+	small(&json!(extensions))?;
+	let few = extensions.0.len() <= Extensions::MOST;
+	few.then_some(()).ok_or_else(|| Fault::field("/extensions", "would have more than 32 keys"))
+}
+
 /// In every part of a request. `input` and `output` are free data with a limit of their own.
 fn small_extensions(value: &Value) -> Result<(), Fault> {
 	let parts: Vec<&Value> = match value {
 		Value::Object(fields) => {
-			if fields.get("extensions").is_some_and(|all| all.to_string().len() > MAX_EXTENSIONS_BYTES) {
-				return Err(refuse(ErrorCode::PayloadTooLarge, "`extensions` is over 16 KiB."));
-			}
+			fields.get("extensions").map_or(Ok(()), small)?;
 			let free = ["extensions", "input", "output"];
 			fields.iter().filter(|(name, _)| !free.contains(&name.as_str())).map(|(_, part)| part).collect()
 		}

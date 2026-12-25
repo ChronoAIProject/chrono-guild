@@ -51,7 +51,14 @@ Operations without the header are safe. The request names the end state, or carr
 
 Each resource has a `revision`. A `PATCH` with an old one is refused with `revision_mismatch`. Read, decide again and repeat with a new `Idempotency-Key`. A `revision` rises with every change, also with one that Guild makes itself. A [stop](security.md#stop-a-workspace) of a workspace and its end each raise the workspace's.
 
-A field that is absent stays as it is. Null clears a field where the schema allows null, and is refused elsewhere. A list or an object in a `PATCH` replaces the whole old value.
+A field that is absent stays as it is. Null clears a field where the schema allows null, and is refused elsewhere. A list replaces the whole old list, and an object the whole old object, for example `template` in `updateTrigger`.
+
+Two objects are different, because more than one product can keep something in them. `limits` and `extensions` change only the keys that are sent.
+
+- Null puts a limit of a workspace back to its default. On a department or a work item it takes the limit away
+- Null removes a key from `extensions`. What is stored after the change has at most 32 keys and 16 KiB
+
+Where `extensions` are not in a `PATCH`, they are stored as they are sent, and a key with null counts as absent. So `putAgent` replaces all of them.
 
 ## Lists
 

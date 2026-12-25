@@ -24,7 +24,7 @@ use guild_client::{
 	},
 };
 use hmac::{Hmac, KeyInit, Mac};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::kit::{Kit, Office, agent_named, client, key, refused, task};
@@ -87,6 +87,7 @@ checks! {
 	pauses
 	comments_and_artifacts
 	plans_change
+	a_patch_changes_the_keys_it_names
 	hand_offs
 	inbox_and_audit
 	reviews
@@ -1935,8 +1936,11 @@ async fn a_workspace_changes(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let (id, person) = (&office.workspace.id, office.person());
 	let one = Limits { max_runs_per_period: Some(1), ..Default::default() };
-	let one =
-		UpdateWorkspace { limits: Some(WorkspaceLimits { ceilings: one, period_seconds: None }), ..Default::default() };
+	let change = |ceilings| {
+		let limits = UpdateWorkspaceLimits { ceilings, ..Default::default() };
+		UpdateWorkspace { limits: Some(limits), ..Default::default() }
+	};
+	let one = change(UpdateLimits::from(one));
 	let by_agent = office.worker().update_workspace(id, office.workspace.revision, &one, &key()).await;
 	refused("a change of limits by an agent", by_agent, E::PersonRequired)?;
 	let changed = person.update_workspace(id, office.workspace.revision, &one, &key()).await?;
@@ -1961,7 +1965,7 @@ async fn a_workspace_changes(kit: Arc<Kit>) -> Outcome {
 	let rows = person.get_usage(id, &by_agent).await?.items;
 	ensure!(rows.len() == 1 && rows[0].id == office.agent.id.as_str(), "the agents that used something are {rows:?}");
 	ensure!((rows[0].runs, rows[0].runs_of_unknown_cost) == (1, 1), "one run that said nothing is {:?}", rows[0]);
-	let more = UpdateWorkspace { limits: Some(WorkspaceLimits::default()), ..Default::default() };
+	let more = change(UpdateLimits { max_runs_per_period: Some(None), ..Default::default() });
 	person.update_workspace(id, changed.revision, &more, &key()).await?;
 	for _ in 0..60 {
 		if person.get_work_item(id, second.id.as_str()).await?.holds.is_empty() {
@@ -1972,6 +1976,38 @@ async fn a_workspace_changes(kit: Arc<Kit>) -> Outcome {
 	let held = person.get_work_item(id, second.id.as_str()).await?.holds;
 	ensure!(held.is_empty(), "the holds are {held:?} 30 seconds after the limit rose");
 	office.worker().claim_work_item(id, &second.id, &claim(), &key()).await?;
+	Ok(())
+}
+
+async fn a_patch_changes_the_keys_it_names(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let sent = |body: Value| serde_json::from_value::<UpdateWorkspace>(body);
+	let both = sent(json!({
+		"limits": { "max_depth": 2, "max_children": 3 },
+		"extensions": { "a.example.com/x": { "n": 1 }, "b.example.com/x": 2 },
+	}))?;
+	let first = person.update_workspace(id, office.workspace.revision, &both, &key()).await?;
+	let other = sent(json!({
+		"limits": { "max_children": null, "period_seconds": 3600 },
+		"extensions": { "a.example.com/x": null, "c.example.com/x": 3 },
+	}))?;
+	let now = person.update_workspace(id, first.revision, &other, &key()).await?;
+	let limits = json!({ "max_depth": 2, "period_seconds": 3600 });
+	ensure!(json!(now.limits) == limits, "the limits of the workspace are {}", json!(now.limits));
+	let extensions = json!({ "b.example.com/x": 2, "c.example.com/x": 3 });
+	ensure!(json!(now.extensions) == extensions, "the extensions of the workspace are {}", json!(now.extensions));
+
+	let item = person.create_work_item(id, &office.task(), &key()).await?;
+	let sent = |body: Value| serde_json::from_value::<UpdateWorkItem>(body);
+	let both =
+		sent(json!({ "limits": { "max_depth": 1, "max_attempts": 2 }, "extensions": { "a.example.com/x": 1 } }))?;
+	let item = person.update_work_item(id, &item.id, item.revision, &both, &key()).await?;
+	let other = sent(json!({ "limits": { "max_attempts": null }, "extensions": { "b.example.com/x": 2 } }))?;
+	let now = person.update_work_item(id, &item.id, item.revision, &other, &key()).await?;
+	ensure!(json!(now.limits) == json!({ "max_depth": 1 }), "the limits of the work are {}", json!(now.limits));
+	let extensions = json!({ "a.example.com/x": 1, "b.example.com/x": 2 });
+	ensure!(json!(now.extensions) == extensions, "the extensions of the work are {}", json!(now.extensions));
 	Ok(())
 }
 

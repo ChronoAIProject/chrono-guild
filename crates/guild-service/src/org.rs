@@ -16,6 +16,7 @@ use guild_contract::{
 };
 
 use crate::{
+	app::fits,
 	background::ATTEMPT_MS,
 	cx::{Cx, Pages, Reply, Who},
 	docs::*,
@@ -437,6 +438,7 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut changed = cx.workspace().workspace.clone();
 	let access = wanted.organization_access.filter(|new| Some(*new) != changed.organization_access);
 	let mut fields = take!(wanted into changed, name escalation_contact coordinator limits state extensions);
+	fits(&changed.extensions)?;
 	if access.is_some() {
 		changed.organization_access = access;
 		fields.push("organization_access");

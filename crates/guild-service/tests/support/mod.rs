@@ -34,7 +34,7 @@ use mongodb::{
 	bson::{Document, doc},
 	options::ReadConcern,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{
 	io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt},
 	process::{Child, Command},
@@ -61,6 +61,15 @@ pub fn mongodb_port() -> u16 {
 
 pub fn valkey_port() -> u16 {
 	port_of("GUILD_TEST_VALKEY_PORT", 28201)
+}
+
+/// A change after which these limits hold and no others.
+pub fn exactly(limits: &WorkspaceLimits) -> UpdateWorkspaceLimits {
+	let all = json!(WorkspaceLimits::DEFAULTS);
+	let mut change: serde_json::Map<_, _> =
+		all.as_object().unwrap().keys().map(|key| (key.clone(), json!(null))).collect();
+	change.extend(json!(limits).as_object().unwrap().clone());
+	serde_json::from_value(change.into()).unwrap()
 }
 
 pub fn random() -> String {

@@ -143,7 +143,10 @@ async fn the_holder_of_the_parent_plans_and_only_people_raise_limits() -> Outcom
 	})
 	.await?;
 	assert_eq!(child.status, Status::Backlog);
-	let change = |limits: Limits| UpdateWorkItem { limits: Some(limits), ..Default::default() };
+	let change = |ceilings: Limits| {
+		let limits = exactly(&WorkspaceLimits { ceilings, period_seconds: None }).ceilings;
+		UpdateWorkItem { limits: Some(limits), ..Default::default() }
+	};
 	let update = async |who: &Client, change: UpdateWorkItem| {
 		let now = office.person.get_work_item(id, child.id.as_str()).await.expect("it is there").revision;
 		who.update_work_item(id, &child.id, now, &change, &random()).await

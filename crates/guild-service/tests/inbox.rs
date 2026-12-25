@@ -342,7 +342,7 @@ async fn admins_read_who_changed_access() -> Outcome {
 	let item = office.assign(0).await?;
 	let title = UpdateWorkItem { title: Some("New".into()), ..Default::default() };
 	let item = alice.update_work_item(id, &item.id, item.revision, &title, &random()).await?;
-	let limits = Limits { max_children: Some(3), ..Default::default() };
+	let limits = UpdateLimits { max_children: Some(Some(3)), ..Default::default() };
 	let limits = UpdateWorkItem { limits: Some(limits), ..Default::default() };
 	alice.update_work_item(id, &item.id, item.revision, &limits, &random()).await?;
 
@@ -438,7 +438,7 @@ async fn the_audit_names_what_changed_and_what_was_refused() -> Outcome {
 	let everything = SeekConnection { acknowledged: Sequence::new(999_999).unwrap() };
 	runtime.seek_connection(id, &office.runtime_id, &everything, &random()).await.unwrap_err();
 	let item = office.assign(0).await?;
-	let limits = Limits { max_children: Some(3), ..Default::default() };
+	let limits = UpdateLimits { max_children: Some(Some(3)), ..Default::default() };
 	let limits = UpdateWorkItem { limits: Some(limits), ..Default::default() };
 	alice.update_work_item(id, &item.id, Revision(99), &limits, &random()).await.unwrap_err();
 	let title = UpdateWorkItem { title: Some("New".into()), ..Default::default() };

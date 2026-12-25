@@ -8,6 +8,10 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **You can go back** to `1.0.0-draft.5`, as from draft.7. Nothing that Guild stores has changed.
 
+**What you must change**
+
+- **If you change `limits` or `extensions` with `PATCH`.** A change now touches only the keys that you send. If you left a key out to delete it, send it with null. `limits` with `{}` changes nothing, and before it put every limit back. So two products can keep something in `extensions` of the same resource, and whoever raises one limit does not lose the others. This holds for `updateWorkspace`, `updateDepartment`, `updateProject` and `updateWorkItem`. The same request cannot mean both, so Guild does this for clients of older drafts too. In Rust, these fields have the types `UpdateWorkspaceLimits`, `UpdateLimits` and `UpdateExtensions`, and `into()` makes them from what you had
+
 **New**
 
 - **A person can leave a workspace.** `removeMember` works for oneself with every role, and needs the person signed in, as before. It does the same as a removal by an admin. The last owner still cannot leave. An older Guild answers `forbidden` to everyone below `admin`
@@ -21,7 +25,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 - **The kinds of `AgentOwner` are complete**, like those of `Owner`
 - **Every list in `openapi.json` says whether it can grow.** A complete one has `x-complete` set to true
 - **A refused `review` of a work item without a department names the right field**, `/review/type`. It named one that does not exist
-- **All drafts are served until 28 February 2027.** Before, draft.4 had 31 January, and the later ones had no day. A client only has to change the tag that it depends on
+- **All drafts are served until 28 February 2027.** Before, draft.4 had 31 January, and the later ones had no day. A client changes the tag that it depends on, and does what an entry says under "What you must change"
 
 **Written down for the first time**
 
@@ -30,6 +34,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 - `dataschema` and the `type` of an error are [names and not links](spec/versioning.md#events). The schemas are in `spec/events`
 - [The order of each list](spec/http.md#lists), what `q` finds, and that a cursor counts only for the same list with the same filters
 - [The `subject` of each event](spec/delivery.md#the-event)
+- A key with null in `extensions` counts as absent when something is created
 - A repeat with the same `Idempotency-Key` needs [the same body, byte for byte](spec/http.md#repeat-a-request-safely)
 - [What the coordinator hears](spec/coordination.md#the-coordinator) of goals starts no turn. [What a runtime without `workspace_read` hears](spec/workers.md#connect) of the directory
 - The token of an invitation has 43 characters that are safe in an address. One event is at most 1 MiB

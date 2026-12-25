@@ -355,7 +355,7 @@ async fn departments_and_work_items_have_limits_of_their_own() -> Outcome {
 	assert_eq!((&limits[0].department_id, &limits[0].root_id), (&Some(research.id.clone()), &None));
 
 	// More room counts at once, and the new limit is told of when it is reached.
-	let more = UpdateDepartment { limits: Some(most(Some(3), None)), ..Default::default() };
+	let more = UpdateDepartment { limits: Some(most(Some(3), None).into()), ..Default::default() };
 	alice.update_department(id, &research.id, research.revision, &more, &random()).await?;
 	assert_eq!(holds(&office, &next).await?, []);
 	take(&office, &next).await?;
@@ -369,7 +369,7 @@ async fn departments_and_work_items_have_limits_of_their_own() -> Outcome {
 	take(&office, &office.assign(0).await?).await?;
 	let limits = told(&office).await?;
 	assert_eq!((limits.len(), &limits[2].department_id, &limits[2].root_id), (3, &None, &Some(whole.id.clone())));
-	let more = UpdateWorkItem { limits: Some(most(Some(2), None)), ..Default::default() };
+	let more = UpdateWorkItem { limits: Some(most(Some(2), None).into()), ..Default::default() };
 	let now = read(&office, &whole).await?.revision;
 	alice.update_work_item(id, &whole.id, now, &more, &random()).await?;
 	assert_eq!(holds(&office, &below).await?, []);
@@ -431,7 +431,7 @@ async fn nobody_in_a_workspace_gets_past_the_day_of_the_deployment() -> Outcome 
 	let raise = async |runs, spend, period_seconds| {
 		let limits = WorkspaceLimits { ceilings: most(runs, spend), period_seconds };
 		let revision = office.person.get_workspace(id).await?.revision;
-		let change = UpdateWorkspace { limits: Some(limits), ..Default::default() };
+		let change = UpdateWorkspace { limits: Some(exactly(&limits)), ..Default::default() };
 		office.person.update_workspace(id, revision, &change, &random()).await
 	};
 	for (runs, spend, period, field) in [

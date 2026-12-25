@@ -83,14 +83,69 @@ impl JsonSchema for Sequence {
 	}
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// What a `PATCH` makes of a stored value. Most changes put a new one in its place.
+pub trait Change<T> {
+	fn on(self, old: &T) -> T;
+}
+
+impl<T> Change<T> for T {
+	fn on(self, _: &T) -> T {
+		self
+	}
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct Extensions(pub BTreeMap<String, Value>);
 
 impl Extensions {
+	/// The highest number of keys.
+	pub const MOST: usize = 32;
+
 	pub fn is_empty(&self) -> bool {
 		self.0.is_empty()
 	}
+}
+
+/// A key with null counts as absent, as after an [`UpdateExtensions`].
+impl<'de> Deserialize<'de> for Extensions {
+	fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+		Ok(UpdateExtensions::deserialize(from)?.on(&Self::default()))
+	}
+}
+
+/// A change of some keys. Null removes one, and the others stay.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct UpdateExtensions(pub BTreeMap<String, Option<Value>>);
+
+impl Change<Extensions> for UpdateExtensions {
+	fn on(self, old: &Extensions) -> Extensions {
+		let mut all = old.clone();
+		for (key, value) in self.0 {
+			match value {
+				Some(value) => all.0.insert(key, value),
+				None => all.0.remove(&key),
+			};
+		}
+		all
+	}
+}
+
+impl From<Extensions> for UpdateExtensions {
+	fn from(all: Extensions) -> Self {
+		Self(all.0.into_iter().map(|(key, value)| (key, Some(value))).collect())
+	}
+}
+
+fn extensions(about: &str, most: usize) -> Schema {
+	json_schema!({
+		"type": "object",
+		"description": about,
+		"propertyNames": { "pattern": "^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?/[a-z0-9][a-z0-9._-]{0,62}$" },
+		"maxProperties": most,
+		"additionalProperties": true,
+	})
 }
 
 impl JsonSchema for Extensions {
@@ -99,13 +154,23 @@ impl JsonSchema for Extensions {
 	}
 
 	fn json_schema(_: &mut SchemaGenerator) -> Schema {
-		json_schema!({
-			"type": "object",
-			"description": "Data that belongs to one product. Guild stores and returns it and never acts on it. Keys look like `example.com/name`. At most 16 KiB in total.",
-			"propertyNames": { "pattern": "^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?/[a-z0-9][a-z0-9._-]{0,62}$" },
-			"maxProperties": 32,
-			"additionalProperties": true,
-		})
+		extensions(
+			"Data that belongs to one product. Guild stores and returns it and never acts on it. Keys look like `example.com/name`. At most 16 KiB in total.",
+			Self::MOST,
+		)
+	}
+}
+
+impl JsonSchema for UpdateExtensions {
+	fn schema_name() -> Cow<'static, str> {
+		"UpdateExtensions".into()
+	}
+
+	fn json_schema(_: &mut SchemaGenerator) -> Schema {
+		extensions(
+			"Changes only the keys that are sent, and null removes one. So the data of other products stays. What is stored then has at most 32 keys and 16 KiB in total.",
+			2 * Extensions::MOST,
+		)
 	}
 }
 
@@ -233,71 +298,91 @@ impl From<Usage> for Used {
 	}
 }
 
-/// Ceilings on coordination. The effective value is the lowest of the workspace, the department and
-/// every ancestor work item. A field that is absent adds no ceiling at that level, except on the
-/// workspace, where it takes the default.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct Limits {
+/// Each ceiling once, for the value that is stored and for a change of it.
+macro_rules! ceilings {
+	($($(#[$about:meta])* $name:ident: $number:ty,)*) => {
+		/// Ceilings on coordination. The effective value is the lowest of the workspace, the department and
+		/// every ancestor work item. A field that is absent adds no ceiling at that level, except on the
+		/// workspace, where it takes the default.
+		#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+		#[serde(default)]
+		pub struct Limits {
+			$($(#[$about])* #[serde(skip_serializing_if = "Option::is_none")] pub $name: Option<$number>,)*
+		}
+
+		/// Changes only the ceilings that are sent. Null takes one away at this level, and the workspace then has
+		/// the default.
+		#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+		#[serde(default)]
+		pub struct UpdateLimits {
+			$(
+				$(#[$about])*
+				#[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+				pub $name: Option<Option<$number>>,
+			)*
+		}
+
+		impl Change<Limits> for UpdateLimits {
+			fn on(self, old: &Limits) -> Limits {
+				Limits { $($name: self.$name.unwrap_or(old.$name),)* }
+			}
+		}
+
+		/// Sets the ceilings that are there and leaves the others.
+		impl From<Limits> for UpdateLimits {
+			fn from(new: Limits) -> Self {
+				Self { $($name: new.$name.map(Some),)* }
+			}
+		}
+	};
+}
+
+ceilings! {
 	/// Levels below the root work item.
-	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 10))]
-	pub max_depth: Option<u32>,
+	max_depth: u32,
 	/// Direct children of one work item, open or closed.
-	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 100))]
-	pub max_children: Option<u32>,
+	max_children: u32,
 	/// Every work item below one root, open or closed.
-	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 500))]
-	pub max_descendants: Option<u32>,
+	max_descendants: u32,
 	/// Hand-offs across a root and all its descendants.
-	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 100))]
-	pub max_handoffs: Option<u32>,
+	max_handoffs: u32,
 	/// Messages that agents send across a root, all its descendants and every root that follows from it.
 	/// Those from people do not count.
-	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 2000))]
-	pub max_messages: Option<u32>,
+	max_messages: u32,
 	/// Questions that agents ask across a root, all its descendants and every root that follows from it.
 	/// Those from people do not count.
-	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 500))]
-	pub max_asks: Option<u32>,
+	max_asks: u32,
 	/// Root work items that follow from one first root, directly or through others.
-	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 100))]
-	pub max_follow_ups: Option<u32>,
+	max_follow_ups: u32,
 	/// Times a reviewer may ask for changes on one work item.
-	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 10))]
-	pub max_revisions: Option<u32>,
+	max_revisions: u32,
 	/// Failed, expired or released runs of one work item before a person decides.
-	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 1, max = 20))]
-	pub max_attempts: Option<u32>,
+	max_attempts: u32,
 	/// Times one work item may go back to the queue with no attempt counted. These are a release with
 	/// `counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,
 	/// except a wait for children.
-	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 0, max = 100))]
-	pub max_returns: Option<u32>,
+	max_returns: u32,
 	/// Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.
 	/// After the same time, the originator is told of work that nobody was asked to do, and of work of a
 	/// department that only people could take and nobody did.
-	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 60, max = 604_800))]
-	pub max_unclaimed_seconds: Option<u32>,
+	max_unclaimed_seconds: u32,
 	/// Runs, plus asks put to agents, started in any `period_seconds` window.
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub max_runs_per_period: Option<u32>,
+	max_runs_per_period: u32,
 	/// Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`.
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub max_spend_micros_per_period: Option<u64>,
+	max_spend_micros_per_period: u64,
 	/// Reported spend across a root and all its descendants.
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub max_spend_micros_per_root: Option<u64>,
+	max_spend_micros_per_root: u64,
 }
 
 /// The workspace's ceilings, and the window that its period limits use.
@@ -310,6 +395,34 @@ pub struct WorkspaceLimits {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 60, max = 2_678_400))]
 	pub period_seconds: Option<u32>,
+}
+
+/// Changes only the limits that are sent. Null puts one back to its default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct UpdateWorkspaceLimits {
+	#[serde(flatten)]
+	pub ceilings: UpdateLimits,
+	/// The rolling window for the two period limits.
+	#[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 60, max = 2_678_400))]
+	pub period_seconds: Option<Option<u32>>,
+}
+
+impl Change<WorkspaceLimits> for UpdateWorkspaceLimits {
+	fn on(self, old: &WorkspaceLimits) -> WorkspaceLimits {
+		WorkspaceLimits {
+			ceilings: self.ceilings.on(&old.ceilings),
+			period_seconds: self.period_seconds.unwrap_or(old.period_seconds),
+		}
+	}
+}
+
+/// Sets the limits that are there and leaves the others.
+impl From<WorkspaceLimits> for UpdateWorkspaceLimits {
+	fn from(WorkspaceLimits { ceilings, period_seconds }: WorkspaceLimits) -> Self {
+		Self { ceilings: ceilings.into(), period_seconds: period_seconds.map(Some) }
+	}
 }
 
 impl WorkspaceLimits {
