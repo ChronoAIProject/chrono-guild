@@ -95,6 +95,7 @@
 						"properties": {
 							"note": { "type": "string", "maxLength": 100 },
 							"to": { "type": "string", "pattern": "^to_" },
+							"copies": { "type": "integer", "format": "uint32" },
 							"priority": { "$ref": "#/components/schemas/Priority" },
 							"tags": { "type": "array", "items": { "type": "string" }, "minItems": 0, "maxItems": 9 },
 							"extra": { "type": "object", "additionalProperties": true, "propertyNames": { "maxLength": 9 }, "maxProperties": 9 },
@@ -292,6 +293,20 @@
 				"SendParcel.extra: has a lower `maxLength` now, 8",
 				"SendParcel.color: is required now"
 			]
+		},
+		{
+			"name": "a smaller range that only readers see, and one that the format always had",
+			"change": {
+				"spec/openapi.json": {
+					"components": {
+						"schemas": {
+							"Parcel": { "properties": { "note": { "minLength": 1, "maxLength": 20 } } },
+							"SendParcel": { "properties": { "copies": { "maximum": 4294967295 } } }
+						}
+					}
+				}
+			},
+			"says": []
 		},
 		{
 			"name": "an answer has less, also in a list and in itself",

@@ -16,6 +16,8 @@ CHANGES = "**What you must change**"
 LEAST = ("minLength", "minItems", "minimum")
 MOST = ("maxLength", "maxItems", "maxProperties", "maximum")
 SAME = ("format", "pattern")
+# What a number can be at most, if the contract does not say it.
+HIGHEST = {"uint32": 2**32 - 1}
 # Of these, a new one needs a rule here before the contract can use it.
 KNOWN = {*LEAST, *MOST, *SAME, "type", "enum", "const", "oneOf", "anyOf", "$ref", "items", "properties", "required"}
 KNOWN |= {"additionalProperties", "propertyNames", "title", "description", "default", "$schema", "$id", "$defs"}
@@ -188,11 +190,13 @@ class Comparison:
 	def form(self, place, name, old_root, new_root, old, new, sent):
 		if unknown := new.keys() - KNOWN:
 			sys.exit("%s: teach scripts/check_contract.py what `%s` means" % (place, min(unknown)))
-		for key in LEAST:
-			if key in new and new[key] > old.get(key, 0 if key != "minimum" else float("-inf")):
+		# Whoever reads a value is ready for all that fits the wider range.
+		for key in LEAST if sent else ():
+			if key in new and new[key] > old.get(key, 0 if key != "minimum" else -math.inf):
 				self.found(place, name, "has a higher `%s` now, %s" % (key, new[key]))
-		for key in MOST:
-			if key in new and new[key] < old.get(key, float("inf")):
+		for key in MOST if sent else ():
+			most = HIGHEST.get(old.get("format"), math.inf) if key == "maximum" else math.inf
+			if key in new and new[key] < old.get(key, most):
 				self.found(place, name, "has a lower `%s` now, %s" % (key, new[key]))
 		for key in SAME:
 			if old.get(key) != new.get(key) and not (sent and key not in new):

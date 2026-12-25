@@ -90,7 +90,8 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0,
-          "description": "Blockers that have not completed."
+          "description": "Blockers that have not completed.",
+          "maximum": 4294967295
         }
       },
       "required": [

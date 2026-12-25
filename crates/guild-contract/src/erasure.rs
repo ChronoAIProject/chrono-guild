@@ -40,6 +40,7 @@ pub struct FindPersonRecords {
 	pub limit: Option<u32>,
 	/// `next_cursor` from the page before.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 512))]
 	pub cursor: Option<String>,
 }
 

@@ -286,6 +286,7 @@ pub struct AskQuery {
 	pub state: Option<AskState>,
 	pub work_item_id: Option<WorkItemId>,
 	/// The agent or member the ask is put to.
+	#[schemars(length(max = 64))]
 	pub to_id: Option<String>,
 	/// True for the questions to the coordinator, which belong to no work item. They are left out otherwise.
 	#[serde(skip_serializing_if = "std::ops::Not::not")]

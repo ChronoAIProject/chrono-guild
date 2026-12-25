@@ -432,6 +432,51 @@ fn a_value_that_can_grow_reads_as_unknown() {
 	}
 }
 
+/// v1 can allow more later, and never less.
+#[test]
+fn everything_that_a_caller_sends_has_a_highest_size() {
+	fn look(schema: &Value, root: &Value, place: &str, seen: &mut HashSet<String>) {
+		if let Some(path) = schema["$ref"].as_str() {
+			// NyxID defines this one.
+			if !path.ends_with("/IdentityEvent") && seen.insert(path.to_owned()) {
+				look(root.pointer(&path[1..]).unwrap(), root, path, seen);
+			}
+			return;
+		}
+		if !schema.is_object() {
+			return;
+		}
+		let has = |names: &[&str]| names.iter().any(|name| schema.get(name).is_some());
+		let is = |kind: &str| schema["type"] == kind || schema["type"].as_array().is_some_and(|all| all[0] == kind);
+		let fixed = ["enum", "const", "pattern"];
+		assert!(!is("integer") || has(&["maximum"]), "a number without `maximum`: {place}");
+		assert!(!is("array") || has(&["maxItems"]), "a list without `maxItems`: {place}");
+		let ends =
+			has(&["maxLength"]) || has(&fixed) || schema["format"].as_str().is_some_and(|it| it.starts_with("date"));
+		assert!(!is("string") || ends, "a text without `maxLength`: {place}");
+		for (name, inner) in schema["properties"].as_object().into_iter().flatten() {
+			look(inner, root, &format!("{place}.{name}"), seen);
+		}
+		for name in ["items", "additionalProperties"] {
+			look(&schema[name], root, place, seen);
+		}
+		for choice in ["oneOf", "anyOf"].iter().flat_map(|name| schema[name].as_array().into_iter().flatten()) {
+			look(choice, root, place, seen);
+		}
+	}
+	let document = openapi::document();
+	let mut seen = HashSet::new();
+	for operation in document["paths"].as_object().unwrap().values().flat_map(|path| path.as_object().unwrap().values())
+	{
+		let id = operation["operationId"].as_str().unwrap();
+		for parameter in operation["parameters"].as_array().unwrap() {
+			look(&parameter["schema"], &document, &format!("{id} {}", parameter["name"]), &mut seen);
+		}
+		look(&operation["requestBody"]["content"]["application/json"]["schema"], &document, id, &mut seen);
+	}
+	assert!(seen.len() > 40, "{}", seen.len());
+}
+
 #[test]
 fn an_actor_of_a_known_kind_still_needs_its_id() {
 	let agent = json!({ "type": "agent", "id": "agt_01jz0000000000000000000000" });

@@ -17,7 +17,7 @@ A workspace uses the default for each limit it does not set.
 | `max_attempts` | Failed, expired or released runs of one work item before a person decides. | 3 | 20 |
 | `max_returns` | Times one work item may go back to the queue with no attempt counted. These are a release with `counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended, except a wait for children. | 20 | 100 |
 | `max_unclaimed_seconds` | Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off. After the same time, the originator is told of work that nobody was asked to do, and of work of a department that only people could take and nobody did. | 3600 | 604800 |
-| `max_runs_per_period` | Runs, plus asks put to agents, started in any `period_seconds` window. | 500 | None |
-| `max_spend_micros_per_period` | Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`. | 100000000 | None |
-| `max_spend_micros_per_root` | Reported spend across a root and all its descendants. | 20000000 | None |
+| `max_runs_per_period` | Runs, plus asks put to agents, started in any `period_seconds` window. | 500 | 4294967295 |
+| `max_spend_micros_per_period` | Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`. | 100000000 | 9007199254740991 |
+| `max_spend_micros_per_root` | Reported spend across a root and all its descendants. | 20000000 | 9007199254740991 |
 | `period_seconds` | The rolling window for the two period limits. | 86400 | 2678400 |

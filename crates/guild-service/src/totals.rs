@@ -115,9 +115,9 @@ impl Cx<'_> {
 		}
 		let now = Counted { on: self.today(), department_id: item.and_then(|item| item.department_id.clone()) };
 		self.tally(&now, item, by, used.spend_micros > 0, |day| {
-			day.input = day.input.saturating_add(used.input_tokens);
-			day.output = day.output.saturating_add(used.output_tokens);
-			day.spend = day.spend.saturating_add(used.spend_micros);
+			day.input = plus(day.input, used.input_tokens);
+			day.output = plus(day.output, used.output_tokens);
+			day.spend = plus(day.spend, used.spend_micros);
 		})
 		.await
 	}
@@ -269,9 +269,9 @@ impl TotalDoc {
 			let sum = self.days.entry(0).or_default();
 			sum.runs = sum.runs.saturating_add(amount.runs);
 			sum.unknown = sum.unknown.saturating_add(amount.unknown);
-			sum.input = sum.input.saturating_add(amount.input);
-			sum.output = sum.output.saturating_add(amount.output);
-			sum.spend = sum.spend.saturating_add(amount.spend);
+			sum.input = plus(sum.input, amount.input);
+			sum.output = plus(sum.output, amount.output);
+			sum.spend = plus(sum.spend, amount.spend);
 		}
 		self.spenders = match (self.spenders.take(), other.spenders) {
 			(Some(mut all), Some(more)) => {

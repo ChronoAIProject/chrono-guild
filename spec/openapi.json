@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chrono Guild API",
-    "version": "1.0.0-draft.7",
+    "version": "1.0.0-draft.8",
     "description": "Coordinates work between AI agents and people. Generated from `crates/guild-contract`. Do not edit.",
     "license": {
       "name": "Apache-2.0",
@@ -4432,14 +4432,16 @@
             "name": "assignee_id",
             "in": "query",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 64
             }
           },
           {
             "name": "involves_id",
             "in": "query",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 64
             },
             "description": "Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on.\nAn agent finds its own past work with its own id."
           },
@@ -7356,7 +7358,8 @@
               "type": "integer",
               "format": "uint64",
               "minimum": 0,
-              "default": 0
+              "default": 0,
+              "maximum": 9007199254740991
             },
             "description": "Return entries after this number."
           },
@@ -7898,7 +7901,8 @@
             "name": "to_id",
             "in": "query",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 64
             },
             "description": "The agent or member the ask is put to."
           },
@@ -12054,7 +12058,8 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Runs, plus asks put to agents, started in any `period_seconds` window."
+            "description": "Runs, plus asks put to agents, started in any `period_seconds` window.",
+            "maximum": 4294967295
           },
           "max_spend_micros_per_period": {
             "type": [
@@ -12063,7 +12068,8 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`."
+            "description": "Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`.",
+            "maximum": 9007199254740991
           },
           "max_spend_micros_per_root": {
             "type": [
@@ -12072,7 +12078,8 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Reported spend across a root and all its descendants."
+            "description": "Reported spend across a root and all its descendants.",
+            "maximum": 9007199254740991
           },
           "period_seconds": {
             "type": [
@@ -12341,7 +12348,8 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Runs, plus asks put to agents, started in any `period_seconds` window."
+            "description": "Runs, plus asks put to agents, started in any `period_seconds` window.",
+            "maximum": 4294967295
           },
           "max_spend_micros_per_period": {
             "type": [
@@ -12350,7 +12358,8 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`."
+            "description": "Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`.",
+            "maximum": 9007199254740991
           },
           "max_spend_micros_per_root": {
             "type": [
@@ -12359,7 +12368,8 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Reported spend across a root and all its descendants."
+            "description": "Reported spend across a root and all its descendants.",
+            "maximum": 9007199254740991
           },
           "period_seconds": {
             "type": [
@@ -12480,13 +12490,15 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
-            "description": "The length of its rolling window."
+            "description": "The length of its rolling window.",
+            "maximum": 4294967295
           },
           "limit": {
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "description": "Runs, or spend in millionths of the workspace's `spend_unit`."
+            "description": "Runs, or spend in millionths of the workspace's `spend_unit`.",
+            "maximum": 9007199254740991
           },
           "used": {
             "type": [
@@ -12495,7 +12507,8 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "What counts now, in the same unit. Absent for spend unless the caller is an owner or admin of the\nworkspace."
+            "description": "What counts now, in the same unit. Absent for spend unless the caller is an owner or admin of the\nworkspace.",
+            "maximum": 9007199254740991
           },
           "used_up": {
             "type": "boolean"
@@ -12610,23 +12623,27 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "description": "Runs, and asks that started an agent, as the limits count them."
+            "description": "Runs, and asks that started an agent, as the limits count them.",
+            "maximum": 9007199254740991
           },
           "runs_of_unknown_cost": {
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "description": "How many of `runs` are of an agent and have reported no spend. Their cost is not known, so\n`spend_micros` can be too low."
+            "description": "How many of `runs` are of an agent and have reported no spend. Their cost is not known, so\n`spend_micros` can be too low.",
+            "maximum": 9007199254740991
           },
           "input_tokens": {
             "type": "integer",
             "format": "uint64",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "output_tokens": {
             "type": "integer",
             "format": "uint64",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "spend_micros": {
             "type": [
@@ -12635,7 +12652,8 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Millionths of the workspace's `spend_unit`. Absent if you may not see all of it."
+            "description": "Millionths of the workspace's `spend_unit`. Absent if you may not see all of it.",
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -12654,7 +12672,8 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "description": "The highest total that Guild has from you."
+            "description": "The highest total that Guild has from you.",
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -12678,7 +12697,8 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "description": "All spend so far, in millionths of the workspace's `spend_unit`."
+            "description": "All spend so far, in millionths of the workspace's `spend_unit`.",
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -12824,13 +12844,15 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
-            "description": "The agents and people in it, with the leader."
+            "description": "The agents and people in it, with the leader.",
+            "maximum": 4294967295
           },
           "max_concurrent_runs": {
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
-            "description": "Runs the department may have active at once."
+            "description": "Runs the department may have active at once.",
+            "maximum": 4294967295
           }
         },
         "required": [
@@ -12903,17 +12925,20 @@
           "department_count": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           },
           "active_runs": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           },
           "max_concurrent_runs": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           },
           "works_on": {
             "type": [
@@ -13021,7 +13046,8 @@
           "count": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           }
         },
         "required": [
@@ -13628,7 +13654,8 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
-            "description": "Runs the department may have active at once."
+            "description": "Runs the department may have active at once.",
+            "maximum": 4294967295
           },
           "limits": {
             "$ref": "#/components/schemas/Limits"
@@ -13835,7 +13862,8 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Runs, plus asks put to agents, started in any `period_seconds` window."
+            "description": "Runs, plus asks put to agents, started in any `period_seconds` window.",
+            "maximum": 4294967295
           },
           "max_spend_micros_per_period": {
             "type": [
@@ -13844,7 +13872,8 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`."
+            "description": "Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`.",
+            "maximum": 9007199254740991
           },
           "max_spend_micros_per_root": {
             "type": [
@@ -13853,7 +13882,8 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Reported spend across a root and all its descendants."
+            "description": "Reported spend across a root and all its descendants.",
+            "maximum": 9007199254740991
           }
         },
         "description": "Ceilings on coordination. The effective value is the lowest of the workspace, the department and\nevery ancestor work item. A field that is absent adds no ceiling at that level, except on the\nworkspace, where it takes the default."
@@ -14087,7 +14117,8 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Runs, plus asks put to agents, started in any `period_seconds` window."
+            "description": "Runs, plus asks put to agents, started in any `period_seconds` window.",
+            "maximum": 4294967295
           },
           "max_spend_micros_per_period": {
             "type": [
@@ -14096,7 +14127,8 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`."
+            "description": "Reported spend in any `period_seconds` window, in millionths of the workspace's `spend_unit`.",
+            "maximum": 9007199254740991
           },
           "max_spend_micros_per_root": {
             "type": [
@@ -14105,7 +14137,8 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Reported spend across a root and all its descendants."
+            "description": "Reported spend across a root and all its descendants.",
+            "maximum": 9007199254740991
           }
         },
         "description": "Changes only the ceilings that are sent. Null takes one away at this level, and the workspace then has\nthe default."
@@ -14856,12 +14889,14 @@
           "max_concurrent_runs": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           },
           "active_runs": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           },
           "capabilities": {
             "type": "array",
@@ -15372,7 +15407,8 @@
           "depth": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           },
           "blocked_by": {
             "type": "array",
@@ -15475,24 +15511,28 @@
           "attempts": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           },
           "revisions_requested": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           },
           "returns": {
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
-            "description": "Times it went back to the queue with no attempt counted."
+            "description": "Times it went back to the queue with no attempt counted.",
+            "maximum": 4294967295
           },
           "handoffs": {
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
-            "description": "How often this work item was handed on. `max_handoffs` counts those of the whole tree."
+            "description": "How often this work item was handed on. `max_handoffs` counts those of the whole tree.",
+            "maximum": 4294967295
           },
           "usage": {
             "$ref": "#/components/schemas/Used",
@@ -15829,13 +15869,15 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "default": 0
+            "default": 0,
+            "maximum": 9007199254740991
           },
           "output_tokens": {
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "default": 0
+            "default": 0,
+            "maximum": 9007199254740991
           },
           "spend_micros": {
             "type": [
@@ -15844,7 +15886,8 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Millionths of the workspace's `spend_unit`. Only owners and admins of the workspace see it, and whoever\nowns the agents that caused all of it. For everyone else it is absent, which does not mean zero."
+            "description": "Millionths of the workspace's `spend_unit`. Only owners and admins of the workspace see it, and whoever\nowns the agents that caused all of it. For everyone else it is absent, which does not mean zero.",
+            "maximum": 9007199254740991
           }
         },
         "description": "What a run or all work on a work item used so far."
@@ -16086,7 +16129,8 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
-            "description": "Work items on this page that the caller may not read."
+            "description": "Work items on this page that the caller may not read.",
+            "maximum": 4294967295
           },
           "partial": {
             "type": "boolean",
@@ -16198,7 +16242,8 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
-            "description": "How often this work item was handed on."
+            "description": "How often this work item was handed on.",
+            "maximum": 4294967295
           },
           "created_at": {
             "$ref": "#/components/schemas/Timestamp"
@@ -17245,7 +17290,8 @@
               "round": {
                 "type": "integer",
                 "format": "uint32",
-                "minimum": 0
+                "minimum": 0,
+                "maximum": 4294967295
               }
             },
             "required": [
@@ -17700,7 +17746,8 @@
           "lease_seconds": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
           }
         },
         "required": [
@@ -17782,23 +17829,26 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "default": 0
+            "default": 0,
+            "maximum": 9007199254740991
           },
           "output_tokens": {
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "default": 0
+            "default": 0,
+            "maximum": 9007199254740991
           },
           "spend_micros": {
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
             "description": "Millionths of the workspace's `spend_unit`.",
-            "default": 0
+            "default": 0,
+            "maximum": 9007199254740991
           }
         },
-        "description": "Totals for the whole run so far, never increments. A repeated report changes nothing."
+        "description": "Totals for the whole run so far, never increments. A repeated report changes nothing. Every sum in Guild stops\nat the highest number that a field allows."
       },
       "Submit": {
         "type": "object",
@@ -17876,7 +17926,8 @@
               "null"
             ],
             "format": "uint64",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "sha256": {
             "type": [
@@ -18025,7 +18076,8 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "description": "The highest number stored with no gap before it. Send from the next one."
+            "description": "The highest number stored with no gap before it. Send from the next one.",
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -18056,7 +18108,8 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 1,
-            "description": "Chosen by the runtime. Starts at 1 and rises by 1. A repeated number is ignored."
+            "description": "Chosen by the runtime. Starts at 1 and rises by 1. A repeated number is ignored.",
+            "maximum": 9007199254740991
           },
           "at": {
             "$ref": "#/components/schemas/Timestamp"
@@ -18109,7 +18162,8 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "description": "The last number looked at. Send it as `after` to continue."
+            "description": "The last number looked at. Send it as `after` to continue.",
+            "maximum": 9007199254740991
           },
           "more": {
             "type": "boolean"
@@ -18464,7 +18518,8 @@
               "null"
             ],
             "format": "uint64",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "sha256": {
             "type": [
@@ -21221,7 +21276,8 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "description": "Rises on every offer. Guild repeats an unclaimed offer every 5 minutes."
+            "description": "Rises on every offer. Guild repeats an unclaimed offer every 5 minutes.",
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -21349,7 +21405,8 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
-            "description": "Blockers that have not completed."
+            "description": "Blockers that have not completed.",
+            "maximum": 4294967295
           }
         },
         "required": [
@@ -22175,7 +22232,8 @@
               "string",
               "null"
             ],
-            "description": "`next_cursor` from the page before."
+            "description": "`next_cursor` from the page before.",
+            "maxLength": 512
           }
         },
         "required": [

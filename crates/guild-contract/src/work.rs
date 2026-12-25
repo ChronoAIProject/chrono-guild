@@ -278,9 +278,11 @@ pub struct WorkItemQuery {
 	pub project_id: Option<ProjectId>,
 	pub parent_id: Option<WorkItemId>,
 	pub root_id: Option<WorkItemId>,
+	#[schemars(length(max = 64))]
 	pub assignee_id: Option<String>,
 	/// Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on.
 	/// An agent finds its own past work with its own id.
+	#[schemars(length(max = 64))]
 	pub involves_id: Option<String>,
 	/// Only work items with exactly this label. It combines with the other filters. Right after an update of Guild
 	/// it can answer `unavailable`, because it never gives a list that may lack work.

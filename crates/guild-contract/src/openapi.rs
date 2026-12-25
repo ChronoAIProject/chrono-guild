@@ -3,6 +3,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
 	CONTRACT_VERSION, PRODUCT_NAME,
+	common::HIGHEST,
 	error::{ErrorCode, Problem},
 	ids::StreamId,
 	operation::*,
@@ -15,15 +16,16 @@ pub fn document() -> Value {
 		SchemaSettings::draft2020_12().with(|s| s.definitions_path = "/components/schemas".into()).into_generator();
 	let problem = generator.subschema_for::<Problem>();
 
-	let mut paths = Map::new();
+	let mut paths = json!({});
 	for operation in OPERATIONS {
 		let method = format!("{:?}", operation.method).to_lowercase();
-		let path = paths.entry(operation.path).or_insert_with(|| json!({}));
-		path[method] = describe(operation, &mut generator);
+		paths[operation.path][method] = describe(operation, &mut generator);
 	}
+	name_highest(&mut paths);
 
 	let mut schemas = generator.take_definitions(true);
 	mark_lists(&mut schemas);
+	schemas.values_mut().for_each(name_highest);
 	let mut tags: Vec<&str> = OPERATIONS.iter().map(|o| o.tag).collect();
 	let mut seen = std::collections::HashSet::new();
 	tags.retain(|tag| seen.insert(*tag));
@@ -65,6 +67,25 @@ pub fn document() -> Value {
 			},
 		},
 	})
+}
+
+/// Gives each number without a highest value the one that its readers can hold.
+pub(crate) fn name_highest(schema: &mut Value) {
+	let highest = match schema["format"].as_str() {
+		Some("uint64") => Some(HIGHEST),
+		Some("uint32") => Some(u32::MAX.into()),
+		_ => None,
+	};
+	match schema {
+		Value::Object(fields) => {
+			if let Some(highest) = highest {
+				fields.entry("maximum").or_insert(json!(highest));
+			}
+			fields.values_mut().for_each(name_highest);
+		}
+		Value::Array(all) => all.iter_mut().for_each(name_highest),
+		_ => {}
+	}
 }
 
 /// Says at each list of values or kinds whether v1 can add to it, because a reader must be ready for that.
@@ -207,7 +228,7 @@ fn header_parameters(operation: &Operation) -> Vec<Value> {
 			"Fencing-Token",
 			true,
 			"The run's `fence`.",
-			json!({ "type": "integer", "minimum": 1, "maximum": 9_007_199_254_740_991_u64 }),
+			json!({ "type": "integer", "minimum": 1, "maximum": HIGHEST }),
 		));
 	}
 	if operation.unstored.is_some() {

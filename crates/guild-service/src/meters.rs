@@ -187,7 +187,7 @@ pub async fn get_period_use(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 				department_id: scope.department_id.clone(),
 				period_seconds: u32::try_from(period / 1000).unwrap_or(u32::MAX),
 				limit: most,
-				used: (sees_spend || matches!(kind, Kind::Runs)).then_some(used),
+				used: (sees_spend || matches!(kind, Kind::Runs)).then_some(used.min(HIGHEST)),
 				used_up: stop.is_some(),
 				next_room_at: meter.next_room_at(kind, now, period).and_then(moment),
 				resets_at: stop.as_ref().and_then(UsedUp::resets_at),

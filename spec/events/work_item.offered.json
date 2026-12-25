@@ -85,7 +85,8 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "Rises on every offer. Guild repeats an unclaimed offer every 5 minutes."
+          "description": "Rises on every offer. Guild repeats an unclaimed offer every 5 minutes.",
+          "maximum": 9007199254740991
         }
       },
       "required": [

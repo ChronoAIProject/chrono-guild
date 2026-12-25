@@ -1,6 +1,9 @@
 //! Claude Code without a screen. It reads and writes one JSON message on each line.
 
-use guild_client::contract::{common::Usage, work::LogKind};
+use guild_client::contract::{
+	common::{Usage, plus},
+	work::LogKind,
+};
 use serde_json::{Value, json};
 use tokio::{
 	io::{AsyncWriteExt, BufReader, Lines},
@@ -108,10 +111,10 @@ impl Heard {
 			Some("assistant" | "user") => parts(message).filter_map(line).collect(),
 			Some("result") => {
 				let usage = &message["usage"];
-				let count = |names: &[&str]| names.iter().filter_map(|name| usage[name].as_u64()).sum::<u64>();
-				self.used.input_tokens +=
-					count(&["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]);
-				self.used.output_tokens += count(&["output_tokens"]);
+				let count = |names: &[&str]| names.iter().filter_map(|name| usage[name].as_u64()).fold(0, plus);
+				let input = count(&["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]);
+				self.used.input_tokens = plus(self.used.input_tokens, input);
+				self.used.output_tokens = plus(self.used.output_tokens, count(&["output_tokens"]));
 				// This one is already the sum over all turns of the process.
 				let spent = message["total_cost_usd"].as_f64().unwrap_or_default();
 				self.used.spend_micros = (spent * 1e6).round() as u64;

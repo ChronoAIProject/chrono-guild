@@ -174,9 +174,9 @@ impl Cx<'_> {
 		no_spend_from_holder(ask.ask.spend_reporter.is_some(), usage.as_ref())?;
 		let Some(usage) = usage else { return Ok(()) };
 		let total = &mut doc.item.usage;
-		total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
-		total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
-		doc.item.spend = doc.item.spend.saturating_add(usage.spend_micros);
+		total.input_tokens = plus(total.input_tokens, usage.input_tokens);
+		total.output_tokens = plus(total.output_tokens, usage.output_tokens);
+		doc.item.spend = plus(doc.item.spend, usage.spend_micros);
 		doc.note_spender(&ask.ask.to);
 		self.count_use(Some(&doc.item), &ask.ask.to, usage, &mut ask.counted).await?;
 		// A run on this work item goes on. Queued work under the root waits.

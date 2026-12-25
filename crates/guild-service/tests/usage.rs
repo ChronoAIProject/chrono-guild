@@ -365,6 +365,35 @@ async fn answers_count_too_and_a_question_to_the_coordinator_is_in_no_root() -> 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn no_number_grows_beyond_what_every_reader_can_hold() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let Place { office, root, runs, .. } = place(&guild).await?;
+	let (id, alice, worker) = (&office.workspace.id, &office.person, office.worker(1));
+	let refused = report(&worker, &runs[0], used(1, HIGHEST + 1, 0)).await.unwrap_err();
+	assert!(refused.to_string().starts_with("invalid_request (400): /usage"), "{refused}");
+	let asked = CreateAsk {
+		to: Party::Agent(office.agents[0].id.clone()),
+		text: "Why?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+	};
+	let answered = async || {
+		let ask = alice.create_ask(id, &root.id, &asked, &random()).await?.id;
+		let answer = AnswerAsk { answer: Answer::Question { text: "So".into() }, usage: used(2, 1, 0) };
+		office.worker(0).answer_ask(id, &ask, &answer, &random()).await?;
+		let usage = alice.get_work_item(id, root.id.as_str()).await?.usage;
+		Outcome::Ok((usage.input_tokens, usage.output_tokens))
+	};
+	assert_eq!(answered().await?, (2, 1));
+	assert_eq!(report(&worker, &runs[0], used(HIGHEST, 7, 0)).await?.usage.input_tokens, HIGHEST);
+	assert_eq!(alice.get_work_item(id, root.id.as_str()).await?.usage.input_tokens, HIGHEST);
+	assert_eq!(answered().await?, (HIGHEST, 9));
+	let row = rows(alice, id, by(UsageBy::Workspace)).await?[id.as_str()];
+	assert_eq!((row.2, row.3), (HIGHEST, 9));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn days_are_added_up_over_months_and_old_ones_go() -> Outcome {
 	let guild = Guild::start(1).await?;
 	let Place { office, bob, root, runs, .. } = place(&guild).await?;

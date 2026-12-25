@@ -1061,7 +1061,7 @@ impl Cx<'_> {
 		let item = &mut doc.item;
 		let add = |total: &mut u64, old: &mut u64, new: u64| {
 			let more = new.saturating_sub(*old);
-			*total = total.saturating_add(more);
+			*total = plus(*total, more);
 			*old = new.max(*old);
 			more
 		};

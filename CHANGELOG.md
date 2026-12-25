@@ -4,13 +4,15 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
-## Unreleased
+## 1.0.0-draft.8
 
 **You can go back** to `1.0.0-draft.5`, as from draft.7. The form of what Guild stores has not changed. An older version tells a stream that is more than 30 days behind to [read again](spec/delivery.md#deleted-events), where old progress is gone.
 
 **What you must change**
 
 - **If you change `limits` or `extensions` with `PATCH`.** A change now touches only the keys that you send. If you left a key out to delete it, send it with null. `limits` with `{}` changes nothing, and before it put every limit back. So two products can keep something in `extensions` of the same resource, and whoever raises one limit does not lose the others. This holds for `updateWorkspace`, `updateDepartment`, `updateProject` and `updateWorkItem`. The same request cannot mean both, so Guild does this for clients of older drafts too. In Rust, these fields have the types `UpdateWorkspaceLimits`, `UpdateLimits` and `UpdateExtensions`, and `into()` makes them from what you had
+- **If you send very large numbers.** Every number now has a highest value in the contract, and Guild refuses more with `invalid_request`. It is 9007199254740991, which every reader of JSON keeps exactly. This holds for `input_tokens`, `output_tokens` and `spend_micros` of a report, `max_spend_micros_per_period` and `max_spend_micros_per_root` of the limits, `size_bytes` of an artifact, and `number` and `after` of a log. Sums stop at the same number
+- **If you filter by an id.** `assignee_id`, `involves_id` and `to_id` have at most 64 characters, and `cursor` of `findPersonRecords` has at most 512. No id and no cursor of Guild is longer
 
 **New**
 

@@ -33,6 +33,7 @@ pub fn files() -> BTreeMap<String, String> {
 		schema["$id"] = json!(format!("{SCHEMA_BASE}/{}.json", event.name));
 		let mut parts = generator.take_definitions(true);
 		openapi::mark_lists(&mut parts);
+		parts.values_mut().for_each(openapi::name_highest);
 		schema["$defs"] = Value::Object(parts);
 		files.insert(format!("events/{}.json", event.name), pretty(&schema));
 	}
@@ -100,15 +101,15 @@ fn people() -> String {
 }
 
 fn limits() -> String {
-	let schema = schemars::schema_for!(WorkspaceLimits).to_value();
+	let mut schema = schemars::schema_for!(WorkspaceLimits).to_value();
+	openapi::name_highest(&mut schema);
 	let defaults = serde_json::to_value(WorkspaceLimits::DEFAULTS).expect("limits serialize");
 	let mut text = format!(
 		"{NOTICE}\n\n# Coordination limits\n\nA workspace uses the default for each limit it does not set.\n\n| Limit | What it counts | Default | Highest |\n| --- | --- | --- | --- |\n"
 	);
 	for (name, field) in schema["properties"].as_object().expect("limits has fields") {
 		let about = field["description"].as_str().expect("every limit is described").replace('\n', " ");
-		let highest = field.get("maximum").map_or_else(|| "None".into(), Value::to_string);
-		writeln!(text, "| `{name}` | {about} | {} | {highest} |", defaults[name]).unwrap();
+		writeln!(text, "| `{name}` | {about} | {} | {} |", defaults[name], field["maximum"]).unwrap();
 	}
 	text
 }

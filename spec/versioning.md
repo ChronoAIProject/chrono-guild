@@ -1,6 +1,6 @@
 # Versioning
 
-The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.7`, is in `openapi.json`.
+The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.8`, is in `openapi.json`.
 
 ## What you can rely on
 
@@ -88,7 +88,7 @@ Until `1.0.0-draft.7`, the kinds of actor and the review policies were complete 
 - Removing or renaming anything
 - Making an optional request field required
 - Leaving out a field of an answer that was always there
-- A narrower type, range or size
+- A narrower type, or a narrower range or size of something that a caller sends
 - A different meaning for an existing value
 - A new way to start an agent
 - A weaker delivery, ordering or fencing guarantee

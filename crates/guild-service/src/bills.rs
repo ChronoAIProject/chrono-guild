@@ -101,7 +101,7 @@ impl Cx<'_> {
 		counted: &mut Option<Counted>,
 	) -> Result<(), Fault> {
 		if let Some(doc) = &mut doc {
-			doc.item.spend = doc.item.spend.saturating_add(more);
+			doc.item.spend = plus(doc.item.spend, more);
 			doc.note_spender(by);
 		}
 		let item = doc.map(|doc| &*doc.item);
@@ -130,7 +130,7 @@ pub async fn report_spend(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			if news != (0, false) {
 				let by = Party::Agent(run.bills[n].agent.clone());
 				let mut doc = cx.item(&run.run.work_item_id).await?;
-				run.run.spend = run.run.spend.saturating_add(news.0);
+				run.run.spend = plus(run.run.spend, news.0);
 				run.run.spend_source = SpendSource::Reporter;
 				cx.add_spend(Some(&mut doc), &by, news, &mut run.counted).await?;
 				cx.tx.put(&run).await?;

@@ -20,12 +20,20 @@ impl JsonSchema for Timestamp {
 	}
 }
 
+/// The highest number in the contract. Every reader of JSON keeps it exactly, also one that has only doubles.
+pub const HIGHEST: u64 = 9_007_199_254_740_991;
+
+/// Stops at [`HIGHEST`].
+pub fn plus(one: u64, other: u64) -> u64 {
+	one.saturating_add(other).min(HIGHEST)
+}
+
 macro_rules! counters {
 	($($name:ident $doc:literal;)*) => {$(
 		#[doc = $doc]
 		#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 		#[serde(transparent)]
-		pub struct $name(#[schemars(range(min = 1, max = 9_007_199_254_740_991_u64))] pub u64);
+		pub struct $name(#[schemars(range(min = 1, max = HIGHEST))] pub u64);
 	)*};
 }
 
@@ -269,7 +277,8 @@ pub struct NewArtifact {
 	pub extensions: Extensions,
 }
 
-/// Totals for the whole run so far, never increments. A repeated report changes nothing.
+/// Totals for the whole run so far, never increments. A repeated report changes nothing. Every sum in Guild stops
+/// at the highest number that a field allows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Usage {
