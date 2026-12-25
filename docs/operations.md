@@ -219,7 +219,7 @@ A backup from before step 2 does not know this erasure, so `guild erasures apply
 
 ## When Valkey is slow, down or empty
 
-A command may take 100 ms, and a rate limit check 50 ms. After 5 failures in 10 seconds, the replica stops calling Valkey and tries once every 2 seconds until it answers. It also makes a new connection, because an old one can go silent while Valkey is well. Each use then has a fallback.
+A command may take 100 ms, and a rate limit check 50 ms. After 5 failures in 10 seconds, the replica stops calling Valkey and tries once every 2 seconds until it answers. Rate limit checks have such a pause of their own. So late checks do not hold up wake-ups, and the other way round. The replica also makes a new connection, because an old one can go silent while Valkey is well. Each use then has a fallback.
 
 | Use | Fallback | What people notice |
 | --- | --- | --- |
@@ -254,10 +254,10 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_requests_total`, by operation and status, and `guild_request_seconds`, by operation | Traffic, failures and speed. Status 429 counts the refusals of the rate limit |
 | `guild_queue_seconds` | How long callers wait until the replica has room for them. [Connections to MongoDB](deployment.md#connections-to-mongodb) says what to do when it rises |
 | `guild_unstored_heartbeats_total` | Heartbeats that were confirmed while MongoDB was away |
-| `guild_valkey_up` | Whether this replica is using Valkey |
+| `guild_valkey_up` | Whether this replica is using Valkey. Late rate limit checks alone do not change it |
 | `guild_valkey_errors_total` | Calls to Valkey that failed |
 | `guild_limited_total`, by limit | Which limit on requests, open streams, wrong agent keys, wrong sign-ins on the web board or [open questions to NyxID](deployment.md#limits) refuses how often |
-| `guild_valkey_fallback_total`, by use | How often a rate limit was checked without Valkey |
+| `guild_valkey_fallback_total`, by use | How often a rate limit was checked without Valkey. If it keeps rising while `guild_valkey_up` is 1, the replica has too little processor time or the way to Valkey takes too long |
 | `guild_cache_requests_total`, by cache and result | Hits and misses of remembered sign-ins |
 | `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer |
 | `guild_membership_questions_total`, by result | Questions about who belongs to an organization. `unapproved` means that NyxID does not allow them to Guild's client |

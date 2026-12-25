@@ -2,20 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use guild_valkey::{SHARDS, Settings, Shards, Signal, Valkey, shard_of};
+use guild_valkey::{SHARDS, Shards, Signal, shard_of};
+use support::{connect, environment};
 
-fn connect(environment: &str) -> Valkey {
-	let authority = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/dev-tls/ca.crt");
-	let port = std::env::var("GUILD_TEST_VALKEY_PORT").unwrap_or_else(|_| "28201".into());
-	let settings = Settings {
-		address: format!("rediss://localhost:{port}"),
-		user: Some("guild".into()),
-		password: Some("development".into()),
-		authority: Some(std::fs::read_to_string(authority).unwrap()),
-		environment: environment.into(),
-	};
-	Valkey::new(settings).unwrap()
-}
+#[allow(dead_code)]
+mod support;
 
 fn count(shards: &Shards) -> usize {
 	shards.held().expect("Valkey is up").len()
@@ -23,7 +14,7 @@ fn count(shards: &Shards) -> usize {
 
 #[tokio::test]
 async fn replicas_split_the_shards_and_take_over() {
-	let environment = format!("test-{}-{:?}", std::process::id(), std::time::SystemTime::now());
+	let environment = environment();
 	let valkey = connect(&environment);
 	let mut signals = valkey.listen();
 	assert!(matches!(signals.recv().await, Some(Signal::Connected)));

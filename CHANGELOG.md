@@ -14,6 +14,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - **An erased person stays out until an admin adds them again.** This is about workspaces of an organization that are open to everyone in it. A keyed hash remembers it, for each erasure from this version on. [Decision 8](docs/decisions/0008-erase-a-person.md) says what it is and how long it stays. While the erasure runs, nobody can add the person. Start no erasure while you update
 - With `GUILD_VALKEY_COPIES` above 0, no run of a [stopped workspace](spec/security.md#stop-a-workspace) goes on while MongoDB is away
 - **A replica uses a new data key only after most members of the MongoDB replica set have it.** So a change of the primary cannot take away a key that something was already sealed with. The same holds for what `guild keys` says about keys that can go
+- **Late rate limit checks no longer hold up wake-ups.** Before, a replica that got the answers to 5 checks too late stopped using Valkey for 2 seconds, and events could arrive seconds later. The checks now have a pause of their own. `guild_valkey_up` stays 1 in that case, and `guild_valkey_fallback_total` rises
 - If `GUILD_ADDRESS_POSITION` is set, one address may bring only some sign-ins to the web board that NyxID does not accept. They have the same numbers as wrong agent keys
 
 **For whoever runs `guild-runner`**

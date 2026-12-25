@@ -88,7 +88,7 @@ impl Limiter {
 			call.key(valkey.key(count.name, &digest(count.of), ""));
 			call.arg(count.rate.every_micros()).arg(count.rate.burst.max(1));
 		}
-		match valkey.ask(LIMIT, async |c| call.invoke_async::<(usize, u64)>(c).await).await {
+		match valkey.ask_count(LIMIT, async |c| call.invoke_async::<(usize, u64)>(c).await).await {
 			Ok((0, _)) => Ok(()),
 			Ok((which, wait)) => Err(Full { which: which - 1, wait: Duration::from_micros(wait) }),
 			Err(_) => {

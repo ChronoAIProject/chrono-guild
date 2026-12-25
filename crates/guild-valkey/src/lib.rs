@@ -59,6 +59,9 @@ struct Inner {
 	renewing: AtomicBool,
 	prefix: String,
 	breaker: Breaker,
+	/// For the counts of requests alone. They get the least time, and one that is late must not stop the signals.
+	/// Nor does a late signal stop the counts.
+	counting: Breaker,
 	/// Rises when the server may have lost something: after an outage and after a lost connection.
 	epoch: AtomicU64,
 	hears: AtomicBool,
@@ -67,6 +70,12 @@ struct Inner {
 /// It does not answer, or this replica has stopped asking for a moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Down;
+
+enum Turned {
+	Closed,
+	/// With the reason.
+	Opened(String),
+}
 
 pub enum Signal {
 	/// Something was stored in this workspace.
@@ -110,20 +119,20 @@ impl Valkey {
 		let connection = ConnectionManager::new_lazy_with_config(client.clone(), config.clone());
 		let connection = Mutex::new(connection.map_err(|_| "the Valkey settings are not valid")?);
 		let prefix = format!("guild:{}:v1", settings.environment);
-		let (breaker, renewing) = (Breaker::default(), AtomicBool::new(false));
 		Ok(Self(Arc::new(Inner {
 			client,
 			config,
 			connection,
-			renewing,
+			renewing: AtomicBool::new(false),
 			prefix,
-			breaker,
+			breaker: Breaker::default(),
+			counting: Breaker::default(),
 			epoch: AtomicU64::new(0),
 			hears: AtomicBool::new(false),
 		})))
 	}
 
-	/// Whether the last calls worked. A replica that never asked says yes.
+	/// Whether the last calls worked, apart from counts. A replica that never asked says yes.
 	pub fn is_up(&self) -> bool {
 		self.0.breaker.is_closed()
 	}
@@ -171,7 +180,7 @@ impl Valkey {
 		self.0.hears.load(Ordering::Relaxed)
 	}
 
-	/// A connection can go silent while the server is well, and the library waits for it. So the breaker
+	/// A connection can go silent while the server is well, and the library waits for it. So a breaker that opens
 	/// asks for a new one, which replaces the old one once it answers.
 	fn renew_connection(&self) {
 		if self.0.renewing.swap(true, Ordering::Relaxed) {
@@ -179,8 +188,10 @@ impl Valkey {
 		}
 		let valkey = Arc::downgrade(&self.0);
 		tokio::spawn(async move {
+			let mut renewed = false;
 			while let Some(inner) = valkey.upgrade() {
-				if inner.breaker.is_closed() {
+				// Counts can stay late on a good connection, and then another one does not help them.
+				if renewed && inner.breaker.is_closed() {
 					inner.renewing.store(false, Ordering::Relaxed);
 					// It may have opened again just before that.
 					if inner.breaker.is_closed() || inner.renewing.swap(true, Ordering::Relaxed) {
@@ -190,6 +201,7 @@ impl Valkey {
 				let new = ConnectionManager::new_with_config(inner.client.clone(), inner.config.clone());
 				if let Ok(Ok(new)) = tokio::time::timeout(Duration::from_secs(4), new).await {
 					*inner.connection.lock().expect("no holder panics") = new;
+					renewed = true;
 				}
 				drop(inner);
 				tokio::time::sleep(Duration::from_secs(3)).await;
@@ -202,30 +214,62 @@ impl Valkey {
 		limit: Duration,
 		call: impl AsyncFnOnce(&mut ConnectionManager) -> RedisResult<T>,
 	) -> Result<T, Down> {
-		if !self.0.breaker.may_call() {
-			return Err(Down);
+		let (answer, turned) = self.try_ask(&self.0.breaker, limit, call).await;
+		match turned {
+			Some(Turned::Closed) => {
+				metrics::gauge!("guild_valkey_up").set(1);
+				tracing::info!("Valkey answers again");
+			}
+			Some(Turned::Opened(why)) => {
+				metrics::gauge!("guild_valkey_up").set(0);
+				self.0.epoch.fetch_add(1, Ordering::Relaxed);
+				tracing::warn!(why, "Valkey does not answer, so each use falls back");
+			}
+			None => {}
+		}
+		answer
+	}
+
+	/// For the counts of requests.
+	async fn ask_count<T: FromRedisValue>(
+		&self,
+		limit: Duration,
+		call: impl AsyncFnOnce(&mut ConnectionManager) -> RedisResult<T>,
+	) -> Result<T, Down> {
+		let (answer, turned) = self.try_ask(&self.0.counting, limit, call).await;
+		match turned {
+			Some(Turned::Closed) => tracing::info!("Valkey counts requests in time again"),
+			// If the server lost something, the other calls and the lost connection show it.
+			Some(Turned::Opened(why)) => {
+				tracing::warn!(why, "Valkey does not count requests in time, so this replica counts them alone");
+			}
+			None => {}
+		}
+		answer
+	}
+
+	/// Says also whether this call opened or closed the breaker.
+	async fn try_ask<T: FromRedisValue>(
+		&self,
+		breaker: &Breaker,
+		limit: Duration,
+		call: impl AsyncFnOnce(&mut ConnectionManager) -> RedisResult<T>,
+	) -> (Result<T, Down>, Option<Turned>) {
+		if !breaker.may_call() {
+			return (Err(Down), None);
 		}
 		let mut connection = self.0.connection.lock().expect("no holder panics").clone();
-		let answer = tokio::time::timeout(limit, call(&mut connection)).await;
-		let why = match answer {
-			Ok(Ok(value)) => {
-				if self.0.breaker.worked() {
-					metrics::gauge!("guild_valkey_up").set(1);
-					tracing::info!("Valkey answers again");
-				}
-				return Ok(value);
-			}
+		let why = match tokio::time::timeout(limit, call(&mut connection)).await {
+			Ok(Ok(value)) => return (Ok(value), breaker.worked().then_some(Turned::Closed)),
 			Ok(Err(error)) => format!("{:?}", error.kind()),
 			Err(_) => "timeout".into(),
 		};
 		metrics::counter!("guild_valkey_errors_total").increment(1);
-		if self.0.breaker.failed() {
-			metrics::gauge!("guild_valkey_up").set(0);
-			self.0.epoch.fetch_add(1, Ordering::Relaxed);
-			tracing::warn!(why, "Valkey does not answer, so each use falls back");
+		let opened = breaker.failed();
+		if opened {
 			self.renew_connection();
 		}
-		Err(Down)
+		(Err(Down), opened.then_some(Turned::Opened(why)))
 	}
 
 	/// Sends every signal to the receiver until it is dropped, and connects again after each loss.
