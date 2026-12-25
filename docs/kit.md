@@ -108,6 +108,16 @@ agent.during(&held).create_work_item(&workspace_id, &child, &other_key).await?;
 agent.submit_run(&held, &submission, &last_key).await?;
 ```
 
+After a restart, ask once for the work of all your agents. An older Guild refuses this, and then you [ask for each agent](../spec/workers.md#one-look-for-all-your-agents).
+
+```rust
+let query = WorkItemQuery { claimable: Some(true), limit: Some(200), ..Default::default() };
+let waiting = guild.as_runtime(&runtime_id).list_work_items(&workspace_id, &query).await?;
+for item in waiting.items {
+	start_one_of(&item.claimable_by, &item.id); // it claims with `as_agent`
+}
+```
+
 Guild may be away when the work is done. So keep the last calls of a run in an outbox, and they survive a crash of your worker too.
 
 ```rust

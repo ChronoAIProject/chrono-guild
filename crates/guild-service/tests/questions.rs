@@ -210,7 +210,7 @@ async fn a_question_ends_with_whoever_can_answer_or_asked() -> Outcome {
 
 	// While it is switched off, a person stands in, but not for a question of their own.
 	let switch = async |enabled| {
-		let now = office.person.get_agent(id, &office.agents[1].id).await?.revision;
+		let now = office.person.get_agent(id, &office.agents[1].id, &Default::default()).await?.revision;
 		office.person.update_agent(id, &office.agents[1].id, now, &UpdateAgent { enabled }, &random()).await
 	};
 	switch(false).await?;

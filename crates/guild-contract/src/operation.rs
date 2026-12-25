@@ -692,6 +692,8 @@ pub const OPERATIONS: &[Operation] = &[
 		.query(of::<AgentQuery>)
 		.ok(of::<Page<Agent>>),
 	op("getAgent", Get, "/v1/workspaces/{workspace_id}/agents/{agent_id}", AGENTS, A::Directory, R::Safe, "Read an agent")
+		.notes("With `may_start_for`, the agent says whether the caller may start it for this work, as in `listAgents`.")
+		.query(of::<OneAgentQuery>)
 		.ok(of::<Agent>),
 	op(
 		"putAgent",

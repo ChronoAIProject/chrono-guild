@@ -387,7 +387,7 @@ async fn agents_keep_their_id(kit: Arc<Kit>) -> Outcome {
 	wanted.state = Some(AgentState::Active);
 	let back = desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
 	ensure!(back.id == first.id, "an archived agent came back as another one");
-	ensure!(office.person().get_agent(id, &first.id).await? == back, "`getAgent` differs");
+	ensure!(office.person().get_agent(id, &first.id, &Default::default()).await? == back, "`getAgent` differs");
 	let mut all = office.person().list_agents(id, &AgentQuery::default()).await?.items;
 	// Only the list has it.
 	all.iter_mut().for_each(|agent| agent.last_seen_at = None);
@@ -404,7 +404,7 @@ async fn a_model_is_a_label(kit: Arc<Kit>) -> Outcome {
 	wanted.model = Some("Model one".into());
 	wanted.skills = vec![SkillRef { name: "release-notes".into(), uri: None, version: None }];
 	desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
-	let agent = person.get_agent(id, &office.agent.id).await?;
+	let agent = person.get_agent(id, &office.agent.id, &Default::default()).await?;
 	ensure!(agent.model == wanted.model, "the agent shows the model {:?}", agent.model);
 	ensure!(agent.skills == wanted.skills, "a skill without an address became {:?}", agent.skills);
 	for wrong in [String::new(), "x".repeat(101)] {
@@ -435,7 +435,7 @@ async fn a_model_is_a_label(kit: Arc<Kit>) -> Outcome {
 
 	wanted.model = None;
 	desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
-	let agent = person.get_agent(id, &office.agent.id).await?;
+	let agent = person.get_agent(id, &office.agent.id, &Default::default()).await?;
 	ensure!(agent.model.is_none(), "the agent still shows a model that was taken back");
 	Ok(())
 }
@@ -449,7 +449,7 @@ async fn a_runtime_archives_an_agent_by_its_id(kit: Arc<Kit>) -> Outcome {
 	refused("another runtime", stranger, E::NotFound)?;
 	desk.client.archive_agent(id, runtime, "nobody").await?;
 	ensure!(
-		office.person().get_agent(id, &office.agent.id).await?.state == AgentState::Active,
+		office.person().get_agent(id, &office.agent.id, &Default::default()).await?.state == AgentState::Active,
 		"the wrong agent ended"
 	);
 
@@ -464,9 +464,12 @@ async fn a_runtime_archives_an_agent_by_its_id(kit: Arc<Kit>) -> Outcome {
 	let left = office.person().get_work_item(id, item.id.as_str()).await?;
 	ensure!(left.assignee.is_none() && left.status == Status::Waiting, "its work is {:?}", left.status);
 
-	let before = office.person().get_agent(id, &office.agent.id).await?;
+	let before = office.person().get_agent(id, &office.agent.id, &Default::default()).await?;
 	desk.client.archive_agent(id, runtime, "worker").await?;
-	ensure!(office.person().get_agent(id, &office.agent.id).await? == before, "archiving it again changed it");
+	ensure!(
+		office.person().get_agent(id, &office.agent.id, &Default::default()).await? == before,
+		"archiving it again changed it"
+	);
 	let back = desk.hire("worker", &kit.person.0).await?;
 	ensure!(back.id == office.agent.id && back.state == AgentState::Active, "it came back as {back:?}");
 	Ok(())
@@ -539,6 +542,9 @@ async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
 	let query = WorkItemQuery { claimable: Some(true), ..Default::default() };
 	let offers = worker.list_work_items(id, &query).await?.items;
 	ensure!(offers.len() == 1 && offers[0].id == item.id, "`claimable` does not find the offer");
+	let offers = desk.client.as_runtime(&desk.runtime.id).list_work_items(id, &query).await?.items;
+	ensure!(offers.len() == 1 && offers[0].id == item.id, "`claimable` does not find the offer for the runtime");
+	ensure!(offers[0].claimable_by == [office.agent.id.clone()], "it does not name the agent that can claim");
 
 	let briefing = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
 	ensure!(briefing.work_item.goal == item.goal, "the briefing has another goal");
@@ -951,7 +957,7 @@ async fn another_tenant_learns_nothing(kit: Arc<Kit>) -> Outcome {
 			not_found("getWorkspace", stranger.get_workspace(id).await.map(drop))?;
 			not_found("listMembers", stranger.list_members(id, page).await.map(drop))?;
 			not_found("listAgents", stranger.list_agents(id, &AgentQuery::default()).await.map(drop))?;
-			not_found("getAgent", stranger.get_agent(id, agent).await.map(drop))?;
+			not_found("getAgent", stranger.get_agent(id, agent, &Default::default()).await.map(drop))?;
 			not_found("listWorkItems", stranger.list_work_items(id, work).await.map(drop))?;
 			not_found("getWorkItem", stranger.get_work_item(id, item.id.as_str()).await.map(drop))?;
 			let events = &EventQuery::default();

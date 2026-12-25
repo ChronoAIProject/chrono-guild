@@ -21,7 +21,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 | `removeConnection` | Disconnect a runtime | Revokes its active runs and archives its agents. Delivery stops after the event that records the disconnection. Events that Guild kept only for this runtime can then be deleted. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person. |
 | `resumeConnection` | Resume suspended delivery | The runtime's own principal may also call this. Anyone else must be signed in as a person. Workspace admins and above. |
 | `listAgents` | List agents | With `may_start_for`, each agent says whether the caller may start it for this work. Workspace viewers and above, and every connected runtime. |
-| `getAgent` | Read an agent | Workspace viewers and above, and every connected runtime. |
+| `getAgent` | Read an agent | With `may_start_for`, the agent says whether the caller may start it for this work, as in `listAgents`. Workspace viewers and above, and every connected runtime. |
 | `putAgent` | Register or change an agent | Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The runtime's own principal. |
 | `archiveAgent` | Archive an agent without naming its owner | Needs the `agents_manage` scope. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again. It also works while the workspace is stopped. The runtime's own principal. |
 | `listWorkItems` | List work items | Workspace viewers and above. A connected runtime sees what its scopes allow. |

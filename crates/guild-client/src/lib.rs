@@ -594,8 +594,9 @@ impl Client {
 		self.call("listAgents", &[id.as_str()]).query(query).json().await
 	}
 
-	pub async fn get_agent(&self, id: &WorkspaceId, agent: &AgentId) -> Reply<Agent> {
-		self.call("getAgent", &[id.as_str(), agent.as_str()]).json().await
+	/// Leave out `limit` and `cursor`, because one agent has no pages.
+	pub async fn get_agent(&self, id: &WorkspaceId, agent: &AgentId, query: &AgentQuery) -> Reply<Agent> {
+		self.call("getAgent", &[id.as_str(), agent.as_str()]).query(query).json().await
 	}
 
 	pub async fn update_agent(

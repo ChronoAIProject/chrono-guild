@@ -3726,7 +3726,7 @@
           "Agents"
         ],
         "summary": "Read an agent",
-        "description": "Workspace viewers and above, and every connected runtime.",
+        "description": "With `may_start_for`, the agent says whether the caller may start it for this work, as in `listAgents`. Workspace viewers and above, and every connected runtime.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -3747,6 +3747,24 @@
               "minLength": 1,
               "maxLength": 200
             }
+          },
+          {
+            "name": "may_start_for",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/StartFor"
+            },
+            "description": "Adds `may_start` and `last_seen_at`, for this work with the caller as the one who gives it. A work item's id\nstands for this work and for a new part of it, and `new` for work without a parent."
+          },
+          {
+            "name": "originator_subject",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "description": "The NyxID subject id of the member that `new` work is for. Required and refused in the same cases as in\n`createWorkItem`."
           },
           {
             "name": "Acting-As",
@@ -4441,7 +4459,7 @@
             "schema": {
               "type": "boolean"
             },
-            "description": "Only work items that can be claimed now by the caller, or by its `Acting-As` agent."
+            "description": "Only work items that the caller can claim now. In a call for an agent, these are the ones for that agent. In\na call for the runtime itself, they are for any of its agents, and `claimable_by` names which."
           },
           {
             "name": "q",
@@ -14571,7 +14589,7 @@
                 "type": "null"
               }
             ],
-            "description": "When a stream of its runtime was last seen open, or a push to it last succeeded. Only in `listAgents`,\nand absent if the runtime is not connected or was never reached. A runtime with `push` delivery gets\nnothing while nothing happens, so an old time alone does not mean that it is away."
+            "description": "When a stream of its runtime was last seen open, or a push to it last succeeded. Only in `listAgents`, and\nin `getAgent` with `may_start_for`. Absent if the runtime is not connected or was never reached. A runtime\nwith `push` delivery gets nothing while nothing happens, so an old time alone does not mean that it is away."
           },
           "may_start": {
             "anyOf": [
@@ -14582,7 +14600,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only in `listAgents` with `may_start_for`."
+            "description": "Only in `listAgents` and `getAgent` with `may_start_for`."
           }
         },
         "required": [
@@ -14968,6 +14986,13 @@
               "$ref": "#/components/schemas/Hold"
             },
             "description": "Reasons a queued work item is not on offer. Empty means it can be claimed now."
+          },
+          "claimable_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentId"
+            },
+            "description": "Which of the runtime's agents can claim it. The first claim gets it, and only the claim decides. Only in\n`listWorkItems` with `claimable=true`, in a call for the runtime itself."
           },
           "waiting_for": {
             "anyOf": [

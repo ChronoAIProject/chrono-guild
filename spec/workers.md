@@ -358,7 +358,17 @@ Everyone who may see the work item can read the log with `listRunLog`, or follow
 
 1. List your workspaces with `listRuntimeConnections`, and send your chosen agents again with `putAgent`.
 2. Continue delivery. Push resumes by itself. A stream starts after your last acknowledged position.
-3. For each agent, call `listWorkItems` with `claimable=true` and `Acting-As`. This finds offers that you lost.
+3. For each workspace, look once for [what waits for your agents](#one-look-for-all-your-agents). This finds offers and asks that you lost.
 4. For each run you still hold, send a heartbeat. Continue if the answer is `200` with the state `active`. Stop on anything W8 lists.
 
 A runtime may repeat step 3 every few minutes as a safety net. It must not use it as the normal way to find work.
+
+### One look for all your agents
+
+A runtime with many agents asks for all of them together, with its own id in `Acting-As`.
+
+- `listWorkItems` with `claimable=true` lists the work that any of your agents can claim. Each work item says in `claimable_by` which of them can. Ask for 200 at a time, and follow `next_cursor`
+- Claim each work item for one agent that it names, with that agent's id in `Acting-As`. If it names several, the work is for a department, so take one that has room
+- `claimable_by` names only your own agents. It says how things are when you ask, and the claim decides. If somebody was faster, you get `409 not_claimable`, which is normal
+- `listAsks` with `state` set to `open` lists the asks to all your agents, and `to` says to whom each one is. It leaves out questions to the [coordinator](coordination.md#the-coordinator). If that is one of your agents, ask for them too, with `to_coordinator=true` and the id of that agent in `Acting-As`
+- An older Guild refuses the first of these lists with `invalid_request`. Ask it for each agent then, with the agent's id in `Acting-As`

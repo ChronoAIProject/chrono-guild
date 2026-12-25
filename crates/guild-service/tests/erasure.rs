@@ -304,7 +304,7 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	assert!(audit.iter().any(|r| r.subject == member.as_str()) && audit.iter().any(|r| r.target == member.as_str()));
 
 	// The agent is archived, its runtime is out, and the work and its text stay.
-	let agent = bob.get_agent(id, &office.agents[0].id).await?;
+	let agent = bob.get_agent(id, &office.agents[0].id, &Default::default()).await?;
 	assert_eq!((agent.state, agent.name.as_str()), (AgentState::Archived, "Erased agent"));
 	assert_eq!(bob.list_connections(id, &PageQuery::default()).await?.items, []);
 	let runtime = &guild.all("runtimes").await?[0]["runtime"];
@@ -562,12 +562,12 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 	}
 	done(&root, &begun.id).await?;
 	for (n, erased) in hers.iter().enumerate() {
-		let left = bob.get_agent(id, erased).await?;
+		let left = bob.get_agent(id, erased, &Default::default()).await?;
 		assert_eq!((left.state, left.name.as_str()), (AgentState::Archived, "Erased agent"));
 		assert_eq!(code(put(&left.external_id, "bob").await), Some(ErrorCode::InvalidRequest));
 		assert_ne!(put(&format!("share-{n}"), "bob").await?.id, *erased);
 		office.runtime.archive_agent(id, &product, &left.external_id).await?;
-		assert_eq!(bob.get_agent(id, erased).await?, left);
+		assert_eq!(bob.get_agent(id, erased, &Default::default()).await?, left);
 	}
 	guild.clean().await
 }

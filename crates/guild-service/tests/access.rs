@@ -47,7 +47,10 @@ impl Shared {
 	async fn change(&self, owner: &str, access: AgentAccess) -> Outcome<Agent> {
 		let agent = register(&self.office, owner, access).await?;
 		assert_eq!(agent.id, self.agent.id);
-		assert_eq!(agent, self.office.person.get_agent(&self.office.workspace.id, &agent.id).await?);
+		assert_eq!(
+			agent,
+			self.office.person.get_agent(&self.office.workspace.id, &agent.id, &Default::default()).await?
+		);
 		Ok(agent)
 	}
 
@@ -374,9 +377,12 @@ async fn who_may_be_started_is_told_as_it_is_decided() -> Outcome {
 	];
 	for (who, caller, originator) in callers {
 		let originator_subject = originator.map(str::to_owned);
-		let told =
-			AgentQuery { may_start_for: Some(StartFor::New), originator_subject: originator_subject.clone(), ..all() };
-		let told = caller.list_agents(id, &told).await?.items;
+		let one = AgentQuery {
+			may_start_for: Some(StartFor::New),
+			originator_subject: originator_subject.clone(),
+			..Default::default()
+		};
+		let told = caller.list_agents(id, &AgentQuery { limit: all().limit, ..one.clone() }).await?.items;
 		assert_eq!(told.len(), agents.len());
 		let mut decisions = tokio::task::JoinSet::new();
 		for agent in told {
@@ -386,10 +392,14 @@ async fn who_may_be_started_is_told_as_it_is_decided() -> Outcome {
 				start: false,
 				..office.task(0)
 			};
-			let (caller, id) = (caller.clone(), id.clone());
-			decisions.spawn(async move { (agent, caller.create_work_item(&id, &task, &random()).await) });
+			let (caller, id, one) = (caller.clone(), id.clone(), one.clone());
+			decisions.spawn(async move {
+				let alone = caller.get_agent(&id, &agent.id, &one).await;
+				(agent, alone, caller.create_work_item(&id, &task, &random()).await)
+			});
 		}
-		for (agent, decided) in decisions.join_all().await {
+		for (agent, alone, decided) in decisions.join_all().await {
+			assert_eq!(alone?, agent, "asked about it alone, {who} hears something else");
 			agrees(who, &agent, decided.map(drop), &mut seen);
 		}
 	}
@@ -408,6 +418,10 @@ async fn who_may_be_started_is_told_as_it_is_decided() -> Outcome {
 			assert_eq!(agent.may_start, same.may_start, "the team and the list differ about {}", agent.name);
 		}
 		assert_eq!(team.len(), list.iter().filter(|agent| agent.state != AgentState::Archived).count());
+		let one = AgentQuery { limit: None, ..told };
+		for agent in &list {
+			assert_eq!(caller.get_agent(id, &agent.id, &one).await?, *agent);
+		}
 		for agent in list {
 			let assign = Assign { assignee: Some(Assignee::Agent(agent.id.clone())), note: String::new() };
 			let decided = caller.assign_work_item(id, &item.id, &assign, &random()).await;
@@ -417,7 +431,17 @@ async fn who_may_be_started_is_told_as_it_is_decided() -> Outcome {
 	// Each reason was met, and so was an agent that may start.
 	assert_eq!(seen.len(), 6, "{seen:?}");
 
-	let odd = AgentQuery { originator_subject: Some("carol".into()), ..all() };
+	let (one, unknown) = (AgentQuery { limit: None, ..all() }, "agt_01j00000000000000000000000".to_owned().try_into()?);
+	let new = AgentQuery { may_start_for: Some(StartFor::New), ..one.clone() };
+	for query in [&one, &new] {
+		assert_eq!(code(alice.get_agent(id, &unknown, query).await), Some(ErrorCode::NotFound));
+	}
+	for paged in [AgentQuery { limit: Some(1), ..new.clone() }, AgentQuery { cursor: Some("x".into()), ..new }] {
+		assert_eq!(code(alice.get_agent(id, &agents[0].id, &paged).await), Some(ErrorCode::InvalidRequest));
+	}
+	let odd = AgentQuery { originator_subject: Some("carol".into()), ..one };
+	assert_eq!(code(alice.get_agent(id, &agents[0].id, &odd).await), Some(ErrorCode::InvalidRequest));
+	let odd = AgentQuery { limit: all().limit, ..odd };
 	assert_eq!(code(alice.list_agents(id, &odd).await), Some(ErrorCode::InvalidRequest));
 	let odd = AgentQuery { may_start_for: Some(StartFor::New), ..odd };
 	assert_eq!(code(alice.list_agents(id, &odd).await), Some(ErrorCode::InvalidRequest));

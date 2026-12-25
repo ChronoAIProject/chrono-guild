@@ -459,20 +459,32 @@ impl Runner {
 				Ok(None) => return,
 				Err(error) => return tracing::warn!(%workspace, %error, "the workspace could not be read"),
 			};
-			for agent in &agents {
-				let (runner, workspace, agent) = (runner.clone(), workspace.clone(), agent.clone());
-				runner.clone().spawn(async move { runner.look_for_work(&workspace, &agent).await });
-			}
-			runner.look_for_asks(&open, &agents).await;
+			tokio::join!(runner.look_for_work(&workspace, &agents), runner.look_for_asks(&open, &agents));
 		});
 	}
 
-	async fn look_for_work(self: &Arc<Self>, workspace: &WorkspaceId, agent: &AgentId) {
+	async fn look_for_work(self: &Arc<Self>, workspace: &WorkspaceId, agents: &[AgentId]) {
+		let runtime = &self.machine.place.runtime;
 		let query = &WorkItemQuery { claimable: Some(true), limit: Some(50), ..Default::default() };
-		let read = |c: Client| async move { c.as_agent(agent).list_work_items(workspace, query).await };
-		match self.machine.guild.settle(PATIENCE, read).await {
-			Ok(page) => page.items.iter().for_each(|item| self.start(agent, workspace, &item.id)),
-			Err(error) => tracing::warn!(%agent, %error, "offers could not be listed"),
+		// An older Guild refuses it, and on a long list much work for one agent can hide that of the others.
+		let read = |c: Client| async move { c.as_runtime(runtime).list_work_items(workspace, query).await };
+		let all = if agents.len() > 1 { self.machine.guild.settle(PATIENCE, read).await.ok() } else { None };
+		if let Some(whole) = all.filter(|page| page.next_cursor.is_none()) {
+			for item in &whole.items {
+				item.claimable_by.iter().for_each(|agent| self.start(agent, workspace, &item.id));
+			}
+			return;
+		}
+		for agent in agents {
+			let (runner, workspace, query, agent) = (self.clone(), workspace.clone(), query.clone(), agent.clone());
+			self.spawn(async move {
+				let (id, query, who) = (&workspace, &query, &agent);
+				let read = |c: Client| async move { c.as_agent(who).list_work_items(id, query).await };
+				match runner.machine.guild.settle(PATIENCE, read).await {
+					Ok(page) => page.items.iter().for_each(|item| runner.start(who, id, &item.id)),
+					Err(error) => tracing::warn!(%agent, %error, "offers could not be listed"),
+				}
+			});
 		}
 	}
 

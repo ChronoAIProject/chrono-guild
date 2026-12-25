@@ -894,6 +894,7 @@ impl Cx<'_> {
 			acceptance_criteria: wanted.acceptance_criteria,
 			status: if wanted.start { Status::Queued } else { Status::Backlog },
 			holds: vec![],
+			claimable_by: vec![],
 			waiting_for: None,
 			priority: wanted.priority,
 			labels: wanted.labels,
@@ -1414,21 +1415,22 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let mark = sought(&mut cx.tx, &workspace, label).await?;
 		find = find.is("label", mark.unwrap_or_default());
 	}
+	let own = cx.own_ids(&who).await?;
+	let names_agents = query.claimable == Some(true) && who.party().is_none();
 	if query.claimable == Some(true) {
-		let party = who.party().ok_or_else(|| Fault::field("claimable", "needs an agent or a person"))?;
-		find = find.is("candidate", party_id(&party));
+		find = match who.party() {
+			Some(party) => find.is("candidate", party_id(&party)),
+			None => find.one_of("candidate", own.iter().map(String::as_str)),
+		};
 	}
 	let all = who.connection().is_none_or(|c| c.scopes.contains(&Scope::WorkspaceRead));
-	let own = cx.own_ids(&who).await?;
 	let runtime = who.connection().map(|c| c.runtime_id.clone());
-	let held: BTreeSet<String> = {
-		let mut held = BTreeSet::new();
-		for agent in own.iter().filter(|_| !all) {
-			let runs: Vec<RunDoc> = cx.tx.find(Query::default().is("active_holder", agent.as_str())).await?;
-			held.extend(runs.into_iter().map(|r| r.run.work_item_id.to_string()));
-		}
-		held
-	};
+	let mut held = BTreeSet::new();
+	if !all {
+		let runs = Query::default().one_of("active_holder", own.iter().map(String::as_str));
+		let runs: Vec<RunDoc> = cx.tx.find(runs).await?;
+		held.extend(runs.into_iter().map(|doc| doc.run.work_item_id.to_string()));
+	}
 	let purse = cx.purse(&who).await?;
 	let words: Vec<String> = query.q.iter().flat_map(|q| q.split_whitespace()).map(str::to_lowercase).collect();
 	let keep = |mut doc: ItemDoc| {
@@ -1438,6 +1440,16 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let found = words.iter().all(|w| title.contains(w)) || query.q.as_deref() == Some(doc.item.key.as_str());
 		doc.item.creator_ref =
 			doc.place.take().zip(runtime.as_ref()).and_then(|(place, runtime)| place.for_runtime(runtime, &own));
+		if names_agents {
+			doc.item.claimable_by = doc
+				.candidates
+				.iter()
+				.filter_map(|party| match party {
+					Party::Agent(id) if own.contains(id.as_str()) => Some(id.clone()),
+					_ => None,
+				})
+				.collect();
+		}
 		(seen && found).then(|| doc.item.shown(purse.sees_all(doc.spenders.as_ref())))
 	};
 	cx.page(find, query.limit, query.cursor, keep).await

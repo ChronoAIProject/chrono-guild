@@ -63,10 +63,11 @@ So a coworker's agent cannot reach your private agent through work that you once
 
 Only a change of the agent itself does this. A person can stop being in a department, because they or their agent left it, or because their agent was archived or got another owner. They can then no longer start the agents there that have `access` set to `department`. Runs on work that they gave before go on.
 
-**Ask before you offer an agent.** A product that lets someone choose an agent need not know these rules. `listAgents` and `getTeam` take `may_start_for`, and each agent then has `may_start`.
+**Ask before you offer an agent.** A product that lets someone choose an agent need not know these rules. `listAgents`, `getTeam` and `getAgent` take `may_start_for`, and each agent then has `may_start`.
 
 - Set `may_start_for` to the id of a work item, to give that work or a new part of it. Set it to `new` for work without a parent, with `originator_subject` in the same cases as in `createWorkItem`
 - The caller counts as whoever gives the work. Ask with the token or the `Acting-As` with which you assign it later
+- Use `getAgent` for one agent that you already know, for example right before you give it work. An older Guild answers without `may_start`
 - `allowed` says whether Guild accepts the agent. `obstacles` has all that is in the way. With only `paused`, `disconnected` or `offline`, Guild accepts the agent and the work waits for it
 - `offline` means that the runtime is connected, but Guild has not reached it for 3 minutes or longer. With `stream` delivery, it had no stream open, so it counts as offline even if it claims work without one. With `push` delivery, every push failed or delivery is suspended. A short cut, or a Guild that restarts, does not count
 - **Guild says `offline` only if it is sure.** It says nothing during an outage of its own and for 3 minutes after one, nor about a runtime with `push` delivery while there is nothing to send. An agent that signs in with [its own key](workers.md#connect) follows its work without the runtime, so it never shows as offline

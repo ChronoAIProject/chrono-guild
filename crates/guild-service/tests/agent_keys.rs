@@ -103,7 +103,7 @@ async fn a_key_acts_as_its_agent_and_as_nobody_else() -> Outcome {
 	assert_eq!(code(own.put_agent_key(id, &second.id, "other").await), Some(ErrorCode::PersonRequired));
 	assert_eq!(code(own.create_workspace(&new_workspace(), &random()).await), Some(ErrorCode::PersonRequired));
 	assert!(own.put_agent(id, &setup.runtime.id, "third", &agent_of("alice")).await.is_err());
-	let hidden = own.get_agent(id, &second.id).await?;
+	let hidden = own.get_agent(id, &second.id, &Default::default()).await?;
 	assert_eq!(hidden.key_ids, Vec::<String>::new());
 
 	// It learns nothing about another workspace of its owner, not even that it exists.
@@ -156,7 +156,7 @@ async fn an_agent_outlives_its_key() -> Outcome {
 	setup.alice.remove_agent_key(id, agent, &old_id).await?;
 	assert_eq!(code(old.heartbeat_run(&held, &Heartbeat::default()).await), Some(ErrorCode::Unauthenticated));
 	new.heartbeat_run(&held, &Heartbeat::default()).await?;
-	assert_eq!(setup.alice.get_agent(id, agent).await?.key_ids, [new_id]);
+	assert_eq!(setup.alice.get_agent(id, agent, &Default::default()).await?.key_ids, [new_id]);
 	check_records(&setup.guild).await?;
 	setup.guild.clean().await
 }

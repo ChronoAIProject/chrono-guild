@@ -104,6 +104,10 @@ pub struct WorkItem {
 	pub status: Status,
 	/// Reasons a queued work item is not on offer. Empty means it can be claimed now.
 	pub holds: Vec<Hold>,
+	/// Which of the runtime's agents can claim it. The first claim gets it, and only the claim decides. Only in
+	/// `listWorkItems` with `claimable=true`, in a call for the runtime itself.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub claimable_by: Vec<AgentId>,
 	/// Present when `status` is `waiting`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub waiting_for: Option<WaitFor>,
@@ -277,7 +281,8 @@ pub struct WorkItemQuery {
 	/// it can answer `unavailable`, because it never gives a list that may lack work.
 	#[schemars(length(min = 1, max = 50))]
 	pub label: Option<String>,
-	/// Only work items that can be claimed now by the caller, or by its `Acting-As` agent.
+	/// Only work items that the caller can claim now. In a call for an agent, these are the ones for that agent. In
+	/// a call for the runtime itself, they are for any of its agents, and `claimable_by` names which.
 	pub claimable: Option<bool>,
 	/// Matches words in the title, and the exact key.
 	#[schemars(length(max = 200))]

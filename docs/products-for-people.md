@@ -50,7 +50,7 @@ Your page can also have a box for questions such as how things are. Send the tex
 
 ### Offer only agents that can be chosen
 
-An agent's `access` can leave out the person at your page. So call `listAgents` with `may_start_for`, before you show a list to choose from. Send the id of the work item, or `new` for a new one. Each agent then says in `may_start` whether this person may start it for this work, and what is in the way. Do not write these [rules](../spec/coordination.md#who-may-start-an-agent) again in your product.
+An agent's `access` can leave out the person at your page. So call `listAgents` with `may_start_for`, before you show a list to choose from. Send the id of the work item, or `new` for a new one. Each agent then says in `may_start` whether this person may start it for this work, and what is in the way. Do not write these [rules](../spec/coordination.md#who-may-start-an-agent) again in your product. For a single agent, `getAgent` says the same.
 
 An agent that is only `paused`, `disconnected` or `offline` can be chosen, and the work waits for it. Say so beside its name. The answer holds for the moment, so show the refusal if the assignment still gets one.
 

@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, sync::atomic::Ordering::Relaxed, time::Duration
 use guild_client::{
 	Client, Error,
 	contract::{
-		common::{PageQuery, Party, Sequence},
+		common::{Assignee, PageQuery, Party, Sequence},
 		error::ErrorCode,
 		event::{Event, EventBody},
 		ids::{AgentId, Id, RuntimeId, WorkItemId},
@@ -48,6 +48,22 @@ fn to(runtime: &Runtime, external_id: &str) -> MoveAgent {
 
 fn about_work(event: &Event) -> bool {
 	event.subject.starts_with(WorkItemId::PREFIX)
+}
+
+fn put(name: &str) -> PutAgent {
+	PutAgent {
+		name: name.into(),
+		description: String::new(),
+		model: None,
+		owner: NewAgentOwner::Person("alice".into()),
+		access: None,
+		state: None,
+		max_concurrent_runs: Some(2),
+		capabilities: vec![],
+		skills: vec![],
+		resources: vec![],
+		extensions: Default::default(),
+	}
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -421,5 +437,81 @@ async fn both_secrets_count_until_the_old_one_ends() -> Outcome {
 	assert_eq!(third.previous_expires_at, None);
 	let after = fresh(&third.secret).await?;
 	assert!(after.attempts(&second.secret).is_err() && after.attempts(&office.secret).is_err());
+	guild.clean().await
+}
+
+/// A runtime with many agents asks once after a restart, and hears who can take what.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_finds_the_work_of_all_its_agents_in_one_list() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 3, 2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let another = another(&office, "hosted", &all_scopes()).await?;
+	let hosted = client(&guild.url, "dev-service-hosted");
+	let theirs = PutAgent { access: Some(AgentAccess::Workspace), ..put("theirs") };
+	let theirs = hosted.put_agent(id, &another.id, "theirs", &theirs).await?.id;
+	let [first, second, paused] = [0, 1, 2].map(|n| office.agents[n].id.clone());
+	let pause = PutAgent { state: Some(AgentState::Paused), ..put("worker 2") };
+	office.runtime.put_agent(id, &office.runtime_id, "w2", &pause).await?;
+	let agents = [&first, &second, &paused, &theirs];
+	let team = CreateDepartment {
+		name: "Team".into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: Party::Agent(first.clone()),
+		members: agents.map(|agent| Party::Agent(agent.clone())).to_vec(),
+		routing: Routing::Open,
+		max_concurrent_runs: None,
+		limits: Default::default(),
+		extensions: Default::default(),
+	};
+	let team = person.create_department(id, &team, &random()).await?.id;
+	let myself = person.list_members(id, &PageQuery::default()).await?.items.swap_remove(0).id;
+	let give = async |to: Assignee, start| -> Outcome<WorkItemId> {
+		let task = CreateWorkItem { assignee: Some(to), start, ..office.task(0) };
+		Ok(person.create_work_item(id, &task, &random()).await?.id)
+	};
+	let agent = |agent: &AgentId| Assignee::Agent(agent.clone());
+	let wanted: Vec<(WorkItemId, BTreeSet<&AgentId>)> = vec![
+		(give(agent(&first), true).await?, [&first].into()),
+		(give(agent(&second), true).await?, [&second].into()),
+		(give(Assignee::Department(team), true).await?, [&first, &second].into()),
+	];
+	let others = [
+		give(agent(&paused), true).await?,
+		give(agent(&theirs), true).await?,
+		give(Assignee::Member(myself), true).await?,
+		give(agent(&first), false).await?,
+	];
+
+	let query = WorkItemQuery { claimable: Some(true), ..Default::default() };
+	let runtime = office.runtime.as_runtime(&office.runtime_id);
+	let mut listed = vec![];
+	let mut page = WorkItemQuery { limit: Some(1), ..query.clone() };
+	loop {
+		let found = runtime.list_work_items(id, &page).await?;
+		listed.extend(found.items);
+		let Some(next) = found.next_cursor else { break };
+		page.cursor = Some(next);
+	}
+	let found: Vec<_> = listed.iter().map(|item| (item.id.clone(), item.claimable_by.iter().collect())).collect();
+	assert_eq!(found, wanted);
+	assert_eq!(runtime.list_work_items(id, &query).await?.items, listed);
+	// Nobody else's agents, and not to anyone who asks for one agent or another list.
+	let item = runtime.list_work_items(id, &WorkItemQuery::default()).await?.items.remove(0);
+	assert!(item.claimable_by.is_empty(), "{item:?}");
+	let alone = office.runtime.as_agent(&second).list_work_items(id, &query).await?.items;
+	let has: Vec<_> = alone.iter().map(|item| (&item.id, item.claimable_by.len())).collect();
+	assert_eq!(has, [(&wanted[1].0, 0), (&wanted[2].0, 0)]);
+	let hers = person.list_work_items(id, &query).await?.items;
+	assert_eq!(hers.iter().map(|item| (&item.id, item.claimable_by.len())).collect::<Vec<_>>(), [(&others[2], 0)]);
+
+	// Each named agent can claim, and then it is on offer to nobody.
+	for (item, by) in &wanted {
+		let agent = by.last().unwrap();
+		office.runtime.as_agent(agent).claim_work_item(id, item, &claim(None), &random()).await?;
+	}
+	assert!(runtime.list_work_items(id, &query).await?.items.is_empty());
 	guild.clean().await
 }

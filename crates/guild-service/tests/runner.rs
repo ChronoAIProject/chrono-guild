@@ -420,7 +420,7 @@ async fn others_see_a_model_only_if_the_settings_show_it() -> Outcome {
 		setup.office.person.send_guidance(id, &item.id, &message, &random()).await?;
 		setup.reach(&item.id, Status::Completed, 30).await?;
 		assert_eq!(setup.runs(&item.id).await?[0].model.as_deref(), model);
-		let agent = setup.office.person.get_agent(id, &setup.office.agents[n].id).await?;
+		let agent = setup.office.person.get_agent(id, &setup.office.agents[n].id, &Default::default()).await?;
 		assert_eq!(agent.model.as_deref(), model);
 	}
 	setup.clean().await
@@ -607,7 +607,7 @@ struct Busy {
 	over: Arc<AtomicBool>,
 	/// The last word of each path that the runner reads.
 	reads: Arc<Mutex<Vec<String>>>,
-	/// How often an older Guild was asked to confirm a stream, which it does not know.
+	/// Set for a Guild that is older. How often it was asked to confirm a stream, which it does not know.
 	unknown: Arc<Mutex<Option<usize>>>,
 }
 
@@ -631,6 +631,22 @@ impl Busy {
 					if seen.full.load(Ordering::Relaxed) {
 						return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "5")]).into_response();
 					}
+				}
+				let query = parts.uri.query().unwrap_or_default();
+				let for_all = parts
+					.headers
+					.get("acting-as")
+					.is_some_and(|who| who.as_bytes().starts_with(RuntimeId::PREFIX.as_bytes()));
+				if for_all && query.contains("claimable=true") && seen.unknown.lock().unwrap().is_some() {
+					let problem = json!({
+						"type": "https://spec.chrono-ai.fun/coordination/v1/errors#invalid_request",
+						"title": "The request is not valid",
+						"status": 400,
+						"detail": "`claimable` needs an agent or a person.",
+						"code": "invalid_request",
+						"request_id": "test",
+					});
+					return (StatusCode::BAD_REQUEST, axum::Json(problem)).into_response();
 				}
 				if parts.uri.path().ends_with("/events/confirm")
 					&& let Some(times) = &mut *seen.unknown.lock().unwrap()
@@ -806,7 +822,39 @@ async fn a_look_for_what_waits_asks_little_and_finds_everything() -> Outcome {
 		let reads = busy.reads.lock().unwrap().clone();
 		let many = |last: &str| reads.iter().filter(|read| *read == last).count();
 		let asked = (many(me.as_str()), many("work-items"), many("asks"));
-		assert_eq!(asked, (1, 2, lists), "with {others} questions to others: {reads:?}");
+		assert_eq!(asked, (1, 1, lists), "with {others} questions to others: {reads:?}");
+	}
+	setup.clean().await
+}
+
+/// It asks for the work of all its agents at once, which an older Guild refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_from_before_a_runner_listens_is_done_by_the_agent_it_is_for() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	let goal = json!({ "first": [["tool", "finish", { "summary": "Done" }]] });
+	for older in [None, Some(0)] {
+		setup.runner.take().unwrap().kill().await?;
+		*busy.unknown.lock().unwrap() = older;
+		let items = [setup.give(0, goal.clone()).await?, setup.give(1, goal.clone()).await?];
+		// An earlier process had the offers and died.
+		let (runtime, id) = (&setup.office.runtime, &setup.office.runtime_id);
+		let stream = runtime.stream_runtime_events(id).await?;
+		let newest = setup.guild.all("workspaces").await?[0]["sequence"].as_u64().and_then(Sequence::new).unwrap();
+		let heard = Acknowledge {
+			stream_id: stream.stream_id().unwrap().clone(),
+			workspace_id: setup.office.workspace.id.clone(),
+			through: newest,
+		};
+		runtime.acknowledge_events(id, &heard).await?;
+		setup.run()?;
+		for (agent, item) in setup.office.agents.iter().zip(&items) {
+			setup.ends_in_one_run(&item.id, "Done").await?;
+			assert_eq!(setup.runs(&item.id).await?[0].holder, Party::Agent(agent.id.clone()));
+		}
 	}
 	setup.clean().await
 }

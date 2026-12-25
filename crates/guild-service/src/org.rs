@@ -23,6 +23,7 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	invitations::{end_all, end_beyond},
 	memberships::{can_work, highest},
+	starts::WorkToGive,
 	store::Query,
 	teams::{frozen, take},
 	work::clean_address,
@@ -1046,20 +1047,38 @@ pub async fn list_agents(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	while let Some(AgentDoc { agent, .. }) = pages.next(cx).await? {
 		agents.push(agent);
 	}
-	let connections = cx.connections_of(&agents).await?;
-	let marks = cx.may_start_each(&who, &agents, &connections, work.as_ref()).await?;
-	for (mut agent, may_start) in agents.into_iter().zip(marks) {
-		hide_resources(&who, &mut agent);
-		let last_seen_at = connections.get(&agent.runtime_id).and_then(|doc| doc.connection.last_seen_at);
-		pages.add(Agent { last_seen_at, may_start, ..agent });
-	}
+	cx.agents_shown(&who, agents, work.as_ref()).await?.into_iter().for_each(|agent| pages.add(agent));
 	pages.reply(cx)
 }
 
 pub async fn get_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
+	let OneAgentQuery { may_start_for, originator_subject } = cx.query()?;
+	let query = AgentQuery { may_start_for, originator_subject, ..Default::default() };
 	let id: AgentId = cx.path_id("agent_id")?;
 	let mut agent = cx.agent(&id).await?.agent;
+	if let Some(work) = cx.work_to_give(&who, &query).await? {
+		return Reply::json(200, &cx.agents_shown(&who, vec![agent], Some(&work)).await?[0]);
+	}
 	hide_resources(&who, &mut agent);
 	Reply::json(200, &agent)
+}
+
+impl Cx<'_> {
+	/// The agents as the caller may read them, with what it takes to choose one for this work.
+	async fn agents_shown(
+		&mut self,
+		who: &Who,
+		agents: Vec<Agent>,
+		work: Option<&WorkToGive>,
+	) -> Result<Vec<Agent>, Fault> {
+		let connections = self.connections_of(&agents).await?;
+		let marks = self.may_start_each(who, &agents, &connections, work).await?;
+		let agents = agents.into_iter().zip(marks).map(|(mut agent, may_start)| {
+			hide_resources(who, &mut agent);
+			let last_seen_at = connections.get(&agent.runtime_id).and_then(|doc| doc.connection.last_seen_at);
+			Agent { last_seen_at, may_start, ..agent }
+		});
+		Ok(agents.collect())
+	}
 }

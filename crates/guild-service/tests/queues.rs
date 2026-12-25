@@ -57,7 +57,10 @@ async fn a_full_agent_gets_nothing_more_from_a_long_queue() -> Outcome {
 		let refused = worker.claim_work_item(id, &item.id, &claim(None), &random()).await.unwrap_err();
 		assert_eq!(refused.code(), Some(ErrorCode::NotClaimable));
 	}
-	assert_eq!(setup.office.person.get_agent(id, &setup.office.agents[0].id).await?.active_runs, 1);
+	assert_eq!(
+		setup.office.person.get_agent(id, &setup.office.agents[0].id, &Default::default()).await?.active_runs,
+		1
+	);
 	setup.reach("the queue waits for the agent", MANY - 1, |item| item.holds == [Hold::Capacity]).await?;
 
 	let release = serde_json::from_value(serde_json::json!({ "reason": "Later", "counts": false }))?;

@@ -325,12 +325,12 @@ pub struct Agent {
 	pub extensions: Extensions,
 	pub created_at: Timestamp,
 	pub updated_at: Timestamp,
-	/// When a stream of its runtime was last seen open, or a push to it last succeeded. Only in `listAgents`,
-	/// and absent if the runtime is not connected or was never reached. A runtime with `push` delivery gets
-	/// nothing while nothing happens, so an old time alone does not mean that it is away.
+	/// When a stream of its runtime was last seen open, or a push to it last succeeded. Only in `listAgents`, and
+	/// in `getAgent` with `may_start_for`. Absent if the runtime is not connected or was never reached. A runtime
+	/// with `push` delivery gets nothing while nothing happens, so an old time alone does not mean that it is away.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub last_seen_at: Option<Timestamp>,
-	/// Only in `listAgents` with `may_start_for`.
+	/// Only in `listAgents` and `getAgent` with `may_start_for`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub may_start: Option<MayStart>,
 }
@@ -392,6 +392,19 @@ pub struct AgentQuery {
 	pub limit: Option<u32>,
 	#[schemars(length(max = 512))]
 	pub cursor: Option<String>,
+}
+
+/// The part of an `AgentQuery` that fits a single agent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct OneAgentQuery {
+	/// Adds `may_start` and `last_seen_at`, for this work with the caller as the one who gives it. A work item's id
+	/// stands for this work and for a new part of it, and `new` for work without a parent.
+	pub may_start_for: Option<StartFor>,
+	/// The NyxID subject id of the member that `new` work is for. Required and refused in the same cases as in
+	/// `createWorkItem`.
+	#[schemars(length(min = 1, max = 128))]
+	pub originator_subject: Option<String>,
 }
 
 /// Whether the caller may start an agent for some work, as things are now. The assignment itself still decides.

@@ -446,7 +446,7 @@ async fn what_archiving_does(guild: &Guild, by_its_id_alone: bool) -> Outcome<(V
 		let event = serde_json::to_value(event)?;
 		told.push(format!("{} {}", event["type"], event["data"]["fields"]));
 	}
-	let gone = person.get_agent(id, &worker.id).await?;
+	let gone = person.get_agent(id, &worker.id, &Default::default()).await?;
 	assert_eq!((gone.state, gone.active_runs), (AgentState::Archived, 0));
 	assert_eq!(person.get_workspace(id).await?.coordinator, None);
 	assert_eq!(person.get_run(id, &held.run_id).await?.state, RunState::Revoked);
@@ -471,7 +471,7 @@ async fn what_archiving_does(guild: &Guild, by_its_id_alone: bool) -> Outcome<(V
 	// Again, it changes nothing.
 	let count = all().await?.len();
 	archive_it().await?;
-	assert_eq!((all().await?.len(), person.get_agent(id, &worker.id).await?), (count, gone));
+	assert_eq!((all().await?.len(), person.get_agent(id, &worker.id, &Default::default()).await?), (count, gone));
 	assert_eq!(newest().await?.fields, Vec::<String>::new());
 	Ok((told, left.join("\n")))
 }
