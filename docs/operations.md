@@ -102,7 +102,7 @@ Token entries use the SHA-256 of the token as the key. A user's entries and gene
 
 - **NyxID is down.** Entries are used until their limit. After that, Guild answers `identity_unavailable`.
 - **An outage of NyxID** is one record in MongoDB that all replicas share. It starts when questions have failed on some replica for 10 seconds with no answer to any. It ends at the first answer after that. A replica that hears nothing from NyxID, or reads that it is away, asks once a second, so the outage also ends when nobody calls. While it is open, Guild does not end leases, does not end unclaimed offers and does not escalate asks. When it ends, offers and asks wait longer by its length, and each active run gets one full lease from that moment. A run that already got one and has sent no heartbeat since gets no other.
-- **The client secret for NyxID stops being right while Guild runs.** This is no outage. NyxID then gives the answer for a token that has ended, so Guild refuses every token with `unauthenticated` within 30 seconds, and runs end with their leases. `/readyz` still says `ready`, because a replica checks the secret only at its start. [Change the client without this](deployment.md#start-stop-and-update).
+- **NyxID no longer knows Guild's client,** for example because someone made a new secret for it. Guild takes this for an outage of NyxID. No run ends, and callers get `identity_unavailable`. `/readyz` says `degraded`, and each replica logs one error that names the two settings. When they are right again, work goes on by itself. NyxID can give such a client the same answer as for a token that has ended. So when a token is refused, the replica asks whether NyxID still knows the client, at most once in 5 seconds. If the client changes within 5 seconds after such a question, sign-ins can get `unauthenticated` until the next one. [Change the client without an outage](deployment.md#start-stop-and-update).
 - **Valkey is down.** Each request that needs a NyxID fact asks NyxID. Requests with the same question share one call, and each replica caps its calls at once. Guild's own facts come from MongoDB.
 - **Valkey comes back.** It may hold data from before the outage. So Guild first writes a new generation for everything, applies the clears that are waiting, and only then uses the cache again.
 
@@ -239,7 +239,8 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 - MongoDB does not answer, or the replica is draining: `503`. The one exception is the case below in which no replica reaches MongoDB.
 - The data keys are not loaded: `503`. This happens only at the start. The log has one plain reason, such as `the sign-in to the key service failed`. It never has the name of a key or the words of the provider. The replica tries again every second.
 - The replica is not yet on the list of those that run: `503`. This takes a moment at the start. Until then it could not end a run.
-- NyxID refuses Guild's own client, for example because of a wrong secret: `503`, checked only at the start. NyxID gives such a client the same answer as for a token that has ended, so everyone would seem to be signed out. The log has one error that names the two settings. The replica asks again every 5 seconds and becomes ready when they are right.
+- NyxID refuses Guild's own client from the start, for example because of a wrong secret: `503`. The log has one error that names the two settings. The replica asks again every 5 seconds and becomes ready when they are right. Until then it does not count as a replica that runs, so if there is no other one, no run ends.
+- NyxID refuses the client later: `200` with `degraded`, as when NyxID does not answer.
 - NyxID does not answer: `200` with `degraded`, also at the start.
 - No replica reaches MongoDB, and all agree on that: `200` with `degraded`, because `503` everywhere would also stop the heartbeats.
 - Many callers wait for the replica: `200`. A replica that has much to do still works, and the others could not take its callers as well.
@@ -260,7 +261,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_limited_total`, by limit | Which limit on requests, open streams, wrong agent keys, wrong sign-ins on the web board or [open questions to NyxID](deployment.md#limits) refuses how often |
 | `guild_valkey_fallback_total`, by use | How often a rate limit was checked without Valkey. If it keeps rising while `guild_valkey_up` is 1, the replica has too little processor time or the way to Valkey takes too long |
 | `guild_cache_requests_total`, by cache and result | Hits and misses of remembered sign-ins |
-| `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer |
+| `guild_identity_checks_total`, by result | Questions about tokens. `silent` means that NyxID did not answer, or that it no longer knows Guild's client. The log says which |
 | `guild_membership_questions_total`, by result | Questions about who belongs to an organization. `unapproved` means that NyxID does not allow them to Guild's client |
 | `guild_board_sign_ins_total`, by result | Sign-ins on the web board. `refused` rises when the settings of its NyxID client are wrong |
 | `guild_identity_events_unknown_total` | Events from NyxID of a kind that this version does not know. Each one clears everything, so update Guild when it rises |

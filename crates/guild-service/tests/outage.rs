@@ -12,13 +12,14 @@ use guild_client::{
 	contract::{
 		ask::CreateAsk,
 		common::{Limits, Party},
+		error::ErrorCode,
 		inbox::{InboxQuery, InboxReason},
 		lifecycle::Status,
 		runtime::Delivery,
 		work::*,
 	},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::{nyxid::NyxId, *};
 
 const LEASE: u32 = 30;
@@ -239,5 +240,98 @@ async fn the_check_for_operators_shows_that_work_goes_on() -> Outcome {
 	println!("{said}");
 	assert!(ended.status.success(), "the check failed");
 	assert!(guild.logged("an outage was recorded") == 1, "both replicas recorded it");
+	guild.clean().await
+}
+
+/// One worker with a run, and two replicas that asked NyxID about their client more than 5 seconds ago.
+async fn with_nyxid(nyxid: &NyxId, replicas: usize) -> Outcome<(Guild, Office, Held)> {
+	let mut guild = Guild::serve(nyxid).await?;
+	for _ in 0..replicas {
+		guild.add().await?;
+	}
+	let delivery = Delivery::Push { url: "https://receiver.invalid/events".into(), max_batch: None };
+	let callers = [nyxid.person("alice"), nyxid.access_for("runner", "svc")].map(|token| client(&guild.url, &token));
+	let office = Office::open_as(callers, delivery, 1, 1).await?;
+	seconds(6).await;
+	let run = start(&office, 0).await?;
+	Ok((guild, office, run))
+}
+
+async fn a_client_that_nyxid_no_longer_knows(names_it: bool) -> Outcome {
+	let nyxid = NyxId::start().await?;
+	nyxid.names_clients(names_it);
+	let (guild, office, live) = with_nyxid(&nyxid, 2).await?;
+	nyxid.expect_secret("a-newer-secret");
+	// Guild forgets the sign-ins that it remembers.
+	nyxid.tell(&guild.url, "signing_keys.changed", json!({})).await?;
+	let changed = Instant::now();
+	while changed.elapsed() < Duration::from_secs(u64::from(LEASE) + 10) {
+		if changed.elapsed() > Duration::from_secs(20) {
+			// The question about the client itself gets no answer now. That is no sign that it counts again.
+			nyxid.silence_organizations(true);
+		}
+		let Err(error) = office.worker(0).heartbeat_run(&live, &Heartbeat::default()).await else {
+			return Err("a heartbeat succeeded".into());
+		};
+		assert_eq!(error.code(), Some(ErrorCode::IdentityUnavailable), "{error}");
+		assert!(error.repeat().is_some(), "{error}");
+		seconds(1).await;
+	}
+	assert_eq!(stored(&guild, &live).await?["run"]["state"], "active");
+	assert!(outages(&guild).await?["latest"]["to_ms"].is_null(), "the outage is over");
+	for replica in &guild.replicas {
+		let (status, body) = replica.readiness().await?;
+		assert!(status == 200 && body.contains("degraded"), "{status} {body}");
+		let metrics = reqwest::get(&replica.metrics).await?.text().await?;
+		assert!(metrics.contains(r#"guild_identity_checks_total{result="silent"}"#), "{metrics}");
+	}
+	assert_eq!(guild.logged("Check GUILD_NYXID_CLIENT_ID and GUILD_NYXID_CLIENT_SECRET"), 2, "once on each replica");
+	nyxid.silence_organizations(false);
+	nyxid.expect_secret("guild-secret");
+	assert_eq!(beat(&office, 0, &live).await?.state, RunState::Active);
+	until("the outage ends", 10, async || Ok(outages(&guild).await?["latest"]["to_ms"].as_i64())).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_secret_that_nyxid_replaced_costs_no_run() -> Outcome {
+	a_client_that_nyxid_no_longer_knows(false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_client_secret_costs_no_run_with_a_nyxid_that_says_so() -> Outcome {
+	a_client_that_nyxid_no_longer_knows(true).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replicas_with_a_wrong_client_secret_end_no_run() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let (mut guild, office, live) = with_nyxid(&nyxid, 1).await?;
+	nyxid.expect_secret("a-newer-secret");
+	guild.replicas[0].kill().await;
+	let new = [guild.launch().await?, guild.launch().await?];
+	seconds(u64::from(LEASE) + 10).await;
+	assert_eq!(stored(&guild, &live).await?["run"]["state"], "active");
+	nyxid.expect_secret("guild-secret");
+	for replica in new {
+		until("the replica is ready", 20, async || Ok((replica.readiness().await?.0 == 200).then_some(()))).await?;
+		guild.join(replica);
+	}
+	assert_eq!(beat(&office, 0, &live).await?.state, RunState::Active);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_replica_with_a_wrong_client_secret_holds_up_no_other() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let (mut guild, _office, dead) = with_nyxid(&nyxid, 1).await?;
+	guild.settings.push(("GUILD_NYXID_CLIENT_SECRET", "wrong".into()));
+	let new = guild.launch().await?;
+	until("the run ends", u64::from(LEASE) + 15, async || {
+		Ok((stored(&guild, &dead).await?["run"]["state"] == "expired").then_some(()))
+	})
+	.await?;
+	assert!(outages(&guild).await?["latest"].is_null(), "an outage was recorded");
+	assert_eq!(new.readiness().await?.0, 503);
 	guild.clean().await
 }

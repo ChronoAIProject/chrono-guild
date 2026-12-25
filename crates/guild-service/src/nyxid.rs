@@ -19,12 +19,11 @@ use nyxid_client::{
 	Accepted, AccessToken, Agent, AgentKey, Client, Error, Holder, Refusal, Service, bearer, identity_token,
 	is_agent_key,
 };
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OnceCell, OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::{
 	app::Shared,
 	auth::{Called, Caller, Named, Profile, display_name},
-	background::{drained, interval},
 	fault::{Fault, refuse},
 	limits::Counts,
 	memberships::{Memberships, role},
@@ -74,11 +73,34 @@ pub struct NyxId {
 	people: Places,
 	/// Apart from the owners themselves, so that their agents take no place of theirs.
 	owners: Places,
-	/// NyxID was asked about Guild's client and did not refuse it.
-	client_counts: AtomicBool,
+	client: OwnClient,
 	heard: Mutex<Heard>,
 	/// Some replica finds NyxID away.
 	away: AtomicBool,
+}
+
+/// What NyxID says about Guild's own client. Only [`watch_client`] asks, so a caller who hangs up starts no
+/// other question.
+#[derive(Default)]
+struct OwnClient {
+	last: watch::Sender<Option<Look>>,
+	/// Something came from NyxID since the last look that a client with a wrong secret hears too.
+	doubt: Notify,
+	/// NyxID did not refuse it at the start.
+	counted: AtomicBool,
+}
+
+#[derive(Clone, Copy)]
+struct Look {
+	asked: Instant,
+	ended: Instant,
+	refused: bool,
+}
+
+impl Look {
+	fn is_fresh(&self) -> bool {
+		self.ended.elapsed() < LOOK
+	}
 }
 
 /// The two kinds of question. NyxID is needed for both.
@@ -161,7 +183,7 @@ impl NyxId {
 			wrong_sign_ins: Guesses::of("wrong_sign_ins"),
 			people: Places::default(),
 			owners: Places::default(),
-			client_counts: AtomicBool::new(false),
+			client: OwnClient::default(),
 			heard: Mutex::default(),
 			away: AtomicBool::new(false),
 		})
@@ -171,8 +193,44 @@ impl NyxId {
 		!matches!(self.contact(), Some(Contact::Silent(_)))
 	}
 
+	/// Once NyxID accepted the client, this stays true. If NyxID refuses it later, that is an outage.
 	pub fn client_counts(&self) -> bool {
-		self.client_counts.load(Ordering::Relaxed)
+		self.client.counted.load(Ordering::Relaxed)
+	}
+
+	/// Whether NyxID refused the token, and not Guild's client. A client with a wrong secret can get the same
+	/// answer. A look counts for 5 seconds, so many refused tokens cost one more question in that time. If
+	/// something changed since the look, the next one finds out and ends the refusals that were remembered.
+	async fn means_the_token(&self, asked: Instant) -> bool {
+		let mut looks = self.client.last.subscribe();
+		if looks.borrow().is_none_or(|look| !look.is_fresh() || look.asked < asked) {
+			self.client.doubt.notify_one();
+		}
+		let look = looks.wait_for(|look| look.is_some_and(|look| look.is_fresh()));
+		let look = tokio::time::timeout(QUESTION, look).await;
+		!look.is_ok_and(|look| look.is_ok_and(|look| look.is_some_and(|look| look.refused)))
+	}
+
+	/// Asks NyxID whether it knows Guild's client. No answer changes nothing.
+	async fn look_at_client(&self) -> Result<(), Error> {
+		let asked = Instant::now();
+		let said = self.library.check_client(&self.settings.client).await;
+		let before = self.client.last.borrow().is_some_and(|look| look.refused);
+		let refused = said == Err(Error::Misconfigured) || said.is_err() && before;
+		self.client.last.send_replace(Some(Look { asked, ended: Instant::now(), refused }));
+		if refused {
+			self.heard(About::Token, false);
+			self.refusals.forget();
+		}
+		match (before, refused) {
+			(false, true) => tracing::error!(
+				"NyxID refuses Guild's own client, so nobody can sign in. Check GUILD_NYXID_CLIENT_ID and \
+				 GUILD_NYXID_CLIENT_SECRET"
+			),
+			(true, false) => tracing::info!("NyxID knows Guild's client again"),
+			_ => {}
+		}
+		said
 	}
 
 	/// None before the first question.
@@ -393,7 +451,8 @@ impl NyxId {
 			return Ok(Answer::Refused);
 		}
 		let (asked, asked_ms) = (Instant::now(), jiff::Timestamp::now().as_millisecond());
-		let Ok(said) = self.counted(self.library.confirm(&self.settings.client, token).await)? else {
+		let said = self.library.confirm(&self.settings.client, token).await;
+		let Ok(said) = self.counted(asked, said).await? else {
 			self.refusals.note(hash, asked);
 			return Ok(Answer::Refused);
 		};
@@ -402,12 +461,16 @@ impl NyxId {
 		Ok(Answer::Active { operator, name: Called::by(name, asked_ms) })
 	}
 
-	/// Notes whether NyxID answered a question about a token.
-	fn counted<T>(&self, said: Result<T, Error>) -> Result<Result<T, Refusal>, NoAnswer> {
+	/// Notes whether NyxID answered a question about a token. It was asked at this moment.
+	async fn counted<T>(&self, asked: Instant, said: Result<T, Error>) -> Result<Result<T, Refusal>, NoAnswer> {
 		let said = match said {
 			Ok(yes) => Ok(Ok(yes)),
+			Err(Error::Refused(Refusal::Inactive)) if !self.means_the_token(asked).await => Err(NoAnswer::Silent),
 			Err(Error::Refused(why)) => Ok(Err(why)),
-			Err(Error::Unavailable | Error::Misconfigured) => Err(NoAnswer::Silent),
+			Err(Error::Unavailable | Error::Misconfigured) => {
+				self.client.doubt.notify_one();
+				Err(NoAnswer::Silent)
+			}
 		};
 		self.heard(About::Token, said.is_ok());
 		let result = match &said {
@@ -516,8 +579,9 @@ impl NyxId {
 	}
 
 	async fn ask_key(&self, token: &str) -> Result<KeySaid, NoAnswer> {
+		let asked = Instant::now();
 		let said = self.library.agent_key(&self.settings.client, &self.settings.service, token).await;
-		let said = self.counted(said)?;
+		let said = self.counted(asked, said).await?;
 		Ok(said.and_then(|said| Ok((said.agent.key.ok_or(Refusal::Malformed)?, said.expires))))
 	}
 
@@ -745,31 +809,18 @@ fn network(address: IpAddr) -> IpAddr {
 
 const LOOK: Duration = Duration::from_secs(5);
 
-/// Asks until NyxID says that it knows Guild's client. NyxID gives a client with a wrong secret the same answer
-/// as for a token that has ended, so without this everyone would seem to be signed out. A NyxID that does not
+/// Asks NyxID about Guild's client until it knows it, and later whenever there is a doubt. A NyxID that does not
 /// answer is no reason to refuse work, because each request finds that out.
 pub async fn watch_client(app: Shared) {
 	let Some(nyxid) = app.identity.nyxid() else { return };
-	let mut draining = app.draining.subscribe();
-	let mut tick = interval(LOOK);
-	let mut told = false;
+	let mut accepted = false;
 	loop {
-		tokio::select! {
-			_ = tick.tick() => {}
-			() = drained(&mut draining) => return,
-		}
-		let said = nyxid.library.check_client(&nyxid.settings.client).await;
-		let refused = said == Err(Error::Misconfigured);
-		nyxid.client_counts.store(!refused, Ordering::Relaxed);
+		let said = nyxid.look_at_client().await;
+		accepted |= said.is_ok();
+		nyxid.client.counted.store(accepted || said != Err(Error::Misconfigured), Ordering::Relaxed);
+		tokio::time::sleep(LOOK).await;
 		if said.is_ok() {
-			return;
-		}
-		if refused && !told {
-			told = true;
-			tracing::error!(
-				"NyxID refuses Guild's own client, so this replica is not ready. Check GUILD_NYXID_CLIENT_ID and \
-				 GUILD_NYXID_CLIENT_SECRET"
-			);
+			nyxid.client.doubt.notified().await;
 		}
 	}
 }

@@ -224,7 +224,7 @@ A replica that serves many runtimes uses up to about 250 MiB, and each open stre
 - **Update.** Replace one replica at a time.
 - **New master key.** Put the new key first and keep the old one, as in `2:<new>,1:<old>`. Then follow the steps below.
 - **New password for MongoDB or Valkey.** Change the setting and restart one replica at a time, while the old one still works.
-- **New client secret for NyxID.** NyxID drops the old secret as soon as it makes a new one, and then Guild [refuses every token](operations.md#when-nyxid-or-valkey-is-down). So do not make a new secret for the client that Guild uses. Make a second confidential client with the same settings and add it wherever [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) names the first. Change `GUILD_NYXID_CLIENT_ID` and `GUILD_NYXID_CLIENT_SECRET` together, and restart one replica at a time. Remove the first client when no replica uses it.
+- **New client secret for NyxID.** NyxID drops the old secret as soon as it makes a new one. Guild then [stands still](operations.md#when-nyxid-or-valkey-is-down) until a replica has the new one. No run ends, but nobody can sign in. To avoid that, do not make a new secret for the client that Guild uses. Make a second confidential client with the same settings and add it wherever [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) names the first. Change `GUILD_NYXID_CLIENT_ID` and `GUILD_NYXID_CLIENT_SECRET` together, and restart one replica at a time. Remove the first client when no replica uses it.
 
 ### Let runs go on while MongoDB is away
 

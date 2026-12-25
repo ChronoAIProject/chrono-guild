@@ -177,6 +177,10 @@ async fn renew(app: &Shared) -> Result<(), Fault> {
 	if !agreement::may_end(&mut cx).await? || !app.agreement.take_back().await {
 		return Ok(());
 	}
+	if !app.identity.client_counts() {
+		// It takes no callers. If no other replica runs, that is an outage.
+		return Ok(());
+	}
 	let mut new = old.clone();
 	new.learn(now, nyxid.and_then(|n| n.contact()));
 	if let Some(nyxid) = nyxid {

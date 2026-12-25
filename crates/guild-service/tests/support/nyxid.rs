@@ -62,8 +62,12 @@ struct Known {
 	lifetime: i64,
 	/// New tokens arrive this long after they began to count.
 	late: Duration,
+	/// Whether it says that it does not know a client, also when it is asked about a token.
+	names_clients: bool,
 	/// Whether Guild may ask who belongs to an organization.
 	approved: bool,
+	/// How many questions about organizations it had. Guild asks one to see whether NyxID knows its client.
+	organizations: usize,
 	/// Questions about organizations get no answer, and all others do.
 	organizations_silent: bool,
 	/// Answers about organizations arrive after this time.
@@ -156,7 +160,9 @@ impl NyxId {
 			renewals: 0,
 			lifetime: 900,
 			late: Duration::ZERO,
+			names_clients: false,
 			approved: false,
+			organizations: 0,
 			organizations_silent: false,
 			organizations_slow: Duration::ZERO,
 			roles: BTreeMap::new(),
@@ -443,6 +449,15 @@ impl NyxId {
 		self.state.lock().unwrap().secret = secret.into();
 	}
 
+	/// An older NyxID gives a client that it does not know the answer for a token that ended.
+	pub fn names_clients(&self, names: bool) {
+		self.state.lock().unwrap().names_clients = names;
+	}
+
+	pub fn organization_questions(&self) -> usize {
+		self.state.lock().unwrap().organizations
+	}
+
 	/// The answer is decided at once and arrives after this time.
 	pub fn slow(&self, by: Duration) {
 		self.state.lock().unwrap().slow = by;
@@ -530,8 +545,11 @@ async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> 
 			Some((_, owner)) => format!("keys of {owner}"),
 			None => subject.to_owned(),
 		};
-		known.opens(&about);
 		let trusted = asked.client_id == "guild" && asked.client_secret == known.secret;
+		if !trusted && known.names_clients {
+			return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid_client" }))).into_response();
+		}
+		known.opens(&about);
 		let withdrawn = known.revoked.contains(subject) || known.revoked_tokens.contains(&asked.token);
 		let answer = if !trusted || withdrawn {
 			json!({ "active": false })
@@ -659,8 +677,12 @@ async fn memberships(
 
 fn roles(nyxid: &NyxId, headers: &axum::http::HeaderMap, asked: &Value) -> axum::response::Response {
 	let mut known = nyxid.state.lock().unwrap();
+	known.organizations += 1;
 	let basic = base64::engine::general_purpose::STANDARD.encode(format!("guild:{}", known.secret));
 	if headers.get("authorization").is_none_or(|sent| sent != format!("Basic {basic}").as_str()) {
+		if known.organizations_silent {
+			return StatusCode::SERVICE_UNAVAILABLE.into_response();
+		}
 		return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid_client" }))).into_response();
 	}
 	if !known.approved {

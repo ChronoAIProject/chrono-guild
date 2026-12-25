@@ -2,10 +2,13 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
+use std::{
+	sync::atomic::{AtomicUsize, Ordering},
+	time::{Duration, Instant},
+};
 
 use guild_client::{
-	Client,
+	Client, Credential,
 	contract::{ask::StopReason, common::*, error::ErrorCode, ids::WorkspaceId, inbox::ReadinessStatus, org::*},
 };
 use reqwest::StatusCode;
@@ -475,7 +478,7 @@ async fn a_product_has_more_room_than_a_person() -> Outcome {
 	};
 	let account = nyxid.service("robot");
 	let asserted = nyxid.sign(&NyxId::assertion_claims("robot"));
-	let proxied = Client::new(reqwest::Client::new(), &guild.url, Some(guild_client::Credential::Assertion(asserted)));
+	let proxied = Client::new(reqwest::Client::new(), &guild.url, Some(Credential::Assertion(asserted)));
 	assert_eq!(limited(&client(&guild.url, &account), 60).await?, []);
 	assert_eq!(limited(&proxied, 60).await?, []);
 	let refused = limited(&client(&guild.url, &nyxid.person("alice")), 60).await?;
@@ -654,5 +657,80 @@ async fn a_refusal_is_remembered_until_an_event_or_for_thirty_seconds() -> Outco
 	assert!(told().await?.is_success());
 	again(&alice, 10).await?;
 	println!("after an event it counted again in {:?}", from.elapsed());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_secret_replaced_right_after_a_look_signs_nobody_out() -> Outcome {
+	let setup = Setup::new().await?;
+	setup.nyxid.revoke("bob");
+	let bob = setup.nyxid.person("bob");
+	// Each replica sees for itself that this no is about Bob.
+	for replica in &setup.guild.replicas {
+		let refused = client(&replica.url, &bob).get_workspace(&setup.workspace).await.unwrap_err();
+		assert_eq!(refused.code(), Some(ErrorCode::Unauthenticated));
+	}
+	setup.nyxid.expect_secret("a-newer-secret");
+	setup.nyxid.tell(&setup.guild.replicas[0].url, "signing_keys.changed", json!({})).await?;
+	for replica in [0, 1] {
+		until("the replica knows that the no is not about Alice", 15, async || match setup.read(replica).await {
+			Err(Some(ErrorCode::IdentityUnavailable)) => Ok(Some(())),
+			Err(Some(ErrorCode::Unauthenticated)) => Ok(None),
+			other => Err(format!("{other:?}").into()),
+		})
+		.await?;
+	}
+	setup.nyxid.expect_secret("guild-secret");
+	for replica in [0, 1] {
+		until("Alice is signed in", 15, async || match setup.read(replica).await {
+			Err(Some(ErrorCode::IdentityUnavailable)) => Ok(None),
+			other => Ok(Some(other.map_err(|code| format!("{code:?}"))?)),
+		})
+		.await?;
+	}
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_refused_sign_ins_cost_one_more_question_in_five_seconds() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	nyxid.allow_roles(true);
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.add().await?;
+	let alice = client(&guild.url, &nyxid.person("alice"));
+	let workspace = alice.create_workspace(&wanted(), &random()).await?.id;
+	// By then it has asked what it asks at its start.
+	tokio::time::sleep(Duration::from_secs(8)).await;
+	nyxid.slow_organizations(Duration::from_millis(300));
+	let (before, began) = (nyxid.organization_questions(), Instant::now());
+	let refused = AtomicUsize::new(0);
+	// They share their connections. Those who hang up need a new one each time, so there are few of them.
+	let (http, url) = (reqwest::Client::new(), &guild.replicas[0].url);
+	let guesses = (0..12).map(async |n| {
+		while began.elapsed() < Duration::from_secs(12) {
+			let guess = Client::new(http.clone(), url, Some(Credential::Bearer(format!("nyxid_ag_{}", random()))));
+			let asked = guess.get_workspace(&workspace);
+			if n < 4 {
+				// Some of them hang up while Guild asks about its client.
+				let _ = tokio::time::timeout(Duration::from_millis(pick(100) as u64), asked).await;
+			} else {
+				let error = asked.await.unwrap_err();
+				assert_eq!(error.code(), Some(ErrorCode::Unauthenticated), "{error:?}");
+				refused.fetch_add(1, Ordering::Relaxed);
+			}
+			tokio::time::sleep(Duration::from_millis(50)).await;
+		}
+	});
+	futures_util::future::join_all(guesses).await;
+	let most = began.elapsed().as_secs() as usize / 5 + 1;
+	let asked = nyxid.organization_questions() - before;
+	let refused = refused.into_inner();
+	assert!((1..=most).contains(&asked), "{asked} questions for {refused} refused sign-ins, and not at most {most}");
+	assert!(refused > 100, "only {refused} were refused");
+
+	// Somebody whose sign-in has really ended hears it with the next request.
+	nyxid.revoke("alice");
+	let gone = client(&guild.url, &nyxid.person("alice")).get_workspace(&workspace).await.unwrap_err();
+	assert_eq!(gone.code(), Some(ErrorCode::Unauthenticated));
 	guild.clean().await
 }

@@ -15,6 +15,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - With `GUILD_VALKEY_COPIES` above 0, no run of a [stopped workspace](spec/security.md#stop-a-workspace) goes on while MongoDB is away
 - **A replica uses a new data key only after most members of the MongoDB replica set have it.** So a change of the primary cannot take away a key that something was already sealed with. The same holds for what `guild keys` says about keys that can go
 - **Late rate limit checks no longer hold up wake-ups.** Before, a replica that got the answers to 5 checks too late stopped using Valkey for 2 seconds, and events could arrive seconds later. The checks now have a pause of their own. `guild_valkey_up` stays 1 in that case, and `guild_valkey_fallback_total` rises
+- **A new secret for Guild's client in NyxID signs nobody out.** Guild takes it for an outage of NyxID now. Callers get `identity_unavailable`, no run ends, and the log names the two settings. Before, every token was refused with `unauthenticated`. [Deployment](docs/deployment.md#start-stop-and-update) says how to change the client without an outage
 - If `GUILD_ADDRESS_POSITION` is set, one address may bring only some sign-ins to the web board that NyxID does not accept. They have the same numbers as wrong agent keys
 
 **For whoever runs `guild-runner`**
