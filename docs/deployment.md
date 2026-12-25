@@ -224,6 +224,7 @@ A replica that serves many runtimes uses up to about 250 MiB, and each open stre
 - **Update.** Replace one replica at a time.
 - **New master key.** Put the new key first and keep the old one, as in `2:<new>,1:<old>`. Then follow the steps below.
 - **New password for MongoDB or Valkey.** Change the setting and restart one replica at a time, while the old one still works.
+- **New client secret for NyxID.** NyxID drops the old secret as soon as it makes a new one, and then Guild [refuses every token](operations.md#when-nyxid-or-valkey-is-down). So do not make a new secret for the client that Guild uses. Make a second confidential client with the same settings and add it wherever [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) names the first. Change `GUILD_NYXID_CLIENT_ID` and `GUILD_NYXID_CLIENT_SECRET` together, and restart one replica at a time. Remove the first client when no replica uses it.
 
 ### Let runs go on while MongoDB is away
 
@@ -302,7 +303,7 @@ Go through this list once, and again after a change of the database, the key or 
 | 26 | [Cut Guild off from MongoDB](check-a-deployment.md#an-outage-of-mongodb) for longer than a lease while an agent works, on an installation with the same settings | `scripts/check_deployment.py outage` ends with 0. The work stood still, went on by itself, and each result is stored once |
 | 27 | Set [`GUILD_ADDRESS_POSITION`](#limits) to fit what stands in front of Guild | Send a request with `X-Forwarded-For: 203.0.113.7` to a program that shows the headers it gets, behind the same proxies. The number is where your own public address stands, counted from the end. Then send many requests to `<url>/v1/me`, each with another made-up agent key and another made-up `X-Forwarded-For`. Each replica counts by itself, so send well over 60 for each of them, at least 10 at a time and within a few seconds. With two or three replicas, 300 are enough. About 60 for each replica get 401, and the others get 429. If all of them get 401, the number is too large, or there were too few requests. Right after that, the same request from another network still gets 401, and a signed-in person at the refused address gets 200 |
 
-The next parts explain rows 8, 10, 11 and 12.
+The next parts explain rows 6, 8, 10, 11, 12, 25 and 26.
 
 ### Backups
 
@@ -360,4 +361,4 @@ Keep [`GUILD_VALKEY_COPIES`](#let-runs-go-on-while-mongodb-is-away) at 0. Work p
 
 1. `/readyz` answers `{"status":"ready"}`. `degraded` means that Valkey or NyxID does not answer.
 2. A person signs in through a client from `GUILD_NYXID_PEOPLE_CLIENTS` and creates a workspace.
-3. If every token is refused with `unauthenticated`, check the id and secret of the confidential client first, then the issuer and the audience.
+3. If `/readyz` stays at 503 and the log says that NyxID refuses Guild's own client, check the id and secret of the confidential client. If Guild is ready and refuses every token with `unauthenticated`, check the issuer and the audience.
