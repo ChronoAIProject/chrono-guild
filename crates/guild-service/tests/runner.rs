@@ -607,6 +607,8 @@ struct Busy {
 	over: Arc<AtomicBool>,
 	/// The last word of each path that the runner reads.
 	reads: Arc<Mutex<Vec<String>>>,
+	/// How often an older Guild was asked to confirm a stream, which it does not know.
+	unknown: Arc<Mutex<Option<usize>>>,
 }
 
 impl Busy {
@@ -629,6 +631,20 @@ impl Busy {
 					if seen.full.load(Ordering::Relaxed) {
 						return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "5")]).into_response();
 					}
+				}
+				if parts.uri.path().ends_with("/events/confirm")
+					&& let Some(times) = &mut *seen.unknown.lock().unwrap()
+				{
+					*times += 1;
+					let problem = json!({
+						"type": "https://spec.chrono-ai.fun/coordination/v1/errors#not_found",
+						"title": "It does not exist",
+						"status": 404,
+						"detail": "This build does not serve this operation.",
+						"code": "not_found",
+						"request_id": "test",
+					});
+					return (StatusCode::NOT_FOUND, axum::Json(problem)).into_response();
 				}
 				if parts.uri.path().ends_with("/events/acknowledge") {
 					let told: Acknowledge = serde_json::from_slice(&body).unwrap();
@@ -704,6 +720,28 @@ async fn a_full_guild_says_when_the_runner_opens_its_stream_again() -> Outcome {
 	setup.ends_in_one_run(&item.id, "Done").await?;
 	let streams = busy.streams();
 	assert!(streams[1] - streams[0] >= Duration::from_secs(5), "{streams:?}");
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_confirms_its_stream_unless_guild_is_too_old_to_know() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	*busy.unknown.lock().unwrap() = Some(0);
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	until("it tries to confirm its stream", 30, async || Ok(busy.unknown.lock().unwrap().filter(|times| *times > 0)))
+		.await?;
+	let goal = json!({ "first": [["tool", "finish", { "summary": "Done" }]] });
+	let item = setup.give(0, goal).await?;
+	setup.ends_in_one_run(&item.id, "Done").await?;
+	assert_eq!(busy.streams().len(), 1, "it opened another stream");
+
+	*busy.unknown.lock().unwrap() = None;
+	setup.again(|settings| settings).await?;
+	let confirmed = async || Ok(setup.guild.all("streams").await?[0]["confirmed_at"].as_str().map(str::to_owned));
+	until("its stream is confirmed", 30, confirmed).await?;
 	setup.clean().await
 }
 

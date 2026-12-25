@@ -1200,6 +1200,11 @@ pub const OPERATIONS: &[Operation] = &[
 		.body(of::<Acknowledge>)
 		.ok(of::<Connection>)
 		.errors(&[E::InvalidState]),
+	op("confirmStream", Post, "/v1/runtimes/{runtime_id}/events/confirm", EVENTS, A::Runtime, R::Natural, "Say that a stream still arrives")
+		.notes("Optional. After the first one, Guild closes the stream when none has come for 3 minutes. Send one right after opening the stream and then once a minute.")
+		.while_stopped()
+		.body(of::<ConfirmStream>)
+		.errors(&[E::InvalidState]),
 	op("receiveIdentityEvent", Post, "/v1/identity/events", OPERATIONS_TAG, A::Signed, R::Natural, "Forget what NyxID says has changed")
 		.notes("Only NyxID can sign it. The answer comes after the clear is stored, so NyxID can repeat a call that got no answer.")
 		.body(of::<IdentityEvent>),

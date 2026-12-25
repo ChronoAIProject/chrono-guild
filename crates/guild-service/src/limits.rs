@@ -154,6 +154,11 @@ impl App {
 	pub async fn count_request(&self, caller: &Caller, workspace: &str, operation: &Operation) -> Result<(), Fault> {
 		let limits = &self.limits;
 		let who = caller.agent_key.as_ref().map_or(&caller.subject, |key| &key.owner);
+		if operation.id == "confirmStream" {
+			// It takes nothing from the limits that work needs.
+			let own = [caller.subject.as_str(), operation.id];
+			return self.take(&[(StopReason::RequestsPerCaller, count("rate", &own, limits.in_workspace))]).await;
+		}
 		let everywhere = if caller.product { limits.product } else { limits.person };
 		let (here, person) = ([caller.subject.as_str(), workspace], [who.as_str()]);
 		let mut counts = vec![

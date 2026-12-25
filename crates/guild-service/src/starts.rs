@@ -14,9 +14,9 @@ use crate::{
 	fault::Fault,
 };
 
-/// An open stream is seen every 75 seconds at the latest. A runtime whose stream breaks off can need 45 more to
+/// An open stream is seen every 90 seconds at the latest. A runtime whose stream breaks off can need 45 more to
 /// notice, and 30 to come back.
-const AWAY_MS: i64 = 180_000;
+pub const AWAY_MS: i64 = 180_000;
 
 /// What decides about work that is not given yet.
 pub struct WorkToGive {

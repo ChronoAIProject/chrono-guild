@@ -187,6 +187,7 @@ operations! {
 	"streamEvents" => events::stream_events,
 	"streamRuntimeEvents" => events::stream_runtime_events,
 	"acknowledgeEvents" => events::acknowledge_events,
+	"confirmStream" => events::confirm_stream,
 	"clearIdentity" => identity::clear_identity,
 	"receiveIdentityEvent" => identity::receive_identity_event,
 	"findPersonRecords" => erasure::find_person_records,

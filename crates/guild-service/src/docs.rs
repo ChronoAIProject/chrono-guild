@@ -668,6 +668,16 @@ pub struct KeptDoc {
 pub struct StreamDoc {
 	pub runtime_id: RuntimeId,
 	pub open: Option<StreamId>,
+	/// When the runtime first said that the stream arrives, or last said so while no workspace was connected. The
+	/// later times are the `last_seen_at` of its connections. None if it does not say so.
+	#[serde(default)]
+	pub confirmed_at: Option<Timestamp>,
+}
+
+impl StreamDoc {
+	pub fn new(runtime_id: RuntimeId, open: Option<StreamId>) -> Self {
+		Self { runtime_id, open, confirmed_at: None }
+	}
 }
 
 /// A key that seals values, wrapped by a key provider. The ids sort by age.

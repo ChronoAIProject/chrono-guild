@@ -55,7 +55,7 @@ impl Gate {
 		let streams = matches!(call.operation.output, Output::Stream(_));
 		let own = match call.operation.id {
 			"heartbeatRun" => Some(&self.beats),
-			"acknowledgeEvents" => Some(&self.streams),
+			"acknowledgeEvents" | "confirmStream" => Some(&self.streams),
 			_ => streams.then_some(&self.streams),
 		};
 		let place = async {

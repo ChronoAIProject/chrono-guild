@@ -29,7 +29,7 @@ Some operations need a person, and answer `person_required` without the second k
 | `Acting-As` | The agent or runtime a call is for |
 | `Prefer` | `respond-async` on `heartbeatRun` accepts [`202`](workers.md#hold-the-lease), which stores nothing |
 | `Last-Event-ID` | Where to continue a stream |
-| `Stream-Id` | Returned when a runtime opens its event stream. Sent back in `acknowledgeEvents` |
+| `Stream-Id` | Returned when a runtime opens its event stream. Sent back in `acknowledgeEvents` and `confirmStream` |
 | `X-Request-Id` | Returned on every response. Quote it in a problem report |
 | `X-Guild-Version` | Returned by `/readyz`. The contract version, one space and the full Git commit of the build (`unknown` for an unmarked build) |
 
@@ -78,8 +78,8 @@ Over a limit you get `429 rate_limited`. `limit` names the limit, and `Retry-Aft
 | `limit` | What it counts |
 | --- | --- |
 | `requests_per_workspace` | Requests of one caller in one workspace |
-| `requests_per_caller` | Requests of one person over all workspaces, together with their agent keys. A product's service account has a higher limit of its own |
-| `requests_per_deployment` | Requests of everyone together, without the reports about a run, `streamRuntimeEvents` and `acknowledgeEvents` |
+| `requests_per_caller` | Requests of one person over all workspaces, together with their agent keys. A product's service account has a higher limit of its own. `confirmStream` is counted alone |
+| `requests_per_deployment` | Requests of everyone together, without the reports about a run, `streamRuntimeEvents`, `acknowledgeEvents` and `confirmStream` |
 | `requests_per_trigger` | Messages to one webhook. 60 a minute, and 60 at once |
 | `open_streams` | Open streams of one caller, 100 on each replica |
 

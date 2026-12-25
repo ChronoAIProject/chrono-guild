@@ -277,7 +277,7 @@ fn responses(operation: &Operation, generator: &mut SchemaGenerator) -> Value {
 	if operation.id == "streamRuntimeEvents" {
 		responses["200"]["headers"] = json!({ "Stream-Id": {
 			"required": true,
-			"description": "Names this stream. `acknowledgeEvents` must send it.",
+			"description": "Names this stream. `acknowledgeEvents` and `confirmStream` must send it.",
 			"schema": generator.subschema_for::<StreamId>(),
 		} });
 	}

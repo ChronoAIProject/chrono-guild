@@ -19,7 +19,7 @@ use guild_contract::{
 	event::{EventSlice, EventsGone},
 	ids::{
 		AgentId, AskId, DepartmentId, ErasureId, GuidanceId, InboxEntryId, InvitationId, ProjectId, RunId, RuntimeId,
-		TriggerId, WorkItemId, WorkspaceId,
+		StreamId, TriggerId, WorkItemId, WorkspaceId,
 	},
 	inbox::{AuditRecord, InboxEntry, InboxQuery, InboxState, Me, Readiness, UpdateInboxEntry},
 	operation::{EventQuery, Method, OPERATIONS},
@@ -30,8 +30,8 @@ use guild_contract::{
 		UpdateProject, UpdateWorkspace, Workspace,
 	},
 	runtime::{
-		Acknowledge, Agent, AgentQuery, Connection, CreateRuntime, IssuedSecret, MoveAgent, PutAgent, PutConnection,
-		RotateSecret, Runtime, RuntimeAndSecret, SeekConnection, UpdateAgent, UpdateRuntime,
+		Acknowledge, Agent, AgentQuery, ConfirmStream, Connection, CreateRuntime, IssuedSecret, MoveAgent, PutAgent,
+		PutConnection, RotateSecret, Runtime, RuntimeAndSecret, SeekConnection, UpdateAgent, UpdateRuntime,
 	},
 	trigger::{CreateTrigger, CreatedTrigger, Trigger, UpdateTrigger},
 	usage::{ReportSpend, SpendReported, UsageQuery, UsageReport},
@@ -580,6 +580,14 @@ impl Client {
 	/// time for it, keep the stream and send the position again when [`Error::repeat`] says so.
 	pub async fn acknowledge_events(&self, runtime: &RuntimeId, body: &Acknowledge) -> Reply<Connection> {
 		self.call("acknowledgeEvents", &[runtime.as_str()]).body(body).json().await
+	}
+
+	/// Says that this stream still arrives. Call it right after the stream opened and then once a minute, or never.
+	/// After the first call, Guild closes the stream when none has come for 3 minutes. An older Guild answers
+	/// `not_found`. The stream goes on then, as without the call.
+	pub async fn confirm_stream(&self, runtime: &RuntimeId, stream: &StreamId) -> Reply<()> {
+		let body = &ConfirmStream { stream_id: stream.clone() };
+		self.call("confirmStream", &[runtime.as_str()]).body(body).empty().await
 	}
 
 	pub async fn list_agents(&self, id: &WorkspaceId, query: &AgentQuery) -> Reply<Page<Agent>> {

@@ -8,7 +8,7 @@ use std::{
 };
 
 use axum::body::{Body, Bytes};
-use guild_contract::{ask::StopReason, error::ErrorCode, event::Event, ids::*, work::LogSlice};
+use guild_contract::{ask::StopReason, common::Timestamp, error::ErrorCode, event::Event, ids::*, work::LogSlice};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -21,6 +21,7 @@ use crate::{
 	feeds::{AT_ONCE, Feed},
 	limits::too_many,
 	memberships::Rounds,
+	starts::AWAY_MS,
 	store::Query,
 	wakes::Wakes,
 };
@@ -134,6 +135,8 @@ struct Stream {
 	lines: BTreeMap<String, Line>,
 	/// When the caller was last known to be who they say, and this stream the current one.
 	checked: Option<Instant>,
+	/// When the runtime last said that the stream arrives. None if it does not say so.
+	confirmed: Option<Timestamp>,
 	out: mpsc::Sender<Bytes>,
 }
 
@@ -164,8 +167,16 @@ pub fn start(app: Shared, call: Call, opening: Opening, place: Place) -> Body {
 		let expires = call.caller.expires;
 		let mut draining = app.draining.subscribe();
 		let closed = out.clone();
-		let mut stream =
-			Stream { bell: Arc::default(), lines: BTreeMap::new(), checked: None, app, call, opening, out };
+		let mut stream = Stream {
+			bell: Arc::default(),
+			lines: BTreeMap::new(),
+			checked: None,
+			confirmed: None,
+			app,
+			call,
+			opening,
+			out,
+		};
 		let why = tokio::select! {
 			ended = stream.follow() => match ended {
 				Ok(()) => "complete",
@@ -334,27 +345,44 @@ impl Stream {
 			crate::board::still_signed_in(&self.app, session).await?;
 		}
 		if let Opening::Runtime { id, stream_id } = &self.opening {
-			let connections = in_time(async {
+			let (connections, confirmed) = in_time(async {
 				let mut cx = Cx::begin(&self.app, Some(&self.call)).await?;
 				cx.own_runtime(id).await?;
 				let current: Option<StreamDoc> = cx.tx.get(id.as_str()).await?;
-				if current.and_then(|d| d.open).as_ref() != Some(stream_id) {
+				let Some(mut current) = current.filter(|doc| doc.open.as_ref() == Some(stream_id)) else {
 					return Err(refuse(ErrorCode::InvalidState, "Another stream took over."));
-				}
+				};
 				let mut connections: Vec<ConnectionDoc> =
 					cx.tx.find(Query::default().is("stream", id.as_str())).await?;
-				let now = cx.time();
+				let seen = connections.iter().filter_map(|doc| doc.connection.last_seen_at);
+				// The latest of these can go with its workspace.
+				let confirmed =
+					current.confirmed_at.map(|first| seen.chain(self.confirmed).fold(first, Timestamp::max));
+				if confirmed.is_some_and(|at| cx.now_ms() - at.0.as_millisecond() >= AWAY_MS)
+					&& crate::outage::read(&mut cx).await?.steady_ms() >= AWAY_MS
+				{
+					// So a runtime that wakes up hears at once that it needs a new one.
+					current.open = None;
+					cx.tx.put(&current).await?;
+					cx.commit().await?;
+					return Err(refuse(
+						ErrorCode::InvalidState,
+						"The runtime no longer says that it hears this stream.",
+					));
+				}
+				let seen = confirmed.unwrap_or_else(|| cx.time());
 				for doc in &mut connections {
 					// Each has its own time, because one may be connected again while the stream is open.
-					if doc.connection.last_seen_at.is_none_or(|at| at.0 + SEEN <= now.0) {
-						doc.connection.last_seen_at = Some(now);
+					if doc.connection.last_seen_at.is_none_or(|at| at.0 + SEEN <= seen.0) {
+						doc.connection.last_seen_at = Some(seen);
 						cx.tx.put(doc).await?;
 					}
 				}
 				cx.commit().await?;
-				Ok(connections)
+				Ok((connections, confirmed))
 			})
 			.await?;
+			self.confirmed = confirmed;
 			for doc in connections {
 				self.add(doc.connection.workspace_id.to_string(), doc.connection.acknowledged.get());
 			}

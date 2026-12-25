@@ -213,6 +213,14 @@ pub struct Acknowledge {
 	pub through: Sequence,
 }
 
+/// Says that this stream still arrives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmStream {
+	/// From the `Stream-Id` header of the stream. One that is closed is refused.
+	pub stream_id: StreamId,
+}
+
 /// Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and
 /// whoever gives the work. An agent counts as its owner here. A narrower value also takes away work that
 /// it does not allow, and ends active runs on it. `listAgents` with `may_start_for` says how it decides.

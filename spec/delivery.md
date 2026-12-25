@@ -142,6 +142,15 @@ Guild sends a comment line every 15 seconds to keep proxies from closing an idle
 
 Keep the stream of a runtime open for as long as its agents can work. After 3 minutes without one, they show as [`offline`](coordination.md#who-may-start-an-agent) to whoever chooses an agent.
 
+**Say that the stream arrives.** A computer that falls asleep or loses its network does not close its stream, and Guild can take it for open for a long time. A runtime that can go away like this calls `confirmStream` with the `Stream-Id`, right after it opened the stream and then once a minute.
+
+- This is optional. Guild expects it only for a stream that was confirmed at least once. Nothing changes for any other
+- Guild closes such a stream when nothing has confirmed it for 3 minutes. An acknowledgement confirms it too. The agents show as `offline` at the same time. An outage of Guild itself closes no stream, and the 3 minutes start again after it
+- `409 invalid_state` means that the stream is closed. Open a new one at once. Only the open stream can be confirmed, so an old process cannot keep the stream of a new one alive
+- After any other refusal, keep the stream and try again a minute later. An older Guild answers `404`, and the stream stays open as before
+- It takes nothing from the limits that your other requests share
+- Measure the minute by the time of day. The clock that programs use for waiting can stand still while a computer sleeps
+
 If opening a stream gets `503`, wait as long as `Retry-After` says and try again. A part of Guild can have as many open streams as it takes, while another part has room. The last places are for `streamRuntimeEvents`, so that open pages do not keep an agent from its events.
 
 ## How fast

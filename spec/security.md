@@ -231,7 +231,7 @@ A platform administrator can stop all work in one workspace with `stopWorkspace`
 | Who | What |
 | --- | --- |
 | Admins | `removeMember`, `revokeInvitation`, `removeConnection`, `removeAgentKey` |
-| Runtimes | `archiveAgent`, `heartbeatRun`, `submitRun`, `releaseRun`, `failRun`, `appendRunLog`, `acknowledgeEvents` |
+| Runtimes | `archiveAgent`, `heartbeatRun`, `submitRun`, `releaseRun`, `failRun`, `appendRunLog`, `acknowledgeEvents`, `confirmStream` |
 | A service that [reports the spend](#who-reports-what-work-cost) | `reportSpend` |
 | Everyone | `updateInboxEntry`, `previewInvitation` |
 

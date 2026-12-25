@@ -10090,7 +10090,7 @@
             "headers": {
               "Stream-Id": {
                 "required": true,
-                "description": "Names this stream. `acknowledgeEvents` must send it.",
+                "description": "Names this stream. `acknowledgeEvents` and `confirmStream` must send it.",
                 "schema": {
                   "$ref": "#/components/schemas/StreamId"
                 }
@@ -10206,6 +10206,79 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Acknowledge"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runtimes/{runtime_id}/events/confirm": {
+      "post": {
+        "operationId": "confirmStream",
+        "tags": [
+          "Events"
+        ],
+        "summary": "Say that a stream still arrives",
+        "description": "Optional. After the first one, Guild closes the stream when none has come for 3 minutes. Send one right after opening the stream and then once a minute. It also works while the workspace is stopped. The runtime's own principal.",
+        "parameters": [
+          {
+            "name": "runtime_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_state`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmStream"
               }
             }
           }
@@ -21274,6 +21347,20 @@
           "through"
         ],
         "description": "Acknowledges a stream up to and including a position. An older position changes nothing."
+      },
+      "ConfirmStream": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "stream_id": {
+            "$ref": "#/components/schemas/StreamId",
+            "description": "From the `Stream-Id` header of the stream. One that is closed is refused."
+          }
+        },
+        "required": [
+          "stream_id"
+        ],
+        "description": "Says that this stream still arrives."
       },
       "IdentityEvent": {
         "type": "object",

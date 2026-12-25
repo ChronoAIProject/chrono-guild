@@ -294,6 +294,12 @@ impl Cx<'_> {
 		Ok(id)
 	}
 
+	async fn open_stream(&mut self, runtime: &RuntimeId, id: StreamId) -> Result<StreamDoc, Fault> {
+		let stream: Option<StreamDoc> = self.tx.get(runtime.as_str()).await?;
+		let closed = || refuse(ErrorCode::InvalidState, "This stream is closed. Open a new one.");
+		stream.filter(|doc| doc.open == Some(id)).ok_or_else(closed)
+	}
+
 	pub async fn kept(&mut self) -> Result<KeptDoc, Fault> {
 		let workspace_id = self.workspace_id();
 		let kept: Option<KeptDoc> = self.tx.get(workspace_id.as_str()).await?;
@@ -444,7 +450,7 @@ pub async fn stream_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn stream_runtime_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let runtime_id = cx.streaming_runtime().await?;
 	let stream_id: StreamId = cx.id();
-	cx.tx.put(&StreamDoc { runtime_id: runtime_id.clone(), open: Some(stream_id.clone()) }).await?;
+	cx.tx.put(&StreamDoc::new(runtime_id.clone(), Some(stream_id.clone()))).await?;
 	cx.told.insert(runtime_id.to_string());
 	Ok(Reply::stream(Opening::Runtime { id: runtime_id, stream_id }))
 }
@@ -452,10 +458,7 @@ pub async fn stream_runtime_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn acknowledge_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let runtime_id = cx.streaming_runtime().await?;
 	let wanted: Acknowledge = cx.body()?;
-	let stream: Option<StreamDoc> = cx.tx.get(runtime_id.as_str()).await?;
-	if stream.and_then(|d| d.open) != Some(wanted.stream_id) {
-		return Err(refuse(ErrorCode::InvalidState, "This stream is closed. Open a new one."));
-	}
+	cx.open_stream(&runtime_id, wanted.stream_id).await?;
 	let doc: Option<ConnectionDoc> = cx.tx.get(&within(&wanted.workspace_id, &runtime_id)).await?;
 	let mut doc = doc.filter(|d| d.connected || d.closing.is_some()).ok_or_else(not_found)?;
 	let workspace: Option<WorkspaceDoc> = cx.tx.get(wanted.workspace_id.as_str()).await?;
@@ -468,4 +471,25 @@ pub async fn acknowledge_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.tx.put(&doc).await?;
 	}
 	Reply::json(200, &doc.connection)
+}
+
+/// Takes over the writes that the stream makes for a runtime that does not confirm, and adds none for each minute.
+pub async fn confirm_stream(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	/// Much less than the minute between two calls, so that one which comes early still counts.
+	const AGAIN: jiff::SignedDuration = jiff::SignedDuration::from_secs(30);
+	let runtime_id = cx.streaming_runtime().await?;
+	let wanted: ConfirmStream = cx.body()?;
+	let mut stream = cx.open_stream(&runtime_id, wanted.stream_id).await?;
+	let connections: Vec<ConnectionDoc> = cx.tx.find(Query::default().is("stream", runtime_id.as_str())).await?;
+	let now = cx.time();
+	let is_due = |last: Option<Timestamp>| last.is_none_or(|at| at.0 + AGAIN <= now.0);
+	if stream.confirmed_at.is_none() || connections.is_empty() && is_due(stream.confirmed_at) {
+		stream.confirmed_at = Some(now);
+		cx.tx.put(&stream).await?;
+	}
+	for mut doc in connections.into_iter().filter(|doc| is_due(doc.connection.last_seen_at)) {
+		doc.connection.last_seen_at = Some(now);
+		cx.tx.put(&doc).await?;
+	}
+	Ok(Reply::empty())
 }

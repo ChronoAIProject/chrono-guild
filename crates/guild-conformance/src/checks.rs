@@ -1071,6 +1071,10 @@ async fn events_over_a_stream(kit: Arc<Kit>) -> Outcome {
 	}
 	let late = client.acknowledge_events(runtime, &done(&first)?).await;
 	refused("an acknowledgement from the closed stream", late, E::InvalidState)?;
+	let confirm =
+		async |stream: &Events| client.confirm_stream(runtime, stream.stream_id().expect("it was just sent")).await;
+	refused("a confirmation of the closed stream", confirm(&first).await, E::InvalidState)?;
+	confirm(&second).await?;
 	ensure!(read_to_offer(&mut second, &item).await? == events, "the new stream differs from the first");
 	let connection = client.acknowledge_events(runtime, &done(&second)?).await?;
 	ensure!(connection.acknowledged == through, "the position is {:?}", connection.acknowledged);

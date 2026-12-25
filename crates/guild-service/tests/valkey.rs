@@ -205,12 +205,44 @@ async fn a_full_deployment_still_hears_its_workers() -> Outcome {
 	assert!(refused.len() >= 150, "only {} were refused", refused.len());
 	assert!(refused.iter().all(|limit| *limit == StopReason::RequestsPerDeployment), "{refused:?}");
 	assert_eq!(refused_by(&office.person.get_me().await.unwrap_err()), Some(StopReason::RequestsPerDeployment));
+	let name = stream_id.clone();
 	let stored = Acknowledge { stream_id, workspace_id: follower.workspace.id.clone(), through };
 	for _ in 0..20 {
 		worker.heartbeat_run(&held, &beat).await?;
 		follower.runtime.acknowledge_events(&follower.runtime_id, &stored).await?;
+		follower.runtime.confirm_stream(&follower.runtime_id, &name).await?;
 	}
 	follower.runtime.stream_runtime_events(&follower.runtime_id).await?;
+	guild.clean().await
+}
+
+/// Neither takes from the other, so that a runtime with much to do is not taken for one that is away.
+#[tokio::test(flavor = "multi_thread")]
+async fn confirmations_of_a_stream_have_a_limit_of_their_own() -> Outcome {
+	let settings = ["PERSON", "PRODUCT"].map(|who| {
+		let name = |what| &*format!("GUILD_{who}_RATE_{what}").leak();
+		[(name("PER_SECOND"), "1".to_owned()), (name("BURST"), "60".to_owned())]
+	});
+	let guild = Guild::with(1, settings.into_iter().flatten().collect()).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 1).await?;
+	let (runtime, id) = (&office.runtime, &office.runtime_id);
+	let stream = runtime.stream_runtime_events(id).await?;
+	let refused = async |calls: usize, confirm: bool| -> Outcome<Vec<Option<StopReason>>> {
+		let mut refused = vec![];
+		for _ in 0..calls {
+			let done = if confirm {
+				runtime.confirm_stream(id, stream.stream_id().unwrap()).await
+			} else {
+				runtime.list_runtime_connections(id, &Default::default()).await.map(drop)
+			};
+			refused.extend(done.err().map(|error| refused_by(&error)));
+		}
+		Ok(refused)
+	};
+	let full = refused(100, false).await?;
+	assert!(full.len() > 20, "only {} were refused", full.len());
+	assert_eq!(refused(100, true).await?, []);
 	guild.clean().await
 }
 

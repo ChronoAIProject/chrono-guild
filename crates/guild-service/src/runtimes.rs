@@ -135,7 +135,7 @@ pub async fn update_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	if fields.contains(&"principal") || fields.contains(&"delivery") {
 		// Whoever held the stream may not acknowledge any more.
-		cx.tx.put(&StreamDoc { runtime_id: id.clone(), open: None }).await?;
+		cx.tx.put(&StreamDoc::new(id.clone(), None)).await?;
 		cx.told.insert(id.to_string());
 	}
 	cx.changed_fields.extend(fields.into_iter().map(str::to_owned));

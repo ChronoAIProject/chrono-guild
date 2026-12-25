@@ -10,6 +10,11 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - A finished result counts also if [a stop of the workspace](spec/workers.md#when-a-workspace-is-stopped) has already ended its run, for as long as the stop lasts. Before, a heartbeat that met the stop could make Guild refuse the result, and the work was done again. A work item can so go from `queued` straight to `completed`, `in_review` or `failed`. `guild-runner` sends such a result by itself
 - **Keep a stream when `acknowledgeEvents` is refused with `429` or `503`**, and [send the position again](spec/workers.md#start-work) after `Retry-After`. `guild-runner` does so now, where it opened a new stream before. Guild no longer counts `acknowledgeEvents` and `streamRuntimeEvents` toward `requests_per_deployment`
 
+**For runtimes with a stream**
+
+- **Say once a minute that the stream arrives.** The new `confirmStream` is for a runtime whose computer can sleep or lose its network, because nobody closes its stream then. After the first call for a stream, Guild closes that stream when nothing has confirmed it for 3 minutes, and the agents show as `offline`. Nothing changes for a runtime that never calls it. An older Guild answers `404`, and the stream stays open. [Streams](spec/delivery.md#streams) has the rules
+- `guild-runner` confirms its stream. After its computer woke up, it connects again by itself and starts the work that waits
+
 **For products that let someone choose an agent**
 
 - `listAgents` and `getTeam` take `may_start_for`, with the id of a work item or `new`. Each agent then has `may_start`, which says whether the caller may start it for this work and what is in the way. Guild decides an assignment in the same way, so a product needs no copy of the rules. Without `may_start_for`, nothing changes. An older Guild refuses it. [Coordination](spec/coordination.md#who-may-start-an-agent) says how to ask

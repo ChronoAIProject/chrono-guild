@@ -8,9 +8,9 @@ use std::{
 };
 
 use guild_client::{
-	Client, Events,
+	Client, Events, Heard,
 	contract::{
-		common::{Sequence, WorkspaceLimits},
+		common::{Sequence, Timestamp, WorkspaceLimits},
 		error::ErrorCode,
 		event::{Event, EventBody},
 		operation::EventQuery,
@@ -715,5 +715,172 @@ async fn many_streams_on_one_replica() -> Outcome {
 		at(100),
 		reads_of_events(&guild).await? - before
 	);
+	guild.clean().await
+}
+
+fn before(seconds: i64) -> Timestamp {
+	Timestamp(jiff::Timestamp::now() - jiff::SignedDuration::from_secs(seconds))
+}
+
+/// The next look at this stream is 15 seconds away then. Each look sends a comment.
+async fn look(stream: &mut Events) -> Outcome {
+	let alive = async {
+		loop {
+			match stream.next().await? {
+				Some(Heard::Alive) => return Outcome::Ok(()),
+				Some(_) => {}
+				None => return Err("the stream closed".into()),
+			}
+		}
+	};
+	tokio::time::timeout(Duration::from_secs(30), alive).await?
+}
+
+/// What Guild stored about the stream of a runtime in one workspace.
+struct Kept<'a> {
+	guild: &'a Guild,
+	office: &'a Office,
+}
+
+impl Kept<'_> {
+	async fn open(&self, replica: usize) -> Outcome<Events> {
+		let mut stream = runtime(self.guild, replica).stream_runtime_events(&self.office.runtime_id).await?;
+		read_to(&mut stream, newest(self.guild).await?).await?;
+		look(&mut stream).await?;
+		Ok(stream)
+	}
+
+	async fn confirm(&self, stream: &Events) -> Result<(), guild_client::Error> {
+		self.office.runtime.confirm_stream(&self.office.runtime_id, stream.stream_id().unwrap()).await
+	}
+
+	async fn first_confirmed(&self, seconds: i64) -> Outcome {
+		let at = serde_json::to_value(before(seconds))?;
+		self.guild.edit("streams", self.office.runtime_id.as_str(), |doc| doc["confirmed_at"] = at).await
+	}
+
+	async fn last_seen(&self, seconds: i64) -> Outcome<Timestamp> {
+		let key = format!("{}/{}", self.office.workspace.id, self.office.runtime_id);
+		let at = before(seconds);
+		let value = serde_json::to_value(at)?;
+		self.guild.edit("connections", &key, |doc| doc["connection"]["last_seen_at"] = value).await?;
+		Ok(at)
+	}
+
+	/// The runtime began to confirm the stream long ago, and did it for the last time then. Call it after a look at
+	/// a stream that nobody has confirmed, because the stream remembers what it saw.
+	async fn confirmed(&self, stream: &Events, seconds: i64) -> Outcome<Timestamp> {
+		self.confirm(stream).await?;
+		self.first_confirmed(1000).await?;
+		self.last_seen(seconds).await
+	}
+
+	async fn seen_at(&self) -> Outcome<Option<Timestamp>> {
+		let page = self.office.person.list_connections(&self.office.workspace.id, &Default::default()).await?;
+		Ok(page.items.first().ok_or("no connection")?.last_seen_at)
+	}
+}
+
+/// A computer that sleeps does not close its stream, and neither does its network. So Guild does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_ends_when_its_runtime_stops_confirming_it() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let kept = Kept { guild: &guild, office: &office };
+	let mut stream = kept.open(1).await?;
+	kept.last_seen(400).await?;
+	look(&mut stream).await?;
+	assert!(kept.seen_at().await? > Some(before(60)), "an open stream counts if nobody ever confirmed it");
+	let last = kept.confirmed(&stream, 100).await?;
+	look(&mut stream).await?;
+	assert_eq!(kept.seen_at().await?, Some(last), "the stream wrote it too");
+
+	let mut stream = kept.open(1).await?;
+	let last = kept.confirmed(&stream, 200).await?;
+	assert!(closes(&mut stream, 30).await?, "it stays open without its runtime");
+	// The runtime wakes up, and hears at once that it needs another stream.
+	assert_eq!(kept.confirm(&stream).await.unwrap_err().code(), Some(ErrorCode::InvalidState));
+	assert_eq!(kept.seen_at().await?, Some(last), "nobody has heard of the runtime since");
+	guild.clean().await
+}
+
+/// Nobody could confirm anything during an outage, and after it they need time to do so.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outage_of_guild_ends_no_stream() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let kept = Kept { guild: &guild, office: &office };
+	let outage = async |ended: i64| {
+		let to = before(ended).0.as_millisecond();
+		let latest = serde_json::json!({ "id": "test", "from_ms": 1, "to_ms": to });
+		guild.edit("outages", "all", |doc| doc["outages"]["latest"] = latest).await
+	};
+	let mut stream = kept.open(0).await?;
+	outage(120).await?;
+	kept.confirmed(&stream, 400).await?;
+	look(&mut stream).await?;
+	outage(200).await?;
+	assert!(closes(&mut stream, 30).await?, "it stays open without its runtime");
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmation_counts_for_its_own_stream_and_writes_once_a_minute() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let (kept, id, client) = (Kept { guild: &guild, office: &office }, &office.runtime_id, &office.runtime);
+	let old = client.stream_runtime_events(id).await?;
+	kept.confirm(&old).await?;
+	let new = client.stream_runtime_events(id).await?;
+	assert_eq!(kept.confirm(&old).await.unwrap_err().code(), Some(ErrorCode::InvalidState));
+	let wanted = CreateRuntime {
+		name: "Other".into(),
+		principal: Some("svc".into()),
+		visibility: None,
+		delivery: Delivery::Stream,
+	};
+	let other = office.person.create_runtime(&wanted, &random()).await?.runtime.id;
+	let name = new.stream_id().unwrap();
+	assert_eq!(client.confirm_stream(&other, name).await.unwrap_err().code(), Some(ErrorCode::InvalidState));
+	assert_eq!(office.person.confirm_stream(id, name).await.unwrap_err().code(), Some(ErrorCode::NotFound));
+
+	kept.confirm(&new).await?;
+	kept.last_seen(50).await?;
+	kept.confirm(&new).await?;
+	assert!(kept.seen_at().await? > Some(before(30)));
+	let last = kept.last_seen(15).await?;
+	kept.confirm(&new).await?;
+	assert_eq!(kept.seen_at().await?, Some(last), "it wrote again in the same minute");
+	guild.clean().await
+}
+
+/// What Guild knows about the stream does not go away with the only workspace.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmed_stream_outlives_the_connection_of_its_last_workspace() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let (kept, client, person) = (Kept { guild: &guild, office: &office }, &office.runtime, &office.person);
+	let (runtime, workspace) = (&office.runtime_id, &office.workspace.id);
+	let confirmed_at = async || -> Outcome<Timestamp> {
+		Ok(serde_json::from_value(guild.all("streams").await?[0]["confirmed_at"].clone())?)
+	};
+	let mut stream = kept.open(0).await?;
+	kept.confirmed(&stream, 10).await?;
+	look(&mut stream).await?;
+	person.remove_connection(workspace, runtime).await?;
+	let last = read_to(&mut stream, newest(&guild).await?).await?.pop().unwrap();
+	client.acknowledge_events(runtime, &acknowledge(&office, &stream, &last)).await?;
+	look(&mut stream).await?;
+	assert!(confirmed_at().await? < before(900));
+	kept.confirm(&stream).await?;
+	assert!(confirmed_at().await? > before(60), "without a workspace, it is written nowhere else");
+	kept.first_confirmed(1000).await?;
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
+	person.put_connection(workspace, runtime, &scopes).await?;
+	until("the new connection has the time of the stream", 10, async || {
+		Ok((kept.seen_at().await? > Some(before(120))).then_some(()))
+	})
+	.await?;
+	read_to(&mut stream, newest(&guild).await?).await?;
 	guild.clean().await
 }

@@ -840,7 +840,7 @@ pub async fn seek_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		// The old stream must not acknowledge what is about to be replayed.
 		let runtime_id = doc.connection.runtime_id.clone();
 		cx.told.insert(runtime_id.to_string());
-		cx.tx.put(&StreamDoc { runtime_id, open: None }).await?;
+		cx.tx.put(&StreamDoc::new(runtime_id, None)).await?;
 	}
 	doc.batch = None;
 	// An attempt may be running, and no other may start before it ends.

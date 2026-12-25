@@ -3,7 +3,7 @@
 use std::{
 	collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
 	sync::{Arc, Mutex},
-	time::Duration,
+	time::{Duration, SystemTime},
 };
 
 use guild_client::{
@@ -11,6 +11,7 @@ use guild_client::{
 	contract::{
 		ask::{Ask, AskQuery, AskState},
 		common::*,
+		error::ErrorCode,
 		event::{Event, EventBody},
 		ids::*,
 		lifecycle::Status,
@@ -43,6 +44,8 @@ use crate::{
 const SILENCE: Duration = Duration::from_secs(45);
 /// A slow look for offers that were lost. Events are the normal way.
 const LOOK_AGAIN: Duration = Duration::from_secs(300);
+/// How often to say that the stream arrives. Guild closes it after 3 minutes without.
+const CONFIRM: Duration = Duration::from_secs(60);
 /// How long one list may take.
 const PATIENCE: Duration = Duration::from_secs(60);
 const ANSWERS_AT_ONCE: usize = 2;
@@ -257,7 +260,8 @@ impl Runner {
 		let (through, stored) = mpsc::unbounded_channel();
 		tokio::select! {
 			ended = self.follow(stream, through) => ended,
-			refused = self.acknowledge(id, stored) => refused,
+			refused = self.acknowledge(id.clone(), stored) => refused,
+			refused = self.confirm(id) => refused,
 		}
 	}
 
@@ -282,6 +286,26 @@ impl Runner {
 			}
 		}
 		Ok(())
+	}
+
+	/// Lets Guild notice when this machine sleeps or has no network. Nobody closes the stream then.
+	async fn confirm(&self, stream: StreamId) -> Result<(), Failure> {
+		let (runtime, stream) = (&self.machine.place.runtime, &stream);
+		let code = |error: &Failure| error.downcast_ref().and_then(guild_client::Error::code);
+		loop {
+			let last = SystemTime::now();
+			let tell = |c: Client| async move { c.confirm_stream(runtime, stream).await };
+			match self.machine.guild.settle(PATIENCE, tell).await {
+				Err(error) if code(&error) == Some(ErrorCode::InvalidState) => return Err(error),
+				// An older Guild does not know the call. A replica of it can also answer in the middle of an update.
+				Err(error) => tracing::debug!(%error, "the stream could not be confirmed"),
+				Ok(()) => {}
+			}
+			// In short steps, because the clock for a sleep can stand still while the machine itself sleeps.
+			while last.elapsed().is_ok_and(|passed| passed < CONFIRM) {
+				tokio::time::sleep(Duration::from_secs(5)).await;
+			}
+		}
 	}
 
 	async fn follow(
