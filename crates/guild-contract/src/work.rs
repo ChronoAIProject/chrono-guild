@@ -1,4 +1,3 @@
-use guild_rules::LONGEST_LEASE_S;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -520,16 +519,8 @@ pub struct Heartbeat {
 	pub continuation: Option<String>,
 }
 
-/// The run goes on, and nothing else of the heartbeat was stored. The lease counts from when the heartbeat
-/// was sent.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Confirmation {
-	pub run_id: RunId,
-	pub fence: Fence,
-	/// Always `active`.
-	pub state: RunState,
-	pub lease_seconds: u32,
-}
+/// The longest lease.
+const LONGEST_LEASE_S: u32 = 900;
 
 /// The most that `input` and `output` may be as JSON.
 pub const MAX_JSON_BYTES: usize = 65_536;

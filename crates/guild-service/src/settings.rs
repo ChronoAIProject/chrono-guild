@@ -11,7 +11,6 @@ use std::{
 
 use clap::{Args, Subcommand, ValueEnum};
 use guild_service::{
-	agreement::Agreement,
 	app::{App, PushPolicy},
 	auth::Identity,
 	board::{self, Board},
@@ -50,11 +49,6 @@ pub struct Shared {
 	/// The certificate authority of Valkey, as PEM text or as the path of a file.
 	#[arg(long, env = "GUILD_VALKEY_CA", hide_env_values = true)]
 	valkey_ca: Option<String>,
-	/// How many copies the Valkey server has, not counting itself. All of them must confirm a write before
-	/// a run goes on while MongoDB is away. With 0, runs pause then. Set it once every replica runs a
-	/// version that knows this setting, and change it before a copy is added.
-	#[arg(long, env = "GUILD_VALKEY_COPIES", default_value_t = 0)]
-	valkey_copies: u32,
 	/// Part of every key in Valkey, so that two deployments never read each other's data.
 	#[arg(long, env = "GUILD_ENVIRONMENT", default_value = "development")]
 	environment: String,
@@ -289,9 +283,7 @@ impl Stored {
 	async fn app(self) -> Result<App, String> {
 		let (keys, store) = self.open().await?;
 		keys.load(&store).await?;
-		let mut app = App::new(store, Identity::Nobody, keys, PushPolicy::Public);
-		app.agreement = Agreement::alone();
-		Ok(app)
+		Ok(App::new(store, Identity::Nobody, keys, PushPolicy::Public))
 	}
 
 	async fn open(self) -> Result<(Keys, Store), String> {
@@ -535,7 +527,7 @@ impl Serve {
 		app.directory_accounts = directory_accounts;
 		app.spend_reporters = spend_reporters;
 		app.limits = self.shared.limits.limits(&DEFAULTS);
-		app.share(Some(valkey), self.shared.max_replicas, self.shared.valkey_copies);
+		app.share(Some(valkey), self.shared.max_replicas);
 		Ok(app)
 	}
 }
@@ -592,7 +584,7 @@ impl Shared {
 			..DEFAULTS
 		};
 		app.limits = self.limits.limits(&endless);
-		app.share(valkey, self.max_replicas, self.valkey_copies);
+		app.share(valkey, self.max_replicas);
 		Ok(app)
 	}
 

@@ -15,7 +15,6 @@ use url::{Host, Url};
 use zeroize::Zeroizing;
 
 use crate::{
-	agreement::Agreement,
 	auth::Identity,
 	board::Board,
 	due::Due,
@@ -53,7 +52,6 @@ pub struct App {
 	pub limits: Limits,
 	pub limiter: Limiter,
 	pub shards: Shards,
-	pub agreement: Agreement,
 	pub wakes: Wakes,
 	/// When to look for timed work.
 	pub due: Due,
@@ -122,7 +120,6 @@ impl App {
 			limits: limits::DEFAULTS,
 			limiter: Limiter::new(None, 1),
 			shards: Shards::new(None, String::new()),
-			agreement: Agreement::new(None, 0, replica_id()),
 			wakes: Wakes::default(),
 			due: Due::default(),
 			feeds: Feeds::default(),
@@ -133,11 +130,9 @@ impl App {
 		}
 	}
 
-	/// `replicas` is the most that this deployment ever runs. `copies` is how many copies the Valkey server
-	/// has.
-	pub fn share(&mut self, valkey: Option<Valkey>, replicas: u32, copies: u32) {
+	/// `replicas` is the most that this deployment ever runs.
+	pub fn share(&mut self, valkey: Option<Valkey>, replicas: u32) {
 		let replica = replica_id();
-		self.agreement = Agreement::new(valkey.clone(), copies, replica.clone());
 		self.limiter = Limiter::new(valkey.clone(), replicas);
 		self.shards = Shards::new(valkey.clone(), replica);
 		self.valkey = valkey;

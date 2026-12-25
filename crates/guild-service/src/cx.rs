@@ -22,7 +22,6 @@ use nyxid_client::AgentKey;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-	agreement::{self, Ended},
 	app::Shared,
 	auth::{Called, Caller, Named, Profile},
 	background::elsewhere,
@@ -129,15 +128,10 @@ pub struct Cx<'a> {
 	pub(crate) taken_away: usize,
 	/// The counts of the period that this transaction has read.
 	pub(crate) meters: BTreeMap<String, MeterDoc>,
-	/// Runs that end with this transaction, or can go on only if the database says so.
+	/// Runs that end with this transaction.
 	pub(crate) ended: Vec<String>,
 	/// Events that this transaction stores, in their order.
 	events: Vec<EventDoc>,
-	/// A run that this transaction shows to be active, and the list that was known before it began.
-	pub(crate) kept: Option<(guild_valkey::List, guild_valkey::Kept)>,
-	list: Option<guild_valkey::List>,
-	/// What NyxID said about the people that this request depends on.
-	standings: std::sync::Mutex<BTreeMap<Check, Held>>,
 	/// Runtimes whose streams must look at this change.
 	pub(crate) told: BTreeSet<String>,
 	/// What the audit record names, if it is not what the path names.
@@ -192,8 +186,6 @@ impl<'a> Cx<'a> {
 			Some(call) => app.gate.enter(call).await?,
 			None => None,
 		};
-		// Before the transaction sees anything.
-		let list = app.agreement.list();
 		let tx = match held {
 			[] => app.store.begin().await?,
 			held => app.store.begin_holding(held).await?,
@@ -213,9 +205,6 @@ impl<'a> Cx<'a> {
 			meters: BTreeMap::new(),
 			ended: vec![],
 			events: vec![],
-			kept: None,
-			list,
-			standings: Default::default(),
 			told: BTreeSet::new(),
 			target: None,
 			changed_fields: vec![],
@@ -233,12 +222,6 @@ impl<'a> Cx<'a> {
 			workspace.writes += 1;
 			workspace.last_ids_at = Some(Timestamp(ids_at));
 			self.tx.put(self.workspace.as_ref().expect("it was just changed")).await?;
-		}
-		if self.deleted || !self.ended.is_empty() {
-			let runs = std::mem::take(&mut self.ended);
-			let ended = if self.deleted { Ended::Unnamed } else { Ended::These(runs) };
-			let seen = agreement::read(&mut self).await?;
-			self.app.agreement.before_end(seen, &ended).await?;
 		}
 		let wrote = self.tx.wrote();
 		// Whoever has the workspace's share hears of the commit, and looks by itself.
@@ -258,23 +241,7 @@ impl<'a> Cx<'a> {
 			self.app.wakes.add(workspace.workspace.id.as_str());
 		}
 		self.told.iter().for_each(|runtime| self.app.wakes.add(runtime));
-		if let Some((list, kept)) = self.kept {
-			let app = self.app.clone();
-			tokio::spawn(async move { app.agreement.keep(list, kept).await });
-		}
 		Ok(())
-	}
-
-	/// This run is active with the commit of this transaction. So it can go on while the database is away.
-	pub fn keep(&mut self, run: &RunDoc) {
-		let (Some(list), Some(lease_seconds)) = (self.list.clone(), run.lease_seconds) else { return };
-		let caller = self.call.map(Call::who);
-		let standings = self.standings.lock().expect("no holder panics");
-		let note = caller.as_ref().and_then(|_| serde_json::to_string(&standings.iter().collect::<Vec<_>>()).ok());
-		drop(standings);
-		let (run, fence) = (run.run.id.to_string(), run.run.fence.0);
-		let kept = guild_valkey::Kept { run, fence, lease_seconds, caller, note: note.unwrap_or_default() };
-		self.kept = Some((list, kept));
 	}
 
 	pub fn call(&self) -> &'a Call {
@@ -525,9 +492,6 @@ impl<'a> Cx<'a> {
 			Source::Confirmed => {
 				let check = Check { organization_id: id.clone(), subject: subject.to_owned() };
 				let held = memberships.carried(&check, self.call.and_then(memberships::since));
-				if let Some(held) = held {
-					self.standings.lock().expect("no holder panics").insert(check.clone(), held);
-				}
 				held.map(Some).ok_or_else(|| Fault::Membership(BTreeSet::from([check])))
 			}
 		}

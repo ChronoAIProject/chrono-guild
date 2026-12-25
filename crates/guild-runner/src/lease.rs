@@ -6,7 +6,7 @@ use std::{
 };
 
 use guild_client::{
-	Held, Kept,
+	Held,
 	contract::{common::Usage, ids::AgentId, work::*},
 };
 use tokio::{
@@ -204,9 +204,8 @@ impl Shared {
 				return None;
 			}
 		};
-		match client.keep_run(&self.held, &beat).await {
-			Ok(Kept::Stored(run)) if run.state != RunState::Active => Some(false),
-			Ok(_) => Some(true),
+		match client.heartbeat_run(&self.held, &beat).await {
+			Ok(run) => Some(run.state == RunState::Active),
 			Err(error) if error.ends_run() => Some(false),
 			Err(error) => {
 				tracing::warn!(run = %self.held.run_id, %error, "a heartbeat did not work");

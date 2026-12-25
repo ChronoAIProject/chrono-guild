@@ -44,13 +44,7 @@ Verus rejected each of these changes separately.
 | Meters | Name the end of a part without any use | The count goes down at that moment |
 | Run call | Accept a lower fence, or accept the exact grace deadline | Its promise |
 | Outcome after a stop | Accept it from a run that is not the latest, or after the stop | Its promise |
-| Agreement | Speak for 65 minutes, end runs after 79, give an answer 60 seconds, a lease 20 minutes, or let clocks be off by 3 minutes | The wait is long enough |
-| Agreement | Speak for a list that the replica is silent for, at once, or for ever | Its promise |
-| Agreement | Let an old answer leave | Its promise |
-| Agreement | Stay silent for one list less, or forget it | Its promise |
-| Agreement | End runs one list too early, or without waiting | Whoever may end runs knows that older lists are dead |
-| Agreement | Call the older lists dead after every change, or because of one replica that never speaks | A dead list stays dead |
-| Extra lease | Add a millisecond, reverse the prior outage check, or return zero time | Its promise |
+| Extra lease | Add a millisecond, reverse the check for an earlier outage, or return zero time | Its promise |
 
 The unchanged functions passed. The check also refused each of these ways around a proof:
 a function without a promise, a type or a body that Verus should not look at, an assumption, also between the steps of a proof inside a function, another body for Cargo than for Verus,

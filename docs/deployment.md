@@ -94,7 +94,6 @@ All settings are environment variables. Guild stops at once with a message if a 
 | --- | --- | --- |
 | `GUILD_VALKEY_URL` | Yes | `rediss://<host>:<port>` |
 | `GUILD_VALKEY_USER` | No | The user name |
-| `GUILD_VALKEY_COPIES` | No | Leave it at 0, the default. Work then pauses while MongoDB is away, and goes on by itself. Above 0, it is the number of replicas that the Valkey server has, not counting itself, and the [rules](#let-runs-go-on-while-mongodb-is-away) below hold |
 | `GUILD_VALKEY_CA` | With a private certificate authority | Its certificate, as PEM text or as the path of a file. It can hold several, so that you can [change the authority](#the-certificate-authority-of-valkey) |
 | `GUILD_ENVIRONMENT` | Yes, in practice | A short name that is part of every key in Valkey. The default is `development` |
 | `GUILD_KEY_PROVIDER` | No | `local`, which is the default, or `gcp-kms`. [Encryption at rest](operations.md#encryption-at-rest) explains both |
@@ -247,19 +246,6 @@ Valkey used 2 MB in the same test, and 1,000 finished work items added nothing t
 - **New master key.** Put the new key first and keep the old one, as in `2:<new>,1:<old>`. Then follow the steps below.
 - **New password, secret or certificate.** [Change one](#change-a-password-a-secret-or-a-certificate) has the steps for each.
 
-### Let runs go on while MongoDB is away
-
-**Leave this off.** A worker then pauses when its lease ends by its own clock, and goes on by itself when MongoDB is back. No work is lost, and each result is stored once. [A check](check-a-deployment.md#an-outage-of-mongodb) shows it on your installation.
-
-Turn it on only if a pause costs you more than the rules below. [Decision 10](decisions/0010-database-outage.md) says how it works.
-
-1. Update every replica of Guild to a version after `1.0.0-draft.3` first. If the setting is above 0 already, set it to 0 on every replica before that update. All replicas must count [the hour and the 80 minutes](decisions/0010-database-outage.md#the-hour-and-the-80-minutes) in the same way.
-2. Set it to the exact number of replicas of the Valkey server. The service must allow `WAIT`, and every replica that could be promoted must count. `INFO replication` shows the number as `connected_slaves`.
-3. **Before you add a replica to Valkey, raise the setting first.** With a number that is too low, a failover of Valkey can let two workers hold the same work. With one that is too high, runs only pause.
-4. **Leave it at 0 if the service adds replicas by itself.** Guild cannot see an extra one. Google Memorystore [adds one for a time during maintenance](https://docs.cloud.google.com/memorystore/docs/valkey/ha-and-replicas), and it could be promoted without a write that Guild took as safe. For such a service, 0 is the only safe value today.
-5. **Keep the clocks in step.** Guild assumes that over 80 minutes no clock of its replicas is off by more than 2 minutes, and that the clock of the Valkey server is not set back. Synchronized clocks are far better than that. Guild counts the time in which a machine was suspended, if the machine itself notices.
-6. **Before you go back to a version that does not know the setting, set it to 0 on every replica first.** A replica of an older version is not on the list of replicas that must agree, and it does not mark the runs that it ends.
-
 ## Change a password, a secret or a certificate
 
 Guild reads its settings when it starts. So each change needs a restart, one replica at a time.
@@ -389,44 +375,43 @@ Go through these seven parts from top to bottom. Go through them again after a c
 | --- | --- | --- | --- |
 | 12 | Set `GUILD_ENVIRONMENT` to a name that no other installation uses | It is not `development`, and no other installation on the same Valkey has it | |
 | 13 | Set `GUILD_KEY_PROVIDER` to `gcp-kms`, and `GUILD_KMS_KEY` to the key of row 6 | | Row 6 passes |
-| 14 | Leave `GUILD_VALKEY_COPIES` unset, so that work [pauses](#let-runs-go-on-while-mongodb-is-away) while MongoDB is away | The settings of Guild do not have it | |
-| 15 | Run two replicas or more, and set `GUILD_MAX_REPLICAS` to the most that ever run, also during an update | | `guild_shards_held` of all replicas adds up to 64, and no more replicas run during an update than the setting says |
-| 16 | Allow 20 seconds after `SIGTERM`, use `/readyz` for readiness and `/healthz` for liveness, set the [delay](#start-stop-and-update) to fit the readiness check, and replace one replica at a time | | Do an update while someone calls `<url>/v1/me` once a second. Every answer is 200 |
-| 17 | Keep port 9090 off the public network, and TLS in front of port 8080 | | `<url>/metrics` does not show the metrics, and `http://` leads to `https://` or to nothing |
-| 18 | Allow outgoing HTTPS to NyxID, the key service and the receivers of pushes on ports 443 and 8443 | | `/readyz` says `ready`, and a push to a test receiver on the internet arrives |
-| 19 | Set the [limits](#limits) to what your database can take | | `guild_limited_total` with the limit `requests_per_deployment` stays at 0 in normal use |
-| 20 | Set [`GUILD_ADDRESS_POSITION`](#limits) to fit what stands in front of Guild | Send a request with `X-Forwarded-For: 203.0.113.7` to a program that shows the headers it gets, behind the same proxies. The number is where your own public address stands, counted from the end | [Send many wrong agent keys](#check-the-address-position) |
+| 14 | Run two replicas or more, and set `GUILD_MAX_REPLICAS` to the most that ever run, also during an update | | `guild_shards_held` of all replicas adds up to 64, and no more replicas run during an update than the setting says |
+| 15 | Allow 20 seconds after `SIGTERM`, use `/readyz` for readiness and `/healthz` for liveness, set the [delay](#start-stop-and-update) to fit the readiness check, and replace one replica at a time | | Do an update while someone calls `<url>/v1/me` once a second. Every answer is 200 |
+| 16 | Keep port 9090 off the public network, and TLS in front of port 8080 | | `<url>/metrics` does not show the metrics, and `http://` leads to `https://` or to nothing |
+| 17 | Allow outgoing HTTPS to NyxID, the key service and the receivers of pushes on ports 443 and 8443 | | `/readyz` says `ready`, and a push to a test receiver on the internet arrives |
+| 18 | Set the [limits](#limits) to what your database can take | | `guild_limited_total` with the limit `requests_per_deployment` stays at 0 in normal use |
+| 19 | Set [`GUILD_ADDRESS_POSITION`](#limits) to fit what stands in front of Guild | Send a request with `X-Forwarded-For: 203.0.113.7` to a program that shows the headers it gets, behind the same proxies. The number is where your own public address stands, counted from the end | [Send many wrong agent keys](#check-the-address-position) |
 
 ### 4. The first start
 
 | # | Do | Check |
 | --- | --- | --- |
-| 21 | [Set the first image by hand](#deploying-from-github-actions) and start it | [After the first start](#after-the-first-start) gives the named results |
-| 22 | Do the checks in the last column of parts 1 to 3 | Each gives its result |
+| 20 | [Set the first image by hand](#deploying-from-github-actions) and start it | [After the first start](#after-the-first-start) gives the named results |
+| 21 | Do the checks in the last column of parts 1 to 3 | Each gives its result |
 
 ### 5. While nobody uses it yet
 
 | # | Do | Check |
 | --- | --- | --- |
-| 23 | [Seal the text](#seal-the-text-of-work), if the database is older than sealing | The log has no line `work, messages and names are stored as plain text` |
-| 24 | Store the output of `guild erasures export` every day, apart from the database | The newest stored list is less than a day old, and the number in its last line is the number of erasures in `listErasures` |
-| 25 | [Test a restore](#test-a-restore) | Each of its steps gave the named result. What was lost and the time it took are written down and within the target |
-| 26 | Set up the [alerts](operations.md#alerts), also the one from outside | Each one has somebody who gets it. A test message reaches them |
+| 22 | [Seal the text](#seal-the-text-of-work), if the database is older than sealing | The log has no line `work, messages and names are stored as plain text` |
+| 23 | Store the output of `guild erasures export` every day, apart from the database | The newest stored list is less than a day old, and the number in its last line is the number of erasures in `listErasures` |
+| 24 | [Test a restore](#test-a-restore) | Each of its steps gave the named result. What was lost and the time it took are written down and within the target |
+| 25 | Set up the [alerts](operations.md#alerts), also the one from outside | Each one has somebody who gets it. A test message reaches them |
 
 ### 6. On the test installation only
 
 | # | Do | Check |
 | --- | --- | --- |
-| 27 | [Check the deployment](check-a-deployment.md) | The script ends with 0. Its [part with a key](check-a-deployment.md#an-agent-with-a-key-of-its-own) passes through NyxID's proxy |
-| 28 | [Cut Guild off from MongoDB](check-a-deployment.md#an-outage-of-mongodb) for longer than a lease while an agent works | `scripts/check_deployment.py outage` ends with 0. The work stood still, went on by itself, and each result is stored once |
-| 29 | Stop Valkey for three minutes. Then stop every replica for eight | `GuildWithoutValkey` arrives, and then `GuildGivesNoNumbers` and the alert from outside |
+| 26 | [Check the deployment](check-a-deployment.md) | The script ends with 0. Its [part with a key](check-a-deployment.md#an-agent-with-a-key-of-its-own) passes through NyxID's proxy |
+| 27 | [Cut Guild off from MongoDB](check-a-deployment.md#an-outage-of-mongodb) for longer than a lease while an agent works | `scripts/check_deployment.py outage` ends with 0. The work stood still, went on by itself, and each result is stored once |
+| 28 | Stop Valkey for three minutes. Then stop every replica for eight | `GuildWithoutValkey` arrives, and then `GuildGivesNoNumbers` and the alert from outside |
 
 ### 7. The first release by tag
 
 | # | Do | Check |
 | --- | --- | --- |
-| 30 | Limit the GitHub environments. `staging` takes only `main`. `production` takes only `v*` tags, needs a reviewer and has secrets of its own | The settings of the repository show it, and a tag on a test repository waits for approval |
-| 31 | Practise [a rollback by hand](#deploying-from-github-actions) | The earlier image runs, `/readyz` says `ready`, and the later one is back afterwards |
+| 29 | Limit the GitHub environments. `staging` takes only `main`. `production` takes only `v*` tags, needs a reviewer and has secrets of its own | The settings of the repository show it, and a tag on a test repository waits for approval |
+| 30 | Practise [a rollback by hand](#deploying-from-github-actions) | The earlier image runs, `/readyz` says `ready`, and the later one is back afterwards |
 
 The next parts explain some of the rows.
 
@@ -482,10 +467,6 @@ Whoever destroys the key destroys the text of all work, also in every backup.
 - **Protect the project too.** When a project is deleted, its keys go with it. A lien on the project stops that.
 - **Alert** on each call that disables or destroys a version, and on `guild_key_service_calls_total` with a failure.
 - **With master keys,** keep a second copy of `GUILD_MASTER_KEYS` apart from the database and its backups. Keep each older key until the last backup that needs it has ended.
-
-### Valkey
-
-Keep [`GUILD_VALKEY_COPIES`](#let-runs-go-on-while-mongodb-is-away) at 0. Work pauses during an outage of MongoDB and goes on by itself. Another value is safe only if you know the exact number of replicas of the Valkey server at every moment.
 
 ### Try it
 

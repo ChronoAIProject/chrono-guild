@@ -13,6 +13,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 - **If you change `limits` or `extensions` with `PATCH`.** A change now touches only the keys that you send. If you left a key out to delete it, send it with null. `limits` with `{}` changes nothing, and before it put every limit back. So two products can keep something in `extensions` of the same resource, and whoever raises one limit does not lose the others. This holds for `updateWorkspace`, `updateDepartment`, `updateProject` and `updateWorkItem`. The same request cannot mean both, so Guild does this for clients of older drafts too. In Rust, these fields have the types `UpdateWorkspaceLimits`, `UpdateLimits` and `UpdateExtensions`, and `into()` makes them from what you had
 - **If you send very large numbers.** Every number now has a highest value in the contract, and Guild refuses more with `invalid_request`. It is 9007199254740991, which every reader of JSON keeps exactly. This holds for `input_tokens`, `output_tokens` and `spend_micros` of a report, `max_spend_micros_per_period` and `max_spend_micros_per_root` of the limits, `size_bytes` of an artifact, and `number` and `after` of a log. Sums stop at the same number
 - **If you filter by an id.** `assignee_id`, `involves_id` and `to_id` have at most 64 characters, and `cursor` of `findPersonRecords` has at most 512. No id and no cursor of Guild is longer
+- **If your worker sends the header `Prefer` with `heartbeatRun`.** Leave it out. The answer `202` and its type `Confirmation` are gone. A heartbeat gets `200` when it is stored, and `503` while the database is away. In Rust, call `Client::heartbeat_run` instead of `keep_run`, and the type `Kept` is gone. Guild gave this answer only with a setting that we recommended to leave off, and we know of no installation that used it. So nobody can lose something, and it goes without the usual draft in between. A header that you still send changes nothing. [Decision 10](docs/decisions/0010-database-outage.md#part-2-no-heartbeats-without-mongodb) says why
 
 **New**
 
@@ -45,6 +46,8 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **If you run Guild**
 
+- **`GUILD_VALKEY_COPIES` is gone.** If yours is above 0, set it to 0 on every replica before you update. If it is 0 or not set, you need to do nothing. A setting that is still there has no effect
+- The metric that counted such answers is gone. The collections `agreement` and `replicas` stay in the database for a way back, and this version does not use them
 - **Backups follow the schedule of your database service.** Guild asked you to keep none for 30 days or more, and does not ask that any more. A backup from before an erasure knows the person until it ends. So [keep the list of erasures](docs/deployment.md#backups) for longer than the oldest backup, and apply it after a restore as before
 - [Test a restore](docs/deployment.md#test-a-restore) names a target. Lose at most 1 hour of data, and serve again within 4 hours
 
@@ -249,7 +252,7 @@ This draft has 109 operations, where draft.3 had 108. The new one is `archiveAge
 - A workspace has a limit on agents, members, departments and projects that are in use. One more, also an archived one that comes back, is refused with `limit_reached` and one of the new values `agents_per_workspace`, `members_per_workspace`, `departments_per_workspace` and `projects_per_workspace` in `limit`. `putAgent`, `putMember`, `acceptInvitation` and the calls that create or change a department or project can answer so. So can any first request of someone who would enter through their organization. What is there already goes on
 - When Guild looks for pushes whose signal was lost, it reads 100 connections at a time and starts only those that are behind. Before, it read all of them every 15 seconds and started a transaction for each
 - A replica that is asked to stop serves for a few more seconds and answers with `Connection: close`. Before, a request over a connection that was already open could be lost during an update
-- If `GUILD_VALKEY_COPIES` is above 0, set it to 0 on every replica before this update, and back afterwards. A replica now counts the hour without MongoDB from its last read of the list of replicas. [Deployment](docs/deployment.md#let-runs-go-on-while-mongodb-is-away) has the rules
+- If `GUILD_VALKEY_COPIES` is above 0, set it to 0 on every replica before this update, and back afterwards. A replica now counts the hour without MongoDB from its last read of the list of replicas. [Deployment](docs/decisions/0010-database-outage.md#part-2-no-heartbeats-without-mongodb) has the rules
 - `resets_at` is right also when the spend of a period does not fit into 64 bits. Before, it could name a moment too early
 
 ## 1.0.0-draft.3
@@ -331,7 +334,7 @@ This draft has 108 operations, where draft.2 had 90, and Guild itself serves all
 - Workers can send what the agent does, line by line, and people can read and follow it. `appendRunLog`, `listRunLog` and `streamRunLog` are served. [The worker protocol](spec/workers.md#run-log) has the limits, and `appendRunLog` can now answer `invalid_state`
 - Schedules and signed webhooks create work. `createTrigger`, `listTriggers`, `getTrigger`, `updateTrigger`, `rotateTriggerSecret` and `receiveHook` are served. [Coordination](spec/coordination.md#schedules) says when a schedule fires and whose rights count. `createTrigger` can now answer `invalid_state` and `not_independent`, and `updateTrigger` also `not_independent`
 - An agent can sign in with its own NyxID agent key. `putAgentKey` and `removeAgentKey` are served, and [the worker protocol](spec/workers.md#connect) has the rules
-- A run can go on while MongoDB is away. A heartbeat with `Prefer: respond-async` can get `202` with a `Confirmation`, which stores nothing. In Rust this is `keep_run`. It is off until [`GUILD_VALKEY_COPIES`](docs/deployment.md#let-runs-go-on-while-mongodb-is-away) is set
+- A run can go on while MongoDB is away. A heartbeat with `Prefer: respond-async` can get `202` with a `Confirmation`, which stores nothing. In Rust this is `keep_run`. It is off until [`GUILD_VALKEY_COPIES`](docs/decisions/0010-database-outage.md#part-2-no-heartbeats-without-mongodb) is set
 - An event from NyxID takes effect at once, also while MongoDB is away
 - When many workers claim one work item at once, those who lose get `not_claimable` quickly. On a busy machine, the last ones could get `unavailable` after 10 seconds
 - `guild-runner` connects your own machine to Guild and runs Codex and Claude Code on assigned work. [Its page](docs/runner.md) has the settings

@@ -7,7 +7,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	agreement,
 	app::Shared,
 	background::{drained, in_time, interval, report},
 	cx::Cx,
@@ -128,11 +127,10 @@ impl Seen {
 
 	/// How much longer this run may go on because of the latest outage, and which one that is. A run gets
 	/// this for one outage only, until its next heartbeat.
-	/// `confirmed` says that there may have been one without the database.
-	pub fn extra_lease(&self, run: &RunDoc, confirmed: bool) -> Option<(i64, String)> {
+	pub fn extra_lease(&self, run: &RunDoc) -> Option<(i64, String)> {
 		let latest = self.outages.latest.as_ref()?;
 		let another = run.extra_lease_for.as_ref().is_some_and(|id| *id != latest.id);
-		let left = guild_rules::extra_lease_ms(latest.to_ms?, run.lease_seconds?, self.now, another, confirmed)?;
+		let left = guild_rules::extra_lease_ms(latest.to_ms?, run.lease_seconds?, self.now, another)?;
 		Some((left, latest.id.clone()))
 	}
 }
@@ -171,12 +169,6 @@ async fn renew(app: &Shared) -> Result<(), Fault> {
 		cx.tx.put(&OutageDoc { outages: Outages::default() }).await?;
 		return cx.commit().await;
 	};
-	// Every confirmation without the database lies before the end of an outage, so that one more lease from
-	// that end covers what the worker believes.
-	drop(cx.app.agreement.reached().await);
-	if !agreement::may_end(&mut cx).await? || !app.agreement.take_back().await {
-		return Ok(());
-	}
 	if !app.identity.client_counts() {
 		// It takes no callers. If no other replica runs, that is an outage.
 		return Ok(());

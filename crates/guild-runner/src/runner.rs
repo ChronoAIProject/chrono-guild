@@ -7,7 +7,7 @@ use std::{
 };
 
 use guild_client::{
-	Client, Events, Heard, Held, Kept,
+	Client, Events, Heard, Held,
 	contract::{
 		ask::{Ask, AskQuery, AskState},
 		common::*,
@@ -608,14 +608,10 @@ impl Runner {
 		let sent = Instant::now();
 		let beat = &Heartbeat { lease_seconds: Some(self.machine.settings.lease_seconds), ..Default::default() };
 		let held = &run;
-		let keep = |c: Client| async move { c.as_agent(&held.agent).keep_run(&held.held, beat).await };
+		let keep = |c: Client| async move { c.as_agent(&held.agent).heartbeat_run(&held.held, beat).await };
 		let kept =
 			self.machine.guild.settle(Duration::from_secs(self.machine.settings.lease_seconds.into()), keep).await;
-		let active = match &kept {
-			Ok(Kept::Stored(stored)) => stored.state == RunState::Active,
-			Ok(Kept::Unstored(_)) => true,
-			Err(_) => false,
-		};
+		let active = kept.is_ok_and(|run| run.state == RunState::Active);
 		// Only a run that goes on takes room, because nobody gives back the room of one that is over.
 		let settings = self.settings(&run.agent).filter(|_| active);
 		let Some(settings) = settings.filter(|settings| self.take_room(settings, &run.agent, &run.work_item)) else {

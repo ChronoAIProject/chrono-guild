@@ -102,5 +102,4 @@ The script says which step failed and with which answer of Guild. For the runner
 | `401` in `key` | Directly, the key may not use Guild's service, or its owner never signed in to Guild. Through the proxy, [`identity_include_principal`](../spec/integrations/nyxid.md#claims-that-keep-an-agent-itself) is off |
 | `404` for the viewer, or they find no workspace | Their role in NyxID, and the [setting for organizations](../spec/integrations/nyxid.md#organization-membership) of the client that signed them in |
 | `Guild still reached MongoDB` or `reached MongoDB again` | At least one replica was not cut off, or its open connections went on |
-| `the agent works on without a lease` | `GUILD_VALKEY_COPIES` in the settings of Guild. It must be 0 |
 | `please archive this by hand` | The named workspace or runtime is still active |

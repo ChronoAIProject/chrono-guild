@@ -21,7 +21,6 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::{
-	agreement::Members,
 	auth::Named,
 	bills::Bill,
 	costs::Costly,
@@ -623,23 +622,6 @@ impl OutageDoc {
 	pub const KEY: &str = "all";
 }
 
-/// The replicas that must agree before a run goes on without the database.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct AgreementDoc {
-	pub members: Members,
-}
-
-impl AgreementDoc {
-	pub const KEY: &str = "all";
-}
-
-/// When a replica last said that it runs.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct ReplicaDoc {
-	pub id: String,
-	pub seen_ms: i64,
-}
-
 /// NyxID has answered who belongs to an organization. From then on, Guild never does without that answer.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DirectoryDoc {
@@ -1062,8 +1044,6 @@ docs! {
 		"expires" => [Scalar::Time(d.expires_ms)]
 	];
 	DirectoryDoc "directory" plain, |_d| Self::KEY.to_owned(), [];
-	AgreementDoc "agreement" plain, |_d| Self::KEY.to_owned(), [];
-	ReplicaDoc "replicas" plain, |d| d.id.clone(), [];
 	OutageDoc "outages" plain, |_d| Self::KEY.to_owned(), [];
 	KeptDoc "kept" plain, |d| d.workspace_id.to_string(), [];
 	StreamDoc "streams", |d| d.runtime_id.to_string(), [];

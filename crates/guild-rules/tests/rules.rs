@@ -1,8 +1,8 @@
 //! Check the boundaries in the ordinary Rust build.
 
 use guild_rules::{
-	Cause, FORGOTTEN_S, Kind, Lists, Part, Status, Work, accepts_outcome, accepts_run, add, after_read, extra_lease_ms,
-	may_answer, may_claim, may_end, may_speak, next_room_at, renew, room_at, step, used,
+	Cause, Kind, Part, Status, Work, accepts_outcome, accepts_run, add, extra_lease_ms, may_claim, next_room_at,
+	room_at, step, used,
 };
 
 const NEW: Work = Work { status: Status::Queued, held: false, fence: 0 };
@@ -60,34 +60,10 @@ fn an_outcome_after_a_stop_is_from_the_latest_run() {
 }
 
 #[test]
-fn a_replica_speaks_after_a_silence_and_not_for_ever() {
-	assert!(!may_speak(3, 2, 10, 60));
-	assert!(may_speak(3, 2, 11, 60));
-	assert!(may_speak(3, 2, 11, 3599));
-	assert!(!may_speak(3, 2, 11, 3600));
-	assert!(!may_speak(2, 2, 11, 60), "it is silent for this list");
-	assert_eq!((after_read(0, 0), after_read(0, 3), after_read(5, 3)), (0, 2, 5));
-}
-
-#[test]
-fn an_answer_leaves_soon_or_not_at_all() {
-	assert!(may_answer(3609, 9));
-	assert!(!may_answer(3610, 9));
-	assert!(!may_answer(60, 10));
-}
-
-#[test]
-fn whoever_waits_long_enough_may_end_runs() {
-	assert!(may_end(2, 2, None) && !may_end(1, 2, None));
-	assert!(!may_end(1, 2, Some(FORGOTTEN_S)) && may_end(1, 2, Some(FORGOTTEN_S + 1)));
-}
-
-#[test]
 fn a_second_outage_needs_a_heartbeat() {
-	assert_eq!(extra_lease_ms(1000, 30, 30_999, false, false), Some(1));
-	assert_eq!(extra_lease_ms(1000, 30, 30_999, true, false), None);
-	assert_eq!(extra_lease_ms(1000, 30, 30_999, true, true), Some(1));
-	assert_eq!(extra_lease_ms(1000, 30, 31_000, true, true), None);
+	assert_eq!(extra_lease_ms(1000, 30, 30_999, false), Some(1));
+	assert_eq!(extra_lease_ms(1000, 30, 30_999, true), None);
+	assert_eq!(extra_lease_ms(1000, 30, 31_000, false), None);
 }
 
 #[test]
@@ -110,14 +86,4 @@ fn room_comes_back_with_the_part_that_makes_the_difference() {
 	assert_eq!(room_at(&parts, Kind::Spend, 0, 5_000, 60_000), None);
 	assert_eq!(next_room_at(&parts, Kind::Runs, 5_000, 60_000), Some(61_000));
 	assert_eq!(next_room_at(&parts, Kind::Runs, 66_000, 60_000), None);
-}
-
-#[test]
-fn a_new_list_ends_the_older_ones_only_with_a_reason() {
-	let lists = Lists { number: 4, dead_below: 3 };
-	assert_eq!(renew(lists, false, false), Lists { number: 5, dead_below: 3 });
-	assert_eq!(renew(lists, true, false), Lists { number: 5, dead_below: 5 });
-	assert_eq!(renew(lists, false, true), Lists { number: 5, dead_below: 3 }, "list 3 can still confirm");
-	let lists = Lists { number: 4, dead_below: 4 };
-	assert_eq!(renew(lists, false, true), Lists { number: 5, dead_below: 5 });
 }

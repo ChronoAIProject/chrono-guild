@@ -137,7 +137,7 @@ Look for the crate under `crates/`. File names refer to its `src/` directory.
   Extend the closest suite in [guild-service/tests](crates/guild-service/tests/).
   Follow `replicas.rs` and use `Guild::start(2)` to start two processes on one database. The proxy alternates requests.
   Race claims through both and check the stored result.
-- For faults, follow `outage.rs` to cut a connection, `agreement.rs` to isolate one replica, or `failover.rs` to change the primary.
+- For faults, follow `outage.rs` to cut a connection, or `failover.rs` to change the primary.
   Check what callers see both during the fault and after recovery.
 - `commands.rs` counts how often a create, a claim, and a submit ask MongoDB. If yours adds one, read it with
   something else, for example with `Tx::load`. Otherwise raise the number and say why in the pull request.

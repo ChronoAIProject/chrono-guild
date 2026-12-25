@@ -1787,7 +1787,6 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		ended_by_stop: None,
 	};
 	cx.tx.put(&stored).await?;
-	cx.keep(&stored);
 	let mut own: Option<Agent> = None;
 	if let Party::Agent(id) = &party {
 		own = Some(cx.count_run(id, |active| active + 1).await?);
@@ -1958,7 +1957,6 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let ended = cx.end_for_stop(&mut doc).await?;
 		return Reply::json(200, &cx.shown_run(&who, ended).await?);
 	}
-	cx.keep(&run);
 	Reply::json(200, &cx.shown_run(&who, run.run).await?)
 }
 

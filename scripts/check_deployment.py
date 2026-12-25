@@ -461,7 +461,7 @@ def outage(settings):
 			database.stay_away(gone + LEASE + 3)
 			seen = at_work()
 			database.stay_away(time.monotonic() + 3)
-			ensure(at_work() == seen, "the agent works on without a lease, or `GUILD_VALKEY_COPIES` is above 0")
+			ensure(at_work() == seen, "the agent works on without a lease")
 			say("its first work is done, and the second one stands still because the lease ended")
 			database.connect()
 			say("Guild has MongoDB again, after %d s" % (time.monotonic() - gone))

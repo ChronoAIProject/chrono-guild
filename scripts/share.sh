@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")/.."
 ls crates/*/tests/*.rs | sed 's|.*/||; s|\.rs$||' | awk '
 	BEGIN {
-		split("erasure 430 agreement 376 board 248 runner 179 organizations 163 outage 160 old_transactions 139 " \
+		split("erasure 430 board 248 runner 179 organizations 163 outage 160 old_transactions 139 " \
 			"queues 134 new_owner 131 review5_cache 124 streams 108 replicas 86 period 76 teams 70 inbox 68 " \
 			"retention 61 review5_rerun 58 sizes 56 keys 54 update 49 messages 48 bodies 46 review5_fencing 46 " \
 			"pool 43 valkey 41 sign_in 39 stops 34 workspaces 32 outbox 29 pushes 28 triggers 26 tenants 23 " \

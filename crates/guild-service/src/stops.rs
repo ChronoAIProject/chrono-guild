@@ -16,7 +16,7 @@ use crate::{
 	fault::{Fault, refuse},
 	org::workspace_changed,
 	outage::Seen,
-	store::{Doc, Query},
+	store::Query,
 };
 
 /// How often an ask whose time would be over is looked at while the workspace is stopped.
@@ -124,12 +124,6 @@ pub async fn stop_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.load_workspace(cx.segment("workspace_id")).await?;
 	let old = cx.workspace().workspace.stopped.clone();
 	let stopped = Stopped { at: old.as_ref().map_or(cx.time(), |stop| stop.at), reason };
-	if old.is_none() {
-		// Each one ends with its next heartbeat. If the database goes away before that, nobody may go on with it.
-		let held = Query::default().starting(format!("{}/", cx.workspace_id())).at_most("lease", i64::MAX);
-		let held = cx.tx.keys(RunDoc::NAME, &held).await?;
-		cx.ended.extend(held.iter().filter_map(|key| key.split_once('/')).map(|(_, run)| run.to_owned()));
-	}
 	if old.as_ref() != Some(&stopped) {
 		cx.change_workspace().workspace.stopped = Some(stopped.clone());
 		cx.reason = Some(stopped.reason.clone());

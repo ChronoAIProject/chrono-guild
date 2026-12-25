@@ -57,7 +57,7 @@ async fn a_write_asks_the_database_only_as_often_as_it_must() -> Outcome {
 		worker.submit_run(&Held::from(&run), &result, &random()).await?;
 		rounds.push([create, claim, asked(&line)?]);
 	}
-	for (n, (name, most)) in [("create", 11), ("claim", 16), ("submit", 14)].into_iter().enumerate() {
+	for (n, (name, most)) in [("create", 11), ("claim", 16), ("submit", 13)].into_iter().enumerate() {
 		let least = rounds.iter().map(|round| &round[n]).min_by_key(|asked| asked.len()).ok_or("no round")?;
 		assert_eq!(least.len(), most, "a {name} asks for {least:#?}");
 	}

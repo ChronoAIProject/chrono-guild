@@ -16,13 +16,13 @@ use axum::{
 	routing::{MethodFilter, get, on, post},
 };
 use guild_contract::{
-	common::{Actor, Fence, Timestamp},
+	common::{Actor, Timestamp},
 	error::ErrorCode,
 	ids::{RunId, WorkspaceId},
 	inbox::{AuditOutcome, AuditRecord, Readiness, ReadinessStatus},
 	operation::{Access, Method, OPERATIONS, Operation, Output, Repeat},
 	org::Role,
-	work::{Confirmation, RunState},
+	work::RunState,
 };
 use tokio::sync::{MutexGuard, RwLockWriteGuard};
 
@@ -35,11 +35,11 @@ use crate::{
 	cx::{Call, Cx, Reply, Who},
 	docs::*,
 	erasure, events,
-	fault::{Fault, no_database, not_found, refuse, unavailable},
+	fault::{Fault, no_database, refuse, unavailable},
 	identity, inbox, invitations,
 	limits::Counts,
 	logs,
-	memberships::{Check, Held, Missing, learn, learn_people},
+	memberships::{Missing, learn, learn_people},
 	messages, meters, org, plan, questions, runtimes, stops,
 	store::{Doc, Key},
 	streams::{self, Opening, Place},
@@ -215,17 +215,10 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let check = tokio::time::timeout(LONGEST_CHECK, cx.tx.get::<WorkspaceDoc>("")).await;
 	if !matches!(check, Ok(Ok(_))) {
 		tracing::warn!("the database does not answer");
-		// If no replica can reach it, each of them can still say that a run goes on.
-		if cx.app.agreement.all_away().await {
-			return Reply::json(200, &Readiness { status: ReadinessStatus::Degraded });
-		}
 		return Err(no_database());
 	}
 	if cx.app.keys.waits_for().is_some() {
 		return Err(unavailable("The encryption keys are not loaded."));
-	}
-	if !cx.app.agreement.took_part() {
-		return Err(unavailable("This replica has not joined the others yet."));
 	}
 	if !cx.app.identity.client_counts() {
 		return Err(unavailable("NyxID refuses Guild's own client, or was not asked about it yet."));
@@ -413,8 +406,6 @@ async fn run(
 			app.identity.verify(&headers, from, fresh, Some(&Counts { app, workspace, operation })).await?
 		}
 	};
-	let sees = |value: &HeaderValue| value.to_str().is_ok_and(|text| text.contains("respond-async"));
-	let accepts_unstored = operation.unstored.is_some() && headers.get("prefer").is_some_and(sees);
 	let place = streams.then(|| Place::take(app, &caller, for_runtime)).transpose()?;
 	let profile = match operation.id {
 		"getMyWorkspaces" if caller.person_present => app.identity.profile(&headers).await?,
@@ -438,9 +429,6 @@ async fn run(
 		arrived,
 		audit_id: crate::vault::new_id(arrived),
 	};
-	if accepts_unstored && app.agreement.is_away() {
-		return go_on(app, &call).await.map(|reply| (reply, None));
-	}
 	let longest = match *app.answers_by.borrow() {
 		Some(by) => LONGEST_REQUEST.min(by.saturating_duration_since(Instant::now())),
 		None => LONGEST_REQUEST,
@@ -460,28 +448,6 @@ async fn run(
 		body: streams::start(app.clone(), call, opening, place),
 	});
 	Ok((reply, opened))
-}
-
-/// A heartbeat while the database is away. It says that the run goes on, or nothing.
-async fn go_on(app: &Shared, call: &Call) -> Result<Reply, Fault> {
-	let body = serde_json::from_slice(&call.body).map_err(|error| Fault::field("", error.to_string()))?;
-	app.checks.body(call.operation.id, &body)?;
-	let id = RunId::try_from(call.path.get("run_id").cloned().unwrap_or_default()).map_err(|_| not_found())?;
-	let fence = call.headers.get("fencing-token").and_then(|value| value.to_str().ok()?.parse().ok());
-	let fence = fence.ok_or_else(|| Fault::field("Fencing-Token", "is required, as a number"))?;
-	let kept = app.agreement.confirm(id.as_str(), &call.who(), fence).await;
-	let kept = kept.ok_or_else(no_database)?;
-	let relied_on: Vec<(Check, Held)> = serde_json::from_str(&kept.note).map_err(Fault::internal)?;
-	if let Some(memberships) = app.identity.memberships().filter(|_| !relied_on.is_empty()) {
-		learn(app, Some(call), &relied_on.iter().map(|(check, _)| check.clone()).collect()).await?;
-		// Whoever has another role now needs the database for what it means.
-		if relied_on.iter().any(|(check, held)| memberships.carried(check, None).as_ref() != Some(held)) {
-			return Err(no_database());
-		}
-	}
-	let lease_seconds = kept.lease_seconds().ok_or_else(no_database)?;
-	metrics::counter!("guild_unstored_heartbeats_total").increment(1);
-	Reply::json(202, &Confirmation { run_id: id, fence: Fence(fence), state: RunState::Active, lease_seconds })
 }
 
 struct Opened {

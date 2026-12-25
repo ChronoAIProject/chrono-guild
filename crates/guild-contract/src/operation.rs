@@ -92,8 +92,6 @@ pub struct Operation {
 	pub query: Option<TypeFn>,
 	pub body: Option<TypeFn>,
 	pub output: Output,
-	/// What a caller gets with 202 who accepts that Guild stored nothing.
-	pub unstored: Option<TypeFn>,
 	pub errors: &'static [ErrorCode],
 }
 
@@ -122,7 +120,6 @@ const fn op(
 		query: None,
 		body: None,
 		output: Output::NoContent,
-		unstored: None,
 		errors: &[],
 	}
 }
@@ -165,11 +162,6 @@ impl Operation {
 
 	const fn ok(mut self, schema: TypeFn) -> Self {
 		self.output = Output::Json(200, schema);
-		self
-	}
-
-	const fn unstored(mut self, schema: TypeFn) -> Self {
-		self.unstored = Some(schema);
 		self
 	}
 
@@ -968,10 +960,9 @@ pub const OPERATIONS: &[Operation] = &[
 		"Renew the lease and report progress and usage",
 	)
 	.while_stopped()
-	.notes("Usage is stored even if it uses up a limit. Then the run ends, and `state` in the response says so. It also ends in a workspace that is stopped. While its database is away, Guild can say that the run goes on and store nothing. It answers `202` then, and only to a caller that sends `Prefer: respond-async`.")
+	.notes("Usage is stored even if it uses up a limit. Then the run ends, and `state` in the response says so. It also ends in a workspace that is stopped.")
 	.body(of::<Heartbeat>)
-	.ok(of::<Run>)
-	.unstored(of::<Confirmation>),
+	.ok(of::<Run>),
 	op("submitRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/submit", RUNS, A::Holder, R::Key, "Submit the result")
 		.while_stopped()
 		.notes("Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. If a stop of the workspace has ended the run, the result still counts while the stop lasts.")

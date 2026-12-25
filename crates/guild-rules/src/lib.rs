@@ -3,17 +3,12 @@
 // For the promises about loops. Only Verus sees it.
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
-mod agreement;
 mod meters;
 mod steps;
 
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
-pub use agreement::{
-	ANSWER_S, ARRIVES_S, CLOCK_OFF_S, FORGOTTEN_S, LONGEST_LEASE_S, Lists, SPEAKS_S, after_read, may_answer, may_end,
-	may_speak, renew,
-};
 pub use meters::{Kind, PARTS, Part, add, next_room_at, room_at, used};
 pub use steps::{Cause, Status, Work, next, step};
 
@@ -50,18 +45,18 @@ pub fn accepts_outcome(ended_by_this_stop: bool, queued: bool, latest: u64, of_r
 }
 
 /// The remaining time for an expired lease, measured from the end of a recorded outage.
-/// The database clock supplies both timestamps. A possible confirmation counts as a heartbeat.
+/// The database clock supplies both timestamps.
 /// The proof covers timestamps from the Unix epoch through the last millisecond of year 9999.
 #[cfg_attr(verus_only, verus_spec(left =>
 	requires
 		0 <= end_ms <= 253_402_300_799_999,
 		0 <= now_ms <= 253_402_300_799_999,
 	ensures
-		left.is_some() == ((confirmed || !used_for_another) && now_ms < end_ms + seconds * 1000),
+		left.is_some() == (!used_for_another && now_ms < end_ms + seconds * 1000),
 		left matches Some(ms) ==> ms > 0 && now_ms + ms == end_ms + seconds * 1000,
 ))]
-pub fn extra_lease_ms(end_ms: i64, seconds: u32, now_ms: i64, used_for_another: bool, confirmed: bool) -> Option<i64> {
-	if !confirmed && used_for_another {
+pub fn extra_lease_ms(end_ms: i64, seconds: u32, now_ms: i64, used_for_another: bool) -> Option<i64> {
+	if used_for_another {
 		return None;
 	}
 	let left = end_ms + i64::from(seconds) * 1000 - now_ms;
