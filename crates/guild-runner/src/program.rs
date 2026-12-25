@@ -81,7 +81,7 @@ impl Own {
 
 impl Drop for Own {
 	fn drop(&mut self) {
-		state::drop_start(&self.0);
+		state::drop_all(&self.0);
 	}
 }
 

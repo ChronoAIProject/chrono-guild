@@ -15,7 +15,7 @@ use guild_client::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{process::Mark, tools::Decision};
+use crate::{guild::random, process::Mark, tools::Decision};
 
 /// A run that this machine holds.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -85,7 +85,7 @@ impl Folder {
 	/// The same for programs of an earlier process, which have ended.
 	pub fn drop_starts(&self) -> io::Result<()> {
 		for entry in fs::read_dir(self.0.join("start"))? {
-			drop_start(&entry?.path());
+			drop_all(&entry?.path());
 		}
 		Ok(())
 	}
@@ -101,18 +101,18 @@ impl Folder {
 		Ok(self.names()?.into_iter().filter_map(id).collect())
 	}
 
-	/// Whether this is the folder of an agent that only looks.
-	pub fn is_look(&self, path: &Path) -> bool {
+	/// Whether this is the folder of an agent, for its work or to look.
+	pub fn is_work(&self, path: &Path) -> bool {
 		let ours = |parent: &Path| parent.canonicalize().ok() == self.0.join("work").canonicalize().ok();
-		let name = path.file_name().and_then(|name| name.to_str());
-		path.parent().is_some_and(ours) && name.is_some_and(|name| AskId::try_from(name.to_owned()).is_ok())
+		path.parent().is_some_and(ours)
 	}
 
-	/// Folders of agents that only looked, when an earlier process died.
+	/// Folders of agents that only looked, and those that were set aside, when an earlier process died.
 	pub fn drop_looks(&self) -> io::Result<()> {
+		let goes = |name: &str| name.starts_with(ASIDE) || AskId::try_from(name.to_owned()).is_ok();
 		for name in self.names()? {
-			if name.to_str().is_some_and(|name| AskId::try_from(name.to_owned()).is_ok()) {
-				fs::remove_dir_all(self.0.join("work").join(name))?;
+			if name.to_str().is_some_and(goes) {
+				drop_all(&self.0.join("work").join(name));
 			}
 		}
 		Ok(())
@@ -222,8 +222,21 @@ pub fn private(path: &Path) -> io::Result<()> {
 	Ok(())
 }
 
+const ASIDE: &str = "aside-";
+
+/// Gives a folder another name beside its old one, so that it can be deleted. To delete takes time and can fail in the
+/// middle, and nobody may take the rest for what an agent did. None if there is no folder.
+pub fn set_aside(path: &Path) -> io::Result<Option<PathBuf>> {
+	let aside = path.with_file_name(format!("{ASIDE}{}", random()));
+	match fs::rename(path, &aside) {
+		Ok(()) => Ok(Some(aside)),
+		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+		Err(error) => Err(error),
+	}
+}
+
 /// What an agent left in there must not stop the runner, so a failure is only named.
-pub fn drop_start(path: &Path) {
+pub fn drop_all(path: &Path) {
 	if let Err(error) = fs::remove_dir_all(path).or_else(|_| {
 		unlock(path);
 		fs::remove_dir_all(path)

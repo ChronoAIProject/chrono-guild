@@ -81,7 +81,7 @@ pub async fn run(settings: Settings, guild: Arc<Guild>, stopping: watch::Receive
 	folder.drop_looks()?;
 	folder.drop_starts()?;
 	for repository in settings.agents.iter().filter_map(|agent| agent.repository.as_deref()).collect::<BTreeSet<_>>() {
-		if let Err(error) = worktree::forget_looks(repository, &folder).await {
+		if let Err(error) = worktree::forget_gone(repository, &folder).await {
 			tracing::warn!(%error, repository = %repository.display(), "the repository still names old folders");
 		}
 	}

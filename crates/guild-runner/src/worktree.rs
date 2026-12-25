@@ -16,7 +16,10 @@ use tokio::{
 	sync::{Mutex, OwnedMutexGuard},
 };
 
-use crate::{settings::Failure, state::Folder};
+use crate::{
+	settings::Failure,
+	state::{self, Folder},
+};
 
 const LONGEST_FETCH: Duration = Duration::from_secs(120);
 
@@ -102,12 +105,12 @@ async fn worktrees(repository: &Path) -> Result<Vec<(PathBuf, PathBuf)>, Failure
 	Ok(places.filter_map(|entry| folder(entry.ok()?.path())).collect())
 }
 
-/// Takes the folders of agents that only looked out of the repository, after an earlier process died. The
-/// folders themselves are gone already.
-pub async fn forget_looks(repository: &Path, folder: &Folder) -> Result<(), Failure> {
+/// Takes folders that are gone out of the repository, after an earlier process died in the middle of that. Work that
+/// goes on gets its folder back.
+pub async fn forget_gone(repository: &Path, folder: &Folder) -> Result<(), Failure> {
 	let _alone = REPOSITORIES.lock(repository).await;
 	for (_, path) in worktrees(repository).await? {
-		if !path.exists() && folder.is_look(&path) {
+		if !path.exists() && folder.is_work(&path) {
 			let path = path.to_str().ok_or("the folder's name is not text")?;
 			git(repository, &["worktree", "remove", "--force", "--force", path]).await?;
 		}
@@ -151,6 +154,12 @@ async fn fetch(repository: &Path, base: &str) {
 		Err(_) => "it took too long".into(),
 	};
 	tracing::warn!(why, base, "the newest state could not be fetched, so an older one is used");
+}
+
+/// The agent may have left many files.
+async fn delete(gone: Option<PathBuf>) -> Result<(), Failure> {
+	let Some(gone) = gone else { return Ok(()) };
+	Ok(tokio::task::spawn_blocking(move || state::drop_all(&gone)).await?)
 }
 
 impl Worktree {
@@ -201,7 +210,7 @@ impl Worktree {
 
 	/// Removes a folder in which somebody only looked.
 	pub async fn forget(&self) -> Result<(), Failure> {
-		let Some(repository) = &self.repository else { return Ok(tokio::fs::remove_dir_all(&self.path).await?) };
+		let Some(repository) = &self.repository else { return delete(state::set_aside(&self.path)?).await };
 		let _alone = REPOSITORIES.lock(repository).await;
 		self.remove(repository).await
 	}
@@ -303,10 +312,11 @@ impl Worktree {
 
 	/// Removes the folder and what the repository knows about it. Git does not read the folder for that.
 	async fn remove(&self, repository: &Path) -> Result<(), Failure> {
-		if self.place(repository).await?.is_some() {
-			tokio::fs::remove_dir_all(&self.path).await?;
-		}
-		git(repository, &["worktree", "remove", "--force", "--force", self.text()?]).await.map(drop)
+		let known = self.place(repository).await?.is_some();
+		let gone = if known { state::set_aside(&self.path)? } else { None };
+		let forgotten = git(repository, &["worktree", "remove", "--force", "--force", self.text()?]).await.map(drop);
+		delete(gone).await?;
+		forgotten
 	}
 
 	/// Removes the folder of a closed work item, unless that would lose something. The branch stays, with
@@ -334,6 +344,8 @@ impl Worktree {
 
 #[cfg(test)]
 mod tests {
+	use std::os::unix::fs::PermissionsExt;
+
 	use super::*;
 
 	struct Place {
@@ -592,7 +604,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn a_look_that_was_interrupted_leaves_nothing() {
+	async fn what_was_interrupted_leaves_nothing() {
 		let place = Place::new().await;
 		let (state, _lock) = Folder::open(&place.folder.join("state")).unwrap();
 		let ask = "ask_01kd0000000000000000000000".to_owned().try_into().unwrap();
@@ -601,9 +613,41 @@ mod tests {
 		look.look("main").await.unwrap();
 		let count = async || worktrees(&place.repository).await.unwrap().len();
 		assert_eq!(count().await, 2);
+		// This one died while it closed a work item.
+		let other = "wrk_01kd0000000000000000000001".to_owned();
+		let closed = state.work(&other.clone().try_into().unwrap(), Some(&place.repository));
+		Worktree::new(closed.clone(), Some(&place.repository), &other).open("main").await.unwrap();
+		state::set_aside(&closed).unwrap().unwrap();
+		assert_eq!(count().await, 3);
 		state.drop_looks().unwrap();
-		forget_looks(&place.repository, &state).await.unwrap();
+		assert_eq!(std::fs::read_dir(closed.parent().unwrap()).unwrap().count(), 0);
+		forget_gone(&place.repository, &state).await.unwrap();
 		assert_eq!(count().await, 1);
 		assert_eq!(place.commit().await, "README.md", "the other one is still there");
+	}
+
+	#[tokio::test]
+	async fn a_folder_goes_at_once_and_its_branch_keeps_everything() {
+		let place = Place::new().await;
+		let work = &place.worktree.path;
+		for number in 0..20 {
+			place.write(&format!("file-{number}"));
+		}
+		std::fs::write(work.join(".gitignore"), "cache/\n").unwrap();
+		// As Go leaves its modules.
+		let locked = work.join("cache/module");
+		std::fs::create_dir_all(&locked).unwrap();
+		std::fs::write(locked.join("file"), "x").unwrap();
+		for path in [&locked, work] {
+			std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o500)).unwrap();
+		}
+		place.worktree.close("KEY-1").await.unwrap();
+		assert_eq!(worktrees(&place.repository).await.unwrap().len(), 0);
+		let left = std::fs::read_dir(&place.folder).unwrap().map(|entry| entry.unwrap().file_name());
+		assert_eq!(left.collect::<Vec<_>>(), ["repository"]);
+		// A runner that starts again closes it once more.
+		place.worktree.close("KEY-1").await.unwrap();
+		let files = run(&place.repository, &["ls-tree", "--name-only", &place.worktree.branch]).await;
+		assert_eq!(files.lines().count(), 22, "{files}");
 	}
 }
