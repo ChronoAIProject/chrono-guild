@@ -8,6 +8,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use futures_util::{StreamExt, stream};
 use guild_contract::{
 	common::Sequence,
 	error::ErrorCode,
@@ -38,6 +39,7 @@ use crate::{
 	org::next,
 	store::{Doc, Query},
 	vault::random,
+	wakes::Wakes,
 };
 
 const TICK: Duration = Duration::from_millis(250);
@@ -48,6 +50,10 @@ const RENEW: Duration = Duration::from_secs(5);
 pub const AT_ONCE: usize = 100;
 /// Fewer than the driver's pool has connections by default, so that requests get some too.
 const LOOKS_AT_ONCE: usize = 8;
+/// In how many workspaces it looks at once for who gets a push.
+const NEWS_AT_ONCE: usize = 4;
+/// All signals share one connection to Valkey, which takes the next one before it has answered the last.
+const SIGNALS_AT_ONCE: usize = 64;
 /// How long a step may keep its turn when the database is silent.
 const LONGEST_STEP: Duration = Duration::from_secs(12);
 /// How long a run is left alone after its document was locked. Its worker tries again within this time.
@@ -70,6 +76,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 		busy: Arc::default(),
 		looks: Arc::new(Semaphore::new(LOOKS_AT_ONCE)),
 		missed: Arc::default(),
+		news: Arc::default(),
 	};
 	let mut signals = app.valkey.as_ref().map(guild_valkey::Valkey::listen);
 	let mut draining = app.draining.subscribe();
@@ -96,6 +103,9 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 		_ = &mut served => return app.shards.leave().await,
 	}
 	let sweep = tokio::spawn(watch_missed(app.clone(), sender.clone()));
+	let (no_more_news, over) = oneshot::channel::<()>();
+	let news = tokio::spawn(watch_news(app.clone(), sender.clone(), over));
+	// Nothing in this loop waits for the database, because every signal and every stream waits for this loop.
 	loop {
 		tokio::select! {
 			workspaces = app.wakes.take() => announce(&app, &sender, workspaces).await,
@@ -104,7 +114,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 					app.feeds.heard(&workspace);
 					if !elsewhere(&app, &workspace) {
 						app.due.look_at_all();
-						report("push", push(&app, &sender, &workspace).await);
+						sender.news.add(&workspace);
 					}
 				}
 				Signal::Streams(name) => app.feeds.heard(&name),
@@ -139,6 +149,8 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	}
 	let _ = sweep.await;
 	announce(&app, &sender, app.wakes.now()).await;
+	drop(no_more_news);
+	let _ = news.await;
 	for timed in timed {
 		let _ = timed.await;
 	}
@@ -150,20 +162,19 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 }
 
 /// Gets new events of these workspaces on their way.
-async fn announce(app: &Shared, sender: &Sender, workspaces: BTreeSet<String>) {
-	for name in workspaces {
-		app.feeds.wake(&name);
+async fn announce(app: &Shared, sender: &Sender, names: BTreeSet<String>) {
+	names.iter().for_each(|name| app.feeds.wake(name));
+	let each = |name: String| async move {
 		let sent = if name.starts_with(RuntimeId::PREFIX) || name.starts_with(RunId::PREFIX) {
 			app.shards.tell_streams(&name).await
 		} else if !elsewhere(app, &name) {
-			let (sent, pushed) = tokio::join!(app.shards.tell_streams(&name), push(app, sender, &name));
-			report("push", pushed);
-			sent
+			sender.news.add(&name);
+			app.shards.tell_streams(&name).await
 		} else {
 			let told = app.shards.tell(&name).await;
 			// If nobody may have heard it, this one does the work itself.
 			if !told.unwrap_or(false) {
-				report("push", push(app, sender, &name).await);
+				sender.news.add(&name);
 			}
 			told.is_ok()
 		};
@@ -171,7 +182,8 @@ async fn announce(app: &Shared, sender: &Sender, workspaces: BTreeSet<String>) {
 		if sent && app.valkey.as_ref().is_some_and(guild_valkey::Valkey::hears) {
 			app.feeds.expect(&name);
 		}
-	}
+	};
+	stream::iter(names).for_each_concurrent(SIGNALS_AT_ONCE, each).await;
 }
 
 pub(crate) async fn drained(draining: &mut tokio::sync::watch::Receiver<bool>) {
@@ -393,6 +405,8 @@ struct Sender {
 	looks: Arc<Semaphore>,
 	/// Signals may have been lost, so somebody has to look at every connection.
 	missed: Arc<Notify>,
+	/// Workspaces in which there may be something to push.
+	news: Arc<Wakes>,
 }
 
 impl Sender {
@@ -417,6 +431,19 @@ async fn push(app: &Shared, sender: &Sender, workspace: &str) -> Result<(), Faul
 			return Ok(());
 		}
 		after = page.into_iter().last();
+	}
+}
+
+/// Looks for pushes wherever something is new. Once nothing more can come, it ends with the last of them.
+async fn watch_news(app: Shared, sender: Sender, mut over: oneshot::Receiver<()>) {
+	loop {
+		let workspaces = tokio::select! {
+			biased;
+			workspaces = sender.news.take() => workspaces,
+			_ = &mut over => return,
+		};
+		let each = async |workspace: String| report("push", push(&app, &sender, &workspace).await);
+		stream::iter(workspaces).for_each_concurrent(NEWS_AT_ONCE, each).await;
 	}
 }
 

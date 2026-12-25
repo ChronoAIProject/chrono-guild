@@ -10,12 +10,13 @@ use std::{
 use guild_client::{
 	Client, Events,
 	contract::{
-		common::Sequence,
+		common::{Sequence, WorkspaceLimits},
 		error::ErrorCode,
 		event::{Event, EventBody},
 		operation::EventQuery,
 		org::*,
 		runtime::*,
+		work::CreateWorkItem,
 	},
 };
 use support::{nyxid::NyxId, *};
@@ -507,6 +508,56 @@ async fn a_signal_that_was_never_sent_delays_an_event_by_seconds() -> Outcome {
 		assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
 	}
 	guild.clean().await
+}
+
+/// Many workspaces can have news at the same moment, and the signal for each takes a round trip to Valkey.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_does_not_wait_for_the_signals_of_others() -> Outcome {
+	const OTHERS: usize = 400;
+	let line = Line::to(valkey_port()).await?;
+	let mut guild = Guild::start(1).await?;
+	guild.settings.push(("GUILD_VALKEY_URL", format!("rediss://localhost:{}", line.port)));
+	guild.add().await?;
+	let far = guild.replicas[1].url.clone();
+	let mut others = vec![];
+	for group in (0..OTHERS).collect::<Vec<_>>().chunks(50) {
+		let made = group.iter().map(async |n| {
+			let person = client(&far, &format!("dev-person-other{n}"));
+			let wanted = CreateWorkspace {
+				organization_access: None,
+				owner: Owner::Person(format!("other{n}")),
+				name: "Other".into(),
+				key_prefix: "OTHER".into(),
+				spend_unit: None,
+				limits: WorkspaceLimits::default(),
+				extensions: Default::default(),
+			};
+			person.create_workspace(&wanted, &random()).await.map(|made| (person, made.id))
+		});
+		others.extend(futures_util::future::try_join_all(made).await?);
+	}
+	// Signals go out in the order of the ids, and the newest workspace comes last.
+	let office = open(&guild).await?;
+	let mut stream = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await?;
+	line.slow(Duration::from_millis(3));
+	for _ in 0..5 {
+		let before = guild.logged("Valkey does not answer");
+		let task = &CreateWorkItem { assignee: None, ..office.task(0) };
+		let busy = others.iter().map(async |(person, id)| person.create_work_item(id, task, &random()).await);
+		futures_util::future::try_join_all(busy).await?;
+		let item = person(&guild, 1).create_work_item(&office.workspace.id, &office.task(0), &random()).await?;
+		let stored = Instant::now();
+		while next(&mut stream, 20).await?.ok_or("the stream closed")?.subject != item.id.to_string() {}
+		let took = stored.elapsed();
+		// On a busy machine Valkey can seem to be away, and then a replica sends no signals for a moment. Such a try
+		// says nothing.
+		if guild.logged("Valkey does not answer") == before {
+			// One after the other, the signals of the others take 3 seconds.
+			assert!(took < Duration::from_secs(1), "the event took {took:?}");
+			return guild.clean().await;
+		}
+	}
+	Err("Valkey seemed to be away in every try".into())
 }
 
 /// Only a token that NyxID still confirms keeps a stream open, and only until it expires.
