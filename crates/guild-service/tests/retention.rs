@@ -1,4 +1,4 @@
-//! What Guild deletes when it is a year old, and what it keeps longer.
+//! What Guild deletes when it is a year old, what goes sooner, and what stays longer.
 
 mod support;
 
@@ -8,7 +8,7 @@ use std::{
 };
 
 use guild_client::{
-	Heard,
+	Client, Heard, Held,
 	contract::{
 		common::*,
 		error::ErrorCode,
@@ -16,6 +16,7 @@ use guild_client::{
 		inbox::*,
 		operation::EventQuery,
 		runtime::*,
+		work::Heartbeat,
 	},
 };
 use mongodb::bson::{Document, doc};
@@ -23,6 +24,7 @@ use serde_json::json;
 use support::*;
 
 const YEAR: i64 = 365;
+const MONTH: i64 = 30;
 
 fn at(position: u64) -> Sequence {
 	Sequence::new(position).unwrap()
@@ -94,7 +96,7 @@ async fn a_reader_of_deleted_events_is_told_to_read_again() -> Outcome {
 		let refused = alice.list_events(id, &after(position)).await.unwrap_err();
 		assert_eq!((refused.code(), refused.events_gone()), (Some(ErrorCode::EventsGone), Some(gone)));
 		assert_eq!(refused.repeat(), None);
-		let refused = skip_to(&Office { person: alice.clone(), ..open_again(&office) }, position).await.unwrap_err();
+		let refused = skip_to(&open_again(&office, &alice), position).await.unwrap_err();
 		assert_eq!(refused.events_gone(), Some(gone));
 	}
 	assert_eq!(alice.list_events(id, &after(210)).await?.items[0].sequence, at(211));
@@ -104,8 +106,7 @@ async fn a_reader_of_deleted_events_is_told_to_read_again() -> Outcome {
 	// The client goes on by itself, and says first that something is missing.
 	let mut stream = alice.stream_events(id, &after(100)).await?;
 	assert_eq!(stream.next().await?, Some(Heard::ReadAgain { from: at(last) }));
-	let runtime = Office { person: alice.clone(), ..open_again(&office) };
-	runtime.assign(0).await?;
+	open_again(&office, &alice).assign(0).await?;
 	assert_eq!(next(&mut stream, 10).await?.ok_or("closed")?.sequence, at(last + 1));
 	let mut stream = alice.stream_events(id, &after(210)).await?;
 	assert_eq!(next(&mut stream, 10).await?.ok_or("closed")?.sequence, at(211));
@@ -117,9 +118,9 @@ async fn a_reader_of_deleted_events_is_told_to_read_again() -> Outcome {
 }
 
 /// The same office, for a caller at another address.
-fn open_again(office: &Office) -> Office {
+fn open_again(office: &Office, person: &Client) -> Office {
 	Office {
-		person: office.person.clone(),
+		person: person.clone(),
 		runtime: office.runtime.clone(),
 		workspace: office.workspace.clone(),
 		runtime_id: office.runtime_id.clone(),
@@ -167,6 +168,62 @@ async fn a_connected_runtime_keeps_its_events_until_an_admin_lets_go() -> Outcom
 		Ok(read.any(|(_, body, _)| String::from_utf8_lossy(body).contains("\"connected\":false")).then_some(()))
 	};
 	until("it hears of the disconnection", 60, known).await?;
+	guild.clean().await
+}
+
+/// Lets an agent report progress on new work. Returns the position of that event.
+async fn progress(guild: &Guild, office: &Office) -> Outcome<u64> {
+	let item = office.assign(0).await?;
+	let worker = office.worker(0);
+	let run = Held::from(&worker.claim_work_item(&office.workspace.id, &item.id, &claim(Some(600)), &random()).await?);
+	worker.heartbeat_run(&run, &Heartbeat { progress: Some("half".into()), ..Default::default() }).await?;
+	let kind = EventQuery { kind: Some("run.progressed".into()), ..Default::default() };
+	let events = office.person.list_events(&office.workspace.id, &kind).await?.items;
+	let last = events.last().ok_or("no progress")?.sequence.get();
+	assert_eq!(newest(guild).await?, last);
+	Ok(last)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn old_progress_goes_first_and_leaves_no_doubt_about_the_rest() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let id = &office.workspace.id;
+	let (old, waits) = (progress(&guild, &office).await?, progress(&guild, &office).await?);
+	let last = progress(&guild, &office).await?;
+	skip_to(&office, waits - 1).await?;
+	guild.age_events(id, 1..=waits, MONTH + 1).await?;
+	guild.age_events(id, waits + 1..=last, MONTH - 1).await?;
+	restart(&mut guild).await?;
+	let but = |gone: &[u64]| (1..=last).filter(|position| !gone.contains(position)).collect::<Vec<_>>();
+	let goes = async |guild: &Guild, position: u64| {
+		let gone = async || Ok((!stored(guild).await?.contains(&position)).then_some(()));
+		until("old progress is deleted", 20, gone).await
+	};
+	goes(&guild, old).await?;
+	assert_eq!(stored(&guild).await?, but(&[old]), "a runtime waits for the next one");
+
+	// Every position still works, also the one before the hole.
+	let alice = client(&guild.replicas[0].url, "dev-person-alice");
+	let listed = alice.list_events(id, &after(old - 1)).await?;
+	assert_eq!((listed.items[0].sequence, listed.through), (at(old + 1), at(last)));
+	let mut stream = alice.stream_events(id, &after(old - 1)).await?;
+	assert_eq!(next(&mut stream, 10).await?.ok_or("closed")?.sequence, at(old + 1));
+	skip_to(&open_again(&office, &alice), last).await?;
+	restart(&mut guild).await?;
+	goes(&guild, waits).await?;
+	assert_eq!(stored(&guild).await?, but(&[old, waits]), "the last one is too young");
+
+	// A runtime that goes back in front of the hole and stays there holds the next one, as without a hole.
+	let alice = client(&guild.replicas[0].url, "dev-person-alice");
+	let office = open_again(&office, &alice);
+	skip_to(&office, old - 1).await?;
+	guild.age_events(id, 1..=old - 1, YEAR).await?;
+	guild.age_events(id, old + 1..=old + 1, YEAR).await?;
+	restart(&mut guild).await?;
+	first_is(&guild, old + 1).await?;
+	let office = open_again(&office, &client(&guild.replicas[0].url, "dev-person-alice"));
+	assert_eq!(entries(&office).await?.len(), 1, "the admins hear of it");
 	guild.clean().await
 }
 

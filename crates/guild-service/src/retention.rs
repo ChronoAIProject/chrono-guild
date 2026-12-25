@@ -1,5 +1,5 @@
-//! Deletes events and audit records when they are a year old. An event stays longer while a connected
-//! runtime still has to receive it.
+//! Deletes events and audit records when they are a year old, and what says how far a run was after 30 days. An
+//! event stays longer while a connected runtime still has to receive it.
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -7,7 +7,6 @@ use std::{
 };
 
 use guild_contract::{
-	common::Sequence,
 	ids::{AuditId, RuntimeId},
 	inbox::InboxReason,
 };
@@ -23,7 +22,10 @@ use crate::{
 	vault::first_id,
 };
 
-const KEPT_MS: i64 = 365 * 86_400_000;
+const DAY_MS: i64 = 86_400_000;
+const KEPT_MS: i64 = 365 * DAY_MS;
+const PROGRESS_KEPT_MS: i64 = 30 * DAY_MS;
+const PROGRESS: &str = "run.progressed";
 const LOOK: Duration = Duration::from_secs(3600);
 /// How soon it sees that another replica's share became its own, and tries again what did not work.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -135,12 +137,15 @@ async fn some_events(app: &Shared, workspace: &str) -> Result<Step, Fault> {
 	let mut cx = Cx::begin(app, None).await?;
 	cx.load_workspace(workspace).await?;
 	let mut kept = cx.kept().await?;
-	let after = |gone: Sequence| {
-		Query::default().starting(format!("{workspace}/")).after(Some(format!("{workspace}/{}", String::from(gone))))
-	};
-	let first: Vec<EventDoc> = cx.tx.find(after(kept.gone).limit(1)).await?;
-	let is_old = first.first().is_some_and(|doc| cx.is_old(doc));
-	if !is_old && kept.held_by.is_empty() {
+	let from = Some(within(&kept.workspace_id, String::from(kept.gone)));
+	let every = || Query::default().starting(format!("{workspace}/")).after(from.clone());
+	let mut found = cx.older(every, KEPT_MS).await?;
+	let all_go = !found.is_empty();
+	if !all_go {
+		let progress = || every().is("type", within(&kept.workspace_id, PROGRESS));
+		found = cx.older(progress, PROGRESS_KEPT_MS).await?;
+	}
+	if found.is_empty() && kept.held_by.is_empty() {
 		return Ok(Step { more: false, holding: 0 });
 	}
 	let connections: Vec<ConnectionDoc> = cx.tx.find(Query::default().starting(format!("{workspace}/"))).await?;
@@ -152,13 +157,12 @@ async fn some_events(app: &Shared, workspace: &str) -> Result<Step, Fault> {
 		}
 		last = last.min(doc.connection.acknowledged.get());
 	}
-	let found: Vec<EventDoc> = if is_old { cx.tx.find(after(kept.gone).limit(AT_ONCE)).await? } else { vec![] };
-	let old: Vec<_> = found.iter().take_while(|doc| cx.is_old(doc) && doc.event.sequence.get() <= last).collect();
+	let old: Vec<_> = found.iter().take_while(|doc| doc.event.sequence.get() <= last).collect();
 	let (count, holding) = (old.len(), held_by.len());
 	for doc in &old {
 		cx.tx.delete::<EventDoc>(&doc.key());
 	}
-	if let Some(doc) = old.last() {
+	if let Some(doc) = old.last().filter(|_| all_go) {
 		kept.gone = doc.event.sequence;
 		// A runtime that is no longer connected keeps nothing. It goes on with what is left for it.
 		for mut doc in connections.into_iter().filter(|doc| !doc.connected && doc.closing.is_some()) {
@@ -182,19 +186,32 @@ async fn some_events(app: &Shared, workspace: &str) -> Result<Step, Fault> {
 		cx.commit().await?;
 		metrics::counter!("guild_events_deleted_total").increment(count as u64);
 	}
-	Ok(Step { more: count == AT_ONCE, holding })
+	Ok(Step { more: count > 0, holding })
 }
 
 impl Cx<'_> {
-	fn is_old(&self, doc: &EventDoc) -> bool {
-		doc.event.time.0.as_millisecond() < self.now_ms() - KEPT_MS
+	fn is_older(&self, doc: &EventDoc, ms: i64) -> bool {
+		doc.event.time.0.as_millisecond() < self.now_ms() - ms
+	}
+
+	/// The first events that this finds, as far as they are older than this. Mostly none is, so it asks for one.
+	async fn older(&mut self, events: impl Fn() -> Query, ms: i64) -> Result<Vec<EventDoc>, Fault> {
+		let first: Vec<EventDoc> = self.tx.find(events().limit(1)).await?;
+		if !first.first().is_some_and(|doc| self.is_older(doc, ms)) {
+			return Ok(vec![]);
+		}
+		let mut found: Vec<EventDoc> = self.tx.find(events().limit(AT_ONCE)).await?;
+		found.truncate(found.iter().take_while(|doc| self.is_older(doc, ms)).count());
+		Ok(found)
 	}
 
 	/// Whether the next event that the runtime has to receive is past its time.
 	pub async fn holds_old_events(&mut self, doc: &ConnectionDoc) -> Result<bool, Fault> {
-		let Some(next) = Sequence::new(doc.connection.acknowledged.get() + 1) else { return Ok(false) };
-		let next: Option<EventDoc> = self.tx.get(&within(&doc.connection.workspace_id, String::from(next))).await?;
-		Ok(next.is_some_and(|event| self.is_old(&event)))
+		let workspace = &doc.connection.workspace_id;
+		let position = within(workspace, String::from(doc.connection.acknowledged));
+		let next = Query::default().starting(format!("{workspace}/")).after(Some(position)).limit(1);
+		let next: Vec<EventDoc> = self.tx.find(next).await?;
+		Ok(next.first().is_some_and(|event| self.is_older(event, KEPT_MS)))
 	}
 }
 

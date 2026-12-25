@@ -655,7 +655,7 @@ impl DirectoryDoc {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct KeptDoc {
 	pub workspace_id: WorkspaceId,
-	/// Every event up to here is gone, and every later one is there.
+	/// Every event up to here is gone. Every later one is there, except an old `run.progressed`.
 	pub gone: Sequence,
 	/// Runtimes that keep events from being deleted. The admins were told of these.
 	pub held_by: BTreeSet<RuntimeId>,

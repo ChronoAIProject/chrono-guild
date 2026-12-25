@@ -154,11 +154,12 @@ Each replica looks through its share at its start and then once an hour. When it
 
 | Data | Deleted |
 | --- | --- |
-| Events | After 365 days, or later if a connected runtime still has to receive them |
+| Events of the type `run.progressed` | After 30 days, or later if a connected runtime still has to receive them |
+| All other events | After 365 days, or later if a connected runtime still has to receive them |
 | Audit records | After 365 days |
 | Stored answers for repeated requests | After 7 days |
 
-`kept` holds for each workspace the position up to which its events are gone. Do not delete it. Without it, a reader with an old position would miss events and not hear of it.
+`kept` holds for each workspace the position up to which all of its events are gone. Do not delete it. Without it, a reader with an old position would miss events and not hear of it.
 
 A runtime that is connected and does not take its events keeps them for ever. `guild_connections_holding_events` shows how many connections do this with events that are over a year old, and the admins of the workspace get an inbox entry. `removeConnection` ends it. Its audit record names the field `acknowledged` when it let go of such events.
 

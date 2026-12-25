@@ -6,7 +6,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## Unreleased
 
-**You can go back** to `1.0.0-draft.5`, as from draft.7. Nothing that Guild stores has changed.
+**You can go back** to `1.0.0-draft.5`, as from draft.7. The form of what Guild stores has not changed. An older version tells a stream that is more than 30 days behind to [read again](spec/delivery.md#deleted-events), where old progress is gone.
 
 **What you must change**
 
@@ -25,6 +25,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 - **The kinds of `AgentOwner` are complete**, like those of `Owner`
 - **Every list in `openapi.json` says whether it can grow.** A complete one has `x-complete` set to true
 - **A refused `review` of a work item without a department names the right field**, `/review/type`. It named one that does not exist
+- **`run.progressed` is kept for at least 30 days and no longer for a year.** Every other event still is. If you need to know later how a run went on, store it when it arrives. [Deleted events](spec/delivery.md#deleted-events) has the rule
 - **All drafts are served until 28 February 2027.** Before, draft.4 had 31 January, and the later ones had no day. A client changes the tag that it depends on, and does what an entry says under "What you must change"
 
 **Written down for the first time**

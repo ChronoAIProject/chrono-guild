@@ -54,7 +54,7 @@ An event says what changed and holds ids and states. It never holds titles, goal
 - **At least once.** The same event can arrive again. Its `id` stays the same.
 - **Ordered within a workspace.** `sequence` rises in commit order. One subscriber receives one workspace's events in that order. There is no order between workspaces.
 - **Gaps are normal.** A subscriber gets only the events it may see, so the numbers it receives can skip. A gap does not mean loss.
-- **Replay.** Guild keeps every event for one year. A subscriber can go back to any position whose later events are all still there. [Deleted events](#deleted-events) says what happens with an older one.
+- **Replay.** Guild keeps every event for one year, except `run.progressed`, which it keeps for at least 30 days. A subscriber can go back to any position in that year. [Deleted events](#deleted-events) says what happens with an older one.
 
 Two events can describe the same resource before you process the first. Compare `revision` and read the resource for its current state.
 
@@ -62,12 +62,14 @@ Two events can describe the same resource before you process the first. Compare 
 
 Guild deletes an event when it is one year old. A connected runtime that has not received it keeps it longer, also while its delivery is suspended.
 
-Whoever asks for events after a position that is too old gets `events_gone` with status 410, never a list with a gap. `current` holds two positions:
+One type goes sooner. `run.progressed` says how far a run was at some moment, and the run itself has its last progress. Guild keeps it for at least 30 days, and for a connected runtime until it has received it. After that it can be missing between two others, and nobody gets an error for it. No other type goes before its year is over.
+
+Whoever asks for events after a position that is too old gets `events_gone` with status 410. So nobody misses an event of another type without knowing it. `current` holds two positions:
 
 | Field | Meaning |
 | --- | --- |
 | `newest` | The position of the newest event |
-| `oldest` | The earliest position from which every later event is still there |
+| `oldest` | The earliest position from which every later event is still there, except old `run.progressed` |
 
 Open the stream after `newest`. Then read the current state of what you follow. In this order you miss nothing. The Rust client does the first step by itself and says `Heard::ReadAgain` before the first event. A list has nothing to go on with, so it fails and `Error::events_gone` has the positions.
 
@@ -144,7 +146,7 @@ Lists of events and log entries return `through` and `more`. Send `through` as `
 
 Events hold no titles. The list adds `work_items` with the key, title and root of the work that the events on the page are about, as they are now. Work that you may not read is left out there. A filter never shows an event that you would not see without it.
 
-A page of a filtered history can be empty and still have `more`. Continue until `more` is false. Events are kept for a year, so the history ends there.
+A page of a filtered history can be empty and still have `more`. Continue until `more` is false. Events are kept for a year, so the history ends there. `run.progressed` is [kept for less](#deleted-events).
 
 A user interface should list first and stream second. Every list has `as_of`. Start the stream with `after` set to that value and nothing is missed.
 

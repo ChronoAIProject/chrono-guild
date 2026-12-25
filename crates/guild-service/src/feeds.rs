@@ -10,7 +10,14 @@ use std::{
 	},
 };
 
-use crate::{app::Shared, docs::EventDoc, events::events_gone, fault::Fault, store::Query, wakes::Wakes};
+use crate::{
+	app::Shared,
+	docs::{EventDoc, KeptDoc},
+	events::events_gone,
+	fault::Fault,
+	store::Query,
+	wakes::Wakes,
+};
 
 /// How many recent events of one workspace stay in memory.
 const KEPT: usize = 256;
@@ -37,7 +44,7 @@ pub struct Feed {
 
 #[derive(Default)]
 struct Tail {
-	/// Without a gap. The last one is at `end`.
+	/// All that the database has from the first one here up to `end`.
 	events: VecDeque<Arc<EventDoc>>,
 	end: u64,
 	/// The signal after which a read found nothing beyond `end`.
@@ -113,6 +120,11 @@ impl Followed {
 }
 
 impl Tail {
+	/// How many events here are after this position. Its distance from `end` can be more, because old progress is gone.
+	fn ahead(&self, position: u64) -> usize {
+		self.events.len() - self.events.partition_point(|doc| doc.event.sequence.get() <= position)
+	}
+
 	fn add(&mut self, docs: impl IntoIterator<Item = EventDoc>) {
 		self.events.extend(docs.into_iter().map(Arc::new));
 		self.end = self.events.back().map_or(self.end, |doc| doc.event.sequence.get());
@@ -142,13 +154,13 @@ impl Feed {
 			return Ok(read(app, workspace, position).await?.into_iter().map(Arc::new).collect());
 		}
 		let signal = self.signals.load(Ordering::SeqCst);
-		if tail.complete_at != Some(signal) && tail.end - position < AT_ONCE as u64 {
+		if tail.complete_at != Some(signal) && tail.ahead(position) < AT_ONCE {
 			let found = read(app, workspace, tail.end).await?;
 			tail.complete_at = (found.len() < AT_ONCE).then_some(signal);
 			tail.add(found);
 		}
-		let next = tail.events.iter().skip_while(|doc| doc.event.sequence.get() <= position);
-		Ok(next.take(AT_ONCE).cloned().collect())
+		let passed = tail.events.len() - tail.ahead(position);
+		Ok(tail.events.iter().skip(passed).take(AT_ONCE).cloned().collect())
 	}
 }
 
@@ -161,9 +173,12 @@ async fn read(app: &Shared, workspace: &str, position: u64) -> Result<Vec<EventD
 		// It waits until most of the database has them. A new primary could otherwise lose one and give its
 		// number to another event.
 		tx.commit().await?;
-		// The database has every event of a workspace, so the first one can only be missing if it was deleted.
+		// The next one can only be missing if it was deleted. That is fine for old progress.
 		if found.first().is_some_and(|doc| doc.event.sequence.get() != position + 1) {
-			return Err(events_gone());
+			let kept: Option<KeptDoc> = app.store.begin().await?.get(workspace).await?;
+			if kept.is_some_and(|kept| kept.gone.get() > position) {
+				return Err(events_gone());
+			}
 		}
 		Ok(found)
 	})
@@ -200,6 +215,13 @@ mod tests {
 			"data": { "id": "wsp_01kd2yq6v8w3x5z7a9b1c2d3e4", "revision": 1, "fields": [], "state": "active" },
 		});
 		serde_json::from_value(serde_json::json!({ "event": event, "visible_to": [] })).unwrap()
+	}
+
+	#[test]
+	fn a_hole_does_not_look_like_enough_events() {
+		let mut tail = Tail::default();
+		tail.add([1, 2, 250, 251].map(doc));
+		assert_eq!([0, 1, 2, 100, 250, 251].map(|position| tail.ahead(position)), [4, 3, 2, 2, 1, 0]);
 	}
 
 	#[test]

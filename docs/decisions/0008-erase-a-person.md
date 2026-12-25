@@ -47,7 +47,7 @@ While the erasure runs, it still removes what it finds of the person. So nobody 
 
 | Data | Kept for |
 | --- | --- |
-| Events and deliveries | 1 year |
+| Events and deliveries | 1 year. `run.progressed` 30 days, since 1.0.0-draft.8 |
 | Audit records | 1 year |
 | Backups | As long as the database service keeps them |
 | Work items, with their history, runs, comments and messages | As long as the workspace exists |
