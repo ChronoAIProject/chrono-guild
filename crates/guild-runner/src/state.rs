@@ -7,6 +7,7 @@ use std::{
 	io::Write,
 	os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
 	path::{Path, PathBuf},
+	time::{Duration, Instant},
 };
 
 use guild_client::{
@@ -34,6 +35,9 @@ pub struct Run {
 	pub used: Usage,
 }
 
+/// A program that the last runner was about to start holds its lock too, until it runs.
+const LAST_RUNNER: Duration = Duration::from_secs(3);
+
 #[derive(Clone, Debug)]
 pub struct Folder(PathBuf);
 
@@ -44,8 +48,16 @@ impl Folder {
 		for part in ["events", "runs", "decisions", "outbox", "processes", "start", "work"] {
 			private(&path.join(part))?;
 		}
-		let lock = fs::File::create(path.join("lock"))?;
-		lock.try_lock().map_err(|_| io::Error::other(format!("another runner uses {}", path.display())))?;
+		let (lock, begun) = (fs::File::create(path.join("lock"))?, Instant::now());
+		while let Err(error) = lock.try_lock() {
+			match error {
+				fs::TryLockError::Error(error) => return Err(error),
+				fs::TryLockError::WouldBlock if begun.elapsed() > LAST_RUNNER => {
+					return Err(io::Error::other(format!("another runner uses {}", path.display())));
+				}
+				fs::TryLockError::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+			}
+		}
 		// What an earlier process did not finish writing.
 		for part in ["events", "runs", "decisions", "processes"] {
 			for entry in fs::read_dir(path.join(part))? {
@@ -276,6 +288,21 @@ pub fn remove(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_folder_has_one_runner_and_the_next_one_waits_a_moment() {
+		let path = std::env::temp_dir().join(format!("guild-runner-lock-{}", crate::guild::random()));
+		let (_folder, lock) = Folder::open(&path).unwrap();
+		let refused = Folder::open(&path).unwrap_err().to_string();
+		assert!(refused.starts_with("another runner uses "), "{refused}");
+		let last = std::thread::spawn(move || {
+			std::thread::sleep(Duration::from_millis(300));
+			drop(lock);
+		});
+		Folder::open(&path).unwrap();
+		last.join().unwrap();
+		fs::remove_dir_all(path).unwrap();
+	}
 
 	#[test]
 	fn only_this_user_can_look_into_the_folder_and_old_starts_go() {
