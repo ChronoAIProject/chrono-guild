@@ -132,7 +132,7 @@ async fn say(
 	product.shelf.keep(&file, &talk)?;
 
 	let assistant = product.guild.as_agent(&shared.assistant);
-	let agents = assistant.list_agents(&shared.workspace, &PageQuery::default()).await?.items;
+	let agents = assistant.list_agents(&shared.workspace, &AgentQuery::default()).await?.items;
 	let owner = AgentOwner::Member(shared.member.clone());
 	let builder = agents.into_iter().find(|agent| {
 		agent.owner == owner

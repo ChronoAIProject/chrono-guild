@@ -48,6 +48,12 @@ People often want to give a goal and not choose who does each part. Let an admin
 
 Your page can also have a box for questions such as how things are. Send the text with `askCoordinator`, and show the answer when `ask.answered` names this ask. Read earlier ones with `listAsks` and `to_coordinator`. An ask that [moved to a person](../spec/coordination.md#the-coordinator) says so in `escalated_from`. If the agent passed it on, [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) says why. Look there also when a question ends as `canceled`.
 
+### Offer only agents that can be chosen
+
+An agent's `access` can leave out the person at your page. So call `listAgents` with `may_start_for`, before you show a list to choose from. Send the id of the work item, or `new` for a new one. Each agent then says in `may_start` whether this person may start it for this work, and what is in the way. Do not write these [rules](../spec/coordination.md#who-may-start-an-agent) again in your product.
+
+An agent that is only `paused` or `disconnected` can be chosen, and the work waits for it. Say so beside its name. The answer holds for the moment, so show the refusal if the assignment still gets one.
+
 ### Follow a workspace live
 
 Open `streamEvents` on your server and pass on what the page needs. Close it when the page closes or the session ends. The stream also ends when the token does, so open a new one with the new token and `Last-Event-ID`. [Delivery](../spec/delivery.md) has the rules for streams.

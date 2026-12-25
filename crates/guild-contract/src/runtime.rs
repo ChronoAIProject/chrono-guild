@@ -1,4 +1,6 @@
-use schemars::JsonSchema;
+use std::borrow::Cow;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use crate::{common::*, ids::*, org::Lifecycle};
@@ -213,13 +215,14 @@ pub struct Acknowledge {
 
 /// Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and
 /// whoever gives the work. An agent counts as its owner here. A narrower value also takes away work that
-/// it does not allow, and ends active runs on it.
+/// it does not allow, and ends active runs on it. `listAgents` with `may_start_for` says how it decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentAccess {
 	/// Only its owner. For an agent that the workspace owns, the admins.
 	Owner,
-	/// People in an active department the agent belongs to, and its owner.
+	/// People in an active department the agent belongs to, and its owner. A person is in a department if they
+	/// are a member of it, or if they own an agent in it that is not archived.
 	Department,
 	/// Every member of the workspace.
 	Workspace,
@@ -314,6 +317,109 @@ pub struct Agent {
 	pub extensions: Extensions,
 	pub created_at: Timestamp,
 	pub updated_at: Timestamp,
+	/// Only in `listAgents` with `may_start_for`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub may_start: Option<MayStart>,
+}
+
+/// The work that somebody wants to give to an agent. Either a work item's id, for this work or a new part of it,
+/// or `new` for work without a parent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum StartFor {
+	New,
+	WorkItem(WorkItemId),
+}
+
+impl TryFrom<String> for StartFor {
+	type Error = String;
+
+	fn try_from(text: String) -> Result<Self, String> {
+		if text == "new" {
+			return Ok(Self::New);
+		}
+		text.try_into().map(Self::WorkItem).map_err(|error| format!("{error}, or `new`"))
+	}
+}
+
+impl From<StartFor> for String {
+	fn from(work: StartFor) -> String {
+		match work {
+			StartFor::New => "new".into(),
+			StartFor::WorkItem(id) => id.into(),
+		}
+	}
+}
+
+impl JsonSchema for StartFor {
+	fn schema_name() -> Cow<'static, str> {
+		"StartFor".into()
+	}
+
+	fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+		json_schema!({
+			"description": "The work that somebody wants to give to an agent. Either a work item's id, for this work or a new part of it, or `new` for work without a parent.",
+			"anyOf": [{ "type": "string", "const": "new" }, generator.subschema_for::<WorkItemId>()],
+		})
+	}
+}
+
+/// Agents of one workspace, and for some work also which of them the caller may start.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentQuery {
+	/// Adds `may_start` to each agent, for this work with the caller as the one who gives it. A work item's id
+	/// stands for this work and for a new part of it, and `new` for work without a parent.
+	pub may_start_for: Option<StartFor>,
+	/// The NyxID subject id of the member that `new` work is for. Required and refused in the same cases as in
+	/// `createWorkItem`.
+	#[schemars(length(min = 1, max = 128))]
+	pub originator_subject: Option<String>,
+	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
+	pub limit: Option<u32>,
+	#[schemars(length(max = 512))]
+	pub cursor: Option<String>,
+}
+
+/// Whether the caller may start an agent for some work, as things are now. The assignment itself still decides.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MayStart {
+	/// Whether Guild accepts the agent as the assignee.
+	pub allowed: bool,
+	/// All that is in the way. Empty if the agent can begin as soon as it has room. With `paused` or
+	/// `disconnected` alone, Guild accepts the agent and the work waits for it.
+	pub obstacles: Vec<StartObstacle>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StartObstacle {
+	/// The workspace is archived, or a platform administrator stopped it.
+	Workspace,
+	/// The agent is archived.
+	Archived,
+	/// Its `access` leaves out whoever gives the work, or they may give no work at all because of their role or
+	/// scopes.
+	Giver,
+	/// Its `access` leaves out the originator of the work.
+	Originator,
+	/// It is named to review the work or something above it.
+	Reviewer,
+	/// Its `state` is `paused`, or `enabled` is false.
+	Paused,
+	/// Its runtime is not connected, or the connection lacks the scope `work_perform`.
+	Disconnected,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+impl StartObstacle {
+	/// Whether Guild refuses the agent for it. With the others, the work waits.
+	pub fn refuses(self) -> bool {
+		!matches!(self, Self::Paused | Self::Disconnected)
+	}
 }
 
 /// Creates the agent, or updates the one with the same runtime and external id, even if it is archived.

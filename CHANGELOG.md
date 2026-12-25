@@ -6,8 +6,14 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 **What acts differently**
 
+- **`access` set to `department` lets more people in.** Before, only the members of a department could start such an agent there. Now a person who owns an agent in the department can too, for as long as that agent is not archived. So the value also works where departments have only agents as members. This holds for the originator and for whoever gives the work. Look at your agents with this value, and set `owner` for one that only its owner should start. While replicas of an older version still run, they refuse such a person. [Coordination](spec/coordination.md#who-may-start-an-agent) has the rules
 - A finished result counts also if [a stop of the workspace](spec/workers.md#when-a-workspace-is-stopped) has already ended its run, for as long as the stop lasts. Before, a heartbeat that met the stop could make Guild refuse the result, and the work was done again. A work item can so go from `queued` straight to `completed`, `in_review` or `failed`. `guild-runner` sends such a result by itself
 - **Keep a stream when `acknowledgeEvents` is refused with `429` or `503`**, and [send the position again](spec/workers.md#start-work) after `Retry-After`. `guild-runner` does so now, where it opened a new stream before. Guild no longer counts `acknowledgeEvents` and `streamRuntimeEvents` toward `requests_per_deployment`
+
+**For products that let someone choose an agent**
+
+- `listAgents` and `getTeam` take `may_start_for`, with the id of a work item or `new`. Each agent then has `may_start`, which says whether the caller may start it for this work and what is in the way. Guild decides an assignment in the same way, so a product needs no copy of the rules. Without `may_start_for`, nothing changes. An older Guild refuses it. [Coordination](spec/coordination.md#who-may-start-an-agent) says how to ask
+- **Rust only.** `Client::list_agents` and `Client::get_team` take an `AgentQuery` in place of a `PageQuery`. `Agent` and `TeamAgent` have the new field `may_start`
 
 **For whoever runs Guild**
 

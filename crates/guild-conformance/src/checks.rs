@@ -387,7 +387,7 @@ async fn agents_keep_their_id(kit: Arc<Kit>) -> Outcome {
 	let back = desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
 	ensure!(back.id == first.id, "an archived agent came back as another one");
 	ensure!(office.person().get_agent(id, &first.id).await? == back, "`getAgent` differs");
-	let all = office.person().list_agents(id, &first_page()).await?.items;
+	let all = office.person().list_agents(id, &AgentQuery::default()).await?.items;
 	ensure!(all == [back], "`listAgents` does not hold exactly this agent");
 	Ok(())
 }
@@ -947,7 +947,7 @@ async fn another_tenant_learns_nothing(kit: Arc<Kit>) -> Outcome {
 			let not_found = |what: &str, outcome| refused(&format!("{who}, {what}"), outcome, E::NotFound);
 			not_found("getWorkspace", stranger.get_workspace(id).await.map(drop))?;
 			not_found("listMembers", stranger.list_members(id, page).await.map(drop))?;
-			not_found("listAgents", stranger.list_agents(id, page).await.map(drop))?;
+			not_found("listAgents", stranger.list_agents(id, &AgentQuery::default()).await.map(drop))?;
 			not_found("getAgent", stranger.get_agent(id, agent).await.map(drop))?;
 			not_found("listWorkItems", stranger.list_work_items(id, work).await.map(drop))?;
 			not_found("getWorkItem", stranger.get_work_item(id, item.id.as_str()).await.map(drop))?;
@@ -1804,7 +1804,7 @@ async fn a_map_can_be_drawn(kit: Arc<Kit>) -> Outcome {
 
 	let (mut departments, mut agents, mut cursor) = (vec![], vec![], None);
 	loop {
-		let page = person.get_team(id, &PageQuery { limit: Some(1), cursor }).await?;
+		let page = person.get_team(id, &AgentQuery { limit: Some(1), cursor, ..Default::default() }).await?;
 		ensure!(page.departments.is_empty() || agents.is_empty(), "a department comes after an agent");
 		departments.extend(page.departments);
 		agents.extend(page.agents);

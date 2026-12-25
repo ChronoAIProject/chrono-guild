@@ -105,20 +105,30 @@ impl Shared {
 }
 
 async fn register(office: &Office, owner: &str, access: AgentAccess) -> Outcome<Agent> {
+	put(office, "shared", NewAgentOwner::Person(owner.into()), access, AgentState::Active).await
+}
+
+async fn put(
+	office: &Office,
+	name: &str,
+	owner: NewAgentOwner,
+	access: AgentAccess,
+	state: AgentState,
+) -> Outcome<Agent> {
 	let wanted = PutAgent {
-		name: "shared".into(),
+		name: name.into(),
 		description: String::new(),
 		model: None,
-		owner: NewAgentOwner::Person(owner.into()),
+		owner,
 		access: Some(access),
-		state: None,
+		state: Some(state),
 		max_concurrent_runs: Some(9),
 		capabilities: vec![],
 		skills: vec![],
 		resources: vec![],
 		extensions: Default::default(),
 	};
-	Ok(office.runtime.put_agent(&office.workspace.id, &office.runtime_id, "shared", &wanted).await?)
+	Ok(office.runtime.put_agent(&office.workspace.id, &office.runtime_id, name, &wanted).await?)
 }
 
 fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
@@ -240,6 +250,225 @@ async fn access_for_a_department_is_for_the_people_in_it() -> Outcome {
 	alice.update_department(id, &team.id, now, &archive, &random()).await?;
 	assert_eq!(code(shared.give(&shared.bob, shared.itself(), true).await), Some(ErrorCode::Forbidden));
 	guild.clean().await
+}
+
+/// Only agents are in the department. Carol is there because one of them is hers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_is_in_a_department_through_their_agent() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let shared = Shared::open(&guild).await?;
+	let (office, carol, itself) = (&shared.office, &shared.carol, || shared.itself());
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let hers =
+		async |state| put(office, "helper", NewAgentOwner::Person("carol".into()), AgentAccess::Owner, state).await;
+	let helper = hers(AgentState::Active).await?;
+	let [one, other] = [&shared.agent.id, &helper.id].map(|id| Party::Agent(id.clone()));
+	let team = shared.found("Research", vec![one.clone(), other.clone()]).await?;
+	let through = || Assignee::Department(team.id.clone());
+	let refused = async |to| code(shared.give(carol, to, true).await) == Some(ErrorCode::Forbidden);
+
+	// What she started before goes on when the agent opens itself to its department alone.
+	let (_, before) = shared.start(carol, itself()).await?;
+	shared.change("alice", AgentAccess::Department).await?;
+	assert!(shared.goes_on(&before).await);
+	let (_, given) = shared.start(carol, itself()).await?;
+	let (_, offered) = shared.start(carol, through()).await?;
+	assert_eq!(code(shared.give(&shared.bob, itself(), true).await), Some(ErrorCode::Forbidden), "Bob is not in it");
+	// As the originator, for the runtime that gives the work to its own agent.
+	let for_her = CreateWorkItem {
+		assignee: Some(itself()),
+		originator_subject: Some("carol".into()),
+		start: false,
+		..office.task(0)
+	};
+	let product = office.runtime.as_runtime(&office.runtime_id);
+	product.create_work_item(id, &for_her, &random()).await?;
+	// Her own agent may ask, and she may ask the agent as the coordinator.
+	let hers_to_do = CreateWorkItem { assignee: Some(Assignee::Agent(helper.id.clone())), ..office.task(0) };
+	let item = carol.create_work_item(id, &hers_to_do, &random()).await?;
+	let helping = office.runtime.as_agent(&helper.id);
+	let held = Held::from(&helping.claim_work_item(id, &item.id, &claim(None), &random()).await?);
+	let question =
+		|text: &str| CreateAsk { to: one.clone(), text: text.into(), choices: vec![], escalate_after_seconds: None };
+	let ask = helping.during(&held).create_ask(id, &item.id, &question("Where is it?"), &random()).await?;
+	assert_eq!(ask.to, one);
+	let now = alice.get_workspace(id).await?.revision;
+	let coordinator = Some(Some(shared.agent.id.clone()));
+	let appoint = UpdateWorkspace { coordinator, coordinator_reads_all: true, ..Default::default() };
+	alice.update_workspace(id, now, &appoint, &random()).await?;
+	let ask = carol.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &random()).await?;
+	assert_eq!(ask.to, one, "the coordinator hears her");
+
+	// A pause changes nothing. The archive does, until the agent is back.
+	hers(AgentState::Paused).await?;
+	shared.give(carol, itself(), false).await?;
+	hers(AgentState::Archived).await?;
+	assert!(refused(itself()).await);
+	let waits = shared.give(carol, through(), true).await?;
+	assert_eq!(code(shared.claim(&waits).await), Some(ErrorCode::NotClaimable));
+	hers(AgentState::Active).await?;
+	shared.claim(&waits).await?;
+	// It leaves the department, and then it changes hands.
+	let now = alice.get_department(id, &team.id).await?.revision;
+	let members = |members| UpdateDepartment { members: Some(members), ..Default::default() };
+	let now = alice.update_department(id, &team.id, now, &members(vec![one.clone()]), &random()).await?.revision;
+	assert!(refused(itself()).await);
+	let both = members(vec![one.clone(), other]);
+	alice.update_department(id, &team.id, now, &both, &random()).await?;
+	shared.give(carol, itself(), false).await?;
+	put(office, "helper", NewAgentOwner::Person("bob".into()), AgentAccess::Owner, AgentState::Active).await?;
+	assert!(refused(itself()).await);
+	shared.give(&shared.bob, itself(), false).await?;
+	for run in [&before, &given, &offered] {
+		assert!(shared.goes_on(run).await, "what she started before goes on");
+	}
+	guild.clean().await
+}
+
+/// Guild says beforehand which agents may be started, and decides the same way.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_be_started_is_told_as_it_is_decided() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let shared = Shared::open(&guild).await?;
+	let (office, alice) = (&shared.office, &shared.office.person);
+	let id = &office.workspace.id;
+	let dave = PutMember { role: Role::Member, display_name: "Dave".into() };
+	let dave_id = Party::Member(alice.put_member(id, "dave", &dave).await?.id);
+	let eve = PutMember { role: Role::Viewer, display_name: "Eve".into() };
+	alice.put_member(id, "eve", &eve).await?;
+	let mut inside = vec![dave_id];
+	for (n, owner) in ["alice", "bob", "carol", ""].into_iter().enumerate() {
+		let whose = || if owner.is_empty() { NewAgentOwner::Workspace } else { NewAgentOwner::Person(owner.into()) };
+		for access in [AgentAccess::Owner, AgentAccess::Department, AgentAccess::Workspace] {
+			for state in [AgentState::Active, AgentState::Paused, AgentState::Archived] {
+				let name = format!("{owner} {access:?} {state:?}");
+				put(office, &name, whose(), access, AgentState::Active).await?;
+				let agent = put(office, &name, whose(), access, state).await?;
+				// Carol and the workspace have theirs outside.
+				if n < 2 && state != AgentState::Archived {
+					inside.push(Party::Agent(agent.id));
+				}
+			}
+		}
+	}
+	shared.found("Research", inside).await?;
+	let agents = alice.list_agents(id, &all()).await?.items;
+	assert!(agents.iter().all(|agent| agent.may_start.is_none()), "nobody asked");
+	let named = |name: &str| agents.iter().find(|agent| agent.name == name).unwrap();
+	let acting = |name: &str| office.runtime.as_agent(&named(name).id);
+	let person = |name: &str| client(&guild.url, &format!("dev-person-{name}"));
+	let product = || office.runtime.as_runtime(&office.runtime_id);
+	let mut seen = std::collections::BTreeSet::new();
+
+	let callers = [
+		("alice", alice.clone(), None),
+		("bob", person("bob"), None),
+		("carol", person("carol"), None),
+		("dave", person("dave"), None),
+		("eve", person("eve"), None),
+		("an agent of carol", acting("carol Owner Active"), None),
+		("an agent of the workspace for carol", acting(" Owner Active"), Some("carol")),
+		("an agent of the workspace for bob", acting(" Owner Active"), Some("bob")),
+		("the runtime for alice", product(), Some("alice")),
+		("the runtime for dave", product(), Some("dave")),
+	];
+	for (who, caller, originator) in callers {
+		let originator_subject = originator.map(str::to_owned);
+		let told =
+			AgentQuery { may_start_for: Some(StartFor::New), originator_subject: originator_subject.clone(), ..all() };
+		let told = caller.list_agents(id, &told).await?.items;
+		assert_eq!(told.len(), agents.len());
+		let mut decisions = tokio::task::JoinSet::new();
+		for agent in told {
+			let task = CreateWorkItem {
+				assignee: Some(Assignee::Agent(agent.id.clone())),
+				originator_subject: originator_subject.clone(),
+				start: false,
+				..office.task(0)
+			};
+			let (caller, id) = (caller.clone(), id.clone());
+			decisions.spawn(async move { (agent, caller.create_work_item(&id, &task, &random()).await) });
+		}
+		for (agent, decided) in decisions.join_all().await {
+			agrees(who, &agent, decided.map(drop), &mut seen);
+		}
+	}
+
+	// Work that exists has its own originator and reviewer.
+	let reviewer = Party::Agent(named("bob Workspace Active").id.clone());
+	let review = ReviewPolicy::Reviewer { reviewer };
+	let task = CreateWorkItem { assignee: None, start: false, review, ..office.task(0) };
+	let item = person("carol").create_work_item(id, &task, &random()).await?;
+	for (who, caller) in [("alice", alice.clone()), ("bob", person("bob")), ("carol", person("carol"))] {
+		let told = AgentQuery { may_start_for: Some(StartFor::WorkItem(item.id.clone())), ..all() };
+		let list = caller.list_agents(id, &told).await?.items;
+		let team = caller.get_team(id, &told).await?.agents;
+		for agent in &team {
+			let same = list.iter().find(|one| one.id == agent.id).unwrap();
+			assert_eq!(agent.may_start, same.may_start, "the team and the list differ about {}", agent.name);
+		}
+		assert_eq!(team.len(), list.iter().filter(|agent| agent.state != AgentState::Archived).count());
+		for agent in list {
+			let assign = Assign { assignee: Some(Assignee::Agent(agent.id.clone())), note: String::new() };
+			let decided = caller.assign_work_item(id, &item.id, &assign, &random()).await;
+			agrees(who, &agent, decided.map(drop), &mut seen);
+		}
+	}
+	// Each reason was met, and so was an agent that may start.
+	assert_eq!(seen.len(), 6, "{seen:?}");
+
+	let odd = AgentQuery { originator_subject: Some("carol".into()), ..all() };
+	assert_eq!(code(alice.list_agents(id, &odd).await), Some(ErrorCode::InvalidRequest));
+	let odd = AgentQuery { may_start_for: Some(StartFor::New), ..odd };
+	assert_eq!(code(alice.list_agents(id, &odd).await), Some(ErrorCode::InvalidRequest));
+	let nowhere = StartFor::WorkItem("wrk_01j00000000000000000000000".to_owned().try_into()?);
+	let odd = AgentQuery { may_start_for: Some(nowhere), ..all() };
+	assert_eq!(code(alice.list_agents(id, &odd).await), Some(ErrorCode::InvalidRequest));
+
+	let told = AgentQuery { may_start_for: Some(StartFor::New), ..all() };
+	let says = |agent: &Agent, what| agent.may_start.as_ref().unwrap().obstacles.contains(&what);
+	// Without the connection, the agents of this runtime cannot begin.
+	alice.remove_connection(id, &office.runtime_id).await?;
+	let away = alice.list_agents(id, &told).await?.items;
+	let alone = |agent: &Agent| says(agent, StartObstacle::Disconnected) == (agent.runtime_id == office.runtime_id);
+	assert!(away.iter().all(alone), "{away:?}");
+	let now = alice.get_workspace(id).await?.revision;
+	let archive = UpdateWorkspace { state: Some(Lifecycle::Archived), ..Default::default() };
+	alice.update_workspace(id, now, &archive, &random()).await?;
+	let over = alice.list_agents(id, &told).await?.items;
+	assert!(over.iter().all(|agent| says(agent, StartObstacle::Workspace)), "{over:?}");
+	let last = Assignee::Agent(office.agents[0].id.clone());
+	assert_eq!(code(shared.give(alice, last, false).await), Some(ErrorCode::InvalidState));
+	guild.clean().await
+}
+
+fn all() -> AgentQuery {
+	AgentQuery { limit: Some(200), ..Default::default() }
+}
+
+fn agrees(who: &str, agent: &Agent, decided: Result<(), Error>, seen: &mut std::collections::BTreeSet<String>) {
+	let told = agent.may_start.as_ref().unwrap();
+	// Which refusal comes first is open if there are several.
+	let refusals: Vec<_> = told
+		.obstacles
+		.iter()
+		.filter(|obstacle| obstacle.refuses())
+		.map(|obstacle| match obstacle {
+			StartObstacle::Archived => ErrorCode::InvalidRequest,
+			StartObstacle::Reviewer => ErrorCode::NotIndependent,
+			_ => ErrorCode::Forbidden,
+		})
+		.collect();
+	let agree = match decided.as_ref().err().and_then(Error::code) {
+		Some(code) => refusals.contains(&code),
+		None => decided.is_ok() && refusals.is_empty(),
+	};
+	assert!(agree, "{who} and {}: {told:?}, and then {decided:?}", agent.name);
+	assert_eq!(told.allowed, decided.is_ok());
+	seen.extend(told.obstacles.iter().map(|obstacle| format!("{obstacle:?}")));
+	if told.obstacles.is_empty() {
+		seen.insert("nothing".into());
+	}
 }
 
 #[tokio::test(flavor = "multi_thread")]

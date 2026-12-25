@@ -514,7 +514,7 @@ async fn a_runtime_archives_only_its_own_agents() -> Outcome {
 		assert_eq!(code(caller.archive_agent(id, mine, "w0").await), Some(ErrorCode::NotFound), "{who}");
 	}
 	let states = async || {
-		let agents = person.list_agents(id, &PageQuery::default()).await?.items;
+		let agents = person.list_agents(id, &AgentQuery::default()).await?.items;
 		let state = |one: &Agent| agents.iter().find(|agent| agent.id == one.id).map(|agent| agent.state);
 		Outcome::Ok((agents.len(), state(&office.agents[0]), state(&office.agents[1])))
 	};

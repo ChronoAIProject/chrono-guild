@@ -436,8 +436,8 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Safe,
 		"Read who is here and what they work on",
 	)
-	.notes("Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only.")
-	.query(of::<PageQuery>)
+	.notes("Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only. With `may_start_for`, each agent says whether the caller may start it for this work.")
+	.query(of::<AgentQuery>)
 	.ok(of::<Team>),
 	op("listMembers", Get, "/v1/workspaces/{workspace_id}/members", WORKSPACES, A::Directory, R::Safe, "List members")
 		.query(of::<PageQuery>)
@@ -688,7 +688,8 @@ pub const OPERATIONS: &[Operation] = &[
 	.ok(of::<Connection>)
 	.errors(&[E::PersonRequired, E::EventsGone]),
 	op("listAgents", Get, "/v1/workspaces/{workspace_id}/agents", AGENTS, A::Directory, R::Safe, "List agents")
-		.query(of::<PageQuery>)
+		.notes("With `may_start_for`, each agent says whether the caller may start it for this work.")
+		.query(of::<AgentQuery>)
 		.ok(of::<Page<Agent>>),
 	op("getAgent", Get, "/v1/workspaces/{workspace_id}/agents/{agent_id}", AGENTS, A::Directory, R::Safe, "Read an agent")
 		.ok(of::<Agent>),

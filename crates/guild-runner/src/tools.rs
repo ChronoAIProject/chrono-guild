@@ -19,7 +19,7 @@ use axum::{
 };
 use guild_client::{
 	Client, Held,
-	contract::{ask::*, common::*, ids::*, lifecycle::Status, work::*},
+	contract::{ask::*, common::*, ids::*, lifecycle::Status, runtime::AgentQuery, work::*},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -612,7 +612,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			Ok(json!({ "work_item": found, "comments": comments.items }))
 		}
 		"overview" => {
-			let query = &PageQuery { limit: Some(100), cursor: f.next };
+			let query = &AgentQuery { limit: Some(100), cursor: f.next, ..Default::default() };
 			Ok(json!(
 				guild.settle(patience, |c: Client| async move { desk.client(c).get_team(id, query).await }).await?
 			))
@@ -636,7 +636,8 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 async fn directory(guild: &Guild, desk: &Desk) -> Result<Value, Failure> {
 	let (id, query) = (&desk.workspace, &PageQuery { limit: Some(100), cursor: None });
 	let patience = Duration::from_secs(60);
-	let agents = guild.settle(patience, |c: Client| async move { desk.client(c).list_agents(id, query).await }).await?;
+	let all = &AgentQuery { limit: Some(100), ..Default::default() };
+	let agents = guild.settle(patience, |c: Client| async move { desk.client(c).list_agents(id, all).await }).await?;
 	let members =
 		guild.settle(patience, |c: Client| async move { desk.client(c).list_members(id, query).await }).await?;
 	let departments =

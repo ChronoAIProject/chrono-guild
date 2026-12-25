@@ -827,6 +827,34 @@ impl Cx<'_> {
 		Ok(())
 	}
 
+	/// The person that work is for: that of its parent, whoever the caller stands for, or else the one it names.
+	pub async fn originator(
+		&mut self,
+		who: &Who,
+		parent: Option<&ItemDoc>,
+		subject: Option<&str>,
+		field: &str,
+	) -> Result<MemberId, Fault> {
+		let own = match who {
+			Who::Member(member) => Some(member.id.clone()),
+			Who::Agent(agent, _) => match &agent.owner {
+				AgentOwner::Member(id) => Some(id.clone()),
+				AgentOwner::Workspace => None,
+			},
+			Who::Runtime(_) => None,
+		};
+		match (parent.map(|parent| parent.item.originator.clone()).or(own), subject) {
+			(Some(id), None) => Ok(id),
+			(Some(_), Some(_)) => Err(Fault::field(field, "is not allowed here")),
+			(None, None) => Err(Fault::field(field, "is required here")),
+			(None, Some(subject)) => {
+				let member: Option<MemberDoc> = self.tx.get(&within(&self.workspace_id(), subject)).await?;
+				let member = member.filter(|d| d.member.active);
+				Ok(member.ok_or_else(|| Fault::field(field, "is not an active member"))?.member.id)
+			}
+		}
+	}
+
 	/// Whether the caller may give this work to its assignee and its reviewer, for the originator.
 	pub async fn check_people(
 		&mut self,
@@ -1272,25 +1300,8 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			return Err(forbidden("Only the agent that holds the parent can create a child."));
 		}
 	}
-	let inherited = parent.as_ref().map(|p| p.item.originator.clone());
-	let own = match &who {
-		Who::Member(member) => Some(member.id.clone()),
-		Who::Agent(agent, _) => match &agent.owner {
-			AgentOwner::Member(id) => Some(id.clone()),
-			AgentOwner::Workspace => None,
-		},
-		Who::Runtime(_) => None,
-	};
-	let originator = match (inherited.or(own), &wanted.originator_subject) {
-		(Some(id), None) => id,
-		(Some(_), Some(_)) => return Err(Fault::field("/originator_subject", "is not allowed here")),
-		(None, None) => return Err(Fault::field("/originator_subject", "is required here")),
-		(None, Some(subject)) => {
-			let member: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), subject)).await?;
-			let member = member.filter(|d| d.member.active);
-			member.ok_or_else(|| Fault::field("/originator_subject", "is not an active member"))?.member.id
-		}
-	};
+	let subject = wanted.originator_subject.as_deref();
+	let originator = cx.originator(&who, parent.as_ref(), subject, "/originator_subject").await?;
 	cx.check_people(&who, &originator, &wanted).await?;
 	if let Some(parent) = &parent {
 		if parent.item.status.is_terminal() {

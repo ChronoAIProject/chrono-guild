@@ -30,8 +30,8 @@ use guild_contract::{
 		UpdateProject, UpdateWorkspace, Workspace,
 	},
 	runtime::{
-		Acknowledge, Agent, Connection, CreateRuntime, IssuedSecret, MoveAgent, PutAgent, PutConnection, RotateSecret,
-		Runtime, RuntimeAndSecret, SeekConnection, UpdateAgent, UpdateRuntime,
+		Acknowledge, Agent, AgentQuery, Connection, CreateRuntime, IssuedSecret, MoveAgent, PutAgent, PutConnection,
+		RotateSecret, Runtime, RuntimeAndSecret, SeekConnection, UpdateAgent, UpdateRuntime,
 	},
 	trigger::{CreateTrigger, CreatedTrigger, Trigger, UpdateTrigger},
 	usage::{ReportSpend, SpendReported, UsageQuery, UsageReport},
@@ -389,7 +389,7 @@ impl Client {
 	}
 
 	/// The departments and agents with what they do now. Go on with `next_cursor` until there is none.
-	pub async fn get_team(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Team> {
+	pub async fn get_team(&self, id: &WorkspaceId, query: &AgentQuery) -> Reply<Team> {
 		self.call("getTeam", &[id.as_str()]).query(query).json().await
 	}
 
@@ -582,7 +582,7 @@ impl Client {
 		self.call("acknowledgeEvents", &[runtime.as_str()]).body(body).json().await
 	}
 
-	pub async fn list_agents(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Agent>> {
+	pub async fn list_agents(&self, id: &WorkspaceId, query: &AgentQuery) -> Reply<Page<Agent>> {
 		self.call("listAgents", &[id.as_str()]).query(query).json().await
 	}
 

@@ -17,7 +17,7 @@ use guild_contract::{
 
 use crate::{
 	background::ATTEMPT_MS,
-	cx::{Cx, Reply, Who},
+	cx::{Cx, Pages, Reply, Who},
 	docs::*,
 	erasure::ERASED,
 	fault::{Fault, not_found, refuse},
@@ -982,6 +982,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		extensions: wanted.extensions,
 		created_at: old.as_ref().map_or(cx.time(), |d| d.agent.created_at),
 		updated_at: old.as_ref().map_or(cx.time(), |d| d.agent.updated_at),
+		may_start: None,
 	};
 	let workspace_id = cx.workspace_id();
 	// The record names the agent by the id that Guild gave it. The other one can name a person.
@@ -1036,13 +1037,20 @@ fn hide_resources(who: &Who, agent: &mut Agent) {
 
 pub async fn list_agents(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
-	let query: PageQuery = cx.query()?;
-	let agents = Query::default().is("workspace", cx.workspace_id().as_str());
-	let keep = |mut doc: AgentDoc| {
-		hide_resources(&who, &mut doc.agent);
-		Some(doc.agent)
-	};
-	cx.page(agents, query.limit, query.cursor, keep).await
+	let query: AgentQuery = cx.query()?;
+	let work = cx.work_to_give(&who, &query).await?;
+	let all = Query::default().is("workspace", cx.workspace_id().as_str());
+	let mut pages = Pages::new(all, query.limit, query.cursor)?;
+	let mut agents = vec![];
+	while let Some(AgentDoc { agent, .. }) = pages.next(cx).await? {
+		agents.push(agent);
+	}
+	let marks = cx.may_start_each(&who, &agents, work.as_ref()).await?;
+	for (mut agent, may_start) in agents.into_iter().zip(marks) {
+		hide_resources(&who, &mut agent);
+		pages.add(Agent { may_start, ..agent });
+	}
+	pages.reply(cx)
 }
 
 pub async fn get_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

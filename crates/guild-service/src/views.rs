@@ -67,7 +67,8 @@ pub fn reads_all(who: &Who) -> bool {
 
 pub async fn get_team(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
-	let query: PageQuery = cx.query()?;
+	let query: AgentQuery = cx.query()?;
+	let work = cx.work_to_give(&who, &query).await?;
 	let limit = query.limit.map_or(PAGE, |n| n as usize);
 	let cursor = query.cursor.map(|cursor| open_cursor(&cursor)).transpose()?;
 	let all = Query::default().is("workspace", cx.workspace_id().as_str());
@@ -93,7 +94,10 @@ pub async fn get_team(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let mut partial = false;
 	let agents = agents.into_iter().map(|doc| doc.agent).filter(|agent| agent.state != AgentState::Archived);
-	let agents = cx.team_agents(&who, agents.collect(), &mut partial).await?;
+	let agents: Vec<Agent> = agents.collect();
+	let marks = cx.may_start_each(&who, &agents, work.as_ref()).await?;
+	let mut agents = cx.team_agents(&who, agents, &mut partial).await?;
+	agents.iter_mut().zip(marks).for_each(|(agent, may_start)| agent.may_start = may_start);
 	let departments = departments.into_iter().map(|doc| doc.department).filter(|d| d.state == Lifecycle::Active);
 	let team = Team {
 		coordinator: cx.workspace().workspace.coordinator.clone(),
@@ -207,6 +211,7 @@ impl Cx<'_> {
 				enabled: agent.enabled,
 				active_runs: agent.active_runs,
 				max_concurrent_runs: agent.max_concurrent_runs,
+				may_start: None,
 			}
 		};
 		Ok(agents.into_iter().map(row).collect())

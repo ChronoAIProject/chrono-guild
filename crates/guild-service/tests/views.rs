@@ -43,8 +43,8 @@ async fn take(office: &Office, n: usize, item: &WorkItem) -> Result<Held, Error>
 	Ok(Held::from(&office.worker(n).claim_work_item(id, &item.id, &claim(None), &random()).await?))
 }
 
-fn page(limit: u32, cursor: Option<String>) -> PageQuery {
-	PageQuery { limit: Some(limit), cursor }
+fn page(limit: u32, cursor: Option<String>) -> AgentQuery {
+	AgentQuery { limit: Some(limit), cursor, ..Default::default() }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -79,7 +79,7 @@ async fn the_team_shows_departments_agents_and_what_they_do() -> Outcome {
 	let routed = CreateWorkItem { assignee: Some(Assignee::Department(research.id.clone())), ..office.task(0) };
 	person.create_work_item(id, &routed, &random()).await?;
 
-	let team = person.get_team(id, &PageQuery::default()).await?;
+	let team = person.get_team(id, &AgentQuery::default()).await?;
 	assert_eq!((team.next_cursor, team.partial, team.coordinator), (None, false, None));
 	assert_eq!(team.as_of.get(), person.list_agents(id, &Default::default()).await?.as_of.unwrap().get());
 	let [first, second] = &team.departments[..] else { return Err(format!("{:?}", team.departments).into()) };
@@ -120,12 +120,12 @@ async fn the_team_shows_departments_agents_and_what_they_do() -> Outcome {
 	assert_eq!(code(person.get_team(id, &page(1, wrong)).await), Some(ErrorCode::InvalidRequest));
 
 	// An agent sees who is here, and only its own work.
-	let seen = office.worker(0).get_team(id, &PageQuery::default()).await?;
+	let seen = office.worker(0).get_team(id, &AgentQuery::default()).await?;
 	assert_eq!(seen.departments, team.departments);
 	assert_eq!((&seen.agents[0], &seen.agents[1].works_on, &seen.agents[1].asks), (leader, &None, &None));
 	assert_eq!(seen.agents[1].active_runs, 1);
 	let outsider = client(&guild.url, "dev-person-olga");
-	assert_eq!(code(outsider.get_team(id, &PageQuery::default()).await), Some(ErrorCode::NotFound));
+	assert_eq!(code(outsider.get_team(id, &AgentQuery::default()).await), Some(ErrorCode::NotFound));
 	guild.clean().await
 }
 
@@ -184,7 +184,7 @@ async fn a_tree_shows_who_does_what_and_what_holds_it_up() -> Outcome {
 
 	let (mut items, mut cursor) = (vec![], None);
 	loop {
-		let next = person.get_work_tree(id, &root.key, &page(1, cursor)).await?;
+		let next = person.get_work_tree(id, &root.key, &PageQuery { limit: Some(1), cursor }).await?;
 		assert_eq!(next.items.len(), 1);
 		items.extend(next.items);
 		cursor = next.next_cursor;

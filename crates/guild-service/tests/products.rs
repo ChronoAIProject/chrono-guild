@@ -240,7 +240,7 @@ async fn a_piece_of_work_crosses_both_products(assistant_push: bool, hosted_push
 	let items = setup.items().await?;
 	assert_eq!(items.len(), 2, "one piece of work and its one part");
 	assert!(items.iter().all(|item| item.status == Status::Completed), "{items:?}");
-	let agents = setup.alice.list_agents(&setup.workspace, &PageQuery::default()).await?.items;
+	let agents = setup.alice.list_agents(&setup.workspace, &AgentQuery::default()).await?.items;
 	assert_eq!(agents.len(), 3);
 	let runtime = |item: &WorkItem| {
 		let Some(Assignee::Agent(id)) = &item.assignee else { panic!("{item:?}") };
@@ -281,7 +281,7 @@ async fn work_crosses_two_products_by_stream() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn each_person_has_their_own_agents_and_conversations() -> Outcome {
 	let setup = Setup::new(true, true).await?;
-	let agents = setup.alice.list_agents(&setup.workspace, &PageQuery::default()).await?.items;
+	let agents = setup.alice.list_agents(&setup.workspace, &AgentQuery::default()).await?.items;
 	assert_eq!(agents, [], "connecting a product shares nobody");
 	setup.share().await?;
 	let bob = PutMember { display_name: "Bob".into(), role: Role::Member };
@@ -302,7 +302,7 @@ async fn each_person_has_their_own_agents_and_conversations() -> Outcome {
 	// The workspace sees the model behind Alice's agent when she says so.
 	let builder = setup.root().await?.assignee.unwrap();
 	let builder = async || {
-		let agents = setup.alice.list_agents(&setup.workspace, &PageQuery::default()).await?.items;
+		let agents = setup.alice.list_agents(&setup.workspace, &AgentQuery::default()).await?.items;
 		Outcome::Ok(agents.into_iter().find(|agent| Assignee::Agent(agent.id.clone()) == builder).unwrap().model)
 	};
 	assert_eq!(builder().await?, None);

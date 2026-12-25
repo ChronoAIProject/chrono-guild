@@ -26,12 +26,13 @@ pub enum Giver {
 }
 
 impl Giver {
-	fn may_start(&self, agent: &Agent, departments: &[DepartmentDoc]) -> bool {
+	/// `together` says whether the person is in a department of the agent.
+	fn may_start(&self, agent: &Agent, together: bool) -> bool {
 		match self {
 			Self::Person(None) => false,
 			Self::Person(Some(member)) => match (&agent.access, &agent.owner) {
 				(AgentAccess::Workspace, _) => true,
-				(AgentAccess::Department, _) if works_with(member, departments) => true,
+				(AgentAccess::Department, _) if together => true,
 				(_, AgentOwner::Member(owner)) => *owner == member.id,
 				(_, AgentOwner::Workspace) => member.role >= Role::Admin,
 			},
@@ -41,10 +42,11 @@ impl Giver {
 	}
 }
 
-/// Whether the person is in one of the agent's departments.
-fn works_with(member: &Member, departments: &[DepartmentDoc]) -> bool {
-	let party = Party::Member(member.id.clone());
-	departments.iter().any(|d| d.department.state == Lifecycle::Active && d.department.members.contains(&party))
+/// Whom the `access` of an agent leaves out.
+#[derive(Default)]
+pub struct LeftOut {
+	pub giver: bool,
+	pub originator: bool,
 }
 
 /// What one look over the queue has already read about a department.
@@ -129,15 +131,47 @@ impl Cx<'_> {
 		})
 	}
 
-	/// Whether the agent's `access` allows both the originator and whoever gives the work or asks.
-	pub async fn may_start(&mut self, agent: &Agent, by: &Actor, originator: &MemberId) -> Result<bool, Fault> {
+	/// The active departments that a person counts as being in: those they are a member of, and those that an
+	/// agent of theirs belongs to.
+	async fn departments_of(&mut self, giver: &Giver) -> Result<Vec<Department>, Fault> {
+		let Giver::Person(Some(Member { id, .. })) = giver else { return Ok(vec![]) };
+		let theirs: Vec<AgentDoc> = self.tx.find(Query::default().is("owner", id.as_str())).await?;
+		let theirs = theirs.iter().map(|doc| &doc.agent).filter(|agent| agent.state != AgentState::Archived);
+		let parties = theirs.map(|agent| agent.id.as_str()).chain([id.as_str()]);
+		let found: Vec<DepartmentDoc> = self.tx.find(Query::default().one_of("member", parties)).await?;
+		let departments = found.into_iter().map(|doc| doc.department);
+		Ok(departments.filter(|department| department.state == Lifecycle::Active).collect())
+	}
+
+	/// Whom the `access` of each agent leaves out. This decides about every piece of work and every ask.
+	pub async fn left_out(
+		&mut self,
+		agents: &[&Agent],
+		by: &Actor,
+		originator: &MemberId,
+	) -> Result<Vec<LeftOut>, Fault> {
 		let giver = self.giver(by, originator).await?;
 		let originator = self.giver(&Actor::System, originator).await?;
-		let departments = match agent.access {
-			AgentAccess::Department => self.tx.find(Query::default().is("member", agent.id.as_str())).await?,
-			_ => vec![],
+		let (mut givers, mut originators) = (vec![], vec![]);
+		if agents.iter().any(|agent| agent.access == AgentAccess::Department) {
+			givers = self.departments_of(&giver).await?;
+			originators = self.departments_of(&originator).await?;
+		}
+		let look = |agent: &&Agent| {
+			let party = Party::Agent(agent.id.clone());
+			let together = |theirs: &[Department]| theirs.iter().any(|department| department.members.contains(&party));
+			LeftOut {
+				giver: !giver.may_start(agent, together(&givers)),
+				originator: !originator.may_start(agent, together(&originators)),
+			}
 		};
-		Ok(giver.may_start(agent, &departments) && originator.may_start(agent, &departments))
+		Ok(agents.iter().map(look).collect())
+	}
+
+	/// Whether the agent's `access` allows both the originator and whoever gives the work or asks.
+	pub async fn may_start(&mut self, agent: &Agent, by: &Actor, originator: &MemberId) -> Result<bool, Fault> {
+		let left_out = self.left_out(&[agent], by, originator).await?;
+		Ok(left_out.iter().all(|out| !out.giver && !out.originator))
 	}
 
 	/// Whether the agent's `access` allows this person or agent to ask it something for themselves.
@@ -147,7 +181,7 @@ impl Cx<'_> {
 			Actor::Agent(id) => match self.agent(id).await?.agent.owner {
 				AgentOwner::Member(id) => id,
 				AgentOwner::Workspace => {
-					return Ok(Giver::Workspace.may_start(agent, &[]));
+					return Ok(Giver::Workspace.may_start(agent, false));
 				}
 			},
 			Actor::Runtime(_) | Actor::Trigger(_) | Actor::System => return Ok(false),

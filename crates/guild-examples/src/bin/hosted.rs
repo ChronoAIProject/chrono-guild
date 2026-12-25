@@ -137,7 +137,7 @@ async fn turn(agent: &Client, held: &Held, briefing: &Briefing, share: &Share, b
 	let child: Option<WorkItemId> = briefing.continuation.clone().map(TryInto::try_into).transpose()?;
 	let Some(child) = child else {
 		// It cannot write, so it gives that part to an agent of another product.
-		let agents = agent.list_agents(&held.workspace_id, &PageQuery::default()).await?.items;
+		let agents = agent.list_agents(&held.workspace_id, &AgentQuery::default()).await?.items;
 		let writer = agents.into_iter().find(|agent| agent.capabilities.iter().any(|word| word == "writing"));
 		let Some(writer) = writer else {
 			let failure = json!({ "code": "no_writer", "message": "Nobody here can write.", "retryable": false });

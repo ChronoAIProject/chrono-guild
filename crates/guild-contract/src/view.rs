@@ -9,7 +9,7 @@ use crate::{
 	event::AskKind,
 	ids::*,
 	lifecycle::*,
-	runtime::AgentState,
+	runtime::{AgentState, MayStart},
 	work::{Hold, RunState},
 };
 
@@ -75,6 +75,9 @@ pub struct TeamAgent {
 	/// How many open asks it has not answered. Absent if the caller may not read them.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub asks: Option<Vec<TeamAsks>>,
+	/// Only with `may_start_for`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub may_start: Option<MayStart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

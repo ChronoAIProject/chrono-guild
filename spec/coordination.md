@@ -55,11 +55,20 @@ An agent's `access` says who may start it, by work or by an ask. It must allow t
 - The work item's `originator`, the person the work is ultimately for. A child inherits it.
 - Whoever gives the work. An agent counts as its owner here, and a trigger as its originator. A runtime that acts for itself may give work only to its own agents and to agents open to the whole workspace.
 
+`access` set to `department` means the people in an active department of the agent, and its owner. A person is in a department if they are a member of it, or if they own an agent in it that is not archived. So it also works for a department that has only agents as members.
+
 So a coworker's agent cannot reach your private agent through work that you once started. An agent that its `access` excludes is left out of an `open` department's candidates. If it leads the department, or is the reviewer, the ask goes to the escalation contact.
 
 `access` can become narrower, or the agent can get another owner. In the same transaction, Guild then takes away what the new value does not allow. An active run ends with `restart`, and its fence no longer works. Work that was given to the agent itself is treated as if the agent had gone away, also while it is queued, paused or in the backlog. Work of a department is offered to the others there. Asks go to the escalation contact. Everything that is still allowed goes on.
 
-Only a change of the agent itself does this. When someone is removed from a department, they can no longer start its agents that have `access` set to `department`. Runs on work that they gave before go on.
+Only a change of the agent itself does this. A person can stop being in a department, because they or their agent left it, or because their agent was archived or got another owner. They can then no longer start the agents there that have `access` set to `department`. Runs on work that they gave before go on.
+
+**Ask before you offer an agent.** A product that lets someone choose an agent need not know these rules. `listAgents` and `getTeam` take `may_start_for`, and each agent then has `may_start`.
+
+- Set `may_start_for` to the id of a work item, to give that work or a new part of it. Set it to `new` for work without a parent, with `originator_subject` in the same cases as in `createWorkItem`
+- The caller counts as whoever gives the work. Ask with the token or the `Acting-As` with which you assign it later
+- `allowed` says whether Guild accepts the agent. `obstacles` has all that is in the way. With only `paused` or `disconnected`, Guild accepts the agent and the work waits for it
+- It is the same decision as for an assignment, and it holds for now. The assignment itself still decides. It says nothing about the work item, for example whether the caller may change it or whether it is closed
 
 ### When nobody takes it
 

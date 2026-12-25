@@ -1009,7 +1009,7 @@
           "Workspaces"
         ],
         "summary": "Read who is here and what they work on",
-        "description": "Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only. Workspace viewers and above, and every connected runtime.",
+        "description": "Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only. With `may_start_for`, each agent says whether the caller may start it for this work. Workspace viewers and above, and every connected runtime.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1020,6 +1020,24 @@
               "minLength": 1,
               "maxLength": 200
             }
+          },
+          {
+            "name": "may_start_for",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/StartFor"
+            },
+            "description": "Adds `may_start` to each agent, for this work with the caller as the one who gives it. A work item's id\nstands for this work and for a new part of it, and `new` for work without a parent."
+          },
+          {
+            "name": "originator_subject",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "description": "The NyxID subject id of the member that `new` work is for. Required and refused in the same cases as in\n`createWorkItem`."
           },
           {
             "name": "limit",
@@ -3598,7 +3616,7 @@
           "Agents"
         ],
         "summary": "List agents",
-        "description": "Workspace viewers and above, and every connected runtime.",
+        "description": "With `may_start_for`, each agent says whether the caller may start it for this work. Workspace viewers and above, and every connected runtime.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -3609,6 +3627,24 @@
               "minLength": 1,
               "maxLength": 200
             }
+          },
+          {
+            "name": "may_start_for",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/StartFor"
+            },
+            "description": "Adds `may_start` to each agent, for this work with the caller as the one who gives it. A work item's id\nstands for this work and for a new part of it, and `new` for work without a parent."
+          },
+          {
+            "name": "originator_subject",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "description": "The NyxID subject id of the member that `new` work is for. Required and refused in the same cases as in\n`createWorkItem`."
           },
           {
             "name": "limit",
@@ -12436,6 +12472,18 @@
         "description": "Identifies one claim of a work item and the attempt that follows.",
         "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
+      "StartFor": {
+        "description": "The work that somebody wants to give to an agent. Either a work item's id, for this work or a new part of it, or `new` for work without a parent.",
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "new"
+          },
+          {
+            "$ref": "#/components/schemas/WorkItemId"
+          }
+        ]
+      },
       "Team": {
         "type": "object",
         "properties": {
@@ -12616,6 +12664,17 @@
               "$ref": "#/components/schemas/TeamAsks"
             },
             "description": "How many open asks it has not answered. Absent if the caller may not read them."
+          },
+          "may_start": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MayStart"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with `may_start_for`."
           }
         },
         "required": [
@@ -12706,6 +12765,66 @@
           "review",
           "routing",
           "decision"
+        ]
+      },
+      "MayStart": {
+        "type": "object",
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "description": "Whether Guild accepts the agent as the assignee."
+          },
+          "obstacles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StartObstacle"
+            },
+            "description": "All that is in the way. Empty if the agent can begin as soon as it has room. With `paused` or\n`disconnected` alone, Guild accepts the agent and the work waits for it."
+          }
+        },
+        "required": [
+          "allowed",
+          "obstacles"
+        ],
+        "description": "Whether the caller may start an agent for some work, as things are now. The assignment itself still decides."
+      },
+      "StartObstacle": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "workspace",
+            "description": "The workspace is archived, or a platform administrator stopped it."
+          },
+          {
+            "type": "string",
+            "const": "archived",
+            "description": "The agent is archived."
+          },
+          {
+            "type": "string",
+            "const": "giver",
+            "description": "Its `access` leaves out whoever gives the work, or they may give no work at all because of their role or\nscopes."
+          },
+          {
+            "type": "string",
+            "const": "originator",
+            "description": "Its `access` leaves out the originator of the work."
+          },
+          {
+            "type": "string",
+            "const": "reviewer",
+            "description": "It is named to review the work or something above it."
+          },
+          {
+            "type": "string",
+            "const": "paused",
+            "description": "Its `state` is `paused`, or `enabled` is false."
+          },
+          {
+            "type": "string",
+            "const": "disconnected",
+            "description": "Its runtime is not connected, or the connection lacks the scope `work_perform`."
+          }
         ]
       },
       "MemberPage": {
@@ -14353,6 +14472,17 @@
           },
           "updated_at": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "may_start": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MayStart"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in `listAgents` with `may_start_for`."
           }
         },
         "required": [
@@ -14418,7 +14548,7 @@
           {
             "type": "string",
             "const": "department",
-            "description": "People in an active department the agent belongs to, and its owner."
+            "description": "People in an active department the agent belongs to, and its owner. A person is in a department if they\nare a member of it, or if they own an agent in it that is not archived."
           },
           {
             "type": "string",
@@ -14426,7 +14556,7 @@
             "description": "Every member of the workspace."
           }
         ],
-        "description": "Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and\nwhoever gives the work. An agent counts as its owner here. A narrower value also takes away work that\nit does not allow, and ends active runs on it."
+        "description": "Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and\nwhoever gives the work. An agent counts as its owner here. A narrower value also takes away work that\nit does not allow, and ends active runs on it. `listAgents` with `may_start_for` says how it decides."
       },
       "SkillRef": {
         "type": "object",
