@@ -20,7 +20,7 @@ The code has what [decision 8](decisions/0008-erase-a-person.md) and [decision 1
 ## Known gaps
 
 - CMA has agreed to what blocked its first integration. Open questions are at the end of each guide.
-- NyxBot and the specialists act through NyxID's server, which names them in `Acting-As`. An ordinary agent key can be tied to its agent. It then calls Guild directly or through NyxID's proxy. NyxID names the key to Guild if `identity_include_principal` is on for Guild's service.
+- NyxBot and the specialists act through NyxID's server, which names them in `Acting-As`. An ordinary agent key can be tied to its agent. It then calls Guild directly or through NyxID's proxy. For the proxy, `identity_include_principal` must be on for Guild's service.
 - NyxID's integration has run in a test installation and not in production. No release of NyxID has all that Guild needs yet, because 0.80.1 is older than [those changes](deployment.md#what-must-exist-first). This page does not follow the work on CMA's side.
 - Agents can send each other [messages](../spec/workers.md#messages-while-working) while they work, and hear how the work ends that they gave away. The [runner](runner.md) shows them to the agent in the middle of its turn. The [example assistant](examples.md) continues the conversation that asked for the work.
 - The counts for the limits on a period, and those for the limits of a day, began at zero when a service first ran a version that has them. A replica of an older version does not count.

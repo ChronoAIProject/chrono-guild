@@ -279,12 +279,16 @@ async fn a_key_acts_as_its_agent_through_the_proxy_too() -> Outcome {
 		let refused = through_proxy(&setup, &claims).get_workspace(id).await;
 		assert_eq!(code(refused), Some(ErrorCode::Unauthenticated), "{what}");
 	}
-	// These name a subject, as before.
-	for kind in [None, Some("person"), Some("service_account")] {
+	// NyxID says nothing about the kind until it is told to. An agent's call would look like one of its owner.
+	let mut unstated = NyxId::assertion_claims("alice");
+	unstated.as_object_mut().unwrap().remove("principal_kind");
+	let refused = through_proxy(&setup, &unstated).get_workspace(id).await.unwrap_err();
+	assert_eq!(refused.code(), Some(ErrorCode::Unauthenticated));
+	assert!(refused.to_string().contains("identity_include_principal"), "{refused}");
+	// These name a subject.
+	for kind in ["person", "service_account"] {
 		let mut claims = NyxId::assertion_claims("alice");
-		if let Some(kind) = kind {
-			claims["principal_kind"] = kind.into();
-		}
+		claims["principal_kind"] = kind.into();
 		let caller = through_proxy(&setup, &claims);
 		caller.get_workspace(id).await?;
 		assert_eq!(code(caller.create_workspace(&new_workspace(), &random()).await), Some(ErrorCode::PersonRequired));

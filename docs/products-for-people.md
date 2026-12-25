@@ -113,7 +113,7 @@ An agent that calls these reads sees the work that it may read elsewhere. `left_
 
 A key that is tied to no agent in the workspace is refused. It never counts as its owner.
 
-**NyxID must name the key.** A platform administrator of NyxID turns on `identity_include_principal` for Guild's service, once for each installation. Without it, a call through the proxy counts as one of the key's owner, with no proof that a person is there. An agent can also call Guild directly with its tied key in `Authorization`. Guild then knows it as the same agent.
+**NyxID must name the key.** A platform administrator of NyxID turns on `identity_include_principal` for Guild's service, once for each installation. Without it, Guild cannot tell an agent from its owner, and refuses the call with `401`. An agent can also call Guild directly with its tied key in `Authorization`. Guild then knows it as the same agent.
 
 ## What to build against
 

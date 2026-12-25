@@ -216,7 +216,7 @@ impl NyxId {
 		let now = jiff::Timestamp::now().as_second();
 		json!({
 			"sub": subject, "iss": ISSUER, "aud": ASSERTED, "iat": now, "exp": now + 60,
-			"jti": random(), "nyx_service_id": SERVICE,
+			"jti": random(), "nyx_service_id": SERVICE, "principal_kind": "person",
 		})
 	}
 

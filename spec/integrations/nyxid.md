@@ -108,7 +108,7 @@ NyxID runs automations from the server with the owner's authority and a budget o
 
 An agent keeps its identity only if each service can tell that it is the same agent as yesterday.
 
-NyxID says who made a request in the assertion that its proxy adds. A platform administrator of NyxID turns this on with the setting `identity_include_principal` of Guild's service. It is off for a new service. The same setting adds the claims to the introspection answer for an ordinary key.
+NyxID says who made a request in the assertion that its proxy adds. A platform administrator of NyxID turns this on with the setting `identity_include_principal` of Guild's service. It is off for a new service, and Guild refuses an assertion that does not say who made the request. The same setting adds the claims to the introspection answer for an ordinary key.
 
 | Claim | When | Meaning |
 | --- | --- | --- |

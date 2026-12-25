@@ -275,17 +275,19 @@ impl NyxId {
 			nyxid_client::Caller::Agent(Agent { key: None, .. }) => {
 				Err(refused("The assertion does not say which agent key made the call."))
 			}
-			nyxid_client::Caller::Person | nyxid_client::Caller::ServiceAccount | nyxid_client::Caller::Unstated => {
-				Ok(Caller {
-					product: self.settings.accepted.service_accounts.contains(&said.subject),
-					subject: said.subject,
-					name: Called::Nothing,
-					person_present: false,
-					operator: false,
-					expires,
-					agent_key: None,
-				})
-			}
+			// The same, because an agent's call names its owner too.
+			nyxid_client::Caller::Unstated => Err(refused(
+				"The assertion does not say who made the call. `identity_include_principal` must be on for this service in NyxID.",
+			)),
+			nyxid_client::Caller::Person | nyxid_client::Caller::ServiceAccount => Ok(Caller {
+				product: self.settings.accepted.service_accounts.contains(&said.subject),
+				subject: said.subject,
+				name: Called::Nothing,
+				person_present: false,
+				operator: false,
+				expires,
+				agent_key: None,
+			}),
 		}
 	}
 
