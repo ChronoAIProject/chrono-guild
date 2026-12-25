@@ -168,6 +168,8 @@ Nobody is there to answer a question, so what would need one is refused. With `p
 
 Each program that the runner starts has a folder of its own for temporary files. It is in the variable `TMPDIR` and goes when the program ends. In its sandbox, Codex cannot write to `/tmp`. An agent that should keep a file for later puts it into its folder.
 
+Keep the path of the runner's `folder` at 35 characters or less. `TMPDIR` is 33 characters longer, and some programs open a socket in it, such as those that use Python's `multiprocessing`. On macOS the whole path of a socket can have 103 characters.
+
 ### What an agent can read
 
 A sandbox limits what an agent changes, and not what it reads. **Every agent, also one with `read`, may be able to read what this user can read.** This includes:

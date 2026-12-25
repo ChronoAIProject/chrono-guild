@@ -31,6 +31,8 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - **Each program has a folder of its own for temporary files,** in `TMPDIR`. It goes when the program ends. In its sandbox, Codex cannot write to `/tmp` any more
 - The files that a program is started with are in the `folder` of the settings, and the runner closes that folder for the other users of the machine. An older runner that was killed can have left files in the temporary folder of the system. Their names begin with `guild-runner-`. Delete them when no older runner runs
 - **The branch of a closed work item keeps all its files.** The runner removes the folder of closed work. If it was killed in the middle of that, or if something in the folder was write-protected, its next start committed the missing files to the branch as deleted. Now the folder goes in one step, also with write-protected files in it. To find an older branch like that, compare its last commit with the one that the result of the work item names. If files are missing and the message begins with `Keep what was left of`, go back to the earlier commit
+- **Files that Git may not look into are no longer lost.** If an agent leaves a folder that nobody may read, Git commits the rest and only warns. Now the agent hears about it. It can change the permissions or name the folder in `.gitignore`. Until then the runner does not remove the folder of the work item
+- If the runner is killed while Git adds the files of a work item, its next commit there works again
 - [What an agent can read](docs/runner.md#what-an-agent-can-read) says more plainly what no setting protects. Let `token_command` read its secret from a file or a keychain, and not from a variable
 
 ## 1.0.0-draft.6

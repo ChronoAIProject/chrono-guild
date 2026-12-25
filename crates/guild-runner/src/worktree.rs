@@ -3,9 +3,10 @@
 use std::{
 	collections::HashMap,
 	ffi::OsStr,
+	io::ErrorKind,
 	os::unix::ffi::OsStrExt,
 	path::{Path, PathBuf},
-	process::Stdio,
+	process::{Output, Stdio},
 	sync::{Arc, LazyLock},
 	time::Duration,
 };
@@ -69,10 +70,10 @@ fn command(folder: &Path, args: &[&str]) -> Command {
 }
 
 async fn git(folder: &Path, args: &[&str]) -> Result<String, Failure> {
-	Ok(String::from_utf8_lossy(&output(command(folder, args), args[0], &[]).await?).trim().to_owned())
+	Ok(String::from_utf8_lossy(&output(command(folder, args), args[0], &[]).await?.stdout).trim().to_owned())
 }
 
-async fn output(mut command: Command, name: &str, input: &[u8]) -> Result<Vec<u8>, Failure> {
+async fn output(mut command: Command, name: &str, input: &[u8]) -> Result<Output, Failure> {
 	if !input.is_empty() {
 		command.stdin(Stdio::piped());
 	}
@@ -89,7 +90,7 @@ async fn output(mut command: Command, name: &str, input: &[u8]) -> Result<Vec<u8
 	if !output.status.success() {
 		return Err(format!("git {name}: {}", String::from_utf8_lossy(&output.stderr).trim()).into());
 	}
-	Ok(output.stdout)
+	Ok(output)
 }
 
 /// The worktrees of a repository. Each has the place where the repository keeps its index and its `HEAD`,
@@ -279,21 +280,29 @@ impl Worktree {
 	/// nothing is lost if this process dies.
 	async fn add_all(&self, place: &Path) -> Result<String, Failure> {
 		let (index, copy) = (place.join("index"), place.join("index.guild-runner"));
-		tokio::fs::copy(&index, &copy).await?;
+		// Git leaves its lock if it is killed. Only this function uses the copy, and never twice at once.
+		match tokio::fs::remove_file(place.join("index.guild-runner.lock")).await {
+			Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+			_ => tokio::fs::copy(&index, &copy).await?,
+		};
 		let git = async |args: &[&str], input: &[u8]| {
 			let mut command = command(&self.path, &[]);
 			command.arg("--git-dir").arg(place).arg("--work-tree").arg(&self.path).args(args);
-			command.env("GIT_INDEX_FILE", &copy);
+			// Its warning is read below. This keeps it in English, and the character set as the person has it.
+			command.env("GIT_INDEX_FILE", &copy).env("LANGUAGE", "en");
 			output(command, args[0], input).await
 		};
-		let before = git(&["ls-files", "--stage", "-z"], &[]).await?;
+		let before = git(&["ls-files", "--stage", "-z"], &[]).await?.stdout;
 		let (without, inner) = without_inner(&before);
 		if !without.is_empty() {
 			git(&["update-index", "-z", "--index-info"], &without).await?;
 		}
-		git(&["add", "--all"], &[]).await?;
+		let added = git(&["add", "--all"], &[]).await?;
+		if let Some(line) = self.left_out(&String::from_utf8_lossy(&added.stderr)) {
+			return Err(format!("git add: {line}. Change the permissions, or name it in .gitignore").into());
+		}
 		if !inner.is_empty() {
-			let after = git(&["ls-files", "-z"], &[]).await?;
+			let after = git(&["ls-files", "-z"], &[]).await?.stdout;
 			let is_there = |path: &[u8]| {
 				let inside = |file: &[u8]| file.strip_prefix(path).is_some_and(|rest| matches!(rest, [] | [b'/', ..]));
 				after.split(|byte| *byte == 0).any(inside)
@@ -305,9 +314,20 @@ impl Worktree {
 				git(&["update-index", "-z", "--index-info"], &back).await?;
 			}
 		}
-		let tree = String::from_utf8_lossy(&git(&["write-tree"], &[]).await?).trim().to_owned();
+		let tree = String::from_utf8_lossy(&git(&["write-tree"], &[]).await?.stdout).trim().to_owned();
 		tokio::fs::rename(&copy, &index).await?;
 		Ok(tree)
+	}
+
+	/// Git leaves out what it may not look into, and calls that a success. This is what it said about it.
+	fn left_out<'a>(&self, said: &'a str) -> Option<&'a str> {
+		let is_closed = |name: &str| {
+			self.path.join(name).symlink_metadata().is_err_and(|error| error.kind() == ErrorKind::PermissionDenied)
+		};
+		said.lines().find(|line| {
+			line.starts_with("warning: could not open directory")
+				|| line.strip_suffix(": Permission denied").is_some_and(is_closed)
+		})
 	}
 
 	/// Removes the folder and what the repository knows about it. Git does not read the folder for that.
@@ -477,6 +497,48 @@ mod tests {
 		std::fs::remove_file(place.worktree.path.join("README.md")).unwrap();
 		place.worktree.open("HEAD").await.unwrap();
 		assert_eq!(place.commit().await, "README.md");
+	}
+
+	#[tokio::test]
+	async fn a_folder_that_git_cannot_read_stays() {
+		let place = Place::new().await;
+		let hidden = place.worktree.path.join("hidden");
+		std::fs::create_dir(&hidden).unwrap();
+		place.write("hidden/a");
+		let allow = |mode| std::fs::set_permissions(&hidden, PermissionsExt::from_mode(mode)).unwrap();
+		allow(0o000);
+		let committed = place.worktree.commit("Work").await;
+		let closed = place.worktree.close("KEY-1").await;
+		assert!(hidden.exists(), "the folder went with its files");
+		allow(0o700);
+		let why = committed.unwrap_err().to_string();
+		assert!(why.contains("hidden") && why.contains(".gitignore"), "{why}");
+		assert!(closed.unwrap_err().to_string().contains("hidden"));
+		assert_eq!(std::fs::read_to_string(hidden.join("a")).unwrap(), "hidden/a");
+		assert_eq!(place.commit().await, "README.md hidden");
+		// Git can see the names in this one, and not whether the files changed.
+		std::fs::write(hidden.join("a"), "new text").unwrap();
+		allow(0o600);
+		let committed = place.worktree.commit("Work").await;
+		allow(0o700);
+		assert!(committed.unwrap_err().to_string().contains("hidden/a"));
+		// What the repository ignores is on no branch anyway.
+		std::fs::write(place.worktree.path.join(".gitignore"), "ignored\n").unwrap();
+		let ignored = place.worktree.path.join("ignored");
+		std::fs::create_dir(&ignored).unwrap();
+		std::fs::set_permissions(&ignored, PermissionsExt::from_mode(0o000)).unwrap();
+		assert_eq!(place.commit().await, ".gitignore README.md hidden");
+	}
+
+	#[tokio::test]
+	async fn a_commit_that_was_interrupted_does_not_stop_the_next() {
+		let place = Place::new().await;
+		let admin = place.worktree.place(&place.repository).await.unwrap().unwrap();
+		// What Git leaves when it is killed while it adds the files.
+		std::fs::copy(admin.join("index"), admin.join("index.guild-runner")).unwrap();
+		std::fs::write(admin.join("index.guild-runner.lock"), "").unwrap();
+		place.write("a");
+		assert_eq!(place.commit().await, "README.md a");
 	}
 
 	#[tokio::test]
