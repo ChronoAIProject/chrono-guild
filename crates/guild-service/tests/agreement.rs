@@ -13,7 +13,7 @@ use std::{
 
 use guild_client::{
 	Client, Error, Held, Kept,
-	contract::{common::*, error::ErrorCode, runtime::Delivery, work::*},
+	contract::{common::*, error::ErrorCode, org::StopWorkspace, runtime::Delivery, work::*},
 };
 use serde_json::{Value, json};
 use support::{nyxid::NyxId, *};
@@ -642,6 +642,39 @@ async fn a_heartbeat_without_the_database_counts_after_the_outage() -> Outcome {
 	seconds(3).await;
 	assert_eq!(state(&live).await?, "active");
 	until("the other one ends too", 40, async || Ok((state(&live).await? == "expired").then_some(()))).await?;
+	setup.guild.clean().await
+}
+
+/// The database goes away right after a stop, before the run has sent its next heartbeat.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_of_a_stopped_workspace_does_not_go_on() -> Outcome {
+	let setup = Setup::usual(2).await?;
+	let other = Office::open(&setup.guild, &Receiver::start().await?, 1, 30).await?;
+	let item = other.assign(0).await?;
+	let urls: Vec<String> = setup.guild.replicas.iter().map(|replica| replica.url.clone()).collect();
+	let theirs = |url: &String| impatient(url, "dev-service-svc").as_agent(&other.agents[0].id);
+	let claimed =
+		theirs(&urls[0]).claim_work_item(&other.workspace.id, &item.id, &claim(Some(LEASE)), &random()).await?;
+	let (stopped, goes_on) = (setup.start().await?, Held::from(&claimed));
+	let watch = Watch::on(urls.iter().map(theirs).collect(), &goes_on);
+	assert_eq!(beat(&setup.worker(0, 0), &stopped).await, Answer::Stored);
+	seconds(2).await;
+
+	let stop = StopWorkspace { reason: "a test".into() };
+	client(&urls[0], "dev-person-root").stop_workspace(&setup.office.workspace.id, &stop).await?;
+	setup.everyone_loses_the_database();
+	let watch_stopped = setup.watch(&stopped);
+	setup.away(&watch, &[0, 1]).await?;
+	let begun = Instant::now();
+	seconds(10).await;
+	assert!(watch.went_on(0, begun) > 0 && watch.went_on(1, begun) > 0, "nobody could go on at all");
+	assert_eq!([0, 1].map(|n| watch_stopped.after(n, begun).len() > 1), [true, true]);
+	assert_eq!([0, 1].map(|n| watch_stopped.went_on(n, begun)), [0, 0]);
+
+	setup.the_database_is_back();
+	let revoked = async || Ok((setup.stored(&stopped).await?["run"]["state"] == "revoked").then_some(()));
+	until("the run ends", 30, revoked).await?;
+	assert_eq!(setup.stored(&goes_on).await?["run"]["state"], "active");
 	setup.guild.clean().await
 }
 

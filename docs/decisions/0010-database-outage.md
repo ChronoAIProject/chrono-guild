@@ -145,7 +145,7 @@ If every replica answered `503`, a load balancer would send heartbeats to nobody
 
 - **Sign-in.** Nothing changes. NyxID does not need our database, so Guild checks each token as always and remembers a yes for at most 30 seconds. If NyxID is away too, those 30 seconds are the end, and heartbeats get `identity_unavailable`.
 - **Withdrawn in NyxID.** Guild clears Valkey before it stores an event, so also when it cannot store it. Then it answers `503`, so that NyxID sends the event again. If the clear fails, the limit of 30 seconds holds. NyxID has to repeat for longer than the outage. Whether it does is a question for its guide.
-- **Rights in Guild.** The copy says which subject held the run when MongoDB last knew it. Withdrawing a connection or a scope ends its runs, and that marks the copies. During the outage nobody can change rights in Guild, so there is no withdrawal that a replica could miss. Whoever must stop a runtime at that time does it in NyxID.
+- **Rights in Guild.** The copy says which subject held the run when MongoDB last knew it. Withdrawing a connection or a scope ends its runs, and that marks the copies. A [stop of a workspace](../../spec/security.md#stop-a-workspace) marks the copies of its runs too, although each run ends only with its next heartbeat. If the stop ends before that heartbeat, the run goes on, and without MongoDB it pauses. During the outage nobody can change rights in Guild, so there is no withdrawal that a replica could miss. Whoever must stop a runtime at that time does it in NyxID.
 - **Limit.** Confirmations stop one hour after the outage began, or a few seconds sooner. No replica says `away` for longer. After that work pauses. Leases still do not end.
 
 ## Part 3. Results, new work and comments

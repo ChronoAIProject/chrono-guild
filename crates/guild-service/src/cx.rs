@@ -128,7 +128,7 @@ pub struct Cx<'a> {
 	pub(crate) taken_away: usize,
 	/// The counts of the period that this transaction has read.
 	pub(crate) meters: BTreeMap<String, MeterDoc>,
-	/// Runs that end with this transaction.
+	/// Runs that end with this transaction, or can go on only if the database says so.
 	pub(crate) ended: Vec<String>,
 	/// Events that this transaction stores, in their order.
 	events: Vec<EventDoc>,

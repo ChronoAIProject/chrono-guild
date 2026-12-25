@@ -11,6 +11,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - **Limits count earlier.** A request counts toward its limits before Guild asks NyxID about it, and also if NyxID then refuses the sign-in. Guild remembers a refusal for 30 seconds, so an agent key that you allow again in NyxID can take that long to count
 - **The 100 open streams of a person on a replica include those of their agent keys.** Before, each key had 100 of its own. Each agent key of a product's service account still has
 - **Turn on `identity_include_principal` for Guild's service in NyxID before you update.** Guild refuses an assertion of NyxID's proxy that does not say who made the call. The answer is `401` and names the setting
+- With `GUILD_VALKEY_COPIES` above 0, no run of a [stopped workspace](spec/security.md#stop-a-workspace) goes on while MongoDB is away
 - If `GUILD_ADDRESS_POSITION` is set, one address may bring only some sign-ins to the web board that NyxID does not accept. They have the same numbers as wrong agent keys
 
 **For whoever runs `guild-runner`**
