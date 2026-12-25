@@ -253,7 +253,8 @@ async fn a_replica_has_so_many_streams_open() -> Outcome {
 	person.list_work_items(id, &WorkItemQuery::default()).await?;
 	open.truncate(15);
 	until("there is room again", 20, async || Ok(person.stream_events(id, &EventQuery::default()).await.ok())).await?;
-	assert_eq!(unknown().await?.status(), 401);
+	// The server frees a place only after it has noticed that the caller is gone, also that of the stream just now.
+	until("it looks who asks", 20, async || Ok((unknown().await?.status() == 401).then_some(()))).await?;
 	guild.clean().await
 }
 
