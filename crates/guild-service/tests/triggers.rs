@@ -279,13 +279,16 @@ async fn a_secret_can_be_replaced_while_messages_arrive() -> Outcome {
 	assert!(!works(&third).await? && works(&fourth).await?);
 
 	// Whoever has no secret uses up nothing, and the sender has 60 in a minute.
+	// They get another one each second, so only the message that ends this is sure to be refused.
 	let mut sent = 4;
-	while sent < 100 && works(&fourth).await? {
-		sent += 1;
-	}
+	let last = loop {
+		match send(&guild, message(trigger, &fourth, &random())).await? {
+			Ok(_) if sent < 100 => sent += 1,
+			last => break last,
+		}
+	};
 	assert!((60..=85).contains(&sent), "{sent} messages were taken");
-	let refused = send(&guild, message(trigger, &fourth, &random())).await?;
-	assert_eq!(refused, Err((429, Some(ErrorCode::RateLimited))));
+	assert_eq!(last, Err((429, Some(ErrorCode::RateLimited))));
 
 	let plain = schedule(&office, "0 0 * * *", Missed::Skip, Overlap::Skip);
 	let plain = alice.create_trigger(id, &plain, &random()).await?;
