@@ -241,7 +241,9 @@ impl Keys {
 		// Replicas of an older version may run on a database that is not new, and they read the older format only.
 		let new = stored.is_empty() && is_new(&mut tx).await?;
 		let at_once = stored.is_empty() && old == 0 && (self.master.is_none() || new);
-		drop(tx);
+		// It wrote nothing, but only the commit says that most members have what it read. A key that the
+		// primary alone has can still be lost, and then nothing that it sealed ever opens again.
+		tx.commit().await?;
 		if starting && old > 0 && self.master.is_none() {
 			return Err(Trouble::NoMasterKey);
 		}
@@ -401,7 +403,13 @@ impl Leftovers {
 
 impl Keys {
 	pub async fn leftovers(&self, store: &Store) -> Result<Leftovers, &'static str> {
-		let read = async { Leftovers::read(&mut store.begin().await?, self.current.id()).await };
+		let read = async {
+			let mut tx = store.begin().await?;
+			let left = Leftovers::read(&mut tx, self.current.id()).await?;
+			// Whoever hears that an older key can go removes it, so this must not be undone either.
+			tx.commit().await?;
+			Ok(left)
+		};
 		read.await.map_err(|_: Fault| "the database does not answer")
 	}
 }

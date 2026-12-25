@@ -333,6 +333,11 @@ pub struct OwnMongo {
 }
 
 impl OwnMongo {
+	fn member(port: impl std::fmt::Display) -> String {
+		let own = format!("mongod --port {port} --dbpath /data/db/{port}");
+		format!("{own} --replSet own --bind_ip_all --wiredTigerCacheSizeGB 0.25")
+	}
+
 	pub async fn start() -> Outcome<Self> {
 		let ports = [(); 3].map(|()| port());
 		let hosts = ports.map(|port| format!("127.0.0.1:{port}"));
@@ -340,10 +345,9 @@ impl OwnMongo {
 			name: format!("chrono-guild-test-{}", random()),
 			url: format!("mongodb://{}/?replicaSet=own", hosts.join(",")),
 		};
-		let server = "--replSet own --bind_ip_all --wiredTigerCacheSizeGB 0.25";
-		let members = ports
-			.map(|port| format!("mkdir /data/db/{port} && mongod --port {port} --dbpath /data/db/{port} {server} &"));
-		let script = format!("{} wait", members.join(" "));
+		let members = ports.map(|port| format!("mkdir /data/db/{port} && {} &", Self::member(port)));
+		// It goes on when all of them have ended.
+		let script = format!("{} sleep infinity", members.join(" "));
 		let published = hosts.clone().map(|host| format!("{host}:{}", &host[10..]));
 		let mut run = vec!["run", "-d", "--name", &own.name, "--memory", "2g", "--tmpfs", "/data/db"];
 		run.extend(published.iter().flat_map(|port| ["-p", port]));
@@ -368,6 +372,29 @@ impl OwnMongo {
 
 	pub async fn admin(&self) -> Outcome<mongodb::Database> {
 		Ok(mongodb::Client::with_uri_str(&self.url).await?.database("admin"))
+	}
+
+	/// The addresses of the primary and of the others.
+	pub async fn members(&self) -> Outcome<(String, Vec<String>)> {
+		let hello = self.admin().await?.run_command(doc! { "hello": 1 }).await?;
+		let primary = hello.get_str("primary")?.to_owned();
+		let hosts = hello.get_array("hosts")?.iter().filter_map(|host| host.as_str());
+		let others = hosts.filter(|host| *host != primary).map(str::to_owned).collect();
+		Ok((primary, others))
+	}
+
+	/// Ends the member at this address at once, like a lost machine.
+	pub async fn kill(&self, member: &str) -> Outcome {
+		let port = member.rsplit(':').next().unwrap_or_default();
+		let own = format!("tr '\\0' ' ' < $p/cmdline 2> /dev/null | grep -q '^mongod --port {port} '");
+		let script = format!("for p in /proc/[0-9]*; do {own} && kill -KILL ${{p#/proc/}} && exit; done; exit 1");
+		docker(&["exec", &self.name, "bash", "-c", &script]).await.map(drop)
+	}
+
+	/// Starts it again with what it had.
+	pub async fn start_again(&self, member: &str) -> Outcome {
+		let server = Self::member(member.rsplit(':').next().unwrap_or_default());
+		docker(&["exec", "-d", &self.name, "bash", "-c", &format!("exec {server} > /dev/null")]).await.map(drop)
 	}
 }
 
