@@ -7,7 +7,13 @@ use std::{collections::BTreeMap, time::Duration};
 
 use guild_client::{
 	Client, Held,
-	contract::{ask::*, common::Party, runtime::Delivery, work::*},
+	contract::{
+		ask::*,
+		common::{Assignee, PageQuery, Party},
+		ids::WorkItemId,
+		runtime::Delivery,
+		work::*,
+	},
 };
 use guild_valkey::{Settings, Shards, Valkey};
 use support::*;
@@ -18,6 +24,14 @@ fn asked(line: &Line) -> Outcome<Vec<String>> {
 	let heard = line.heard();
 	let answered = heard.iter().rfind(|asked| asked.what.starts_with("bulkWrite") && asked.names("replays"));
 	let own = answered.and_then(|asked| asked.transaction.as_ref()).ok_or("no request stored its answer")?;
+	Ok(heard.iter().filter(|asked| asked.transaction.as_ref() == Some(own)).map(|asked| asked.what.clone()).collect())
+}
+
+/// What the first transaction asked for that looked for asks.
+fn looked_for_asks(line: &Line) -> Outcome<Vec<String>> {
+	let heard = line.heard();
+	let of_asks = heard.iter().find(|asked| asked.what == "find asks" && asked.transaction.is_some());
+	let own = of_asks.and_then(|asked| asked.transaction.as_ref()).ok_or("no transaction looked for asks")?;
 	Ok(heard.iter().filter(|asked| asked.transaction.as_ref() == Some(own)).map(|asked| asked.what.clone()).collect())
 }
 
@@ -75,14 +89,7 @@ async fn a_list_of_many_questions_asks_the_database_no_more_often() -> Outcome {
 	let list = async |caller: &Client, sees: usize| -> Outcome<Vec<String>> {
 		line.heard();
 		assert_eq!(caller.list_asks(id, &query).await?.items.len(), sees);
-		let heard = line.heard();
-		let of_asks = heard.iter().find(|asked| asked.what == "find asks" && asked.transaction.is_some());
-		let own = of_asks.and_then(|asked| asked.transaction.as_ref()).ok_or("no transaction looked for asks")?;
-		Ok(heard
-			.iter()
-			.filter(|asked| asked.transaction.as_ref() == Some(own))
-			.map(|asked| asked.what.clone())
-			.collect())
+		looked_for_asks(&line)
 	};
 	let mut costs = vec![];
 	for (more, all) in [(2, 2), (43, 45)] {
@@ -95,6 +102,61 @@ async fn a_list_of_many_questions_asks_the_database_no_more_often() -> Outcome {
 	let [hidden, held, _] = &costs[1];
 	println!("{hidden:?}");
 	assert_eq!(hidden, held);
+	guild.clean().await
+}
+
+/// The same for a tree. Every part of it is a part of other work, and waits for a part of work in another tree.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_tree_asks_the_database_no_more_often() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 2, 100).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let (holder, other) = (office.worker(0), office.worker(1));
+	let make = async |parent: Option<&WorkItemId>, agent: Option<usize>, blocked_by: Vec<WorkItemId>| {
+		let assignee = agent.map(|n| Assignee::Agent(office.agents[n].id.clone()));
+		let start = agent.is_some();
+		let task = CreateWorkItem { parent_id: parent.cloned(), assignee, start, blocked_by, ..office.task(0) };
+		Outcome::Ok(person.create_work_item(id, &task, &random()).await?.id)
+	};
+	let held = async |parent: Option<&WorkItemId>| {
+		let item = make(parent, Some(0), vec![]).await?;
+		holder.claim_work_item(id, &item, &claim(None), &random()).await?;
+		Outcome::Ok(item)
+	};
+	let root = held(None).await?;
+	let seen_by_other = make(Some(&root), Some(1), vec![]).await?;
+	let part = async || -> Outcome {
+		let elsewhere = held(None).await?;
+		let blocker = make(Some(&elsewhere), None, vec![]).await?;
+		let whole = held(Some(&root)).await?;
+		make(Some(&whole), None, vec![blocker]).await?;
+		Ok(())
+	};
+	let show = async |caller: &Client, sees: usize, outside: usize| -> Outcome<Vec<String>> {
+		line.heard();
+		let page = PageQuery { limit: Some(100), cursor: None };
+		let tree = caller.get_work_tree(id, seen_by_other.as_str(), &page).await?;
+		let titles = tree.outside.iter().filter(|blocker| blocker.title.is_some()).count();
+		assert_eq!((tree.items.len(), tree.outside.len(), titles), (sees, outside, outside));
+		looked_for_asks(&line)
+	};
+	let mut costs = vec![];
+	for (more, all) in [(2, 2), (16, 18)] {
+		for made in futures_util::future::join_all((0..more).map(|_| part())).await {
+			made?;
+		}
+		let everything = 2 + 2 * all;
+		costs.push([
+			show(&other, 1, 0).await?,
+			show(&holder, everything, all).await?,
+			show(person, everything, all).await?,
+		]);
+	}
+	println!("{:#?}", costs[1]);
+	assert_eq!(costs[0], costs[1]);
 	guild.clean().await
 }
 

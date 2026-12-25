@@ -106,7 +106,7 @@ impl Cx<'_> {
 	/// Those of these work items that the caller may see. It reads all of them together, so many cost no more
 	/// round trips than one.
 	pub async fn visible_among(&mut self, who: &Who, ids: BTreeSet<WorkItemId>) -> Result<BTreeSet<WorkItemId>, Fault> {
-		if reads_all(who) {
+		if ids.is_empty() || reads_all(who) {
 			return Ok(ids);
 		}
 		let own = self.own_ids(who).await?;

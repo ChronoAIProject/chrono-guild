@@ -232,17 +232,9 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 
 	let mut partial = false;
 	let looked = docs.len();
-	let mut items = vec![];
-	if !reads_all(&who) {
-		// Whoever holds a parent sees its parts.
-		let parents = docs.iter().filter_map(|doc| doc.item.parent_id.as_ref().map(ToString::to_string));
-		cx.load::<ItemDoc>(parents.collect::<Vec<_>>()).await?;
-	}
-	for doc in docs {
-		if cx.may_see(&who, &doc).await? {
-			items.push(doc.item);
-		}
-	}
+	let seen = cx.visible_among(&who, docs.iter().map(|doc| doc.item.id.clone()).collect()).await?;
+	let mut items: Vec<_> = docs.into_iter().map(|doc| doc.item).collect();
+	items.retain(|item| seen.contains(&item.id));
 	let left_out = (looked - items.len()) as u32;
 	let ids = || items.iter().map(|item| item.id.as_str());
 	let asked = Query::default().one_of("item", ids()).is("state", "open");
@@ -268,18 +260,16 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let blockers: BTreeSet<WorkItemId> = blockers.into_iter().cloned().collect();
 	partial |= blockers.len() > MOST;
 	let known: BTreeMap<String, ItemDoc> = cx.load(blockers.iter().take(MOST).map(ToString::to_string)).await?;
+	let elsewhere = known.values().map(|doc| &doc.item).filter(|item| item.root_id != root_id);
+	let seen = cx.visible_among(&who, elsewhere.map(|item| item.id.clone()).collect()).await?;
 	let workspace = cx.workspace_id();
 	let mut outside = vec![];
 	for id in blockers {
-		let found = known.get(&within(&workspace, &id));
-		if found.is_some_and(|doc| doc.item.root_id == root_id) {
+		let found = known.get(&within(&workspace, &id)).map(|doc| &doc.item);
+		if found.is_some_and(|item| item.root_id == root_id) {
 			continue;
 		}
-		let seen = match found {
-			Some(doc) if cx.may_see(&who, doc).await? => Some(doc.item.clone()),
-			_ => None,
-		};
-		outside.push(match seen {
+		outside.push(match found.filter(|item| seen.contains(&item.id)) {
 			Some(item) => TreeBlocker {
 				id,
 				root_id: Some(item.root_id.clone()),

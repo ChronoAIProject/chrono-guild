@@ -6,7 +6,10 @@ use std::collections::BTreeSet;
 
 use guild_client::{
 	Client, Error, Held,
-	contract::{ask::*, common::*, error::ErrorCode, event::AskKind, lifecycle::Status, org::*, runtime::*, work::*},
+	contract::{
+		ask::*, common::*, error::ErrorCode, event::AskKind, ids::AgentId, lifecycle::Status, org::*, runtime::*,
+		work::*,
+	},
 };
 use support::*;
 
@@ -228,5 +231,124 @@ async fn a_tree_shows_who_does_what_and_what_holds_it_up() -> Outcome {
 	assert_eq!(office.worker(0).get_work_tree(id, &root.key, &PageQuery::default()).await?.left_out, 0);
 	let hidden = office.worker(3).get_work_tree(id, &root.key, &PageQuery::default()).await;
 	assert_eq!(code(hidden), Some(ErrorCode::NotFound));
+	guild.clean().await
+}
+
+/// Whoever reads a tree sees the same work items as someone who asks for each one alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tree_shows_each_caller_what_they_may_read() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 3).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let runtime = async |name: &str, scopes: Vec<Scope>| {
+		let (principal, delivery) = (Some(name.to_owned()), Delivery::Stream);
+		let wanted = CreateRuntime { name: name.into(), principal, visibility: None, delivery };
+		let runtime = person.create_runtime(&wanted, &random()).await?.runtime.id;
+		person.put_connection(id, &runtime, &PutConnection::new(scopes)).await?;
+		let caller = client(&guild.url, &format!("dev-service-{name}"));
+		let agent = office.agents[0].clone();
+		let wanted = PutAgent {
+			name: name.into(),
+			description: String::new(),
+			model: None,
+			owner: NewAgentOwner::Person("alice".into()),
+			access: None,
+			state: None,
+			max_concurrent_runs: Some(agent.max_concurrent_runs),
+			capabilities: vec![],
+			skills: vec![],
+			resources: vec![],
+			extensions: Default::default(),
+		};
+		let agent = caller.put_agent(id, &runtime, "only", &wanted).await?.id;
+		Outcome::Ok((caller.as_agent(&agent), caller.as_runtime(&runtime), agent))
+	};
+	let (theirs, their_runtime, their_agent) = runtime("hosted", vec![Scope::AgentsManage, Scope::WorkPerform]).await?;
+	let all = vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkspaceRead];
+	let (reader, _, _) = runtime("reader", all).await?;
+
+	let make = async |parent: Option<&WorkItem>, to: Option<&AgentId>, blocked_by: &[&WorkItem]| {
+		let blocked_by = blocked_by.iter().map(|item| item.id.clone()).collect();
+		let (parent_id, assignee) = (parent.map(|item| item.id.clone()), to.cloned().map(Assignee::Agent));
+		let task = CreateWorkItem { parent_id, assignee, blocked_by, start: to.is_some(), ..office.task(0) };
+		person.create_work_item(id, &task, &random()).await
+	};
+	let [first, second, _] = &office.agents[..] else { return Err("three agents".into()) };
+	let hold =
+		async |worker: &Client, item: &WorkItem| worker.claim_work_item(id, &item.id, &claim(None), &random()).await;
+
+	// Two trees that stand in the way of the third one. An agent holds one of them, and somebody else the other.
+	let there = make(None, Some(&second.id), &[]).await?;
+	hold(&office.worker(1), &there).await?;
+	let part_there = make(Some(&there), None, &[]).await?;
+	let theirs_there = make(None, Some(&their_agent), &[]).await?;
+	hold(&theirs, &theirs_there).await?;
+	let part_of_theirs = make(Some(&theirs_there), None, &[]).await?;
+	let nobodys = make(None, None, &[]).await?;
+
+	let root = make(None, None, &[]).await?;
+	let mut tree = vec![root.clone()];
+	for (worker, agent) in
+		[(office.worker(0), &first.id), (office.worker(1), &second.id), (theirs.clone(), &their_agent)]
+	{
+		let whole = make(Some(&root), Some(agent), &[]).await?;
+		let run = hold(&worker, &whole).await?;
+		let part = make(Some(&whole), None, &[&part_there, &part_of_theirs]).await?;
+		let below = make(Some(&part), None, &[&nobodys, &there]).await?;
+		tree.extend([whole, part, below]);
+		if agent == &second.id {
+			let release = Release { reason: "Busy".into(), counts: false, usage: None, continuation: None };
+			worker.release_run(&Held::from(&run), &release, &random()).await?;
+		}
+	}
+	let elsewhere = [there, part_there, theirs_there, part_of_theirs, nobodys];
+
+	let mut shown = vec![];
+	for (who, caller) in [
+		("the person", person.clone()),
+		("an agent that holds a part", office.worker(0)),
+		("an agent that gave its part back", office.worker(1)),
+		("an agent without work", office.worker(2)),
+		("the runtime of all three", office.runtime.as_runtime(&office.runtime_id)),
+		("an agent of another runtime", theirs),
+		("that runtime", their_runtime),
+		("an agent that reads all", reader),
+	] {
+		let mut readable = BTreeSet::new();
+		for item in tree.iter().chain(&elsewhere) {
+			match caller.get_work_item(id, item.id.as_str()).await {
+				Ok(item) => drop(readable.insert(item.id)),
+				missing => assert_eq!(code(missing), Some(ErrorCode::NotFound), "{who}"),
+			}
+		}
+		let wanted: Vec<_> = tree.iter().map(|item| &item.id).filter(|id| readable.contains(id)).collect();
+		shown.push((wanted.len(), readable.len() - wanted.len()));
+		let Some(entry) = wanted.first() else {
+			assert_eq!(
+				code(caller.get_work_tree(id, &root.key, &PageQuery::default()).await),
+				Some(ErrorCode::NotFound)
+			);
+			continue;
+		};
+		for limit in [1, 3, 100] {
+			let (mut items, mut left_out, mut cursor) = (vec![], 0, None);
+			loop {
+				let page = caller.get_work_tree(id, entry.as_str(), &PageQuery { limit: Some(limit), cursor }).await?;
+				for blocker in page.outside {
+					assert_eq!(blocker.title.is_some(), readable.contains(&blocker.id), "{who}: {blocker:?}");
+				}
+				items.extend(page.items.into_iter().map(|item| item.id));
+				left_out += page.left_out as usize;
+				cursor = page.next_cursor;
+				if cursor.is_none() {
+					break;
+				}
+			}
+			assert_eq!(items.iter().collect::<Vec<_>>(), wanted, "{who}, {limit} at a time");
+			assert_eq!(left_out, tree.len() - wanted.len(), "{who}");
+		}
+	}
+	// How much of the tree and of what is elsewhere each of them can read.
+	assert_eq!(shown, [(10, 5), (2, 0), (1, 2), (0, 0), (3, 2), (2, 2), (2, 2), (10, 5)]);
 	guild.clean().await
 }
