@@ -19,7 +19,7 @@ use axum::{
 };
 use guild_client::{
 	Client, Held,
-	contract::{ask::*, common::*, ids::*, lifecycle::Status, runtime::AgentQuery, work::*},
+	contract::{ask::*, common::*, ids::*, lifecycle::Status, runtime::AgentQuery, values::*, work::*},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -95,6 +95,8 @@ pub struct Desk {
 	/// None for a question about the workspace as a whole.
 	pub work_item: Option<WorkItemId>,
 	pub task: Task,
+	/// The values that the work expected when it began.
+	expected: Vec<ExpectedValue>,
 	folder: Folder,
 	decision: Mutex<Option<Decision>>,
 	done: AtomicBool,
@@ -109,10 +111,11 @@ impl Desk {
 		workspace: WorkspaceId,
 		work_item: Option<WorkItemId>,
 		task: Task,
+		expected: Vec<ExpectedValue>,
 	) -> Arc<Self> {
 		let (folder, decision, done, open) =
 			(folder.clone(), Mutex::default(), AtomicBool::new(false), Mutex::default());
-		Arc::new(Self { agent, workspace, work_item, task, folder, decision, done, open })
+		Arc::new(Self { agent, workspace, work_item, task, expected, folder, decision, done, open })
 	}
 
 	pub fn take(&self) -> Option<Decision> {
@@ -270,7 +273,7 @@ fn offered(task: &Task) -> Vec<Value> {
 					"values": {
 						"type": "object",
 						"additionalProperties": true,
-						"description": "Only if you were asked for named values: an object with exactly those names, for a program that reads the result",
+						"description": "The `expected_values` of your work item, and other named values that you were asked for: an object with exactly those names. Leave it out if there are none",
 					},
 				}),
 				&["summary"],
@@ -317,6 +320,22 @@ fn offered(task: &Task) -> Vec<Value> {
 					"title": text("A short name"),
 					"goal": text("What must be true at the end. The reader knows only this text and your work item's title"),
 					"acceptance_criteria": { "type": "array", "items": { "type": "string" } },
+					"expected_values": {
+						"type": "array",
+						"description": "Only if you must have certain values as data, such as a number. The result has them under their names in `output.values`. If one is required, choose an agent that `returns_values`",
+						"items": {
+							"type": "object",
+							"properties": {
+								"name": text("Letters, digits, `_`, `.` and `-`"),
+								"type": { "enum": ["number", "text", "boolean", "choice"] },
+								"choices": { "type": "array", "items": { "type": "string" }, "description": "For `choice`" },
+								"required": { "type": "boolean", "description": "Whether a result without it is refused" },
+								"description": text("What it means"),
+							},
+							"required": ["name", "type"],
+							"additionalProperties": false,
+						},
+					},
 					"to": text(who),
 				}),
 				&["title", "goal", "to"],
@@ -412,6 +431,8 @@ struct Fields {
 	goal: Option<String>,
 	#[serde(default)]
 	acceptance_criteria: Vec<String>,
+	#[serde(default)]
+	expected_values: Vec<ExpectedValue>,
 	name: Option<String>,
 	uri: Option<String>,
 	#[serde(default)]
@@ -448,12 +469,36 @@ fn values(given: Option<Value>) -> Result<Option<Map<String, Value>>, Failure> {
 	}
 }
 
+/// What is wrong with the values, in words for the agent.
+fn misses(expected: &[ExpectedValue], values: Option<&Map<String, Value>>) -> Option<String> {
+	let wrong = wrong_values(expected, Some(&json!({ "values": values })));
+	let each =
+		wrong.iter().map(|one| format!("`{}` {}", one.field.rsplit('/').next().unwrap_or_default(), one.message));
+	(!wrong.is_empty()).then(|| {
+		format!(
+			"The `values` do not fit the `expected_values` of the work item: {}. Call `finish` again with all of them. If \
+			you cannot find out one that is required, use `ask` or `fail`, and do not make it up",
+			each.collect::<Vec<_>>().join(", ")
+		)
+	})
+}
+
 fn depth(value: &Value) -> usize {
 	match value {
 		Value::Array(parts) => 1 + parts.iter().map(depth).max().unwrap_or(0),
 		Value::Object(fields) => 1 + fields.values().map(depth).max().unwrap_or(0),
 		_ => 0,
 	}
+}
+
+fn clean_values(expected: Vec<ExpectedValue>) -> Vec<ExpectedValue> {
+	let clean_one = |one: ExpectedValue| ExpectedValue {
+		name: secrets::remove(&one.name),
+		description: secrets::remove(&one.description),
+		choices: clean(one.choices),
+		..one
+	};
+	expected.into_iter().map(clean_one).collect()
 }
 
 fn clean(texts: Vec<String>) -> Vec<String> {
@@ -514,7 +559,20 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 	// The program waits for the answer, so not for long.
 	let patience = Duration::from_secs(60);
 	match name {
-		"finish" => desk.decide(Decision::Finish { summary: given(f.summary, "summary")?, values: values(f.values)? }),
+		"finish" => {
+			let (summary, values) = (given(f.summary, "summary")?, values(f.values)?);
+			if misses(&desk.expected, values.as_ref()).is_some() {
+				// The list can have changed since the work began. Guild looks at it again when the result arrives.
+				let item = own()?;
+				let now = guild
+					.settle(patience, |c: Client| async move { desk.client(c).get_work_item(id, item.as_str()).await })
+					.await?;
+				if let Some(why) = misses(&now.expected_values, values.as_ref()) {
+					return Err(why.into());
+				}
+			}
+			desk.decide(Decision::Finish { summary, values })
+		}
 		"fail" => {
 			let reason = given(f.reason, "reason")?;
 			desk.decide(Decision::Fail { reason, another_try_may_help: f.another_try_may_help })
@@ -561,6 +619,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 				given(f.title, "title")?,
 				given(f.goal, "goal")?,
 				clean(f.acceptance_criteria),
+				clean_values(f.expected_values),
 				assignee(f.to)?,
 			);
 			let made = guild
@@ -643,9 +702,14 @@ async fn directory(guild: &Guild, desk: &Desk) -> Result<Value, Failure> {
 	let departments =
 		guild.settle(patience, |c: Client| async move { desk.client(c).list_departments(id, query).await }).await?;
 	let more = [&agents.next_cursor, &members.next_cursor, &departments.next_cursor].iter().any(|next| next.is_some());
-	let agents: Vec<_> = agents.items.iter().map(|agent| {
-		json!({ "id": agent.id, "name": agent.name, "description": agent.description, "state": agent.state, "you": agent.id == desk.agent })
-	}).collect();
+	let agents: Vec<_> = agents
+		.items
+		.iter()
+		.map(|agent| {
+			json!({ "id": agent.id, "name": agent.name, "description": agent.description, "state": agent.state,
+			"returns_values": agent.returns_values(), "you": agent.id == desk.agent })
+		})
+		.collect();
 	let departments: Vec<_> =
 		departments.items.iter().map(|department| json!({ "id": department.id, "name": department.name })).collect();
 	Ok(json!({ "agents": agents, "people": members.items, "departments": departments, "there_are_more": more }))
@@ -656,13 +720,14 @@ fn part(
 	title: String,
 	goal: String,
 	acceptance_criteria: Vec<String>,
+	expected_values: Vec<ExpectedValue>,
 	to: Assignee,
 ) -> CreateWorkItem {
 	CreateWorkItem {
 		title,
 		goal,
 		acceptance_criteria,
-		expected_values: vec![],
+		expected_values,
 		priority: Default::default(),
 		labels: vec![],
 		department_id: None,
@@ -696,6 +761,24 @@ mod tests {
 		for wrong in [json!("{\"signups\": 4}"), json!([4]), json!(4), json!(true)] {
 			assert!(values(Some(wrong)).unwrap_err().to_string().contains("must be a JSON object"));
 		}
+	}
+
+	#[test]
+	fn an_agent_hears_which_values_do_not_fit() {
+		let expected = json!([
+			{ "name": "amount", "type": "number", "required": true },
+			{ "name": "risk", "type": "choice", "choices": ["low", "high"] },
+		]);
+		let expected: Vec<ExpectedValue> = serde_json::from_value(expected).unwrap();
+		let says = |values: Option<Value>| {
+			misses(&expected, values.as_ref().and_then(Value::as_object))
+				.map(|why| why.split(". ").next().unwrap().to_owned())
+		};
+		let begin = "The `values` do not fit the `expected_values` of the work item: ";
+		assert_eq!(says(None), Some(format!("{begin}`amount` is required")));
+		let both = format!("{begin}`amount` must be a number, `risk` must be one of the `choices`");
+		assert_eq!(says(Some(json!({ "amount": "1", "risk": "none" }))), Some(both));
+		assert_eq!(says(Some(json!({ "amount": 1, "risk": null, "more": [] }))), None);
 	}
 
 	#[test]

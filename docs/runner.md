@@ -100,7 +100,7 @@ guild-runner --check
 3. Stop the old one with `SIGTERM` or Ctrl-C, and wait until it has ended. It commits what its agents have so far and gives their work back.
 4. Start the new one with the same settings file, as the same user. Leave the file and the runner's `folder` where they are, because open work belongs to that place.
 
-To go back, do the same with the older program.
+To go back, do the same with the older program. A runner before `1.0.0-draft.8` cannot return values. So work in the queue that [requires one](../spec/coordination.md#work-that-requires-a-value) then goes back for routing.
 
 ## Settings
 
@@ -219,15 +219,19 @@ An agent also gets questions, reviews and choices of a worker that others put to
 
 ### Get values that a program can read
 
-An agent ends its work with a summary, which is text for people. If a product must read something out of the result, ask the agent for named values too. The agent then gives them to its `finish` tool, and the product reads them [from the result](products-for-people.md#read-values-from-a-result).
+An agent ends its work with a summary, which is text for people. If a product must read something out of the result, give the work item [`expected_values`](products-for-people.md#read-values-from-a-result). The agent sees that list and gives the values to its `finish` tool. If a required one is missing or has the wrong type, the agent hears which one, and its run goes on.
 
-Say which names you expect in the goal, in the acceptance criteria or in the agent's `instructions`. Say also what each one means and what the agent gives when it does not know. For example:
+The runner registers each agent as one that returns values, so Guild gives it such work. A Guild before `1.0.0-draft.8` does not know that. The runner then writes so in its log, and its agents get all other work as before. Once Guild is updated, the runner says it again when it connects.
+
+**Require a value only if the result is useless without it.** The runner tells the agent never to make one up. An agent that cannot find a required value asks somebody or gives up, and then the work waits or starts again.
+
+An agent can set such a list too, when it gives a part of its work away.
+
+You can also ask for values in words, in the goal, in the acceptance criteria or in the agent's `instructions`. Say what each one means and what the agent gives when it does not know. For example:
 
 > Finish with the values `signups`, the number of sign-ups that you verified today, and `channel`, either `email` or `chat`. Give `null` for a value that you cannot find out.
 
-**Do not leave out that last sentence.** An agent that cannot find a value otherwise decides by itself what to do. It can ask a person and wait for the answer, or give up, and then the work waits or starts again.
-
-The tool tells the agent to give values only if somebody asked for them. The runner checks no names, so an agent can still forget one. **A missing name means unknown**, and so does `null`. The runner refuses values that are not a JSON object, that have more than 63 KiB or that have more than 32 levels. The agent hears why and can correct them, and its run goes on.
+Nobody checks values that were asked for in words, so an agent can forget one. **A missing name means unknown**, and so does `null`. The runner refuses values that are not a JSON object, that have more than 63 KiB or that have more than 32 levels. The agent hears why and can correct them.
 
 ### What the runner sends
 

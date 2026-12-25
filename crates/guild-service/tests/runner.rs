@@ -32,6 +32,7 @@ use guild_client::contract::{
 	operation::EventQuery,
 	org::{CreateWorkspace, Lifecycle, Owner, StopWorkspace, UpdateWorkspace},
 	runtime::{Acknowledge, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, Scope, UpdateRuntime},
+	values::EXPECTED_VALUES,
 	work::*,
 };
 use serde_json::{Value, json};
@@ -552,6 +553,135 @@ async fn values_arrive_beside_the_branch_or_go_back_to_the_agent() -> Outcome {
 	setup.clean().await
 }
 
+/// The agent sees the list and hears what is missing, before its turn ends or after it. Its run goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_requires_values_gets_them_from_the_agent() -> Outcome {
+	let setup = Setup::new().await?;
+	let (person, id) = (&setup.office.person, &setup.office.workspace.id);
+	until("the runner says what its agents support", 20, async || {
+		let agents = person.list_agents(id, &Default::default()).await?.items;
+		Ok(agents.iter().all(|agent| agent.supports == [EXPECTED_VALUES]).then_some(()))
+	})
+	.await?;
+	let list = json!([
+		{ "name": "amount", "type": "number", "required": true, "description": "In euros" },
+		{ "name": "risk", "type": "choice", "choices": ["low", "high"] },
+	]);
+	let give = async |agent: usize, goal: Value| -> Outcome<WorkItem> {
+		let expected_values = serde_json::from_value(list.clone())?;
+		let task = CreateWorkItem { goal: goal.to_string(), expected_values, ..setup.office.task(agent) };
+		Ok(person.create_work_item(id, &task, &random()).await?)
+	};
+	let finish = |values: Value| json!(["tool", "finish", { "summary": "Counted", "values": values }]);
+	let good = json!({ "amount": 12.5, "risk": "low" });
+	let heard = json!(["write", "heard.txt", "$finish"]);
+	let hears = json!([
+		["write", "work.json", "$work"],
+		["tool", "finish", { "summary": "Counted" }],
+		heard,
+		finish(json!({ "amount": "12", "risk": "none" })),
+		heard,
+		finish(good.clone()),
+	]);
+	// It only says something, and Guild refuses that as a result.
+	let silent = json!([["last", "Counted"], ["end"], finish(good.clone())]);
+	for agent in [0, 1] {
+		let (hears, silent) = (give(agent, hears.clone()).await?, give(agent, silent.clone()).await?);
+		for item in [&hears, &silent] {
+			let done = setup.reach(&item.id, Status::Completed, 40).await?;
+			assert_eq!((values(&done), setup.runs(&item.id).await?.len()), (good.clone(), 1));
+		}
+		let done = setup.read(&hears.id).await?;
+		let shown: Value = serde_json::from_str(&setup.committed(&done, "work.json"))?;
+		assert_eq!(
+			(&shown["expected_values"][0]["name"], &shown["expected_values"][0]["required"]),
+			(&json!("amount"), &json!(true))
+		);
+		let said = setup.committed(&done, "heard.txt");
+		assert!(said.contains("`amount` is required"), "{said}");
+		assert!(said.contains("`amount` must be a number, `risk` must be one of the `choices`"), "{said}");
+		assert_eq!(said.matches("refused: ").count(), 2, "{said}");
+	}
+
+	// The list changes while the agent works. The new one counts.
+	let paid = json!({ "paid": true });
+	let changed = json!([["write", "ready.txt", "x"], ["wait_for_file", "go"], finish(paid.clone())]);
+	let changed = give(0, changed).await?;
+	let ready = setup.wait_for_file(&changed.id, "ready.txt").await?;
+	let expected = serde_json::from_value(json!([{ "name": "paid", "type": "boolean", "required": true }]))?;
+	let wanted = UpdateWorkItem { expected_values: Some(expected), ..Default::default() };
+	person.update_work_item(id, &changed.id, setup.read(&changed.id).await?.revision, &wanted, &random()).await?;
+	fs::write(ready.with_file_name("go"), "")?;
+	let done = setup.reach(&changed.id, Status::Completed, 40).await?;
+	assert_eq!((values(&done), setup.runs(&changed.id).await?.len()), (paid, 1));
+
+	// An agent asks another one for values.
+	let part = json!([["write", "part.json", "$work"], finish(json!({ "amount": 7 }))]);
+	let second = setup.office.agents[1].id.to_string();
+	let expected = [json!({ "name": "amount", "type": "number", "required": true })];
+	let part = json!({ "title": "Count", "goal": part.to_string(), "to": second, "expected_values": expected });
+	let goal = json!({
+		"first": [["tool", "directory", {}], ["write", "all.json", "$directory"], ["tool", "give_work", part], ["tool", "wait", { "for": "children" }]],
+		"again": [["last", "All counted"]],
+	});
+	let item = setup.give(0, goal).await?;
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
+	let all: Value = serde_json::from_str(&setup.committed(&done, "all.json"))?;
+	assert_eq!(all["agents"][0]["returns_values"], true);
+	let query = WorkItemQuery { parent_id: Some(item.id.clone()), ..Default::default() };
+	let part = person.list_work_items(id, &query).await?.items.remove(0);
+	assert_eq!(
+		(json!(part.expected_values)[0]["required"].clone(), values(&part)),
+		(json!(true), json!({ "amount": 7 }))
+	);
+	setup.clean().await
+}
+
+/// The runner is updated before Guild is. Its agents work as before, and return values as soon as Guild knows of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guild_that_is_older_registers_the_agents_too() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	*busy.unknown.lock().unwrap() = Some(0);
+	let line = Line::to(port.parse()?).await?;
+	let (direct, port) = (setup.line.port.to_string(), line.port.to_string());
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	let item = setup.give(0, json!([["last", "As before"]])).await?;
+	setup.ends_in_one_run(&item.id, "As before").await?;
+	let supports = async || -> Outcome<Vec<usize>> {
+		let agents = setup.office.person.list_agents(&setup.office.workspace.id, &Default::default()).await?.items;
+		Ok(agents.iter().map(|agent| agent.supports.len()).collect())
+	};
+	assert_eq!(supports().await?, [0, 0]);
+	assert!(busy.supports.lock().unwrap().iter().any(|said| !said.is_empty()), "it says it first");
+
+	*busy.unknown.lock().unwrap() = None;
+	for round in [1, 2] {
+		let before = busy.streams().len();
+		line.set(false);
+		seconds(1).await;
+		line.set(true);
+		until("a new stream", 60, async || Ok((busy.streams().len() > before).then_some(()))).await?;
+		until("Guild knows it", 30, async || Ok((supports().await? == [1, 1]).then_some(()))).await?;
+		if round == 1 {
+			// An old replica beside the new one changes the agents and drops what it does not know.
+			for n in [0, 1] {
+				let agent = json!({
+					"name": format!("worker {n}"), "owner": { "type": "person", "id": "alice" }, "max_concurrent_runs": 2,
+				});
+				let (id, runtime) = (&setup.office.workspace.id, &setup.office.runtime_id);
+				let agent = serde_json::from_value(agent)?;
+				setup.office.runtime.put_agent(id, runtime, &format!("w{n}"), &agent).await?;
+			}
+			assert_eq!(supports().await?, [0, 0]);
+		}
+	}
+	let item = setup.give(1, json!([["last", "Still there"]])).await?;
+	setup.ends_in_one_run(&item.id, "Still there").await?;
+	setup.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn agents_reach_each_other_while_they_work() -> Outcome {
 	let setup = Setup::new().await?;
@@ -609,6 +739,8 @@ struct Busy {
 	reads: Arc<Mutex<Vec<String>>>,
 	/// Set for a Guild that is older. How often it was asked to confirm a stream, which it does not know.
 	unknown: Arc<Mutex<Option<usize>>>,
+	/// What the runner says that its agents support, each time that it registers one.
+	supports: Arc<Mutex<Vec<Vec<String>>>>,
 	trouble: Arc<Mutex<Trouble>>,
 }
 
@@ -674,6 +806,23 @@ impl Busy {
 						"request_id": "test",
 					});
 					return (StatusCode::BAD_REQUEST, axum::Json(problem)).into_response();
+				}
+				if parts.method == Method::PUT && parts.uri.path().contains("/agents/") {
+					let agent: PutAgent = serde_json::from_slice(&body).unwrap();
+					let new = !agent.supports.is_empty();
+					seen.supports.lock().unwrap().push(agent.supports);
+					if new && seen.unknown.lock().unwrap().is_some() {
+						let problem = json!({
+							"type": "https://spec.chrono-ai.fun/coordination/v1/errors#invalid_request",
+							"title": "The body, a parameter or a header is malformed or out of range",
+							"status": 400,
+							"detail": "/supports: is not a field of this request",
+							"code": "invalid_request",
+							"request_id": "test",
+							"errors": [{ "field": "/supports", "message": "is not a field of this request" }],
+						});
+						return (StatusCode::BAD_REQUEST, axum::Json(problem)).into_response();
+					}
 				}
 				if parts.uri.path().ends_with("/events/confirm")
 					&& let Some(times) = &mut *seen.unknown.lock().unwrap()

@@ -126,7 +126,8 @@ pub async fn work(
 ) -> Result<(), Failure> {
 	let (id, item_id) = (run.held.workspace_id.clone(), run.work_item.clone());
 	let task = Task::Work(run.held.clone());
-	let desk = Desk::new(&machine.folder, run.agent.clone(), id.clone(), Some(item_id.clone()), task);
+	let expected = run.briefing.as_ref().map_or_else(Vec::new, |briefing| briefing.work_item.expected_values.clone());
+	let desk = Desk::new(&machine.folder, run.agent.clone(), id.clone(), Some(item_id.clone()), task, expected);
 	let lease = Lease::keep(machine, &run, desk.clone(), agent.shown_model(), claimed, ended.clone());
 	lease.say(|said| said.usage = run.used);
 	let path = machine.folder.work(&item_id, agent.repository.as_deref());

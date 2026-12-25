@@ -51,8 +51,14 @@ pub async fn answer(
 	let name = asked.work_item_id.as_ref().map_or(ask.as_str(), |on| on.as_str());
 	let worktree = Worktree::new(machine.folder.look(ask), agent.repository.as_deref(), name);
 	worktree.look(&agent.base).await?;
-	let desk =
-		Desk::new(&machine.folder, id.clone(), workspace.clone(), asked.work_item_id.clone(), Task::Answer(kind));
+	let desk = Desk::new(
+		&machine.folder,
+		id.clone(),
+		workspace.clone(),
+		asked.work_item_id.clone(),
+		Task::Answer(kind),
+		vec![],
+	);
 	let voice = Voice::new();
 	let tools = machine.tools.open(desk.clone());
 	let looks = Agent { access: Access::Read, arguments: vec![], ..agent.clone() };

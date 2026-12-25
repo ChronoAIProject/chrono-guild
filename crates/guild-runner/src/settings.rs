@@ -8,6 +8,7 @@ use std::{
 use guild_client::contract::{
 	ids::{RuntimeId, WorkspaceId},
 	runtime::{AgentAccess, NewAgentOwner, PutAgent},
+	values::EXPECTED_VALUES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -200,7 +201,7 @@ impl Agent {
 			state: None,
 			max_concurrent_runs: Some(self.at_once),
 			capabilities: vec![],
-			supports: vec![],
+			supports: vec![EXPECTED_VALUES.into()],
 			skills: vec![],
 			resources: vec![],
 			extensions: Default::default(),

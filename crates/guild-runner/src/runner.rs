@@ -2,7 +2,10 @@
 
 use std::{
 	collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
-	sync::{Arc, Mutex},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicU8, Ordering},
+	},
 	time::{Duration, SystemTime},
 };
 
@@ -17,7 +20,7 @@ use guild_client::{
 		lifecycle::Status,
 		org::Workspace,
 		request::Received,
-		runtime::Acknowledge,
+		runtime::{Acknowledge, PutAgent},
 		work::*,
 	},
 };
@@ -71,6 +74,8 @@ pub struct Runner {
 	tasks: Mutex<JoinSet<()>>,
 	/// Runs of an earlier process whose agents are not registered yet.
 	earlier: Mutex<Vec<state::Run>>,
+	/// How often to say again what the agents support, because Guild was too old to know it.
+	unsaid: AtomicU8,
 }
 
 pub async fn run(settings: Settings, guild: Arc<Guild>, stopping: watch::Receiver<bool>) -> Result<(), Failure> {
@@ -112,6 +117,7 @@ pub async fn run(settings: Settings, guild: Arc<Guild>, stopping: watch::Receive
 		answering: Semaphore::new(ANSWERS_AT_ONCE),
 		tasks: Mutex::default(),
 		earlier: Mutex::new(runs),
+		unsaid: AtomicU8::new(0),
 	});
 	let sender = runner.clone();
 	let ended = tokio::select! {
@@ -159,6 +165,12 @@ async fn end_all(folder: &Folder) -> Result<(), Failure> {
 		folder.done_process(&mark)?;
 	}
 	Ok(())
+}
+
+/// Whether Guild does not know the field yet.
+fn is_older(error: &Failure) -> bool {
+	matches!(error.downcast_ref(), Some(guild_client::Error::Refused(refusal))
+		if refusal.problem.errors.iter().any(|error| error.field == "/supports"))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -239,8 +251,19 @@ impl Runner {
 	async fn register(&self) -> usize {
 		let Place { runtime, agents } = &self.machine.place;
 		for (n, (agent, at)) in self.machine.settings.agents.iter().zip(agents).enumerate() {
-			let put = |c: Client| async move { c.put_agent(&at.workspace, runtime, &agent.id, &at.agent).await };
-			match self.machine.guild.settle(Duration::from_secs(5), put).await {
+			let put = async |said: &PutAgent| {
+				let put = |c: Client| async move { c.put_agent(&at.workspace, runtime, &agent.id, said).await };
+				self.machine.guild.settle(Duration::from_secs(5), put).await
+			};
+			let mut known = put(&at.agent).await;
+			if known.as_ref().is_err_and(is_older) {
+				tracing::info!(
+					"this Guild is older than the runner, and gives its agents no work that requires a value"
+				);
+				self.unsaid.store(2, Ordering::Relaxed);
+				known = put(&PutAgent { supports: vec![], ..at.agent.clone() }).await;
+			}
+			match known {
 				Ok(known) => {
 					tracing::info!(agent = %known.id, name = agent.name, "registered");
 					lock(&self.agents).insert(known.id, n);
@@ -256,6 +279,15 @@ impl Runner {
 		let stream = self.machine.guild.client().await?.stream_runtime_events(runtime).await?;
 		let id = stream.stream_id().cloned().ok_or("the stream has no id")?;
 		tracing::info!("connected");
+		// A Guild that was too old is perhaps updated now. An old replica beside the new one can still drop what it
+		// does not know, so the agents say it twice.
+		if self.unsaid.load(Ordering::Relaxed) > 0 {
+			self.unsaid.fetch_sub(1, Ordering::Relaxed);
+			let runner = self.clone();
+			self.spawn(async move {
+				runner.register().await;
+			});
+		}
 		// Offers can have been lost while nobody listened.
 		self.look();
 		let (through, stored) = mpsc::unbounded_channel();
