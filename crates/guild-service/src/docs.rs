@@ -756,6 +756,22 @@ impl ConnectionDoc {
 	fn may_push(&self) -> bool {
 		self.may_deliver() && !self.streams
 	}
+
+	pub fn may_work(&self) -> bool {
+		self.connected && self.connection.scopes.contains(&Scope::WorkPerform)
+	}
+
+	/// For how long Guild has not reached the runtime. Zero if nothing says so. A push needs something to send, so
+	/// only failed ones count.
+	pub fn silent_ms(&self, now: i64) -> i64 {
+		let Connection { delivery_state, last_seen_at, created_at, .. } = &self.connection;
+		let since = match delivery_state {
+			DeliveryState::Suspended => return i64::MAX,
+			_ if self.streams => Some(last_seen_at.unwrap_or(*created_at).0.as_millisecond()),
+			_ => self.failing_since_ms,
+		};
+		since.map_or(0, |since| now - since)
+	}
 }
 
 impl RuntimeDoc {

@@ -173,7 +173,7 @@ impl Cx<'_> {
 	/// Whether the agent's runtime may still act for it here.
 	pub async fn can_work(&mut self, agent: &Agent) -> Result<bool, Fault> {
 		let doc: Option<ConnectionDoc> = self.tx.get(&within(&self.workspace_id(), &agent.runtime_id)).await?;
-		Ok(doc.is_some_and(|d| d.connected && d.connection.scopes.contains(&Scope::WorkPerform)))
+		Ok(doc.is_some_and(|doc| doc.may_work()))
 	}
 }
 
@@ -982,6 +982,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		extensions: wanted.extensions,
 		created_at: old.as_ref().map_or(cx.time(), |d| d.agent.created_at),
 		updated_at: old.as_ref().map_or(cx.time(), |d| d.agent.updated_at),
+		last_seen_at: None,
 		may_start: None,
 	};
 	let workspace_id = cx.workspace_id();
@@ -1045,10 +1046,12 @@ pub async fn list_agents(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	while let Some(AgentDoc { agent, .. }) = pages.next(cx).await? {
 		agents.push(agent);
 	}
-	let marks = cx.may_start_each(&who, &agents, work.as_ref()).await?;
+	let connections = cx.connections_of(&agents).await?;
+	let marks = cx.may_start_each(&who, &agents, &connections, work.as_ref()).await?;
 	for (mut agent, may_start) in agents.into_iter().zip(marks) {
 		hide_resources(&who, &mut agent);
-		pages.add(Agent { may_start, ..agent });
+		let last_seen_at = connections.get(&agent.runtime_id).and_then(|doc| doc.connection.last_seen_at);
+		pages.add(Agent { last_seen_at, may_start, ..agent });
 	}
 	pages.reply(cx)
 }

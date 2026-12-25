@@ -12621,7 +12621,18 @@
           },
           "connected": {
             "type": "boolean",
-            "description": "Whether its runtime is connected to the workspace."
+            "description": "Whether its runtime is connected to the workspace. This is a permission, and does not mean that the\nruntime is running. `last_seen_at` and the obstacle `offline` tell about that."
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a stream of its runtime was last seen open, or a push to it last succeeded. Absent if the runtime is\nnot connected or was never reached. A runtime with `push` delivery gets nothing while nothing happens, so\nan old time alone does not mean that it is away."
           },
           "department_ids": {
             "type": "array",
@@ -12779,7 +12790,7 @@
             "items": {
               "$ref": "#/components/schemas/StartObstacle"
             },
-            "description": "All that is in the way. Empty if the agent can begin as soon as it has room. With `paused` or\n`disconnected` alone, Guild accepts the agent and the work waits for it."
+            "description": "All that is in the way. Empty if the agent can begin as soon as it has room, as far as Guild knows. With\nonly `paused`, `disconnected` or `offline`, Guild accepts the agent and the work waits for it."
           }
         },
         "required": [
@@ -12824,6 +12835,11 @@
             "type": "string",
             "const": "disconnected",
             "description": "Its runtime is not connected, or the connection lacks the scope `work_perform`."
+          },
+          {
+            "type": "string",
+            "const": "offline",
+            "description": "Its runtime is connected, but Guild has not reached it for 3 minutes or longer. No stream of it was open,\nor every push to it failed. Guild says so only if it is sure. So it does not say it soon after an outage\nof its own, nor of a runtime with `push` delivery that there was nothing to send to, nor of an agent that\nsigns in with a key of its own."
           }
         ]
       },
@@ -14472,6 +14488,17 @@
           },
           "updated_at": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a stream of its runtime was last seen open, or a push to it last succeeded. Only in `listAgents`,\nand absent if the runtime is not connected or was never reached. A runtime with `push` delivery gets\nnothing while nothing happens, so an old time alone does not mean that it is away."
           },
           "may_start": {
             "anyOf": [

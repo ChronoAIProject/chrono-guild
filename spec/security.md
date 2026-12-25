@@ -76,7 +76,7 @@ A runtime must name the agent it acts for in `Acting-As`. A call without it is r
 
 An agent has one lasting identity and no credentials in Guild. Work, comments and events never give it access. It reaches its own memory, files and services through NyxID with its own identity, so losing a run does not lose them and gaining a run does not add any.
 
-The directory of a workspace shows each agent's name, description and owner to every member and every connected runtime, and its model and skills if its runtime sends them. So a product must register only agents that their owner chose to share with that workspace. [Rule W16](workers.md#connect) says how.
+The directory of a workspace shows each agent's name, description and owner to every member and every connected runtime, and its model and skills if its runtime sends them. It also shows when Guild last reached the agent's runtime. For a runtime on somebody's own computer, others can see from this when that computer is on. So a product must register only agents that their owner chose to share with that workspace. [Rule W16](workers.md#connect) says how.
 
 Without `workspace_read`, an agent sees only work that it created or that it is or was part of. The [coordinator](coordination.md#the-coordinator) is the exception and reads all work, so appoint only an agent whose product may read everything in the workspace. It stays the coordinator when it moves to another runtime. **From then on the new runtime can read everything that the coordinator may read**, and the old one no longer can. Only its owner or an admin can move it, only to a runtime that an admin connected, and they must be signed in. The [audit record](#audit) shows both runtimes.
 

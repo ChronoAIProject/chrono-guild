@@ -127,9 +127,9 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 	if settings.sample || settings.push_to.is_some() {
 		tokio::spawn(async move {
 			match sample::create(&url, settings.push_to).await {
-				Ok((settings, runs)) => {
+				Ok((settings, company)) => {
 					println!("{settings}");
-					sample::keep(runs).await;
+					sample::keep(company).await;
 				}
 				Err(error) => eprintln!("the sample was not created: {error}"),
 			}

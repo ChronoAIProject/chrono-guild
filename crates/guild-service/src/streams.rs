@@ -123,7 +123,6 @@ struct Stream {
 	lines: BTreeMap<String, Line>,
 	/// When the caller was last known to be who they say, and this stream the current one.
 	checked: Option<Instant>,
-	seen: Option<Instant>,
 	out: mpsc::Sender<Bytes>,
 }
 
@@ -155,7 +154,7 @@ pub fn start(app: Shared, call: Call, opening: Opening, place: Place) -> Body {
 		let mut draining = app.draining.subscribe();
 		let closed = out.clone();
 		let mut stream =
-			Stream { bell: Arc::default(), lines: BTreeMap::new(), checked: None, seen: None, app, call, opening, out };
+			Stream { bell: Arc::default(), lines: BTreeMap::new(), checked: None, app, call, opening, out };
 		let why = tokio::select! {
 			ended = stream.follow() => match ended {
 				Ok(()) => "complete",
@@ -324,7 +323,6 @@ impl Stream {
 			crate::board::still_signed_in(&self.app, session).await?;
 		}
 		if let Opening::Runtime { id, stream_id } = &self.opening {
-			let due = self.seen.is_none_or(|at| at.elapsed() > SEEN);
 			let connections = in_time(async {
 				let mut cx = Cx::begin(&self.app, Some(&self.call)).await?;
 				cx.own_runtime(id).await?;
@@ -334,17 +332,18 @@ impl Stream {
 				}
 				let mut connections: Vec<ConnectionDoc> =
 					cx.tx.find(Query::default().is("stream", id.as_str())).await?;
-				for doc in connections.iter_mut().filter(|_| due) {
-					doc.connection.last_seen_at = Some(cx.time());
-					cx.tx.put(doc).await?;
+				let now = cx.time();
+				for doc in &mut connections {
+					// Each has its own time, because one may be connected again while the stream is open.
+					if doc.connection.last_seen_at.is_none_or(|at| at.0 + SEEN <= now.0) {
+						doc.connection.last_seen_at = Some(now);
+						cx.tx.put(doc).await?;
+					}
 				}
 				cx.commit().await?;
 				Ok(connections)
 			})
 			.await?;
-			if due {
-				self.seen = Some(started);
-			}
 			for doc in connections {
 				self.add(doc.connection.workspace_id.to_string(), doc.connection.acknowledged.get());
 			}

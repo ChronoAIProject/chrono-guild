@@ -442,6 +442,136 @@ async fn who_may_be_started_is_told_as_it_is_decided() -> Outcome {
 	guild.clean().await
 }
 
+type HeardOf = (Vec<StartObstacle>, Option<Timestamp>);
+
+/// What the list says about the only agent.
+async fn listed(office: &Office) -> Outcome<HeardOf> {
+	let told = AgentQuery { may_start_for: Some(StartFor::New), ..all() };
+	let agent = office.person.list_agents(&office.workspace.id, &told).await?.items.swap_remove(0);
+	Ok((agent.may_start.ok_or("it does not say")?.obstacles, agent.last_seen_at))
+}
+
+/// The same, after a look at whether the team says it too.
+async fn heard_of(office: &Office) -> Outcome<HeardOf> {
+	let told = AgentQuery { may_start_for: Some(StartFor::New), ..all() };
+	let agent = office.person.get_team(&office.workspace.id, &told).await?.agents.swap_remove(0);
+	let may = agent.may_start.ok_or("it does not say")?;
+	assert!(may.allowed && agent.connected, "{may:?}");
+	let listed = listed(office).await?;
+	assert_eq!((&may.obstacles, agent.last_seen_at), (&listed.0, listed.1));
+	Ok(listed)
+}
+
+fn before(seconds: i64) -> jiff::Timestamp {
+	jiff::Timestamp::now() - jiff::SignedDuration::from_secs(seconds)
+}
+
+const OFFLINE: [StartObstacle; 1] = [StartObstacle::Offline];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_is_offline_when_nobody_opens_the_stream_of_its_runtime() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
+	let key = format!("{}/{}", office.workspace.id, office.runtime_id);
+	let set = async |field: &str, seconds| {
+		guild.edit("connections", &key, |doc| doc["connection"][field] = before(seconds).to_string().into()).await
+	};
+	assert_eq!(heard_of(&office).await?, (vec![], None), "it has just been connected");
+	set("created_at", 150).await?;
+	assert_eq!(heard_of(&office).await?.0, []);
+	set("created_at", 200).await?;
+	assert_eq!(heard_of(&office).await?, (OFFLINE.to_vec(), None));
+	let item = office.assign(0).await?;
+	assert_eq!(item.status, Status::Queued, "the work waits");
+
+	let stream = office.runtime.stream_runtime_events(&office.runtime_id).await?;
+	let back = async || Ok(Some(listed(&office).await?).filter(|(obstacles, _)| obstacles.is_empty()));
+	until("the runtime is back", 10, back).await?;
+	let (_, seen) = heard_of(&office).await?;
+	assert!(seen.is_some_and(|at| at.0 > before(20)), "{seen:?}");
+
+	// Connected again while its stream is open, it is not offline because of what was before.
+	set("last_seen_at", 400).await?;
+	assert_eq!(heard_of(&office).await?.0, OFFLINE);
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
+	office.person.put_connection(&office.workspace.id, &office.runtime_id, &scopes).await?;
+	until("the open stream is noticed", 10, back).await?;
+	drop(stream);
+
+	// A stream that has just closed may only be on its way to another replica.
+	set("last_seen_at", 150).await?;
+	assert_eq!(heard_of(&office).await?.0, []);
+	set("last_seen_at", 200).await?;
+	assert_eq!(heard_of(&office).await?.0, OFFLINE);
+	// Nobody could be heard during an outage, and after it they need time to come back.
+	let outage = async |ended: i64| {
+		let latest = serde_json::json!({ "id": "test", "from_ms": 1, "to_ms": before(ended).as_millisecond() });
+		guild.edit("outages", "all", |doc| doc["outages"]["latest"] = latest).await
+	};
+	outage(150).await?;
+	assert_eq!(heard_of(&office).await?.0, []);
+	outage(200).await?;
+	assert_eq!(heard_of(&office).await?.0, OFFLINE);
+
+	// An agent with its own key follows its work without the runtime.
+	let agent = format!("{}/{}", office.workspace.id, office.agents[0].id);
+	let keys = async |ids: &[&str]| guild.edit("agents", &agent, |doc| doc["agent"]["key_ids"] = ids.into()).await;
+	keys(&["key"]).await?;
+	assert_eq!(heard_of(&office).await?.0, []);
+	keys(&[]).await?;
+	assert_eq!(heard_of(&office).await?.0, OFFLINE);
+
+	office.person.remove_connection(&office.workspace.id, &office.runtime_id).await?;
+	assert_eq!(listed(&office).await?, (vec![StartObstacle::Archived, StartObstacle::Disconnected], None));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_is_offline_when_pushes_to_its_runtime_keep_failing() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let receiver = Receiver::start().await?;
+	let office = Office::open(&guild, &receiver, 1, 9).await?;
+	let (id, runtime) = (&office.workspace.id, &office.runtime_id);
+	let key = format!("{id}/{runtime}");
+	let quiet = async || {
+		let connection = office.person.list_connections(id, &PageQuery::default()).await?.items.swap_remove(0);
+		let newest = office.person.get_team(id, &all()).await?.as_of;
+		Ok((connection.acknowledged == newest).then_some(connection.delivery_state))
+	};
+	assert_eq!(until("all is delivered", 15, quiet).await?, DeliveryState::Healthy);
+	// Nothing was sent to it since yesterday.
+	let yesterday = before(86_400);
+	guild.edit("connections", &key, |doc| doc["connection"]["last_seen_at"] = yesterday.to_string().into()).await?;
+	assert_eq!(heard_of(&office).await?, (vec![], Some(Timestamp(yesterday))));
+
+	receiver.accepts.store(false, std::sync::atomic::Ordering::Relaxed);
+	office.assign(0).await?;
+	let state = async || {
+		Outcome::Ok(
+			office.person.list_connections(id, &PageQuery::default()).await?.items.swap_remove(0).delivery_state,
+		)
+	};
+	let fails = async |wanted| until("it fails", 30, async || Ok((state().await? == wanted).then_some(()))).await;
+	fails(DeliveryState::Retrying).await?;
+	assert_eq!(heard_of(&office).await?.0, []);
+	let since = async |ms: i64| guild.edit("connections", &key, |doc| doc["failing_since_ms"] = ms.into()).await;
+	since(before(150).as_millisecond()).await?;
+	assert_eq!(heard_of(&office).await?.0, []);
+	since(before(200).as_millisecond()).await?;
+	assert_eq!(heard_of(&office).await?.0, OFFLINE);
+	since(1).await?;
+	fails(DeliveryState::Suspended).await?;
+	assert_eq!(heard_of(&office).await?.0, OFFLINE);
+
+	receiver.accepts.store(true, std::sync::atomic::Ordering::Relaxed);
+	office.person.resume_connection(id, runtime, &random()).await?;
+	assert_eq!(until("all is delivered", 15, quiet).await?, DeliveryState::Healthy);
+	let (obstacles, seen) = heard_of(&office).await?;
+	assert!(obstacles.is_empty() && seen.is_some_and(|at| at.0 > before(60)), "{obstacles:?} {seen:?}");
+	guild.clean().await
+}
+
 fn all() -> AgentQuery {
 	AgentQuery { limit: Some(200), ..Default::default() }
 }

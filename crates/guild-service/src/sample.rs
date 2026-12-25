@@ -15,9 +15,16 @@ fn body<T: DeserializeOwned>(value: Value) -> Result<T, Error> {
 	serde_json::from_value(value).map_err(|error| Error::Request(error.to_string()))
 }
 
-/// Creates it over HTTP, as a product would. Returns what the product needs to know, and the runs that
-/// someone must keep alive.
-pub async fn create(url: &str, push_to: Option<String>) -> Result<(String, Vec<(Client, Held)>), Error> {
+/// Agents that no program runs.
+pub struct Company {
+	team: Client,
+	runtime: RuntimeId,
+	runs: Vec<(Client, Held)>,
+}
+
+/// Creates it over HTTP, as a product would. Returns what the product needs to know, and the company that
+/// someone must keep at work.
+pub async fn create(url: &str, push_to: Option<String>) -> Result<(String, Company), Error> {
 	let sign_in = |token: &str| Client::new(reqwest::Client::new(), url, Some(Credential::Bearer(token.into())));
 	let person = sign_in("dev-person-sample");
 	let runtime = sign_in("dev-service-sample");
@@ -59,19 +66,19 @@ pub async fn create(url: &str, push_to: Option<String>) -> Result<(String, Vec<(
 	}))?;
 	let item = person.create_work_item(&workspace.id, &task, "sample-work-item").await?;
 	let secret = made.signing_secret.map(|s| s.secret).unwrap_or_default();
-	let runs = company(&person, &sign_in("dev-service-sample-team"), &workspace.id).await?;
+	let company = company(&person, sign_in("dev-service-sample-team"), &workspace.id).await?;
 	let settings = format!(
 		"\nGUILD_URL={url}\nGUILD_PERSON_TOKEN=dev-person-sample\nGUILD_RUNTIME_TOKEN=dev-service-sample\n\
 		GUILD_SIGNING_SECRET={secret}\nGUILD_WORKSPACE_ID={}\nGUILD_RUNTIME_ID={}\nGUILD_AGENT_ID={}\n\
 		GUILD_WORK_ITEM_ID={}\n",
 		workspace.id, made.runtime.id, agent.id, item.id
 	);
-	Ok((settings, runs))
+	Ok((settings, company))
 }
 
 /// Departments of agents, and a goal on which they work: one part is done, one is in review, one goes on and
 /// has a question, and one waits for that.
-async fn company(person: &Client, team: &Client, id: &WorkspaceId) -> Result<Vec<(Client, Held)>, Error> {
+async fn company(person: &Client, team: Client, id: &WorkspaceId) -> Result<Company, Error> {
 	let wanted = json!({ "name": "Sample team", "principal": "sample-team", "delivery": { "type": "stream" } });
 	let runtime = person.create_runtime(&body(wanted)?, "sample-team").await?.runtime.id;
 	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
@@ -148,11 +155,23 @@ async fn company(person: &Client, team: &Client, id: &WorkspaceId) -> Result<Vec
 	let mut blocked = part(&engineering);
 	blocked["blocked_by"] = json!([form]);
 	give("Test the sign-up form", "Nobody gets stuck on a phone or a computer", &tester, blocked).await?;
-	Ok(vec![lead, build])
+	let runs = vec![lead, build];
+	Ok(Company { team, runtime, runs })
 }
 
-/// Work in the sample goes on until someone ends it, because no agent is there.
-pub async fn keep(mut runs: Vec<(Client, Held)>) {
+/// Its work goes on until someone ends it, and its agents are never offline.
+pub async fn keep(Company { team, runtime, runs }: Company) {
+	tokio::join!(keep_working(runs), async {
+		loop {
+			if let Ok(mut stream) = team.stream_runtime_events(&runtime).await {
+				while let Ok(Some(_)) = stream.next().await {}
+			}
+			tokio::time::sleep(Duration::from_secs(5)).await;
+		}
+	});
+}
+
+async fn keep_working(mut runs: Vec<(Client, Held)>) {
 	while !runs.is_empty() {
 		tokio::time::sleep(Duration::from_secs(60)).await;
 		let mut kept = vec![];

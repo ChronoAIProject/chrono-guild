@@ -62,8 +62,14 @@ pub struct TeamAgent {
 	pub state: AgentState,
 	/// Set by the agent's owner or a workspace admin. False stops new offers.
 	pub enabled: bool,
-	/// Whether its runtime is connected to the workspace.
+	/// Whether its runtime is connected to the workspace. This is a permission, and does not mean that the
+	/// runtime is running. `last_seen_at` and the obstacle `offline` tell about that.
 	pub connected: bool,
+	/// When a stream of its runtime was last seen open, or a push to it last succeeded. Absent if the runtime is
+	/// not connected or was never reached. A runtime with `push` delivery gets nothing while nothing happens, so
+	/// an old time alone does not mean that it is away.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_seen_at: Option<Timestamp>,
 	/// The departments it is in, 10 at most. `department_count` has all. Those that it leads are among them.
 	pub department_ids: Vec<DepartmentId>,
 	pub department_count: u32,

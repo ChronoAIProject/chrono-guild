@@ -76,6 +76,7 @@ checks! {
 	another_tenant_learns_nothing
 	disconnecting
 	events_over_a_stream
+	an_agent_is_seen_once_its_runtime_listens
 	a_person_follows_a_workspace
 	a_creator_hears_of_its_work
 	follow_ups_end
@@ -387,7 +388,9 @@ async fn agents_keep_their_id(kit: Arc<Kit>) -> Outcome {
 	let back = desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
 	ensure!(back.id == first.id, "an archived agent came back as another one");
 	ensure!(office.person().get_agent(id, &first.id).await? == back, "`getAgent` differs");
-	let all = office.person().list_agents(id, &AgentQuery::default()).await?.items;
+	let mut all = office.person().list_agents(id, &AgentQuery::default()).await?.items;
+	// Only the list has it.
+	all.iter_mut().for_each(|agent| agent.last_seen_at = None);
 	ensure!(all == [back], "`listAgents` does not hold exactly this agent");
 	Ok(())
 }
@@ -1085,6 +1088,41 @@ async fn events_over_a_stream(kit: Arc<Kit>) -> Outcome {
 	let again = read_to_offer(&mut replay, &item).await?;
 	ensure!(again.ends_with(&[events, news].concat()), "the replay differs from what came before");
 	Ok(())
+}
+
+async fn an_agent_is_seen_once_its_runtime_listens(kit: Arc<Kit>) -> Outcome {
+	let (person, client) = (&kit.person.1, &kit.runtime.1);
+	let id = &person.create_workspace(&kit.new_workspace(), &key()).await?.id;
+	let wanted = CreateRuntime {
+		name: "Conformance check".into(),
+		principal: Some(kit.runtime.0.subject.clone()),
+		visibility: None,
+		delivery: Delivery::Stream,
+	};
+	let runtime = &person.create_runtime(&wanted, &key()).await?.runtime.id;
+	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform];
+	person.put_connection(id, runtime, &PutConnection::new(scopes)).await?;
+	client.put_agent(id, runtime, "worker", &agent_named("worker", &kit.person.0)).await?;
+	let look = async || {
+		let new = AgentQuery { may_start_for: Some(StartFor::New), ..Default::default() };
+		let agent = person.get_team(id, &new).await?.agents.pop().context("the team has no agent")?;
+		let may = agent.may_start.context("`may_start` is missing")?;
+		ensure!(agent.connected && may.allowed && may.obstacles.is_empty(), "it says {may:?} about a new agent");
+		let listed = person.list_agents(id, &new).await?.items.pop().context("the list has no agent")?;
+		anyhow::Ok((agent.last_seen_at, listed.last_seen_at))
+	};
+	let before = look().await?;
+	ensure!(before == (None, None), "nobody has listened yet, and it was seen at {before:?}");
+	let stream = client.stream_runtime_events(runtime).await?;
+	let seen = async {
+		while !matches!(look().await?, (Some(team), Some(list)) if team == list) {
+			tokio::time::sleep(Duration::from_millis(500)).await;
+		}
+		Ok(())
+	};
+	let seen = tokio::time::timeout(Duration::from_secs(20), seen).await;
+	drop(stream);
+	seen.context("the stream was open for 20 seconds, and `last_seen_at` does not say so")?
 }
 
 async fn a_person_follows_a_workspace(kit: Arc<Kit>) -> Outcome {

@@ -13,7 +13,8 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 **For products that let someone choose an agent**
 
 - `listAgents` and `getTeam` take `may_start_for`, with the id of a work item or `new`. Each agent then has `may_start`, which says whether the caller may start it for this work and what is in the way. Guild decides an assignment in the same way, so a product needs no copy of the rules. Without `may_start_for`, nothing changes. An older Guild refuses it. [Coordination](spec/coordination.md#who-may-start-an-agent) says how to ask
-- **Rust only.** `Client::list_agents` and `Client::get_team` take an `AgentQuery` in place of a `PageQuery`. `Agent` and `TeamAgent` have the new field `may_start`
+- **You can say that an agent is offline.** The obstacle `offline` in `may_start` means that Guild has not reached the agent's runtime for 3 minutes or longer. Guild still accepts the agent, and the work waits for it. In `listAgents` and `getTeam`, `last_seen_at` says when Guild last reached it. Everyone who can list the agents can read it, as in `listConnections` before. `connected` is as it was and only says that the workspace lets the runtime in. [Products for people](docs/products-for-people.md#offer-only-agents-that-can-be-chosen) says how to show it
+- **Rust only.** `Client::list_agents` and `Client::get_team` take an `AgentQuery` in place of a `PageQuery`. `Agent` and `TeamAgent` have the new fields `may_start` and `last_seen_at`
 
 **For whoever runs Guild**
 

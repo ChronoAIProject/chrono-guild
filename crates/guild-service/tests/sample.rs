@@ -2,7 +2,7 @@
 
 mod support;
 
-use guild_client::contract::{ask::*, common::*, lifecycle::Status, org::*, work::*};
+use guild_client::contract::{ask::*, common::*, lifecycle::Status, org::*, runtime::*, work::*};
 use support::*;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -18,6 +18,13 @@ async fn the_sample_is_a_company_of_agents_at_work() -> Outcome {
 
 	let workspace = person.get_workspace(&id).await?;
 	assert!(workspace.coordinator.is_some());
+	// Someone listens for the company, and nobody yet for the agent that waits for the reader.
+	let listens = |agent: &Agent| agent.last_seen_at.is_some() != (agent.name == "Sample agent");
+	until("the company is there", 10, async || {
+		let agents = person.list_agents(&id, &AgentQuery::default()).await?.items;
+		Ok((agents.len() == 7 && agents.iter().all(listens)).then_some(()))
+	})
+	.await?;
 	let departments = person.list_departments(&id, &Default::default()).await?.items;
 	assert_eq!(departments.len(), 2);
 	for Department { name, leader, members, .. } in &departments {

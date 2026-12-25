@@ -67,7 +67,10 @@ Only a change of the agent itself does this. A person can stop being in a depart
 
 - Set `may_start_for` to the id of a work item, to give that work or a new part of it. Set it to `new` for work without a parent, with `originator_subject` in the same cases as in `createWorkItem`
 - The caller counts as whoever gives the work. Ask with the token or the `Acting-As` with which you assign it later
-- `allowed` says whether Guild accepts the agent. `obstacles` has all that is in the way. With only `paused` or `disconnected`, Guild accepts the agent and the work waits for it
+- `allowed` says whether Guild accepts the agent. `obstacles` has all that is in the way. With only `paused`, `disconnected` or `offline`, Guild accepts the agent and the work waits for it
+- `offline` means that the runtime is connected, but Guild has not reached it for 3 minutes or longer. With `stream` delivery, it had no stream open, so it counts as offline even if it claims work without one. With `push` delivery, every push failed or delivery is suspended. A short cut, or a Guild that restarts, does not count
+- **Guild says `offline` only if it is sure.** It says nothing during an outage of its own and for 3 minutes after one, nor about a runtime with `push` delivery while there is nothing to send. An agent that signs in with [its own key](workers.md#connect) follows its work without the runtime, so it never shows as offline
+- A computer that falls asleep or loses its network does not close its stream. Guild can take the stream for open for a long time then, so an agent without `offline` may still be away
 - It is the same decision as for an assignment, and it holds for now. The assignment itself still decides. It says nothing about the work item, for example whether the caller may change it or whether it is closed
 
 ### When nobody takes it

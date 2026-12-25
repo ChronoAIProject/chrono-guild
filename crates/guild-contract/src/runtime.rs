@@ -317,6 +317,11 @@ pub struct Agent {
 	pub extensions: Extensions,
 	pub created_at: Timestamp,
 	pub updated_at: Timestamp,
+	/// When a stream of its runtime was last seen open, or a push to it last succeeded. Only in `listAgents`,
+	/// and absent if the runtime is not connected or was never reached. A runtime with `push` delivery gets
+	/// nothing while nothing happens, so an old time alone does not mean that it is away.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_seen_at: Option<Timestamp>,
 	/// Only in `listAgents` with `may_start_for`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub may_start: Option<MayStart>,
@@ -386,8 +391,8 @@ pub struct AgentQuery {
 pub struct MayStart {
 	/// Whether Guild accepts the agent as the assignee.
 	pub allowed: bool,
-	/// All that is in the way. Empty if the agent can begin as soon as it has room. With `paused` or
-	/// `disconnected` alone, Guild accepts the agent and the work waits for it.
+	/// All that is in the way. Empty if the agent can begin as soon as it has room, as far as Guild knows. With
+	/// only `paused`, `disconnected` or `offline`, Guild accepts the agent and the work waits for it.
 	pub obstacles: Vec<StartObstacle>,
 }
 
@@ -409,6 +414,11 @@ pub enum StartObstacle {
 	Paused,
 	/// Its runtime is not connected, or the connection lacks the scope `work_perform`.
 	Disconnected,
+	/// Its runtime is connected, but Guild has not reached it for 3 minutes or longer. No stream of it was open,
+	/// or every push to it failed. Guild says so only if it is sure. So it does not say it soon after an outage
+	/// of its own, nor of a runtime with `push` delivery that there was nothing to send to, nor of an agent that
+	/// signs in with a key of its own.
+	Offline,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]
 	#[schemars(skip)]
@@ -418,7 +428,7 @@ pub enum StartObstacle {
 impl StartObstacle {
 	/// Whether Guild refuses the agent for it. With the others, the work waits.
 	pub fn refuses(self) -> bool {
-		!matches!(self, Self::Paused | Self::Disconnected)
+		!matches!(self, Self::Paused | Self::Disconnected | Self::Offline)
 	}
 }
 

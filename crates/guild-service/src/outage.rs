@@ -115,6 +115,12 @@ impl Seen {
 		self.outages.reached_ms.is_some() && self.outages.gap(self.now).is_none() && !self.outages.open()
 	}
 
+	/// How long ago the latest outage ended. Zero during one, and before it is recorded.
+	pub fn steady_ms(&self) -> i64 {
+		let ended = self.outages.latest.as_ref().and_then(|latest| latest.to_ms);
+		if self.steady() { ended.map_or(i64::MAX, |ended| self.now - ended) } else { 0 }
+	}
+
 	/// How long all outages up to now were. The difference of two such numbers is what lies between.
 	pub fn total_ms(&self) -> i64 {
 		self.outages.earlier_ms + self.outages.latest.as_ref().map_or(0, |latest| latest.length(self.now))
