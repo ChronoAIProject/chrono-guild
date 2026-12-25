@@ -609,6 +609,20 @@ struct Busy {
 	reads: Arc<Mutex<Vec<String>>>,
 	/// Set for a Guild that is older. How often it was asked to confirm a stream, which it does not know.
 	unknown: Arc<Mutex<Option<usize>>>,
+	trouble: Arc<Mutex<Trouble>>,
+}
+
+/// Some changes that go wrong on their way.
+#[derive(Default)]
+struct Trouble {
+	/// The last word of their path.
+	with: &'static str,
+	/// How many more go wrong.
+	times: usize,
+	/// Guild does what they ask, and only its answer gets lost. Otherwise they are refused.
+	done: bool,
+	/// The `Idempotency-Key` of each one that went wrong.
+	keys: Vec<String>,
 }
 
 impl Busy {
@@ -625,6 +639,19 @@ impl Busy {
 				if parts.method == Method::GET {
 					let last = parts.uri.path().rsplit('/').next().unwrap();
 					seen.reads.lock().unwrap().push(last.to_owned());
+				}
+				let mut lost = false;
+				if parts.method != Method::GET && parts.uri.path().rsplit('/').next() == Some(seen.trouble().with) {
+					let trouble = &mut *seen.trouble();
+					if trouble.times > 0 {
+						trouble.times -= 1;
+						let key = parts.headers.get("idempotency-key").and_then(|key| key.to_str().ok());
+						trouble.keys.push(key.unwrap_or_default().to_owned());
+						if !trouble.done {
+							return StatusCode::FORBIDDEN.into_response();
+						}
+						lost = true;
+					}
 				}
 				if parts.uri.path().ends_with("/events/stream") {
 					seen.streams.lock().unwrap().push(Instant::now());
@@ -674,13 +701,20 @@ impl Busy {
 					}
 				}
 				let sent = http.request(parts.method, format!("{guild}{}", parts.uri)).headers(parts.headers);
-				sent.body(body).send().await.map_or_else(|_| StatusCode::BAD_GATEWAY.into_response(), hand_on)
+				match sent.body(body).send().await {
+					Ok(answer) if !lost => hand_on(answer),
+					_ => StatusCode::BAD_GATEWAY.into_response(),
+				}
 			}
 		};
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 		let port = listener.local_addr()?.port().to_string();
 		tokio::spawn(async move { axum::serve(listener, Router::new().fallback(pass)).await });
 		Ok((busy, port))
+	}
+
+	fn trouble(&self) -> std::sync::MutexGuard<'_, Trouble> {
+		self.trouble.lock().unwrap()
 	}
 
 	fn positions(&self) -> Vec<(Sequence, bool)> {
@@ -690,6 +724,73 @@ impl Busy {
 	fn streams(&self) -> Vec<Instant> {
 		self.streams.lock().unwrap().clone()
 	}
+}
+
+/// The runner starts again, and Guild does not take one of its agents at first. That agent has a run from before.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_is_registered_late_goes_on_with_its_run() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	let goal = json!({ "first": [["say", "Begun"], ["sleep", 600]], "again": [["last", "Went on"]] });
+	let item = setup.give(1, goal).await?;
+	setup.begins(&item.id).await?;
+	until("the session is on the disk", 20, async || Ok(setup.kept()?["session"].as_str().map(drop))).await?;
+	*busy.trouble() = Trouble { with: "w1", times: 1, ..Default::default() };
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.says("this agent is not registered").await?;
+	// The other one works meanwhile.
+	let other = setup.give(0, json!([["last", "Not held up"]])).await?;
+	assert_eq!(setup.reach(&other.id, Status::Completed, 40).await?.result.unwrap().summary, "Not held up");
+	setup.ends_in_one_run(&item.id, "Went on").await?;
+	setup.clean().await
+}
+
+/// Guild gives the work, and the runner hears it only when it has asked four times.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_without_an_answer_is_repeated_and_gives_one_run() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	*busy.trouble() = Trouble { with: "claim", times: 3, done: true, keys: vec![] };
+	let item = setup.give(0, json!([["tool", "finish", { "summary": "Claimed once" }]])).await?;
+	setup.ends_in_one_run(&item.id, "Claimed once").await?;
+	let keys = busy.trouble().keys.clone();
+	assert!(keys.len() == 3 && keys.iter().all(|key| *key == keys[0]), "{keys:?}");
+	setup.clean().await
+}
+
+/// The runner asks for most of a minute and then tells the agent that nobody knows whether it worked. The agent
+/// says the same once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_agent_says_again_after_no_answer_is_done_once() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	*busy.trouble() = Trouble { with: "comments", times: usize::MAX, done: true, keys: vec![] };
+	let comment = json!(["tool", "comment", { "text": "The door is blue" }]);
+	let goal = json!([
+		comment,
+		["write", "answer.txt", "$comment"],
+		["wait_for_file", "../../../go"],
+		comment,
+		["tool", "finish", { "summary": "Said" }],
+	]);
+	let item = setup.give(0, goal).await?;
+	let answer = until("the agent hears that there is no answer", 90, async || {
+		Ok(fs::read_to_string(setup.file(&item.id, "answer.txt")).ok().filter(|text| !text.is_empty()))
+	})
+	.await?;
+	assert!(answer.starts_with("refused: ") && answer.contains("exactly the same words"), "{answer}");
+	busy.trouble().times = 0;
+	fs::write(setup.folder.join("go"), "")?;
+	setup.ends_in_one_run(&item.id, "Said").await?;
+	let workspace = &setup.office.workspace.id;
+	let comments = setup.office.person.list_comments(workspace, &item.id, &PageQuery::default()).await?.items;
+	assert_eq!(comments.iter().map(|comment| &*comment.text).collect::<Vec<_>>(), ["The door is blue"]);
+	setup.clean().await
 }
 
 /// A new stream costs Guild far more than the acknowledgement that it had no time for.
