@@ -662,6 +662,7 @@ fn part(
 		title,
 		goal,
 		acceptance_criteria,
+		expected_values: vec![],
 		priority: Default::default(),
 		labels: vec![],
 		department_id: None,

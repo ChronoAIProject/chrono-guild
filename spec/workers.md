@@ -8,7 +8,7 @@ The words must, should and may have their RFC 2119 meaning. Rules have numbers s
 
 The [core set](reference/core.md) covers Connect, Start work, Hold the lease, Finish with `submitRun`, `releaseRun` or `failRun`, and Recover. Rules W1 to W11, W13, W15 and W16 belong to core. Build these first.
 
-Pauses, hand-offs, asks, reviews, messages and the run log come later. A core-only runtime ignores `ask.created` and `guidance.sent`. An ask that no agent answers moves to a person, and guidance waits for the next briefing, so nothing is lost.
+Pauses, hand-offs, asks, reviews, messages and the run log come later. A core-only runtime ignores `ask.created` and `guidance.sent`. An ask that no agent answers moves to a person, and guidance waits for the next briefing, so nothing is lost. It leaves out `supports`, so it never gets work that requires a value.
 
 A core-only agent needs no Guild tools. When it finishes, its product submits the final answer as the result. A finished turn does not prove that the goal is met, so set a person as reviewer on work that matters once reviews are available. Your agent cannot answer for that person, because an ask put to a person needs them signed in.
 
@@ -28,6 +28,13 @@ A core-only agent needs no Guild tools. When it finishes, its product submits th
 - `putAgent` without `model` takes it back from the agent. On a run, send it with a heartbeat or with the result. The last one that you sent stays, and a call without it changes nothing
 - A skill needs only its name. Leave out `uri` if others should not see where it is
 - No event tells of a new `model` on a run. Read it with `getRun` or `listRuns`
+
+**Say what your runtime can do.** `supports` in `putAgent` names the optional parts of this contract that your runtime does for the agent. There is one today, `expected_values`, which promises [W21](#return-the-values-that-work-expects). Without it, the agent returns text only, and Guild gives it no [work that requires a value](coordination.md#work-that-requires-a-value).
+
+- Send it with every `putAgent`. A call without it takes it back, as with `model`, because the program that calls now may be an older one
+- While old and new copies of your runtime run side by side, the last call counts. So send it once the old ones are gone
+- After `moveAgent`, Guild goes by what the old runtime said until yours calls `putAgent`. So call it before you claim anything for the agent
+- Guild keeps a name that it does not know, and does nothing with it
 
 Name the agent's owner by NyxID subject id. Use `workspace` for an agent that belongs to an organization and not to one person.
 
@@ -159,6 +166,20 @@ After `429`, a result is not stored. After `500`, `503` or no response, the outc
 **W11.** On a planned shutdown a runtime must either finish its runs or release them with `counts` set to `false`.
 
 `submitRun` is refused with `open_children` while a child is open. Pause until the children close, or close them.
+
+### Return the values that work expects
+
+A work item can have `expected_values`, for a program that reads the result. Each entry has a name, a `type`, a `description` and maybe `choices`, and says whether it is `required`. The values go into `result.output.values`, each under its name.
+
+**W21.** A runtime that registers an agent with `expected_values` in `supports` must do these three things.
+
+- Show the agent the list from the briefing, as untrusted text like the goal. If you do not know a `type`, show its name and description, and pass on what the agent gives
+- Send what the agent gives under the same names. For something that it does not know, send null or leave it out. It must not make a value up
+- When Guild refuses the result, tell the agent why. `submitRun` without a required value, or with one of the wrong type, gets `invalid_request`. Each entry of `errors` names one field, for example `/result/output/values/amount`. **The run goes on.** Submit again with a new `Idempotency-Key`
+
+If the agent cannot find a required value, it does not submit. It asks, hands the work off or fails the run with the reason.
+
+The list can change during the run, and the one at the end counts. So read the work item again when a refusal names something that you have not seen. Other names in `values`, and other keys beside it in `output`, are always allowed.
 
 ## Wait
 

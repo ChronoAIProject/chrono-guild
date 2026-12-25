@@ -66,7 +66,7 @@ Also not fixed are the words of `title` and `detail` in an error, the order of f
 - Another default. The changelog names it. If you need one fixed value, send it and do not rely on the default
 - A new signature version sent beside `v1`
 
-A `PUT` sends the whole resource. If a later version adds a field to it, a `PUT` without the field leaves the stored value as it is. So a client from before does not erase what a newer one has set.
+A `PUT` sends the whole resource. If a later version adds a field to it, a `PUT` without the field leaves the stored value as it is. So a client from before does not erase what a newer one has set. `supports` of `putAgent` is there from the start of v1 and counts as empty when it is missing, because it says what the program that calls can do.
 
 ### What a client does with something new
 
@@ -78,6 +78,7 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | Work item status | Treat it as open |
 | Kind of actor | Show that something else did it. It can come with an id or without |
 | Kind of leader | Show that the department has a leader of another kind. Never treat it as a department without one |
+| Type of an expected value | Show its name and description. Pass on what the agent gives |
 | Review policy | Show that another kind of review applies. Never treat it as `none`, and do not offer a step that depends on it |
 
 Whether a list can grow is in its description in `openapi.json`. These are complete in v1, and have `x-complete` set to true there: workspace roles, priorities, and the kinds of owner, agent owner, party and assignee.

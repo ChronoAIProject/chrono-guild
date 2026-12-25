@@ -61,6 +61,7 @@ fn put(name: &str) -> PutAgent {
 		state: None,
 		max_concurrent_runs: Some(2),
 		capabilities: vec![],
+		supports: vec![],
 		skills: vec![],
 		resources: vec![],
 		extensions: Default::default(),

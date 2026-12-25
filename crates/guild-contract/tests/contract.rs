@@ -16,6 +16,7 @@ use guild_contract::{
 	signing::{Secret, SigningError, verify},
 	spec,
 	trigger::*,
+	values::ValueType,
 	work::*,
 };
 use schemars::{JsonSchema, schema_for};
@@ -417,7 +418,7 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
-		Recipient OrganizationRole;
+		Recipient OrganizationRole ValueType;
 		WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor Leader
 	};
 	// A client reads the status beside an error code, and an unknown event through `Received`.
@@ -501,6 +502,7 @@ fn a_model_that_nobody_named_is_not_sent() {
 		state: None,
 		max_concurrent_runs: None,
 		capabilities: vec![],
+		supports: vec![],
 		skills: vec![],
 		resources: vec![],
 		extensions: Default::default(),

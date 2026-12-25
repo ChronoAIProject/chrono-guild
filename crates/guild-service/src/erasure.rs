@@ -55,7 +55,8 @@ const TRIES: u32 = 10;
 /// Requests go first.
 const BREATH: Duration = Duration::from_millis(10);
 /// The fields of a work item that hold text.
-const TEXT: [&str; 7] = ["title", "goal", "acceptance_criteria", "labels", "resources", "input", "extensions"];
+const TEXT: [&str; 8] =
+	["title", "goal", "acceptance_criteria", "expected_values", "labels", "resources", "input", "extensions"];
 
 /// Does one transaction, again if someone else changed the same meanwhile. It is a macro because the
 /// compiler cannot tell yet that the future of such a closure may move to another thread.
@@ -623,6 +624,7 @@ impl Job<'_> {
 				let template = &mut doc.trigger.template;
 				(template.title, template.goal) = (GONE.into(), GONE.into());
 				template.acceptance_criteria.clear();
+				template.expected_values.clear();
 				template.labels.clear();
 				template.resources.clear();
 			})
@@ -820,6 +822,9 @@ impl Own {
 		}
 		if theirs("acceptance_criteria") {
 			item.acceptance_criteria.clear();
+		}
+		if theirs("expected_values") {
+			item.expected_values.clear();
 		}
 		if theirs("labels") {
 			item.labels.clear();

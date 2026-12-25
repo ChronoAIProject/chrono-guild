@@ -28,6 +28,7 @@ use crate::{
 	org::{forbidden, next},
 	store::Query,
 	teams::Teams,
+	values::check_list,
 	views::reads_all,
 };
 
@@ -481,6 +482,13 @@ impl Cx<'_> {
 			Some(Assignee::Department(id)) => self.department(id).await?.department.state != Lifecycle::Active,
 			_ => false,
 		};
+		// Its runtime said so after it got the work. A run that had begun went on.
+		if let Some(assignee) = &doc.item.assignee
+			&& self.lacks_values(assignee, &doc.item.expected_values).await?
+		{
+			let why = "The agent returns text only, and this work requires a value.";
+			return self.take_away(vec![doc.clone()], why).await;
+		}
 		if doc.assignee_gone || closed {
 			doc.assignee_gone = false;
 			return self.stop(doc, Cause::AssigneeGone, StopReason::AssigneeGone, None).await;
@@ -846,6 +854,7 @@ impl Cx<'_> {
 			self.open_project(id, "/project_id").await?;
 		}
 		small("input", wanted.input.as_ref())?;
+		check_list(&wanted.expected_values)?;
 		for (i, resource) in wanted.resources.iter().enumerate() {
 			clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
 		}
@@ -890,6 +899,7 @@ impl Cx<'_> {
 		if let Some(assignee) = &wanted.assignee {
 			self.check_assignee(who, originator, assignee).await?;
 			self.not_the_reviewer(assignee, &wanted.review, wanted.parent_id.as_ref()).await?;
+			self.can_return(assignee, &wanted.expected_values, "/assignee/id").await?;
 		}
 		self.check_review(who, originator, &wanted.review, None, wanted.department_id.is_some()).await
 	}
@@ -917,6 +927,7 @@ impl Cx<'_> {
 			title: wanted.title,
 			goal: wanted.goal,
 			acceptance_criteria: wanted.acceptance_criteria,
+			expected_values: wanted.expected_values,
 			status: if wanted.start { Status::Queued } else { Status::Backlog },
 			holds: vec![],
 			claimable_by: vec![],
@@ -1015,7 +1026,8 @@ impl Cx<'_> {
 		field: &str,
 	) -> Result<(), Fault> {
 		self.check_party(who, &doc.item.originator, assignee, field).await?;
-		self.not_the_reviewer(assignee, &doc.item.review, doc.item.parent_id.as_ref()).await
+		self.not_the_reviewer(assignee, &doc.item.review, doc.item.parent_id.as_ref()).await?;
+		self.can_return(assignee, &doc.item.expected_values, field).await
 	}
 
 	/// Whether the caller may start this agent, or ask this person, for the originator.
@@ -1962,6 +1974,7 @@ pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		run.run.model = wanted.model;
 	}
 	small("output", wanted.result.output.as_ref())?;
+	cx.check_values(&doc, &run.run.holder, &wanted.result).await?;
 	for (i, artifact) in wanted.artifacts.iter().enumerate() {
 		clean_address(&format!("/artifacts/{i}/uri"), &artifact.uri)?;
 	}

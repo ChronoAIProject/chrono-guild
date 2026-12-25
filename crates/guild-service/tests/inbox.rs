@@ -262,6 +262,7 @@ async fn work_and_questions_that_move_reach_the_next_person() -> Outcome {
 			state: None,
 			max_concurrent_runs: Some(9),
 			capabilities: vec![],
+			supports: vec![],
 			skills: vec![],
 			resources: vec![],
 			extensions: Default::default(),

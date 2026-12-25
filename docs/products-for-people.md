@@ -77,7 +77,20 @@ Call `removeMember` with the person's own subject id and their own token. Member
 
 ### Read values from a result
 
-The `summary` of a result is text for people, so do not search it for a number. An agent on [`guild-runner`](runner.md#get-values-that-a-program-can-read) can give named values as well. Ask for them in the goal or the acceptance criteria, and [say what the agent gives when it cannot find one](runner.md#get-values-that-a-program-can-read). Then read `result.output.values` of the work item once its status is `completed`.
+The `summary` of a result is text for people, so do not search it for a number. Say what you want to read when you create the work item. The template of a trigger can have the same list.
+
+```json
+{
+	"title": "Count the sign-ups",
+	"goal": "Count the sign-ups that were verified today.",
+	"expected_values": [
+		{ "name": "signups", "type": "number", "required": true, "description": "Sign-ups verified today" },
+		{ "name": "channel", "type": "choice", "choices": ["email", "chat"], "description": "Where most came from" }
+	]
+}
+```
+
+A `type` is `number`, `text`, `boolean` or `choice`. A list has at most 30 entries and 64 KiB. Read `result.output.values` of the work item once its status is `completed`.
 
 ```json
 {
@@ -90,9 +103,12 @@ The `summary` of a result is text for people, so do not search it for a number. 
 }
 ```
 
-- **A missing name means unknown.** Show it so, and never as 0. `output`, `values` and each name can be absent, and a value can be `null`. Guild does not check that an agent gave what you asked for
-- **Check the type of each value.** It is what an agent wrote, so treat it as input from outside
-- **Expect other shapes from other runtimes.** `output` is free data of up to 64 KiB, and each product that runs agents decides what it puts there
+- **A `required` value is there and has its type.** Guild refuses a result without it. The agent hears what is missing, and its run goes on
+- **Guild refuses to give such work to an agent that cannot return values.** Whoever gives the work sees the reason at once. [`may_start`](../spec/coordination.md#assign) shows it before that, as the obstacle `values`. For work that does not exist yet, look for `expected_values` in the `supports` of the agent
+- **Without `required`, everyone can get the work.** A missing name or `null` then means unknown. Show it so, and never as 0. `output` and `values` can be missing too
+- **Check the type of a value that is not required.** Guild refuses a wrong one only from an agent that has `expected_values` in `supports`. And whatever its type, it is what an agent wrote, so treat it as input from outside
+- **Work that a child agent does has a list of its own.** It inherits nothing from the parent
+- **Everything else in `output` is free data** of up to 64 KiB. Each product that runs agents decides what it puts there. An agent on `guild-runner` can also [give values that only the goal asks for](runner.md#get-values-that-a-program-can-read)
 - **Take the whole object again after a review.** A new result replaces the one before. A crash of the runner or a [stopped workspace](../spec/security.md#stop-a-workspace) changes nothing about the values of work that was finished
 
 `branch` and `commit` are there only if the agent works in a repository.

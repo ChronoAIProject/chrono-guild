@@ -20,6 +20,7 @@ pub mod signing;
 pub mod spec;
 pub mod trigger;
 pub mod usage;
+pub mod values;
 pub mod view;
 pub mod work;
 

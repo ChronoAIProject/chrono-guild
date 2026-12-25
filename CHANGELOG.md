@@ -6,7 +6,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.0.0-draft.8
 
-**You can go back** to `1.0.0-draft.5`, as from draft.7. The form of what Guild stores has not changed. An older version tells a stream that is more than 30 days behind to [read again](spec/delivery.md#deleted-events), where old progress is gone. If a department has no leader because a person led it, name an agent before you go back.
+**You can go back** to `1.0.0-draft.5`, as from draft.7. The form of what Guild stores has not changed. An older version tells a stream that is more than 30 days behind to [read again](spec/delivery.md#deleted-events), where old progress is gone. If a department has no leader because a person led it, name an agent before you go back. An older version does not know `expected_values` and `supports`. It drops the list of a work item that it changes and accepts every result. Use both only once every replica is updated, because an older one refuses them with `invalid_request`.
 
 **What you must change**
 
@@ -18,6 +18,9 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **New**
 
+- **A work item can say which values its result must have.** `expected_values` in `createWorkItem`, `updateWorkItem` and the template of a trigger is a list of names with a `type`, and says which are `required`. Guild refuses a result without a required value, names it, and lets the run go on. [Read values from a result](docs/products-for-people.md#read-values-from-a-result) shows how a product uses it. Work without the list acts as before
+- **`supports` of an agent** says what its runtime can do beyond the core. The only name today is `expected_values`. Without it, an agent returns text only, so nothing changes for a runtime that does not know the list. Guild [refuses to give it work that requires a value](spec/coordination.md#work-that-requires-a-value), and `may_start` has the obstacle `values`. A runtime that sends it promises [W21](spec/workers.md#return-the-values-that-work-expects). `putAgent` without it takes it back
+- In Rust, `CreateWorkItem`, `WorkTemplate` and `PutAgent` have a new field each, so a struct that you write out needs a line for it. `values::wrong_values` in the contract crate is the check that Guild makes, for a runtime that wants to look first
 - **A person can leave a workspace.** `removeMember` works for oneself with every role, and needs the person signed in, as before. It does the same as a removal by an admin. The last owner still cannot leave. An older Guild answers `forbidden` to everyone below `admin`
 - **`effective_role` of a member** is the role that counts now. In a workspace of an organization it is lower than `role` while the person's role in NyxID allows no more, and missing while they have no access. A page that offers actions should go by it, as [Organizations](spec/security.md#organizations) says. An older Guild leaves the field out, so take `role` then only if the person is `active`
 - **Whoever is out already gets `204` for `removeMember` with their own subject id.** Before, a repeat after a lost answer got `not_found`

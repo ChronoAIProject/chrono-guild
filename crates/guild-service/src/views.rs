@@ -207,6 +207,7 @@ impl Cx<'_> {
 				runtime_id: agent.runtime_id,
 				external_id: agent.external_id,
 				capabilities: agent.capabilities,
+				supports: agent.supports,
 				state: agent.state,
 				enabled: agent.enabled,
 				active_runs: agent.active_runs,

@@ -20,6 +20,7 @@ use guild_client::{
 		signing::{ID_HEADER, SIGNATURE_HEADER, Secret, TIMESTAMP_HEADER},
 		trigger::*,
 		usage::*,
+		values::*,
 		work::*,
 	},
 };
@@ -89,6 +90,8 @@ checks! {
 	plans_change
 	a_patch_changes_the_keys_it_names
 	hand_offs
+	a_result_has_the_values_that_work_requires
+	who_returns_text_only_gets_no_such_work
 	inbox_and_audit
 	reviews
 	departments_and_projects
@@ -1609,6 +1612,118 @@ async fn hand_offs(kit: Arc<Kit>) -> Outcome {
 	Ok(())
 }
 
+/// Work that requires an amount and would like to know a risk.
+fn with_values(task: CreateWorkItem) -> anyhow::Result<CreateWorkItem> {
+	let list = json!([
+		{ "name": "amount", "type": "number", "required": true, "description": "In euros" },
+		{ "name": "risk", "type": "choice", "choices": ["low", "high"] },
+	]);
+	Ok(CreateWorkItem { expected_values: serde_json::from_value(list)?, ..task })
+}
+
+/// Registers an agent whose runtime says that it returns values, or says nothing about it.
+async fn hire(office: &Office, name: &str, returns_values: bool) -> anyhow::Result<Agent> {
+	let desk = &office.desk;
+	let supports = if returns_values { vec![EXPECTED_VALUES.to_owned()] } else { vec![] };
+	let wanted = PutAgent { supports, ..agent_named(name, &office.kit.person.0) };
+	Ok(desk.client.put_agent(&desk.workspace, &desk.runtime.id, name, &wanted).await?)
+}
+
+async fn a_result_has_the_values_that_work_requires(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let agent = hire(&office, "worker", true).await?;
+	ensure!(agent.id == office.agent.id && agent.supports == [EXPECTED_VALUES], "it is {agent:?}");
+	let worker = office.worker();
+	let task = with_values(office.task())?;
+	let (item, held) = office.start(&task).await?;
+	ensure!(item.expected_values == task.expected_values, "it expects {:?}", item.expected_values);
+	let with = |output: Option<Value>| {
+		let result = Submission { summary: "Counted".into(), output };
+		Submit { result, ..submit("Counted") }
+	};
+	let cases = [
+		(None, vec!["amount"]),
+		(Some(json!({ "values": { "amount": null } })), vec!["amount"]),
+		(Some(json!({ "values": { "amount": "12", "risk": "none" } })), vec!["amount", "risk"]),
+	];
+	for (output, fields) in cases {
+		let outcome = worker.submit_run(&held, &with(output.clone()), &key()).await;
+		let Err(guild_client::Error::Refused(refusal)) = outcome else { bail!("{output:?} was not refused") };
+		let named: Vec<_> = refusal.problem.errors.iter().map(|error| error.field.clone()).collect();
+		let expected: Vec<_> = fields.iter().map(|name| format!("/result/output/values/{name}")).collect();
+		ensure!(
+			refusal.problem.code == E::InvalidRequest && named == expected,
+			"{output:?} gives {:?}",
+			refusal.problem
+		);
+		ensure!(!refusal.problem.run_ended, "{output:?} ended the run");
+	}
+	let beat = worker.heartbeat_run(&held, &Heartbeat::default()).await?;
+	ensure!(beat.state == RunState::Active, "after the refusals the run is {:?}", beat.state);
+	let output = json!({ "values": { "amount": 12.5 }, "more": true });
+	let done = worker.submit_run(&held, &with(Some(output.clone())), &key()).await?;
+	ensure!(done.status == Status::Completed, "the work item is {:?}", done.status);
+	let kept = done.result.and_then(|result| result.output);
+	ensure!(kept == Some(output), "the result has {kept:?}");
+	Ok(())
+}
+
+async fn who_returns_text_only_gets_no_such_work(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let second = hire(&office, "second", true).await?;
+	let to = |agent: &AgentId| Some(Assignee::Agent(agent.clone()));
+	ensure!(office.agent.supports.is_empty(), "nobody said that it supports {:?}", office.agent.supports);
+	let task = with_values(office.task())?;
+	refused("work that requires a value", person.create_work_item(id, &task, &key()).await, E::InvalidRequest)?;
+	let item = office.assign(&CreateWorkItem { assignee: to(&second.id), ..task.clone() }).await?;
+	let given = Assign { assignee: to(&office.agent.id), note: String::new() };
+	refused("giving it away", person.assign_work_item(id, &item.id, &given, &key()).await, E::InvalidRequest)?;
+	let query = AgentQuery { may_start_for: Some(StartFor::WorkItem(item.id.clone())), ..Default::default() };
+	for agent in person.list_agents(id, &query).await?.items {
+		let may = agent.may_start.context("`may_start` is missing")?;
+		let because_of_values = may.obstacles.contains(&StartObstacle::Values);
+		ensure!(because_of_values == (agent.id == office.agent.id), "for {} it says {may:?}", agent.name);
+		ensure!(!(because_of_values && may.allowed), "an agent without values may start: {may:?}");
+	}
+
+	// In an open department it is not a candidate.
+	let wanted = CreateDepartment {
+		name: "Accounts".into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: Leader::Agent(office.agent.id.clone()),
+		members: vec![Party::Agent(second.id.clone())],
+		routing: Routing::Open,
+		max_concurrent_runs: None,
+		limits: Limits::default(),
+		extensions: Default::default(),
+	};
+	let department = Some(Assignee::Department(person.create_department(id, &wanted, &key()).await?.id));
+	let shared = office.assign(&CreateWorkItem { assignee: department, ..task.clone() }).await?;
+	let candidates = |body: &EventBody| match body {
+		EventBody::WorkItemOffered(offer) => Some(offer.candidates.clone()),
+		_ => None,
+	};
+	let named = office.desk.event("the offer", shared.id.as_str(), 15, candidates).await?;
+	ensure!(named == [Party::Agent(second.id.clone())], "the offer names {named:?}");
+	let outcome = office.worker().claim_work_item(id, &shared.id, &claim(), &key()).await;
+	refused("a claim by an agent without values", outcome, E::NotClaimable)?;
+
+	// Without a required value everyone may do it, and a text is enough.
+	let mut optional = CreateWorkItem { assignee: to(&office.agent.id), ..task };
+	optional.expected_values.iter_mut().for_each(|value| value.required = false);
+	let (_, held) = office.start(&optional).await?;
+	let done = office.worker().submit_run(&held, &submit("Only a text"), &key()).await?;
+	ensure!(done.status == Status::Completed, "the work item is {:?}", done.status);
+
+	// A runtime that no longer says it does not keep work that waits.
+	hire(&office, "second", false).await?;
+	let back = person.get_work_item(id, item.id.as_str()).await?;
+	ensure!(back.assignee.is_none(), "it still waits for {:?}", back.assignee);
+	Ok(())
+}
+
 async fn inbox_and_audit(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let (id, worker, person) = (&office.workspace.id, office.worker(), office.person());
@@ -2207,6 +2322,7 @@ async fn a_schedule_and_a_webhook(kit: Arc<Kit>) -> Outcome {
 		title: "From a trigger".into(),
 		goal: "Show that it fired".into(),
 		acceptance_criteria: vec![],
+		expected_values: vec![],
 		priority: Priority::default(),
 		labels: vec![],
 		department_id: None,

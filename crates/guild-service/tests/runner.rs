@@ -891,6 +891,7 @@ async fn a_look_for_what_waits_asks_little_and_finds_everything() -> Outcome {
 		state: None,
 		max_concurrent_runs: None,
 		capabilities: vec![],
+		supports: vec![],
 		skills: vec![],
 		resources: vec![],
 		extensions: Default::default(),

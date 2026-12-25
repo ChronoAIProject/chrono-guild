@@ -80,6 +80,7 @@ async fn share(State(product): Here, headers: HeaderMap, Json(wanted): Json<Shar
 			state: Some(AgentState::Active),
 			max_concurrent_runs: Some(2),
 			capabilities: capabilities.iter().map(|word| (*word).into()).collect(),
+			supports: vec![],
 			skills: vec![],
 			resources: vec![],
 			extensions: Default::default(),

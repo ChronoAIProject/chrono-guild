@@ -56,6 +56,7 @@ pub async fn create(url: &str, push_to: Option<String>) -> Result<(String, Compa
 		state: None,
 		max_concurrent_runs: None,
 		capabilities: vec![],
+		supports: vec![],
 		skills: vec![],
 		resources: vec![],
 		extensions: Default::default(),

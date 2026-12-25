@@ -179,6 +179,7 @@ async fn a_review_that_nobody_can_do_goes_to_a_person() -> Outcome {
 			state: Some(guild_client::contract::runtime::AgentState::Archived),
 			max_concurrent_runs: None,
 			capabilities: vec![],
+			supports: vec![],
 			skills: vec![],
 			resources: vec![],
 			extensions: Default::default(),

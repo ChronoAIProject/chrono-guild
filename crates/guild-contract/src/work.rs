@@ -9,6 +9,7 @@ use crate::{
 	lifecycle::{Cause, Status},
 	org::Department,
 	runtime::SkillRef,
+	values::ExpectedValue,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
@@ -81,7 +82,8 @@ pub enum Hold {
 	NotBefore,
 	/// No assignee, or a department whose leader has not routed it.
 	Unrouted,
-	/// The assignee or department is paused, switched off or at its concurrency limit.
+	/// The assignee or department is paused, switched off or at its concurrency limit. Or nobody in an open
+	/// department may do this work now, for example because it requires a value and all of them return text only.
 	Capacity,
 	/// A period limit or the root's spend limit is used up. Ends when the period moves on or
 	/// someone raises the limit.
@@ -105,6 +107,9 @@ pub struct WorkItem {
 	/// Markdown. What should be true when the work is done.
 	pub goal: String,
 	pub acceptance_criteria: Vec<String>,
+	/// The values that `result.output.values` should have.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub expected_values: Vec<ExpectedValue>,
 	pub status: Status,
 	/// Reasons a queued work item is not on offer. Empty means it can be claimed now.
 	pub holds: Vec<Hold>,
@@ -176,6 +181,11 @@ pub struct CreateWorkItem {
 	#[serde(default)]
 	#[schemars(length(max = 50), inner(length(min = 1, max = 1000)))]
 	pub acceptance_criteria: Vec<String>,
+	/// The values that the result should have, so that a program can read them. If one is required, an agent
+	/// without `expected_values` in its `supports` cannot be the assignee. At most 64 KiB.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(length(max = 30))]
+	pub expected_values: Vec<ExpectedValue>,
 	#[serde(default)]
 	pub priority: Priority,
 	#[serde(default)]
@@ -246,6 +256,11 @@ pub struct UpdateWorkItem {
 	#[schemars(length(max = 50), inner(length(min = 1, max = 1000)))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub acceptance_criteria: Option<Vec<String>>,
+	/// Replaces the whole list. An empty one expects nothing. The first required value is refused while the work is
+	/// with an agent that cannot return it.
+	#[schemars(length(max = 30))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub expected_values: Option<Vec<ExpectedValue>>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub priority: Option<Priority>,
 	#[schemars(length(max = 20), inner(length(min = 1, max = 50)))]
@@ -530,7 +545,8 @@ pub struct Submission {
 	/// Markdown.
 	#[schemars(length(min = 1, max = 20000))]
 	pub summary: String,
-	/// Structured output. At most 64 KiB.
+	/// Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into
+	/// `values`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub output: Option<Value>,
 }

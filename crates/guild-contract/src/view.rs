@@ -59,6 +59,9 @@ pub struct TeamAgent {
 	/// The runtime's own lasting id for this agent.
 	pub external_id: String,
 	pub capabilities: Vec<String>,
+	/// As in `listAgents`.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub supports: Vec<String>,
 	pub state: AgentState,
 	/// Set by the agent's owner or a workspace admin. False stops new offers.
 	pub enabled: bool,

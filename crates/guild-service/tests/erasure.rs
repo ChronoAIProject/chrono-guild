@@ -8,7 +8,7 @@ use guild_client::{
 	Client, Held,
 	contract::{
 		ask::*, common::*, erasure::*, error::ErrorCode, event::*, ids::*, inbox::*, operation::EventQuery, org::*,
-		runtime::*, trigger::*, work::*,
+		runtime::*, trigger::*, values::*, work::*,
 	},
 };
 use guild_service::erasure_list::ErasureList;
@@ -41,6 +41,7 @@ async fn open(guild: &Guild) -> Outcome<Office> {
 		state: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec!["alice's".into()],
+		supports: vec![],
 		skills: vec![],
 		resources: vec![],
 		extensions: Default::default(),
@@ -104,11 +105,17 @@ fn said(whose: &str, what: &str) -> String {
 	format!("{what} {whose}")
 }
 
+fn value(text: String) -> Vec<ExpectedValue> {
+	let kind = ValueType::Text;
+	vec![ExpectedValue { name: "found".into(), kind, choices: vec![], required: false, description: text }]
+}
+
 fn task(office: &Office, whose: &str) -> CreateWorkItem {
 	CreateWorkItem {
 		title: said(whose, "title"),
 		goal: said(whose, "goal"),
 		acceptance_criteria: vec![said(whose, "criterion")],
+		expected_values: value(said(whose, "value")),
 		labels: vec![whose.into()],
 		resources: vec![ResourceRef {
 			kind: "document".into(),
@@ -203,6 +210,7 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 			title: said(THEIRS, "title of the trigger"),
 			goal: said(THEIRS, "goal of the trigger"),
 			acceptance_criteria: vec![said(THEIRS, "criterion of the trigger")],
+			expected_values: value(said(THEIRS, "value of the trigger")),
 			priority: Default::default(),
 			labels: vec![THEIRS.into()],
 			department_id: None,
@@ -539,6 +547,7 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 			state: None,
 			max_concurrent_runs: None,
 			capabilities: vec![],
+			supports: vec![],
 			skills: vec![],
 			resources: vec![],
 			extensions: Default::default(),

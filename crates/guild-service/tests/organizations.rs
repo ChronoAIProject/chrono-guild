@@ -146,6 +146,7 @@ fn agent_of(person: &str) -> PutAgent {
 		state: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec![],
+		supports: vec![],
 		skills: vec![],
 		resources: vec![],
 		extensions: Default::default(),

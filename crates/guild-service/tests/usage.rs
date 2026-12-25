@@ -84,6 +84,7 @@ async fn place(guild: &Guild) -> Outcome<Place> {
 		state: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec![],
+		supports: vec![],
 		skills: vec![],
 		resources: vec![],
 		extensions: Default::default(),

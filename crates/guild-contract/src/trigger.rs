@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{common::*, ids::*, work::*};
+use crate::{common::*, ids::*, values::ExpectedValue, work::*};
 
 /// What to do with a scheduled time that passed while Guild could not run it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -64,6 +64,10 @@ pub struct WorkTemplate {
 	#[serde(default)]
 	#[schemars(length(max = 50), inner(length(min = 1, max = 1000)))]
 	pub acceptance_criteria: Vec<String>,
+	/// As in `createWorkItem`.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(length(max = 30))]
+	pub expected_values: Vec<ExpectedValue>,
 	#[serde(default)]
 	pub priority: Priority,
 	#[serde(default)]

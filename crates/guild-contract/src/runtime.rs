@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
-use crate::{common::*, ids::*, org::Lifecycle};
+use crate::{common::*, ids::*, org::Lifecycle, values::EXPECTED_VALUES};
 
 /// How a runtime learns about work.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -313,6 +313,11 @@ pub struct Agent {
 	pub active_runs: u32,
 	/// Words a leader can route by, for example `rust` or `legal-review`.
 	pub capabilities: Vec<String>,
+	/// Which optional parts of this contract its runtime can do for it. Each entry is a name, and more can come in
+	/// v1. `expected_values` means that it returns the values that a work item expects. Without it the agent
+	/// returns text only, and gets no work that requires a value.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub supports: Vec<String>,
 	pub skills: Vec<SkillRef>,
 	/// Where the agent keeps what is its own, such as its memory or profile. Shown only to the agent,
 	/// its runtime, its owner and workspace admins.
@@ -334,6 +339,13 @@ pub struct Agent {
 	/// Only in `listAgents` and `getAgent` with `may_start_for`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub may_start: Option<MayStart>,
+}
+
+impl Agent {
+	/// Whether it returns the values that a work item expects.
+	pub fn returns_values(&self) -> bool {
+		self.supports.iter().any(|name| name == EXPECTED_VALUES)
+	}
 }
 
 /// The work that somebody wants to give to an agent. Either a work item's id, for this work or a new part of it,
@@ -432,6 +444,9 @@ pub enum StartObstacle {
 	Originator,
 	/// It is named to review the work or something above it.
 	Reviewer,
+	/// The work requires a value, and the agent has no `expected_values` in `supports`. A new part of the work has a
+	/// list of its own, so this says nothing about a part.
+	Values,
 	/// Its `state` is `paused`, or `enabled` is false.
 	Paused,
 	/// Its runtime is not connected, or the connection lacks the scope `work_perform`.
@@ -483,6 +498,12 @@ pub struct PutAgent {
 	#[serde(default)]
 	#[schemars(length(max = 50), inner(length(min = 1, max = 64)))]
 	pub capabilities: Vec<String>,
+	/// Which optional parts of this contract your runtime can do for the agent. Today there is `expected_values`.
+	/// Guild keeps a name that it does not know and does nothing with it. As with every field of `putAgent`, a call
+	/// without it takes back what an earlier one said.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(length(max = 50), inner(length(min = 1, max = 64)))]
+	pub supports: Vec<String>,
 	#[serde(default)]
 	#[schemars(length(max = 50))]
 	pub skills: Vec<SkillRef>,

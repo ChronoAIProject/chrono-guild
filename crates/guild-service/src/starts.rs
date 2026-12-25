@@ -6,6 +6,7 @@ use guild_contract::{
 	ids::*,
 	org::{Lifecycle, Role},
 	runtime::*,
+	values::requires_values,
 };
 
 use crate::{
@@ -24,6 +25,7 @@ pub struct WorkToGive {
 	may_give: bool,
 	originator: MemberId,
 	reviewers: BTreeSet<String>,
+	requires_values: bool,
 }
 
 impl Cx<'_> {
@@ -44,13 +46,14 @@ impl Cx<'_> {
 			Some(doc) => self.reviewers(&doc.item.review, doc.item.parent_id.as_ref()).await?,
 			None => BTreeSet::new(),
 		};
+		let requires_values = item.as_ref().is_some_and(|doc| requires_values(&doc.item.expected_values));
 		let may_give = match who {
 			Who::Member(member) => member.role >= Role::Member,
 			Who::Agent(_, connection) | Who::Runtime(connection) => {
 				item.is_some() || connection.scopes.contains(&Scope::WorkCreate)
 			}
 		};
-		Ok(Some(WorkToGive { may_give, originator, reviewers }))
+		Ok(Some(WorkToGive { may_give, originator, reviewers, requires_values }))
 	}
 
 	/// Their runtimes that are connected here, all read at once.
@@ -98,6 +101,7 @@ impl Cx<'_> {
 				(out.giver || !work.may_give, StartObstacle::Giver),
 				(out.originator, StartObstacle::Originator),
 				(work.reviewers.contains(agent.id.as_str()), StartObstacle::Reviewer),
+				(work.requires_values && !agent.returns_values(), StartObstacle::Values),
 				(!archived && (agent.state != AgentState::Active || !agent.enabled), StartObstacle::Paused),
 				(!may_work, StartObstacle::Disconnected),
 				(offline, StartObstacle::Offline),

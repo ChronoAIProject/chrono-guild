@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use guild_contract::{
 	ask::StopReason, common::*, error::ErrorCode, event::*, ids::*, lifecycle::Status, org::*, runtime::*,
+	values::requires_values,
 };
 
 use crate::{
@@ -235,12 +236,14 @@ impl Cx<'_> {
 	/// The people and agents of the department who may work on this one.
 	pub async fn takers(&mut self, doc: &ItemDoc, id: &DepartmentId, teams: &mut Teams) -> Result<Takers, Fault> {
 		let reviewers = self.reviewers(&doc.item.review, doc.item.parent_id.as_ref()).await?;
+		let requires = requires_values(&doc.item.expected_values);
 		let team = self.team(id, teams).await?;
 		let mut candidates: Vec<Party> =
 			team.people.iter().filter(|p| !reviewers.contains(party_id(p))).cloned().collect();
 		let mut busy = false;
 		for TeamAgent { agent, works } in &team.agents {
-			if !works || reviewers.contains(agent.id.as_str()) || !self.may_do(agent, doc).await? {
+			let able = *works && (!requires || agent.returns_values());
+			if !able || reviewers.contains(agent.id.as_str()) || !self.may_do(agent, doc).await? {
 				continue;
 			}
 			if agent.active_runs < agent.max_concurrent_runs {

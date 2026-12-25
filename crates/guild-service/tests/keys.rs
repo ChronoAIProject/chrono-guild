@@ -79,6 +79,7 @@ async fn create_hook(person: &Client, workspace: &str) -> Outcome<(String, Strin
 		title: "Test".into(),
 		goal: "Test".into(),
 		acceptance_criteria: vec![],
+		expected_values: vec![],
 		priority: Default::default(),
 		labels: vec![],
 		department_id: None,
@@ -521,7 +522,10 @@ async fn logs_and_metrics_hold_no_secret_and_no_text() -> Outcome {
 	let scopes = PutConnection::new(vec![Scope::WorkspaceRead]);
 	person.put_connection(&workspace, &runtime.runtime.id, &scopes).await?;
 	let invitation = person.create_invitation(&workspace, &CreateInvitation { role: Role::Viewer }, &random()).await?;
-	let work = json!({ "title": "hidden-title", "goal": "hidden-goal", "input": { "a": "hidden-input" } });
+	let work = json!({
+		"title": "hidden-title", "goal": "hidden-goal", "input": { "a": "hidden-input" },
+		"expected_values": [{ "name": "a", "type": "text", "description": "hidden-value" }],
+	});
 	let sent = async |token: &str, body: String| {
 		let there = format!("{}/v1/workspaces/{workspace}/work-items", guild.url);
 		let sent = reqwest::Client::new()

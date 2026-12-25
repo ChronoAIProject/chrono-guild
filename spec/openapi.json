@@ -12885,6 +12885,13 @@
               "type": "string"
             }
           },
+          "supports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "As in `listAgents`."
+          },
           "state": {
             "$ref": "#/components/schemas/AgentState"
           },
@@ -13104,6 +13111,11 @@
             "type": "string",
             "const": "reviewer",
             "description": "It is named to review the work or something above it."
+          },
+          {
+            "type": "string",
+            "const": "values",
+            "description": "The work requires a value, and the agent has no `expected_values` in `supports`. A new part of the work has a\nlist of its own, so this says nothing about a part."
           },
           {
             "type": "string",
@@ -14923,6 +14935,13 @@
             },
             "description": "Words a leader can route by, for example `rust` or `legal-review`."
           },
+          "supports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Which optional parts of this contract its runtime can do for it. Each entry is a name, and more can come in\nv1. `expected_values` means that it returns the values that a work item expects. Without it the agent\nreturns text only, and gets no work that requires a value."
+          },
           "skills": {
             "type": "array",
             "items": {
@@ -15149,6 +15168,16 @@
             "maxItems": 50,
             "default": []
           },
+          "supports": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "Which optional parts of this contract your runtime can do for the agent. Today there is `expected_values`.\nGuild keeps a name that it does not know and does nothing with it. As with every field of `putAgent`, a call\nwithout it takes back what an earlier one said.",
+            "maxItems": 50
+          },
           "skills": {
             "type": "array",
             "items": {
@@ -15350,6 +15379,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "expected_values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpectedValue"
+            },
+            "description": "The values that `result.output.values` should have."
           },
           "status": {
             "$ref": "#/components/schemas/Status"
@@ -15626,6 +15662,64 @@
           "updated_at"
         ]
       },
+      "ExpectedValue": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The key in `output.values`. Each name is there once in a list.",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ValueType"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "description": "The texts to choose from. Only for `choice`, which needs at least one.",
+            "maxItems": 50
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Whether Guild refuses a result without it, or with null or an empty text there.",
+            "default": false
+          },
+          "description": {
+            "type": "string",
+            "description": "What it means, for whoever does the work.",
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "description": "One value that the result should have, under its name in `output.values`."
+      },
+      "ValueType": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "number",
+              "text",
+              "boolean"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "choice",
+            "description": "One of the texts in `choices`."
+          }
+        ],
+        "description": "What an expected value is in JSON. This list can grow in v1."
+      },
       "Hold": {
         "oneOf": [
           {
@@ -15643,7 +15737,7 @@
           {
             "type": "string",
             "const": "capacity",
-            "description": "The assignee or department is paused, switched off or at its concurrency limit."
+            "description": "The assignee or department is paused, switched off or at its concurrency limit. Or nobody in an open\ndepartment may do this work now, for example because it requires a value and all of them return text only."
           },
           {
             "type": "string",
@@ -15920,7 +16014,7 @@
             "maxLength": 20000
           },
           "output": {
-            "description": "Structured output. At most 64 KiB."
+            "description": "Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into\n`values`."
           }
         },
         "required": [
@@ -15969,6 +16063,14 @@
             },
             "maxItems": 50,
             "default": []
+          },
+          "expected_values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpectedValue"
+            },
+            "description": "The values that the result should have, so that a program can read them. If one is required, an agent\nwithout `expected_values` in its `supports` cannot be the assignee. At most 64 KiB.",
+            "maxItems": 30
           },
           "priority": {
             "$ref": "#/components/schemas/Priority",
@@ -16684,6 +16786,14 @@
               "maxLength": 1000
             },
             "maxItems": 50
+          },
+          "expected_values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpectedValue"
+            },
+            "description": "Replaces the whole list. An empty one expects nothing. The first required value is refused while the work is\nwith an agent that cannot return it.",
+            "maxItems": 30
           },
           "priority": {
             "$ref": "#/components/schemas/Priority"
@@ -18732,6 +18842,14 @@
             },
             "maxItems": 50,
             "default": []
+          },
+          "expected_values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpectedValue"
+            },
+            "description": "As in `createWorkItem`.",
+            "maxItems": 30
           },
           "priority": {
             "$ref": "#/components/schemas/Priority",

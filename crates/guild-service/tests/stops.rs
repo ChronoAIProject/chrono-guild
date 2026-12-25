@@ -472,6 +472,7 @@ async fn a_trigger_waits_and_then_does_what_it_does_with_a_missed_time() -> Outc
 		title: "Look at the news".into(),
 		goal: "Say what is new".into(),
 		acceptance_criteria: vec![],
+		expected_values: vec![],
 		priority: Default::default(),
 		labels: vec![],
 		department_id: None,

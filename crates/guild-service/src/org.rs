@@ -1020,6 +1020,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		max_concurrent_runs: wanted.max_concurrent_runs.unwrap_or(1),
 		active_runs: old.as_ref().map_or(0, |d| d.agent.active_runs),
 		capabilities: wanted.capabilities,
+		supports: wanted.supports,
 		skills: wanted.skills,
 		resources: wanted.resources,
 		key_ids: old.as_ref().map_or_else(Vec::new, |d| d.agent.key_ids.clone()),

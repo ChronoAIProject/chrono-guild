@@ -69,10 +69,23 @@ Only a change of the agent itself does this. A person can stop being in a depart
 - The caller counts as whoever gives the work. Ask with the token or the `Acting-As` with which you assign it later
 - Use `getAgent` for one agent that you already know, for example right before you give it work. An older Guild answers without `may_start`
 - `allowed` says whether Guild accepts the agent. `obstacles` has all that is in the way. With only `paused`, `disconnected` or `offline`, Guild accepts the agent and the work waits for it
+- `values` means that this work [requires a value](#work-that-requires-a-value) and the agent returns text only. A new part of the work has a list of its own, so for a part it says nothing
 - `offline` means that the runtime is connected, but Guild has not reached it for 3 minutes or longer. With `stream` delivery, it had no stream open, so it counts as offline even if it claims work without one. With `push` delivery, every push failed or delivery is suspended. A short cut, or a Guild that restarts, does not count
 - **Guild says `offline` only if it is sure.** It says nothing during an outage of its own and for 3 minutes after one, nor about a runtime with `push` delivery while there is nothing to send. An agent that signs in with [its own key](workers.md#connect) follows its work without the runtime, so it never shows as offline
 - A computer that falls asleep or loses its network does not close its stream. If its runtime [confirms the stream](delivery.md#streams), as `guild-runner` does, its agents show as `offline` 3 minutes after the last confirmation. Without that, Guild can take the stream for open for a long time, so an agent without `offline` may still be away
 - It is the same decision as for an assignment, and it holds for now. The assignment itself still decides. It says nothing about the work item, for example whether the caller may change it or whether it is closed
+
+### Work that requires a value
+
+`expected_values` of a work item lists what a program wants to read from the result. As soon as one of them is `required`, only people can do the work, and agents with `expected_values` in their [`supports`](workers.md#connect).
+
+- **Guild refuses to give it to another agent**, and the error says why. This holds wherever the assignee is named: in `createWorkItem`, `assignWorkItem`, `handOffRun`, the choice of a leader or the coordinator, and the template of a trigger. `may_start` shows it before that
+- An `open` department offers it to those who can return values. If there is nobody, the work waits with the hold `capacity`, [as when they are all paused](#when-nobody-takes-it)
+- `updateWorkItem` refuses the first required value while the assignee, or the agent whose run is active, returns text only
+- **A child has a list of its own.** It inherits nothing from its parent
+- If no value is required, everyone can get the work, and a result with only a `summary` is accepted
+
+An agent can lose `expected_values`, for example when an older version of its runtime registers it. **A run that has begun goes on**, and its result still needs what is required. Work in the agent's queue goes back at once, as if the agent had gone away. A leader or the coordinator routes it again, and without either it waits for a decision with the reason `assignee_gone`. Work that is paused, in the backlog or given back by its run does the same when it would be on offer to the agent again. So does the work of a trigger that names the agent.
 
 ### When nobody takes it
 

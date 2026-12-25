@@ -82,6 +82,7 @@ async fn share(
 		state: Some(AgentState::Active),
 		max_concurrent_runs: Some(1),
 		capabilities: vec!["software".into()],
+		supports: vec![],
 		skills: vec![],
 		resources: vec![],
 		extensions: Default::default(),

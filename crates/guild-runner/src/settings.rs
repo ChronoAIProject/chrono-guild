@@ -200,6 +200,7 @@ impl Agent {
 			state: None,
 			max_concurrent_runs: Some(self.at_once),
 			capabilities: vec![],
+			supports: vec![],
 			skills: vec![],
 			resources: vec![],
 			extensions: Default::default(),

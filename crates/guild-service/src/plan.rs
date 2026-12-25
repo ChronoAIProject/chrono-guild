@@ -55,9 +55,12 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	for (i, resource) in wanted.resources.iter().flatten().enumerate() {
 		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
 	}
+	if let Some(expected) = &wanted.expected_values {
+		cx.check_new_list(&doc, expected).await?;
+	}
 	let old = doc.item.limits.clone();
 	let item = &mut doc.item;
-	let fields = take!(wanted into item, title goal acceptance_criteria priority labels project_id due_at not_before resources limits review extensions);
+	let fields = take!(wanted into item, title goal acceptance_criteria expected_values priority labels project_id due_at not_before resources limits review extensions);
 	fits(&item.extensions)?;
 	if raises(&old, &item.limits) {
 		cx.need_member(&who)?;
@@ -177,9 +180,7 @@ pub async fn list_history(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn hand_off_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (who, run, mut doc) = cx.held().await?;
 	let wanted: HandOff = cx.body()?;
-	let originator = doc.item.originator.clone();
-	cx.check_party(&who, &originator, &wanted.to, "/to/id").await?;
-	cx.not_the_reviewer(&wanted.to, &doc.item.review, doc.item.parent_id.as_ref()).await?;
+	cx.may_give_as(&who, &doc, &wanted.to, "/to/id").await?;
 	let most = cx.limits(&doc.item).await?.max_handoffs;
 	let tree: Vec<ItemDoc> = cx.tx.find(Query::default().is("root", doc.item.root_id.as_str())).await?;
 	let done: u64 = tree.iter().map(|d| u64::from(d.item.handoffs)).sum();

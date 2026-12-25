@@ -55,6 +55,7 @@ fn work(template: WorkTemplate, input: Option<Value>) -> CreateWorkItem {
 		title: template.title,
 		goal: template.goal,
 		acceptance_criteria: template.acceptance_criteria,
+		expected_values: template.expected_values,
 		priority: template.priority,
 		labels: template.labels,
 		department_id: template.department_id,
