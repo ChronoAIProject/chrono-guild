@@ -917,6 +917,27 @@ async fn a_person_with_a_crowd_of_requests_leaves_room_for_others() -> Outcome {
 	setup.clean().await
 }
 
+/// Together, many people can take every place of a replica. Whoever then finds none may try again, and it is no
+/// outage of NyxID, which was never asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crowd_of_many_people_is_no_outage() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let people: Vec<_> = (0..40).map(|n| setup.nyxid.person(&format!("guest-{n}"))).collect();
+	let url = setup.guild.url.clone();
+	// Whoever waited for a place until the others are done would have 2 of the 5 seconds left, which is too little.
+	setup.nyxid.slow(Duration::from_secs(3));
+	let (answered, refused) = crowd(&url, "/v1/me", people.clone()).await?;
+	assert!(answered > 0 && refused > 0, "{answered} were answered and {refused} refused");
+	let metrics = reqwest::get(&setup.guild.replicas[0].metrics).await?.text().await?;
+	let count = |start: &str| metrics.lines().find_map(|line| line.strip_prefix(start)?.trim().parse().ok());
+	assert_eq!(count(r#"guild_limited_total{limit="questions_to_nyxid"}"#), Some(refused));
+	assert_eq!(count(r#"guild_identity_checks_total{result="silent"}"#), None, "NyxID answered every question");
+	assert_eq!(setup.guild.logged("NyxID does not answer"), 0);
+	setup.nyxid.slow(Duration::ZERO);
+	assert_eq!(crowd(&url, "/v1/me", people).await?, (40, 0));
+	setup.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_agent_keys_of_one_owner_share_their_places_and_take_none_from_the_owner() -> Outcome {
 	let setup = Setup::new(1).await?;

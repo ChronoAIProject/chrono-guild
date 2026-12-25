@@ -265,6 +265,36 @@ async fn a_session_goes_on_after_its_access_token() -> Outcome {
 	setup.done().await
 }
 
+/// More sessions need new tokens at once than a replica has places for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crowd_of_sessions_signs_nobody_out() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let people: Vec<_> = (0..40).map(|n| format!("guest-{n}")).collect();
+	setup.nyxid.access_lives(10);
+	let all = join_all(people.iter().map(|name| setup.sign_in(name))).await.into_iter().collect::<Outcome<Vec<_>>>()?;
+	setup.nyxid.access_lives(900);
+	tokio::time::sleep(Duration::from_secs(11)).await;
+	setup.nyxid.slow(Duration::from_secs(3));
+	let mut crowded = 0;
+	for answer in join_all(all.iter().map(|one| one.me())).await {
+		let (status, body) = answer?;
+		if status == StatusCode::SERVICE_UNAVAILABLE {
+			assert_eq!(
+				(&body["code"], &body["detail"]),
+				(&json!("identity_unavailable"), &json!("Too many requests wait for NyxID. Try again."),)
+			);
+			crowded += 1;
+		} else {
+			assert_eq!(status, StatusCode::OK, "{body}");
+		}
+	}
+	assert!((1..40).contains(&crowded), "{crowded} of 40 found no place");
+	setup.nyxid.slow(Duration::ZERO);
+	let after = join_all(all.iter().map(|one| one.status())).await.into_iter().collect::<Outcome<Vec<_>>>()?;
+	assert_eq!(after, [200; 40]);
+	setup.done().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_out_wins_over_new_tokens_that_are_on_their_way() -> Outcome {
 	let setup = Setup::new(2).await?;

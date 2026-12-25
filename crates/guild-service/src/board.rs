@@ -341,7 +341,8 @@ async fn renew(app: Shared, key: String, seen: SessionDoc, tokens: Tokens) -> Re
 				wrong_client();
 				return Ok(false);
 			}
-			Err(refuse(ErrorCode::IdentityUnavailable, "NyxID does not answer. Try again."))
+			let why = if error == Error::Busy { "Too many requests wait for NyxID" } else { "NyxID does not answer" };
+			Err(refuse(ErrorCode::IdentityUnavailable, format!("{why}. Try again.")))
 		}
 	}
 }
@@ -461,7 +462,7 @@ async fn begin(app: Shared, memory: SignInMemory, uri: Uri) -> Result<String, Pr
 	let asked_ms = now_ms();
 	let signed_in = nyxid.library.finish_sign_in(&board.settings.client, memory, query::<Callback>(&uri)).await;
 	let signed_in = signed_in.map_err(|error| match error {
-		Error::Unavailable => Problem::Unavailable,
+		Error::Unavailable | Error::Busy => Problem::Unavailable,
 		Error::Misconfigured => {
 			wrong_client();
 			Problem::Refused

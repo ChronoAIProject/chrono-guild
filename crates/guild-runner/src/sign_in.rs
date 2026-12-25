@@ -73,7 +73,7 @@ impl Nyxid {
 		match error {
 			Error::Unavailable => format!("{} does not answer", self.issuer).into(),
 			Error::Misconfigured => format!("{} does not accept the client `{}`", self.issuer, self.client).into(),
-			Error::Refused(_) => error.into(),
+			Error::Busy | Error::Refused(_) => error.into(),
 		}
 	}
 }

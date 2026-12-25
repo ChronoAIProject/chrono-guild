@@ -103,6 +103,8 @@ pub fn since(call: &Call) -> Option<Instant> {
 pub enum Missing {
 	/// NyxID did not answer. It says nothing about any membership.
 	Silent,
+	/// NyxID was not asked, because too many questions of this replica are open.
+	Crowded,
 	/// This NyxID has no such question, or this client may not ask it.
 	Unapproved,
 }
@@ -111,6 +113,7 @@ impl From<Error> for Missing {
 	fn from(error: Error) -> Self {
 		match error {
 			Error::Misconfigured => Self::Unapproved,
+			Error::Busy => Self::Crowded,
 			Error::Unavailable | Error::Refused(_) => Self::Silent,
 		}
 	}
@@ -397,12 +400,15 @@ impl Asker {
 			};
 			let checks: Vec<&Check> = batch.keys().collect();
 			let said = self.question(&checks).await;
-			self.heard(said.as_ref().err() == Some(&Missing::Silent));
 			let result = match &said {
 				Ok(_) => "answered",
 				Err(Missing::Silent) => "silent",
 				Err(Missing::Unapproved) => "unapproved",
+				Err(Missing::Crowded) => "not_asked",
 			};
+			if result != "not_asked" {
+				self.heard(result == "silent");
+			}
 			metrics::counter!("guild_membership_questions_total", "result" => result).increment(1);
 			self.waiting.lock().expect("no holder panics").asked.retain(|check| !batch.contains_key(check));
 			for (at, tells) in batch.into_values().enumerate() {
@@ -487,7 +493,7 @@ pub async fn learn_people(app: &Shared, people: &BTreeSet<String>) -> Result<(),
 	let memberships = app.identity.memberships().ok_or(Missing::Unapproved)?;
 	memberships.learn_people(people).await.map_err(|missing| {
 		let why = match missing {
-			Missing::Silent => "NyxID does not say who can still sign in. Try again.",
+			Missing::Silent | Missing::Crowded => "NyxID does not say who can still sign in. Try again.",
 			Missing::Unapproved => {
 				"This NyxID does not tell Guild who can still sign in, so nobody can become the owner."
 			}
@@ -539,7 +545,7 @@ pub async fn watch(app: Shared) {
 				// The next look finds it, whichever replica stored it.
 				report("organizations", confirmed.await);
 			}
-			Err(why) if told != Some(why) => {
+			Err(why) if why != Missing::Crowded && told != Some(why) => {
 				told = Some(why);
 				let why = if why == Missing::Silent { "it does not answer" } else { "it does not allow the question" };
 				tracing::warn!(

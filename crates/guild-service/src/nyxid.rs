@@ -142,7 +142,8 @@ enum Answer {
 enum NoAnswer {
 	/// NyxID did not answer.
 	Silent,
-	/// NyxID was not asked, because too many questions about this caller are open. It says nothing about NyxID.
+	/// NyxID was not asked, because too many questions are open, about this caller or on this replica. It says
+	/// nothing about NyxID.
 	Crowded,
 }
 
@@ -150,11 +151,18 @@ fn refused(why: &str) -> Fault {
 	refuse(ErrorCode::Unauthenticated, why)
 }
 
+impl NoAnswer {
+	fn crowded() -> Self {
+		metrics::counter!("guild_limited_total", "limit" => "questions_to_nyxid").increment(1);
+		Self::Crowded
+	}
+}
+
 impl From<NoAnswer> for Fault {
 	fn from(why: NoAnswer) -> Self {
 		let why = match why {
 			NoAnswer::Silent => "NyxID does not answer. Try again.",
-			NoAnswer::Crowded => "Too many requests of this caller wait for NyxID. Try again.",
+			NoAnswer::Crowded => "Too many requests wait for NyxID. Try again.",
 		};
 		refuse(ErrorCode::IdentityUnavailable, why)
 	}
@@ -309,10 +317,13 @@ impl NyxId {
 
 	/// To check a token, NyxID is asked for its public keys at most.
 	fn checked<T>(&self, said: Result<T, Error>) -> Result<T, Fault> {
+		if said.as_ref().err() == Some(&Error::Busy) {
+			return Err(NoAnswer::crowded().into());
+		}
 		self.heard(About::Keys, !matches!(said, Err(Error::Unavailable)));
 		said.map_err(|error| match error {
 			Error::Refused(why) => not_counted(why),
-			Error::Unavailable | Error::Misconfigured => NoAnswer::Silent.into(),
+			_ => NoAnswer::Silent.into(),
 		})
 	}
 
@@ -467,6 +478,7 @@ impl NyxId {
 			Ok(yes) => Ok(Ok(yes)),
 			Err(Error::Refused(Refusal::Inactive)) if !self.means_the_token(asked).await => Err(NoAnswer::Silent),
 			Err(Error::Refused(why)) => Ok(Err(why)),
+			Err(Error::Busy) => return Err(NoAnswer::crowded()),
 			Err(Error::Unavailable | Error::Misconfigured) => {
 				self.client.doubt.notify_one();
 				Err(NoAnswer::Silent)
@@ -639,6 +651,7 @@ impl NyxId {
 			}
 			Err(Error::Refused(Refusal::Inactive)) => Ok(None),
 			Err(Error::Refused(why)) => Err(not_counted(why)),
+			Err(Error::Busy) => Err(NoAnswer::crowded().into()),
 			Err(Error::Unavailable | Error::Misconfigured) => Err(NoAnswer::Silent.into()),
 		}
 	}
@@ -730,14 +743,13 @@ const CALLERS: usize = 10_000;
 struct Places(Mutex<HashMap<String, Weak<Semaphore>>>);
 
 impl Places {
-	/// Waits for a place as long as the library waits for room.
+	/// Waits for a place as long as one question may take.
 	async fn take(&self, who: &str) -> Result<OwnedSemaphorePermit, NoAnswer> {
 		let own = self.of(who);
 		if let Ok(Ok(place)) = tokio::time::timeout(QUESTION, own.acquire_owned()).await {
 			return Ok(place);
 		}
-		metrics::counter!("guild_limited_total", "limit" => "questions_to_nyxid").increment(1);
-		Err(NoAnswer::Crowded)
+		Err(NoAnswer::crowded())
 	}
 
 	fn of(&self, who: &str) -> Arc<Semaphore> {

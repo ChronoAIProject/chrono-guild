@@ -37,7 +37,7 @@ metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 mongodb = { version = "3.11", default-features = false, features = ["bson-3", "compat-3-3-0", "dns-resolver", "rustls-tls"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
-nyxid-client = { git = "https://github.com/ChronoAIProject/NyxID", rev = "c79fefda79849c6155671a6de0e526feaff2e308" }
+nyxid-client = { git = "https://github.com/ChronoAIProject/NyxID", rev = "a9d0a3d8dc6343f381bae720b0d767f375fd2b95" }
 reqwest = { version = "0.12", default-features = false, features = ["http2", "rustls-tls"] }
 rustix = { version = "1.1", default-features = false, features = ["time"] }
 serde = { version = "1", features = ["derive"] }
