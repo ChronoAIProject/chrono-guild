@@ -283,7 +283,7 @@ fn offered(task: &Task) -> Vec<Value> {
 				"Say that you cannot do this work.",
 				json!({
 					"reason": text("What stops you"),
-					"another_try_may_help": { "type": "boolean", "description": "True if the same work can succeed later without a change" },
+					"another_try_may_help": { "type": "boolean", "description": "True only if the same work can succeed later although nobody adds or changes anything, for example when a service was down" },
 				}),
 				&["reason", "another_try_may_help"],
 			),
@@ -477,7 +477,7 @@ fn misses(expected: &[ExpectedValue], values: Option<&Map<String, Value>>) -> Op
 	(!wrong.is_empty()).then(|| {
 		format!(
 			"The `values` do not fit the `expected_values` of the work item: {}. Call `finish` again with all of them. If \
-			you cannot find out one that is required, use `ask` or `fail`, and do not make it up",
+			you cannot find out one that is required, `ask` somebody who can know it or call `fail`, and do not make it up",
 			each.collect::<Vec<_>>().join(", ")
 		)
 	})

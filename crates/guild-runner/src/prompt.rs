@@ -25,7 +25,8 @@ impl Voice {
 		} else {
 			"You were given a work item. Work in your folder. Call `finish` when the acceptance criteria are met. If you cannot meet them, call `fail`, \
 			`wait` or `hand_off`. Then end your turn. If the work item has `expected_values`, a program reads them. Give each one to `finish` in `values`, \
-			under its name. Give null for one that you cannot find out, and never make one up. If that one is `required`, use `ask` or `fail` instead."
+			under its name. Give null for one that you cannot find out, and never make one up. If that one is `required`, \
+			`ask` somebody who can know it, such as whoever gave you the work. If nobody can, call `fail`."
 		};
 		let files = match (answers, &agent.repository) {
 			(true, _) => "",
