@@ -9,10 +9,12 @@ use std::{
 use guild_client::{
 	Client, Events, Heard, Held, Kept,
 	contract::{
+		ask::{Ask, AskQuery, AskState},
 		common::*,
 		event::{Event, EventBody},
 		ids::*,
 		lifecycle::Status,
+		org::Workspace,
 		request::Received,
 		runtime::Acknowledge,
 		work::*,
@@ -41,6 +43,8 @@ use crate::{
 const SILENCE: Duration = Duration::from_secs(45);
 /// A slow look for offers that were lost. Events are the normal way.
 const LOOK_AGAIN: Duration = Duration::from_secs(300);
+/// How long one list may take.
+const PATIENCE: Duration = Duration::from_secs(60);
 const ANSWERS_AT_ONCE: usize = 2;
 
 struct Active {
@@ -412,47 +416,78 @@ impl Runner {
 
 	/// Looks for work and questions that wait for the agents.
 	fn look(self: &Arc<Self>) {
-		let agents: Vec<_> = lock(&self.agents).keys().cloned().collect();
-		for agent in agents {
-			let runner = self.clone();
+		let mut ours = BTreeMap::<_, Vec<_>>::new();
+		for (agent, place) in lock(&self.agents).iter() {
+			ours.entry(self.machine.place.agents[*place].workspace.clone()).or_default().push(agent.clone());
+		}
+		for (workspace, agents) in ours {
+			self.look_for(workspace, agents);
+		}
+	}
+
+	/// Looks for what waits for these agents of one workspace.
+	fn look_for(self: &Arc<Self>, workspace: WorkspaceId, agents: Vec<AgentId>) {
+		let runner = self.clone();
+		self.spawn(async move {
+			let Machine { halted, guild, place, .. } = &runner.machine;
+			let open = match halted.ask(guild, &place.runtime, &workspace).await {
+				Ok(Some(open)) => open,
+				Ok(None) => return,
+				Err(error) => return tracing::warn!(%workspace, %error, "the workspace could not be read"),
+			};
+			for agent in &agents {
+				let (runner, workspace, agent) = (runner.clone(), workspace.clone(), agent.clone());
+				runner.clone().spawn(async move { runner.look_for_work(&workspace, &agent).await });
+			}
+			runner.look_for_asks(&open, &agents).await;
+		});
+	}
+
+	async fn look_for_work(self: &Arc<Self>, workspace: &WorkspaceId, agent: &AgentId) {
+		let query = &WorkItemQuery { claimable: Some(true), limit: Some(50), ..Default::default() };
+		let read = |c: Client| async move { c.as_agent(agent).list_work_items(workspace, query).await };
+		match self.machine.guild.settle(PATIENCE, read).await {
+			Ok(page) => page.items.iter().for_each(|item| self.start(agent, workspace, &item.id)),
+			Err(error) => tracing::warn!(%agent, %error, "offers could not be listed"),
+		}
+	}
+
+	async fn look_for_asks(self: &Arc<Self>, workspace: &Workspace, agents: &[AgentId]) {
+		let (runtime, id) = (&self.machine.place.runtime, &workspace.id);
+		let open = &AskQuery { state: Some(AskState::Open), limit: Some(50), ..Default::default() };
+		let mut lists = vec![];
+		// Guild reads the work behind each question. So one list for everyone is the cheapest while it is short, and a
+		// longer one costs more than a list for each agent.
+		let read = |c: Client| async move { c.as_runtime(runtime).list_asks(id, open).await };
+		let all = if agents.len() > 1 { self.machine.guild.settle(PATIENCE, read).await.ok() } else { None };
+		match all.filter(|page| page.next_cursor.is_none()) {
+			Some(whole) => self.answer_all(&whole.items),
+			None => lists.extend(agents.iter().map(|agent| (agent, false))),
+		}
+		// A list leaves out what the coordinator is asked, unless it is wanted.
+		if let Some(agent) = workspace.coordinator.as_ref().filter(|agent| agents.contains(agent)) {
+			lists.push((agent, true));
+		}
+		for (agent, to_coordinator) in lists {
+			let query = AskQuery { to_id: Some(agent.to_string()), to_coordinator, ..open.clone() };
+			let (runner, id, agent) = (self.clone(), id.clone(), agent.clone());
 			self.spawn(async move {
-				if let Err(error) = runner.look_for(&agent).await {
-					tracing::warn!(%agent, %error, "offers could not be listed");
+				let (id, query, who) = (&id, &query, &agent);
+				let read = |c: Client| async move { c.as_agent(who).list_asks(id, query).await };
+				match runner.machine.guild.settle(PATIENCE, read).await {
+					Ok(page) => runner.answer_all(&page.items),
+					Err(error) => tracing::warn!(%agent, %error, "questions could not be listed"),
 				}
 			});
 		}
 	}
 
-	async fn look_for(self: &Arc<Self>, agent: &AgentId) -> Result<(), Failure> {
-		let Some(workspace) = &self.workspace(agent) else { return Ok(()) };
-		let patience = Duration::from_secs(60);
-		let query = &WorkItemQuery { claimable: Some(true), limit: Some(50), ..Default::default() };
-		let read = |c: Client| async move { c.as_agent(agent).list_work_items(workspace, query).await };
-		let halted = self.machine.halted.ask(&self.machine.guild, agent, workspace);
-		let (halted, items) = tokio::join!(halted, self.machine.guild.settle(patience, read));
-		if halted? {
-			return Ok(());
+	fn answer_all(self: &Arc<Self>, asks: &[Ask]) {
+		for ask in asks {
+			if let Party::Agent(agent) = &ask.to {
+				self.answer(agent, &ask.id);
+			}
 		}
-		for item in items?.items {
-			self.start(agent, workspace, &item.id);
-		}
-		let query = &guild_client::contract::ask::AskQuery {
-			state: Some(guild_client::contract::ask::AskState::Open),
-			to_id: Some(agent.to_string()),
-			limit: Some(50),
-			..Default::default()
-		};
-		let read = |c: Client| async move { c.as_agent(agent).list_asks(workspace, query).await };
-		for ask in self.machine.guild.settle(patience, read).await?.items {
-			self.answer(agent, &ask.id);
-		}
-		// A list leaves out what the coordinator is asked, unless it is wanted.
-		let query = &guild_client::contract::ask::AskQuery { to_coordinator: true, ..query.clone() };
-		let read = |c: Client| async move { c.as_agent(agent).list_asks(workspace, query).await };
-		for ask in self.machine.guild.settle(patience, read).await?.items {
-			self.answer(agent, &ask.id);
-		}
-		Ok(())
 	}
 
 	/// Claims the work item if the agent is ours and has room.
@@ -525,7 +560,9 @@ impl Runner {
 		let runner = self.clone();
 		self.spawn(async move {
 			tokio::time::sleep(Duration::from_millis(200)).await;
-			let _ = runner.look_for(&agent).await;
+			if let Some(workspace) = runner.workspace(&agent) {
+				runner.look_for(workspace, vec![agent]);
+			}
 		});
 	}
 

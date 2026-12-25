@@ -15,7 +15,13 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use axum::{Router, body::to_bytes, extract::Request, http::StatusCode, response::IntoResponse};
+use axum::{
+	Router,
+	body::to_bytes,
+	extract::Request,
+	http::{Method, StatusCode},
+	response::IntoResponse,
+};
 
 use guild_client::contract::{
 	ask::*,
@@ -25,7 +31,7 @@ use guild_client::contract::{
 	lifecycle::{Cause, Status},
 	operation::EventQuery,
 	org::{CreateWorkspace, Lifecycle, Owner, StopWorkspace, UpdateWorkspace},
-	runtime::{Acknowledge, CreateRuntime, Delivery, PutConnection, Scope, UpdateRuntime},
+	runtime::{Acknowledge, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, Scope, UpdateRuntime},
 	work::*,
 };
 use serde_json::{Value, json};
@@ -599,6 +605,8 @@ struct Busy {
 	/// The position in each acknowledgement, and whether Guild got it.
 	positions: Arc<Mutex<Vec<(Sequence, bool)>>>,
 	over: Arc<AtomicBool>,
+	/// The last word of each path that the runner reads.
+	reads: Arc<Mutex<Vec<String>>>,
 }
 
 impl Busy {
@@ -612,6 +620,10 @@ impl Busy {
 			async move {
 				let (parts, body) = request.into_parts();
 				let body = to_bytes(body, usize::MAX).await.unwrap();
+				if parts.method == Method::GET {
+					let last = parts.uri.path().rsplit('/').next().unwrap();
+					seen.reads.lock().unwrap().push(last.to_owned());
+				}
 				if parts.uri.path().ends_with("/events/stream") {
 					seen.streams.lock().unwrap().push(Instant::now());
 					if seen.full.load(Ordering::Relaxed) {
@@ -692,6 +704,72 @@ async fn a_full_guild_says_when_the_runner_opens_its_stream_again() -> Outcome {
 	setup.ends_in_one_run(&item.id, "Done").await?;
 	let streams = busy.streams();
 	assert!(streams[1] - streams[0] >= Duration::from_secs(5), "{streams:?}");
+	setup.clean().await
+}
+
+/// What was asked before the runner listens reaches it without an event. It costs Guild few calls, also when most of
+/// it is for others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_for_what_waits_asks_little_and_finds_everything() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (me, person) = (&setup.office.workspace.id.clone(), &setup.office.person.clone());
+	let coordinator = Some(Some(setup.office.agents[1].id.clone()));
+	let appointed = UpdateWorkspace { coordinator, coordinator_reads_all: true, ..Default::default() };
+	person.update_workspace(me, setup.office.workspace.revision, &appointed, &random()).await?;
+	let task = CreateWorkItem { assignee: None, start: false, ..setup.office.task(0) };
+	let item = person.create_work_item(me, &task, &random()).await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	let direct = setup.line.port.to_string();
+	let path = setup.folder.join("guild-runner.toml");
+	setup.runner.take().unwrap().kill().await?;
+	fs::write(&path, fs::read_to_string(&path)?.replace(&direct, &port))?;
+	let text = json!([["tool", "answer", { "text": "Yes" }]]).to_string();
+	let put = |to: Party| CreateAsk { to, text: text.clone(), choices: vec![], escalate_after_seconds: None };
+	// The second time, a page of questions to an agent that the runner does not know comes before the others.
+	let other = PutAgent {
+		name: "other".into(),
+		description: String::new(),
+		model: None,
+		owner: NewAgentOwner::Person("alice".into()),
+		access: None,
+		state: None,
+		max_concurrent_runs: None,
+		capabilities: vec![],
+		skills: vec![],
+		resources: vec![],
+		extensions: Default::default(),
+	};
+	let other = setup.office.runtime.put_agent(me, &setup.office.runtime_id, "other", &other).await?;
+	let other = Party::Agent(other.id);
+	for (others, lists) in [(0, 2), (50, 4)] {
+		for _ in 0..others {
+			person.create_ask(me, &item.id, &put(other.clone()), &random()).await?;
+		}
+		let mut asks = vec![person.ask_coordinator(me, &AskCoordinator { text: text.clone() }, &random()).await?];
+		for agent in &setup.office.agents {
+			asks.push(person.create_ask(me, &item.id, &put(Party::Agent(agent.id.clone())), &random()).await?);
+		}
+		// An earlier process had all events and did nothing about them.
+		let stream = setup.office.runtime.stream_runtime_events(&setup.office.runtime_id).await?;
+		let newest = setup.guild.all("workspaces").await?[0]["sequence"].as_u64().and_then(Sequence::new).unwrap();
+		let heard =
+			Acknowledge { stream_id: stream.stream_id().unwrap().clone(), workspace_id: me.clone(), through: newest };
+		setup.office.runtime.acknowledge_events(&setup.office.runtime_id, &heard).await?;
+		busy.reads.lock().unwrap().clear();
+		setup.run()?;
+		for ask in &asks {
+			until("each question has its answer", 30, async || {
+				Ok((person.get_ask(me, &ask.id).await?.state == AskState::Answered).then_some(()))
+			})
+			.await?;
+		}
+		setup.runner.take().unwrap().kill().await?;
+		let reads = busy.reads.lock().unwrap().clone();
+		let many = |last: &str| reads.iter().filter(|read| *read == last).count();
+		let asked = (many(me.as_str()), many("work-items"), many("asks"));
+		assert_eq!(asked, (1, 2, lists), "with {others} questions to others: {reads:?}");
+	}
 	setup.clean().await
 }
 

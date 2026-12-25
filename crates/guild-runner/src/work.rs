@@ -321,8 +321,9 @@ impl Working<'_> {
 	}
 
 	async fn is_halted(&self) -> bool {
-		let Machine { halted, guild, .. } = self.machine;
-		halted.ask(guild, &self.run.agent, &self.desk.workspace).await.unwrap_or_else(|error| {
+		let Machine { halted, guild, place, .. } = self.machine;
+		let open = halted.ask(guild, &place.runtime, &self.desk.workspace).await;
+		open.map(|open| open.is_none()).unwrap_or_else(|error| {
 			tracing::warn!(run = %self.run.held.run_id, %error, "Guild does not say why the run is over");
 			false
 		})

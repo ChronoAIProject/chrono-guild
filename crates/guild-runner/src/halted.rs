@@ -9,7 +9,8 @@ use guild_client::{
 	Client,
 	contract::{
 		common::Revision,
-		ids::{AgentId, WorkspaceId},
+		ids::{RuntimeId, WorkspaceId},
+		org::Workspace,
 	},
 };
 use tokio::sync::watch;
@@ -23,17 +24,24 @@ pub struct Halted {
 }
 
 impl Halted {
-	/// Asks Guild. An event can be old, so it is only a reason to ask.
-	pub async fn ask(&self, guild: &Guild, agent: &AgentId, workspace: &WorkspaceId) -> Result<bool, Failure> {
-		let read = |c: Client| async move { c.as_agent(agent).get_workspace(workspace).await };
+	/// Asks Guild for the workspace, and returns it unless it is stopped. An event can be old, so it is only a reason
+	/// to ask.
+	pub async fn ask(
+		&self,
+		guild: &Guild,
+		runtime: &RuntimeId,
+		workspace: &WorkspaceId,
+	) -> Result<Option<Workspace>, Failure> {
+		let read = |c: Client| async move { c.as_runtime(runtime).get_workspace(workspace).await };
 		let answer = guild.settle(Duration::from_secs(60), read).await?;
 		if self.learn(workspace, answer.revision, answer.stopped.is_some()) {
 			tracing::warn!(%workspace, "a platform administrator stopped the workspace or ended that");
 		}
-		Ok(self.known.borrow().get(workspace).is_some_and(|(_, halted)| *halted))
+		let halted = self.known.borrow().get(workspace).is_some_and(|(_, halted)| *halted);
+		Ok((!halted).then_some(answer))
 	}
 
-	/// Several agents ask at the same time, and an older answer can arrive later. Returns whether it changed.
+	/// Several tasks ask at the same time, and an older answer can arrive later. Returns whether it changed.
 	fn learn(&self, workspace: &WorkspaceId, revision: Revision, halted: bool) -> bool {
 		let mut changed = false;
 		self.known.send_modify(|known| match known.entry(workspace.clone()) {
