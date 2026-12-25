@@ -87,7 +87,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_VALKEY_URL` | Yes | `rediss://<host>:<port>` |
 | `GUILD_VALKEY_USER` | No | The user name |
 | `GUILD_VALKEY_COPIES` | No | Leave it at 0, the default. Work then pauses while MongoDB is away, and goes on by itself. Above 0, it is the number of replicas that the Valkey server has, not counting itself, and the [rules](#let-runs-go-on-while-mongodb-is-away) below hold |
-| `GUILD_VALKEY_CA` | With a private certificate authority | Its certificate, as PEM text or as the path of a file |
+| `GUILD_VALKEY_CA` | With a private certificate authority | Its certificate, as PEM text or as the path of a file. It can hold several, so that you can [change the authority](#the-certificate-authority-of-valkey) |
 | `GUILD_ENVIRONMENT` | Yes, in practice | A short name that is part of every key in Valkey. The default is `development` |
 | `GUILD_KEY_PROVIDER` | No | `local`, which is the default, or `gcp-kms`. [Encryption at rest](operations.md#encryption-at-rest) explains both |
 | `GUILD_KMS_KEY` | With `gcp-kms` | `projects/<project>/locations/<location>/keyRings/<ring>/cryptoKeys/<key>`, a symmetric key |
@@ -237,8 +237,7 @@ Valkey used 2 MB in the same test, and 1,000 finished work items added nothing t
 - **Choose the delay.** It must be longer than your load balancer takes to stop sending requests to the replica. Some platforms take a replica out when they send the signal, which needs a second or two. Others only watch `/readyz`. They need the time between two checks, times the failures that they wait for, plus the time that a check may take. With a check every 2 seconds that may take 1 second, and one failure, the default of 5 is enough. If your platform needs more than 8 seconds, take the replica out of the load balancer before the signal. A request that comes after the delay can be lost, and a load balancer may not send a `POST` again.
 - **Update.** Replace one replica at a time.
 - **New master key.** Put the new key first and keep the old one, as in `2:<new>,1:<old>`. Then follow the steps below.
-- **New password for MongoDB or Valkey.** Change the setting and restart one replica at a time, while the old one still works.
-- **New client secret for NyxID.** NyxID drops the old secret as soon as it makes a new one. Guild then [stands still](operations.md#when-nyxid-or-valkey-is-down) until a replica has the new one. No run ends, but nobody can sign in. To avoid that, do not make a new secret for the client that Guild uses. Make a second confidential client with the same settings and add it wherever [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) names the first. Change `GUILD_NYXID_CLIENT_ID` and `GUILD_NYXID_CLIENT_SECRET` together, and restart one replica at a time. Remove the first client when no replica uses it.
+- **New password, secret or certificate.** [Change one](#change-a-password-a-secret-or-a-certificate) has the steps for each.
 
 ### Let runs go on while MongoDB is away
 
@@ -252,6 +251,70 @@ Turn it on only if a pause costs you more than the rules below. [Decision 10](de
 4. **Leave it at 0 if the service adds replicas by itself.** Guild cannot see an extra one. Google Memorystore [adds one for a time during maintenance](https://docs.cloud.google.com/memorystore/docs/valkey/ha-and-replicas), and it could be promoted without a write that Guild took as safe. For such a service, 0 is the only safe value today.
 5. **Keep the clocks in step.** Guild assumes that over 80 minutes no clock of its replicas is off by more than 2 minutes, and that the clock of the Valkey server is not set back. Synchronized clocks are far better than that. Guild counts the time in which a machine was suspended, if the machine itself notices.
 6. **Before you go back to a version that does not know the setting, set it to 0 on every replica first.** A replica of an older version is not on the list of replicas that must agree, and it does not mark the runs that it ends.
+
+## Change a password, a secret or a certificate
+
+Guild reads its settings when it starts. So each change needs a restart, one replica at a time.
+
+| What | Can the old one still work meanwhile? | What people notice |
+| --- | --- | --- |
+| [A password](#a-password-of-mongodb-or-valkey) of MongoDB or Valkey | Yes, if you keep it | Nothing |
+| The secret of [Guild's client](#the-secret-of-guilds-client-in-nyxid) in NyxID | No, so use a second client | Nothing |
+| The secret of [the web board's client](#the-secret-of-the-web-boards-client) in NyxID | No | For a short time, nobody can sign in on the board, and some people get `401` |
+| The secret of [NyxID's events](#the-secret-of-nyxids-events) | No | For a short time, access that someone withdraws in NyxID ends later |
+| The [certificate authority of Valkey](#the-certificate-authority-of-valkey) | Yes, if Guild knows both | Nothing |
+
+### A password of MongoDB or Valkey
+
+Change the setting and restart one replica at a time, while the old password still works. Then remove the old one.
+
+### The secret of Guild's client in NyxID
+
+**Do not make a new secret for the client that Guild uses.** NyxID drops the old secret as soon as it makes a new one. Guild then [stands still](operations.md#when-nyxid-or-valkey-is-down) until a replica has the new one. No run ends, but nobody can sign in. Change the client instead:
+
+1. Make a second confidential client with the same settings, and add it wherever [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) names the first.
+2. Change `GUILD_NYXID_CLIENT_ID` and `GUILD_NYXID_CLIENT_SECRET` together, and restart one replica at a time.
+3. If NyxID sends its events through the first client, set their address on the second one, and give Guild [the new secret](#the-secret-of-nyxids-events) of the events. A client that you remove sends none.
+4. Remove the first client when no replica uses it.
+
+### The secret of the web board's client
+
+Here, change the secret and keep the client. The sessions on the board belong to the client that began them. With a second client, everybody has to sign in again when their access token ends.
+
+NyxID drops the old secret at once. Until Guild has the new one, nobody can sign in on the board. People who are signed in go on until their access token ends, and then can get `401`. **No session is lost.** They go on in the same session as soon as Guild has the new secret.
+
+1. Choose a quiet time, and prepare the change of the setting.
+2. Make the new secret in NyxID, set `GUILD_BOARD_CLIENT_SECRET` and restart one replica at a time.
+3. Sign in on the board. If it says that Guild may not accept the sign-in, look for `NyxID refuses the client of the board` in the log. `/readyz` does not show this fault.
+
+A public client has no secret, so there is nothing to change.
+
+### The secret of NyxID's events
+
+NyxID makes a new secret each time someone sets the address for its events, also if the address stays the same. It shows the secret once and signs with it from then on. A replica with the old one answers these events with `401`.
+
+1. Prepare the change of the setting. Then set the address in NyxID again, as a platform administrator. NyxID writes the secret into a new file:
+
+	```sh
+	nyxid admin oauth-client <client id> \
+		--identity-event-url https://<guild>/v1/identity/events \
+		--identity-event-secret-file <new file>
+	```
+
+2. Set `GUILD_NYXID_EVENT_SECRET` to the content of the file and restart one replica at a time.
+3. Disable a test person in NyxID. Their next request gets `401` within 5 seconds, and not only after 30.
+
+Until step 2 is done, access that someone withdraws in NyxID ends at the [time limits](../spec/security.md#when-access-is-withdrawn) for a lost event. An event that one replica accepts counts for all of them. NyxID repeats a refused event for 24 hours, so Guild gets those of the time between. NyxID drops the events that still waited when you set the address, and the time limits hold for them too. The alert `GuildRefusesEventsOfNyxID` can arrive meanwhile.
+
+### The certificate authority of Valkey
+
+`GUILD_VALKEY_CA` takes several certificates, one after the other in the same PEM. So Guild can trust the old authority and the new one while Valkey changes.
+
+1. Set it to both certificates and restart one replica at a time.
+2. Give Valkey its certificate from the new authority. Guild connects again by itself.
+3. Set it to the new certificate alone and restart one replica at a time.
+
+**After each step, `guild_valkey_up` is 1 on every replica.** A replica that does not trust the certificate of Valkey shows 0, and its log says that Valkey does not answer. It [works on without Valkey](operations.md#when-nyxid-or-valkey-is-down), so nobody else tells you.
 
 ## Google Cloud KMS
 
@@ -309,7 +372,7 @@ Go through these seven parts from top to bottom. Go through them again after a c
 | --- | --- | --- | --- |
 | 8 | Set up Guild in NyxID with [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) | `identity_include_principal` is on for Guild's service. Without it, Guild refuses every call that comes only with the assertion of NyxID's proxy. If NyxID limits how much one address may ask, it leaves out the address of Guild, because Guild asks for all its callers from there | `curl -H "Authorization: Bearer $TOKEN" <url>/v1/me` shows the person with `person_present` true. The same call without a token answers 401 |
 | 9 | Turn on the [setting for organizations](../spec/integrations/nyxid.md#organization-membership) for both clients | | The log has no line `NyxID does not tell this client who belongs to an organization`, and an admin of an organization can create a workspace for it |
-| 10 | Let NyxID send its events, with `GUILD_NYXID_EVENT_SECRET` | | Revoke a test person in NyxID. Their next request gets 401 within a few seconds |
+| 10 | Let NyxID [send its events](#the-secret-of-nyxids-events), with `GUILD_NYXID_EVENT_SECRET` | | Disable a test person in NyxID. Their next request gets 401 within 5 seconds, and not only after 30 |
 | 11 | Name the platform administrators with `GUILD_NYXID_OPERATOR_ROLE` | | `listOperatorAudit` answers 200 for one of them and 403 for everyone else |
 
 ### 3. The settings and what runs Guild
