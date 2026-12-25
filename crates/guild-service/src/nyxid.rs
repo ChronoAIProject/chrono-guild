@@ -6,7 +6,7 @@ use std::{
 	collections::{BTreeSet, HashMap},
 	net::IpAddr,
 	sync::{
-		Arc, Mutex,
+		Arc, Mutex, Weak,
 		atomic::{AtomicBool, Ordering},
 	},
 	time::{Duration, Instant},
@@ -19,7 +19,7 @@ use nyxid_client::{
 	Accepted, AccessToken, Agent, AgentKey, Client, Error, Holder, Refusal, Service, bearer, identity_token,
 	is_agent_key,
 };
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
 use crate::{
 	app::Shared,
@@ -34,6 +34,9 @@ use crate::{
 const QUESTION: Duration = Duration::from_secs(5);
 const ANSWER_LIVES: Duration = Duration::from_secs(30);
 const KNOWN_KEYS: usize = 10_000;
+/// How many questions about one person run at once, and as many about the agent keys of one owner. The library
+/// has room for 32 of each kind, so one caller always leaves room for others.
+pub(crate) const PLACES: usize = 8;
 
 pub struct Settings {
 	pub nyxid: nyxid_client::Settings,
@@ -62,6 +65,9 @@ pub struct NyxId {
 	/// Whose each agent key is, by its hash. This never changes, and it does not say that the key still counts.
 	agent_keys: Mutex<HashMap<String, (AgentKey, Option<i64>)>>,
 	wrong_keys: WrongKeys,
+	people: Places,
+	/// Apart from the owners themselves, so that their agents take no place of theirs.
+	owners: Places,
 	/// NyxID was asked about Guild's client and did not refuse it.
 	client_counts: AtomicBool,
 	heard: Mutex<Heard>,
@@ -92,7 +98,10 @@ pub enum Contact {
 	Silent(Duration),
 }
 
-type Question = Arc<OnceCell<Result<Answer, Silent>>>;
+/// The key and when it expires.
+type KeySaid = Result<(AgentKey, Option<i64>), Refusal>;
+
+type Question = Arc<OnceCell<Result<Answer, NoAnswer>>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
@@ -100,17 +109,25 @@ enum Answer {
 	Active { operator: bool, name: Called },
 }
 
-/// NyxID did not answer.
 #[derive(Clone, Copy, Debug)]
-struct Silent;
+enum NoAnswer {
+	/// NyxID did not answer.
+	Silent,
+	/// NyxID was not asked, because too many questions about this caller are open. It says nothing about NyxID.
+	Crowded,
+}
 
 fn refused(why: &str) -> Fault {
 	refuse(ErrorCode::Unauthenticated, why)
 }
 
-impl From<Silent> for Fault {
-	fn from(_: Silent) -> Self {
-		refuse(ErrorCode::IdentityUnavailable, "NyxID does not answer. Try again.")
+impl From<NoAnswer> for Fault {
+	fn from(why: NoAnswer) -> Self {
+		let why = match why {
+			NoAnswer::Silent => "NyxID does not answer. Try again.",
+			NoAnswer::Crowded => "Too many requests of this caller wait for NyxID. Try again.",
+		};
+		refuse(ErrorCode::IdentityUnavailable, why)
 	}
 }
 
@@ -133,6 +150,8 @@ impl NyxId {
 			asking: Mutex::default(),
 			agent_keys: Mutex::default(),
 			wrong_keys: WrongKeys::default(),
+			people: Places::default(),
+			owners: Places::default(),
 			client_counts: AtomicBool::new(false),
 			heard: Mutex::default(),
 			away: AtomicBool::new(false),
@@ -223,7 +242,7 @@ impl NyxId {
 		self.heard(About::Keys, !matches!(said, Err(Error::Unavailable)));
 		said.map_err(|error| match error {
 			Error::Refused(why) => not_counted(why),
-			Error::Unavailable | Error::Misconfigured => Silent.into(),
+			Error::Unavailable | Error::Misconfigured => NoAnswer::Silent.into(),
 		})
 	}
 
@@ -322,7 +341,7 @@ impl NyxId {
 	}
 
 	/// Requests with the same token share one question. After a clear they start another one.
-	async fn ask_together(&self, token: &AccessToken, generations: &str) -> Result<Answer, Silent> {
+	async fn ask_together(&self, token: &AccessToken, generations: &str) -> Result<Answer, NoAnswer> {
 		let key = sha256(&[token.token().expose().as_bytes(), generations.as_bytes()]);
 		let cell = self.asking.lock().expect("no holder panics").entry(key.clone()).or_default().clone();
 		let answer = cell.get_or_init(|| self.ask(token)).await.clone();
@@ -330,8 +349,17 @@ impl NyxId {
 		answer
 	}
 
+	/// A product acts for many people, so its own tokens take no place.
+	async fn place(&self, token: &AccessToken) -> Result<Option<OwnedSemaphorePermit>, NoAnswer> {
+		match token.holder {
+			Holder::ServiceAccount => Ok(None),
+			Holder::Person | Holder::Delegated => self.people.take(&token.subject).await.map(Some),
+		}
+	}
+
 	/// Asks NyxID now.
-	async fn ask(&self, token: &AccessToken) -> Result<Answer, Silent> {
+	async fn ask(&self, token: &AccessToken) -> Result<Answer, NoAnswer> {
+		let _place = self.place(token).await?;
 		let asked_ms = jiff::Timestamp::now().as_millisecond();
 		let Ok(said) = self.counted(self.library.confirm(&self.settings.client, token).await)? else {
 			return Ok(Answer::Refused);
@@ -342,17 +370,17 @@ impl NyxId {
 	}
 
 	/// Notes whether NyxID answered a question about a token.
-	fn counted<T>(&self, said: Result<T, Error>) -> Result<Result<T, Refusal>, Silent> {
+	fn counted<T>(&self, said: Result<T, Error>) -> Result<Result<T, Refusal>, NoAnswer> {
 		let said = match said {
 			Ok(yes) => Ok(Ok(yes)),
 			Err(Error::Refused(why)) => Ok(Err(why)),
-			Err(Error::Unavailable | Error::Misconfigured) => Err(Silent),
+			Err(Error::Unavailable | Error::Misconfigured) => Err(NoAnswer::Silent),
 		};
 		self.heard(About::Token, said.is_ok());
 		let result = match &said {
 			Ok(Ok(_)) => "active",
 			Ok(Err(_)) => "refused",
-			Err(Silent) => "silent",
+			Err(_) => "silent",
 		};
 		metrics::counter!("guild_identity_checks_total", "result" => result).increment(1);
 		said
@@ -375,6 +403,8 @@ impl NyxId {
 	) -> Result<Caller, Fault> {
 		let hash = sha256(&[token.as_bytes()]);
 		let known = self.agent_keys.lock().expect("no holder panics").get(&hash).cloned();
+		// A new key counts for itself, because only the answer says whose it is.
+		let whose = known.as_ref().map_or(&hash, |(key, _)| &key.owner).clone();
 		// A key that counted before is no guess.
 		let from = from.filter(|_| known.is_none());
 		let mut kept = None;
@@ -393,7 +423,7 @@ impl NyxId {
 			self.wrong_keys.take(from)?;
 		}
 		let asked = Instant::now();
-		let said = self.ask_key(token).await;
+		let said = self.ask_key_of(&whose, token).await;
 		if let Some(from) = from.filter(|_| !matches!(said, Ok(Err(_)))) {
 			self.wrong_keys.give_back(from);
 		}
@@ -406,14 +436,22 @@ impl NyxId {
 			let active = Answer::Active { operator: false, name: Called::Nothing };
 			if !self.remember(answers, &place, &active, expires.unwrap_or(i64::MAX), asked).await {
 				// The owner was cleared during the question, so the answer may be from before that.
-				let (key, expires) = self.ask_key(token).await?.map_err(|_| wrong_key())?;
+				let (key, expires) = self.ask_key_of(&whose, token).await?.map_err(|_| wrong_key())?;
 				return Ok(self.by_key(key, expires));
 			}
 		}
 		Ok(self.by_key(key, expires))
 	}
 
-	async fn ask_key(&self, token: &str) -> Result<Result<(AgentKey, Option<i64>), Refusal>, Silent> {
+	async fn ask_key_of(&self, whose: &str, token: &str) -> Result<KeySaid, NoAnswer> {
+		let _place = match self.settings.accepted.service_accounts.contains(whose) {
+			true => None,
+			false => Some(self.owners.take(whose).await?),
+		};
+		self.ask_key(token).await
+	}
+
+	async fn ask_key(&self, token: &str) -> Result<KeySaid, NoAnswer> {
 		let said = self.library.agent_key(&self.settings.client, &self.settings.service, token).await;
 		let said = self.counted(said)?;
 		Ok(said.and_then(|said| Ok((said.agent.key.ok_or(Refusal::Malformed)?, said.expires))))
@@ -462,14 +500,16 @@ impl NyxId {
 	/// The name of the person, and their organizations if NyxID tells this client. `token` is the person's
 	/// own, and may be one that does not show a profile.
 	pub async fn profile(&self, token: &str) -> Result<Option<Profile>, Fault> {
-		match self.library.profile(&self.own(token).await?).await {
+		let token = self.own(token).await?;
+		let _place = self.place(&token).await?;
+		match self.library.profile(&token).await {
 			Ok(said) => {
 				let organizations = said.organizations.map(|all| all.into_iter().map(mine).collect());
 				Ok(Some(Profile { name: said.name, organizations }))
 			}
 			Err(Error::Refused(Refusal::Inactive)) => Ok(None),
 			Err(Error::Refused(why)) => Err(not_counted(why)),
-			Err(Error::Unavailable | Error::Misconfigured) => Err(Silent.into()),
+			Err(Error::Unavailable | Error::Misconfigured) => Err(NoAnswer::Silent.into()),
 		}
 	}
 
@@ -493,6 +533,37 @@ fn wrong_key() -> Fault {
 		"NyxID does not accept this agent key for Guild. The key must be active and allowed to use Guild's service, \
 		 and its owner must have signed in to Guild once.",
 	)
+}
+
+const CALLERS: usize = 10_000;
+
+/// The places of each caller for questions to NyxID. A caller without open questions needs no memory.
+#[derive(Default)]
+struct Places(Mutex<HashMap<String, Weak<Semaphore>>>);
+
+impl Places {
+	/// Waits for a place as long as the library waits for room.
+	async fn take(&self, who: &str) -> Result<OwnedSemaphorePermit, NoAnswer> {
+		let own = self.of(who);
+		if let Ok(Ok(place)) = tokio::time::timeout(QUESTION, own.acquire_owned()).await {
+			return Ok(place);
+		}
+		metrics::counter!("guild_limited_total", "limit" => "questions_to_nyxid").increment(1);
+		Err(NoAnswer::Crowded)
+	}
+
+	fn of(&self, who: &str) -> Arc<Semaphore> {
+		let mut all = self.0.lock().expect("no holder panics");
+		if let Some(own) = all.get(who).and_then(Weak::upgrade) {
+			return own;
+		}
+		if all.len() >= CALLERS {
+			all.retain(|_, own| own.strong_count() > 0);
+		}
+		let own = Arc::new(Semaphore::new(PLACES));
+		all.insert(who.to_owned(), Arc::downgrade(&own));
+		own
+	}
 }
 
 /// How often one address may send an agent key that does not count, and how many at once.
@@ -575,6 +646,17 @@ pub async fn watch_client(app: Shared) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn callers_without_open_questions_need_no_memory() {
+		let places = Places::default();
+		let open = places.of("alice");
+		for i in 0..2 * CALLERS {
+			places.of(&i.to_string());
+		}
+		assert!(places.0.lock().unwrap().len() <= CALLERS);
+		assert!(Arc::ptr_eq(&open, &places.of("alice")), "her places stay the same ones");
+	}
 
 	#[test]
 	fn an_address_has_room_for_some_wrong_keys_and_right_ones_take_none() {

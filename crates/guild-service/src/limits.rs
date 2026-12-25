@@ -200,6 +200,8 @@ mod tests {
 	#[test]
 	fn the_page_has_the_defaults() {
 		let page = include_str!("../../../docs/deployment.md");
+		let row = format!("One person can have {} questions to NyxID open at once", crate::nyxid::PLACES);
+		assert!(page.contains(&row), "{row}");
 		for (name, rate) in [
 			("GUILD_RATE", DEFAULTS.in_workspace),
 			("GUILD_PERSON_RATE", DEFAULTS.person),

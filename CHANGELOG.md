@@ -7,6 +7,7 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 **For whoever runs Guild**
 
 - `listAsks` asks MongoDB far less when many questions wait in a workspace. It reads the work items behind a page of questions together. Before, it read each one alone. Who sees which question stays the same
+- **One person can no longer keep others from signing in.** Each person can have 8 questions to NyxID open at once on a replica, and so can the agent keys of each owner. Whoever has more waits for up to 5 seconds and then gets `503` with `Retry-After`, and Guild no longer takes this for an outage of NyxID. Products and Guild's own questions have no such limit. [Limits](docs/deployment.md#limits) has the numbers
 
 ## 1.0.0-draft.6
 

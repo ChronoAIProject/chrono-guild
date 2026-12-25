@@ -27,6 +27,7 @@ pass_on
 personal_settings
 platform_administrator
 principal_kind
+questions_to_nyxid
 readWrite
 serde_json
 service_account

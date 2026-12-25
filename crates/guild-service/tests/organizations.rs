@@ -712,3 +712,89 @@ async fn a_full_workspace_lets_nobody_in_but_an_admin_can_still_recover_it() -> 
 	person("vic").get_workspace(&id).await?;
 	setup.clean().await
 }
+
+/// Every question takes two seconds here, and a request waits for five at most. So without a limit for each
+/// caller, those who come after a crowd are refused.
+const SLOW: Duration = Duration::from_secs(2);
+
+/// Asks with each of these tokens at once. Returns how many Guild decided about, and how many it refused with a
+/// time to wait.
+async fn crowd(url: &str, path: &str, tokens: Vec<String>) -> Outcome<(usize, usize)> {
+	let http = reqwest::Client::new();
+	let sent = tokens.iter().map(|token| http.get(format!("{url}{path}")).bearer_auth(token).send());
+	let (mut decided, mut refused) = (0, 0);
+	for answer in futures_util::future::join_all(sent).await {
+		let answer = answer?;
+		let (status, waits) = (answer.status().as_u16(), answer.headers().contains_key("retry-after"));
+		let text = answer.text().await?;
+		match status {
+			// An agent key that no workspace knows is forbidden everything, after NyxID said whose it is.
+			200 | 403 => decided += 1,
+			503 if waits && text.contains("identity_unavailable") => refused += 1,
+			_ => return Err(format!("{status}: {text}").into()),
+		}
+	}
+	Ok((decided, refused))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_with_a_crowd_of_requests_leaves_room_for_others() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let ann = setup.person("ann");
+	let (eve, robots): (_, Vec<_>) =
+		(setup.nyxid.person("eve"), (0..20).map(|_| setup.nyxid.service("robot")).collect());
+	let url = setup.guild.url.clone();
+	setup.nyxid.slow(SLOW);
+	let others = async {
+		until("the crowd is there", 10, async || Ok((setup.nyxid.most_at_once("eve") >= 8).then_some(()))).await?;
+		tokio::time::sleep(Duration::from_millis(500)).await;
+		// This also asks who belongs to the organization, which Guild does in its own name.
+		let checks = setup.nyxid.checks().len();
+		let change = UpdateWorkspace { name: Some("South".into()), ..Default::default() };
+		let key = random();
+		let changed = ann.update_workspace(&setup.workspace.id, setup.workspace.revision, &change, &key);
+		let (changed, products) = tokio::join!(changed, crowd(&url, "/v1/me", robots));
+		assert_eq!(changed?.name, "South");
+		assert!(setup.nyxid.checks().len() > checks);
+		assert_eq!(products?, (20, 0));
+		Outcome::Ok(())
+	};
+	let (eves, her_workspaces) = (vec![eve.clone(); 80], vec![eve; 80]);
+	let (some, more, others) =
+		tokio::join!(crowd(&url, "/v1/me", eves), crowd(&url, "/v1/me/workspaces", her_workspaces), others,);
+	others?;
+	let (some, more) = (some?, more?);
+	let (answered, refused) = (some.0 + more.0, some.1 + more.1);
+	assert!(answered >= 8 && refused > 0, "{answered} were answered and {refused} refused");
+	assert_eq!(setup.nyxid.most_at_once("eve"), 8);
+	assert!(setup.nyxid.most_at_once("robot") > 8, "a product has no limit of a person");
+	let metrics = reqwest::get(&setup.guild.replicas[0].metrics).await?.text().await?;
+	let count = |start: &str| metrics.lines().find_map(|line| line.strip_prefix(start)?.trim().parse().ok());
+	assert_eq!(count(r#"guild_limited_total{limit="questions_to_nyxid"}"#), Some(refused));
+	assert_eq!(count(r#"guild_identity_checks_total{result="silent"}"#), None, "NyxID answered every question");
+	setup.nyxid.slow(Duration::ZERO);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_keys_of_one_owner_share_their_places_and_take_none_from_the_owner() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (url, bob) = (setup.guild.url.clone(), setup.nyxid.person("bob"));
+	let keys: Vec<_> = (0..20).map(|_| setup.nyxid.agent_key("bob").0).collect();
+	let me = "/v1/me";
+	// Guild learns whose they are, and an event makes it forget that they count.
+	assert_eq!(crowd(&url, me, keys.clone()).await?, (20, 0));
+	let told = setup.nyxid.tell(&url, "user.sessions_revoked", json!({ "user_id": "bob" })).await?;
+	assert!(told.is_success(), "{told}");
+	setup.nyxid.count_anew();
+	setup.nyxid.slow(SLOW);
+	let (new, _) = setup.nyxid.agent_key("eve");
+	let (known, own, unknown) =
+		tokio::join!(crowd(&url, me, keys), crowd(&url, me, vec![bob; 8]), crowd(&url, me, vec![new; 40]));
+	assert_eq!((own?, known?), ((8, 0), (20, 0)));
+	assert!(unknown?.0 >= 8);
+	assert_eq!(setup.nyxid.most_at_once("keys of bob"), 8);
+	assert_eq!(setup.nyxid.most_at_once("keys of eve"), 8);
+	setup.nyxid.slow(Duration::ZERO);
+	setup.clean().await
+}

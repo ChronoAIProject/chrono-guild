@@ -35,6 +35,8 @@ struct Known {
 	operators: BTreeSet<String>,
 	questions: usize,
 	key_questions: usize,
+	/// The open questions about each person and about the agent keys of each owner, and the most at once.
+	open: BTreeMap<String, (usize, usize)>,
 	silent: bool,
 	/// The secret of Guild's own client.
 	secret: String,
@@ -76,6 +78,12 @@ struct Known {
 }
 
 impl Known {
+	fn opens(&mut self, about: &str) {
+		let (now, most) = self.open.entry(about.to_owned()).or_default();
+		*now += 1;
+		*most = (*most).max(*now);
+	}
+
 	fn name(&self, subject: &str) -> Value {
 		let usual = || {
 			let first = subject.get(..1).unwrap_or_default().to_uppercase();
@@ -131,6 +139,7 @@ impl NyxId {
 			operators: BTreeSet::new(),
 			questions: 0,
 			key_questions: 0,
+			open: BTreeMap::new(),
 			silent: false,
 			secret: "guild-secret".into(),
 			slow: Duration::ZERO,
@@ -442,6 +451,24 @@ impl NyxId {
 		self.state.lock().unwrap().questions
 	}
 
+	/// How many questions about this person were open at once, at most. For the agent keys of a person, it is
+	/// `keys of` and the person.
+	pub fn most_at_once(&self, about: &str) -> usize {
+		self.state.lock().unwrap().open.get(about).map_or(0, |(_, most)| *most)
+	}
+
+	pub fn count_anew(&self) {
+		self.state.lock().unwrap().open.values_mut().for_each(|(now, most)| *most = *now);
+	}
+
+	/// Holds the answer back as long as it is told to.
+	async fn wait(&self, about: &str, by: Duration) {
+		tokio::time::sleep(by).await;
+		if let Some((now, _)) = self.state.lock().unwrap().open.get_mut(about) {
+			*now -= 1;
+		}
+	}
+
 	/// Signs with a new key from now on and withdraws the old one.
 	pub async fn replace_key(&self) -> Outcome {
 		let key = Key::new().await?;
@@ -483,7 +510,7 @@ struct Question {
 }
 
 async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> axum::response::Response {
-	let (answer, slow) = {
+	let (answer, about, slow) = {
 		let mut known = nyxid.state.lock().unwrap();
 		known.questions += 1;
 		if known.silent {
@@ -492,6 +519,11 @@ async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> 
 		let payload = asked.token.split('.').nth(1).and_then(|part| URL_SAFE_NO_PAD.decode(part).ok());
 		let claims: Value = payload.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
 		let subject = claims["sub"].as_str().unwrap_or_default();
+		let about = match known.agent_keys.get(&asked.token) {
+			Some((_, owner)) => format!("keys of {owner}"),
+			None => subject.to_owned(),
+		};
+		known.opens(&about);
 		let trusted = asked.client_id == "guild" && asked.client_secret == known.secret;
 		let withdrawn = known.revoked.contains(subject) || known.revoked_tokens.contains(&asked.token);
 		let answer = if !trusted || withdrawn {
@@ -522,9 +554,9 @@ async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> 
 			}
 			None => Json(answer).into_response(),
 		};
-		(answer, known.slow)
+		(answer, about, known.slow)
 	};
-	tokio::time::sleep(slow).await;
+	nyxid.wait(&about, slow).await;
 	answer
 }
 
@@ -657,19 +689,25 @@ fn roles(nyxid: &NyxId, headers: &axum::http::HeaderMap, asked: &Value) -> axum:
 }
 
 async fn profile(State(nyxid): State<NyxId>, headers: axum::http::HeaderMap) -> axum::response::Response {
-	let known = nyxid.state.lock().unwrap();
-	if known.silent {
-		return StatusCode::SERVICE_UNAVAILABLE.into_response();
-	}
 	let token = headers.get("authorization").and_then(|sent| sent.to_str().ok()?.strip_prefix("Bearer "));
 	let payload = token.and_then(|token| URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok());
 	let claims: Value = payload.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
 	let subject = claims["sub"].as_str().unwrap_or_default();
-	let mut answer = json!({ "sub": subject, "name": known.name(subject), "email": "someone@example.com" });
-	if known.approved {
-		let theirs = known.roles.iter().filter(|((_, person), _)| person == subject);
-		let theirs = theirs.map(|((id, _), role)| json!({ "org_id": id, "role": role, "name": format!("The {id}") }));
-		answer["org_memberships"] = theirs.collect();
-	}
+	let (answer, slow) = {
+		let mut known = nyxid.state.lock().unwrap();
+		if known.silent {
+			return StatusCode::SERVICE_UNAVAILABLE.into_response();
+		}
+		known.opens(subject);
+		let mut answer = json!({ "sub": subject, "name": known.name(subject), "email": "someone@example.com" });
+		if known.approved {
+			let theirs = known.roles.iter().filter(|((_, person), _)| person == subject);
+			let theirs =
+				theirs.map(|((id, _), role)| json!({ "org_id": id, "role": role, "name": format!("The {id}") }));
+			answer["org_memberships"] = theirs.collect();
+		}
+		(answer, known.slow)
+	};
+	nyxid.wait(subject, slow).await;
 	Json(answer).into_response()
 }
