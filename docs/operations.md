@@ -101,7 +101,8 @@ Token entries use the SHA-256 of the token as the key. A user's entries and gene
 ### When NyxID or Valkey is down
 
 - **NyxID is down.** Entries are used until their limit. After that, Guild answers `identity_unavailable`.
-- **An outage of NyxID** is one record in MongoDB that all replicas share. It starts when questions have failed on some replica for 10 seconds with no answer to any. It ends at the first answer after that. A replica that hears nothing from NyxID, or reads that it is away, asks once a second, so the outage also ends when nobody calls. If the client secret for NyxID is wrong, NyxID counts as away too, and no lease ends until it is right. While it is open, Guild does not end leases, does not end unclaimed offers and does not escalate asks. When it ends, offers and asks wait longer by its length, and each active run gets one full lease from that moment. A run that already got one and has sent no heartbeat since gets no other.
+- **An outage of NyxID** is one record in MongoDB that all replicas share. It starts when questions have failed on some replica for 10 seconds with no answer to any. It ends at the first answer after that. A replica that hears nothing from NyxID, or reads that it is away, asks once a second, so the outage also ends when nobody calls. While it is open, Guild does not end leases, does not end unclaimed offers and does not escalate asks. When it ends, offers and asks wait longer by its length, and each active run gets one full lease from that moment. A run that already got one and has sent no heartbeat since gets no other.
+- **The client secret for NyxID stops being right while Guild runs.** This is no outage. NyxID then gives the answer for a token that has ended, so Guild refuses every token with `unauthenticated` within 30 seconds, and runs end with their leases. `/readyz` still says `ready`, because a replica checks the secret only at its start. [Change the client without this](deployment.md#start-stop-and-update).
 - **Valkey is down.** Each request that needs a NyxID fact asks NyxID. Requests with the same question share one call, and each replica caps its calls at once. Guild's own facts come from MongoDB.
 - **Valkey comes back.** It may hold data from before the outage. So Guild first writes a new generation for everything, applies the clears that are waiting, and only then uses the cache again.
 
@@ -166,12 +167,12 @@ A runtime that is connected and does not take its events keeps them for ever. `g
 A backup is older than some erasures, so a restored database knows people again who were erased. Keep a list of the erasures outside the database, and apply it before the database serves.
 
 1. **Every day, and after each erasure**, run `guild erasures export --file <file>` and store the file apart from the database. The command replaces an older file only when the new list is whole. The list has one JSON object for each erasure, with ids and times. The last line has their number, a digest and the time. It has no names and no text, so it needs no protection beyond that of a log. Each list has every erasure that was ever made here, so you need only the newest.
-2. **Restore the database**, together with access to the key that wraps its data keys. Start no replica yet. If others use the cluster too, restore into a separate one, because a restore in place also sets their data back.
+2. **Stop every replica that uses the database which you replace**, and start none before step 6. A replica that runs would go on writing into a database that changes under it. Then **restore the database**, together with access to the key that wraps its data keys. If others use the cluster too, restore into a separate one, because a restore in place also sets their data back.
 3. **Run `guild erasures apply --file <file>`** with the settings for the database and the keys. Without `--file`, it reads the list from the standard input. It refuses a list that was cut off or changed, that an older version of Guild wrote, or that is older than the backup, and then it has changed nothing. Otherwise it repeats each erasure and ends when all are done. If it stops halfway, run it again. Until each erasure has at least begun, no replica starts, and the message says how many are missing. Running it twice does no harm.
 
    If the backup is newer than every list, write a list from the restored database with `guild erasures export` and apply that. Then erase again whoever was erased after the backup, because no list has them.
 4. **Read what it printed.** If the person was the only owner in the backup, the member with the highest role becomes an owner, and the command names them. If a workspace has no active member left, it says so.
-5. If you restored into a separate cluster, let Guild use that one, or copy Guild's database back with `mongodump` and `mongorestore --drop`.
+5. If you restored into a separate cluster, stop the replicas that still use the old one. Then let Guild use the new one, or copy Guild's database back with `mongodump` and `mongorestore --drop`.
 6. Empty Valkey or change `GUILD_ENVIRONMENT`, because event numbers can repeat. Then start the replicas.
 
 [Practise a restore](practise-a-restore.md) goes through all of this with made-up people on your own machine. [Test a restore](deployment.md#test-a-restore) does it with a real backup, without harm to the live service.
@@ -267,11 +268,11 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_key_service_calls_total`, by call and result | Calls to the cloud key service |
 | `guild_older_keys_needed` | 1 while a stored value or data key needs a key other than the current one |
 | `guild_shards_held` | How background work is split |
-| `guild_commit_to_send_seconds` | The delivery target for pushes |
+| `guild_commit_to_send_seconds` | The [delivery target](../spec/delivery.md#how-fast) for pushes. Only the first attempt of a batch counts. A receiver that keeps failing shows in no metric. After 24 hours the admins of its workspace are told |
 | `guild_commit_to_stream_seconds` | The same for streams. Events from before a stream opened count too, so look at it together with reconnects |
 | `guild_open_streams` | Open streams on this replica. It takes no more than `GUILD_MAX_STREAMS` |
 | `guild_events_deleted_total` | Events that were deleted because of their age |
 | `guild_connections_holding_events` | Connected runtimes that keep events from being deleted, in this replica's share of the workspaces at its last look |
 | `guild_erasures_open` | Erasures that are not done, in all workspaces |
 
-Alert when `guild_valkey_up` is 0 for 1 minute, when `guild_erasures_open` stays above 0 for an hour, when `guild_identity_checks_total` with the result `silent` rises for 5 minutes, when the delivery target is missed for 10 minutes, and when `guild_connections_holding_events` stays above 0 for a week.
+Alert when `guild_valkey_up` is 0 for 1 minute, when `guild_erasures_open` stays above 0 for an hour, when `guild_identity_checks_total` with the result `silent` rises for 5 minutes, when more than 1 of 100 values of `guild_commit_to_send_seconds` are over 1 second for 10 minutes, when `guild_connections_holding_events` stays above 0 for a week, and with a cloud key, when `guild_key_service_calls_total` counts a failure. [Protect the key](deployment.md#protect-the-key) has one more alert for that.
