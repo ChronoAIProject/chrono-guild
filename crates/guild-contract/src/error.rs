@@ -61,7 +61,7 @@ errors! {
 	RateLimited "rate_limited" 429 "After `Retry-After`" "Too many requests. `limit` names the limit that was met.";
 	Internal "internal" 500 "With the same key" "Guild failed. The same `Idempotency-Key` is safe to send again.";
 	IdentityUnavailable "identity_unavailable" 503 "After `Retry-After`" "NyxID did not answer, and Guild will not decide on old sign-in data.";
-	Unavailable "unavailable" 503 "After `Retry-After`" "Guild is draining or cannot reach its database.";
+	Unavailable "unavailable" 503 "After `Retry-After`" "Guild is draining, cannot reach its database or has too much to do.";
 }
 
 impl JsonSchema for ErrorCode {

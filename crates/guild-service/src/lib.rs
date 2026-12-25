@@ -19,6 +19,7 @@ pub mod erasure_list;
 mod events;
 mod fault;
 mod feeds;
+mod gate;
 pub mod http;
 mod identity;
 mod inbox;

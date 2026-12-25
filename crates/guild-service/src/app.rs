@@ -19,6 +19,7 @@ use crate::{
 	due::Due,
 	fault::{Fault, refuse},
 	feeds::Feeds,
+	gate::Gate,
 	keys::{Keys, Sealed},
 	limits::{self, Limits},
 	store::Store,
@@ -62,6 +63,7 @@ pub struct App {
 	/// Later than the signal. Background work ends or goes to other replicas, and no new connection comes.
 	pub draining: watch::Sender<bool>,
 	pub turns: Turns,
+	pub gate: Gate,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,6 +104,7 @@ impl PushPolicy {
 impl App {
 	pub fn new(store: Store, identity: Identity, keys: Keys, push: PushPolicy) -> Self {
 		Self {
+			gate: Gate::new(store.connections()),
 			store,
 			identity,
 			board: None,

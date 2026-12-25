@@ -30,4 +30,4 @@ Every failure is an RFC 9457 problem document with the media type `application/p
 | `rate_limited` | 429 | Too many requests. `limit` names the limit that was met. | After `Retry-After` |
 | `internal` | 500 | Guild failed. The same `Idempotency-Key` is safe to send again. | With the same key |
 | `identity_unavailable` | 503 | NyxID did not answer, and Guild will not decide on old sign-in data. | After `Retry-After` |
-| `unavailable` | 503 | Guild is draining or cannot reach its database. | After `Retry-After` |
+| `unavailable` | 503 | Guild is draining, cannot reach its database or has too much to do. | After `Retry-After` |

@@ -31,6 +31,7 @@ use crate::{
 	due::Timed,
 	events::about,
 	fault::{Fault, not_found, refuse},
+	gate::Entry,
 	memberships::{self, Check, Held, Missing, Source, can_work, highest},
 	meters::MeterDoc,
 	store::{Doc, Key, Query, Tx},
@@ -114,6 +115,8 @@ pub struct Cx<'a> {
 	pub app: &'a Shared,
 	pub call: Option<&'a Call>,
 	pub tx: Tx,
+	/// After the transaction, because it ends in this order.
+	_entry: Entry<'a>,
 	pub now: jiff::Timestamp,
 	pub actor: Actor,
 	workspace: Option<WorkspaceDoc>,
@@ -184,6 +187,10 @@ impl<'a> Cx<'a> {
 	/// The first to commit wins, so small writes on other replicas can win over a large one every time.
 	/// Nobody else can write what is `held` until the end.
 	pub async fn begin_holding(app: &'a Shared, call: Option<&'a Call>, held: &[Key]) -> Result<Self, Fault> {
+		let entry = match call {
+			Some(call) => app.gate.enter(call).await?,
+			None => None,
+		};
 		// Before the transaction sees anything.
 		let list = app.agreement.list();
 		let tx = match held {
@@ -194,6 +201,7 @@ impl<'a> Cx<'a> {
 			app,
 			call,
 			tx,
+			_entry: entry,
 			now: jiff::Timestamp::now().round(jiff::Unit::Millisecond).map_err(Fault::internal)?,
 			actor: Actor::System,
 			workspace: None,

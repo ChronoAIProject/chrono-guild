@@ -166,22 +166,21 @@ The next limits are on what people keep and use. A refusal is `409 limit_reached
 
 ## Connections to MongoDB
 
-A replica opens at most `maxPoolSize` connections for its work, which is 10 if the connection string does not say it, and two more that watch the server. So the primary sees at most that many times the replicas that run, also during an update.
+A replica opens at most 24 connections for its work, and two more that watch the server. `maxPoolSize` in the connection string sets another number. So the primary sees at most that many times the replicas that run, also during an update.
 
-- **Leave it at 10 or more.** Below that, requests wait for each other. The smallest value to use is 5, and only where at most about 50 requests come to a replica at once.
-- **A low value does not lock anything up.** Nobody holds a connection while they wait for another one. But a request that waits for 10 seconds is refused with 503, and at 1 the replica takes a busy pool for a database that does not answer.
-- **Raise it when requests take long and the database has room.** In a test, twice the connections gave almost twice the requests. A request with its pushes takes about 25 calls to the database, one after the other, so the way to the database counts too.
+**Callers wait for a place.** A replica helps two callers fewer than it has connections at the same time. The others wait before they have read or locked anything, first come, first served. A caller that has no place after 10 seconds gets `503` with `Retry-After`. So a crowd makes answers slower, and does not make the replica do less. Three things do not wait with the others:
 
-These numbers are from a debug build on one laptop, with one replica and about 4 ms for each call to the database. 48 and 150 callers sent one request after the other. A refusal is a 503.
+- Heartbeats have two places of their own. A crowd does not cost a worker its run.
+- `/readyz` stays at `200`. A replica that has much to do still works, and the others could not take its callers as well.
+- Work that is due, such as an ended lease, goes on.
 
-| `maxPoolSize` | 48 callers: half within, 99 of 100 within, refused | 150 callers: half within, 99 of 100 within, refused |
-| --- | --- | --- |
-| 1 | 7.4 s, 11.8 s, 44 of 484 | not run |
-| 2 | 3.5 s, 5.7 s, none | not run |
-| 3 | 2.1 s, 3.5 s, none | 7.3 s, 10.9 s, 54 of 1208 |
-| 5 | 1.3 s, 2.0 s, none | 4.4 s, 7.7 s, 6 of 1788 |
-| 10 | 0.6 s, 1.0 s, none | 2.1 s, 4.3 s, none |
-| 20 | 0.3 s, 0.5 s, none | not run |
+**If callers wait**, `guild_queue_seconds` rises. Look at what is used up first:
+
+- The primary has little processor time left: more connections or replicas make it worse. Give the database more of it.
+- The replica uses its whole processor limit: add a replica.
+- Neither: answers of the database take long, for example because it is far away. Raise `maxPoolSize`.
+
+**Do not go below 10.** With less, callers wait although nothing is used up.
 
 ## Ports and health
 
@@ -263,7 +262,7 @@ Go through this list once, and again after a change of the database, the key or 
 
 | # | Do | Check |
 | --- | --- | --- |
-| 1 | Use MongoDB 8.0 or later as a replica set, with a database for Guild alone. The cluster can be shared. Leave `maxPoolSize` at [10 or more](#connections-to-mongodb) | In `mongosh`, `db.version()` starts with 8 or more, and `db.hello().setName` has a value. The cluster has room for `maxPoolSize` and two more connections from each replica that runs during an update |
+| 1 | Use MongoDB 8.0 or later as a replica set, with a database for Guild alone. The cluster can be shared. Leave `maxPoolSize` out of the connection string, or at [10 or more](#connections-to-mongodb) | In `mongosh`, `db.version()` starts with 8 or more, and `db.hello().setName` has a value. The cluster has room for 26 connections from each replica that runs during an update, or for `maxPoolSize` and two more |
 | 2 | Give Guild's user `readWrite` on Guild's database and nothing else | As that user, `db.runCommand({connectionStatus: 1}).authInfo.authenticatedUserRoles` lists that one role |
 | 3 | Leave `transactionLifetimeLimitSeconds` at its default of 60 if other services use the cluster, because it holds for all of them. In a cluster for Guild alone, 10 makes the wait after a crash shorter | As an administrator, `db.adminCommand({getParameter: 1, transactionLifetimeLimitSeconds: 1})` shows 60, or 10 in a cluster for Guild alone. At 60, the changes in a workspace can wait up to a minute and a half if a replica crashes while it stores something there. Nothing is lost, and other workspaces go on |
 | 4 | Use Valkey 8.0 with TLS and a password, one shard, cluster mode off and the memory policy `volatile-lru` | The settings of the service show it. In Guild, `guild_valkey_up` is 1 on every replica |

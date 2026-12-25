@@ -62,7 +62,7 @@ const PLATFORM_ADMINISTRATOR: &str = "platform_administrator";
 /// How long a caller may take to send a body.
 const LONGEST_BODY: Duration = Duration::from_secs(30);
 /// How long one request may wait for its turn and start again.
-const LONGEST_TRY: Duration = Duration::from_secs(10);
+pub(crate) const LONGEST_TRY: Duration = Duration::from_secs(10);
 /// How long it may take in all, also when the database is silent.
 const LONGEST_REQUEST: Duration = Duration::from_secs(12);
 /// Shorter than a platform waits for the answer.

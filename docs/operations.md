@@ -238,6 +238,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 - NyxID refuses Guild's own client, for example because of a wrong secret: `503`, checked only at the start. NyxID gives such a client the same answer as for a token that has ended, so everyone would seem to be signed out. The log has one error that names the two settings. The replica asks again every 5 seconds and becomes ready when they are right.
 - NyxID does not answer: `200` with `degraded`, also at the start.
 - No replica reaches MongoDB, and all agree on that: `200` with `degraded`, because `503` everywhere would also stop the heartbeats.
+- Many callers wait for the replica: `200`. A replica that has much to do still works, and the others could not take its callers as well.
 - Valkey does not answer: `200` with `degraded`. Every replica loses Valkey at the same moment, so `503` would turn a slow service into none.
 - At start, a replica waits up to 30 seconds for Valkey and then becomes ready as `degraded`. Wrong settings, such as a missing address, stop it at once.
 
@@ -248,6 +249,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | Metric | Shows |
 | --- | --- |
 | `guild_requests_total`, by operation and status, and `guild_request_seconds`, by operation | Traffic, failures and speed. Status 429 counts the refusals of the rate limit |
+| `guild_queue_seconds` | How long callers wait until the replica has room for them. [Connections to MongoDB](deployment.md#connections-to-mongodb) says what to do when it rises |
 | `guild_unstored_heartbeats_total` | Heartbeats that were confirmed while MongoDB was away |
 | `guild_valkey_up` | Whether this replica is using Valkey |
 | `guild_valkey_errors_total` | Calls to Valkey that failed |

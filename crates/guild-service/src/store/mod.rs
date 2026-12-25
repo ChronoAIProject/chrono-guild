@@ -257,6 +257,14 @@ impl Store {
 		}
 	}
 
+	/// How many transactions can talk to the database at the same moment. In memory they wait for each other.
+	pub fn connections(&self) -> usize {
+		match self {
+			Self::Mongo(store) => store.connections,
+			Self::Memory(_) => 1000,
+		}
+	}
+
 	/// Waits until every transaction has ended, also those that were given up. MongoDB keeps what an open one
 	/// wrote locked for up to a minute and a half, and nobody else can write it then. Nothing works after this.
 	pub async fn close(&self) {

@@ -24,12 +24,15 @@ const DUPLICATE_KEY: i32 = 11_000;
 const MONGODB_8: i32 = 25;
 const FIND_SERVER: Duration = Duration::from_secs(5);
 const COMMIT_TRIES: u32 = 5;
+/// Unless the address says another number.
+const CONNECTIONS: u32 = 24;
 
 #[derive(Clone)]
 pub struct Mongo {
 	client: Client,
 	data: Database,
 	ring: Arc<Ring>,
+	pub(super) connections: usize,
 }
 
 pub struct MongoTx {
@@ -97,10 +100,11 @@ impl Mongo {
 		let mut options = ClientOptions::parse(url).await.map_err(|_| "the MongoDB address is not valid")?;
 		options.app_name.get_or_insert_with(|| "guild".into());
 		options.server_selection_timeout.get_or_insert(FIND_SERVER);
+		let connections = *options.max_pool_size.get_or_insert(CONNECTIONS) as usize;
 		let client = Client::with_options(options).map_err(|_| "the MongoDB options are not valid")?;
 		let named = database.map(|name| client.database(name)).or_else(|| client.default_database());
 		let data = named.ok_or("the MongoDB address names no database, and no setting does")?;
-		let store = Self { client, data, ring };
+		let store = Self { client, data, ring, connections };
 		let hello = store.data.run_command(doc! { "hello": 1 }).await;
 		let hello = hello.map_err(|error| format!("MongoDB: {}", kind(&error)))?;
 		if hello.get_i32("maxWireVersion").unwrap_or(0) < MONGODB_8 || !hello.contains_key("setName") {

@@ -2,12 +2,16 @@
 
 mod support;
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+	collections::{BTreeMap, HashSet},
+	sync::Arc,
+	time::Duration,
+};
 
 use futures_util::{TryStreamExt, future::join_all};
 use guild_client::{
 	Error, Held,
-	contract::{runtime::Delivery, work::*},
+	contract::{error::ErrorCode, runtime::Delivery, work::*},
 };
 use mongodb::bson::{Document, doc};
 use serde_json::Value;
@@ -147,6 +151,72 @@ async fn two_connections_are_enough_to_go_on() -> Outcome {
 	assert_eq!(seen.connections, 4, "the setting in the address decides");
 	assert!(seen.late.iter().all(|late| (0..5_000).contains(late)), "runs ended {:?} ms after their lease", seen.late);
 	Ok(())
+}
+
+/// The most transactions that were open at the same moment.
+fn at_once(heard: &[Asked]) -> usize {
+	let (mut open, mut most) = (HashSet::new(), 0);
+	for asked in heard {
+		let Some(transaction) = &asked.transaction else { continue };
+		if ["commitTransaction", "abortTransaction"].contains(&asked.what.as_str()) {
+			open.remove(transaction);
+		} else {
+			open.insert(transaction);
+		}
+		most = most.max(open.len());
+	}
+	most
+}
+
+/// Many more callers than connections come at once. They wait before their transaction begins, so none of them
+/// holds up one that is open. Whoever waits too long hears that they can come again. Meanwhile a worker keeps its
+/// run, and the replica says that it can work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crowd_waits_before_it_begins() -> Outcome {
+	const CONNECTIONS: usize = 10;
+	const CROWD: usize = 450;
+	let mut guild = Guild::start(0).await?;
+	let line = Line::listening(mongodb_port()).await?;
+	let options = format!("directConnection=true&maxPoolSize={CONNECTIONS}");
+	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?{options}", line.port))];
+	guild.add().await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
+	let id = &office.workspace.id;
+	let item = office.assign(0).await?;
+	let held = Held::from(&office.worker(0).claim_work_item(id, &item.id, &claim(None), &random()).await?);
+
+	// Each of them takes a quarter of a second, so in 10 seconds there is time for about 320.
+	line.slow(Duration::from_millis(40));
+	line.heard();
+	let crowd = join_all((0..CROWD).map(|_| office.person.get_workspace(id)));
+	let others = async {
+		tokio::time::sleep(Duration::from_millis(500)).await;
+		let mut beats = vec![];
+		for _ in 0..2 {
+			let sent = Instant::now();
+			office.worker(0).heartbeat_run(&held, &beat()).await?;
+			beats.push(sent.elapsed());
+			assert_eq!(guild.replicas[0].readiness().await?.0, 200);
+		}
+		Outcome::Ok(beats)
+	};
+	let (answers, beats) = tokio::join!(crowd, others);
+	let (most, beats) = (at_once(&line.heard()), beats?);
+	line.slow(Duration::ZERO);
+
+	let refused: Vec<_> = answers.into_iter().filter_map(Result::err).collect();
+	println!("{most} transactions at once, {} of {CROWD} refused, heartbeats took {beats:?}", refused.len());
+	assert!(most <= CONNECTIONS + 4, "{most} transactions were open at once");
+	for error in &refused {
+		assert_eq!(error.code(), Some(ErrorCode::Unavailable), "{error}");
+		assert!(error.repeat().is_some_and(|wait| wait >= Duration::from_secs(1)), "{error}");
+	}
+	assert!((1..CROWD).contains(&refused.len()), "{} were refused", refused.len());
+	for _ in 0..3 {
+		office.person.get_workspace(id).await?;
+	}
+	guild.clean().await
 }
 
 /// Prints what each size of the pool gives. `cargo test --release` has the numbers that count.
