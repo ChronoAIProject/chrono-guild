@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use guild_client::{
 	Client,
 	contract::{
-		ask::StopReason, common::*, error::ErrorCode, inbox::InboxQuery, operation::EventQuery, org::*, runtime::*,
-		work::*,
+		ask::StopReason, common::*, erasure::*, error::ErrorCode, ids::*, inbox::InboxQuery, operation::EventQuery,
+		org::*, runtime::*, work::*,
 	},
 };
 use serde_json::json;
@@ -383,6 +383,147 @@ async fn whoever_an_admin_removed_stays_out() -> Outcome {
 	bob.get_workspace(id).await?;
 	ann.put_member(id, "cat", &member(Role::Member)).await?;
 	cat.get_workspace(id).await?;
+	setup.clean().await
+}
+
+impl Setup {
+	/// Removes the person, and then erases them. Returns their old id too.
+	async fn erase(&self, name: &str) -> Outcome<(MemberId, ErasureId)> {
+		self.nyxid.make_operator("root");
+		let (workspace_id, member) = (self.workspace.id.clone(), name.to_owned());
+		let members = self.person("ann").list_members(&workspace_id, &PageQuery::default()).await?.items;
+		let old = members.into_iter().find(|one| one.subject == name).ok_or("they are a member")?.id;
+		self.person("ann").remove_member(&workspace_id, name).await?;
+		let wanted = CreateErasure { workspace_id, member, erase_text: false, erase_workspace: false, new_owner: None };
+		Ok((old, self.person("root").create_erasure(&wanted, &random()).await?.id))
+	}
+
+	async fn is_erased(&self, id: &ErasureId) -> Outcome<bool> {
+		Ok(self.person("root").get_erasure(id).await?.state == ErasureState::Done)
+	}
+
+	async fn records_of(&self, name: &str) -> Outcome<usize> {
+		let find = FindPersonRecords { subject: name.into(), limit: None, cursor: None };
+		Ok(self.person("root").find_person_records(&find).await?.items.len())
+	}
+}
+
+/// An erasure takes the person out of their member record, and not the decision of the admin who removed them.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_was_erased_stays_out_until_an_admin_adds_them() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let (id, ann, picker) =
+		(&setup.workspace.id, setup.person("ann"), client(&setup.guild.url, &setup.nyxid.service("directory")));
+	let link = ann.create_invitation(id, &CreateInvitation { role: Role::Member }, &random()).await?;
+	let token = InvitationToken { token: link.token };
+	let join = async || setup.person("moe").accept_invitation(id, &link.invitation.id, &token, &random()).await;
+	setup.nyxid.set_role(ORG, "moe", Some("member"));
+	setup.nyxid.set_role(ORG, "dora", Some("admin"));
+	let gone = ["bob", "moe", "dora"];
+	let mut erasures = vec![];
+	for name in gone {
+		setup.person(name).get_workspace(id).await?;
+		erasures.push((name, setup.erase(name).await?));
+	}
+	let stays_out = async || {
+		for (name, _) in &erasures {
+			for replica in &setup.guild.replicas {
+				let person = client(&replica.url, &setup.nyxid.person(name));
+				assert_eq!(code(person.get_workspace(id).await), Some(ErrorCode::NotFound));
+				assert_eq!(code(person.create_work_item(id, &task(None), &random()).await), Some(ErrorCode::NotFound));
+				assert_eq!(person.get_me().await?.memberships, []);
+				assert_eq!(person.get_my_workspaces().await?.workspaces, []);
+			}
+			let about = FindWorkspaces { subject: (*name).into(), organization_ids: vec![ORG.into()] };
+			assert_eq!(picker.find_workspaces(&about).await?.workspaces, []);
+			assert_eq!(setup.records_of(name).await?, 0);
+		}
+		Outcome::Ok(())
+	};
+	stays_out().await?;
+	// It would remove what they do here from now on.
+	assert_eq!(code(ann.put_member(id, "bob", &member(Role::Member)).await), Some(ErrorCode::InvalidState));
+	assert_eq!(code(join().await), Some(ErrorCode::InvalidState));
+	assert_eq!(code(setup.person("dora").recover_workspace(id).await), Some(ErrorCode::InvalidState));
+	for (_, (_, erasure)) in &erasures {
+		assert!(!setup.is_erased(erasure).await?);
+		setup.guild.age_erasure(erasure).await?;
+		until("the erasure is done", 60, async || Ok(setup.is_erased(erasure).await?.then_some(()))).await?;
+	}
+	stays_out().await?;
+
+	// What stays says neither who they are nor who they were here.
+	let marks = setup.guild.all("kept_out").await?;
+	assert_eq!(marks.len(), gone.len());
+	for mark in &marks {
+		assert_eq!(mark.as_object().unwrap().len(), 2, "{mark}");
+		assert_eq!(mark["workspace_id"], id.as_str());
+		assert_eq!(mark["mark"].as_str().unwrap().len(), 44, "it is a hash");
+	}
+	// Everyone else in the organization still enters.
+	setup.person("vic").get_workspace(id).await?;
+
+	let bob = ann.put_member(id, "bob", &member(Role::Member)).await?;
+	let back = [("bob", bob), ("moe", join().await?), ("dora", setup.person("dora").recover_workspace(id).await?)];
+	for ((name, member), (_, (old, _))) in back.iter().zip(&erasures) {
+		assert_ne!(&member.id, old, "{name} is someone new here");
+		setup.person(name).get_workspace(id).await?;
+	}
+	assert_eq!(setup.guild.all("kept_out").await?, Vec::<serde_json::Value>::new());
+	check_records(&setup.guild).await?;
+	setup.clean().await
+}
+
+/// The marks of a workspace go with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_that_goes_leaves_no_mark() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, ann) = (&setup.workspace.id, setup.person("ann"));
+	let (_, erasure) = setup.erase("bob").await?;
+	setup.guild.age_erasure(&erasure).await?;
+	until("the erasure is done", 60, async || Ok(setup.is_erased(&erasure).await?.then_some(()))).await?;
+	assert_eq!(setup.guild.all("kept_out").await?.len(), 1);
+	let me = ann.get_me().await?.memberships.remove(0).member_id;
+	let whole = CreateErasure {
+		workspace_id: id.clone(),
+		member: me.to_string(),
+		erase_text: false,
+		erase_workspace: true,
+		new_owner: None,
+	};
+	setup.person("root").create_erasure(&whole, &random()).await?;
+	let marks = async || Ok(setup.guild.all("kept_out").await?.is_empty().then_some(()));
+	until("the mark is gone", 60, marks).await?;
+	setup.clean().await
+}
+
+/// A replica of an older version does not know the mark and lets the person in while their erasure runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erasure_does_not_end_while_the_person_is_back() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, ann, bob) = (&setup.workspace.id, setup.person("ann"), setup.person("bob"));
+	let (old, first) = setup.erase("bob").await?;
+	let marks = setup.guild.data().await?.collection::<mongodb::bson::Document>("kept_out");
+	assert_eq!(marks.delete_many(mongodb::bson::doc! {}).await?.deleted_count, 1);
+	bob.get_workspace(id).await?;
+	let ask = json!({ "to": { "type": "member", "id": bob.get_me().await?.memberships[0].member_id }, "text": "?" });
+	let item = ann.create_work_item(id, &task(None), &random()).await?;
+	ann.create_ask(id, &item.id, &serde_json::from_value(ask)?, &random()).await?;
+	setup.guild.age_erasure(&first).await?;
+	tokio::time::sleep(Duration::from_secs(12)).await;
+	assert!(!setup.is_erased(&first).await?, "it says that nothing is left of someone who is a member");
+	assert_eq!(bob.list_inbox(&InboxQuery::default()).await?.items.len(), 1, "it took what they have now");
+	assert_eq!(setup.records_of("bob").await?, 1);
+
+	let (new, second) = setup.erase("bob").await?;
+	assert_ne!(old, new);
+	setup.guild.age_erasure(&second).await?;
+	for erasure in [&first, &second] {
+		until("the erasure is done", 60, async || Ok(setup.is_erased(erasure).await?.then_some(()))).await?;
+	}
+	assert_eq!(code(bob.get_workspace(id).await), Some(ErrorCode::NotFound));
+	assert_eq!(setup.records_of("bob").await?, 0);
+	check_records(&setup.guild).await?;
 	setup.clean().await
 }
 

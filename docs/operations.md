@@ -202,7 +202,9 @@ Both calls need a platform administrator who is signed in as a person. `listOper
 5. Call `createErasure` for each workspace, and wait until `getErasure` says `done`.
 6. Call `findPersonRecords` again. The list is empty.
 
-Name no new owner while replicas of a version without `new_owner` still run.
+The person [stays out](../spec/security.md#erase-a-person) of a workspace of their organization until an admin adds them again, which is possible once the erasure is `done`.
+
+Start no erasure while an update runs. A replica of an older version knows neither `new_owner` nor who has to stay out. If it lets the person in, their erasure waits and the log says so. Then remove them, and erase the new record too.
 
 ## Erase someone who is in no workspace
 

@@ -788,6 +788,12 @@ impl Guild {
 		Ok(())
 	}
 
+	/// Makes an erasure so old that no request from before it can still store anything. So it can end at once.
+	pub async fn age_erasure(&self, id: &ErasureId) -> Outcome {
+		let created = jiff::Timestamp::now() - Duration::from_secs(600);
+		self.edit("erasures", id.as_str(), |doc| doc["erasure"]["created_at"] = created.to_string().into()).await
+	}
+
 	/// Lets this person lead the department, as only one from before `leader` had to be an agent can have it.
 	pub async fn led_by_person(&self, office: &Office, department: &Department, person: &Party) -> Outcome<Department> {
 		let (workspace, id) = (&office.workspace.id, &department.id);

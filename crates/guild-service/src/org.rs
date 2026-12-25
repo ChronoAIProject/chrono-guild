@@ -22,6 +22,7 @@ use crate::{
 	erasure::ERASED,
 	fault::{Fault, not_found, refuse},
 	invitations::{end_all, end_beyond},
+	kept_out::{closed_to, let_in},
 	memberships::{can_work, highest},
 	starts::WorkToGive,
 	store::Query,
@@ -210,10 +211,14 @@ async fn places(cx: &mut Cx<'_>, subject: &str, organizations: &[String]) -> Res
 	}
 	if !organizations.is_empty() {
 		let theirs = Query::default().one_of("organization", organizations.iter().map(String::as_str));
-		for WorkspaceDoc { workspace, .. } in cx.tx.find(theirs.limit(MOST_PLACES)).await? {
+		let theirs: Vec<WorkspaceDoc> = cx.tx.find(theirs.limit(MOST_PLACES)).await?;
+		let mut open: Vec<Workspace> = theirs.into_iter().map(|doc| doc.workspace).collect();
+		open.retain(|workspace| workspace.organization_access == Some(OrganizationAccess::Members));
+		cx.tx.load::<MemberDoc>(open.iter().map(|workspace| within(&workspace.id, subject))).await?;
+		let closed = closed_to(&mut cx.tx, subject, open.iter().map(|workspace| &workspace.id)).await?;
+		for workspace in open.into_iter().filter(|workspace| !closed.contains(&workspace.id)) {
 			// Whoever has a record is listed above, or was removed.
-			let open = workspace.organization_access == Some(OrganizationAccess::Members);
-			if open && cx.tx.get::<MemberDoc>(&within(&workspace.id, subject)).await?.is_none() {
+			if cx.tx.get::<MemberDoc>(&within(&workspace.id, subject)).await?.is_none() {
 				all.push((workspace, None));
 			}
 		}
@@ -513,6 +518,9 @@ pub async fn seat(
 	chosen: Option<String>,
 ) -> Result<Member, Fault> {
 	let old = existing.as_ref().map(|doc| doc.member.clone());
+	if old.is_none() {
+		let_in(cx, &subject).await?;
+	}
 	let new = || MemberDoc::new(cx.workspace_id(), cx.id(), subject, role, cx.time());
 	let mut doc = existing.unwrap_or_else(new);
 	match chosen {

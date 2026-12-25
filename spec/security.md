@@ -149,7 +149,7 @@ Guild moves nothing to someone else because of a lowered role. Work and question
 | `members`, the default for a new workspace | Everyone in the organization, with any request. They are stored as `member`, and the ceiling makes a viewer a `viewer`. A higher role needs an admin of the workspace |
 | `invite_only` | Whom an admin adds with `putMember`. A workspace without the field is `invite_only` |
 
-`putMember` refuses someone who has no role in the organization, and a role above their ceiling. Whoever an admin removed stays out until an admin adds them again. If the workspace has [as many members as it may](coordination.md#limits), someone new gets `limit_reached` for any request until an admin removes someone.
+`putMember` refuses someone who has no role in the organization, and a role above their ceiling. Whoever an admin removed stays out until an admin adds them again, with `putMember` or an invitation link. That holds also while they are [erased](#erase-a-person) and after it. If the workspace has [as many members as it may](coordination.md#limits), someone new gets `limit_reached` for any request until an admin removes someone.
 
 **When nobody can answer for it.** With `recoverWorkspace`, an admin of the organization becomes an owner at any time, also after an admin of the workspace removed them. If the escalation contact can no longer work there, the caller takes its place and gets its open questions. It writes an audit record.
 
@@ -243,17 +243,18 @@ Every other change gets `409 invalid_state` with `stopped` in `current`. Such a 
 
 A platform administrator removes who a person was from one workspace with `createErasure`. The person must have been removed from the workspace first, unless they are its [only owner](#erase-the-only-owner) or its only person. `getErasure` says when it is done, usually after two to three minutes.
 
-One erasure covers one workspace. `findPersonRecords` lists every workspace that still holds a record of the person, also those that they left long ago. Each needs an erasure of its own, and `needs` says what that erasure asks for first. A workspace leaves the list when its erasure begins. So nothing is left when the list is empty and no erasure is `running`.
+One erasure covers one workspace. `findPersonRecords` lists every workspace that still holds a record of the person, also those that they left long ago. Each needs an erasure of its own, and `needs` says what that erasure asks for first. A workspace leaves the list when its erasure begins. So nothing that says who they were is left when the list is empty and no erasure is `running`.
 
 - **The identity goes.** The member record keeps its id. Its name becomes "Erased person" and its subject becomes `erased:` with the member id. Audit records name the member id instead of the subject. The person's inbox entries and private runtimes here are gone too.
 - **Their agents** are archived and lose their name, description, external id, resources, keys and all other details. They never come back. `putAgent` with the old `external_id` is refused while the erasure runs, and registers a new agent without that history after it. `archiveAgent` succeeds at any time and changes nothing here.
+- **The person stays out.** In a workspace of an organization, a mark remembers that until an admin adds them again. It is a hash of the workspace and the subject, made with a key that only Guild has. It is stored apart from the member record and does not name it. An admin can add the person when the erasure is `done`. Until then `putMember`, `acceptInvitation` and `recoverWorkspace` answer `invalid_state` for them. The mark goes when they are added, and otherwise with the workspace.
 - **The text stays**, because it belongs to the owner of the workspace. With `erase_text`, everything that the person, their agents and their private runtimes wrote goes as well, also the model that a run names. Text of others stays, also in a work item that both changed. Departments and projects stay as they are, because they describe the workspace and not a person. The triggers that the person created are disabled, and their texts count as the person's own.
 - **The order of events stays whole.** Events hold ids, which stay. Only the message in `run.progressed` goes, with the text.
 - **Products hear of it** through `member.updated` with the field `subject`, `agent.updated` and `work_item.updated`. They remove their own copies. What Guild sent before stays with them.
 
 If nobody else is active in the workspace, it can only go as a whole. The administrator must say so with `erase_workspace`. Then all its work, text, events, agents, connections, audit records and stored answers are deleted, and every call to it gets `not_found`. Its runtimes hear nothing more.
 
-Some records belong to no workspace. These are the person's runtimes, their sign-ins to Guild's page and the audit records of what they did outside a workspace. They stop naming the person when the person is active in no other workspace, and the runtimes also lose their address. [Operations](../docs/operations.md#erase-someone-who-is-in-no-workspace) says how to erase someone who never was in a workspace. Someone who comes back later is a new member with a new id.
+Some records belong to no workspace. These are the person's runtimes, their sign-ins to Guild's page and the audit records of what they did outside a workspace. They stop naming the person when the person is active in no other workspace, and the runtimes also lose their address. [Operations](../docs/operations.md#erase-someone-who-is-in-no-workspace) says how to erase someone who never was in a workspace. Someone who is added again later is a new member with a new id.
 
 ### Erase the only owner
 

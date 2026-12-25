@@ -32,6 +32,7 @@ use crate::{
 	events::about,
 	fault::{Fault, not_found, refuse},
 	gate::Entry,
+	kept_out::closed_to,
 	memberships::{self, Check, Held, Missing, Source, can_work, highest},
 	meters::MeterDoc,
 	store::{Doc, Key, Query, Tx},
@@ -589,6 +590,9 @@ impl<'a> Cx<'a> {
 			return Ok(None);
 		}
 		if self.standing(&workspace.owner, subject)?.and_then(highest).is_none() {
+			return Ok(None);
+		}
+		if !closed_to(&mut self.tx, subject, std::iter::once(&workspace.id)).await?.is_empty() {
 			return Ok(None);
 		}
 		self.room_here::<MemberDoc>(StopReason::MembersPerWorkspace).await?;

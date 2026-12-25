@@ -388,8 +388,9 @@ pub const OPERATIONS: &[Operation] = &[
 		"Take over a workspace of one's organization",
 	)
 	.person()
-	.notes("For when nobody who can answer for the workspace is left. The caller must be an admin of the organization in NyxID. They become an owner, also if they were removed before. If the escalation contact can no longer work here, the caller takes its place and gets its open asks.")
-	.ok(of::<Member>),
+	.notes("For when nobody who can answer for the workspace is left. The caller must be an admin of the organization in NyxID. They become an owner, also if they were removed before. If the escalation contact can no longer work here, the caller takes its place and gets its open asks. While an erasure of the caller runs here, the answer is `invalid_state`.")
+	.ok(of::<Member>)
+	.errors(&[E::InvalidState]),
 	op(
 		"getPeriodUse",
 		Get,
@@ -452,7 +453,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Add a person or change their role",
 	)	.person()
 
-	.notes("`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner`.")
+	.notes("`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner`. While an erasure of this person runs here, the answer is `invalid_state`.")
 	.body(of::<PutMember>)
 	.ok(of::<Member>)
 	.errors(&[E::LimitReached, E::InvalidState]),
@@ -529,11 +530,11 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"Join a workspace with an invitation link",
 	)
-	.notes("Uses the link up. The caller's name comes from their sign-in. Someone who is in the workspace already gets `already_exists`, keeps their role and leaves the link unused. An unknown, used, revoked or expired link always gets the same `not_found`.")
+	.notes("Uses the link up. The caller's name comes from their sign-in. Someone who is in the workspace already gets `already_exists`, keeps their role and leaves the link unused. An unknown, used, revoked or expired link always gets the same `not_found`. While an erasure of the caller runs here, the answer is `invalid_state`, and the link stays good.")
 	.person()
 	.body(of::<InvitationToken>)
 	.ok(of::<Member>)
-	.errors(&[E::LimitReached, E::AlreadyExists]),
+	.errors(&[E::LimitReached, E::AlreadyExists, E::InvalidState]),
 	op("listAudit", Get, "/v1/workspaces/{workspace_id}/audit", WORKSPACES, A::Admin, R::Safe, "List audit records, newest first")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<AuditRecord>>),
@@ -1219,7 +1220,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<Page<AuditRecord>>),
 	op("findPersonRecords", Post, "/v1/admin/people/workspaces", OPERATIONS_TAG, A::Operator, R::Natural, "List the workspaces that hold a record of a person")
 		.person()
-		.notes("Finds the person also where they were removed long ago. A workspace leaves the list when its erasure begins, so an empty list and no erasure that is `running` mean that nothing is left. `needs` says what each erasure needs. It only reads. Each call is counted in the audit records of platform administrators. Right after an update of Guild it can answer `unavailable`, because it never gives a list that may lack a workspace.")
+		.notes("Finds the person also where they were removed long ago. A workspace leaves the list when its erasure begins, so an empty list and no erasure that is `running` mean that nothing is left that says who they were. `needs` says what each erasure needs. It only reads. Each call is counted in the audit records of platform administrators. Right after an update of Guild it can answer `unavailable`, because it never gives a list that may lack a workspace.")
 		.body(of::<FindPersonRecords>)
 		.ok(of::<Page<PersonRecord>>)
 		.errors(&[E::Unavailable]),

@@ -788,6 +788,94 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	guild.clean().await
 }
 
+const ORG: &str = "org-north";
+
+/// A workspace that is open to its organization. Ann made it and Bob is in.
+async fn open_to_all() -> Outcome<(nyxid::NyxId, Guild, WorkspaceId)> {
+	let nyxid = nyxid::NyxId::start().await?;
+	nyxid.allow_roles(true);
+	nyxid.make_operator("root");
+	nyxid.set_role(ORG, "ann", Some("admin"));
+	nyxid.set_role(ORG, "bob", Some("member"));
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.add().await?;
+	let wanted = CreateWorkspace {
+		organization_access: None,
+		owner: Owner::Organization(ORG.into()),
+		name: "North".into(),
+		key_prefix: "NORTH".into(),
+		spend_unit: None,
+		limits: Default::default(),
+		extensions: Default::default(),
+	};
+	let ann = client(&guild.url, &nyxid.person("ann"));
+	let made = async || Ok(ann.create_workspace(&wanted, &random()).await.ok());
+	let id = until("the workspace is there", 30, made).await?.id;
+	client(&guild.url, &nyxid.person("bob")).get_workspace(&id).await?;
+	Ok((nyxid, guild, id))
+}
+
+/// Removes Bob and erases him. Returns the list for a restore, in which that was long ago.
+async fn erase_bob(nyxid: &nyxid::NyxId, guild: &Guild, id: &WorkspaceId) -> Outcome<(ErasureId, String)> {
+	client(&guild.url, &nyxid.person("ann")).remove_member(id, "bob").await?;
+	let wanted = CreateErasure {
+		workspace_id: id.clone(),
+		member: "bob".into(),
+		erase_text: false,
+		erase_workspace: false,
+		new_owner: None,
+	};
+	let erasure = client(&guild.url, &nyxid.person("root")).create_erasure(&wanted, &random()).await?;
+	let (well, list) = guild.command(&["erasures", "export"]).await?;
+	assert!(well, "{list}");
+	let mut list = ErasureList::read(&list)?;
+	list.erasures[0].created_at.0 -= Duration::from_secs(600);
+	Ok((erasure.id, list.write()?))
+}
+
+/// The list has ids only. The backup says who they are, so the mark is made again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_backup_keeps_them_out_again() -> Outcome {
+	let (nyxid, mut guild, id) = open_to_all().await?;
+	let old = backup(&guild).await?;
+	let (_, list) = erase_bob(&nyxid, &guild, &id).await?;
+
+	guild.replicas[0].kill().await;
+	restore(&guild, &old).await?;
+	for _ in 0..2 {
+		apply(&guild, &list).await?;
+	}
+	guild.add().await?;
+	let after = &guild.replicas.last().unwrap().url;
+	let [ann, bob] = ["ann", "bob"].map(|name| client(after, &nyxid.person(name)));
+	until("Ann is in", 30, async || Ok(ann.get_workspace(&id).await.ok())).await?;
+	assert_eq!(code(bob.get_workspace(&id).await), Some(ErrorCode::NotFound));
+	assert_eq!(guild.all("kept_out").await?.len(), 1);
+	guild.clean().await
+}
+
+/// A replica of an older version does not know the mark, and let Bob in while his erasure ran. Nobody can remove
+/// him before Guild serves, so the list must not wait for that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_comes_to_its_end_although_someone_is_back() -> Outcome {
+	let (nyxid, mut guild, id) = open_to_all().await?;
+	let (erasure, list) = erase_bob(&nyxid, &guild, &id).await?;
+	let marks = guild.data().await?.collection::<Document>("kept_out");
+	assert_eq!(marks.delete_many(doc! {}).await?.deleted_count, 1);
+	client(&guild.url, &nyxid.person("bob")).get_workspace(&id).await?;
+
+	guild.replicas[0].kill().await;
+	tokio::time::timeout(Duration::from_secs(60), apply(&guild, &list)).await.map_err(|_| "it never ends")??;
+	guild.add().await?;
+	let after = &guild.replicas.last().unwrap().url;
+	let [bob, root] = ["bob", "root"].map(|name| client(after, &nyxid.person(name)));
+	assert_eq!(done(&root, &erasure).await?.state, ErasureState::Done);
+	until("Bob is in", 30, async || Ok(bob.get_workspace(&id).await.ok())).await?;
+	let find = FindPersonRecords { subject: "bob".into(), limit: None, cursor: None };
+	assert_eq!(root.find_person_records(&find).await?.items.len(), 1, "his new record needs an erasure of its own");
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn someone_in_no_workspace_can_be_erased() -> Outcome {
 	let guild = Guild::start(1).await?;

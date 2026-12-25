@@ -31,8 +31,9 @@ use crate::{
 	docs::*,
 	erasure_list::ErasureList,
 	fault::{Fault, not_found, refuse, unavailable},
+	kept_out::keep_out,
 	org::{disconnect, forbidden, leave, member_changed, next, workspace_changed},
-	store::{Doc, Query},
+	store::{Doc, Query, Tx},
 };
 
 /// Stands before the member id in the place of a subject. No sign-in gives such a subject.
@@ -320,6 +321,7 @@ async fn forget_member(cx: &mut Cx<'_>, mut doc: MemberDoc) -> Result<(), Fault>
 	if doc.member.subject == nobody {
 		return Ok(());
 	}
+	keep_out(cx, &doc.member.subject).await?;
 	cx.tx.delete::<MemberDoc>(&doc.key());
 	let subject = std::mem::replace(&mut doc.member.subject, nobody.clone());
 	(doc.member.display_name, doc.named_ms) = ("Erased person".into(), None);
@@ -385,12 +387,24 @@ fn is_settled(app: &Shared, erasure: &Erasure) -> bool {
 	jiff::Timestamp::now().as_millisecond() >= erasure.created_at.0.as_millisecond() + wait
 }
 
+/// Whether the person has a new record in the workspace. Nobody gets one while the erasure runs, but a replica of
+/// an older version may have let them in.
+async fn is_back(tx: &mut Tx, erasure: &Erasure, subject: Option<&str>) -> Result<bool, Fault> {
+	let Some(subject) = subject.filter(|_| !erasure.erase_workspace) else { return Ok(false) };
+	Ok(tx.get::<MemberDoc>(&within(&erasure.workspace_id, subject)).await?.is_some())
+}
+
 /// Erases everything that is left. It is done when nothing new can have come meanwhile.
 async fn go_through(app: &Shared, id: &str) -> Result<bool, Fault> {
 	let mut tx = app.store.begin().await?;
 	let doc: ErasureDoc = tx.get(id).await?.ok_or_else(not_found)?;
 	let there = tx.get::<WorkspaceDoc>(doc.erasure.workspace_id.as_str()).await?.is_some();
+	let back = is_back(&mut tx, &doc.erasure, doc.subject.as_deref()).await?;
 	drop(tx);
+	if back {
+		tracing::warn!(erasure = id, "the person is a member again, so this waits until that record is erased too");
+		return Ok(false);
+	}
 	let settled = is_settled(app, &doc.erasure);
 	let job = Job { app, erasure: &doc.erasure, subject: doc.subject.as_deref() };
 	if doc.erasure.erase_workspace {
@@ -971,8 +985,11 @@ async fn begin_again(cx: &mut Cx<'_>, erasure: &Erasure, there: bool) -> Result<
 
 async fn begin_with(cx: &mut Cx<'_>, erasure: Erasure, known: Option<ErasureDoc>, doc: MemberDoc) -> Result<(), Fault> {
 	begin(cx, &erasure, doc).await?;
-	// The backup was made in the middle of this erasure.
-	if let Some(subject) = known.and_then(|doc| doc.subject) {
+	// The backup was made in the middle of this erasure. If the person is a member again, the rest is for the
+	// erasure of that record.
+	if let Some(subject) = known.and_then(|doc| doc.subject)
+		&& !is_back(&mut cx.tx, &erasure, Some(&subject)).await?
+	{
 		cx.tx.put(&ErasureDoc { erasure, subject: Some(subject), looked: false, waits: false }).await?;
 	}
 	Ok(())

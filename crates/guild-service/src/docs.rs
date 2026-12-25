@@ -706,14 +706,22 @@ impl SealingDoc {
 	pub const KEY: &str = "all";
 }
 
-/// Makes the hashes that stand for labels in the search fields. It is made once and never changes.
+/// Makes the hashes that stand for labels and for people. It is made once and never changes.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct LabelKeyDoc {
+pub struct MarkKeyDoc {
 	pub key: Zeroizing<String>,
 }
 
-impl LabelKeyDoc {
+impl MarkKeyDoc {
 	pub const KEY: &str = "all";
+}
+
+/// Someone who was erased here and stays out until an admin adds them.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct KeptOutDoc {
+	pub workspace_id: WorkspaceId,
+	/// Their subject as a keyed hash.
+	pub mark: String,
 }
 
 /// An order to forget something that NyxID said. The answer to whoever gave it comes after this is stored.
@@ -1061,7 +1069,9 @@ docs! {
 	StreamDoc "streams", |d| d.runtime_id.to_string(), [];
 	DataKeyDoc "data_keys" plain, |d| d.id.clone(), [];
 	SealingDoc "sealing" plain, |_d| Self::KEY.to_owned(), [];
-	LabelKeyDoc "label_keys", |_d| Self::KEY.to_owned(), [];
+	// It was for labels only at first.
+	MarkKeyDoc "label_keys", |_d| Self::KEY.to_owned(), [];
+	KeptOutDoc "kept_out" together, |d| within(&d.workspace_id, &d.mark), [];
 	ClearDoc "identity_clears", |d| d.key.clone(), [
 		"unfinished" => (!d.done).then_some(1),
 		// Negative, so that `at_most` finds the newest.

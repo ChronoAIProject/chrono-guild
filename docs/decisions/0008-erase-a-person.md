@@ -13,6 +13,7 @@
 | Data | What happens |
 | --- | --- |
 | Member record | The id stays. The display name becomes "Erased person" and the NyxID subject id is removed |
+| That the person stays out | A keyed hash stays, in a workspace of an organization |
 | Comments, answers, guidance and notes the person wrote | The record, author id and time stay. The text is removed only if the administrator asks |
 | Agents the person owns | They are archived. Name, description, `resources`, `key_ids` and external id are removed |
 | Results, progress, run logs, continuations and artifact addresses of those agents | Removed only if the administrator asks. The run, its times, its state and its usage stay |
@@ -28,6 +29,17 @@
 | Backups | They end by their own time limit. The erasure is applied again after a restore |
 
 What products already received by push stays with them. The erasure sends `member.updated`, so a product can remove its own copy.
+
+**Why a mark stays.** A workspace of an organization can be open to everyone in it. Whoever an admin removed stays out, and until the erasure the member record says so. Someone has to remember it after that, or an erasure would undo what the admin decided. So Guild keeps one hash for each erased person and workspace.
+
+- **It is made of** the workspace id and the subject id, with a random key that only Guild has. The key is stored like the text of work, so it is sealed if text is sealed. Without the key, nobody can check whether a hash belongs to a person, also not with a list of all subject ids.
+- **It stands alone.** It is not in the member record and does not name it. So it says that somebody stays out, and not which of the erased members that was.
+- **It serves one purpose.** Guild looks for it only when someone without a member record wants to enter, or asks which workspaces are open to them.
+- **It stays** until an admin adds the person again, and otherwise as long as the workspace exists. An end by time would let the person in one day without anyone having decided so.
+
+A workspace of a person needs no mark, because nobody enters it without an admin.
+
+While the erasure runs, it still removes what it finds of the person. So nobody can add them in that time, and an erasure never ends while the person has a new member record in the workspace.
 
 **Who owns the text.** The owner of the workspace owns the text of the work in it: goals, inputs, comments, messages, answers and results. For a workspace of an organization, that is the organization. Whoever is named as the new owner in an erasure owns the text from then on. So an erasure removes who the person was, and removes the text only if the administrator asks for that too.
 
@@ -46,4 +58,4 @@ A background job deletes what is older. It never deletes an event that a connect
 
 **The last person.** An erasure must not leave a workspace without an owner. If others are active, one of them becomes an owner first. Another owner does that, or an administrator of the organization that owns the workspace. If a person owns the workspace and no owner can do it any more, the platform administrator names one of the active members. They can do this only as a part of the erasure. The new owner, the removal and the start of the erasure are one step with one audit record. If nobody else is active, as in a personal workspace, the erasure takes the whole workspace with it. The administrator must ask for that by name, so that nobody loses a workspace by surprise.
 
-**After a restore.** Guild exports a list of all erasures with ids only. A restored database must not serve before the list was applied to it.
+**After a restore.** Guild exports a list of all erasures with ids only. A restored database must not serve before the list was applied to it. The backup says who the people are, so the marks are made again from it. If someone joined after the backup, the restored database does not know them, and nothing says that they stay out.
