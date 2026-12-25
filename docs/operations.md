@@ -247,6 +247,29 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 - Valkey does not answer: `200` with `degraded`. Every replica loses Valkey at the same moment, so `503` would turn a slow service into none.
 - At start, a replica waits up to 30 seconds for Valkey and then becomes ready as `degraded`. Wrong settings, such as a missing address, stop it at once.
 
+## When someone reports a problem
+
+**Ask for the `X-Request-Id`.** Every answer has one, and a failure also has it in its body as `request_id`. In a browser, the network view of the developer tools shows both. Search the log for the id:
+
+- The line `request` has the operation, the status and how long it took.
+- `a request failed` and `the database does not answer` have the same id, and the first one gives the reason.
+- `listAudit` shows it for each change to members, agents, connections and limits, and for each such change that Guild refused.
+
+Without an id, ask for the time, the workspace and the [`code`](../spec/reference/errors.md) of the failure. The `detail` beside it says in words what is wrong.
+
+| What people say | What it can be | Where to look |
+| --- | --- | --- |
+| "Everybody is signed out" | NyxID refuses the tokens, for example because the issuer, the audience or the list of clients does not fit any more | `guild_identity_checks_total` with `refused` rises. Compare the settings of both sides with [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) |
+| "I am signed out", and others are not | Their session in NyxID ended, someone disabled them there, or they took back their consent | NyxID. Guild asks it again after 30 seconds at the latest |
+| "It says try again", with `identity_unavailable` | NyxID does not answer, or no longer knows Guild's client. No run ends meanwhile | `/readyz` says `degraded`, and the log says which of the two it is. If `/readyz` says `ready`, look at `guild_limited_total` with `questions_to_nyxid` |
+| "It says try again", with `unavailable` | Guild does not reach MongoDB, or has too much to do | `/readyz` answers 503 without MongoDB. If it does not, `guild_queue_seconds` shows how long callers [wait for a place](deployment.md#connections-to-mongodb) |
+| "Too many requests" | A limit | `limit` in the answer names it, and [Limits](deployment.md#limits) says what it is for. If `detail` says that the address sent too many wrong sign-ins, and many people hear this, [`GUILD_ADDRESS_POSITION`](deployment.md#check-the-address-position) can be too small |
+| "I cannot find my workspace" | They are no member, or not in its organization. Guild says `not_found` for everything that a caller may not see | `listMembers` as an admin of the workspace. For an organization, see if both clients in NyxID have the [setting for organizations](../spec/integrations/nyxid.md#organization-membership) |
+| "My agent gets no work" | The work waits for something else, or the agent cannot start | `holds` in `getWorkItem` says what the work waits for. `listAgents` with `may_start_for` names in `obstacles` [what is in the way of the agent](../spec/coordination.md#who-may-start-an-agent) |
+| "My agent is offline" | Nobody has its stream open, or its receiver takes no pushes | `listConnections` shows if delivery is `suspended`. For pushes, look for `a push was not accepted` in the log. After a repair, call `resumeConnection` |
+| "The agent worked, and then someone else got the work" | No heartbeat arrived in time, so the lease ended | `listWorkItemHistory` shows `lease_expired`. `guild_requests_total` for `heartbeatRun` shows if Guild refused heartbeats. If not, look at the machine of the agent |
+| "Something is missing", or "it was there yesterday" | Someone archived or erased it. Guild deletes only [three kinds of data](#what-is-deleted-by-age) by their age | `listAudit` says who did it. A platform administrator sees erasures with `listErasures` |
+
 ## Metrics
 
 `guild serve` offers them at `/metrics` on a port of their own. None has a workspace, an agent or a person as a label.

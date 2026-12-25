@@ -2,7 +2,11 @@
 
 Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says what we promise about changes. For a breaking change to the core set or the set for people, the entry says what you must change on your side, and until which day the draft before it is served. Such a change comes in two steps, first the new form beside the old one.
 
+**You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
+
 ## Unreleased
+
+**You can go back** to `1.0.0-draft.5`. An older version does not know who was erased and has to [stay out](docs/decisions/0008-erase-a-person.md), so it can let them in again where a workspace is open to an organization.
 
 **For whoever runs Guild**
 
@@ -28,6 +32,8 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - [What an agent can read](docs/runner.md#what-an-agent-can-read) says more plainly what no setting protects. Let `token_command` read its secret from a file or a keychain, and not from a variable
 
 ## 1.0.0-draft.6
+
+**You can go back** to `1.0.0-draft.5`.
 
 This draft has 114 operations, where draft.5 had 113. The new one is `confirmStream`. The [core set](spec/reference/core.md) and the [set for people](spec/reference/people.md) have the same operations as before. Nothing was removed, and no client of draft.5 has to change. A Guild service serves draft.5 until 31 January 2027.
 
@@ -68,6 +74,8 @@ This draft has 114 operations, where draft.5 had 113. The new one is `confirmStr
 - An idle replica asks MongoDB for much less. It knows when the next work is due, and a commit or a signal from Valkey tells it what is due earlier. [Operations](docs/operations.md#several-replicas) says what happens when a signal is lost
 
 ## 1.0.0-draft.5
+
+**You can go back** to `1.0.0-draft.4` after two steps. [End every stop](docs/operations.md#stop-a-workspace). Then let each runtime send an address for every skill that has none, with `putAgent`. `1.0.0-draft.4` answers `500` to every list with an agent that has a skill without an address.
 
 This draft has 113 operations, where draft.4 had 109. The new ones are `passAsk`, `stopWorkspace`, `resumeWorkspace` and `listStoppedWorkspaces`. The [core set](spec/reference/core.md) and the [set for people](spec/reference/people.md) have the same operations as before, and nothing was removed. One change can break a client that reads agents, because a skill may come without its `uri` now. A Guild service serves draft.4 until 31 January 2027.
 
@@ -127,12 +135,14 @@ This draft has 113 operations, where draft.4 had 109. The new ones are `passAsk`
 	- A token under a new signing key counts after 5 seconds at the latest, where it could take 30
 	- `bearer` in small letters counts in `Authorization`. A token whose header names a type that NyxID does not use is refused
 - One address may send only some agent keys that NyxID does not accept, if the new setting `GUILD_ADDRESS_POSITION` says how Guild knows the address. [Deployment](docs/deployment.md#limits) says how to choose it
-- `scripts/check_deployment.py outage` cuts a deployment off from MongoDB for longer than a lease, and shows that work goes on by itself and each result is stored once. It is row 26 of the [checklist](docs/deployment.md#before-the-first-production-use)
+- `scripts/check_deployment.py outage` cuts a deployment off from MongoDB for longer than a lease, and shows that work goes on by itself and each result is stored once. It is part of the [checklist](docs/deployment.md#before-the-first-production-use)
 - `guild erasures apply` reads its list from a file with `--file`, and `guild erasures export` writes one. An export that fails leaves the older list as it is. Without `--file`, both work as before
 - The image has the licences of everything in it, in `/licenses`
 - `guild --version` names the contract and the commit, as `guild-runner --version` does. So you can ask an image or a mock what it is without starting it
 
 ## 1.0.0-draft.4
+
+**You can go back** to `1.0.0-draft.3`. If `GUILD_VALKEY_COPIES` is above 0, set it to 0 on every replica first.
 
 This draft has 109 operations, where draft.3 had 108. The new one is `archiveAgent`, and the [core set](spec/reference/core.md) grew by it. No operation, type, field or value was removed. The events `work_item.unrouted` and `work_item.unclaimed` are new, and so are values for the reason of an inbox entry and for `limit`.
 
@@ -176,6 +186,8 @@ This draft has 109 operations, where draft.3 had 108. The new one is `archiveAge
 - `resets_at` is right also when the spend of a period does not fit into 64 bits. Before, it could name a moment too early
 
 ## 1.0.0-draft.3
+
+**You cannot go back.** This is the first version that keeps anything.
 
 This draft has 108 operations, where draft.2 had 90, and Guild itself serves all of them. No operation, type or field was removed. Two fields that were always there can now be absent. The [core set](spec/reference/core.md) grew by `getMe`, `listRuntimes`, `getRuntime` and `listConnections`.
 

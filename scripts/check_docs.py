@@ -56,5 +56,9 @@ for name in sorted(set(re.findall(r"\bguild_\w+", RULES))):
 ALERTS = set(re.findall(r"- alert: (\w+)", RULES))
 for name in sorted(ALERTS ^ set(re.findall(r"^\| `(Guild\w+)` \|", (ROOT / "docs/operations.md").read_text(), re.M))):
     failures.append(f"{name} is in only one of docs/alerts.yaml and docs/operations.md")
+for part in (ROOT / "CHANGELOG.md").read_text().split("\n## ")[1:]:
+    head = part.split("\n")[0]
+    if head != "1.0.0-draft.2" and "\n**You can go back** " not in part and "\n**You cannot go back" not in part:
+        failures.append(f"CHANGELOG.md: {head} does not say how far one can go back")
 print("\n".join(failures) or f"{len(pages)} pages checked")
 sys.exit(bool(failures))
