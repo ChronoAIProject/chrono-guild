@@ -315,8 +315,8 @@ async fn claims_of_unexpected_types_are_refused() -> Outcome {
 	setup.guild.clean().await
 }
 
-/// The rules: a token counts "never past its own expiry", and nothing is remembered past it. The code
-/// allows 5 seconds more, and whole seconds make it almost 6.
+/// The rules: a token counts "never past its own expiry", and nothing is remembered past it. Not even in the second
+/// that it names.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_never_counts_past_its_expiry() -> Outcome {
 	let setup = Setup::new().await?;
@@ -327,20 +327,26 @@ async fn a_token_never_counts_past_its_expiry() -> Outcome {
 		("a token that expired 7 s ago", board(json!({ "exp": now() - 7 })), refused()),
 		("an assertion that expired 3 s ago", says(json!({ "exp": now() - 3 })), refused()),
 		("an assertion that expired 7 s ago", says(json!({ "exp": now() - 7 })), refused()),
+		("an assertion with a minute to live", says(json!({ "exp": now() + 60 })), subject_only()),
 	];
 	let wrong = run(&setup, "Expiry", cases).await?;
-	// No question to NyxID stands between an assertion and its expiry, so this is the whole check.
-	let short = setup.assertion("alice", json!({ "exp": now() + 4 }));
-	let started = Instant::now();
-	let mut last_yes = 0.0;
-	while started.elapsed() < Duration::from_secs(14) {
-		if setup.send(0, false, &vec![asserted(&short)]).await?.0 == 200 {
-			last_yes = started.elapsed().as_secs_f64();
+	// No question to NyxID stands between an assertion and its expiry, so this is the whole check. Guild decides after
+	// a request was sent, and the answer can take much longer.
+	let expires = now() + 4;
+	let short = vec![asserted(&setup.assertion("alice", json!({ "exp": expires })))];
+	let mut last_yes = None;
+	loop {
+		let sent = jiff::Timestamp::now().as_millisecond() - expires * 1000;
+		if sent > 10_000 {
+			break;
+		}
+		if setup.send(0, false, &short).await?.0 == 200 {
+			last_yes = Some(sent);
 		}
 		tokio::time::sleep(Duration::from_millis(250)).await;
 	}
-	println!("  an assertion with 4 s to live was last accepted after {last_yes:.1} s");
-	assert!(wrong.is_empty() && last_yes <= 4.5, "{wrong:#?}, and an assertion of 4 s counted for {last_yes:.1} s");
+	println!("  the last request that an assertion was accepted for was sent {last_yes:?} ms after its expiry");
+	assert!(wrong.is_empty() && last_yes.is_none_or(|sent| sent < 0), "{wrong:#?}, {last_yes:?} ms after its expiry");
 	setup.guild.clean().await
 }
 

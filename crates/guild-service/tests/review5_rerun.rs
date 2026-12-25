@@ -66,14 +66,15 @@ impl Setup {
 		assert_eq!((self.read(0).await, self.read(1).await), (Ok(()), Ok(())));
 	}
 
-	/// Reads through each replica in turn for this long. Returns the seconds after `since` at which
-	/// each replica last accepted Alice, if it did.
+	/// Reads through each replica in turn for this long. Returns when the last read that each replica
+	/// accepted was sent, in seconds after `since`. Its answer can take longer, and says nothing about that.
 	async fn watch(&self, since: Instant, seconds: f64) -> [Option<f64>; 2] {
 		let (started, mut last_yes) = (Instant::now(), [None, None]);
 		while started.elapsed().as_secs_f64() < seconds {
 			for replica in [0, 1] {
+				let sent = since.elapsed().as_secs_f64();
 				if self.read(replica).await.is_ok() {
-					last_yes[replica] = Some(since.elapsed().as_secs_f64());
+					last_yes[replica] = Some(sent);
 				}
 			}
 			tokio::time::sleep(Duration::from_millis(50)).await;
@@ -187,8 +188,9 @@ async fn stored_after_a_clear(port: u16, cleared: Cleared) -> Outcome {
 	// Nobody uses the second replica during the stall, so it keeps its silent connection.
 	let mut last_yes = [None, None];
 	while asked.elapsed() < Duration::from_secs(12) {
+		let sent = received.elapsed().as_secs_f64();
 		if setup.read(0).await.is_ok() {
-			last_yes[0] = Some(received.elapsed().as_secs_f64());
+			last_yes[0] = Some(sent);
 		}
 		tokio::time::sleep(Duration::from_millis(100)).await;
 	}
@@ -202,8 +204,9 @@ async fn stored_after_a_clear(port: u16, cleared: Cleared) -> Outcome {
 	println!("of them a yes, with the milliseconds left: {:?}", setup.lives().await?);
 	while asked.elapsed() < Duration::from_secs(40) {
 		for replica in [0, 1] {
+			let sent = received.elapsed().as_secs_f64();
 			if setup.read(replica).await.is_ok() {
-				last_yes[replica] = Some(received.elapsed().as_secs_f64());
+				last_yes[replica] = Some(sent);
 			}
 		}
 		tokio::time::sleep(Duration::from_millis(250)).await;
