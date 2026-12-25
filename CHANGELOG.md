@@ -4,11 +4,25 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 ## Unreleased
 
+Nothing yet.
+
+## 1.0.0-draft.6
+
+This draft has 114 operations, where draft.5 had 113. The new one is `confirmStream`. The [core set](spec/reference/core.md) and the [set for people](spec/reference/people.md) have the same operations as before. Nothing was removed, and no client of draft.5 has to change. A Guild service serves draft.5 until 31 January 2027.
+
+**What you must change**
+
+- **If you run Guild.** Update every replica before anyone uses what is new here. An older Guild does not know `confirmStream`, and refuses `may_start_for` in a list. Check that your MongoDB cluster has room for 26 connections from each replica that runs during the update. Reserve 256 MiB of [memory](docs/deployment.md#resources) for each replica. After the update, write the list of erasures again with `guild erasures export`, because the new `apply` refuses an older list
+- **If an agent has `access` set to `department`.** More people can start it now, as the next part says. Set `owner` for one that only its owner should start
+- **If you wrote your own runtime.** Keep a stream when `acknowledgeEvents` is refused with `429` or `503`, and [send the position again](spec/workers.md#start-work) after `Retry-After`
+- **Rust only.** `Client::list_agents` and `Client::get_team` take an `AgentQuery` in place of a `PageQuery`, and `Client::get_agent` takes one too. `Agent` and `TeamAgent` have the new fields `may_start` and `last_seen_at`, and `WorkItem` has `claimable_by`
+
 **What acts differently**
 
-- **`access` set to `department` lets more people in.** Before, only the members of a department could start such an agent there. Now a person who owns an agent in the department can too, for as long as that agent is not archived. So the value also works where departments have only agents as members. This holds for the originator and for whoever gives the work. Look at your agents with this value, and set `owner` for one that only its owner should start. While replicas of an older version still run, they refuse such a person. [Coordination](spec/coordination.md#who-may-start-an-agent) has the rules
+- **`access` set to `department` lets more people in.** Before, only the members of a department could start such an agent there. Now a person who owns an agent in the department can too, for as long as that agent is not archived. So the value also works where departments have only agents as members. This holds for the originator and for whoever gives the work. [Coordination](spec/coordination.md#who-may-start-an-agent) has the rules
 - A finished result counts also if [a stop of the workspace](spec/workers.md#when-a-workspace-is-stopped) has already ended its run, for as long as the stop lasts. Before, a heartbeat that met the stop could make Guild refuse the result, and the work was done again. A work item can so go from `queued` straight to `completed`, `in_review` or `failed`. `guild-runner` sends such a result by itself
-- **Keep a stream when `acknowledgeEvents` is refused with `429` or `503`**, and [send the position again](spec/workers.md#start-work) after `Retry-After`. `guild-runner` does so now, where it opened a new stream before. Guild no longer counts `acknowledgeEvents` and `streamRuntimeEvents` toward `requests_per_deployment`
+- `guild-runner` keeps its stream when `acknowledgeEvents` is refused with `429` or `503`. Before, it opened a new one
+- Guild no longer counts `acknowledgeEvents` and `streamRuntimeEvents` toward `requests_per_deployment`
 
 **For runtimes with a stream**
 
@@ -21,15 +35,14 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 - `listAgents`, `getTeam` and `getAgent` take `may_start_for`, with the id of a work item or `new`. Each agent then has `may_start`, which says whether the caller may start it for this work and what is in the way. Guild decides an assignment in the same way, so a product needs no copy of the rules. Without `may_start_for`, nothing changes. An older Guild refuses it in the two lists, and in `getAgent` it answers without `may_start`. [Coordination](spec/coordination.md#who-may-start-an-agent) says how to ask
 - **You can say that an agent is offline.** The obstacle `offline` in `may_start` means that Guild has not reached the agent's runtime for 3 minutes or longer. Guild still accepts the agent, and the work waits for it. In `listAgents` and `getTeam`, and in `getAgent` with `may_start_for`, `last_seen_at` says when Guild last reached it. Everyone who can list the agents can read it, as in `listConnections` before. `connected` is as it was and only says that the workspace lets the runtime in. [Products for people](docs/products-for-people.md#offer-only-agents-that-can-be-chosen) says how to show it
-- **Rust only.** `Client::list_agents` and `Client::get_team` take an `AgentQuery` in place of a `PageQuery`, and `Client::get_agent` takes one too. `Agent` and `TeamAgent` have the new fields `may_start` and `last_seen_at`, and `WorkItem` has `claimable_by`
 
 **For whoever runs Guild**
 
 - **A crowd makes Guild slower, and no longer makes it do less.** Callers wait for a place before their transaction begins. Heartbeats and event streams have places of their own, and a busy replica stays ready. After 10 seconds without a place, a caller gets `503` with `Retry-After`, as before. The new metric `guild_queue_seconds` shows the wait
-- A replica now opens up to 24 connections to MongoDB instead of 10, unless `maxPoolSize` in the connection string says another number. Check that your cluster has room for 26 from each replica that runs during an update. [Connections to MongoDB](docs/deployment.md#connections-to-mongodb) says what to do when callers wait
-- **Write the list of erasures again after the update.** `guild erasures export` now ends it with their number and a digest. `guild erasures apply` refuses a list without that line, a changed one, and one that is older than the backup. If it stops halfway, Guild does not start until every erasure of the list has begun. [Practise a restore](docs/practise-a-restore.md) goes through all of it on your own machine
+- A replica now opens up to 24 connections to MongoDB instead of 10, unless `maxPoolSize` in the connection string says another number. [Connections to MongoDB](docs/deployment.md#connections-to-mongodb) says what to do when callers wait
+- **Half a list of erasures is refused after a restore.** `guild erasures export` now ends the list with the number of erasures and a digest. `guild erasures apply` refuses a list without that line, a changed one, and one that is older than the backup. If it stops halfway, Guild does not start until every erasure of the list has begun. [Practise a restore](docs/practise-a-restore.md) goes through all of it on your own machine
 - **Events reach agents and pages sooner when many workspaces are busy at once.** A replica now sends the signals about them side by side. Before, each one waited for those before it
-- **A replica takes at most 5,000 open streams**, so that a crowd cannot use up its memory. Over that, whoever opens one gets `503` with `Retry-After`. The new setting `GUILD_MAX_STREAMS` changes the number. Reserve 256 MiB of memory for each replica now. [Limits](docs/deployment.md#limits) and [Resources](docs/deployment.md#resources) have the details
+- **A replica takes at most 5,000 open streams**, so that a crowd cannot use up its memory. Over that, whoever opens one gets `503` with `Retry-After`. The new setting `GUILD_MAX_STREAMS` changes the number. [Limits](docs/deployment.md#limits) has the details
 - **`guild-runner` asks for less when it connects.** It reads each workspace once, and lists the work and the open questions of all its agents in one call each. Before, it made three calls for each agent. So a replica that starts again gets fewer calls from its runners at once. If more than 50 work items or questions wait in a workspace, the runner still lists them for each agent, so that one agent cannot hide what waits for the others
 - An idle replica asks MongoDB for much less. It knows when the next work is due, and a commit or a signal from Valkey tells it what is due earlier. [Operations](docs/operations.md#several-replicas) says what happens when a signal is lost
 
