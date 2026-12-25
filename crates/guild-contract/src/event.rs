@@ -297,6 +297,10 @@ pub enum ActorType {
 	Runtime,
 	Trigger,
 	System,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -470,7 +474,7 @@ pub fn envelope(t: &EventType, g: &mut SchemaGenerator) -> Schema {
 			"workspaceid": g.subschema_for::<WorkspaceId>(),
 			"sequence": g.subschema_for::<Sequence>(),
 			"actortype": g.subschema_for::<ActorType>(),
-			"actorid": { "type": "string", "description": "Absent when `actortype` is `system`." },
+			"actorid": { "type": "string", "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not." },
 			"traceparent": { "type": "string", "description": "W3C Trace Context of the request that caused the event." },
 			"data": data,
 		},

@@ -1,10 +1,10 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 
-use crate::ids::*;
+use crate::{event::ActorType, ids::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -111,6 +111,7 @@ impl JsonSchema for Extensions {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
+#[schemars(extend("x-complete" = true))]
 pub enum Party {
 	Agent(AgentId),
 	Member(MemberId),
@@ -119,6 +120,7 @@ pub enum Party {
 /// Who is responsible for a work item.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
+#[schemars(extend("x-complete" = true))]
 pub enum Assignee {
 	Agent(AgentId),
 	Member(MemberId),
@@ -126,7 +128,7 @@ pub enum Assignee {
 }
 
 /// Who caused a change.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, JsonSchema)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
 pub enum Actor {
 	Agent(AgentId),
@@ -135,6 +137,32 @@ pub enum Actor {
 	Trigger(TriggerId),
 	/// Guild itself, for example when a lease expires.
 	System,
+	/// Reads a kind that is newer than this build. Guild never sends it.
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// `#[serde(other)]` refuses a kind that comes with an `id`.
+impl<'de> Deserialize<'de> for Actor {
+	fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+		#[derive(Deserialize)]
+		struct Sent {
+			r#type: ActorType,
+			id: Option<Value>,
+		}
+		fn id<T: de::DeserializeOwned, E: de::Error>(sent: Option<Value>) -> Result<T, E> {
+			serde_json::from_value(sent.ok_or_else(|| E::missing_field("id"))?).map_err(E::custom)
+		}
+		let sent = Sent::deserialize(from)?;
+		Ok(match sent.r#type {
+			ActorType::Agent => Self::Agent(id(sent.id)?),
+			ActorType::Member => Self::Member(id(sent.id)?),
+			ActorType::Runtime => Self::Runtime(id(sent.id)?),
+			ActorType::Trigger => Self::Trigger(id(sent.id)?),
+			ActorType::System => Self::System,
+			ActorType::Unknown => Self::Unknown,
+		})
+	}
 }
 
 /// Something outside Guild, by reference. Guild never fetches it.

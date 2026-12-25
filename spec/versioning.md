@@ -4,7 +4,7 @@ The API version is in the path, as `/v1`. The document version, now `1.0.0-draft
 
 ## What you can rely on
 
-After `1.0.0`, the rules below hold for everything. Until then there are two promises.
+After `1.0.0`, the rules below hold for everything that [v1 fixes](#what-v1-fixes). Until then there are two promises.
 
 **The core set and the set for people.** You can build against them now. The [core set](reference/core.md) is for products that run agents. The [set for people](reference/people.md) is for products that show Guild to people, who also use parts of core. For the operations, events, fields, errors and rules of both:
 
@@ -23,9 +23,9 @@ A Guild service of the newest draft serves every draft in this list. The 30 days
 
 | Draft | Until when |
 | --- | --- |
-| `1.0.0-draft.7` | It is the newest |
-| `1.0.0-draft.6`, `1.0.0-draft.5` | No day is set. Nothing of theirs has gone, and only security fixes refuse something new |
-| `1.0.0-draft.4` | 31 January 2027 or later. Since draft.5, a skill may come without its `uri` |
+| `1.0.0-draft.4` to `1.0.0-draft.7`, and every later draft | 28 February 2027 |
+
+A client of a draft that wants to move to the final version changes the tag that it depends on. The changelog says for each draft whether there is more to do.
 
 ## One version number
 
@@ -41,17 +41,47 @@ The contract, the service, the mock, the runner and the Rust client have one num
 - Each version has the mock and the runner to download, and the image `ghcr.io/chronoaiproject/chrono-guild` under the same number.
 - The crates in this repository keep numbers below 1. They follow the contract, but a field that is new in v1 can make you change a line of Rust when you take a newer tag.
 
+## What v1 fixes
+
+| Fixed | Where |
+| --- | --- |
+| Operations, fields, values and sizes | [openapi.json](openapi.json) and the schemas in [events/](events/) |
+| Signatures | [signing/vectors.json](signing/vectors.json) |
+| Rules | [HTTP rules](http.md), [Delivery](delivery.md), [Coordination](coordination.md), [Worker protocol](workers.md) and [Security](security.md) |
+
+A number in the rules is a promise if a client has to act on it, such as the length of a lease, or if it says how soon a right is gone. These numbers are not promises, and any version can change them:
+
+- How long Guild waits before it sends a batch again, and before it offers work again after a failure
+- How often a run's progress becomes an event
+- How fast an event arrives. [How fast](delivery.md#how-fast) names a target
+
+Also not fixed are the words of `title` and `detail` in an error, the order of fields, the other pages of this folder with their guides for single products, the web board, `docs/`, and the Rust types and functions of the crates.
+
 ## Changes that keep v1
 
 - A new operation, event type, optional request field, response field or header
-- A new value in a response or event enum, except the lists below that are complete
+- A new value in a list that can grow
 - A new error code for a case that already failed
 - A higher size or rate limit
+- Another default. The changelog names it. If you need one fixed value, send it and do not rely on the default
 - A new signature version sent beside `v1`
 
-Clients must therefore ignore unknown fields and event types, and must have a default for unknown enum values. Treat an unknown error code by its HTTP status. Treat an unknown work item status as open. Response and event schemas never forbid extra fields, and a test keeps it so. In Rust, `Received` keeps one unknown event from spoiling a batch, and a value that can grow reads as `Unknown`.
+A `PUT` sends the whole resource. If a later version adds a field to it, a `PUT` without the field leaves the stored value as it is. So a client from before does not erase what a newer one has set.
 
-These lists are complete and get no new value in v1: workspace roles, priorities, review policies, and the kinds of owner, party, assignee and actor.
+### What a client does with something new
+
+Clients must ignore unknown fields and event types, and must have a default for a value that they do not know. Response and event schemas never forbid extra fields, and a test keeps it so. In Rust, `Received` keeps one unknown event from spoiling a batch, and a value that can grow reads as `Unknown`.
+
+| Unknown | What to do |
+| --- | --- |
+| Error code | Go by the HTTP status |
+| Work item status | Treat it as open |
+| Kind of actor | Show that something else did it. It can come with an id or without |
+| Review policy | Show that another kind of review applies. Never treat it as `none`, and do not offer a step that depends on it |
+
+Whether a list can grow is in its description in `openapi.json`. These are complete in v1, and have `x-complete` set to true there: workspace roles, priorities, and the kinds of owner, agent owner, party and assignee.
+
+Until `1.0.0-draft.7`, the kinds of actor and the review policies were complete too. The clients of those drafts cannot read a new one. So Guild sends none before the last day of these drafts.
 
 ## Changes that need v2
 
@@ -65,9 +95,13 @@ These lists are complete and get no new value in v1: workspace roles, priorities
 
 If v2 comes, v1 keeps working for at least 6 months after v2 is available. Operations that will go away send `Deprecation` and `Sunset` headers.
 
+**One exception.** If a rule itself is a security fault, we change it at once, with a notice in the changelog and as small as possible.
+
 ## Events
 
-`dataschema` names the exact schema. A change that keeps v1 updates the schema at the same address. A change that breaks it gets a new event type, and both are sent during the change.
+`dataschema` is a name and not a link, and so is the `type` of an error. They look like addresses, but nothing has to be served there. Compare them as text. They never change in v1, whatever happens to the domain in them. The schemas are in [events/](events/), one file for each event type.
+
+A change that keeps v1 changes the schema under the same name. A change that breaks it gets a new event type, and both are sent during the change.
 
 ## How this is enforced
 

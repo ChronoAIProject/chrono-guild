@@ -17,10 +17,23 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 - **The service and the contract have [one version number](spec/versioning.md#one-version-number).** The first release for production is `v1.0.0` and not `v0.1.0`. A tag brings the downloads and names the image, also when nobody approves a deployment
 - **If you run Guild from this repository's workflows.** A tag asks for production only when the variable `GUILD_PRODUCTION` of the repository is `on`
+- **The kinds of `Actor` and the review policies can grow now.** Prepare your client for one that it does not know, as [Versioning](spec/versioning.md#what-a-client-does-with-something-new) says. In Rust, `Actor`, `ActorType` and `ReviewPolicy` have a new case `Unknown`, so a `match` needs a line for it. Guild sends nothing new here before the last day of the drafts up to draft.7
+- **The kinds of `AgentOwner` are complete**, like those of `Owner`
+- **Every list in `openapi.json` says whether it can grow.** A complete one has `x-complete` set to true
+- **A refused `review` of a work item without a department names the right field**, `/review/type`. It named one that does not exist
+- **All drafts are served until 28 February 2027.** Before, draft.4 had 31 January, and the later ones had no day. A client only has to change the tag that it depends on
 
 **Written down for the first time**
 
 - [When the owner leaves](spec/workers.md#when-the-owner-leaves) says what a product hears when the owner of an agent leaves or is removed, with and without `workspace_read`. A product should ask the owner again before it brings the agent back
+- [What v1 fixes](spec/versioning.md#what-v1-fixes), and what it does not. For example, a default can change in a minor version, and the changelog then names it. A rule that is itself a security fault can change at once
+- `dataschema` and the `type` of an error are [names and not links](spec/versioning.md#events). The schemas are in `spec/events`
+- [The order of each list](spec/http.md#lists), what `q` finds, and that a cursor counts only for the same list with the same filters
+- [The `subject` of each event](spec/delivery.md#the-event)
+- A repeat with the same `Idempotency-Key` needs [the same body, byte for byte](spec/http.md#repeat-a-request-safely)
+- [What the coordinator hears](spec/coordination.md#the-coordinator) of goals starts no turn. [What a runtime without `workspace_read` hears](spec/workers.md#connect) of the directory
+- The token of an invitation has 43 characters that are safe in an address. One event is at most 1 MiB
+- The part "A service that has core only" is gone from the core set. There has never been one
 
 **If you run Guild**
 

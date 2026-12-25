@@ -37,7 +37,17 @@ Events are [CloudEvents 1.0](https://github.com/cloudevents/spec) in the JSON fo
 }
 ```
 
-An event says what changed and holds ids and states. It never holds titles, goals, comments, results or progress text beyond the one short `progress` field of `run.progressed`. Read the resource for its content.
+An event says what changed and holds ids and states. It never holds titles, goals, comments, results or progress text beyond the one short `progress` field of `run.progressed`. Read the resource for its content. `dataschema` is [a name and not a link](versioning.md#events).
+
+`subject` is the id of what the event is about.
+
+| Events | `subject` |
+| --- | --- |
+| `work_item.*`, `run.*`, `guidance.*`, `comment.*`, `artifact.*` | The work item |
+| `ask.*` | The work item. For a question to the coordinator, which has none, the ask |
+| `limit.reached` | What the limit belongs to. That is a work item, such as the root of a tree, or a department or the workspace |
+| `connection.updated` | The runtime |
+| `workspace.*`, `department.*`, `project.*`, `member.*`, `agent.*`, `trigger.*` | The workspace, department, project, member, agent or trigger |
 
 ## Guarantees
 

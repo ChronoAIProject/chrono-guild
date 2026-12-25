@@ -35,7 +35,7 @@ Some operations need a person, and answer `person_required` without the second k
 
 ## Repeat a request safely
 
-Send the same `Idempotency-Key` with the same request and you get the first response again, for 7 days. A key belongs to one workspace and one caller, which is the signed-in subject together with `Acting-As`. So two agents of one runtime can use the same key. The request is the method, the path, the query, the body, `If-Match`, `Acting-Run` and `Fencing-Token`. The same key with a different request is refused with `idempotency_conflict`. If the first is still running, the second waits for it and gets the same response. A server may instead answer `idempotency_in_flight` with `Retry-After`.
+Send the same `Idempotency-Key` with the same request and you get the first response again, for 7 days. A key belongs to one workspace and one caller, which is the signed-in subject together with `Acting-As`. So two agents of one runtime can use the same key. The request is the method, the path, the query, the body, `If-Match`, `Acting-Run` and `Fencing-Token`. It must be the same body, byte for byte. The same JSON with its fields in another order counts as a different request, which is refused with `idempotency_conflict`. So store the bytes that you send, and do not build them anew for a repeat. If the first is still running, the second waits for it and gets the same response. A server may instead answer `idempotency_in_flight` with `Retry-After`.
 
 Inside a workspace, a repeat needs the access that the request needed. Whoever has lost their access or their role since then gets `not_found`, `forbidden` or `unauthenticated` instead of the first response.
 
@@ -49,13 +49,28 @@ Operations without the header are safe. The request names the end state, or carr
 
 ## Change without overwriting
 
-Each resource has a `revision`. A `PATCH` with an old one is refused with `revision_mismatch`. Read, decide again and repeat with a new `Idempotency-Key`.
+Each resource has a `revision`. A `PATCH` with an old one is refused with `revision_mismatch`. Read, decide again and repeat with a new `Idempotency-Key`. A `revision` rises with every change, also with one that Guild makes itself. A [stop](security.md#stop-a-workspace) of a workspace and its end each raise the workspace's.
 
 A field that is absent stays as it is. Null clears a field where the schema allows null, and is refused elsewhere. A list or an object in a `PATCH` replaces the whole old value.
 
 ## Lists
 
-Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They return `items` and, if there is more, `next_cursor`. A cursor is opaque. One call looks at a bounded number of records and leaves out those that you may not see. So a page can have fewer items than `limit`, or none, and still have a `next_cursor`. Only a page without `next_cursor` is the last one. `as_of` is the workspace position from just before the page was read. Events and log entries use `after` and `through` instead, as [Delivery](delivery.md#streams) explains.
+Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They return `items` and, if there is more, `next_cursor`. A cursor is opaque, and counts only for the same list with the same filters. Guild can refuse any other. One call looks at a bounded number of records and leaves out those that you may not see. So a page can have fewer items than `limit`, or none, and still have a `next_cursor`. Only a page without `next_cursor` is the last one. `as_of` is the workspace position from just before the page was read. Events and log entries use `after` and `through` instead, as [Delivery](delivery.md#streams) explains.
+
+**The order.** A list is in the order of creation, with the oldest first. These are different:
+
+| Operation | Order |
+| --- | --- |
+| `listInbox`, `listAudit`, `listOperatorAudit`, `listErasures` | The newest first |
+| `listEvents` | As `order` says |
+| `listConnections` | When the runtimes were created, not when they were connected |
+| `listRuntimeConnections`, `listStoppedWorkspaces`, `findPersonRecords` | When the workspaces were created |
+| `getTeam` | All departments, then all agents, each in the order of creation |
+| `listMembers`, `getMyWorkspaces`, `findWorkspaces` | None that means something. Sort them yourself |
+
+`getMyWorkspaces` and `findWorkspaces` have no pages. Of the workspaces that belong to the person's organizations, they look at no more than 1,000.
+
+**Search.** `q` in `listWorkItems` finds the work items whose title has all of its words. It can find more, for example a title with a longer word around one of them. Do not rely on that.
 
 ## Formats
 
@@ -63,6 +78,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 - Ids are a prefix, `_` and 26 lowercase characters. Treat them as opaque text.
 - Times that Guild sends are RFC 3339 in UTC and end in `Z`. It accepts any offset. Times can have fractions of a second. A parser that accepts only whole seconds is not enough.
 - Money is an integer number of millionths of the workspace's `spend_unit`.
+- A text comes back exactly as it was sent.
 - An unknown field in a request is refused, at any depth. An unknown field in a response or event must be ignored.
 
 ## Product data
@@ -71,7 +87,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 ## Sizes and rates
 
-A request body is at most 1 MiB and has to arrive within 30 seconds. `input` and `output` are at most 64 KiB each. `extensions` is at most 16 KiB.
+A request body is at most 1 MiB and has to arrive within 30 seconds. `input` and `output` are at most 64 KiB each. `extensions` is at most 16 KiB. One event is at most 1 MiB.
 
 Over a limit you get `429 rate_limited`. `limit` names the limit, and `Retry-After` says after how many seconds the request can come again. The refused request changed nothing and used up no other limit.
 
@@ -87,7 +103,7 @@ The deployment sets the first three. [Limits](../docs/deployment.md#limits) has 
 
 ## Errors
 
-Errors are RFC 9457 problem documents. Branch on `code`. The list is in [Errors](reference/errors.md).
+Errors are RFC 9457 problem documents. Branch on `code`. The list is in [Errors](reference/errors.md). `type` is [a name and not a link](versioning.md#events).
 
 ```json
 {

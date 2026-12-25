@@ -30,8 +30,9 @@ impl Cx<'_> {
 			ReviewPolicy::None => return Ok(()),
 			ReviewPolicy::Leader if in_department => return Ok(()),
 			ReviewPolicy::Leader => {
-				return Err(Fault::field("/review/policy", "needs a work item in a department"));
+				return Err(Fault::field("/review/type", "needs a work item in a department"));
 			}
+			ReviewPolicy::Unknown => return Err(Fault::field("/review/type", "is not known")),
 			ReviewPolicy::Reviewer { reviewer } => reviewer,
 		};
 		let to = match reviewer.clone() {

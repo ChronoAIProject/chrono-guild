@@ -14,6 +14,7 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(extend("x-complete" = true))]
 pub enum Priority {
 	Low,
 	#[default]
@@ -33,6 +34,10 @@ pub enum ReviewPolicy {
 	Leader,
 	/// This agent or person reviews, and cannot be given the work.
 	Reviewer { reviewer: Party },
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
 }
 
 /// What ends a pause.

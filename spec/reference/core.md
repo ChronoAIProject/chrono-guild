@@ -11,7 +11,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 | `getWorkspace` | Read a workspace | Workspace viewers and above, and every connected runtime. |
 | `listMembers` | List members | Workspace viewers and above, and every connected runtime. |
 | `putMember` | Add a person or change their role | `subject` is the person's NyxID subject id. Only an owner may grant or remove `owner`. While an erasure of this person runs here, the answer is `invalid_state`. Workspace admins and above. Must be signed in as a person. |
-| `removeMember` | Remove a person, or leave | Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id. Whoever is out already gets the same answer. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person. |
+| `removeMember` | Remove a person, or leave | Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id, and their triggers stay disabled. Whoever is out already gets the same answer. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person. |
 | `listRuntimes` | List runtimes the caller owns or may connect | These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id. Any verified caller. |
 | `createRuntime` | Register a runtime | For `push`, the response holds the signing secret. It is not shown again. Only a platform administrator can create a `public` runtime. Any verified caller. Must be signed in as a person. |
 | `getRuntime` | Read a runtime | A runtime that the caller may not see looks like one that does not exist. Any verified caller. |
@@ -42,15 +42,6 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 | `receiveIdentityEvent` | Forget what NyxID says has changed | Only NyxID can sign it. The answer comes after the clear is stored, so NyxID can repeat a call that got no answer. The sender proves itself with a signature, not a token. |
 | `getHealth` | Report that the process serves requests | No token is needed. |
 | `getReadiness` | Report that the service can do work | Answers 503 while draining or when the database does not answer. No token is needed. |
-
-## A service that has core only
-
-The first releases serve core alone. They behave as the full service does, with these differences.
-
-- `createRuntime` refuses `stream` with `invalid_request`. Core delivers by push.
-- `createWorkItem` refuses `department_id`, `project_id`, any `review` other than `none`, and a department as assignee, with `invalid_request`.
-- Limits, attempts, returns and waits work as [Coordination](../coordination.md) says. When Guild stops, the work item is `waiting` for a `decision`, and `waiting_for` holds the ask's id. Read it with `getAsk` and answer it with `answerAsk`.
-- There is no inbox. `work_item.moved` with `waiting_for` set to `decision` is the signal that a person is needed.
 
 ## Core events
 

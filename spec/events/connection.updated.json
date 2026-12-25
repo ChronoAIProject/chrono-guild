@@ -41,7 +41,7 @@
     },
     "actorid": {
       "type": "string",
-      "description": "Absent when `actortype` is `system`."
+      "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not."
     },
     "traceparent": {
       "type": "string",
@@ -134,7 +134,7 @@
           "description": "Read every work item and receive every event. Without it a runtime sees the directory of members,\ndepartments, projects and agents, and only the work items and asks that involve its own agents."
         }
       ],
-      "description": "What a workspace lets a runtime do."
+      "description": "What a workspace lets a runtime do. This list can grow in v1."
     },
     "DeliveryState": {
       "oneOf": [
@@ -153,7 +153,8 @@
           "const": "suspended",
           "description": "Guild stopped after 24 hours of failures and told the workspace admins. Resume to continue."
         }
-      ]
+      ],
+      "description": "This list can grow in v1."
     },
     "EventId": {
       "type": "string",
@@ -176,15 +177,19 @@
       "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
     },
     "ActorType": {
-      "type": "string",
-      "enum": [
-        "agent",
-        "member",
-        "runtime",
-        "trigger",
-        "system"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "agent",
+            "member",
+            "runtime",
+            "trigger",
+            "system"
+          ]
+        }
       ],
-      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`. This list can grow in v1."
     }
   }
 }

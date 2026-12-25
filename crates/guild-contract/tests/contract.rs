@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use guild_contract::{
 	ask::*,
-	event::{AskKind, CORE_EVENTS, EVENT_TYPES, Event, EventSlice, WaitKind},
+	common::Actor,
+	erasure::{ErasureNeed, ErasureState},
+	event::{ActorType, AskKind, CORE_EVENTS, EVENT_TYPES, Event, EventSlice, WaitKind},
 	identity::*,
 	inbox::*,
 	lifecycle::{Cause, Status, next},
@@ -160,8 +162,8 @@ fn an_unknown_request_field_is_refused_at_any_depth() {
 	}
 }
 
-#[test]
-fn a_client_can_read_what_a_newer_server_sends() {
+/// The schemas of everything that Guild sends, by name.
+fn answers() -> Vec<(String, Value)> {
 	let document = openapi::document();
 	let mut open = Vec::new();
 	for operation in document["paths"].as_object().unwrap().values().flat_map(|p| p.as_object().unwrap().values()) {
@@ -172,13 +174,16 @@ fn a_client_can_read_what_a_newer_server_sends() {
 		files.iter().filter(|(p, _)| p.starts_with("events/")).map(|(_, f)| serde_json::from_str(f).unwrap()).collect();
 	open.extend(&events);
 	let mut seen = HashSet::new();
+	let mut found = Vec::new();
 	while let Some(value) = open.pop() {
 		assert_ne!(value["additionalProperties"], false, "a response type is closed: {value:#}");
 		match value {
 			Value::Object(fields) => {
 				let path = fields.get("$ref").and_then(Value::as_str).filter(|p| p.starts_with("#/components"));
 				if let Some(path) = path.filter(|p| seen.insert(*p)) {
-					open.push(document.pointer(&path[1..]).unwrap());
+					let schema = document.pointer(&path[1..]).unwrap();
+					found.push((path.rsplit('/').next().unwrap().to_owned(), schema.clone()));
+					open.push(schema);
 				}
 				open.extend(fields.values());
 			}
@@ -186,7 +191,14 @@ fn a_client_can_read_what_a_newer_server_sends() {
 			_ => {}
 		}
 	}
+	found.extend(events.iter().flat_map(|e| e["$defs"].as_object().unwrap().clone()));
+	found
+}
 
+#[test]
+fn a_client_can_read_what_a_newer_server_sends() {
+	assert!(answers().len() > 100);
+	let files = spec::files();
 	let schema: Value = serde_json::from_str(&files["events/work_item.moved.json"]).unwrap();
 	let mut known = sample(&schema, &schema, true);
 	known["data"]["run"]["usage"]["cached_tokens"] = json!(25);
@@ -194,6 +206,16 @@ fn a_client_can_read_what_a_newer_server_sends() {
 	unknown["type"] = json!("work_item.invented");
 	let batch: Vec<Received<Event>> = serde_json::from_value(json!([known, unknown])).unwrap();
 	assert!(matches!(batch.as_slice(), [Received::Known(_), Received::Unknown(_)]), "{batch:?}");
+	for id in [None, Some("adm_1")] {
+		let mut by_new_kind = known.clone();
+		by_new_kind["actortype"] = json!("administrator");
+		by_new_kind.as_object_mut().unwrap().remove("actorid");
+		if let Some(id) = id {
+			by_new_kind["actorid"] = json!(id);
+		}
+		let event: Event = serde_json::from_value(by_new_kind).unwrap();
+		assert_eq!((event.actortype, event.actorid.as_deref()), (ActorType::Unknown, id));
+	}
 	let page = json!({ "items": batch, "through": "0000000000000000009", "more": false, "new_field": 1 });
 	let page: EventSlice = serde_json::from_value(page).unwrap();
 	assert_eq!((page.items.len(), page.unknown.len(), page.work_items.len(), page.more), (1, 1, 0, false));
@@ -377,20 +399,44 @@ fn every_core_name_exists() {
 	}
 }
 
-/// The lists that `spec/versioning.md` calls complete are not here.
+/// Every list that a client reads is either complete, which the schema says, or read with room for what comes later.
 #[test]
 fn a_value_that_can_grow_reads_as_unknown() {
 	macro_rules! grows {
-		($($word:ident)* ; $($tagged:ident)*) => {
+		($($word:ident)* ; $($tagged:ident)*) => {{
 			$(assert!(matches!(serde_json::from_str(r#""new_in_v1_9""#), Ok($word::Unknown)), stringify!($word));)*
-			$(assert!(matches!(serde_json::from_str(r#"{"type":"new","kind":"new","x":1}"#), Ok($tagged::Unknown)), stringify!($tagged));)*
-		};
+			$(for sent in [r#"{"type":"new","kind":"new"}"#, r#"{"type":"new","kind":"new","id":"x_1","x":1}"#] {
+				assert!(matches!(serde_json::from_str(sent), Ok($tagged::Unknown)), "{}: {sent}", stringify!($tagged));
+			})*
+			HashSet::from([$(stringify!($word),)* $(stringify!($tagged)),*])
+		}};
 	}
-	grows! {
+	let grows = grows! {
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
-		FiringOutcome LogKind GuidanceState;
-		WaitFor AskBody Answer Delivery TriggerSource HistoryChange
+		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
+		Recipient OrganizationRole;
+		WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor
+	};
+	// A client reads the status beside an error code, and an unknown event through `Received`.
+	let otherwise = HashSet::from(["ErrorCode", "Event"]);
+	for (name, schema) in answers() {
+		let says = |text: &str| schema["description"].as_str().is_some_and(|about| about.ends_with(text));
+		if schema["x-complete"] == true {
+			assert!(says("This list is complete in v1.") && !grows.contains(name.as_str()), "{name}");
+		} else if says("This list can grow in v1.") {
+			assert!(grows.contains(name.as_str()) || otherwise.contains(name.as_str()), "nobody can read a new {name}");
+		}
+	}
+}
+
+#[test]
+fn an_actor_of_a_known_kind_still_needs_its_id() {
+	let agent = json!({ "type": "agent", "id": "agt_01jz0000000000000000000000" });
+	assert_eq!(json!(serde_json::from_value::<Actor>(agent.clone()).unwrap()), agent);
+	assert_eq!(serde_json::from_value::<Actor>(json!({ "type": "system" })).unwrap(), Actor::System);
+	for sent in [json!({ "type": "agent" }), json!({ "type": "agent", "id": "mem_1" }), json!({ "id": "x" })] {
+		assert!(serde_json::from_value::<Actor>(sent.clone()).is_err(), "{sent}");
 	}
 }
 

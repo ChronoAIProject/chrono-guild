@@ -41,7 +41,7 @@
     },
     "actorid": {
       "type": "string",
-      "description": "Absent when `actortype` is `system`."
+      "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not."
     },
     "traceparent": {
       "type": "string",
@@ -177,7 +177,8 @@
         "review",
         "routing",
         "decision"
-      ]
+      ],
+      "description": "This list can grow in v1."
     },
     "AskState": {
       "oneOf": [
@@ -193,7 +194,8 @@
           "const": "canceled",
           "description": "The work item closed, or whoever asked withdrew it."
         }
-      ]
+      ],
+      "description": "This list can grow in v1."
     },
     "Actor": {
       "oneOf": [
@@ -275,7 +277,7 @@
           "description": "Guild itself, for example when a lease expires."
         }
       ],
-      "description": "Who caused a change."
+      "description": "Who caused a change. This list can grow in v1."
     },
     "AgentId": {
       "type": "string",
@@ -331,7 +333,9 @@
             "id"
           ]
         }
-      ]
+      ],
+      "x-complete": true,
+      "description": "This list is complete in v1."
     },
     "PassReason": {
       "oneOf": [
@@ -376,7 +380,7 @@
           "description": "Anything else."
         }
       ],
-      "description": "Why an agent passes an ask on and does not answer it."
+      "description": "Why an agent passes an ask on and does not answer it. This list can grow in v1."
     },
     "StopReason": {
       "oneOf": [
@@ -498,7 +502,7 @@
           "description": "Everyone who could review the result also worked on it, or left."
         }
       ],
-      "description": "Why Guild stopped work and put it to a person."
+      "description": "Why Guild stopped work and put it to a person. This list can grow in v1."
     },
     "EventId": {
       "type": "string",
@@ -521,15 +525,19 @@
       "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
     },
     "ActorType": {
-      "type": "string",
-      "enum": [
-        "agent",
-        "member",
-        "runtime",
-        "trigger",
-        "system"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "agent",
+            "member",
+            "runtime",
+            "trigger",
+            "system"
+          ]
+        }
       ],
-      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`. This list can grow in v1."
     }
   }
 }

@@ -729,6 +729,7 @@ impl<'a> Cx<'a> {
 			Actor::Runtime(id) => (ActorType::Runtime, Some(id.to_string())),
 			Actor::Trigger(id) => (ActorType::Trigger, Some(id.to_string())),
 			Actor::System => (ActorType::System, None),
+			Actor::Unknown => (ActorType::Unknown, None),
 		};
 		let event = Event {
 			specversion: SpecVersion::V1,

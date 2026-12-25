@@ -41,7 +41,7 @@
     },
     "actorid": {
       "type": "string",
-      "description": "Absent when `actortype` is `system`."
+      "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not."
     },
     "traceparent": {
       "type": "string",
@@ -251,7 +251,8 @@
           "const": "rejected",
           "description": "Whoever is answerable decided the work should not be done."
         }
-      ]
+      ],
+      "description": "This list can grow in v1."
     },
     "DepartmentId": {
       "type": "string",
@@ -314,7 +315,8 @@
           ]
         }
       ],
-      "description": "Who is responsible for a work item."
+      "description": "Who is responsible for a work item. This list is complete in v1.",
+      "x-complete": true
     },
     "AgentId": {
       "type": "string",
@@ -333,7 +335,9 @@
         "normal",
         "high",
         "urgent"
-      ]
+      ],
+      "x-complete": true,
+      "description": "This list is complete in v1."
     },
     "Cause": {
       "oneOf": [
@@ -382,7 +386,8 @@
           "const": "restart",
           "description": "Guidance was sent with `restart`, or the agent moved, was archived or lost its runtime."
         }
-      ]
+      ],
+      "description": "This list can grow in v1."
     },
     "RunSummary": {
       "type": "object",
@@ -467,7 +472,9 @@
             "id"
           ]
         }
-      ]
+      ],
+      "x-complete": true,
+      "description": "This list is complete in v1."
     },
     "RuntimeId": {
       "type": "string",
@@ -497,7 +504,8 @@
           "const": "revoked",
           "description": "Reassigned, restarted, closed or stopped by a limit while active."
         }
-      ]
+      ],
+      "description": "This list can grow in v1."
     },
     "Used": {
       "type": "object",
@@ -534,7 +542,8 @@
         "authorization",
         "time",
         "decision"
-      ]
+      ],
+      "description": "This list can grow in v1."
     },
     "EventId": {
       "type": "string",
@@ -557,15 +566,19 @@
       "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
     },
     "ActorType": {
-      "type": "string",
-      "enum": [
-        "agent",
-        "member",
-        "runtime",
-        "trigger",
-        "system"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "agent",
+            "member",
+            "runtime",
+            "trigger",
+            "system"
+          ]
+        }
       ],
-      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`. This list can grow in v1."
     }
   }
 }

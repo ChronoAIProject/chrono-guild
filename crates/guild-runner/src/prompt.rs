@@ -121,7 +121,7 @@ impl Voice {
 			_ => "Answer this question. Then call `answer`.",
 		};
 		let from = match &ask.from {
-			Actor::System => Value::Null,
+			Actor::System | Actor::Unknown => Value::Null,
 			from => json!(from),
 		};
 		let mut told = json!({ "ask": { "from": from, "body": ask.body }, "work_item": item });

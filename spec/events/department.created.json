@@ -41,7 +41,7 @@
     },
     "actorid": {
       "type": "string",
-      "description": "Absent when `actortype` is `system`."
+      "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not."
     },
     "traceparent": {
       "type": "string",
@@ -121,7 +121,8 @@
           "const": "archived",
           "description": "Read-only. No new work starts."
         }
-      ]
+      ],
+      "description": "This list can grow in v1."
     },
     "EventId": {
       "type": "string",
@@ -144,15 +145,19 @@
       "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
     },
     "ActorType": {
-      "type": "string",
-      "enum": [
-        "agent",
-        "member",
-        "runtime",
-        "trigger",
-        "system"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "agent",
+            "member",
+            "runtime",
+            "trigger",
+            "system"
+          ]
+        }
       ],
-      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+      "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`. This list can grow in v1."
     }
   }
 }

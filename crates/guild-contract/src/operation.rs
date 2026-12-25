@@ -469,7 +469,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.while_stopped()
 	.person()
 
-	.notes("Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id. Whoever is out already gets the same answer.")
+	.notes("Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id, and their triggers stay disabled. Whoever is out already gets the same answer.")
 	.errors(&[E::InvalidState]),
 	op(
 		"listInvitations",

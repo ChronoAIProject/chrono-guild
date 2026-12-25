@@ -22,7 +22,8 @@ pub fn document() -> Value {
 		path[method] = describe(operation, &mut generator);
 	}
 
-	let schemas = generator.take_definitions(true);
+	let mut schemas = generator.take_definitions(true);
+	mark_lists(&mut schemas);
 	let mut tags: Vec<&str> = OPERATIONS.iter().map(|o| o.tag).collect();
 	let mut seen = std::collections::HashSet::new();
 	tags.retain(|tag| seen.insert(*tag));
@@ -64,6 +65,24 @@ pub fn document() -> Value {
 			},
 		},
 	})
+}
+
+/// Says at each list of values or kinds whether v1 can add to it, because a reader must be ready for that.
+pub(crate) fn mark_lists(schemas: &mut Map<String, Value>) {
+	let one_of_them = |choice: &Value| {
+		let kind = ["type", "kind"].iter().any(|tag| choice["properties"][tag]["const"].is_string());
+		kind || choice["const"].is_string() || choice["enum"].is_array()
+	};
+	for schema in schemas.values_mut() {
+		let choices = schema["oneOf"].as_array();
+		if !schema["enum"].is_array() && !choices.is_some_and(|choices| choices.iter().all(one_of_them)) {
+			continue;
+		}
+		let grows =
+			if schema["x-complete"] == true { "This list is complete in v1." } else { "This list can grow in v1." };
+		let about = schema["description"].as_str().unwrap_or_default();
+		schema["description"] = json!(format!("{about} {grows}").trim());
+	}
 }
 
 fn describe(operation: &Operation, generator: &mut SchemaGenerator) -> Value {

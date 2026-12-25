@@ -32,7 +32,7 @@ A workspace can have one coordinator, an agent that finds someone for the work t
 
 - **It routes.** It gets the `routing` ask that a leader gets, by the same rules. It can also name a department, and that department's leader takes care of the work from then on. To split the work, it names itself, claims it and [creates children](#split-work).
 - **Work comes back to it.** Declined or untaken work in no department goes to the coordinator, and `max_returns` counts that. Work in a department stays with its leader.
-- **It hears of goals.** It gets `work_item.moved` when work without a parent ends or waits, and when any work item waits for a decision. For the rest, it reads the work, or opens `streamEvents`. Only calls with `Acting-As` set to the coordinator read everything, not those of its runtime.
+- **It hears of goals.** It gets `work_item.moved` when work without a parent ends or waits, and when any work item waits for a decision. These events start nothing, by rule [W1](workers.md#start-work). A turn of the coordinator that already runs may use them. For the rest, it reads the work, or opens `streamEvents`. Only calls with `Acting-As` set to the coordinator read everything, not those of its runtime.
 - **It reviews for a leader who cannot.** See [Review](#review).
 - **It gets no right to start agents.** `access` decides as for everyone else, and decisions stay with people.
 

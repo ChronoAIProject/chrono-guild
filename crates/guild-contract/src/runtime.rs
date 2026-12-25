@@ -258,6 +258,7 @@ pub enum AgentState {
 /// Who is answerable for an agent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
+#[schemars(extend("x-complete" = true))]
 pub enum AgentOwner {
 	Member(MemberId),
 	/// The workspace, for an agent that belongs to an organization. Its admins are answerable.

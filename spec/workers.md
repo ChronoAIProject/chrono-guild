@@ -14,7 +14,7 @@ A core-only agent needs no Guild tools. When it finishes, its product submits th
 
 ## Connect
 
-1. Create a runtime with `createRuntime`. Choose `push` if you have a public HTTPS address. Choose `stream` if you do not. A service that has [core only](reference/core.md#a-service-that-has-core-only) refuses `stream`. For `push`, store the signing secret.
+1. Create a runtime with `createRuntime`. Choose `push` if you have a public HTTPS address. Choose `stream` if you do not. For `push`, store the signing secret.
 2. Set `principal` to the NyxID subject your software signs in as. For a service, use its service account.
 3. A workspace admin connects the runtime with `putConnection` and chooses its scopes.
 4. Call `listRuntimeConnections` to see which workspaces connect you and with which scopes. `connection.updated` tells you about later changes.
@@ -41,6 +41,8 @@ Name the agent's owner by NyxID subject id. Use `workspace` for an agent that be
 A call with `Acting-As` set to an agent sees what that agent may see, which is only the work that this agent is or was part of. `workspace_read` widens both. The [coordinator](coordination.md#the-coordinator) of the workspace sees everything with `Acting-As`.
 
 Every connected runtime can read the directory of members, departments, projects and agents. A leader agent needs it to route work, and a worker needs it to hand work off.
+
+Without `workspace_read`, a runtime hears no change in this directory, except about its own agents and its own connection. Of the workspace it hears only that it was [stopped](#when-a-workspace-is-stopped) or goes on. It is not told that its agent became the leader of a department or the coordinator. The work and the asks that follow from it arrive as always. So read the directory when you need it. A later version of v1 can send more, and you must then ignore what you do not know.
 
 Without `workspace_read`, a runtime sees a work item only while one of its agents is or was the assignee, a candidate, a holder or a party to an ask, or holds its parent. Everything else looks like it does not exist.
 

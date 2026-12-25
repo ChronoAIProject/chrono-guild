@@ -10,8 +10,6 @@ It reads openapi.json, events/ and signing/vectors.json. It sees no change in wh
 import glob, json, math, re, subprocess, sys
 from collections import namedtuple
 
-# What spec/versioning.md calls complete. Every other list of values and kinds can grow.
-COMPLETE = {"Role", "Priority", "ReviewPolicy", "Owner", "Party", "Assignee", "Actor", "ActorType"}
 VERSION = r"1\.(\d+)\.(\d+)(?:-draft\.(\d+))?"
 CHANGES = "**What you must change**"
 
@@ -21,6 +19,9 @@ SAME = ("format", "pattern")
 # Of these, a new one needs a rule here before the contract can use it.
 KNOWN = {*LEAST, *MOST, *SAME, "type", "enum", "const", "oneOf", "anyOf", "$ref", "items", "properties", "required"}
 KNOWN |= {"additionalProperties", "propertyNames", "title", "description", "default", "$schema", "$id", "$defs"}
+# On a list of values or kinds that gets no new one in v1. Every other list can grow.
+COMPLETE = "x-complete"
+KNOWN.add(COMPLETE)
 
 ANYTHING = {}
 # The field that tells the kinds of an object apart.
@@ -165,6 +166,8 @@ class Comparison:
 		self.seen.add((place, *pair))
 		self.inside.append(pair)
 		before, after = forms(old_root, old), forms(new_root, new)
+		if old.get(COMPLETE) and not new.get(COMPLETE):
+			self.found(place, name, "can grow now, and it was complete")
 		for form, was in before.items():
 			kind, value = form
 			if form in after:
@@ -178,7 +181,7 @@ class Comparison:
 		for kind, value in after.keys() - before.keys():
 			if kind == "type" and not sent and ("type", "anything") not in before:
 				self.found(place, name, "can also be %s now" % value)
-			elif kind != "type" and old_name in COMPLETE:
+			elif kind != "type" and (old.get(COMPLETE) or new.get(COMPLETE)):
 				self.found(place, str(value), "`%s` is new, and this list is complete" % value)
 		self.inside.pop()
 

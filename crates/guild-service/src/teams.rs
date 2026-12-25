@@ -128,6 +128,8 @@ impl Cx<'_> {
 			},
 			Actor::Runtime(id) => Giver::Runtime(id.clone()),
 			Actor::Trigger(_) | Actor::System => Giver::Person(self.active_member(originator).await?),
+			// A newer version of Guild stored it. It counts as someone who may start nothing.
+			Actor::Unknown => Giver::Person(None),
 		})
 	}
 
@@ -184,7 +186,7 @@ impl Cx<'_> {
 					return Ok(Giver::Workspace.may_start(agent, false));
 				}
 			},
-			Actor::Runtime(_) | Actor::Trigger(_) | Actor::System => return Ok(false),
+			Actor::Runtime(_) | Actor::Trigger(_) | Actor::System | Actor::Unknown => return Ok(false),
 		};
 		self.may_start(agent, by, &person).await
 	}

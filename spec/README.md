@@ -43,8 +43,6 @@ Guild keeps no private memory and no credentials. It keeps the thread that ties 
 
 You do not need all of this to begin. The [core set](reference/core.md) is enough to take work, keep it, finish it and stop when it is lost. A product that implements only core is a correct worker. It cannot yet pause, ask, hand off, review or be steered.
 
-Guild itself is built in the same order. Core comes first and is proven with crash, lease and fence tests. The rest follows.
-
 ## Concepts
 
 ```mermaid

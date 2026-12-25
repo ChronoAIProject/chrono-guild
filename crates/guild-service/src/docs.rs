@@ -873,7 +873,7 @@ pub fn actor_id(actor: &Actor) -> Option<&str> {
 		Actor::Agent(id) => Some(id.as_str()),
 		Actor::Member(id) => Some(id.as_str()),
 		Actor::Runtime(id) => Some(id.as_str()),
-		Actor::Trigger(_) | Actor::System => None,
+		Actor::Trigger(_) | Actor::System | Actor::Unknown => None,
 	}
 }
 

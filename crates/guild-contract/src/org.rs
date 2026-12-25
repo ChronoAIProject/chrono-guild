@@ -6,6 +6,7 @@ use crate::{ask::StopReason, common::*, ids::*};
 /// The organization or person that a workspace belongs to, by NyxID subject id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
+#[schemars(extend("x-complete" = true))]
 pub enum Owner {
 	Organization(#[schemars(length(min = 1, max = 128))] String),
 	Person(#[schemars(length(min = 1, max = 128))] String),
@@ -13,6 +14,7 @@ pub enum Owner {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(extend("x-complete" = true))]
 pub enum Role {
 	/// Reads everything in the workspace.
 	Viewer,
@@ -256,7 +258,8 @@ pub struct CreateInvitation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NewInvitation {
 	pub invitation: Invitation,
-	/// Whoever has it can accept. Guild keeps only its hash, so it is shown only here.
+	/// 43 characters that are safe in an address. Whoever has it can accept. Guild keeps only its hash, so it is
+	/// shown only here.
 	pub token: String,
 }
 

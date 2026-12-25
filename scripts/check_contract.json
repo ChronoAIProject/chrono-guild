@@ -72,7 +72,7 @@
 				"schemas": {
 					"Problem": { "type": "object", "properties": { "code": { "type": "string" } }, "required": ["code"] },
 					"State": { "type": "string", "enum": ["packed", "sent"] },
-					"Priority": { "type": "string", "enum": ["normal", "urgent"] },
+					"Priority": { "type": "string", "enum": ["normal", "urgent"], "x-complete": true },
 					"Way": {
 						"oneOf": [
 							{
@@ -365,6 +365,24 @@
 				"Priority: `low` is new, and this list is complete",
 				"Way `ship`.port: is gone"
 			]
+		},
+		{
+			"name": "a list that was complete can grow",
+			"change": {
+				"spec/openapi.json": { "components": { "schemas": { "Priority": { "x-complete": null } } } }
+			},
+			"says": ["Priority: can grow now, and it was complete"]
+		},
+		{
+			"name": "a list becomes complete and grows once more",
+			"change": {
+				"spec/openapi.json": {
+					"components": {
+						"schemas": { "State": { "x-complete": true, "enum": ["packed", "sent", "lost"] } }
+					}
+				}
+			},
+			"says": ["State: `lost` is new, and this list is complete"]
 		},
 		{
 			"name": "an event loses a field, and a signature is another one",

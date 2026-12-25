@@ -392,7 +392,9 @@ async fn the_leader_reviews_unless_they_did_the_work() -> Outcome {
 	let office = open(&guild, 3, Limits::default()).await?;
 	let id = &office.workspace.id;
 	let nowhere = create(&office, |task| task.review = ReviewPolicy::Leader).await;
-	assert_eq!(code(nowhere), Some(ErrorCode::InvalidRequest));
+	let Err(Error::Refused(refusal)) = nowhere else { panic!("{nowhere:?}") };
+	let named = (refusal.problem.code, refusal.problem.errors[0].field.as_str());
+	assert_eq!(named, (ErrorCode::InvalidRequest, "/review/type"));
 	let research = led_by(&office, &agent(&office, 0), Routing::Open).await?;
 	let reviewed = |task: &mut CreateWorkItem| {
 		task.assignee = Some(Assignee::Department(research.id.clone()));

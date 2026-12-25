@@ -1300,7 +1300,7 @@
           "Workspaces"
         ],
         "summary": "Remove a person, or leave",
-        "description": "Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id. Whoever is out already gets the same answer. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person.",
+        "description": "Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id, and their triggers stay disabled. Whoever is out already gets the same answer. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -11181,7 +11181,8 @@
           "internal",
           "identity_unavailable",
           "unavailable"
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "FieldError": {
         "type": "object",
@@ -11319,7 +11320,7 @@
             "description": "Everyone who could review the result also worked on it, or left."
           }
         ],
-        "description": "Why Guild stopped work and put it to a person."
+        "description": "Why Guild stopped work and put it to a person. This list can grow in v1."
       },
       "Me": {
         "type": "object",
@@ -11409,7 +11410,9 @@
             "const": "owner",
             "description": "An admin who can also change owners and archive the workspace."
           }
-        ]
+        ],
+        "x-complete": true,
+        "description": "This list is complete in v1."
       },
       "RuntimeId": {
         "type": "string",
@@ -11487,7 +11490,7 @@
             ]
           }
         ],
-        "description": "What NyxID says about a person in an organization."
+        "description": "What NyxID says about a person in an organization. This list can grow in v1."
       },
       "WorkspacePlace": {
         "type": "object",
@@ -11562,7 +11565,8 @@
             ]
           }
         ],
-        "description": "The organization or person that a workspace belongs to, by NyxID subject id."
+        "description": "The organization or person that a workspace belongs to, by NyxID subject id. This list is complete in v1.",
+        "x-complete": true
       },
       "Lifecycle": {
         "oneOf": [
@@ -11577,7 +11581,8 @@
             "const": "archived",
             "description": "Read-only. No new work starts."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "FoundWorkspaces": {
         "type": "object",
@@ -11634,7 +11639,8 @@
           "unread",
           "read",
           "archived"
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "InboxEntryPage": {
         "type": "object",
@@ -11791,7 +11797,8 @@
             "const": "workspace_resumed",
             "description": "The stop is over. For admins."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "WorkItemId": {
         "type": "string",
@@ -12093,7 +12100,7 @@
             "description": "Everyone in the organization. A viewer there enters as `viewer`, and anyone else as `member`."
           }
         ],
-        "description": "How people of the organization get into its workspace."
+        "description": "How people of the organization get into its workspace. This list can grow in v1."
       },
       "Stopped": {
         "type": "object",
@@ -12390,7 +12397,8 @@
             "const": "agent",
             "description": "What people did themselves is in no row."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "UsageReport": {
         "type": "object",
@@ -12556,7 +12564,7 @@
             "description": "An answer that an agent gave without a run."
           }
         ],
-        "description": "What the spend belongs to."
+        "description": "What the spend belongs to. This list can grow in v1."
       },
       "RunId": {
         "type": "string",
@@ -12814,7 +12822,8 @@
             "const": "archived",
             "description": "Gets no work. Its open work goes to the leader for routing, or waits for a decision. `putAgent`\ncan make it active again."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "TeamWork": {
         "type": "object",
@@ -12867,7 +12876,8 @@
           "review",
           "routing",
           "decision"
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "MayStart": {
         "type": "object",
@@ -12932,7 +12942,8 @@
             "const": "offline",
             "description": "Its runtime is connected, but Guild has not reached it for 3 minutes or longer. No stream of it was open,\nor every push to it failed. Guild says so only if it is sure. So it does not say it soon after an outage\nof its own, nor of a runtime with `push` delivery that there was nothing to send to, nor of an agent that\nsigns in with a key of its own."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "MemberPage": {
         "type": "object",
@@ -13060,7 +13071,7 @@
           },
           "token": {
             "type": "string",
-            "description": "Whoever has it can accept. Guild keeps only its hash, so it is shown only here."
+            "description": "43 characters that are safe in an address. Whoever has it can accept. Guild keeps only its hash, so it is\nshown only here."
           }
         },
         "required": [
@@ -13329,7 +13340,7 @@
             "description": "Guild itself, for example when a lease expires."
           }
         ],
-        "description": "Who caused a change."
+        "description": "Who caused a change. This list can grow in v1."
       },
       "TriggerId": {
         "type": "string",
@@ -13341,7 +13352,8 @@
         "enum": [
           "allowed",
           "denied"
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "AgentMove": {
         "type": "object",
@@ -13524,7 +13536,9 @@
               "id"
             ]
           }
-        ]
+        ],
+        "x-complete": true,
+        "description": "This list is complete in v1."
       },
       "Routing": {
         "oneOf": [
@@ -13539,7 +13553,7 @@
             "description": "Any agent or person in the department may claim it. The first claim wins."
           }
         ],
-        "description": "How work assigned to a department finds a worker."
+        "description": "How work assigned to a department finds a worker. This list can grow in v1."
       },
       "Limits": {
         "type": "object",
@@ -14096,7 +14110,8 @@
             "const": "public",
             "description": "Any workspace admin can connect it. Only a platform administrator can set this."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "Delivery": {
         "oneOf": [
@@ -14146,7 +14161,7 @@
             "description": "The runtime holds an event stream open. For machines with no public address."
           }
         ],
-        "description": "How a runtime learns about work."
+        "description": "How a runtime learns about work. This list can grow in v1."
       },
       "RuntimeAndSecret": {
         "type": "object",
@@ -14399,7 +14414,7 @@
             "description": "Read every work item and receive every event. Without it a runtime sees the directory of members,\ndepartments, projects and agents, and only the work items and asks that involve its own agents."
           }
         ],
-        "description": "What a workspace lets a runtime do."
+        "description": "What a workspace lets a runtime do. This list can grow in v1."
       },
       "DeliveryState": {
         "oneOf": [
@@ -14418,7 +14433,8 @@
             "const": "suspended",
             "description": "Guild stopped after 24 hours of failures and told the workspace admins. Resume to continue."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "PutConnection": {
         "type": "object",
@@ -14654,7 +14670,8 @@
             "description": "The workspace, for an agent that belongs to an organization. Its admins are answerable."
           }
         ],
-        "description": "Who is answerable for an agent."
+        "description": "Who is answerable for an agent. This list is complete in v1.",
+        "x-complete": true
       },
       "AgentAccess": {
         "oneOf": [
@@ -14674,7 +14691,7 @@
             "description": "Every member of the workspace."
           }
         ],
-        "description": "Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and\nwhoever gives the work. An agent counts as its owner here. A narrower value also takes away work that\nit does not allow, and ends active runs on it. `listAgents` with `may_start_for` says how it decides."
+        "description": "Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and\nwhoever gives the work. An agent counts as its owner here. A narrower value also takes away work that\nit does not allow, and ends active runs on it. `listAgents` with `may_start_for` says how it decides. This list can grow in v1."
       },
       "SkillRef": {
         "type": "object",
@@ -14839,7 +14856,7 @@
             "description": "Refused for a `private` runtime."
           }
         ],
-        "description": "Names an agent's owner in the terms a product has."
+        "description": "Names an agent's owner in the terms a product has. This list can grow in v1."
       },
       "UpdateAgent": {
         "type": "object",
@@ -14914,7 +14931,8 @@
             "const": "rejected",
             "description": "Whoever is answerable decided the work should not be done."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "WorkItemPage": {
         "type": "object",
@@ -15277,7 +15295,7 @@
             "description": "A platform administrator stopped the workspace. Other reasons show again after that."
           }
         ],
-        "description": "Why a queued work item is not on offer."
+        "description": "Why a queued work item is not on offer. This list can grow in v1."
       },
       "WaitFor": {
         "oneOf": [
@@ -15379,7 +15397,7 @@
             "description": "Guild stopped, and a person must answer this ask. Guild sets it. A pause cannot ask for it."
           }
         ],
-        "description": "What ends a pause."
+        "description": "What ends a pause. This list can grow in v1."
       },
       "Priority": {
         "type": "string",
@@ -15388,7 +15406,9 @@
           "normal",
           "high",
           "urgent"
-        ]
+        ],
+        "x-complete": true,
+        "description": "This list is complete in v1."
       },
       "Assignee": {
         "oneOf": [
@@ -15441,7 +15461,8 @@
             ]
           }
         ],
-        "description": "Who is responsible for a work item."
+        "description": "Who is responsible for a work item. This list is complete in v1.",
+        "x-complete": true
       },
       "ReviewPolicy": {
         "oneOf": [
@@ -15489,7 +15510,7 @@
             "description": "This agent or person reviews, and cannot be given the work."
           }
         ],
-        "description": "Who checks the result before the work item completes."
+        "description": "Who checks the result before the work item completes. This list can grow in v1."
       },
       "Fence": {
         "type": "integer",
@@ -15939,7 +15960,8 @@
             "const": "revoked",
             "description": "Reassigned, restarted, closed or stopped by a limit while active."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "TreeAsk": {
         "type": "object",
@@ -16014,7 +16036,7 @@
             "description": "Anything else."
           }
         ],
-        "description": "Why an agent passes an ask on and does not answer it."
+        "description": "Why an agent passes an ask on and does not answer it. This list can grow in v1."
       },
       "TreeAgent": {
         "type": "object",
@@ -16221,7 +16243,8 @@
             ],
             "description": "A field changed. Null means that it was or became empty."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "Cause": {
         "oneOf": [
@@ -16270,7 +16293,8 @@
             "const": "restart",
             "description": "Guidance was sent with `restart`, or the agent moved, was archived or lost its runtime."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "UpdateWorkItem": {
         "type": "object",
@@ -16445,7 +16469,8 @@
         "enum": [
           "canceled",
           "rejected"
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "Briefing": {
         "type": "object",
@@ -16716,7 +16741,7 @@
             "description": "Nobody so far. So a spend of 0 does not mean that the run was free."
           }
         ],
-        "description": "Who said what a run cost."
+        "description": "Who said what a run cost. This list can grow in v1."
       },
       "RelatedResult": {
         "type": "object",
@@ -16982,7 +17007,8 @@
             ],
             "description": "Guild stopped. What should happen now? Always put to a person."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "Choice": {
         "oneOf": [
@@ -17007,7 +17033,8 @@
             "const": "accept",
             "description": "Complete it with the last submitted result."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "AskState": {
         "oneOf": [
@@ -17023,7 +17050,8 @@
             "const": "canceled",
             "description": "The work item closed, or whoever asked withdrew it."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "Answer": {
         "oneOf": [
@@ -17122,14 +17150,15 @@
             ]
           }
         ],
-        "description": "The answer must have the same `kind` as the ask."
+        "description": "The answer must have the same `kind` as the ask. This list can grow in v1."
       },
       "Verdict": {
         "type": "string",
         "enum": [
           "approve",
           "request_changes"
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "Comment": {
         "type": "object",
@@ -17266,7 +17295,8 @@
             "const": "taken",
             "description": "A worker confirmed that its agent has the guidance."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "Peer": {
         "type": "object",
@@ -17760,7 +17790,8 @@
           "tool_result",
           "error",
           "notice"
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "LogSlice": {
         "type": "object",
@@ -17825,7 +17856,7 @@
             "description": "The agent that holds the parent, or else the agent that created the work item."
           }
         ],
-        "description": "Who should read a message."
+        "description": "Who should read a message. This list can grow in v1."
       },
       "GuidancePage": {
         "type": "object",
@@ -18304,7 +18335,8 @@
             ],
             "description": "A signed POST to `/v1/hooks/{trigger_id}`. Each accepted message creates a work item."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "Missed": {
         "oneOf": [
@@ -18320,7 +18352,7 @@
             "description": "Fire once for the latest missed time, however many were missed."
           }
         ],
-        "description": "What to do with a scheduled time that passed while Guild could not run it."
+        "description": "What to do with a scheduled time that passed while Guild could not run it. This list can grow in v1."
       },
       "Overlap": {
         "type": "string",
@@ -18328,7 +18360,7 @@
           "skip",
           "allow"
         ],
-        "description": "What to do when the work item from the previous firing is still open."
+        "description": "What to do when the work item from the previous firing is still open. This list can grow in v1."
       },
       "WorkTemplate": {
         "type": "object",
@@ -18531,7 +18563,8 @@
             "const": "skipped_overlap",
             "description": "The previous work item is still open and `overlap` is `skip`."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "HookPayload": {
         "description": "Becomes the work item's `input`. Any JSON value up to 64 KiB. Workers must treat it as untrusted."
@@ -18541,7 +18574,8 @@
         "enum": [
           "oldest",
           "newest"
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "EventSlice": {
         "type": "object",
@@ -18576,7 +18610,7 @@
         "description": "Part of a workspace's events, in the order that was asked for."
       },
       "Event": {
-        "description": "A CloudEvents 1.0 event. `type` selects the shape of `data`. Ignore types you do not know. Data holds ids and states and one short progress message. It never holds titles, goals, comments or results, so a receiver reads content with its own permissions.",
+        "description": "A CloudEvents 1.0 event. `type` selects the shape of `data`. Ignore types you do not know. Data holds ids and states and one short progress message. It never holds titles, goals, comments or results, so a receiver reads content with its own permissions. This list can grow in v1.",
         "oneOf": [
           {
             "title": "workspace.created",
@@ -18620,7 +18654,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -18688,7 +18722,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -18756,7 +18790,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -18824,7 +18858,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -18892,7 +18926,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -18960,7 +18994,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19028,7 +19062,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19096,7 +19130,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19164,7 +19198,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19232,7 +19266,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19300,7 +19334,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19368,7 +19402,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19436,7 +19470,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19504,7 +19538,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19572,7 +19606,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19640,7 +19674,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19708,7 +19742,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19776,7 +19810,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19844,7 +19878,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19912,7 +19946,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -19980,7 +20014,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -20048,7 +20082,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -20116,7 +20150,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -20184,7 +20218,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -20252,7 +20286,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -20320,7 +20354,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -20388,7 +20422,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -20456,7 +20490,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -20524,7 +20558,7 @@
                 "$ref": "#/components/schemas/ActorType"
               },
               "actorid": {
-                "description": "Absent when `actortype` is `system`.",
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
                 "type": "string"
               },
               "traceparent": {
@@ -20590,15 +20624,19 @@
         "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "ActorType": {
-        "type": "string",
-        "enum": [
-          "agent",
-          "member",
-          "runtime",
-          "trigger",
-          "system"
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "agent",
+              "member",
+              "runtime",
+              "trigger",
+              "system"
+            ]
+          }
         ],
-        "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`."
+        "description": "CloudEvents attributes cannot be objects, so an event carries the two parts of an `Actor`. This list can grow in v1."
       },
       "DepartmentChanged": {
         "type": "object",
@@ -20983,7 +21021,8 @@
           "authorization",
           "time",
           "decision"
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "BlockersChanged": {
         "type": "object",
@@ -21722,7 +21761,7 @@
             ]
           }
         ],
-        "description": "What to forget from NyxID, on every replica."
+        "description": "What to forget from NyxID, on every replica. This list can grow in v1."
       },
       "PersonRecordPage": {
         "type": "object",
@@ -21805,7 +21844,8 @@
             "const": "whole_workspace",
             "description": "Nobody else is active. Only the whole workspace can be erased, with `erase_workspace`."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "FindPersonRecords": {
         "type": "object",
@@ -21910,7 +21950,8 @@
             "const": "running",
             "description": "Nobody can enter as this person any more. Guild still goes through the older records."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       },
       "CreateErasure": {
         "type": "object",
@@ -22070,7 +22111,8 @@
             "const": "degraded",
             "description": "The shared cache is down, so rate limits can be lower and events a little later. Or the database is away\nfor every replica, and only heartbeats that accept `202` still work."
           }
-        ]
+        ],
+        "description": "This list can grow in v1."
       }
     },
     "responses": {

@@ -31,7 +31,9 @@ pub fn files() -> BTreeMap<String, String> {
 		let mut schema = envelope(event, &mut generator).to_value();
 		schema["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
 		schema["$id"] = json!(format!("{SCHEMA_BASE}/{}.json", event.name));
-		schema["$defs"] = Value::Object(generator.take_definitions(true));
+		let mut parts = generator.take_definitions(true);
+		openapi::mark_lists(&mut parts);
+		schema["$defs"] = Value::Object(parts);
 		files.insert(format!("events/{}.json", event.name), pretty(&schema));
 	}
 	files
@@ -68,18 +70,6 @@ fn events() -> String {
 	text
 }
 
-const CORE_ALONE: &str = "\n## A service that has core only
-
-The first releases serve core alone. They behave as the full service does, with these differences.
-
-- `createRuntime` refuses `stream` with `invalid_request`. Core delivers by push.
-- `createWorkItem` refuses `department_id`, `project_id`, any `review` other than `none`, and a department as assignee, with `invalid_request`.
-- Limits, attempts, returns and waits work as [Coordination](../coordination.md) says. When Guild stops, the work item is `waiting` for a `decision`, and `waiting_for` holds the ask's id. Read it with `getAsk` and answer it with `answerAsk`.
-- There is no inbox. `work_item.moved` with `waiting_for` set to `decision` is the signal that a person is needed.
-
-## Core events
-";
-
 fn core() -> String {
 	let mut text = format!(
 		"{NOTICE}\n\n# Core set\n\nThe smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has {} of {} operations and {} of {} event types. In `openapi.json` each core operation has `x-core` set to true.\n\n| Operation | Does | Rules and who may call |\n| --- | --- | --- |\n",
@@ -91,8 +81,7 @@ fn core() -> String {
 	for operation in OPERATIONS.iter().filter(|o| CORE_OPERATIONS.contains(&o.id)) {
 		writeln!(text, "| `{}` | {} | {} |", operation.id, operation.summary, openapi::prose(operation)).unwrap();
 	}
-	text.push_str(CORE_ALONE);
-	text.push_str("\n| Event | Sent when |\n| --- | --- |\n");
+	text.push_str("\n## Core events\n\n| Event | Sent when |\n| --- | --- |\n");
 	for event in EVENT_TYPES.iter().filter(|e| CORE_EVENTS.contains(&e.name)) {
 		writeln!(text, "| `{}` | {} |", event.name, event.when).unwrap();
 	}
