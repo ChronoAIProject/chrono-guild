@@ -38,5 +38,5 @@ The code has what [decision 8](decisions/0008-erase-a-person.md) and [decision 1
 - With three or more replicas, an event for the share of a crashed replica also waits until another one takes that share. A test measured 17 seconds.
 - When five commands to Valkey fail within 10 seconds, the replica stops using it for a moment. All replicas then ask NyxID again for every caller. Nobody keeps a right for longer because of it.
 - After an outage of MongoDB or NyxID, each run gets one more lease.
-- One replica held 1,000 open streams on a busy laptop, with a build for debugging. Half of the events arrived within 81 ms of the start of their transaction and 95 of 100 within 172 ms. The limit of a replica is not known.
+- One replica held 1,000 open streams on a busy laptop, with a build for debugging. Half of the events arrived within 81 ms of the start of their transaction and 95 of 100 within 172 ms. A replica takes 5,000 by default and refuses more. Such a refusal has run only in a test with a small number.
 - A request is checked with NyxID before its rate limit counts. So one signed-in caller can cause as many questions to NyxID as they can send requests, with at most 32 at once for each replica. Agent keys, sign-ins on the board and everything else have 32 each.

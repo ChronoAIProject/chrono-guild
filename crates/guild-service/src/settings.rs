@@ -102,6 +102,9 @@ struct LimitSettings {
 	total_rate_per_second: u32,
 	#[arg(long, env = "GUILD_TOTAL_RATE_BURST", default_value_t = DEFAULTS.deployment.burst)]
 	total_rate_burst: u32,
+	/// Open streams of everyone on one replica.
+	#[arg(long, env = "GUILD_MAX_STREAMS", default_value_t = DEFAULTS.streams, value_parser = clap::value_parser!(u32).range(10..))]
+	max_streams: u32,
 	/// Active workspaces that one person owns. The mock has none of the limits on what people keep unless
 	/// they are set.
 	#[arg(long, env = "GUILD_MAX_WORKSPACES_PER_PERSON")]
@@ -141,6 +144,7 @@ impl LimitSettings {
 			product: rate(self.product_rate_per_second, self.product_rate_burst),
 			deployment: rate(self.total_rate_per_second, self.total_rate_burst),
 			webhook: usual.webhook,
+			streams: self.max_streams,
 			workspaces_per_person: self.max_workspaces_per_person.unwrap_or(usual.workspaces_per_person),
 			workspaces_per_organization: self
 				.max_workspaces_per_organization

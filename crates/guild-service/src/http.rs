@@ -410,7 +410,8 @@ async fn run(
 	let sees = |value: &HeaderValue| value.to_str().is_ok_and(|text| text.contains("respond-async"));
 	let accepts_unstored = operation.unstored.is_some() && headers.get("prefer").is_some_and(sees);
 	let streams = matches!(operation.output, Output::Stream(_));
-	let place = streams.then(|| Place::take(app, &caller.subject)).transpose()?;
+	let for_runtime = operation.id == "streamRuntimeEvents";
+	let place = streams.then(|| Place::take(app, &caller.subject, for_runtime)).transpose()?;
 	let profile = match operation.id {
 		"getMyWorkspaces" if caller.person_present => app.identity.profile(&headers).await?,
 		_ => None,
@@ -882,6 +883,8 @@ async fn record_denial(app: &Shared, call: &Call, code: ErrorCode) -> Result<(),
 fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
 	let wait = match &outcome {
 		Err(Fault::Limited { wait, .. }) => wait.as_millis().div_ceil(1000).max(1),
+		// The streams of a replica rarely end, and each new try costs it something.
+		Err(Fault::Full) => 5,
 		_ => 1,
 	};
 	let reply = outcome.unwrap_or_else(|fault| {
@@ -897,6 +900,7 @@ fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
 				refusal
 			}
 			Fault::Conflict => refused(ErrorCode::Unavailable, "Too many changes happened at once."),
+			Fault::Full => refused(ErrorCode::Unavailable, "This replica has as many open streams as it takes."),
 			Fault::Internal(_) => refused(ErrorCode::Internal, "Something went wrong here. Quote the request id."),
 		};
 		let problem = refusal.problem(request_id);

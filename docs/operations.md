@@ -130,7 +130,7 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 **Rights of open streams.** Nothing is sent on a check that is older than 4 seconds. The check asks who the caller is, with the remembered sign-in, and reads their rights from MongoDB. An event that can change rights leads to a new check before anything after it is sent. While MongoDB or NyxID is away, a stream stays open and sends nothing.
 
-**Stopping a replica** closes its streams at once, and each client opens another one elsewhere. One caller can have 100 open streams on a replica. A reader that takes nothing for 30 seconds loses its stream.
+**Stopping a replica** closes its streams at once, and each client opens another one elsewhere. One caller can have 100 open streams on a replica, and all callers together [as many as `GUILD_MAX_STREAMS` says](deployment.md#limits). A reader that takes nothing for 30 seconds loses its stream.
 
 **Long queues.** A request looks at up to 100 work items of a queue in its own transaction. The background work looks at the rest in steps of 100, for example after an agent became full or its runtime was disconnected. Until then such work can still look as if it were on offer. A claim checks it again, so nobody gets more than their limits allow.
 
@@ -266,7 +266,7 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 | `guild_shards_held` | How background work is split |
 | `guild_commit_to_send_seconds` | The delivery target for pushes |
 | `guild_commit_to_stream_seconds` | The same for streams. Events from before a stream opened count too, so look at it together with reconnects |
-| `guild_open_streams` | Open streams on this replica |
+| `guild_open_streams` | Open streams on this replica. It takes no more than `GUILD_MAX_STREAMS` |
 | `guild_events_deleted_total` | Events that were deleted because of their age |
 | `guild_connections_holding_events` | Connected runtimes that keep events from being deleted, in this replica's share of the workspaces at its last look |
 | `guild_erasures_open` | Erasures that are not done, in all workspaces |

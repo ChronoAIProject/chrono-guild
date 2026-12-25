@@ -26,6 +26,8 @@ pub enum Fault {
 		wait: std::time::Duration,
 		why: &'static str,
 	},
+	/// This replica has as many open streams as it takes. Another one may have room.
+	Full,
 	Internal(String),
 }
 

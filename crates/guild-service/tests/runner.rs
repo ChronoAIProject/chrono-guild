@@ -10,7 +10,7 @@ use std::{
 	process::Stdio,
 	sync::{
 		Arc, Mutex,
-		atomic::{AtomicBool, AtomicUsize, Ordering},
+		atomic::{AtomicBool, Ordering},
 	},
 	time::{Duration, Instant},
 };
@@ -591,10 +591,11 @@ async fn agents_reach_each_other_while_they_work() -> Outcome {
 	setup.clean().await
 }
 
-/// What a runner asked a Guild that has no time for acknowledgements.
+/// What a runner asked a Guild that has no time for acknowledgements, and perhaps no room for streams.
 #[derive(Clone, Default)]
 struct Busy {
-	streams: Arc<AtomicUsize>,
+	streams: Arc<Mutex<Vec<Instant>>>,
+	full: Arc<AtomicBool>,
 	/// The position in each acknowledgement, and whether Guild got it.
 	positions: Arc<Mutex<Vec<(Sequence, bool)>>>,
 	over: Arc<AtomicBool>,
@@ -612,7 +613,10 @@ impl Busy {
 				let (parts, body) = request.into_parts();
 				let body = to_bytes(body, usize::MAX).await.unwrap();
 				if parts.uri.path().ends_with("/events/stream") {
-					seen.streams.fetch_add(1, Ordering::Relaxed);
+					seen.streams.lock().unwrap().push(Instant::now());
+					if seen.full.load(Ordering::Relaxed) {
+						return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "5")]).into_response();
+					}
 				}
 				if parts.uri.path().ends_with("/events/acknowledge") {
 					let told: Acknowledge = serde_json::from_slice(&body).unwrap();
@@ -637,6 +641,10 @@ impl Busy {
 
 	fn positions(&self) -> Vec<(Sequence, bool)> {
 		self.positions.lock().unwrap().clone()
+	}
+
+	fn streams(&self) -> Vec<Instant> {
+		self.streams.lock().unwrap().clone()
 	}
 }
 
@@ -663,9 +671,27 @@ async fn a_busy_guild_keeps_the_stream_of_a_runner() -> Outcome {
 	until("an acknowledgement arrives", 30, async || Ok(busy.positions().iter().any(|told| told.1).then_some(())))
 		.await?;
 	let positions = busy.positions();
-	assert_eq!(busy.streams.load(Ordering::Relaxed), 1, "it opened its stream again after {positions:?}");
+	assert_eq!(busy.streams().len(), 1, "it opened its stream again after {positions:?}");
 	assert_eq!(positions[0].0, positions[1].0, "another position came instead of the refused one");
 	assert!(positions.is_sorted(), "{positions:?}");
+	setup.clean().await
+}
+
+/// Each new try costs a full Guild something, and its streams rarely end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_guild_says_when_the_runner_opens_its_stream_again() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	busy.full.store(true, Ordering::Relaxed);
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	until("a stream is refused", 30, async || Ok(busy.streams().first().copied())).await?;
+	busy.full.store(false, Ordering::Relaxed);
+	let item = setup.give(0, json!({ "first": [["tool", "finish", { "summary": "Done" }]] })).await?;
+	setup.ends_in_one_run(&item.id, "Done").await?;
+	let streams = busy.streams();
+	assert!(streams[1] - streams[0] >= Duration::from_secs(5), "{streams:?}");
 	setup.clean().await
 }
 

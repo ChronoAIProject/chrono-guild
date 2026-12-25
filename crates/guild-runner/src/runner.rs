@@ -200,15 +200,17 @@ impl Runner {
 		let mut wait = Duration::from_secs(1);
 		loop {
 			let begun = Instant::now();
+			let mut told = Duration::ZERO;
 			if let Err(error) = self.listen().await {
 				tracing::warn!(%error, "the stream ended");
+				told = error.downcast_ref().and_then(guild_client::Error::repeat).unwrap_or_default();
 			}
 			wait = if begun.elapsed() > SILENCE {
 				Duration::from_secs(1)
 			} else {
 				(wait * 2).min(Duration::from_secs(30))
 			};
-			tokio::time::sleep(wait).await;
+			tokio::time::sleep(wait.max(told)).await;
 		}
 	}
 

@@ -36,6 +36,9 @@ const SEEN: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(1);
 /// For one caller on one replica.
 const MOST: usize = 100;
+/// The part of a replica's streams that only runtimes can open, as one in so many. Without its stream, an agent
+/// hears of its work late, and an open page only shows less.
+const FOR_RUNTIMES: usize = 10;
 
 pub enum Opening {
 	Workspace {
@@ -64,9 +67,15 @@ impl Opening {
 	}
 }
 
-/// How many streams each caller has open here.
+/// How many streams are open here.
 #[derive(Default)]
-pub struct Places(Mutex<HashMap<String, usize>>);
+pub struct Places(Mutex<Open>);
+
+#[derive(Default)]
+struct Open {
+	all: usize,
+	callers: HashMap<String, usize>,
+}
 
 pub struct Place {
 	app: Shared,
@@ -74,13 +83,18 @@ pub struct Place {
 }
 
 impl Place {
-	pub fn take(app: &Shared, subject: &str) -> Result<Self, Fault> {
+	pub fn take(app: &Shared, subject: &str, for_runtime: bool) -> Result<Self, Fault> {
 		let mut open = app.places.0.lock().expect("no holder panics");
-		let count = open.entry(subject.to_owned()).or_default();
-		if *count == MOST {
+		let here = app.limits.streams as usize;
+		let room = if for_runtime { here } else { here - here / FOR_RUNTIMES };
+		if open.callers.get(subject).is_some_and(|count| *count >= MOST) {
 			return Err(too_many(StopReason::OpenStreams, Duration::from_secs(1)));
 		}
-		*count += 1;
+		if open.all >= room {
+			return Err(Fault::Full);
+		}
+		*open.callers.entry(subject.to_owned()).or_default() += 1;
+		open.all += 1;
 		metrics::gauge!("guild_open_streams").increment(1);
 		Ok(Self { app: app.clone(), subject: subject.to_owned() })
 	}
@@ -90,10 +104,11 @@ impl Drop for Place {
 	fn drop(&mut self) {
 		metrics::gauge!("guild_open_streams").decrement(1);
 		let mut open = self.app.places.0.lock().expect("no holder panics");
-		if let Some(count) = open.get_mut(&self.subject) {
+		open.all -= 1;
+		if let Some(count) = open.callers.get_mut(&self.subject) {
 			*count -= 1;
 			if *count == 0 {
-				open.remove(&self.subject);
+				open.callers.remove(&self.subject);
 			}
 		}
 	}
@@ -180,7 +195,7 @@ fn passes(fault: &Fault) -> bool {
 		Fault::Conflict | Fault::Unreachable | Fault::Limited { .. } => true,
 		Fault::Membership(_) | Fault::People(_) | Fault::Name => true,
 		Fault::Refused(refusal) => matches!(refusal.code, ErrorCode::Unavailable | ErrorCode::IdentityUnavailable),
-		Fault::Internal(_) => false,
+		Fault::Full | Fault::Internal(_) => false,
 	}
 }
 

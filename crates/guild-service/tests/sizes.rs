@@ -221,6 +221,38 @@ async fn a_caller_has_so_many_streams_open() -> Outcome {
 	guild.clean().await
 }
 
+/// The last places are for runtimes, so that open pages cannot keep an agent from its events.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_has_so_many_streams_open() -> Outcome {
+	let mut guild = Guild::start(0).await?;
+	guild.settings.push(("GUILD_MAX_STREAMS", "20".into()));
+	guild.add().await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 9).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let mut open = vec![];
+	for _ in 0..18 {
+		open.push(person.stream_events(id, &EventQuery::default()).await?);
+	}
+	let Err(error) = person.stream_events(id, &EventQuery::default()).await else {
+		return Err("a page has one of the last places".into());
+	};
+	assert_eq!(error.code(), Some(ErrorCode::Unavailable));
+	assert_eq!(error.repeat(), Some(Duration::from_secs(5)));
+	let mut listening = vec![];
+	for n in 0..3 {
+		let (name, principal) = (format!("Runner {n}"), Some("svc".into()));
+		let wanted = CreateRuntime { name, principal, visibility: None, delivery: Delivery::Stream };
+		let runtime = person.create_runtime(&wanted, &random()).await?.runtime;
+		let opened = office.runtime.stream_runtime_events(&runtime.id).await;
+		assert_eq!(opened.as_ref().err().and_then(Error::code), (n == 2).then_some(ErrorCode::Unavailable));
+		listening.extend(opened);
+	}
+	person.list_work_items(id, &WorkItemQuery::default()).await?;
+	open.truncate(15);
+	until("there is room again", 20, async || Ok(person.stream_events(id, &EventQuery::default()).await.ok())).await?;
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_body_has_to_arrive_in_time() -> Outcome {
 	let guild = Guild::start(1).await?;

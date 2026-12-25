@@ -140,6 +140,8 @@ A user interface should list first and stream second. Every list has `as_of`. St
 
 Guild sends a comment line every 15 seconds to keep proxies from closing an idle stream. If 45 seconds pass without a byte, reconnect. Guild closes a stream when the caller's token expires or its access ends. An assertion from the NyxID proxy expires soon, so a stream that came through the proxy closes soon too. Open the next one, and nothing is missed. Guild can close a stream at other times, for example when it restarts.
 
+If opening a stream gets `503`, wait as long as `Retry-After` says and try again. A part of Guild can have as many open streams as it takes, while another part has room. The last places are for `streamRuntimeEvents`, so that open pages do not keep an agent from its events.
+
 ## How fast
 
 The target from commit to the first byte sent is 250 ms at the 95th percentile and 1 second at the 99th, with a healthy receiver and no batch already waiting for an answer. The receiver's own time is not included. On one laptop, with two replicas and one new work item about every 50 ms, 600 events reached the receiver within 14 ms at the 95th percentile and 15 ms at the 99th. That counts from the start of each transaction to the arrival, so it includes the commit. It has not been measured on real infrastructure or under load. The measurement is part of the service's tests and can be repeated.

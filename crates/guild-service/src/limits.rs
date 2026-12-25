@@ -33,6 +33,8 @@ pub struct Limits {
 	pub deployment: Rate,
 	/// The sender of one webhook.
 	pub webhook: Rate,
+	/// Open streams of everyone on one replica. Each takes about 40 KB of its memory.
+	pub streams: u32,
 	/// Active workspaces that a person owns.
 	pub workspaces_per_person: u32,
 	pub workspaces_per_organization: u32,
@@ -57,6 +59,7 @@ pub const DEFAULTS: Limits = Limits {
 	product: Rate { per_second: 1_000, burst: 2_000 },
 	deployment: Rate { per_second: 2_000, burst: 4_000 },
 	webhook: Rate { per_second: 1, burst: 60 },
+	streams: 5_000,
 	workspaces_per_person: 20,
 	workspaces_per_organization: 100,
 	runtimes_per_person: 50,
@@ -202,6 +205,7 @@ mod tests {
 			assert!(page.contains(&row), "{row}");
 		}
 		for (name, most) in [
+			("STREAMS", DEFAULTS.streams),
 			("WORKSPACES_PER_PERSON", DEFAULTS.workspaces_per_person),
 			("WORKSPACES_PER_ORGANIZATION", DEFAULTS.workspaces_per_organization),
 			("RUNTIMES_PER_PERSON", DEFAULTS.runtimes_per_person),

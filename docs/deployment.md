@@ -144,6 +144,14 @@ Guild refuses a request that goes over one of these limits, with `429`, the name
   Guild can only do this if `GUILD_ADDRESS_POSITION` says where the address of the caller is. It is 0 if callers reach Guild without a proxy. Otherwise count the addresses in `X-Forwarded-For` from the end up to the caller's. One proxy that adds the address of its caller makes it 1. Some load balancers also add their own address, and then it is 2. With a content delivery network in front of such a load balancer, it is 3. With a number that is too small, callers share the room of a proxy. With one that is too large, a caller can choose their address. They also can if they can go around one of the proxies.
 - **Set the total by what your database can take.** The default was not measured on real infrastructure. `guild_limited_total` shows which limit refuses how often.
 
+Open streams have a limit too, because each one takes memory of its replica. Over it, whoever opens a stream gets `503` with `Retry-After`, and another replica may have room. All other requests go on. The last tenth is for the streams of runtimes, so that open pages cannot keep an agent from its events.
+
+| Limit | Name | Default |
+| --- | --- | --- |
+| Open streams of everyone on one replica | `GUILD_MAX_STREAMS` | 5000 |
+
+If `guild_open_streams` comes near this number, run one more replica. A higher number needs [more memory](#resources).
+
 The next limits are on what people keep and use. A refusal is `409 limit_reached` and names the limit.
 
 | Limit | Name | Default |
@@ -201,10 +209,10 @@ A start can take 30 seconds when Valkey does not answer, so give the start that 
 
 | | Request | Limit |
 | --- | --- | --- |
-| Memory | 192 MiB | 512 MiB |
+| Memory | 256 MiB | 512 MiB |
 | Processor | 0.1 core | 1 core |
 
-One replica used about 115 MiB, both idle and with 64 callers at once. At 100 writes a second it used a third of a core. This was measured on a laptop with `tests/measure.rs`. Large workspaces and long lists of events were not part of it, so watch the first weeks.
+A replica that serves many runtimes uses up to about 250 MiB, and each open stream adds about 40 KB. So the 5,000 streams that a replica takes by default fit into 512 MiB. Add 40 MiB to the limit for each further 1,000 in `GUILD_MAX_STREAMS`. At 100 writes a second a replica used a third of a core. All of this was measured on a laptop. Large workspaces and long lists of events were not part of it, so watch the first weeks.
 
 ## Start, stop and update
 
