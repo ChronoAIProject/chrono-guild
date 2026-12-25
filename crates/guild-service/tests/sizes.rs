@@ -238,6 +238,9 @@ async fn a_replica_has_so_many_streams_open() -> Outcome {
 	};
 	assert_eq!(error.code(), Some(ErrorCode::Unavailable));
 	assert_eq!(error.repeat(), Some(Duration::from_secs(5)));
+	let path = format!("{}/v1/workspaces/{id}/events/stream", guild.replicas[0].url);
+	let unknown = async || reqwest::Client::new().get(&path).bearer_auth("nobody").send().await;
+	assert_eq!(unknown().await?.status(), 503, "it does not look who asks before it says so");
 	let mut listening = vec![];
 	for n in 0..3 {
 		let (name, principal) = (format!("Runner {n}"), Some("svc".into()));
@@ -250,6 +253,7 @@ async fn a_replica_has_so_many_streams_open() -> Outcome {
 	person.list_work_items(id, &WorkItemQuery::default()).await?;
 	open.truncate(15);
 	until("there is room again", 20, async || Ok(person.stream_events(id, &EventQuery::default()).await.ok())).await?;
+	assert_eq!(unknown().await?.status(), 401);
 	guild.clean().await
 }
 

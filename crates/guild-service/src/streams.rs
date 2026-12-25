@@ -77,6 +77,19 @@ struct Open {
 	callers: HashMap<String, usize>,
 }
 
+impl Open {
+	fn full(&self, most: u32, for_runtime: bool) -> bool {
+		let most = most as usize;
+		self.all >= if for_runtime { most } else { most - most / FOR_RUNTIMES }
+	}
+}
+
+impl Places {
+	pub fn full(&self, most: u32, for_runtime: bool) -> bool {
+		self.0.lock().expect("no holder panics").full(most, for_runtime)
+	}
+}
+
 pub struct Place {
 	app: Shared,
 	subject: String,
@@ -85,12 +98,10 @@ pub struct Place {
 impl Place {
 	pub fn take(app: &Shared, subject: &str, for_runtime: bool) -> Result<Self, Fault> {
 		let mut open = app.places.0.lock().expect("no holder panics");
-		let here = app.limits.streams as usize;
-		let room = if for_runtime { here } else { here - here / FOR_RUNTIMES };
 		if open.callers.get(subject).is_some_and(|count| *count >= MOST) {
 			return Err(too_many(StopReason::OpenStreams, Duration::from_secs(1)));
 		}
-		if open.all >= room {
+		if open.full(app.limits.streams, for_runtime) {
 			return Err(Fault::Full);
 		}
 		*open.callers.entry(subject.to_owned()).or_default() += 1;

@@ -382,6 +382,12 @@ async fn run(
 	request_id: &str,
 ) -> Result<(Reply, Option<Opened>), Fault> {
 	let received = Instant::now();
+	let streams = matches!(operation.output, Output::Stream(_));
+	let for_runtime = operation.id == "streamRuntimeEvents";
+	if streams && app.places.full(app.limits.streams, for_runtime) {
+		// Those who find no room ask again and again. Checked here, they use up no limit that others need.
+		return Err(Fault::Full);
+	}
 	let from = address(app, &parts);
 	let query = parts.uri.query().unwrap_or_default().to_owned();
 	let mut headers = parts.headers;
@@ -409,8 +415,6 @@ async fn run(
 	}
 	let sees = |value: &HeaderValue| value.to_str().is_ok_and(|text| text.contains("respond-async"));
 	let accepts_unstored = operation.unstored.is_some() && headers.get("prefer").is_some_and(sees);
-	let streams = matches!(operation.output, Output::Stream(_));
-	let for_runtime = operation.id == "streamRuntimeEvents";
 	let place = streams.then(|| Place::take(app, &caller.subject, for_runtime)).transpose()?;
 	let profile = match operation.id {
 		"getMyWorkspaces" if caller.person_present => app.identity.profile(&headers).await?,
