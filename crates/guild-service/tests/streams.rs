@@ -513,10 +513,13 @@ async fn a_signal_that_was_never_sent_delays_an_event_by_seconds() -> Outcome {
 /// Many workspaces can have news at the same moment, and the signal for each takes a round trip to Valkey.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_event_does_not_wait_for_the_signals_of_others() -> Outcome {
-	const OTHERS: usize = 400;
-	let line = Line::to(valkey_port()).await?;
-	let mut guild = Guild::start(1).await?;
+	const OTHERS: usize = 200;
+	let (line, database) = (Line::to(valkey_port()).await?, Line::to(mongodb_port()).await?);
+	let mut guild = Guild::start(0).await?;
+	guild.settings.push(("GUILD_LOG", "warn,guild_valkey=info".into()));
+	guild.add().await?;
 	guild.settings.push(("GUILD_VALKEY_URL", format!("rediss://localhost:{}", line.port)));
+	guild.settings.push(("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", database.port)));
 	guild.add().await?;
 	let far = guild.replicas[1].url.clone();
 	let mut others = vec![];
@@ -539,20 +542,44 @@ async fn an_event_does_not_wait_for_the_signals_of_others() -> Outcome {
 	// Signals go out in the order of the ids, and the newest workspace comes last.
 	let office = open(&guild).await?;
 	let mut stream = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await?;
-	line.slow(Duration::from_millis(3));
-	for _ in 0..5 {
-		let before = guild.logged("Valkey does not answer");
+	for round in 1..=5 {
+		// A replica that has stopped asking Valkey sends no signals, and then the event comes late in any case.
+		let away = || guild.logged("Valkey does not answer");
+		let before = until("both replicas ask Valkey", 20, async || {
+			let before = away();
+			Ok((guild.logged("Valkey answers again") >= before).then_some(before))
+		})
+		.await?;
+		// Every request counts in Valkey first, which may take less time than a signal. So all of them count while
+		// the line is fast, one after the other, and then wait for the database. After that only signals use the line.
+		database.hold(Stall::Commits);
+		let counting = Duration::from_secs(round);
+		let go = async {
+			tokio::time::sleep(counting * 5 / 4).await;
+			line.slow(Duration::from_millis(10));
+			database.hold(Stall::Nothing);
+			Outcome::Ok(())
+		};
 		let task = &CreateWorkItem { assignee: None, ..office.task(0) };
-		let busy = others.iter().map(async |(person, id)| person.create_work_item(id, task, &random()).await);
-		futures_util::future::try_join_all(busy).await?;
-		let item = person(&guild, 1).create_work_item(&office.workspace.id, &office.task(0), &random()).await?;
-		let stored = Instant::now();
-		while next(&mut stream, 20).await?.ok_or("the stream closed")?.subject != item.id.to_string() {}
-		let took = stored.elapsed();
-		// On a busy machine Valkey can seem to be away, and then a replica sends no signals for a moment. Such a try
-		// says nothing.
-		if guild.logged("Valkey does not answer") == before {
-			// One after the other, the signals of the others take 3 seconds.
+		let busy = async {
+			let busy = others.iter().zip(0..).map(async |((person, id), n)| {
+				tokio::time::sleep(counting * n / OTHERS as u32).await;
+				person.create_work_item(id, task, &random()).await
+			});
+			Outcome::Ok(futures_util::future::try_join_all(busy).await?)
+		};
+		let ours = async {
+			tokio::time::sleep(counting).await;
+			let item = person(&guild, 1).create_work_item(&office.workspace.id, &office.task(0), &random()).await?;
+			let stored = Instant::now();
+			while next(&mut stream, 20).await?.ok_or("the stream closed")?.subject != item.id.to_string() {}
+			Outcome::Ok(stored.elapsed())
+		};
+		let ((), _, took) = futures_util::future::try_join3(go, busy, ours).await?;
+		line.slow(Duration::ZERO);
+		// If one stopped asking, the try says nothing. The next one gives the counts more time.
+		if away() == before {
+			// One after the other, the signals of the others take 4 seconds.
 			assert!(took < Duration::from_secs(1), "the event took {took:?}");
 			return guild.clean().await;
 		}
