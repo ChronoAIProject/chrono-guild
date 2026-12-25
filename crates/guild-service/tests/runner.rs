@@ -1366,16 +1366,20 @@ async fn a_heartbeat_that_meets_a_stop_costs_no_finished_work() -> Outcome {
 	// The heartbeats are 10 seconds apart, and the program stands still only after 28 without an answer.
 	seconds(12).await;
 	root.stop_workspace(id, &StopWorkspace { reason: "Too much".into() }).await?;
+	// If the runner heard of the stop first, it would take the heartbeat back.
+	setup.line.hold(Stall::Answers);
+	let history = EventQuery { work_item_id: Some(item.id.clone()), ..Default::default() };
+	let ended = |event: &Event| matches!(&event.body, EventBody::WorkItemMoved(moved) if moved.cause == Cause::Restart);
+	until("the heartbeat meets the stop", 10, async || {
+		Ok(setup.office.person.list_events(id, &history).await?.items.iter().any(ended).then_some(()))
+	})
+	.await?;
 	setup.line.hold(Stall::Nothing);
 	let done = setup.reach(&item.id, Status::Completed, 30).await?;
 	assert_eq!((values(&done), done.attempts), (json!({ "made": 1 }), 0));
 	assert_eq!(setup.committed(&done, "made.txt"), "x");
 	let runs = setup.runs(&item.id).await?;
 	assert_eq!(runs.iter().map(|run| run.state).collect::<Vec<_>>(), [RunState::Submitted]);
-	let history = EventQuery { work_item_id: Some(item.id.clone()), ..Default::default() };
-	let events = setup.office.person.list_events(id, &history).await?.items;
-	let ended = |event: &Event| matches!(&event.body, EventBody::WorkItemMoved(moved) if moved.cause == Cause::Restart);
-	assert!(events.iter().any(ended), "the heartbeat did not meet the stop");
 	setup.clean().await
 }
 

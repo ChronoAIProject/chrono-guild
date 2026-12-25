@@ -160,18 +160,21 @@ pub enum Stall {
 	Before(usize),
 	/// Only what asks MongoDB to commit. So a transaction writes and then stays open.
 	Commits,
+	/// Only what the server says.
+	Answers,
 }
 
 /// How the protocol of MongoDB names it.
 const COMMIT: &[u8] = b"commitTransaction";
 
 impl Stall {
-	fn holds(self, connection: usize, sent: &[u8]) -> bool {
+	fn holds(self, connection: usize, answer: bool, sent: &[u8]) -> bool {
 		match self {
 			Self::Nothing => false,
 			Self::Everything => true,
 			Self::Connection(held) => connection == held,
 			Self::Before(first) => connection < first,
+			Self::Answers => answer,
 			Self::Commits => sent.windows(COMMIT.len()).any(|part| part == COMMIT),
 		}
 	}
@@ -260,8 +263,8 @@ impl Line {
 					let Ok(there) = tokio::net::TcpStream::connect(("127.0.0.1", server)).await else { return };
 					let ((from_here, to_here), (from_there, to_there)) = (here.into_split(), there.into_split());
 					tokio::select! {
-						_ = carry(from_here, to_there, held.subscribe(), this, &late_ms, heard.as_deref()) => {}
-						_ = carry(from_there, to_here, held.subscribe(), this, &late_ms, None) => {}
+						_ = carry(from_here, to_there, held.subscribe(), (this, false), &late_ms, heard.as_deref()) => {}
+						_ = carry(from_there, to_here, held.subscribe(), (this, true), &late_ms, None) => {}
 						_ = open.wait_for(|open| !open) => {}
 					}
 				});
@@ -304,7 +307,7 @@ async fn carry(
 	mut from: tokio::net::tcp::OwnedReadHalf,
 	mut to: tokio::net::tcp::OwnedWriteHalf,
 	mut held: tokio::sync::watch::Receiver<Stall>,
-	this: usize,
+	(this, answers): (usize, bool),
 	late_ms: &AtomicU64,
 	heard: Option<&Mutex<Vec<Asked>>>,
 ) -> Outcome {
@@ -317,7 +320,7 @@ async fn carry(
 				heard.lock().unwrap().extend(asked);
 			}
 		}
-		held.wait_for(|held| !held.holds(this, &bytes[..count])).await?;
+		held.wait_for(|held| !held.holds(this, answers, &bytes[..count])).await?;
 		if count == 0 {
 			return Ok(());
 		}
