@@ -6,16 +6,49 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 
 ## Unreleased
 
+**You can go back** to `1.0.0-draft.5`, as from draft.7. Nothing has changed yet.
+
+## 1.0.0-draft.7
+
 **You can go back** to `1.0.0-draft.5`. An older version does not know who was erased and has to [stay out](docs/decisions/0008-erase-a-person.md), so it can let them in again where a workspace is open to an organization.
+
+This draft has the same 114 operations as draft.6, and the same fields, events and values. It brings a safer `guild-runner`, and Guild refuses a few calls that it accepted before. Nothing was removed, and no client of draft.6 or draft.5 has to change, unless the agent keys of one person hold more than 100 streams. So Guild goes on serving both, and [no day is set](spec/versioning.md#which-drafts-are-served) on which that ends. This also takes back the day that draft.6 named for draft.5.
+
+**What you must change**
+
+Both are security fixes, so the old way does not go on beside the new one.
+
+- **If you run Guild.** Turn on `identity_include_principal` for Guild's service in NyxID before you update. Guild refuses an assertion of NyxID's proxy that does not say who made the call. The answer is `401` and names the setting. Start no erasure while you update
+- **If the agent keys of one person hold many streams.** The 100 open streams of a person on a replica include those of their agent keys now. Before, each key had 100 of its own. Each agent key of a product's service account still has. Let one runtime serve several agents, or use a service account
+
+**Before you update `guild-runner`**
+
+The runner keeps its folder, its sign-in, its open work and its settings file. [Update the runner](docs/runner.md#update-the-runner) has the steps. A runner of this draft also works with a Guild of draft.6, so you can update the two in any order. Look at these things in the settings first.
+
+- **`arguments` of each agent.** The program does not get them any more for a question, a review or a choice, because they can allow it more than to look. If the program needs some of them to reach its model, such as `--settings` with an `apiKeyHelper` or `-c` with a `model_provider`, move them to the new setting `sign_in_arguments`. Without them the program cannot answer, and a person gets the question. Skills that come with `--plugin-dir` in `arguments` are missing for a question too
+- **`instructions` that name `/tmp`.** Each program has a folder of its own for temporary files now, in `TMPDIR`. It goes when the program ends. In its sandbox, Codex cannot write to `/tmp` any more. Let the agent use `TMPDIR`, and its own folder for what it should keep
+- **The path of `folder`.** It should have 35 characters or less, because `TMPDIR` is in there and some programs open a socket in it. Only such programs fail with a longer path. If you choose another folder, do it when no work is open, and sign in again. The folders and sessions of open work do not move with it
+- **If your runner is from before draft.5,** read what draft.5 says about `guild-runner` too. Its agents no longer get your personal settings
+
+When no older runner runs on the machine any more, delete what begins with `guild-runner-` in the temporary folder of the system. An older runner that was killed can have left it. If you go back to an older runner, take `sign_in_arguments` out of the settings first, because it refuses a setting that it does not know.
+
+**What acts differently**
+
+- **An erased person stays out until an admin adds them again.** This is about workspaces of an organization that are open to everyone in it. A keyed hash remembers it, for each erasure from this version on. [Decision 8](docs/decisions/0008-erase-a-person.md) says what it is and how long it stays. While the erasure runs, nobody can add the person. Until the erasure is done, `putMember`, `acceptInvitation` and `recoverWorkspace` answer `invalid_state`
+- **Limits count earlier.** A request counts toward its limits before Guild asks NyxID about it, and also if NyxID then refuses the sign-in. Guild remembers a refusal for 30 seconds, so an agent key that you allow again in NyxID can take that long to count
+
+**For whoever runs `guild-runner`**
+
+- **The branch of a closed work item keeps all its files.** The runner removes the folder of closed work. If it was killed in the middle of that, or if something in the folder was write-protected, its next start committed the missing files to the branch as deleted. Now the folder goes in one step, also with write-protected files in it. To find an older branch like that, compare its last commit with the one that the result of the work item names. If files are missing and the message begins with `Keep what was left of`, go back to the earlier commit
+- **Files that Git may not look into are no longer lost.** If an agent leaves a folder that nobody may read, Git commits the rest and only warns. Now the agent hears about it. It can change the permissions or name the folder in `.gitignore`. Until then the runner does not remove the folder of the work item
+- If the runner is killed while Git adds the files of a work item, its next commit there works again
+- [What an agent can read](docs/runner.md#what-an-agent-can-read) says more plainly what no setting protects. Let `token_command` read its secret from a file or a keychain, and not from a variable
+- The files that a program is started with are in the `folder` of the settings, and the runner closes that folder for the other users of the machine
 
 **For whoever runs Guild**
 
 - `listAsks` asks MongoDB far less when many questions wait in a workspace. It reads the work items behind a page of questions together. Before, it read each one alone. Who sees which question stays the same. `getWorkTree` reads what decides about a tree together too
 - **One person can no longer keep others from signing in.** Each person can have 8 questions to NyxID open at once on a replica, and so can the agent keys of each owner. Whoever has more waits for up to 5 seconds and then gets `503` with `Retry-After`, and Guild no longer takes this for an outage of NyxID. The same holds when several people together take all the places of a replica. Products and Guild's own questions have no such limit. [Limits](docs/deployment.md#limits) has the numbers
-- **Limits count earlier.** A request counts toward its limits before Guild asks NyxID about it, and also if NyxID then refuses the sign-in. Guild remembers a refusal for 30 seconds, so an agent key that you allow again in NyxID can take that long to count
-- **The 100 open streams of a person on a replica include those of their agent keys.** Before, each key had 100 of its own. Each agent key of a product's service account still has
-- **Turn on `identity_include_principal` for Guild's service in NyxID before you update.** Guild refuses an assertion of NyxID's proxy that does not say who made the call. The answer is `401` and names the setting
-- **An erased person stays out until an admin adds them again.** This is about workspaces of an organization that are open to everyone in it. A keyed hash remembers it, for each erasure from this version on. [Decision 8](docs/decisions/0008-erase-a-person.md) says what it is and how long it stays. While the erasure runs, nobody can add the person. Start no erasure while you update
 - With `GUILD_VALKEY_COPIES` above 0, no run of a [stopped workspace](spec/security.md#stop-a-workspace) goes on while MongoDB is away
 - **A replica uses a new data key only after most members of the MongoDB replica set have it.** So a change of the primary cannot take away a key that something was already sealed with. The same holds for what `guild keys` says about keys that can go
 - **Late rate limit checks no longer hold up wake-ups.** Before, a replica that got the answers to 5 checks too late stopped using Valkey for 2 seconds, and events could arrive seconds later. The checks now have a pause of their own. `guild_valkey_up` stays 1 in that case, and `guild_valkey_fallback_total` rises
@@ -25,21 +58,11 @@ Each draft of the contract is a git tag. [Versioning](spec/versioning.md) says w
 - `guild_pushes_total` counts the attempts to push, by result. The log has one line for each that a receiver did not accept, with the ids of the workspace and the runtime
 - If `GUILD_ADDRESS_POSITION` is set, one address may bring only some sign-ins to the web board that NyxID does not accept. They have the same numbers as wrong agent keys
 
-**For whoever runs `guild-runner`**
-
-- **An agent gets no `arguments` for a question, a review or a choice.** They can allow it more than to look. If its program needs some of them to reach its model, such as `--settings` with an `apiKeyHelper` or `-c` with a `model_provider`, move them to the new setting `sign_in_arguments`. Without them the program cannot answer, and a person gets the question
-- **Each program has a folder of its own for temporary files,** in `TMPDIR`. It goes when the program ends. In its sandbox, Codex cannot write to `/tmp` any more
-- The files that a program is started with are in the `folder` of the settings, and the runner closes that folder for the other users of the machine. An older runner that was killed can have left files in the temporary folder of the system. Their names begin with `guild-runner-`. Delete them when no older runner runs
-- **The branch of a closed work item keeps all its files.** The runner removes the folder of closed work. If it was killed in the middle of that, or if something in the folder was write-protected, its next start committed the missing files to the branch as deleted. Now the folder goes in one step, also with write-protected files in it. To find an older branch like that, compare its last commit with the one that the result of the work item names. If files are missing and the message begins with `Keep what was left of`, go back to the earlier commit
-- **Files that Git may not look into are no longer lost.** If an agent leaves a folder that nobody may read, Git commits the rest and only warns. Now the agent hears about it. It can change the permissions or name the folder in `.gitignore`. Until then the runner does not remove the folder of the work item
-- If the runner is killed while Git adds the files of a work item, its next commit there works again
-- [What an agent can read](docs/runner.md#what-an-agent-can-read) says more plainly what no setting protects. Let `token_command` read its secret from a file or a keychain, and not from a variable
-
 ## 1.0.0-draft.6
 
 **You can go back** to `1.0.0-draft.5`.
 
-This draft has 114 operations, where draft.5 had 113. The new one is `confirmStream`. The [core set](spec/reference/core.md) and the [set for people](spec/reference/people.md) have the same operations as before. Nothing was removed, and no client of draft.5 has to change. A Guild service serves draft.5 until 31 January 2027.
+This draft has 114 operations, where draft.5 had 113. The new one is `confirmStream`. The [core set](spec/reference/core.md) and the [set for people](spec/reference/people.md) have the same operations as before. Nothing was removed, and no client of draft.5 has to change. A Guild service serves draft.5 at least until 31 January 2027.
 
 **What you must change**
 

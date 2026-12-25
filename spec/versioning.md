@@ -1,6 +1,6 @@
 # Versioning
 
-The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.6`, is in `openapi.json`.
+The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.7`, is in `openapi.json`.
 
 ## What you can rely on
 
@@ -8,14 +8,24 @@ After `1.0.0`, the rules below hold for everything. Until then there are two pro
 
 **The core set and the set for people.** You can build against them now. The [core set](reference/core.md) is for products that run agents. The [set for people](reference/people.md) is for products that show Guild to people, who also use parts of core. For the operations, events, fields, errors and rules of both:
 
-- A breaking change always raises the draft number, for example from `1.0.0-draft.6` to `1.0.0-draft.7`. The list under [Changes that need v2](#changes-that-need-v2) says what is breaking.
+- A breaking change always raises the draft number, for example from `1.0.0-draft.7` to `1.0.0-draft.8`. The list under [Changes that need v2](#changes-that-need-v2) says what is breaking.
 - It is listed in the [changelog](../CHANGELOG.md) with what to change on your side. It comes in two steps. First the new form works beside the old one, and only a later draft removes the old one.
 - When a new draft breaks something in these two sets, a Guild service still serves the draft before it for at least 30 days from the day of the new tag, and the changelog names the day on which that ends. The only exception is a security fix.
 - The previous tag is never moved or removed. Its contract, client, mock server and conformance checks keep working together, so you can stay on it until you are ready. The [kit](../docs/kit.md) is part of each tag.
 
 **Everything else.** It can change in any draft. The changelog lists each change.
 
-Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.6`. Depend on a tag and never on a branch.
+Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.7`. Depend on a tag and never on a branch.
+
+### Which drafts are served
+
+A Guild service of the newest draft serves every draft in this list. The 30 days for a draft begin with the tag of the first later draft that breaks something for its clients. A draft that breaks nothing begins no such time.
+
+| Draft | Until when |
+| --- | --- |
+| `1.0.0-draft.7` | It is the newest |
+| `1.0.0-draft.6`, `1.0.0-draft.5` | No day is set. Nothing of theirs has gone, and only security fixes refuse something new |
+| `1.0.0-draft.4` | 31 January 2027 or later. Since draft.5, a skill may come without its `uri` |
 
 ## Releases of the service
 
