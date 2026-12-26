@@ -523,6 +523,47 @@ async fn the_reviewer_of_a_trigger_follows_the_rule_of_its_assignee() -> Outcome
 	guild.clean().await
 }
 
+/// Alice is the escalation contact and does the work of both triggers. Nobody can review them any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_who_does_the_work_of_a_trigger_does_not_get_its_review() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let (id, alice, bob) = (&office.workspace.id, &office.person, person(&guild, "bob"));
+	let him = alice.put_member(id, "bob", &role(Role::Member)).await?.id;
+	let her = alice.get_workspace(id).await?.escalation_contact;
+	let open = json!({ "name": "reviewer", "access": "workspace", "owner": { "type": "person", "id": "alice" } });
+	office.runtime.put_agent(id, &office.runtime_id, "w0", &serde_json::from_value(open)?).await?;
+	let wanted = WorkTemplate {
+		assignee: Some(Assignee::Member(her.clone())),
+		review: ReviewPolicy::Reviewer { reviewer: Party::Agent(office.agents[0].id.clone()) },
+		..template(&office)
+	};
+	let wanted = CreateTrigger { template: wanted, ..hook(&office) };
+	let mut made = vec![];
+	for (originator, reviewer) in [(&bob, him), (alice, her)] {
+		let made_by = originator.create_trigger(id, &wanted, &random()).await?;
+		made.push((made_by.trigger.id, made_by.signing_secret.ok_or("no secret")?.secret, Party::Member(reviewer)));
+	}
+	office.runtime.archive_agent(id, &office.runtime_id, "w0").await?;
+
+	let mut decides = vec![];
+	for (trigger, secret, reviewer) in made {
+		let fired = send(&guild, message(&trigger, &secret, "one")).await?.map_err(|refused| format!("{refused:?}"))?;
+		let item = fired.work_item_id.ok_or("no work")?;
+		let run = Held::from(&alice.claim_work_item(id, &item, &claim(None), &random()).await?);
+		let done: Submit = serde_json::from_value(json!({ "result": { "summary": "Done" } }))?;
+		let done = alice.submit_run(&run, &done, &random()).await?;
+		assert_eq!(done.review, ReviewPolicy::Reviewer { reviewer: reviewer.clone() });
+		let about = AskQuery { work_item_id: Some(item), ..Default::default() };
+		let ask = alice.list_asks(id, &about).await?.items.pop().ok_or("nobody decides")?;
+		assert_eq!(ask.to, reviewer);
+		decides.push(matches!(ask.body, AskBody::Review { .. }));
+	}
+	assert_eq!(decides, [true, false], "nobody reviews their own work");
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_trigger_is_gone_and_its_work_stays() -> Outcome {
 	let guild = Guild::start(2).await?;

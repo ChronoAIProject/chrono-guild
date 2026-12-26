@@ -202,7 +202,9 @@ impl Cx<'_> {
 		if let ReviewPolicy::Reviewer { reviewer } = &mut wanted.review
 			&& refused(self.check_party(&who, &originator, &assignee_of(reviewer), "/review/reviewer/id").await)?
 		{
-			*reviewer = Party::Member(self.workspace().workspace.escalation_contact.clone());
+			let contact = self.workspace().workspace.escalation_contact.clone();
+			let works = wanted.assignee == Some(Assignee::Member(contact.clone()));
+			*reviewer = Party::Member(if works { originator.clone() } else { contact });
 		}
 		let item = self.create(wanted, originator, None, None, None).await?;
 		let id = item.item.id.clone();

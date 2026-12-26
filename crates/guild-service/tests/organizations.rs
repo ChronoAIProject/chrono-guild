@@ -1121,6 +1121,30 @@ async fn a_role_that_changes_during_a_question_counts_after_it() -> Outcome {
 	setup.clean().await
 }
 
+/// Whoever comes while a question is open would wait for the next one, and that would take as long again.
+#[tokio::test(flavor = "multi_thread")]
+async fn results_that_arrive_together_wait_for_one_question_to_a_silent_nyxid() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let ann = setup.person("ann");
+	let reviewed = Reviewed::new(&setup).await?;
+	let mut runs = vec![];
+	for _ in 0..4 {
+		runs.push(reviewed.start(&setup, &reviewed.worker).await?);
+	}
+	setup.change("bob", Some("member")).await?;
+	ann.get_workspace(&setup.workspace.id).await?;
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	setup.nyxid.slow_organizations(Duration::from_secs(30));
+	let asked = setup.nyxid.checks().len();
+	let sent = runs.iter().map(async |run| reviewed.submit(&reviewed.worker, run).await);
+	for sent in futures_util::future::join_all(sent).await {
+		assert_eq!(sent?.status, Status::InReview);
+	}
+	assert_eq!(setup.nyxid.checks()[asked..], [1]);
+	setup.nyxid.slow_organizations(Duration::ZERO);
+	setup.clean().await
+}
+
 /// Guild waits for the first answer, and then knows that NyxID says nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_can_do_without_nyxid_does_not_wait_while_it_is_silent() -> Outcome {

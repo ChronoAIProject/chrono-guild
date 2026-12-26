@@ -367,7 +367,8 @@ struct Asker {
 #[derive(Default)]
 struct Waiting {
 	checks: BTreeMap<Check, Vec<oneshot::Sender<Result<Held, Missing>>>>,
-	/// Nobody asks for one of these a second time meanwhile. Whoever needs it waits for the question after.
+	/// Nobody asks for one of these a second time meanwhile. Whoever needs it waits for the question after, unless
+	/// this one gets no answer.
 	asked: BTreeSet<Check>,
 	asking: usize,
 }
@@ -398,7 +399,7 @@ impl Asker {
 	/// Asks until nobody waits. It belongs to no request, so a caller who leaves does not stop it.
 	async fn work(self: Arc<Self>) {
 		loop {
-			let batch = {
+			let mut batch = {
 				let mut waiting = self.waiting.lock().expect("no holder panics");
 				let Waiting { checks, asked, asking } = &mut *waiting;
 				let next: Vec<Check> =
@@ -423,7 +424,16 @@ impl Asker {
 				self.heard(result == "silent");
 			}
 			metrics::counter!("guild_membership_questions_total", "result" => result).increment(1);
-			self.waiting.lock().expect("no holder panics").asked.retain(|check| !batch.contains_key(check));
+			{
+				let mut waiting = self.waiting.lock().expect("no holder panics");
+				waiting.asked.retain(|check| !batch.contains_key(check));
+				if result == "silent" {
+					// The next question would leave whoever waits for it without an answer just as long.
+					for (check, tells) in &mut batch {
+						tells.extend(waiting.checks.remove(check).unwrap_or_default());
+					}
+				}
+			}
 			for (at, tells) in batch.into_values().enumerate() {
 				let held = said.as_ref().map(|held| held[at]).map_err(|missing| *missing);
 				for tell in tells {
