@@ -6,7 +6,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.0.0-draft.9
 
-This draft is of 28 December 2026. The final version, `1.0.0`, gets its contents. It has 115 operations, one more than draft.8.
+This draft is of 26 December 2026. The final version, `1.0.0`, gets its contents. It has 115 operations, one more than draft.8.
 
 **You can go back** to `1.0.0-draft.5`, as from draft.8. The form of what Guild stores has not changed. An older version does not know who switched an agent or a trigger off, or who created a project, and drops that from what it changes. After you are on this version again, the owner and every admin can switch on such an agent, and only admins and the lead can change such a project. An older version also lets the agents of a `viewer` work.
 
@@ -62,6 +62,9 @@ This draft is of 28 December 2026. The final version, `1.0.0`, gets its contents
 - **A run that ends with its lease** is no attempt if NyxID says that the agent's owner may not work in the organization any more
 - **The audit log names `deleted` for a trigger** only if the request removed it
 - **A work item has room for 10,000 comments and 1,000 artifacts.** One more gets `limit_reached` with `comments_per_work_item` or `artifacts_per_work_item`
+- **Whoever wants to leave** a workspace [can always do so](spec/security.md#who-manages-a-workspace) if another owner is there
+- **While NyxID does not answer,** requests that arrived together wait for one question to it. They no longer wait for a second one before they get `identity_unavailable`
+- **If a trigger's reviewer is replaced** and the escalation contact does the work, [the originator reviews it](spec/coordination.md#schedules)
 
 **Clearer rules**
 

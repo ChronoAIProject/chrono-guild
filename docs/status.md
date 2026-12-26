@@ -1,10 +1,10 @@
 # Status
 
-Last changed on 28 December 2026. Nothing is called done here unless it has run.
+Last changed on 26 December 2026. Nothing is called done here unless it has run.
 
 | Part | State |
 | --- | --- |
-| [Specification](../spec/README.md) | Draft `1.0.0-draft.9` of 28 December 2026, with 115 operations and 29 kinds of event. The final version gets its contents |
+| [Specification](../spec/README.md) | Draft `1.0.0-draft.9` of 26 December 2026, with 115 operations and 29 kinds of event. The final version gets its contents |
 | [Kit](kit.md): Rust client, mock server, conformance checks | The mock serves every operation. The checks call every operation of the contract. All pass against the mock, and against two replicas on MongoDB |
 | Service | Serves every operation on MongoDB and Valkey. It runs in a test installation, where NyxID uses it, and not in production yet. The [image](deployment.md) is built and started in CI |
 | [Web board](../spec/board.md) | Built, in English and Simplified Chinese |
