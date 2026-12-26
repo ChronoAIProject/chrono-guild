@@ -22,6 +22,7 @@ This version is of 31 December 2026 and the first final one. Its contract is the
 **New**
 
 - **`listWorkItems` and `listAsks` can begin with the newest.** Send `order=newest`, as for `listEvents`. The [order](spec/http.md#lists) is the one in which the work items and asks were created. Without `order`, the oldest come first as before. During an update of Guild, a replica of an older version still answers `invalid_request` to it, so use it once every replica is updated
+- **`guild-runner` names a second agent of the same name.** The `id` in its settings is what Guild calls `external_id`. With another one, Guild gets a second agent, and nothing said so. Now `--check` and the log at the start [name the other one](docs/runner.md#run-it-as-yourself)
 
 **What acts differently**
 
@@ -29,6 +30,7 @@ This version is of 31 December 2026 and the first final one. Its contract is the
 - **An outage counts once.** Offers and questions get [more time](docs/decisions/0010-database-outage.md) for the time in which nobody could work. If the database and NyxID were away one after the other, a part of it could count twice, and a person was asked later by as much
 - **One replica that alone does not reach NyxID begins no outage.** It is one only when no replica gets an answer. All of them ask before that, also those that nobody calls
 - **A list with a filter for the state is fast in a workspace with a long past.** `listWorkItems` with `status` and `listAsks` with `state` read everything that was ever closed if little or nothing had that state. New indexes in MongoDB end this. Guild creates them at its first start, which took under a second for 100,000 work items on a laptop
+- **Large work trees stay fast.** To create a part, to report spend and to let the next part begin, Guild read every work item of the tree with its result. Now it reads only what it needs. In a tree with 456 of the largest results, creating a part took 0.7 seconds on a laptop, and now it takes 0.01
 - **`continue` always gives one more full allowance** when a [limit on spend](spec/coordination.md#limits) stopped the work, even if the work had gone far past the limit. For a limit on a period, this lasts one period
 
 **New for those who run Guild**
