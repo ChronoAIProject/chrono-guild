@@ -7,8 +7,19 @@ use std::{process::Stdio, time::Duration};
 use guild_client::{
 	Client, Held,
 	contract::{
-		ask::*, common::*, erasure::*, error::ErrorCode, event::*, ids::*, inbox::*, operation::EventQuery, org::*,
-		runtime::*, trigger::*, values::*, work::*,
+		ask::*,
+		common::*,
+		erasure::*,
+		error::ErrorCode,
+		event::*,
+		ids::*,
+		inbox::*,
+		operation::{EventQuery, StreamQuery},
+		org::*,
+		runtime::*,
+		trigger::*,
+		values::*,
+		work::*,
 	},
 };
 use guild_service::erasure_list::ErasureList;
@@ -489,7 +500,7 @@ async fn a_workspace_goes_with_its_only_person_also_after_a_crash() -> Outcome {
 	for _ in 0..150 {
 		office.assign(0).await?;
 	}
-	let from_start = EventQuery { after: Sequence::new(0), ..Default::default() };
+	let from_start = StreamQuery { after: Sequence::new(0), ..Default::default() };
 	let mut stream = office.person.stream_events(id, &from_start).await?;
 	assert!(next(&mut stream, 10).await?.is_some());
 
@@ -586,7 +597,7 @@ async fn a_stream_of_an_erased_workspace_ends() -> Outcome {
 	let guild = Guild::start(1).await?;
 	let office = open(&guild).await?;
 	let id = &office.workspace.id;
-	let mut stream = office.person.stream_events(id, &EventQuery::default()).await?;
+	let mut stream = office.person.stream_events(id, &StreamQuery::default()).await?;
 	while next(&mut stream, 2).await.ok().flatten().is_some() {}
 	let whole = CreateErasure { erase_workspace: true, ..erase(&office, "alice") };
 	person(&guild, "root").create_erasure(&whole, &random()).await?;

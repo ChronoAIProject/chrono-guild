@@ -145,7 +145,7 @@ impl Cx<'_> {
 			return Err(Fault::field("/answer/kind", "must be `routing`, like the ask"));
 		};
 		if doc.item.status != Status::Queued {
-			return Err(refuse(ErrorCode::InvalidState, "The work item is not in the queue.").current(doc.item.status));
+			return Err(refuse(ErrorCode::InvalidState, "The work item is not in the queue.").is(doc.item.status));
 		}
 		if matches!(assignee, Assignee::Department(_)) && doc.item.assignee.is_some() {
 			return Err(Fault::field("/answer/assignee/type", "must not be `department`, because the work is in one"));

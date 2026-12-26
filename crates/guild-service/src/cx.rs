@@ -9,7 +9,7 @@ use axum::{body::Bytes, http::HeaderMap};
 use guild_contract::{
 	ask::StopReason,
 	common::*,
-	error::ErrorCode,
+	error::{Conflict, ErrorCode},
 	event::*,
 	ids::*,
 	inbox::{AgentMove, OwnerChange},
@@ -731,7 +731,10 @@ impl<'a> Cx<'a> {
 		match revision.map(Revision) {
 			None => Err(Fault::field("If-Match", "is a revision in double quotes")),
 			Some(sent) if sent == now => Ok(()),
-			Some(_) => Err(refuse(ErrorCode::RevisionMismatch, "It changed since you read it.").current(now)),
+			Some(_) => {
+				let changed = refuse(ErrorCode::RevisionMismatch, "It changed since you read it.");
+				Err(changed.conflict(Conflict { revision: Some(now), ..Default::default() }))
+			}
 		}
 	}
 

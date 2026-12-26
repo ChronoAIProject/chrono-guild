@@ -64,7 +64,7 @@ Guild deletes an event when it is one year old. A connected runtime that has not
 
 One type goes sooner. `run.progressed` says how far a run was at some moment, and the run itself has its last progress. Guild keeps it for at least 30 days, and for a connected runtime until it has received it. After that it can be missing between two others, and nobody gets an error for it. No other type goes before its year is over.
 
-Whoever asks for events after a position that is too old gets `events_gone` with status 410. So nobody misses an event of another type without knowing it. `current` holds two positions:
+Whoever asks for events after a position that is too old gets `events_gone` with status 410. So nobody misses an event of another type without knowing it. `conflict` holds two positions:
 
 | Field | Meaning |
 | --- | --- |
@@ -97,7 +97,7 @@ Before every attempt, Guild checks the connection and its scopes again. If the r
 
 When a workspace disconnects a runtime, Guild still sends what came before, up to and including the `connection.updated` that records it. Guild checks these events against the scopes from just before the disconnection. So the runtime learns that its runs were revoked. Guild tries these last batches for 24 hours. A narrowed scope works in the same way for the events that revoke runs.
 
-After 24 hours of failures the connection becomes `suspended` and the workspace admins are told. No event is lost, however long it takes. `resumeConnection` continues from the same position. `seekConnection` moves the position back to replay or forward to skip.
+After 24 hours of failures the connection becomes `suspended` and the workspace admins are told. Guild then sends nothing more by itself, also when your receiver works again. No event is lost, however long it takes. `resumeConnection` continues from the same position. An admin can call it, and so can the runtime. So a runtime with `push` delivery that was away for a day looks at `delivery_state` when it starts. `seekConnection` moves the position back to replay or forward to skip.
 
 A single failure and the retry after it cause no event. Only connecting, disconnecting, new scopes, suspension and resumption send `connection.updated`. Read the connection to see whether Guild is retrying.
 
@@ -131,7 +131,7 @@ Streams are server-sent events. Each has an `id`, an `event` with the type, and 
 | `streamEvents` | User interfaces. Covers one workspace | After `Last-Event-ID`, else after `after`, else now |
 | `streamRunLog` | Watching one run | After `Last-Event-ID`, else at the start |
 
-A runtime calls `acknowledgeEvents` after it stores events. One call for each workspace with the highest `sequence` is enough. Without it, the next stream repeats everything since the last acknowledgement. Send the stream's id with it, from the `Stream-Id` response header. A second stream for the same runtime closes the first, and so does `seekConnection`. An acknowledgement from a closed stream is refused, so a late one cannot cancel a replay. After `429` or `503`, keep the stream and [send the position again](workers.md#start-work).
+A runtime calls `acknowledgeEvents` after it stores events. One call for each workspace with the highest `sequence` is enough. Without it, the next stream repeats everything since the last acknowledgement. Send the stream's id with it, from the `Stream-Id` response header. A second stream for the same runtime closes the first, and so does `seekConnection`. An acknowledgement from a closed stream is refused, so a late one cannot cancel a replay. [Two processes](#two-processes-of-one-runtime) of a runtime take the stream from each other. After `429` or `503`, keep the stream and [send the position again](workers.md#start-work).
 
 Lists of events and log entries return `through` and `more`. Send `through` as `after` to continue. It can move forward even when `items` is empty, because you may not see every event.
 
@@ -158,10 +158,18 @@ Keep the stream of a runtime open for as long as its agents can work. After 3 mi
 
 - This is optional. Guild expects it only for a stream that was confirmed at least once. Nothing changes for any other
 - Guild closes such a stream when nothing has confirmed it for 3 minutes. An acknowledgement confirms it too. The agents show as `offline` at the same time. An outage of Guild itself closes no stream, and the 3 minutes start again after it
-- `409 invalid_state` means that the stream is closed. Open a new one at once. Only the open stream can be confirmed, so an old process cannot keep the stream of a new one alive
+- `409 invalid_state` means that the stream is closed. `conflict.status` says [why](#two-processes-of-one-runtime). Only the open stream can be confirmed, so an old process cannot keep the stream of a new one alive
 - After any other refusal, keep the stream and try again a minute later. An older Guild answers `404`, and the stream stays open as before
 - It takes nothing from the limits that your other requests share
 - Measure the minute by the time of day. The clock that programs use for waiting can stand still while a computer sleeps
+
+### Two processes of one runtime
+
+A runtime has one stream. If somebody starts its program twice, or an old process is still there after an update, each new stream closes the other one. So a stream that closed is no reason to open the next one at once.
+
+- **Wait before you open a stream again.** Begin with one second, and wait longer each time that one closes early, up to 30 seconds. This holds for every end of a stream, whatever the reason was
+- **Ask why it closed**, with `confirmStream` for the stream that closed, or with the next `acknowledgeEvents`. Both get `409 invalid_state`. In `conflict`, `status` is `replaced` when a newer stream took its place, and `closed` when it ended for another reason
+- **After `replaced`, another process works for this runtime.** The older one should stop, or tell whoever runs it. If it goes on, both hear of the same questions, and both can pay for an answer
 
 If opening a stream gets `503`, wait as long as `Retry-After` says and try again. A part of Guild can have as many open streams as it takes, while another part has room. The last places are for `streamRuntimeEvents`, so that open pages do not keep an agent from its events.
 

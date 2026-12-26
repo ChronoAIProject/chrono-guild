@@ -346,6 +346,26 @@ fn openapi_references_resolve_and_operations_are_unique() {
 }
 
 #[test]
+fn the_contract_says_which_parameters_a_call_needs() {
+	let document = openapi::document();
+	for operation in OPERATIONS.iter().filter(|operation| operation.query.is_some()) {
+		let method = format!("{:?}", operation.method).to_lowercase();
+		let parameters = document["paths"][operation.path][&method]["parameters"].as_array().unwrap();
+		let needed = parameters.iter().filter(|p| p["in"] == "query" && p["required"] == true);
+		let needed: Vec<_> = needed.map(|p| p["name"].as_str().unwrap()).collect();
+		let expected: &[&str] = if operation.id == "getUsage" { &["by", "from", "to"] } else { &[] };
+		assert_eq!(needed, expected, "{}", operation.id);
+	}
+}
+
+/// The service still sends it to the clients of the drafts, and no new client should begin to read it.
+#[test]
+fn the_contract_does_not_name_what_only_drafts_read() {
+	let problem = &openapi::document()["components"]["schemas"]["Problem"]["properties"];
+	assert!(problem["conflict"].is_object() && problem.get("current").is_none(), "{problem}");
+}
+
+#[test]
 fn schema_names_do_not_depend_on_order() {
 	let document = openapi::document();
 	for name in document["components"]["schemas"].as_object().unwrap().keys() {

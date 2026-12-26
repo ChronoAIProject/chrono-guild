@@ -38,9 +38,21 @@ Send the same `Idempotency-Key` with the same request and you get the first resp
 
 Inside a workspace, a repeat needs the access that the request needed. Whoever has lost their access or their role since then gets `not_found`, `forbidden` or `unauthenticated` instead of the first response.
 
-A refusal such as `invalid_state` is also stored and returned. `429`, `500` and `503` are not stored, so repeat them with the same key. After any other refusal, use a new key when you try again later. The old one returns the old refusal, even if the reason is gone.
+A refusal such as `invalid_state` is also stored and returned. So which key you send with the next try depends on what came back.
 
-`claimWorkItem` is the one exception. A repeat returns the first response only while that run is active, and `stale_fence` after that. A stored `201` must never start work that someone else now holds.
+| What came back | The key for the next try |
+| --- | --- |
+| Nothing, `429`, `500` or `503` | The same. The request may have been done, and with a new key it would be done twice |
+| `idempotency_in_flight` | The same, after `Retry-After` |
+| `401`, or `person_required` | The same, with the new sign-in |
+| A refusal with [`conflict.stopped`](#what-stands-in-the-way) | The same, after the stop |
+| Any other refusal | A new one. The old one returns the old refusal, even if the reason is gone |
+
+The answer to a repeat differs from the first one in three cases.
+
+- `claimWorkItem` returns the first response only while that run is active, and `stale_fence` after that. A stored `201` must never start work that someone else now holds
+- A very large briefing is not stored. A repeated claim reads it again, so newer comments can be in it
+- `createInvitation` returns the same invitation with a new token, because Guild keeps no token. The link from the first answer then no longer works
 
 Operations without the header are safe. The request names the end state, or carries its own identity, such as log entry numbers or a `webhook-id`.
 
@@ -63,7 +75,7 @@ Where `extensions` are not in a `PATCH`, they are stored as they are sent, and a
 
 Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They return `items` and, if there is more, `next_cursor`. A cursor is opaque, and counts only for the same list with the same filters. Guild can refuse any other. One call looks at a bounded number of records and leaves out those that you may not see. So a page can have fewer items than `limit`, or none, and still have a `next_cursor`. Only a page without `next_cursor` is the last one. `as_of` is the workspace position from just before the page was read. Events and log entries use `after` and `through` instead, as [Delivery](delivery.md#streams) explains.
 
-**The order.** A list is in the order of creation, with the oldest first. These are different:
+**The order.** A list is in the order of creation, with the oldest first. It also has what is archived or has left, so look at `state`, or at `active` of a member. These orders are different:
 
 | Operation | Order |
 | --- | --- |
@@ -95,6 +107,10 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 A request body is at most 1 MiB and has to arrive within 30 seconds. `input` and `output` are at most 64 KiB each. `extensions` is at most 16 KiB. One event is at most 1 MiB.
 
+**Sizes hold for what you send.** The schemas name a highest length, count or number also for fields of answers and events. A later version can raise it. So do not check it when you read, and do not refuse an answer because something in it is longer than you expected.
+
+What is too large gets `payload_too_large` if it is the body, `extensions`, `input` or `output`. A text with too many characters, a list with too many entries and a number that is too high get `invalid_request`, and `errors` names the field.
+
 Over a limit you get `429 rate_limited`. `limit` names the limit, and `Retry-After` says after how many seconds the request can come again. The refused request changed nothing and used up no other limit.
 
 | `limit` | What it counts |
@@ -124,3 +140,23 @@ Errors are RFC 9457 problem documents. Branch on `code`. The list is in [Errors]
 ```
 
 `run_ended` is `true` only when the run that the caller named is over. Without it, the run goes on. A client can act on it even when it does not know the `code` or the `limit`.
+
+### What stands in the way
+
+`conflict` has what a program needs to act on a refusal. Each `code` has its own fields.
+
+| `code` | Fields of `conflict` |
+| --- | --- |
+| `invalid_state` | `status`, if a status or state is the reason. `stopped`, if a platform administrator [stopped the workspace](security.md#stop-a-workspace) |
+| `not_claimable` | `status` of the work item, and its `holds`. `resets_at`, if a [limit on a period](coordination.md#limits) is used up |
+| `stale_fence` | `status`, the state of the run, if the call named one that Guild has |
+| `already_answered` | `status` of the ask, and the `answer` that was accepted. An ask that was withdrawn has no answer |
+| `revision_mismatch` | `revision`, the one to read and change now |
+| `limit_reached` | `resets_at`, if waiting makes room |
+| `events_gone` | [`oldest` and `newest`](delivery.md#deleted-events) |
+
+A field that is not there says nothing. Later versions can send more of these fields with more codes.
+
+### Which code a case has
+
+A rule with a number, such as [W4](workers.md#start-work), and a table on these pages can name the `code` for a case. That code stays the same in v1. For a case that no rule and no table names, a later version can send another code. So go by the HTTP status when a `code` surprises you.

@@ -166,6 +166,10 @@
             "null"
           ],
           "description": "What the creating agent's runtime set. Only that runtime sees it."
+        },
+        "closed": {
+          "type": "boolean",
+          "description": "True when the work is over, whatever `status` says."
         }
       },
       "required": [

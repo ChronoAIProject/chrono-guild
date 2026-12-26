@@ -110,7 +110,7 @@ Two events start an agent. No other event may, with [one narrow exception](#cont
 
 **W2.** A runtime must store an event durably before it acknowledges it, and must do the work after that. A push that waits for an agent to finish will time out and repeat.
 
-**When an acknowledgement is refused.** After a `429` or `503` to `acknowledgeEvents`, keep the stream open and send the same or a later position again after `Retry-After`. Nothing is lost meanwhile, because events still arrive on the stream. A new stream costs both sides far more: Guild repeats events, and you look for lost offers again. Guild counts neither `acknowledgeEvents` nor `streamRuntimeEvents` toward `requests_per_deployment`, so what others send does not keep your events from you. If a stream closes, wait before you open the next one, and wait longer each time that one closes early.
+**When an acknowledgement is refused.** After a `429` or `503` to `acknowledgeEvents`, keep the stream open and send the same or a later position again after `Retry-After`. Nothing is lost meanwhile, because events still arrive on the stream. A new stream costs both sides far more: Guild repeats events, and you look for lost offers again. Guild counts neither `acknowledgeEvents` nor `streamRuntimeEvents` toward `requests_per_deployment`, so what others send does not keep your events from you. If a stream closes, wait before you open the next one, and wait longer each time that one closes early. It can close because [another process](delivery.md#two-processes-of-one-runtime) of this runtime opened one.
 
 **W3.** A runtime must accept the same event more than once and act once. The event `id` never changes.
 
@@ -159,7 +159,7 @@ Exactly one of these ends a run from the worker's side.
 | `releaseRun` | This worker cannot go on, another attempt might | `queued` |
 | `failRun` | It went wrong | `queued` again, or `failed` |
 
-**W10.** When a call fails without a response, a runtime must repeat it with the same `Idempotency-Key`. It must not send a new key, and must not assume failure. A refusal is a response, so a later new try needs a new key. A repeated `claimWorkItem` answers `201` only while that run is still active. Otherwise it answers `stale_fence`, and the runtime waits for the next offer. While the workspace is [stopped](#when-a-workspace-is-stopped), a repeated claim can hear `invalid_state` although its run is still active, so repeat it with the same key after the stop to get that run back.
+**W10.** When a call fails without a response, a runtime must repeat it with the same `Idempotency-Key`. It must not send a new key, and must not assume failure. A refusal is a response, and a later try mostly needs a new key. [HTTP rules](http.md#repeat-a-request-safely) names the refusals after which it is the same. A repeated `claimWorkItem` answers `201` only while that run is still active. Otherwise it answers `stale_fence`, and the runtime waits for the next offer. While the workspace is [stopped](#when-a-workspace-is-stopped), a repeated claim can hear `invalid_state` although its run is still active, so repeat it with the same key after the stop to get that run back.
 
 After `429`, a result is not stored. After `500`, `503` or no response, the outcome is unknown, and it may be stored. In each case, keep the result where it survives a restart of your worker, with its key and its fence, and send it again with the same key. That is safe either way, because Guild stores it once and returns the first response. Only a success means that Guild has it.
 
@@ -194,7 +194,7 @@ The list can change during the run, and the one at the end counts. So read the w
 
 A pause does not have to stop your agent's process. A runtime may keep a session alive, put its id in `continuation` and carry on after the new claim.
 
-**W14.** Between the pause and the next claim, a runtime must keep the agent from acting. It must stop a kept session when `work_item.moved` arrives for the work item with any cause other than `resume` or its own claim, or when its next claim is refused. If you cannot hold the session still, do not pause. Keep the run with heartbeats, or end the session first.
+**W14.** Between the pause and the next claim, a runtime must keep the agent from acting. It must stop a kept session when `work_item.moved` arrives for the work item with any cause other than its own pause, `resume` or its own claim, or when its next claim is refused. If you cannot hold the session still, do not pause. Keep the run with heartbeats, or end the session first.
 
 Use `authorization` when your product waits for an approval or a sign-in that it owns. Put a link in `url`. Call `resumeWorkItem` with the `run_id` that paused when the approval arrives. If someone else has the work item by then, Guild refuses the call and their wait is not touched. If the approval arrives before your pause does, Guild remembers it and the pause ends at once. Resume and claim before you start the agent again. An approval alone does not give the work back to you. Guild shows the wait and decides nothing.
 

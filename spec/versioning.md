@@ -1,6 +1,6 @@
 # Versioning
 
-The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.8`, is in `openapi.json`.
+The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.9`, is in `openapi.json`.
 
 ## What you can rely on
 
@@ -8,7 +8,7 @@ After `1.0.0`, the rules below hold for everything that [v1 fixes](#what-v1-fixe
 
 **The core set and the set for people.** You can build against them now. The [core set](reference/core.md) is for products that run agents. The [set for people](reference/people.md) is for products that show Guild to people, who also use parts of core. For the operations, events, fields, errors and rules of both:
 
-- A breaking change always raises the draft number, for example from `1.0.0-draft.7` to `1.0.0-draft.8`. The list under [Changes that need v2](#changes-that-need-v2) says what is breaking.
+- A breaking change always raises the draft number, for example from `1.0.0-draft.8` to `1.0.0-draft.9`. The list under [Changes that need v2](#changes-that-need-v2) says what is breaking.
 - It is listed in the [changelog](../CHANGELOG.md) with what to change on your side. It comes in two steps. First the new form works beside the old one, and only a later draft removes the old one.
 - When a new draft breaks something in these two sets, a Guild service still serves the draft before it for at least 30 days from the day of the new tag, and the changelog names the day on which that ends. The only exception is a security fix.
 - The previous tag is never moved or removed. Its contract, client, mock server and conformance checks keep working together, so you can stay on it until you are ready. The [kit](../docs/kit.md) is part of each tag.
@@ -23,7 +23,7 @@ A Guild service of the newest draft serves every draft in this list. The 30 days
 
 | Draft | Until when |
 | --- | --- |
-| `1.0.0-draft.4` to `1.0.0-draft.8`, and every later draft | 28 February 2027 |
+| `1.0.0-draft.4` to `1.0.0-draft.9`, and every later draft | 28 February 2027 |
 
 A client of a draft that wants to move to the final version changes the tag that it depends on. The changelog says for each draft whether there is more to do.
 
@@ -61,7 +61,7 @@ Also not fixed are the words of `title` and `detail` in an error, the order of f
 
 - A new operation, event type, optional request field, response field or header
 - A new value in a list that can grow. That includes a new kind of ask, also one that an agent should answer, because a runtime that does not know it [passes it on](workers.md#ask-answer-and-review)
-- A new error code for a case that already failed
+- A new error code for a case that already failed, unless a rule or table [names the code](http.md#which-code-a-case-has)
 - A higher size or rate limit
 - Another default. The changelog names it. If you need one fixed value, send it and do not rely on the default
 - A new signature version sent beside `v1`
@@ -75,7 +75,16 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | Unknown | What to do |
 | --- | --- |
 | Error code | Go by the HTTP status |
-| Work item status | Treat it as open |
+| Work item status | Go by `closed_at`. If it is there, the work [is over](coordination.md#what-is-finished). An event has `closed` for this. Otherwise, treat it as open and offer no step that depends on the status |
+| State of an ask | Not `open`. Do not answer it, and show that it is over |
+| State of a run | Not `active`. The run is over |
+| State of an agent, workspace, department, project or runtime | Not `active`. Give it no new work, and show it |
+| `access` of an agent, or `visibility` of a runtime | Offer it only to its owner. `may_start` says who can start an agent |
+| Hold | The work item is not on offer. Show that something holds it |
+| Wait in `waiting_for` | Show that the work item is paused, and offer no way to end that |
+| Obstacle in `may_start` | Go by `allowed` |
+| Name in `limit` | Go by the `code` and by `run_ended`. Show the `detail` |
+| Option of a decision | Leave it out of what you offer, and keep the others |
 | Kind of actor | Show that something else did it. It can come with an id or without |
 | Kind of leader | Show that the department has a leader of another kind. Never treat it as a department without one |
 | Type of an expected value | Show its name and description. Pass on what the agent gives |

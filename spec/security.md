@@ -235,7 +235,7 @@ A platform administrator can stop all work in one workspace with `stopWorkspace`
 | A service that [reports the spend](#who-reports-what-work-cost) | `reportSpend` |
 | Everyone | `updateInboxEntry`, `previewInvitation`, and `removeMember` to leave |
 
-Every other change gets `409 invalid_state` with `stopped` in `current`. Such a refusal is not kept for a repeat, so the same request with the same `Idempotency-Key` works after the stop. In `openapi.json`, each of these operations says that it still works.
+Every other change gets `409 invalid_state`, and [`conflict.stopped`](http.md#what-stands-in-the-way) is `true`. Such a refusal is not kept for a repeat, so the same request with the same `Idempotency-Key` works after the stop. In `openapi.json`, each of these operations says that it still works.
 
 **Who learns of it.** `stopped` in the workspace has the time and the reason, and every member can read both. **So name no person in the reason.** Every connected runtime gets `workspace.updated` with `stopped` in `fields`, whatever its scopes are, and the admins get an inbox entry. They all learn that a platform administrator did it, and not who. In the workspace's audit records the subject is `platform_administrator`. `listOperatorAudit` has the real one.
 

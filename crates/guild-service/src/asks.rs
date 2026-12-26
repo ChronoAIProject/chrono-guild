@@ -2,7 +2,14 @@
 
 use std::collections::BTreeSet;
 
-use guild_contract::{ask::*, common::*, error::ErrorCode, event::EventBody, org::*, runtime::Agent};
+use guild_contract::{
+	ask::*,
+	common::*,
+	error::{Conflict, ErrorCode},
+	event::EventBody,
+	org::*,
+	runtime::Agent,
+};
 
 use crate::{
 	bills::no_spend_from_holder,
@@ -208,7 +215,11 @@ pub fn need_open(ask: &Ask) -> Result<(), Fault> {
 	if ask.state == AskState::Open {
 		return Ok(());
 	}
-	Err(refuse(ErrorCode::AlreadyAnswered, "Someone was faster, or the work item closed.").current(&ask.answer))
+	Err(refuse(ErrorCode::AlreadyAnswered, "Someone was faster, or the work item closed.").conflict(Conflict {
+		status: Some(word(ask.state)),
+		answer: ask.answer.clone(),
+		..Default::default()
+	}))
 }
 
 /// The first refusal at a limit is stored, because its event tells people.
@@ -243,7 +254,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Who::Runtime(_) => return Err(forbidden("A runtime asks for one of its agents.")),
 	}
 	if doc.item.status.is_terminal() {
-		return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").current(doc.item.status));
+		return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").is(doc.item.status));
 	}
 	let originator = doc.item.originator.clone();
 	let to = match wanted.to.clone() {
@@ -261,8 +272,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let starts_agent = matches!(wanted.to, Party::Agent(_));
 	if starts_agent && let Some(used) = cx.used_up(Some(&doc)).await? {
 		// People heard of it when the limit was reached.
-		let refusal = Fault::Refused(at_limit("No more agents can start in this period.", used.reason));
-		return Err(refusal.current(serde_json::json!({ "resets_at": used.resets_at() })));
+		return Err(used.refusal("No more agents can start in this period."));
 	}
 	let mut line = None;
 	if matches!(who, Who::Agent(..)) {
@@ -332,7 +342,7 @@ pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		));
 	}
 	if !matches!(ask.ask.body, AskBody::Question { .. }) || ask.ask.state != AskState::Open {
-		return Err(refuse(ErrorCode::InvalidState, "Only an open question can be withdrawn.").current(ask.ask.state));
+		return Err(refuse(ErrorCode::InvalidState, "Only an open question can be withdrawn.").is(ask.ask.state));
 	}
 	cx.cancel(Some(&doc), &mut ask).await?;
 	cx.look_at_wait(&mut doc).await?;

@@ -24,7 +24,7 @@ impl Cx<'_> {
 		let doc = self.visible_item(&who).await?;
 		self.may_plan(&who, &doc).await?;
 		if doc.item.status.is_terminal() {
-			return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").current(doc.item.status));
+			return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").is(doc.item.status));
 		}
 		if open_decision(&doc.item).is_some() {
 			self.need_member(&who)?;
@@ -44,7 +44,7 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		if doc.item.status == Status::InReview && *review == ReviewPolicy::None {
 			let why = "A result waits for its review. Name another reviewer instead.";
-			return Err(refuse(ErrorCode::InvalidState, why).current(doc.item.status));
+			return Err(refuse(ErrorCode::InvalidState, why).is(doc.item.status));
 		}
 		let originator = doc.item.originator.clone();
 		cx.check_review(&who, &originator, review, Some(&doc), doc.item.department_id.is_some()).await?;
@@ -94,7 +94,7 @@ pub async fn start_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		if let Some(parent) = &doc.item.parent_id
 			&& cx.item(parent).await?.item.status.is_terminal()
 		{
-			return Err(refuse(ErrorCode::InvalidState, "Its parent is closed.").current(doc.item.status));
+			return Err(refuse(ErrorCode::InvalidState, "Its parent is closed.").is(doc.item.status));
 		}
 		doc.item.failure = None;
 		doc.ready_ms = 0;
@@ -127,7 +127,7 @@ pub async fn decline_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(forbidden("Only the assignee may decline."));
 	}
 	if doc.item.status != Status::Queued {
-		return Err(refuse(ErrorCode::InvalidState, "Only queued work can be declined.").current(doc.item.status));
+		return Err(refuse(ErrorCode::InvalidState, "Only queued work can be declined.").is(doc.item.status));
 	}
 	cx.send_back(&mut doc, Back { declined_reason: Some(wanted.reason), unclaimed: false }).await?;
 	cx.item_reply(200, &who, &doc.item.id).await

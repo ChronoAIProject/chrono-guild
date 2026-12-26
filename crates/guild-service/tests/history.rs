@@ -117,7 +117,8 @@ async fn a_person_reads_the_past_backwards_and_by_filters() -> Outcome {
 	assert!(!all.iter().any(|event| says(event, "A part")), "an event holds a title");
 
 	// A stream with the same filter goes on where the list ended.
-	let mut stream = people[1].stream_events(id, &EventQuery { after: Some(slice.through), ..by_root }).await?;
+	let onwards = StreamQuery { after: Some(slice.through), root_id: by_root.root_id, ..Default::default() };
+	let mut stream = people[1].stream_events(id, &onwards).await?;
 	let comment = CreateComment { text: "And here".into(), reply_to: None, mentions: vec![] };
 	for item in [&other, &part] {
 		people[0].create_comment(id, &item.id, &comment, &random()).await?;
@@ -143,9 +144,18 @@ async fn a_filter_that_makes_no_sense_is_refused() -> Outcome {
 	] {
 		assert!(wrong(person.list_events(id, &query).await), "{query:?}");
 	}
-	for query in [newest(), EventQuery { before: position, ..Default::default() }] {
-		let refused = person.stream_events(id, &query).await.unwrap_err();
-		assert_eq!(refused.code(), Some(ErrorCode::InvalidRequest), "{query:?}");
+	// What the contract of the drafts named for a stream too. Their clients can still send it.
+	let stream = format!("{}/v1/workspaces/{id}/events/stream", guild.url);
+	for (query, status) in [
+		("limit=5&order=oldest", 200),
+		("limit=5000", 200),
+		("order=newest", 400),
+		("before=3", 400),
+		("type=work_item.vanished", 400),
+		("untold=1", 400),
+	] {
+		let answer = reqwest::Client::new().get(format!("{stream}?{query}")).bearer_auth("dev-person-alice").send();
+		assert_eq!(answer.await?.status().as_u16(), status, "{query}");
 	}
 	guild.clean().await
 }
@@ -214,7 +224,10 @@ async fn events_from_before_the_filters_are_found_at_once() -> Outcome {
 	let office = open(&guild).await?;
 	let id = &office.workspace.id;
 	let Past { root, part, .. } = past(&office).await?;
+	let end = Close { outcome: CloseAs::Canceled, reason: String::new() };
+	office.person.close_work_item(id, &part.id, &end, &random()).await?;
 	let (all, _) = read(&office.person, id, EventQuery::default(), 200).await?;
+	assert!(all.iter().any(|event| says(event, "\"closed\":true")));
 	let expected: Vec<Event> =
 		all.iter().rev().filter(|e| says(e, root.id.as_str()) || says(e, part.id.as_str())).cloned().collect();
 	guild.replicas[0].kill().await;
@@ -222,7 +235,12 @@ async fn events_from_before_the_filters_are_found_at_once() -> Outcome {
 	// This is how the version before the filters stored them.
 	let last = all.len() as u64;
 	for sequence in 1..=last {
-		let forget = |doc: &mut serde_json::Value| drop(doc.as_object_mut().unwrap().remove("about"));
+		let forget = |doc: &mut serde_json::Value| {
+			doc.as_object_mut().unwrap().remove("about");
+			if let Some(item) = doc.pointer_mut("/event/data/work_item") {
+				item.as_object_mut().unwrap().remove("closed");
+			}
+		};
 		guild.edit("events", &format!("{id}/{sequence:019}"), forget).await?;
 	}
 	let events = guild.data().await?.collection::<Document>("events");

@@ -5,7 +5,14 @@ mod support;
 use guild_client::{
 	Client, Error, Held,
 	contract::{
-		ask::*, common::*, error::ErrorCode, event::*, lifecycle::Status, operation::EventQuery, org::*, runtime::*,
+		ask::*,
+		common::*,
+		error::ErrorCode,
+		event::*,
+		lifecycle::Status,
+		operation::{EventQuery, StreamQuery},
+		org::*,
+		runtime::*,
 		work::*,
 	},
 };
@@ -226,7 +233,7 @@ async fn only_the_present_coordinator_reads_everything() -> Outcome {
 	assert!(reads(0, &foreign).await?);
 	assert!(!reads(1, &foreign).await?);
 	// The runtime itself reads no more than before. It has to ask as the agent.
-	let mut stream = office.worker(0).stream_events(id, &EventQuery::default()).await?;
+	let mut stream = office.worker(0).stream_events(id, &StreamQuery::default()).await?;
 	let more = create(&office, |task| task.assignee = Some(to_agent(&office, 3))).await?;
 	while next(&mut stream, 20).await?.ok_or("it ended")?.subject != more.id.as_str() {}
 

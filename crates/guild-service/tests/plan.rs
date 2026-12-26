@@ -46,6 +46,27 @@ fn decision(item: &WorkItem) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn whoever_signs_in_after_a_refusal_can_send_the_same_request() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let id = &office.workspace.id;
+	let item = create(&office, &office.person, |task| task.limits.max_children = Some(2)).await?;
+	let limits = UpdateLimits { max_children: Some(Some(3)), ..Default::default() };
+	let more = UpdateWorkItem { limits: Some(limits), ..Default::default() };
+	let key = random();
+	// The same subject, once without a person there and once with one.
+	let absent = client(&guild.url, "dev-service-alice");
+	for _ in 0..2 {
+		let refused = absent.update_work_item(id, &item.id, item.revision, &more, &key).await;
+		assert_eq!(code(refused), Some(ErrorCode::PersonRequired));
+	}
+	let changed = office.person.update_work_item(id, &item.id, item.revision, &more, &key).await?;
+	assert_eq!(changed.limits.max_children, Some(3));
+	assert_eq!(office.person.update_work_item(id, &item.id, item.revision, &more, &key).await?, changed);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_change_needs_the_newest_revision_and_is_on_record() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1).await?;

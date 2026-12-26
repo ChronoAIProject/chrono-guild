@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use guild_contract::{
 	common::*,
-	error::ErrorCode,
+	error::{Conflict, ErrorCode},
 	event::*,
 	ids::*,
 	operation::{EventOrder, EventQuery},
@@ -53,7 +53,7 @@ impl Sight {
 	/// Hides an event that the caller may not see, and other runtimes' agents in an offer.
 	pub fn of(&self, doc: &EventDoc) -> Option<Event> {
 		let Self::Runtime { id, own, scopes, .. } = self else {
-			let mut event = doc.event.clone();
+			let mut event = with_newer_fields(doc.event.clone());
 			if let Self::Everything(purse) = self {
 				purse.clear(&mut event);
 			}
@@ -62,7 +62,7 @@ impl Sight {
 		if !scopes.contains(&Scope::WorkspaceRead) && doc.visible_to.is_disjoint(own) {
 			return None;
 		}
-		let mut event = doc.event.clone();
+		let mut event = with_newer_fields(doc.event.clone());
 		clear(&mut event, |spender| own.contains(spender));
 		if let EventBody::WorkItemOffered(offer) = &mut event.body {
 			offer.candidates.retain(|c| own.contains(party_id(c)));
@@ -76,19 +76,20 @@ impl Sight {
 	}
 }
 
+/// An older version stored the event without the fields that it did not have.
+fn with_newer_fields(mut event: Event) -> Event {
+	if let Some(item) = state_mut(&mut event.body) {
+		item.closed = item.status.is_terminal();
+	}
+	event
+}
+
 /// Where the event names the creator's place. A message names it only when it is put to the creator.
 fn creator_ref<'a>(body: &'a mut EventBody, creator: &AgentId) -> Option<&'a mut Option<String>> {
 	use EventBody as B;
 	match body {
-		B::WorkItemCreated(e) | B::WorkItemOverdue(e) | B::WorkItemUnrouted(e) | B::WorkItemUnclaimed(e) => {
-			Some(&mut e.work_item.creator_ref)
-		}
-		B::WorkItemUpdated(e) => Some(&mut e.work_item.creator_ref),
-		B::WorkItemOffered(e) => Some(&mut e.work_item.creator_ref),
-		B::WorkItemMoved(e) => Some(&mut e.work_item.creator_ref),
-		B::WorkItemBlockersChanged(e) => Some(&mut e.work_item.creator_ref),
-		B::GuidanceSent(e) | B::GuidanceTaken(e) if e.to.as_ref() == Some(creator) => Some(&mut e.creator_ref),
-		_ => None,
+		B::GuidanceSent(e) | B::GuidanceTaken(e) => (e.to.as_ref() == Some(creator)).then_some(&mut e.creator_ref),
+		_ => state_mut(body).map(|item| &mut item.creator_ref),
 	}
 }
 
@@ -113,6 +114,20 @@ fn state(body: &EventBody) -> Option<&WorkState> {
 		B::WorkItemOffered(e) => Some(&e.work_item),
 		B::WorkItemMoved(e) => Some(&e.work_item),
 		B::WorkItemBlockersChanged(e) => Some(&e.work_item),
+		_ => None,
+	}
+}
+
+fn state_mut(body: &mut EventBody) -> Option<&mut WorkState> {
+	use EventBody as B;
+	match body {
+		B::WorkItemCreated(e) | B::WorkItemOverdue(e) | B::WorkItemUnrouted(e) | B::WorkItemUnclaimed(e) => {
+			Some(&mut e.work_item)
+		}
+		B::WorkItemUpdated(e) => Some(&mut e.work_item),
+		B::WorkItemOffered(e) => Some(&mut e.work_item),
+		B::WorkItemMoved(e) => Some(&mut e.work_item),
+		B::WorkItemBlockersChanged(e) => Some(&mut e.work_item),
 		_ => None,
 	}
 }
@@ -296,8 +311,13 @@ impl Cx<'_> {
 
 	async fn open_stream(&mut self, runtime: &RuntimeId, id: StreamId) -> Result<StreamDoc, Fault> {
 		let stream: Option<StreamDoc> = self.tx.get(runtime.as_str()).await?;
-		let closed = || refuse(ErrorCode::InvalidState, "This stream is closed. Open a new one.");
-		stream.filter(|doc| doc.open == Some(id)).ok_or_else(closed)
+		match stream {
+			Some(doc) if doc.open.as_ref() == Some(&id) => Ok(doc),
+			Some(StreamDoc { open: Some(_), .. }) => {
+				Err(refuse(ErrorCode::InvalidState, "A newer stream of this runtime took its place.").is("replaced"))
+			}
+			_ => Err(refuse(ErrorCode::InvalidState, "This stream is closed. Open a new one.").is("closed")),
+		}
 	}
 
 	pub async fn kept(&mut self) -> Result<KeptDoc, Fault> {
@@ -315,7 +335,7 @@ impl Cx<'_> {
 			return Ok(());
 		}
 		let newest = self.newest();
-		Err(events_gone().current(EventsGone { oldest, newest }))
+		Err(events_gone().conflict(Conflict { oldest: Some(oldest), newest: Some(newest), ..Default::default() }))
 	}
 
 	fn newest(&self) -> Sequence {

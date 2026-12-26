@@ -158,6 +158,12 @@ After a pause the work is on offer at once, so that agents that help each other 
 
 At `max_returns`, Guild stops and asks a person. This keeps one work item that goes in circles from using up the whole workspace's runs.
 
+### What is finished
+
+Work is over when it is `completed`, `failed`, `canceled` or `rejected`. Then the work item has `closed_at`, and in no other state. In an event, `closed` in `work_item` is `true`. A program that waits for the end goes by these two fields and not by the names, because a later version can bring another state.
+
+Only `failed` work can start again, as above. `closed_at` is absent then, until it ends anew.
+
 ## Limits
 
 The limits and their defaults are in [Coordination limits](reference/limits.md). The lowest value wins among the workspace, the department and every ancestor. A child can lower a limit and never raise one. Only a signed-in person can raise or remove a limit, or change a review that is already set.
@@ -182,7 +188,7 @@ A report is never refused because of a limit. A finished result that goes over a
 - **Where it counts.** In the workspace, in the department of the work item and those of its ancestors, and in each of these work items that has a period limit of its own.
 - **No window has more.** Guild counts in 60 parts of the period, of at least one second each, and a part counts until all of it is over. So room can come back later than expected, by one part at most.
 - **When a limit changes.** A new limit acts for the next claim. Held work goes on, or queued work is held, within seconds. Nobody gets an event because a limit was lowered below what is already used. A longer `period_seconds` counts only what the old period still held. Work that already waits for a decision keeps waiting for it.
-- **A claim at the limit** gets `409 not_claimable`. `limit` names the limit, `current` shows the hold, and `resets_at` in it says when there is room again.
+- **A claim at the limit** gets `409 not_claimable`. `limit` names the limit. `conflict` has the hold, and its `resets_at` says when there is room again.
 
 **A limit of the deployment.** Whoever runs Guild sets how many runs and how much spend any workspace may have in 24 hours. The limits are named `runs_per_day` and `spend_per_day`, and they act like a limit on a period of the workspace. Two things differ. Nobody in the workspace can raise them, and `continue` does not go past them. `createWorkspace` and `updateWorkspace` refuse a period limit that is higher than this allows, with `invalid_request` and the highest value. For a period of several days, that is as many times the limit of a day.
 

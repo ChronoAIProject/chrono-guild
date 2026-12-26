@@ -970,7 +970,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<WorkItem>)
 		.errors(&[E::OpenChildren]),
 	op("pauseRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/pause", RUNS, A::Holder, R::Key, "Stop until something happens")
-		.notes("If the wait is already over, the work item returns to the queue after 10 seconds.")
+		.notes("If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds.")
 		.body(of::<Pause>)
 		.ok(of::<WorkItem>),
 	op("handOffRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/hand-off", RUNS, A::Holder, R::Key, "Give the work to someone else")
@@ -1181,8 +1181,8 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<EventSlice>)
 		.errors(&[E::EventsGone]),
 	op("streamEvents", Get, "/v1/workspaces/{workspace_id}/events/stream", EVENTS, A::Viewer, R::Safe, "Follow one workspace")
-		.notes("For user interfaces. The SSE `id` is the event's `sequence`. Reconnect with `Last-Event-ID`, or start with `after`.")
-		.query(of::<EventQuery>)
+		.notes("For user interfaces. The SSE `id` is the event's `sequence`. Reconnect with `Last-Event-ID`, or start with `after`. All filters combine.")
+		.query(of::<StreamQuery>)
 		.stream(of::<crate::event::Event>)
 		.errors(&[E::EventsGone]),
 	op("streamRuntimeEvents", Get, "/v1/runtimes/{runtime_id}/events/stream", EVENTS, A::Runtime, R::Safe, "Follow every connected workspace")
@@ -1270,12 +1270,11 @@ pub enum EventOrder {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct EventQuery {
-	/// Return events after this position. Defaults to the oldest event that is kept for a list and to now for a
-	/// stream.
+	/// Return events after this position. Defaults to the oldest event that is kept.
 	pub after: Option<Sequence>,
-	/// For the list only, with `order=newest`. Return events before this position. Defaults to the newest event.
+	/// With `order=newest`. Return events before this position. Defaults to the newest event.
 	pub before: Option<Sequence>,
-	/// For the list only. Defaults to `oldest`.
+	/// Defaults to `oldest`.
 	pub order: Option<EventOrder>,
 	/// Only events about this work item.
 	pub work_item_id: Option<crate::ids::WorkItemId>,
@@ -1288,7 +1287,25 @@ pub struct EventQuery {
 	#[serde(rename = "type")]
 	#[schemars(extend("enum" = crate::event::EVENT_TYPES.iter().map(|t| t.name).collect::<Vec<_>>()))]
 	pub kind: Option<String>,
-	/// For the list only.
 	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
 	pub limit: Option<u32>,
+}
+
+/// Which events a stream brings.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct StreamQuery {
+	/// Start after this position. Defaults to now.
+	pub after: Option<Sequence>,
+	/// Only events about this work item.
+	pub work_item_id: Option<crate::ids::WorkItemId>,
+	/// Only events about work in the tree of this root.
+	pub root_id: Option<crate::ids::WorkItemId>,
+	/// Only events that this agent caused, or about work, a run, an ask or a message of this agent. An offer to
+	/// a department's members is about none of them.
+	pub agent_id: Option<crate::ids::AgentId>,
+	/// Only events of this type.
+	#[serde(rename = "type")]
+	#[schemars(extend("enum" = crate::event::EVENT_TYPES.iter().map(|t| t.name).collect::<Vec<_>>()))]
+	pub kind: Option<String>,
 }

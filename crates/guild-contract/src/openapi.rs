@@ -190,11 +190,15 @@ fn query_parameters(query: TypeFn, generator: &mut SchemaGenerator) -> Vec<Value
 		.to_owned();
 	let definition = generator.definitions_mut().remove(&name).expect("the query type was just generated");
 	let properties = definition["properties"].as_object().expect("a query type has fields").clone();
+	let required = definition["required"].as_array().cloned().unwrap_or_default();
 	properties
 		.into_iter()
 		.map(|(field, mut schema)| {
 			let description = schema.as_object_mut().and_then(|s| s.remove("description"));
 			let mut parameter = json!({ "name": field, "in": "query", "schema": crate::common::without_null(schema) });
+			if required.contains(&json!(field)) {
+				parameter["required"] = json!(true);
+			}
 			if let Some(description) = description {
 				parameter["description"] = description;
 			}

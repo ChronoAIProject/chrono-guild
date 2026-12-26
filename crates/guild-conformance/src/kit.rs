@@ -19,7 +19,7 @@ use guild_client::{
 	Client, Credential, Error, Push,
 	contract::{
 		common::Assignee,
-		error::ErrorCode,
+		error::{Conflict, ErrorCode},
 		event::{Event, EventBody},
 		operation::EventQuery,
 		org::{CreateWorkspace, Owner, Workspace},
@@ -410,12 +410,30 @@ pub fn key() -> String {
 }
 
 pub fn refused<T>(what: &str, outcome: Result<T, Error>, code: ErrorCode) -> anyhow::Result<()> {
-	match outcome {
+	conflict(what, outcome, code).map(drop)
+}
+
+/// The same, and because of this status or state.
+pub fn is<T>(what: &str, outcome: Result<T, Error>, code: ErrorCode, status: &str) -> anyhow::Result<()> {
+	let found = conflict(what, outcome, code)?.status;
+	ensure!(found.as_deref() == Some(status), "{what}: expected the status `{status}`, got {found:?}");
+	Ok(())
+}
+
+/// What the refusal says that a program can act on. It must have what each refusal with its code has.
+pub fn conflict<T>(what: &str, outcome: Result<T, Error>, code: ErrorCode) -> anyhow::Result<Conflict> {
+	let error = match outcome {
 		Ok(_) => bail!("{what} succeeded, expected `{}`", code.as_str()),
-		Err(error) => {
-			let found = error.code();
-			ensure!(found == Some(code), "{what}: expected `{}`, got {error}", code.as_str());
-			Ok(())
-		}
-	}
+		Err(Error::Refused(refusal)) if refusal.problem.code == code => refusal,
+		Err(error) => bail!("{what}: expected `{}`, got {error}", code.as_str()),
+	};
+	let conflict = error.problem.conflict.unwrap_or_default();
+	let complete = match code {
+		ErrorCode::RevisionMismatch => conflict.revision.is_some(),
+		ErrorCode::NotClaimable | ErrorCode::AlreadyAnswered => conflict.status.is_some(),
+		ErrorCode::EventsGone => conflict.oldest.is_some() && conflict.newest.is_some(),
+		_ => true,
+	};
+	ensure!(complete, "{what}: `{}` came with {conflict:?}", code.as_str());
+	Ok(conflict)
 }

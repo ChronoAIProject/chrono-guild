@@ -7,7 +7,13 @@ use std::time::{Duration, Instant};
 use guild_client::{
 	Client, Credential, Error,
 	contract::{
-		ask::StopReason, common::*, error::ErrorCode, event::EventBody, operation::EventQuery, org::*, runtime::*,
+		ask::StopReason,
+		common::*,
+		error::ErrorCode,
+		event::EventBody,
+		operation::{EventQuery, StreamQuery},
+		org::*,
+		runtime::*,
 		work::*,
 	},
 };
@@ -145,7 +151,7 @@ async fn an_agent_outlives_its_key() -> Outcome {
 	let ((old, old_id), (new, new_id)) = (setup.nyxid.agent_key("alice"), setup.nyxid.agent_key("alice"));
 	let [old, new] = [old, new].map(|key| setup.with(&key).remove(0));
 	setup.alice.put_agent_key(id, agent, &old_id).await?;
-	let mut events = old.stream_events(id, &EventQuery::default()).await?;
+	let mut events = old.stream_events(id, &StreamQuery::default()).await?;
 	let item = setup.assign().await?;
 	// It hears of its work without the runtime.
 	loop {
@@ -328,7 +334,7 @@ async fn who_leaves_takes_their_private_runtimes_along() -> Outcome {
 	let (own, reader) = (setup.with(&key).remove(0), robot.as_runtime(&runtime.id));
 	own.get_workspace(id).await?;
 	assert!(!reader.list_events(id, &EventQuery::default()).await?.items.is_empty());
-	let mut events = reader.stream_events(id, &EventQuery::default()).await?;
+	let mut events = reader.stream_events(id, &StreamQuery::default()).await?;
 
 	setup.alice.remove_member(id, "bob").await?;
 	assert_eq!(code(reader.list_events(id, &EventQuery::default()).await), Some(ErrorCode::NotFound));
@@ -449,10 +455,10 @@ async fn the_agent_keys_of_a_person_share_their_streams() -> Outcome {
 		keys.push(client(&setup.guild.url, &key));
 	}
 	let open = async |caller: &Client, count: usize| -> Outcome<Vec<guild_client::Events>> {
-		let all = (0..count).map(|_| async { caller.stream_events(id, &EventQuery::default()).await });
+		let all = (0..count).map(|_| async { caller.stream_events(id, &StreamQuery::default()).await });
 		Ok(futures_util::future::join_all(all).await.into_iter().collect::<Result<_, _>>()?)
 	};
-	let full = async |caller: &Client| match caller.stream_events(id, &EventQuery::default()).await {
+	let full = async |caller: &Client| match caller.stream_events(id, &StreamQuery::default()).await {
 		Err(Error::Refused(refusal)) => refusal.problem.limit,
 		_ => None,
 	};

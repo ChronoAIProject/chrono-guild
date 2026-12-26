@@ -8,8 +8,17 @@ use futures_util::future::join_all;
 use guild_client::{
 	Client, Error, Held,
 	contract::{
-		ask::*, common::*, error::ErrorCode, event::*, ids::*, inbox::*, lifecycle::Status, operation::EventQuery,
-		org::*, runtime::Delivery, work::*,
+		ask::*,
+		common::*,
+		error::{ErrorCode, Problem},
+		event::*,
+		ids::*,
+		inbox::*,
+		lifecycle::Status,
+		operation::EventQuery,
+		org::*,
+		runtime::Delivery,
+		work::*,
 	},
 };
 use support::*;
@@ -398,9 +407,14 @@ async fn nobody_in_a_workspace_gets_past_the_day_of_the_deployment() -> Outcome 
 		}
 	}
 	assert_eq!((won.len(), lost.len()), (4, 8));
-	let in_a_day = |said: Option<&str>| -> Outcome {
-		let at: jiff::Timestamp = said.ok_or("no time")?.parse()?;
-		let seconds = at.duration_since(jiff::Timestamp::now()).as_secs();
+	let in_a_day = |problem: &Problem| -> Outcome {
+		let at = problem.conflict.as_ref().and_then(|conflict| conflict.resets_at).ok_or("no time")?;
+		assert_eq!(
+			problem.current.as_ref().map(|current| &current["resets_at"]),
+			Some(&serde_json::json!(at)),
+			"for the drafts"
+		);
+		let seconds = at.0.duration_since(jiff::Timestamp::now()).as_secs();
 		assert!((86_000..=87_900).contains(&seconds), "{seconds}");
 		Ok(())
 	};
@@ -408,7 +422,7 @@ async fn nobody_in_a_workspace_gets_past_the_day_of_the_deployment() -> Outcome 
 		// One that was held before its claim arrived is not on offer any more.
 		if let Some(limit) = problem.limit {
 			assert_eq!((problem.code, limit), (ErrorCode::NotClaimable, StopReason::RunsPerDay));
-			in_a_day(problem.current.as_ref().and_then(|current| current["resets_at"].as_str()))?;
+			in_a_day(problem)?;
 		}
 		held(&office, item).await?;
 	}
@@ -425,7 +439,7 @@ async fn nobody_in_a_workspace_gets_past_the_day_of_the_deployment() -> Outcome 
 		return Err("an agent started".into());
 	};
 	assert_eq!((refusal.problem.code, refusal.problem.limit), (ErrorCode::LimitReached, Some(StopReason::RunsPerDay)));
-	in_a_day(refusal.problem.current.as_ref().and_then(|current| current["resets_at"].as_str()))?;
+	in_a_day(&refusal.problem)?;
 
 	// The owner cannot raise it. A shorter period does not help either.
 	let raise = async |runs, spend, period_seconds| {

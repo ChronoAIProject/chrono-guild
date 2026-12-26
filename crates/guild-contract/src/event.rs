@@ -86,6 +86,9 @@ pub struct WorkState {
 	/// What the creating agent's runtime set. Only that runtime sees it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub creator_ref: Option<String>,
+	/// True when the work is over, whatever `status` says.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub closed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -315,8 +318,8 @@ pub enum JsonMediaType {
 	Json,
 }
 
-/// What `current` holds when the code is `events_gone`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// The two positions in `conflict` when the code is `events_gone`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventsGone {
 	/// The earliest position from which every later event is still there, except old `run.progressed`.
 	pub oldest: Sequence,

@@ -13,7 +13,7 @@ use guild_client::{
 		common::{Sequence, Timestamp, WorkspaceLimits},
 		error::ErrorCode,
 		event::{Event, EventBody},
-		operation::EventQuery,
+		operation::{EventQuery, StreamQuery},
 		org::*,
 		runtime::*,
 		work::CreateWorkItem,
@@ -291,19 +291,19 @@ async fn a_person_follows_a_workspace_until_they_are_removed() -> Outcome {
 	let id = &office.workspace.id;
 	let bob = client(&guild.replicas[0].url, "dev-person-bob");
 	assert_eq!(
-		bob.stream_events(id, &EventQuery::default()).await.unwrap_err().code(),
+		bob.stream_events(id, &StreamQuery::default()).await.unwrap_err().code(),
 		Some(ErrorCode::NotFound),
 		"a stranger learns nothing"
 	);
 	let viewer = PutMember { display_name: "Bob".into(), role: Role::Viewer };
 	office.person.put_member(id, "bob", &viewer).await?;
-	let mut now = bob.stream_events(id, &EventQuery::default()).await?;
-	let all = EventQuery { after: Some(Default::default()), ..Default::default() };
+	let mut now = bob.stream_events(id, &StreamQuery::default()).await?;
+	let all = StreamQuery { after: Some(Default::default()), ..Default::default() };
 	let mut all = bob.stream_events(id, &all).await?;
 	let other = office.assign(0).await?;
 	let item = office.assign(0).await?;
 	let only =
-		EventQuery { after: Some(Default::default()), work_item_id: Some(item.id.clone()), ..Default::default() };
+		StreamQuery { after: Some(Default::default()), work_item_id: Some(item.id.clone()), ..Default::default() };
 	let mut only = bob.stream_events(id, &only).await?;
 
 	let end = newest(&guild).await?;
@@ -407,7 +407,7 @@ async fn replicas_that_write_at_once_give_every_stream_all_events_in_order() -> 
 	.await?;
 	let id = &office.workspace.id;
 	let open = async |replica: usize, after: u64| {
-		let query = EventQuery { after: Sequence::new(after), ..Default::default() };
+		let query = StreamQuery { after: Sequence::new(after), ..Default::default() };
 		Outcome::Ok((person(&guild, replica).stream_events(id, &query).await?, after))
 	};
 	let mut streams = vec![open(0, 0).await?, open(0, 0).await?, open(1, 0).await?, open(1, 0).await?];
@@ -447,7 +447,7 @@ async fn replicas_that_write_at_once_give_every_stream_all_events_in_order() -> 
 	guild.replicas[1].crash().await?;
 	guild.add().await?;
 	let last = newest(&guild).await?;
-	let query = EventQuery { after: Sequence::new(last - 10), ..Default::default() };
+	let query = StreamQuery { after: Sequence::new(last - 10), ..Default::default() };
 	let mut stream = person(&guild, 2).stream_events(id, &query).await?;
 	for n in 0..10 {
 		person(&guild, n % 2 * 2).create_work_item(id, &office.task(0), &random()).await?;
@@ -470,7 +470,7 @@ async fn reads_of_events(guild: &Guild) -> Outcome<i64> {
 async fn a_replica_does_not_read_what_it_has_just_stored() -> Outcome {
 	let guild = Guild::start(1).await?;
 	let office = open(&guild).await?;
-	let mut stream = person(&guild, 0).stream_events(&office.workspace.id, &EventQuery::default()).await?;
+	let mut stream = person(&guild, 0).stream_events(&office.workspace.id, &StreamQuery::default()).await?;
 	// It reads from the database once, and then it follows.
 	let first = office.assign(0).await?;
 	while next(&mut stream, 5).await?.ok_or("the stream closed")?.subject != first.id.to_string() {}
@@ -601,13 +601,13 @@ async fn a_stream_ends_with_the_token() -> Outcome {
 	let mut claims = NyxId::claims(Some("board"), "alice");
 	claims["exp"] = (jiff::Timestamp::now().as_second() + 4).into();
 	let short = client(&guild.replicas[0].url, &nyxid.sign(&claims));
-	let mut stream = short.stream_events(id, &EventQuery::default()).await?;
+	let mut stream = short.stream_events(id, &StreamQuery::default()).await?;
 	let started = Instant::now();
 	assert!(closes(&mut stream, 6).await?);
 	assert!(started.elapsed() > Duration::from_secs(2));
 
 	let token = nyxid.person("alice");
-	let mut stream = client(&guild.replicas[1].url, &token).stream_events(id, &EventQuery::default()).await?;
+	let mut stream = client(&guild.replicas[1].url, &token).stream_events(id, &StreamQuery::default()).await?;
 	office.assign(0).await?;
 	read_to(&mut stream, newest(&guild).await?).await?;
 	nyxid.revoke_token(&token);
@@ -705,7 +705,7 @@ async fn many_streams_on_one_replica() -> Outcome {
 		let reader = client(&guild.replicas[0].url, &format!("dev-person-viewer{n}"));
 		for _ in 0..STREAMS {
 			let (reader, id, latest, mut stopped) = (reader.clone(), id.clone(), latest.clone(), stopped.clone());
-			let mut stream = reader.stream_events(&id, &EventQuery::default()).await?;
+			let mut stream = reader.stream_events(&id, &StreamQuery::default()).await?;
 			readers.spawn(async move {
 				let (mut late, mut last) = (vec![], 0);
 				while last < *stopped.borrow_and_update() {

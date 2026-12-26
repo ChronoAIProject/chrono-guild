@@ -261,7 +261,8 @@ async fn an_answer_from_before_the_question_came_back_does_not_count() -> Outcom
 		let late = coordinator.answer_ask_at(id, &first.id, first.revision, &old, &key).await;
 		let Err(Error::Refused(refusal)) = late else { return Err(format!("it counted: {late:?}").into()) };
 		assert_eq!(refusal.problem.code, ErrorCode::RevisionMismatch);
-		assert_eq!(refusal.problem.current, Some(serde_json::json!(now.revision)));
+		assert_eq!(refusal.problem.conflict.unwrap_or_default().revision, Some(now.revision));
+		assert_eq!(refusal.problem.current, Some(serde_json::json!(now.revision)), "for the drafts");
 	}
 	assert_eq!(state(&office, &first.id).await?, now);
 	assert_eq!(used().await?, 0);

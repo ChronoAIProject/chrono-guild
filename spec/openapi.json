@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chrono Guild API",
-    "version": "1.0.0-draft.8",
+    "version": "1.0.0-draft.9",
     "description": "Coordinates work between AI agents and people. Generated from `crates/guild-contract`. Do not edit.",
     "license": {
       "name": "Apache-2.0",
@@ -826,7 +826,8 @@
             "in": "query",
             "schema": {
               "$ref": "#/components/schemas/UsageBy"
-            }
+            },
+            "required": true
           },
           {
             "name": "from",
@@ -834,6 +835,7 @@
             "schema": {
               "$ref": "#/components/schemas/Date"
             },
+            "required": true,
             "description": "The first day."
           },
           {
@@ -842,6 +844,7 @@
             "schema": {
               "$ref": "#/components/schemas/Date"
             },
+            "required": true,
             "description": "The last day, which counts too. At most 92 days in all."
           },
           {
@@ -6694,7 +6697,7 @@
           "Runs"
         ],
         "summary": "Stop until something happens",
-        "description": "If the wait is already over, the work item returns to the queue after 10 seconds. The run's holder, with the run's fence.",
+        "description": "If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -9716,7 +9719,7 @@
             "schema": {
               "$ref": "#/components/schemas/Sequence"
             },
-            "description": "Return events after this position. Defaults to the oldest event that is kept for a list and to now for a\nstream."
+            "description": "Return events after this position. Defaults to the oldest event that is kept."
           },
           {
             "name": "before",
@@ -9724,7 +9727,7 @@
             "schema": {
               "$ref": "#/components/schemas/Sequence"
             },
-            "description": "For the list only, with `order=newest`. Return events before this position. Defaults to the newest event."
+            "description": "With `order=newest`. Return events before this position. Defaults to the newest event."
           },
           {
             "name": "order",
@@ -9732,7 +9735,7 @@
             "schema": {
               "$ref": "#/components/schemas/EventOrder"
             },
-            "description": "For the list only. Defaults to `oldest`."
+            "description": "Defaults to `oldest`."
           },
           {
             "name": "work_item_id",
@@ -9804,10 +9807,9 @@
               "type": "integer",
               "format": "uint32",
               "minimum": 1,
-              "default": 50,
-              "maximum": 200
-            },
-            "description": "For the list only."
+              "maximum": 200,
+              "default": 50
+            }
           },
           {
             "name": "Acting-As",
@@ -9874,7 +9876,7 @@
           "Events"
         ],
         "summary": "Follow one workspace",
-        "description": "For user interfaces. The SSE `id` is the event's `sequence`. Reconnect with `Last-Event-ID`, or start with `after`. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "description": "For user interfaces. The SSE `id` is the event's `sequence`. Reconnect with `Last-Event-ID`, or start with `after`. All filters combine. Workspace viewers and above. A connected runtime sees what its scopes allow.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -9892,23 +9894,7 @@
             "schema": {
               "$ref": "#/components/schemas/Sequence"
             },
-            "description": "Return events after this position. Defaults to the oldest event that is kept for a list and to now for a\nstream."
-          },
-          {
-            "name": "before",
-            "in": "query",
-            "schema": {
-              "$ref": "#/components/schemas/Sequence"
-            },
-            "description": "For the list only, with `order=newest`. Return events before this position. Defaults to the newest event."
-          },
-          {
-            "name": "order",
-            "in": "query",
-            "schema": {
-              "$ref": "#/components/schemas/EventOrder"
-            },
-            "description": "For the list only. Defaults to `oldest`."
+            "description": "Start after this position. Defaults to now."
           },
           {
             "name": "work_item_id",
@@ -9972,18 +9958,6 @@
               ]
             },
             "description": "Only events of this type."
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 1,
-              "default": 50,
-              "maximum": 200
-            },
-            "description": "For the list only."
           },
           {
             "name": "Acting-As",
@@ -11108,8 +11082,16 @@
               "$ref": "#/components/schemas/FieldError"
             }
           },
-          "current": {
-            "description": "The state that caused a conflict."
+          "conflict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Conflict"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What stands in the way, for a program to act on."
           },
           "limit": {
             "anyOf": [
@@ -11183,6 +11165,336 @@
           "field",
           "message"
         ]
+      },
+      "Conflict": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `status` or `state` that does not allow this, in the words of that field. It is the one of what the path\nnames, or of something else that `detail` names, such as the parent. For a stream it is `replaced` when a\nnewer stream of the same runtime took its place, and `closed` when it ended for another reason."
+          },
+          "stopped": {
+            "type": "boolean",
+            "description": "True if a platform administrator stopped the workspace. The same request works after the stop."
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Revision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The revision that the resource has now."
+          },
+          "holds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Hold"
+            },
+            "description": "Why the work item is not on offer. Absent if nothing holds it."
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the limit in `limit` has room again. Absent if waiting alone never makes room."
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Answer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The answer that was accepted. Absent if the ask was withdrawn."
+          },
+          "oldest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The earliest position from which every later event is still there, except old `run.progressed`."
+          },
+          "newest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The position of the newest event. Go on from here after you have read the current state."
+          }
+        },
+        "description": "What Guild saw when it refused. Only the fields that fit the case are there."
+      },
+      "Revision": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 1,
+        "maximum": 9007199254740991,
+        "description": "Rises by one on every change to a resource. Sent back in `If-Match`."
+      },
+      "Hold": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "blocked",
+              "not_before"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "unrouted",
+            "description": "No assignee, or a department whose leader has not routed it."
+          },
+          {
+            "type": "string",
+            "const": "capacity",
+            "description": "The assignee or department is paused, switched off or at its concurrency limit. Or nobody in an open\ndepartment may do this work now, for example because it requires a value and all of them return text only."
+          },
+          {
+            "type": "string",
+            "const": "limit",
+            "description": "A period limit or the root's spend limit is used up. Ends when the period moves on or\nsomeone raises the limit."
+          },
+          {
+            "type": "string",
+            "const": "stopped",
+            "description": "A platform administrator stopped the workspace. Other reasons show again after that."
+          }
+        ],
+        "description": "Why a queued work item is not on offer. This list can grow in v1."
+      },
+      "Timestamp": {
+        "type": "string",
+        "format": "date-time",
+        "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
+      },
+      "Answer": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "question"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "review"
+              },
+              "verdict": {
+                "$ref": "#/components/schemas/Verdict"
+              },
+              "feedback": {
+                "type": "string",
+                "description": "Required for `request_changes`.",
+                "maxLength": 20000,
+                "default": ""
+              }
+            },
+            "required": [
+              "kind",
+              "verdict"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "routing"
+              },
+              "assignee": {
+                "$ref": "#/components/schemas/Assignee",
+                "description": "A department only for work that is in none yet."
+              },
+              "note": {
+                "type": "string",
+                "maxLength": 2000,
+                "default": ""
+              }
+            },
+            "required": [
+              "kind",
+              "assignee"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "decision"
+              },
+              "choice": {
+                "$ref": "#/components/schemas/Choice"
+              },
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Assignee"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Required for `reassign`."
+              },
+              "note": {
+                "type": "string",
+                "maxLength": 2000,
+                "default": ""
+              }
+            },
+            "required": [
+              "kind",
+              "choice"
+            ]
+          }
+        ],
+        "description": "The answer must have the same `kind` as the ask. This list can grow in v1."
+      },
+      "Verdict": {
+        "type": "string",
+        "enum": [
+          "approve",
+          "request_changes"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "Assignee": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "agent"
+              },
+              "id": {
+                "$ref": "#/components/schemas/AgentId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "member"
+              },
+              "id": {
+                "$ref": "#/components/schemas/MemberId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "department"
+              },
+              "id": {
+                "$ref": "#/components/schemas/DepartmentId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          }
+        ],
+        "description": "Who is responsible for a work item. This list is complete in v1.",
+        "x-complete": true
+      },
+      "AgentId": {
+        "type": "string",
+        "description": "Identifies an agent registered in one workspace.",
+        "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "MemberId": {
+        "type": "string",
+        "description": "Identifies a person's membership of one workspace.",
+        "pattern": "^mem_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "DepartmentId": {
+        "type": "string",
+        "description": "Identifies a department.",
+        "pattern": "^dep_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "Choice": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "cancel"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "continue",
+            "description": "Go on past this stop once. For a period limit, it applies to this work item only. For a failed\nblocker, it removes that blocker."
+          },
+          {
+            "type": "string",
+            "const": "reassign",
+            "description": "Give it to `assignee` and go on."
+          },
+          {
+            "type": "string",
+            "const": "accept",
+            "description": "Complete it with the last submitted result."
+          }
+        ],
+        "description": "This list can grow in v1."
+      },
+      "Sequence": {
+        "type": "string",
+        "pattern": "^[0-9]{19}$",
+        "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
       },
       "StopReason": {
         "oneOf": [
@@ -11371,11 +11683,6 @@
         "type": "string",
         "description": "Identifies a workspace.",
         "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
-      },
-      "MemberId": {
-        "type": "string",
-        "description": "Identifies a person's membership of one workspace.",
-        "pattern": "^mem_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "Role": {
         "oneOf": [
@@ -11799,16 +12106,6 @@
         "description": "Identifies something put to one agent or person that needs one answer.",
         "pattern": "^ask_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
-      "Timestamp": {
-        "type": "string",
-        "format": "date-time",
-        "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
-      },
-      "Sequence": {
-        "type": "string",
-        "pattern": "^[0-9]{19}$",
-        "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
-      },
       "UpdateInboxEntry": {
         "type": "object",
         "additionalProperties": false,
@@ -11910,18 +12207,6 @@
           "created_at",
           "updated_at"
         ]
-      },
-      "Revision": {
-        "type": "integer",
-        "format": "uint64",
-        "minimum": 1,
-        "maximum": 9007199254740991,
-        "description": "Rises by one on every change to a resource. Sent back in `If-Match`."
-      },
-      "AgentId": {
-        "type": "string",
-        "description": "Identifies an agent registered in one workspace.",
-        "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "WorkspaceLimits": {
         "type": "object",
@@ -12427,11 +12712,6 @@
           "active",
           "created_at"
         ]
-      },
-      "DepartmentId": {
-        "type": "string",
-        "description": "Identifies a department.",
-        "pattern": "^dep_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "PeriodUse": {
         "type": "object",
@@ -15636,7 +15916,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "When the work ended. Set exactly while it is over, whatever `status` says. Only failed work can start again,\nand then it is absent."
           }
         },
         "required": [
@@ -15725,38 +16006,6 @@
           }
         ],
         "description": "What an expected value is in JSON. This list can grow in v1."
-      },
-      "Hold": {
-        "oneOf": [
-          {
-            "type": "string",
-            "enum": [
-              "blocked",
-              "not_before"
-            ]
-          },
-          {
-            "type": "string",
-            "const": "unrouted",
-            "description": "No assignee, or a department whose leader has not routed it."
-          },
-          {
-            "type": "string",
-            "const": "capacity",
-            "description": "The assignee or department is paused, switched off or at its concurrency limit. Or nobody in an open\ndepartment may do this work now, for example because it requires a value and all of them return text only."
-          },
-          {
-            "type": "string",
-            "const": "limit",
-            "description": "A period limit or the root's spend limit is used up. Ends when the period moves on or\nsomeone raises the limit."
-          },
-          {
-            "type": "string",
-            "const": "stopped",
-            "description": "A platform administrator stopped the workspace. Other reasons show again after that."
-          }
-        ],
-        "description": "Why a queued work item is not on offer. This list can grow in v1."
       },
       "WaitFor": {
         "oneOf": [
@@ -15870,60 +16119,6 @@
         ],
         "x-complete": true,
         "description": "This list is complete in v1."
-      },
-      "Assignee": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "const": "agent"
-              },
-              "id": {
-                "$ref": "#/components/schemas/AgentId"
-              }
-            },
-            "required": [
-              "type",
-              "id"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "const": "member"
-              },
-              "id": {
-                "$ref": "#/components/schemas/MemberId"
-              }
-            },
-            "required": [
-              "type",
-              "id"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "const": "department"
-              },
-              "id": {
-                "$ref": "#/components/schemas/DepartmentId"
-              }
-            },
-            "required": [
-              "type",
-              "id"
-            ]
-          }
-        ],
-        "description": "Who is responsible for a work item. This list is complete in v1.",
-        "x-complete": true
       },
       "ReviewPolicy": {
         "oneOf": [
@@ -17493,32 +17688,6 @@
         ],
         "description": "This list can grow in v1."
       },
-      "Choice": {
-        "oneOf": [
-          {
-            "type": "string",
-            "enum": [
-              "cancel"
-            ]
-          },
-          {
-            "type": "string",
-            "const": "continue",
-            "description": "Go on past this stop once. For a period limit, it applies to this work item only. For a failed\nblocker, it removes that blocker."
-          },
-          {
-            "type": "string",
-            "const": "reassign",
-            "description": "Give it to `assignee` and go on."
-          },
-          {
-            "type": "string",
-            "const": "accept",
-            "description": "Complete it with the last submitted result."
-          }
-        ],
-        "description": "This list can grow in v1."
-      },
       "AskState": {
         "oneOf": [
           {
@@ -17533,113 +17702,6 @@
             "const": "canceled",
             "description": "The work item closed, or whoever asked withdrew it."
           }
-        ],
-        "description": "This list can grow in v1."
-      },
-      "Answer": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "question"
-              },
-              "text": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 20000
-              }
-            },
-            "required": [
-              "kind",
-              "text"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "review"
-              },
-              "verdict": {
-                "$ref": "#/components/schemas/Verdict"
-              },
-              "feedback": {
-                "type": "string",
-                "description": "Required for `request_changes`.",
-                "maxLength": 20000,
-                "default": ""
-              }
-            },
-            "required": [
-              "kind",
-              "verdict"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "routing"
-              },
-              "assignee": {
-                "$ref": "#/components/schemas/Assignee",
-                "description": "A department only for work that is in none yet."
-              },
-              "note": {
-                "type": "string",
-                "maxLength": 2000,
-                "default": ""
-              }
-            },
-            "required": [
-              "kind",
-              "assignee"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "decision"
-              },
-              "choice": {
-                "$ref": "#/components/schemas/Choice"
-              },
-              "assignee": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/Assignee"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Required for `reassign`."
-              },
-              "note": {
-                "type": "string",
-                "maxLength": 2000,
-                "default": ""
-              }
-            },
-            "required": [
-              "kind",
-              "choice"
-            ]
-          }
-        ],
-        "description": "The answer must have the same `kind` as the ask. This list can grow in v1."
-      },
-      "Verdict": {
-        "type": "string",
-        "enum": [
-          "approve",
-          "request_changes"
         ],
         "description": "This list can grow in v1."
       },
@@ -21342,6 +21404,10 @@
               "null"
             ],
             "description": "What the creating agent's runtime set. Only that runtime sees it."
+          },
+          "closed": {
+            "type": "boolean",
+            "description": "True when the work is over, whatever `status` says."
           }
         },
         "required": [

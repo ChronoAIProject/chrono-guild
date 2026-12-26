@@ -98,7 +98,7 @@ impl Cx<'_> {
 			code: ErrorCode::InvalidRequest,
 			detail: format!("{}. The run goes on", named.join(", ")),
 			errors,
-			current: None,
+			conflict: None,
 			limit: None,
 			run_ended: false,
 		})))

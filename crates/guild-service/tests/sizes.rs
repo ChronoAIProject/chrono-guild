@@ -208,15 +208,15 @@ async fn a_caller_has_so_many_streams_open() -> Outcome {
 	let id = &office.workspace.id;
 	let mut open = vec![];
 	for _ in 0..100 {
-		open.push(office.person.stream_events(id, &EventQuery::default()).await?);
+		open.push(office.person.stream_events(id, &StreamQuery::default()).await?);
 	}
-	let Err(Error::Refused(refusal)) = office.person.stream_events(id, &EventQuery::default()).await else {
+	let Err(Error::Refused(refusal)) = office.person.stream_events(id, &StreamQuery::default()).await else {
 		return Err("a caller has more than 100 streams".into());
 	};
 	assert_eq!((refusal.problem.code, refusal.problem.limit), (ErrorCode::RateLimited, Some(StopReason::OpenStreams)));
-	office.worker(0).stream_events(id, &EventQuery::default()).await?;
+	office.worker(0).stream_events(id, &StreamQuery::default()).await?;
 	open.pop();
-	until("there is room again", 20, async || Ok(office.person.stream_events(id, &EventQuery::default()).await.ok()))
+	until("there is room again", 20, async || Ok(office.person.stream_events(id, &StreamQuery::default()).await.ok()))
 		.await?;
 	guild.clean().await
 }
@@ -231,9 +231,9 @@ async fn a_replica_has_so_many_streams_open() -> Outcome {
 	let (id, person) = (&office.workspace.id, &office.person);
 	let mut open = vec![];
 	for _ in 0..18 {
-		open.push(person.stream_events(id, &EventQuery::default()).await?);
+		open.push(person.stream_events(id, &StreamQuery::default()).await?);
 	}
-	let Err(error) = person.stream_events(id, &EventQuery::default()).await else {
+	let Err(error) = person.stream_events(id, &StreamQuery::default()).await else {
 		return Err("a page has one of the last places".into());
 	};
 	assert_eq!(error.code(), Some(ErrorCode::Unavailable));
@@ -252,7 +252,7 @@ async fn a_replica_has_so_many_streams_open() -> Outcome {
 	}
 	person.list_work_items(id, &WorkItemQuery::default()).await?;
 	open.truncate(15);
-	until("there is room again", 20, async || Ok(person.stream_events(id, &EventQuery::default()).await.ok())).await?;
+	until("there is room again", 20, async || Ok(person.stream_events(id, &StreamQuery::default()).await.ok())).await?;
 	// The server frees a place only after it has noticed that the caller is gone, also that of the stream just now.
 	until("it looks who asks", 20, async || Ok((unknown().await?.status() == 401).then_some(()))).await?;
 	guild.clean().await

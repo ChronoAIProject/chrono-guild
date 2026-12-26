@@ -157,7 +157,7 @@ pub async fn resume_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	let note = Some(wanted.note).filter(|note| !note.is_empty());
 	let not_paused = |doc: &ItemDoc| {
-		refuse(ErrorCode::InvalidState, "It does not wait for an authorization or a time.").current(doc.item.status)
+		refuse(ErrorCode::InvalidState, "It does not wait for an authorization or a time.").is(doc.item.status)
 	};
 	let later = || refuse(ErrorCode::StaleFence, "Another run has the work item, or paused since.");
 	match (doc.item.status, &wanted.run_id) {

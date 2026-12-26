@@ -22,7 +22,7 @@ use guild_client::{
 		ids::{AgentId, AskId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
 		inbox::{InboxQuery, InboxReason, InboxState},
 		lifecycle::{Cause, Status},
-		operation::{EventOrder, EventQuery},
+		operation::{EventOrder, EventQuery, StreamQuery},
 		org::*,
 		request::Received,
 		runtime::*,
@@ -37,7 +37,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use crate::kit::{Kit, Office, Skipped, agent_named, client, key, refused, task};
+use crate::kit::{Kit, Office, Skipped, agent_named, client, conflict, is, key, refused, task};
 
 type Outcome = anyhow::Result<()>;
 type Check = Box<dyn Fn(Arc<Kit>) -> Pin<Box<dyn Future<Output = Outcome> + Send>>>;
@@ -644,6 +644,7 @@ async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
 	ensure!(done.status == Status::Completed, "the work item is {:?}", done.status);
 	ensure!(done.usage == usage.into(), "a repeated usage report was added up: {:?}", done.usage);
 	let event = desk.event("the completion", item.id.as_str(), 15, moved(Status::Completed)).await?;
+	ensure!(event.work_item.closed, "the event of the end does not say that the work is over");
 	ensure!(event.cause == Cause::Submit, "the cause is {:?}", event.cause);
 
 	let person = office.person();
@@ -969,6 +970,7 @@ async fn a_limit_asks_a_person(kit: Arc<Kit>) -> Outcome {
 	let failure = Failure { code: "no_network".into(), message: "The network is down".into() };
 	worker.fail_run(&held, &Fail { failure, retryable: true, usage: None }, &key()).await?;
 	let event = desk.event("the stop", item.id.as_str(), 15, moved(Status::Waiting)).await?;
+	ensure!(!event.work_item.closed, "work that waits for a decision counts as over");
 	ensure!(event.waiting_for == Some(WaitKind::Decision), "it waits for {:?}", event.waiting_for);
 	ensure!(event.cause == Cause::LimitReached, "the cause is {:?}", event.cause);
 
@@ -982,7 +984,9 @@ async fn a_limit_asks_a_person(kit: Arc<Kit>) -> Outcome {
 	let answer = AnswerAsk { answer, usage: None };
 	refused("the agent deciding for itself", worker.answer_ask(id, &ask_id, &answer, &key()).await, E::Forbidden)?;
 	office.person().answer_ask(id, &ask_id, &answer, &key()).await?;
-	refused("a second answer", office.person().answer_ask(id, &ask_id, &answer, &key()).await, E::AlreadyAnswered)?;
+	let again = office.person().answer_ask(id, &ask_id, &answer, &key()).await;
+	let accepted = conflict("a second answer", again, E::AlreadyAnswered)?.answer;
+	ensure!(accepted == Some(answer.answer), "the refusal names the answer {accepted:?}");
 	desk.offer(&item, 2, 15).await
 }
 
@@ -1037,7 +1041,7 @@ async fn another_tenant_learns_nothing(kit: Arc<Kit>) -> Outcome {
 			not_found("getWorkItem", stranger.get_work_item(id, item.id.as_str()).await.map(drop))?;
 			let events = &EventQuery::default();
 			not_found("listEvents", stranger.list_events(id, events).await.map(drop))?;
-			not_found("streamEvents", stranger.stream_events(id, events).await.map(drop))?;
+			not_found("streamEvents", stranger.stream_events(id, &StreamQuery::default()).await.map(drop))?;
 			not_found("listRuns", stranger.list_runs(id, &item.id, page).await.map(drop))?;
 			not_found("listArtifacts", stranger.list_artifacts(id, &item.id, page).await.map(drop))?;
 			not_found("getRun", stranger.get_run(id, &held.run_id).await.map(drop))?;
@@ -1151,10 +1155,10 @@ async fn events_over_a_stream(kit: Arc<Kit>) -> Outcome {
 		ensure!(event.sequence > through, "the older stream repeats {event:?}");
 	}
 	let late = client.acknowledge_events(runtime, &done(&first)?).await;
-	refused("an acknowledgement from the closed stream", late, E::InvalidState)?;
+	is("an acknowledgement from the older stream", late, E::InvalidState, "replaced")?;
 	let confirm =
 		async |stream: &Events| client.confirm_stream(runtime, stream.stream_id().expect("it was just sent")).await;
-	refused("a confirmation of the closed stream", confirm(&first).await, E::InvalidState)?;
+	is("a confirmation of the older stream", confirm(&first).await, E::InvalidState, "replaced")?;
 	confirm(&second).await?;
 	ensure!(read_to_offer(&mut second, &item).await? == events, "the new stream differs from the first");
 	let connection = client.acknowledge_events(runtime, &done(&second)?).await?;
@@ -1168,7 +1172,7 @@ async fn events_over_a_stream(kit: Arc<Kit>) -> Outcome {
 	let back = SeekConnection { acknowledged: Sequence::default() };
 	client.seek_connection(id, runtime, &back, &key()).await?;
 	let late = client.acknowledge_events(runtime, &done(&third)?).await;
-	refused("an acknowledgement after a replay began", late, E::InvalidState)?;
+	is("an acknowledgement after a replay began", late, E::InvalidState, "closed")?;
 	let mut replay = client.stream_runtime_events(runtime).await?;
 	let again = read_to_offer(&mut replay, &item).await?;
 	ensure!(again.ends_with(&[events, news].concat()), "the replay differs from what came before");
@@ -1213,7 +1217,7 @@ async fn an_agent_is_seen_once_its_runtime_listens(kit: Arc<Kit>) -> Outcome {
 async fn a_person_follows_a_workspace(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let (person, id) = (office.person(), &office.workspace.id);
-	let start = EventQuery { after: Some(Sequence::default()), ..Default::default() };
+	let start = StreamQuery { after: Some(Sequence::default()), ..Default::default() };
 	let mut stream = person.stream_events(id, &start).await?;
 	let item = office.assign(&office.task()).await?;
 	let streamed = read_to_offer(&mut stream, &item).await?;
@@ -1228,7 +1232,7 @@ async fn a_person_follows_a_workspace(kit: Arc<Kit>) -> Outcome {
 	}
 	ensure!(listed.starts_with(&streamed), "the list and the stream differ");
 	let after = Some(streamed[1].sequence);
-	let mut resumed = person.stream_events(id, &EventQuery { after, ..Default::default() }).await?;
+	let mut resumed = person.stream_events(id, &StreamQuery { after, ..Default::default() }).await?;
 	ensure!(read_to_offer(&mut resumed, &item).await? == streamed[2..], "`after` does not go on where it says");
 
 	let other = office.assign(&office.task()).await?;
@@ -1550,7 +1554,7 @@ async fn comments_and_artifacts(kit: Arc<Kit>) -> Outcome {
 	refused("a password", holding.create_artifact(id, &item.id, &password, &key()).await, E::InvalidRequest)?;
 	refused("no run", worker.create_artifact(id, &item.id, &good, &key()).await, E::PreconditionRequired)?;
 	worker.submit_run(&held, &submit("Done"), &key()).await?;
-	refused("after the end", person.create_artifact(id, &item.id, &good, &key()).await, E::InvalidState)?;
+	is("after the end", person.create_artifact(id, &item.id, &good, &key()).await, E::InvalidState, "completed")?;
 	person.create_comment(id, &item.id, &say("Thanks", None), &key()).await?;
 	Ok(())
 }
@@ -2085,7 +2089,8 @@ async fn a_workspace_changes(kit: Arc<Kit>) -> Outcome {
 	let briefing = office.worker().claim_work_item(id, &first.id, &claim(), &key()).await?;
 	office.worker().release_run(&Held::from(&briefing), &release(None), &key()).await?;
 	let over = office.worker().claim_work_item(id, &second.id, &claim(), &key()).await;
-	refused("a claim over the limit", over, E::NotClaimable)?;
+	let conflict = conflict("a claim over the limit", over, E::NotClaimable)?;
+	ensure!(conflict.holds == [Hold::Limit], "a claim over the limit is refused with {conflict:?}");
 	let use_now = person.get_period_use(id, &PeriodUseQuery::default()).await?;
 	let runs = use_now.limits.iter().find(|limit| limit.reason == StopReason::RunsPerPeriod);
 	let runs = runs.context("the limit on runs is missing")?;
@@ -2574,7 +2579,9 @@ async fn a_stopped_workspace_stands_still(kit: Arc<Kit>) -> Outcome {
 	ensure!(listed().await?.as_ref() == Some(&stopped), "the list of stopped workspaces misses it");
 	let seen = person.get_workspace(id).await?.stopped;
 	ensure!(seen.as_ref() == Some(&stopped.stopped), "a member reads {seen:?}");
-	refused("new work during the stop", person.create_work_item(id, &office.task(), &key()).await, E::InvalidState)?;
+	let (new, same) = (office.task(), key());
+	let late = conflict("new work during the stop", person.create_work_item(id, &new, &same).await, E::InvalidState)?;
+	ensure!(late.stopped, "new work during the stop is refused with {late:?}");
 	office.worker().submit_run(&held, &submit("Done"), &key()).await?;
 	let status = person.get_work_item(id, item.id.as_str()).await?.status;
 	ensure!(status == Status::Completed, "what a run submits during the stop counts, and the item is {status:?}");
@@ -2585,6 +2592,7 @@ async fn a_stopped_workspace_stands_still(kit: Arc<Kit>) -> Outcome {
 	}
 	ensure!(listed().await?.is_none(), "it is still listed after the end of the stop");
 	ensure!(person.get_workspace(id).await?.stopped.is_none(), "a member still sees the stop");
+	person.create_work_item(id, &new, &same).await.context("the same request after the stop")?;
 	office.start(&office.task()).await?;
 	Ok(())
 }

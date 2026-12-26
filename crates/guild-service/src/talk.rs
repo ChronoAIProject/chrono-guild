@@ -124,7 +124,7 @@ pub async fn create_artifact(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Who::Runtime(_) => return Err(forbidden("A runtime adds artifacts for one of its agents.")),
 	};
 	if doc.item.status.is_terminal() {
-		return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").current(doc.item.status));
+		return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").is(doc.item.status));
 	}
 	clean_address("/uri", &wanted.uri)?;
 	let artifact = cx.add_artifact(&doc, run_id, who.actor(), wanted).await?;

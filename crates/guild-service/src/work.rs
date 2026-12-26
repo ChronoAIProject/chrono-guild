@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use guild_contract::{
 	ask::*,
 	common::*,
-	error::ErrorCode,
+	error::{Conflict, ErrorCode},
 	event::*,
 	ids::*,
 	lifecycle::{Cause, Status},
@@ -180,6 +180,7 @@ impl Cx<'_> {
 			originator: item.originator.clone(),
 			priority: item.priority,
 			creator_ref: None,
+			closed: item.status.is_terminal(),
 		}
 	}
 
@@ -1165,7 +1166,7 @@ fn next_step(item: &WorkItem, cause: Cause) -> Result<Work, Fault> {
 	});
 	next.ok_or_else(|| {
 		let detail = format!("A work item that is `{}` cannot do this.", word(from));
-		refuse(ErrorCode::InvalidState, detail).current(from)
+		refuse(ErrorCode::InvalidState, detail).is(from)
 	})
 }
 
@@ -1189,7 +1190,7 @@ pub fn open_decision(item: &WorkItem) -> Option<&AskId> {
 }
 
 fn stale(run: &Run) -> Fault {
-	refuse(ErrorCode::StaleFence, format!("The run is `{}`.", word(run.state))).current(run.state)
+	refuse(ErrorCode::StaleFence, format!("The run is `{}`.", word(run.state))).is(run.state)
 }
 
 /// For an event, which is stored with the spend. `Sight` takes it out for those who may not see it.
@@ -1341,7 +1342,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.check_people(&who, &originator, &wanted).await?;
 	if let Some(parent) = &parent {
 		if parent.item.status.is_terminal() {
-			return Err(refuse(ErrorCode::InvalidState, "The parent is closed.").current(parent.item.status));
+			return Err(refuse(ErrorCode::InvalidState, "The parent is closed.").is(parent.item.status));
 		}
 		if let Some(reason) = over_tree_limit(cx, parent).await? {
 			let mut refusal = at_limit("The work tree is at a limit.", reason);
@@ -1394,7 +1395,7 @@ pub fn at_limit(detail: &str, limit: StopReason) -> Box<Refusal> {
 		code: ErrorCode::LimitReached,
 		detail: detail.to_owned(),
 		errors: vec![],
-		current: None,
+		conflict: None,
 		limit: Some(limit),
 		run_ended: false,
 	})
@@ -1720,6 +1721,10 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Reply::json(200, &answered)
 }
 
+fn not_on_offer(item: &WorkItem) -> Conflict {
+	Conflict { status: Some(word(item.status)), holds: item.holds.clone(), ..Default::default() }
+}
+
 pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: Claim = cx.body()?;
@@ -1736,7 +1741,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	if !guild_rules::may_claim(doc.item.status == Status::Queued, doc.candidates.contains(&party)) {
 		let refusal = refuse(ErrorCode::NotClaimable, "This work item is not on offer to you.");
-		return Err(refusal.current(serde_json::json!({ "status": doc.item.status, "holds": doc.item.holds })));
+		return Err(refusal.conflict(not_on_offer(&doc.item)));
 	}
 	if let Some(used) = cx.used_up(Some(&doc)).await? {
 		// The sweep has not held it yet. This stores the hold.
@@ -1747,9 +1752,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			code: ErrorCode::NotClaimable,
 			detail: "No more runs can start in this period.".into(),
 			errors: vec![],
-			current: Some(serde_json::json!({
-				"status": item.status, "holds": item.holds, "resets_at": used.resets_at(),
-			})),
+			conflict: Some(Conflict { resets_at: used.resets_at(), ..not_on_offer(&item) }),
 			limit: Some(used.reason),
 			run_ended: false,
 		};

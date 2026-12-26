@@ -149,7 +149,7 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(forbidden("Only the originator, the leader or an admin may restart the work."));
 	}
 	if doc.item.status.is_terminal() {
-		return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").current(doc.item.status));
+		return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").is(doc.item.status));
 	}
 	let to = match wanted.to {
 		Recipient::Requester => Some(cx.requester(&doc).await?),

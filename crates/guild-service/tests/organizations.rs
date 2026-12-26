@@ -10,7 +10,7 @@ use std::{
 use guild_client::{
 	Client,
 	contract::{
-		ask::StopReason, common::*, erasure::*, error::ErrorCode, ids::*, inbox::InboxQuery, operation::EventQuery,
+		ask::StopReason, common::*, erasure::*, error::ErrorCode, ids::*, inbox::InboxQuery, operation::StreamQuery,
 		org::*, runtime::*, work::*,
 	},
 };
@@ -316,7 +316,7 @@ async fn open_streams_follow_the_role() -> Outcome {
 	let id = &setup.workspace.id;
 	let [ann, bob] = ["ann", "bob"].map(|name| setup.person(name));
 	let (robot, runtime, agent) = setup.robot().await?;
-	let mut watching = bob.stream_events(id, &EventQuery::default()).await?;
+	let mut watching = bob.stream_events(id, &StreamQuery::default()).await?;
 	let mut working = robot.stream_runtime_events(&runtime.id).await?;
 	let to_agent = task(Some(Assignee::Agent(agent.id.clone())));
 	let seen = ann.create_work_item(id, &to_agent, &random()).await?;
@@ -357,7 +357,7 @@ async fn silence_of_nyxid_lets_nobody_in_and_takes_nothing_away() -> Outcome {
 	let id = setup.workspace.id.clone();
 	let [ann, bob, eve] = ["ann", "bob", "eve"].map(|name| setup.person(name));
 	let own = eve.create_workspace(&wanted(Owner::Person("eve".into())), &random()).await?;
-	let mut watching = bob.stream_events(&id, &EventQuery::default()).await?;
+	let mut watching = bob.stream_events(&id, &StreamQuery::default()).await?;
 	bob.get_workspace(&id).await?;
 	setup.nyxid.silence_organizations(true);
 	// What it said a moment ago still counts for reading, but nobody gets new rights on it.

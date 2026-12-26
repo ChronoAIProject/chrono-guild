@@ -7,8 +7,17 @@ use std::collections::BTreeMap;
 use guild_client::{
 	Client, Error, Heard, Held,
 	contract::{
-		ask::*, common::*, error::ErrorCode, event::EventBody, ids::*, operation::EventQuery, org::*,
-		request::Received, runtime::*, usage::*, work::*,
+		ask::*,
+		common::*,
+		error::ErrorCode,
+		event::EventBody,
+		ids::*,
+		operation::{EventQuery, StreamQuery},
+		org::*,
+		request::Received,
+		runtime::*,
+		usage::*,
+		work::*,
 	},
 };
 use mongodb::bson::{Document, doc};
@@ -235,7 +244,7 @@ async fn told(place: &Place, who: &Client) -> Outcome<Vec<(usize, Option<u64>)>>
 	let count = slice.items.len();
 	let listed: Vec<_> = slice.items.into_iter().filter_map(|event| spend(event.body)).collect();
 	let mut stream =
-		who.stream_events(id, &EventQuery { after: Some(Default::default()), ..Default::default() }).await?;
+		who.stream_events(id, &StreamQuery { after: Some(Default::default()), ..Default::default() }).await?;
 	let mut streamed = vec![];
 	let mut heard = 0;
 	while heard < count {

@@ -23,7 +23,7 @@ use guild_contract::{
 		StreamId, TriggerId, WorkItemId, WorkspaceId,
 	},
 	inbox::{AuditRecord, InboxEntry, InboxQuery, InboxState, Me, Readiness, UpdateInboxEntry},
-	operation::{EventQuery, Method, OPERATIONS},
+	operation::{EventQuery, Method, OPERATIONS, StreamQuery},
 	org::{
 		CreateDepartment, CreateInvitation, CreateProject, CreateWorkspace, Department, FindWorkspaces,
 		FoundWorkspaces, Invitation, InvitationPreview, InvitationToken, Member, MyWorkspaces, NewInvitation,
@@ -88,7 +88,10 @@ impl Error {
 	pub fn events_gone(&self) -> Option<EventsGone> {
 		match self {
 			Self::Refused(refusal) if refusal.problem.code == ErrorCode::EventsGone => {
-				serde_json::from_value(refusal.problem.current.clone()?).ok()
+				let Problem { conflict, current, .. } = &refusal.problem;
+				// A Guild before `1.0.0-draft.9` has only `current`.
+				let Some(conflict) = conflict else { return serde_json::from_value(current.clone()?).ok() };
+				Some(EventsGone { oldest: conflict.oldest?, newest: conflict.newest? })
 			}
 			_ => None,
 		}
@@ -565,8 +568,8 @@ impl Client {
 	/// Follows one workspace, for a user interface. To go on after a break, set `after` to the `sequence`
 	/// of the last event. If later events are deleted, it goes on from the newest one, and the first thing
 	/// you hear is [`Heard::ReadAgain`].
-	pub async fn stream_events(&self, id: &WorkspaceId, query: &EventQuery) -> Reply<Events> {
-		let open = async |query: &EventQuery| {
+	pub async fn stream_events(&self, id: &WorkspaceId, query: &StreamQuery) -> Reply<Events> {
+		let open = async |query: &StreamQuery| {
 			self.call("streamEvents", &[id.as_str()]).query(query).stream().await.map(Events::new)
 		};
 		let refused = match open(query).await {
@@ -574,7 +577,7 @@ impl Client {
 			opened => return opened,
 		};
 		let Some(gone) = refused.events_gone() else { return Err(refused) };
-		let events = open(&EventQuery { after: Some(gone.newest), ..query.clone() }).await?;
+		let events = open(&StreamQuery { after: Some(gone.newest), ..query.clone() }).await?;
 		Ok(events.read_again(gone.newest))
 	}
 

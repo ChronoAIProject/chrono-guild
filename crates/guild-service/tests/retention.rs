@@ -14,7 +14,7 @@ use guild_client::{
 		error::ErrorCode,
 		event::{EventBody, EventsGone},
 		inbox::*,
-		operation::EventQuery,
+		operation::{EventQuery, StreamQuery},
 		runtime::*,
 		work::Heartbeat,
 	},
@@ -72,6 +72,10 @@ fn after(position: u64) -> EventQuery {
 	EventQuery { after: Some(at(position)), ..Default::default() }
 }
 
+fn onwards(position: u64) -> StreamQuery {
+	StreamQuery { after: Some(at(position)), ..Default::default() }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reader_of_deleted_events_is_told_to_read_again() -> Outcome {
 	let mut guild = Guild::start(1).await?;
@@ -104,11 +108,11 @@ async fn a_reader_of_deleted_events_is_told_to_read_again() -> Outcome {
 	assert_eq!(alice.list_events(id, &after(last)).await?.items, []);
 
 	// The client goes on by itself, and says first that something is missing.
-	let mut stream = alice.stream_events(id, &after(100)).await?;
+	let mut stream = alice.stream_events(id, &onwards(100)).await?;
 	assert_eq!(stream.next().await?, Some(Heard::ReadAgain { from: at(last) }));
 	open_again(&office, &alice).assign(0).await?;
 	assert_eq!(next(&mut stream, 10).await?.ok_or("closed")?.sequence, at(last + 1));
-	let mut stream = alice.stream_events(id, &after(210)).await?;
+	let mut stream = alice.stream_events(id, &onwards(210)).await?;
 	assert_eq!(next(&mut stream, 10).await?.ok_or("closed")?.sequence, at(211));
 	// Not every client is this one.
 	let raw = reqwest::Client::new().get(format!("{}/v1/workspaces/{id}/events/stream", guild.replicas[0].url));
@@ -207,7 +211,7 @@ async fn old_progress_goes_first_and_leaves_no_doubt_about_the_rest() -> Outcome
 	let alice = client(&guild.replicas[0].url, "dev-person-alice");
 	let listed = alice.list_events(id, &after(old - 1)).await?;
 	assert_eq!((listed.items[0].sequence, listed.through), (at(old + 1), at(last)));
-	let mut stream = alice.stream_events(id, &after(old - 1)).await?;
+	let mut stream = alice.stream_events(id, &onwards(old - 1)).await?;
 	assert_eq!(next(&mut stream, 10).await?.ok_or("closed")?.sequence, at(old + 1));
 	skip_to(&open_again(&office, &alice), last).await?;
 	restart(&mut guild).await?;

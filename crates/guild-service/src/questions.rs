@@ -117,7 +117,7 @@ impl Cx<'_> {
 		}
 		if doc.ask.state != AskState::Open {
 			let why = "Only an open question can be withdrawn.";
-			return Err(refuse(ErrorCode::InvalidState, why).current(doc.ask.state));
+			return Err(refuse(ErrorCode::InvalidState, why).is(doc.ask.state));
 		}
 		self.cancel(None, &mut doc).await?;
 		Reply::json(200, &doc.ask)
@@ -183,8 +183,7 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	let starts_agent = matches!(to, Party::Agent(_));
 	if starts_agent && let Some(used) = cx.used_up(None).await? {
-		let refusal = Fault::Refused(at_limit("No more agents can start in this period.", used.reason));
-		return Err(refusal.current(serde_json::json!({ "resets_at": used.resets_at() })));
+		return Err(used.refusal("No more agents can start in this period."));
 	}
 	let ask = Ask {
 		id: cx.id(),

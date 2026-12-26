@@ -112,7 +112,7 @@ impl Cx<'_> {
 
 	pub fn open_workspace(&self) -> Result<(), Fault> {
 		if self.workspace().workspace.state == Lifecycle::Archived {
-			return Err(refuse(ErrorCode::InvalidState, "The workspace is archived."));
+			return Err(refuse(ErrorCode::InvalidState, "The workspace is archived.").is(Lifecycle::Archived));
 		}
 		Ok(())
 	}
@@ -341,7 +341,7 @@ impl Cx<'_> {
 
 pub fn frozen(state: Lifecycle, wanted: Option<Lifecycle>, what: &str) -> Result<(), Fault> {
 	if state == Lifecycle::Archived && wanted != Some(Lifecycle::Active) {
-		return Err(refuse(ErrorCode::InvalidState, format!("The {what} is archived.")).current(state));
+		return Err(refuse(ErrorCode::InvalidState, format!("The {what} is archived.")).is(state));
 	}
 	Ok(())
 }

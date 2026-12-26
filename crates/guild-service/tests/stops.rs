@@ -16,7 +16,7 @@ use guild_client::{
 	contract::{
 		ask::*,
 		common::*,
-		error::ErrorCode,
+		error::{Conflict, ErrorCode},
 		event::*,
 		ids::*,
 		inbox::*,
@@ -55,11 +55,9 @@ fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
 fn held_back<T: std::fmt::Debug>(outcome: Result<T, Error>) {
 	let Err(Error::Refused(refusal)) = outcome else { panic!("the stop let it through: {outcome:?}") };
 	let problem = &refusal.problem;
-	assert_eq!(
-		(problem.code, problem.current.as_ref()),
-		(ErrorCode::InvalidState, Some(&"stopped".into())),
-		"{problem:?}"
-	);
+	assert_eq!(problem.code, ErrorCode::InvalidState, "{problem:?}");
+	assert_eq!(problem.conflict, Some(Conflict { stopped: true, ..Default::default() }));
+	assert_eq!(problem.current, Some("stopped".into()), "for the drafts");
 	assert!(problem.detail.contains("A platform administrator stopped this workspace"), "{problem:?}");
 }
 

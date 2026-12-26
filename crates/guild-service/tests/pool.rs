@@ -13,7 +13,7 @@ use guild_client::{
 	Error, Held,
 	contract::{
 		error::ErrorCode,
-		operation::EventQuery,
+		operation::StreamQuery,
 		runtime::{Acknowledge, Delivery},
 		work::*,
 	},
@@ -195,7 +195,7 @@ async fn a_crowd_waits_before_it_begins() -> Outcome {
 	let item = office.assign(0).await?;
 	let held = Held::from(&office.worker(0).claim_work_item(id, &item.id, &claim(None), &random()).await?);
 
-	let mut stream = office.person.stream_events(id, &EventQuery::default()).await?;
+	let mut stream = office.person.stream_events(id, &StreamQuery::default()).await?;
 	let mut offers = office.runtime.stream_runtime_events(&office.runtime_id).await?;
 	let stream_id = offers.stream_id().cloned().ok_or("the stream has no id")?;
 	let through = next(&mut offers, 20).await?.ok_or("the stream ended")?.sequence;

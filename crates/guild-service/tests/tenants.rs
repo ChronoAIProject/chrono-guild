@@ -393,8 +393,8 @@ async fn a_stopped_workspace_takes_only_what_the_contract_says() -> Outcome {
 	let stranger = Caller::new("a stranger", "dev-person-mallory", None);
 	let told = |answer: &(StatusCode, String)| {
 		let said: Value = serde_json::from_str(&answer.1).unwrap_or_default();
-		(answer.0, &said["code"], &said["current"])
-			== (StatusCode::CONFLICT, &json!("invalid_state"), &json!("stopped"))
+		(answer.0, &said["code"], &said["conflict"])
+			== (StatusCode::CONFLICT, &json!("invalid_state"), &json!({ "stopped": true }))
 	};
 	let kinds = ["work_items", "agents", "members", "connections", "departments", "asks", "runs", "triggers"];
 	let before = until("the queue is held", 20, async || {

@@ -646,7 +646,7 @@ async fn attempt(
 			cx.commit().await?;
 			Ok(reply)
 		}
-		Err(Fault::Refused(refusal)) if refusal.code.status() < 429 && !cx.held_back() => {
+		Err(Fault::Refused(refusal)) if stays(refusal.code) && !cx.held_back() => {
 			drop(cx);
 			// What follows touches nothing that others write.
 			*turn = None;
@@ -667,6 +667,12 @@ async fn attempt(
 		}
 		Err(fault) => Err(fault),
 	}
+}
+
+/// Whether a repeat gets this refusal again. One about the sign-in says nothing about the request, so whoever signs
+/// in anew can send it again with the same key.
+fn stays(code: ErrorCode) -> bool {
+	code.status() < 429 && !matches!(code, ErrorCode::Unauthenticated | ErrorCode::PersonRequired)
 }
 
 async fn remember(

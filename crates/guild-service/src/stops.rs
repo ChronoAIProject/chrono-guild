@@ -4,7 +4,14 @@
 //! The gate is where a request enters a workspace. Each operation of the contract says whether it passes. Runs
 //! end with their next heartbeat or with their lease. The queue is held like at a limit, by the same sweep.
 
-use guild_contract::{common::*, error::ErrorCode, event::EventBody, lifecycle::Cause, org::*, work::*};
+use guild_contract::{
+	common::*,
+	error::{Conflict, ErrorCode},
+	event::EventBody,
+	lifecycle::Cause,
+	org::*,
+	work::*,
+};
 
 use crate::{
 	asks::DEFAULT_ESCALATION_SECONDS,
@@ -31,7 +38,7 @@ impl Cx<'_> {
 	pub fn may_go_on(&self) -> Result<(), Fault> {
 		if self.held_back() {
 			let why = "A platform administrator stopped this workspace. Until they end that, nothing starts or changes here. `stopped` in the workspace says why.";
-			return Err(refuse(ErrorCode::InvalidState, why).current("stopped"));
+			return Err(refuse(ErrorCode::InvalidState, why).conflict(Conflict { stopped: true, ..Default::default() }));
 		}
 		Ok(())
 	}

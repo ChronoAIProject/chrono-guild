@@ -4,6 +4,38 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
+## 1.0.0-draft.9
+
+The final version, `1.0.0`, gets the contents of this draft.
+
+**You can go back** to `1.0.0-draft.5`, as from draft.8. The form of what Guild stores has not changed.
+
+**What you must change**
+
+- **If you read `current` in an error.** Read [`conflict`](spec/http.md#what-stands-in-the-way) in its place. `current` had another form for each `code`, and the contract did not say which. `conflict` is one object with a field for each thing, such as `status`, `stopped`, `holds`, `revision`, `answer` and `resets_at`. Guild goes on sending `current` beside it until 28 February 2027, so a client of a draft notices nothing. The contract no longer has it. In Rust, `Problem` has the new field `conflict`, and `Error::events_gone` reads either
+- **If you follow a workspace with the Rust client.** `Client::stream_events` takes a `StreamQuery`. The contract of `streamEvents` no longer names `before`, `order` and `limit`. Guild refused the first two there and ignored the third, and it still does
+- **If you generate a client from `openapi.json`.** `by`, `from` and `to` of `getUsage` are marked as required. The call never worked without them
+
+**New**
+
+- **`closed` in the work item of an event** is `true` when the work is over. With `closed_at` of a work item, a program knows the end of work without a list of states. [What is finished](spec/coordination.md#what-is-finished) has the rule
+- **A runtime can learn why its stream closed.** `conflict.status` of `confirmStream` and `acknowledgeEvents` is `replaced` when a newer stream took its place, and `closed` otherwise. [Two processes of one runtime](spec/delivery.md#two-processes-of-one-runtime) says what to do
+
+**What acts differently**
+
+- **A refusal because of the sign-in is not kept for a repeat.** After `person_required` or `unauthenticated`, sign in and send the same request with the same key
+
+**Clearer rules**
+
+- [Which key to send with the next try](spec/http.md#repeat-a-request-safely). It is the same one also after `idempotency_in_flight`, after `401`, and after a refusal because the workspace is stopped
+- [What to do with a value that you do not know](spec/versioning.md#what-a-client-does-with-something-new) now has a line for each list that a client acts on
+- [Sizes hold for what you send](spec/http.md#sizes-and-rates). Do not check them in an answer or event, because a later version can raise them
+- [Which code a case has](spec/http.md#which-code-a-case-has) stays the same in v1 where a numbered rule or a table names it
+- After a stream closed, wait before you open the next one. One page said to open it at once
+- Rule [W14](spec/workers.md#wait) does not mean the runtime's own pause
+- `pauseRun` for a wait that is already over puts the work back on offer at once. The description of the operation said 10 seconds
+- A connection with `push` delivery that was suspended goes on only after `resumeConnection`
+
 ## 1.0.0-draft.8
 
 This draft is of 26 December 2026. It has the same 114 operations as draft.7, and it is meant to be the last draft before `1.0.0`.

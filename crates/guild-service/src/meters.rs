@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use guild_contract::{
 	ask::StopReason,
 	common::*,
+	error::Conflict,
 	event::*,
 	ids::*,
 	org::{PeriodLimit, PeriodUse, PeriodUseQuery, Role},
@@ -22,7 +23,7 @@ use crate::{
 	docs::*,
 	fault::Fault,
 	org::forbidden,
-	work::passes,
+	work::{at_limit, passes},
 };
 
 const DAY_MS: i64 = 86_400_000;
@@ -154,6 +155,11 @@ impl UsedUp {
 	/// Missing if waiting alone never makes room.
 	pub fn resets_at(&self) -> Option<Timestamp> {
 		self.until_ms.and_then(moment)
+	}
+
+	pub fn refusal(&self, detail: &str) -> Fault {
+		let conflict = Conflict { resets_at: self.resets_at(), ..Default::default() };
+		Fault::Refused(at_limit(detail, self.reason)).conflict(conflict)
 	}
 }
 
