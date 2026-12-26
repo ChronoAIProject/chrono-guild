@@ -14,6 +14,7 @@ use guild_contract::{
 	runtime::*,
 	work::*,
 };
+use guild_rules::members::{self, Answer, By};
 
 use crate::{
 	app::fits,
@@ -24,7 +25,7 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	invitations::{end_all, end_beyond},
 	kept_out::{closed_to, let_in},
-	memberships::{can_work, highest, role_here},
+	memberships::{can_work, highest, role_here, rule},
 	runtimes::check_external_id,
 	starts::WorkToGive,
 	store::Query,
@@ -109,11 +110,36 @@ impl Cx<'_> {
 		Ok(self.standing(owner, subject)? == Some(Some(OrganizationRole::Admin)))
 	}
 
-	fn may_name_admins(&self, caller: &Member) -> Result<(), Fault> {
-		if caller.role == Role::Owner || self.leads_organization(&caller.subject)? {
-			return Ok(());
-		}
-		Err(forbidden("Only an owner may grant or remove `admin`."))
+	/// Refuses to give this person another role, or to take them out, if the caller may not do it.
+	async fn may_change_role(
+		&mut self,
+		caller: &Member,
+		subject: &str,
+		held: Option<Role>,
+		wanted: Option<Role>,
+	) -> Result<(), Fault> {
+		let own = caller.subject == subject;
+		// Whoever leaves needs no role, so this asks NyxID for none.
+		let leads = !(own && wanted.is_none()) && self.leads_organization(&caller.subject)?;
+		let by = By { role: rule(caller.role), leads, own };
+		let why = match members::change(by, held.map(rule), wanted.map(rule)) {
+			Answer::Yes => return Ok(()),
+			Answer::IfAnotherOwner => {
+				if another_owner(self, subject).await?.is_some() {
+					return Ok(());
+				}
+				let why = match wanted {
+					Some(_) => "The last owner must stay an owner.",
+					None => "This is the last owner, and a workspace always has one. Make someone else an owner first.",
+				};
+				return Err(refuse(ErrorCode::InvalidState, why));
+			}
+			Answer::NeedsAdmin => return Err(needs(Role::Admin)),
+			Answer::NeedsOwner if wanted.is_none() => "Only an owner may remove an owner.",
+			Answer::NeedsOwner => "Only an owner may grant or remove `owner`.",
+			Answer::NeedsOwnerForAdmin => "Only an owner may grant or remove `admin`.",
+		};
+		Err(forbidden(why))
 	}
 
 	/// Who the workspace belongs to from now on, if `loses` stops being an owner and it needs someone else.
@@ -704,17 +730,7 @@ pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if held.is_none_or(|held| wanted.role > held) {
 		cx.may_get(&subject, wanted.role)?;
 	}
-	if caller.role != Role::Owner && (wanted.role == Role::Owner || held == Some(Role::Owner)) {
-		return Err(forbidden("Only an owner may grant or remove `owner`."));
-	}
-	// Whoever may leave may also step down.
-	let steps_down = subject == caller.subject && wanted.role < caller.role;
-	if held != Some(wanted.role) && (wanted.role == Role::Admin || held == Some(Role::Admin)) && !steps_down {
-		cx.may_name_admins(&caller)?;
-	}
-	if held == Some(Role::Owner) && wanted.role != Role::Owner && another_owner(cx, &subject).await?.is_none() {
-		return Err(refuse(ErrorCode::InvalidState, "The last owner must stay an owner."));
-	}
+	cx.may_change_role(&caller, &subject, held, Some(wanted.role)).await?;
 	if let Some(member) = as_it_is {
 		return Reply::json(200, &cx.with_effective_role(member.clone())?);
 	}
@@ -830,19 +846,7 @@ pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !doc.member.active {
 		return Ok(Reply::empty());
 	}
-	let leaves = caller.id == doc.member.id;
-	if doc.member.role == Role::Admin && !leaves {
-		cx.may_name_admins(&caller)?;
-	}
-	if doc.member.role == Role::Owner {
-		if !leaves && caller.role != Role::Owner {
-			return Err(forbidden("Only an owner may remove an owner."));
-		}
-		if another_owner(cx, &subject).await?.is_none() {
-			let why = "This is the last owner, and a workspace always has one. Make someone else an owner first.";
-			return Err(refuse(ErrorCode::InvalidState, why));
-		}
-	}
+	cx.may_change_role(&caller, &subject, Some(doc.member.role), None).await?;
 	let owner = Some(&doc.member).filter(|member| member.role == Role::Owner);
 	let heir = cx.heir(owner, ("new_owner", new_owner.as_deref())).await?;
 	let successor = successor(cx, &caller, &doc.member, heir.as_ref()).await?;

@@ -54,6 +54,12 @@ Verus rejected each of these changes separately.
 | Switches | Let a viewer switch what is theirs, or let a member switch what is not | Who may change it |
 | Roles | Take the higher one of two roles, only the stored one, or the stored one for someone without access | The role that counts is above neither of the two |
 | Roles | Count a viewer as someone who may work | Its promise |
+| Members | Let an admin make or remove an owner, or an admin of the organization do it | Owners change only when an owner acts |
+| Members | Let an admin make or remove an admin, or let anyone below do it as a step down | Admins change only when an owner acts, or by themselves |
+| Members | Let the last owner leave or step down | A workspace always has an owner |
+| Members | Ask for a role from whoever leaves, or for an owner from an admin who leaves | Everyone can leave |
+| Members | Let a member manage people, or refuse an owner, an admin who steps down or an admin of the organization | The published rule |
+| Members | Offer `owner` in a link, let a member make links, or let an admin make none | A link gives less than its maker has |
 | Run call | Accept a lower fence, or accept the exact grace deadline | Its promise |
 | Outcome after a stop | Accept it from a run that is not the latest, or after the stop | Its promise |
 | Extra lease | Add a millisecond, reverse the check for an earlier outage, or return zero time | Its promise |

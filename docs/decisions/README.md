@@ -16,4 +16,4 @@ A record describes the time of the decision. Words such as "today" mean that tim
 10. [Lose no work while MongoDB is away](0010-database-outage.md)
 11. [Seal the text of work](0011-seal-the-text-of-work.md)
 12. [Take spend from a trusted reporter](0012-spend-from-a-reporter.md)
-13. [Check work, limits, leases and switches with Verus](0013-verus.md)
+13. [Check work, limits, leases, switches and roles with Verus](0013-verus.md)

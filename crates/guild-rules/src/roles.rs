@@ -80,6 +80,16 @@ pub open spec fn lower(one: Option<Role>, other: Option<Role>) -> Option<Role> {
 	if no_more(one, other) { one } else { other }
 }
 
+/// The order of the roles, for proofs in other files.
+pub proof fn order()
+	ensures
+		rank(Role::Viewer) == 0,
+		rank(Role::Member) == 1,
+		rank(Role::Admin) == 2,
+		rank(Role::Owner) == 3,
+{
+}
+
 /// A lower role on either side never gives a right, and a higher one never takes one away.
 proof fn less_never_gives_more(
 	stored: Option<Role>,

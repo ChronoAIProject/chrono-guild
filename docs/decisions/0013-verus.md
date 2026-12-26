@@ -1,4 +1,4 @@
-# 13. Check work, limits, leases and switches with Verus
+# 13. Check work, limits, leases, switches and roles with Verus
 
 **Decision.** Put the decisions that need no I/O in [guild-rules](../../crates/guild-rules/src/lib.rs).
 The service calls these functions. [Verus](https://github.com/verus-lang/verus) checks their Rust bodies against the conditions above them.
@@ -47,6 +47,13 @@ There is one implementation to review and to ship.
   - Someone may work by the role that counts exactly if both roles allow it. So the parts of the service that look at only one of the two never disagree with those that look at both.
     [The agent of a viewer](../../spec/security.md#the-agent-of-a-viewer) stops by the stored role alone, whatever NyxID says.
 
+- [Who gives and takes a role](../../crates/guild-rules/src/members.rs) follows [the published rule](../../spec/security.md#who-manages-a-workspace) for every pair of roles and everyone who asks. For any number of people and steps in any order, whatever NyxID says about them in between:
+  - A workspace always has an owner.
+  - Who the owners are changes only in a step that an owner takes. There are two exceptions. `recoverWorkspace` makes an admin of the organization an owner, and a platform administrator who erases a person can name the next owner.
+  - In a workspace of a person, the same holds for admins. Nobody becomes one without an owner, and an admin who is one no longer without an owner has done that alone.
+  - Every member can leave, with any role and with none in NyxID. The one exception is the last owner.
+  - Nobody gives a role above their own. An invitation link gives nothing that its maker could not give without one, and never `owner`.
+
 There is one table of steps. The [contract](../../crates/guild-contract/src/lifecycle.rs) publishes where each step leads from this function,
 and adds who may take it. A test compares the published rows with every status and cause.
 [The service](../../crates/guild-service/src/work.rs) takes each step with the proven function. It writes the status, the holder and the fence that come back.
@@ -55,6 +62,8 @@ It refuses to store a step if the run does not agree, because the calls of a wor
 [The service](../../crates/guild-service/src/meters.rs) keeps the parts of a meter as `add` returns them, and asks the proven functions what counts and when there is room.
 
 [The service](../../crates/guild-service/src/switches.rs) keeps who said what and when. The proven functions decide which of these records stay, which one is new and which one everyone sees.
+
+[The service](../../crates/guild-service/src/org.rs) reads who asks, both roles and whether NyxID names an admin of the organization. The proven function answers what it takes, and the service then looks for another owner in the same transaction.
 
 ## What still needs tests
 
@@ -70,8 +79,10 @@ The proofs also do not say that a row leads to the right place if another place 
 A changed row shows as a difference in [the published states](../../spec/reference/state-machine.md), which CI refuses until someone generates it again.
 The proofs of the switches are about one agent or trigger. They take from the service that the caller is who they say, whose the agent is, and that whoever the workspace belongs to is one of its owners.
 They do not say that a stopped agent has no run left, that every place asks for the role that counts, or that the answer of NyxID is new enough.
-They also do not cover who may give or take a role. [The tests of rights](../../crates/guild-service/tests/rights.rs), [of a new owner](../../crates/guild-service/tests/new_owner.rs)
-and [of organizations](../../crates/guild-service/tests/organizations.rs) do.
+The proofs of who gives a role are about one workspace whose changes are stored one after the other. Another owner there is a member who is stored as `owner`, also if NyxID allows them less now.
+They do not say that the organization allows a new role, which is a check of its own, or that agents, links and questions follow when a role changes.
+[The tests of rights](../../crates/guild-service/tests/rights.rs), [of a new owner](../../crates/guild-service/tests/new_owner.rs), [of links](../../crates/guild-service/tests/invitations.rs)
+and [of organizations](../../crates/guild-service/tests/organizations.rs) cover these.
 [The replica tests](../../crates/guild-service/tests/replicas.rs) race actual claims.
 [The outage tests](../../crates/guild-service/tests/outage.rs) cover failures and recovery.
 

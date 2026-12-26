@@ -3,6 +3,7 @@
 // For the promises about loops. Only Verus sees it.
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
+pub mod members;
 mod meters;
 pub mod roles;
 mod steps;

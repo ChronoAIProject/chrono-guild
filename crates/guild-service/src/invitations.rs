@@ -2,11 +2,13 @@
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use guild_contract::{ask::StopReason, common::*, error::ErrorCode, ids::*, org::*};
+use guild_rules::members;
 
 use crate::{
 	cx::{Cx, Reply},
 	docs::*,
 	fault::{Fault, refuse, unavailable},
+	memberships::rule,
 	org::{forbidden, seat},
 	store::{Doc, Query},
 	teams::frozen,
@@ -33,7 +35,7 @@ fn new_token() -> String {
 
 /// Whether a member with this role may offer the other one by link.
 fn may_offer(maker: &Member, role: Role) -> bool {
-	maker.active && maker.role >= Role::Admin && role < maker.role
+	maker.active && members::may_offer(rule(maker.role), rule(role))
 }
 
 async fn open_links(cx: &mut Cx<'_>, field: &'static str, id: &str) -> Result<Vec<InvitationDoc>, Fault> {

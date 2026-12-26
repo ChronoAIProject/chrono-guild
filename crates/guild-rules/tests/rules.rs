@@ -1,7 +1,9 @@
 //! Check the boundaries in the ordinary Rust build.
 
 use guild_rules::{
-	Cause, Kind, Part, Status, Work, accepts_outcome, accepts_run, add, extra_lease_ms, may_claim, next_room_at,
+	Cause, Kind, Part, Status, Work, accepts_outcome, accepts_run, add, extra_lease_ms, may_claim,
+	members::{Answer, By, change, may_offer},
+	next_room_at,
 	roles::{Role, can_work, role_here},
 	room_at, step,
 	switches::{self, Caller, Reason, Reasons, Switched, agrees, caller, register, switch_off, switch_on},
@@ -150,4 +152,48 @@ fn the_lower_role_counts_and_silence_takes_nothing() {
 	assert_eq!(role_here(Some(Role::Owner), None), None);
 	assert_eq!(role_here(None, Some(Role::Owner)), None);
 	assert!(can_work(Some(Role::Member)) && !can_work(Some(Role::Viewer)) && !can_work(None));
+}
+
+const ROLES: [Role; 4] = [Role::Viewer, Role::Member, Role::Admin, Role::Owner];
+
+#[test]
+fn only_an_owner_gives_or_takes_the_highest_roles() {
+	let admin = By { role: Role::Admin, leads: false, own: false };
+	assert_eq!(change(admin, None, Some(Role::Member)), Answer::Yes);
+	assert_eq!(change(admin, Some(Role::Member), Some(Role::Admin)), Answer::NeedsOwnerForAdmin);
+	assert_eq!(change(admin, Some(Role::Admin), None), Answer::NeedsOwnerForAdmin);
+	assert_eq!(change(admin, Some(Role::Owner), None), Answer::NeedsOwner);
+	assert_eq!(change(admin, Some(Role::Admin), Some(Role::Owner)), Answer::NeedsOwner);
+	assert_eq!(change(admin, Some(Role::Admin), Some(Role::Admin)), Answer::Yes, "only the name is new");
+	let leads = By { leads: true, ..admin };
+	assert_eq!(change(leads, Some(Role::Member), Some(Role::Admin)), Answer::Yes);
+	assert_eq!(change(leads, Some(Role::Member), Some(Role::Owner)), Answer::NeedsOwner);
+	assert_eq!(change(By { role: Role::Member, ..leads }, None, Some(Role::Viewer)), Answer::NeedsAdmin);
+	let owner = By { role: Role::Owner, ..admin };
+	assert_eq!(change(owner, Some(Role::Owner), None), Answer::IfAnotherOwner);
+	assert_eq!(change(owner, Some(Role::Admin), Some(Role::Owner)), Answer::Yes);
+}
+
+#[test]
+fn everyone_can_leave_and_an_admin_can_step_down() {
+	for stored in ROLES {
+		// Whichever role counts now.
+		for role in ROLES {
+			let answer = change(By { role, leads: false, own: true }, Some(stored), None);
+			assert_eq!(answer, if stored == Role::Owner { Answer::IfAnotherOwner } else { Answer::Yes });
+		}
+	}
+	let own = By { role: Role::Admin, leads: false, own: true };
+	assert_eq!(change(own, Some(Role::Admin), Some(Role::Member)), Answer::Yes);
+	assert_eq!(change(own, Some(Role::Admin), Some(Role::Owner)), Answer::NeedsOwner);
+	assert_eq!(change(By { role: Role::Member, ..own }, Some(Role::Member), Some(Role::Viewer)), Answer::NeedsAdmin);
+	assert_eq!(change(By { role: Role::Owner, ..own }, Some(Role::Owner), Some(Role::Admin)), Answer::IfAnotherOwner);
+}
+
+#[test]
+fn a_link_offers_less_than_its_maker_has() {
+	let offers = |maker: Role| ROLES.into_iter().filter(|role| may_offer(maker, *role)).collect::<Vec<_>>();
+	assert_eq!(offers(Role::Owner), [Role::Viewer, Role::Member, Role::Admin]);
+	assert_eq!(offers(Role::Admin), [Role::Viewer, Role::Member]);
+	assert_eq!(offers(Role::Member), []);
 }
