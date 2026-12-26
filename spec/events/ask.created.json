@@ -414,7 +414,7 @@
         {
           "type": "string",
           "const": "open_asks",
-          "description": "As many questions from agents about one work item are open as may be. It refuses the next one until\none is answered or withdrawn, and stops no work."
+          "description": "As many questions are open as may be. These are 20 from agents about one work item, one of each caller to\nthe coordinator, and 20 to the coordinator in a workspace. It refuses the next one until one is answered or\nwithdrawn, and stops no work."
         },
         {
           "type": "string",

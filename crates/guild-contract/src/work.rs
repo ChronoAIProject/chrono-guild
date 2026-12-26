@@ -522,11 +522,14 @@ pub struct RelatedResult {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Heartbeat {
+	/// How long the lease lasts from now on. Without it, as long as before.
 	#[schemars(range(min = 30, max = LONGEST_LEASE_S))]
 	pub lease_seconds: Option<u32>,
 	/// Shown on the board. An event is sent only when it differs from the last one, at most once every 2 seconds.
 	#[schemars(length(max = 500))]
 	pub progress: Option<String>,
+	/// How much is done, shown beside `progress`. The last one that was sent stays. Ignored before the first
+	/// `progress`.
 	#[schemars(range(max = 100))]
 	pub percent: Option<u8>,
 	/// The model that does the work, as people know it. Send it only if the agent's owner allows it. The last one

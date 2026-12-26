@@ -108,8 +108,8 @@ pub enum SpendOn {
 #[serde(deny_unknown_fields)]
 pub struct ReportSpend {
 	pub on: SpendOn,
-	/// The NyxID subject that you charged. It must be the owner of the agent. For an agent of the workspace, it
-	/// is whoever the workspace belongs to.
+	/// The NyxID subject that you charged. It must be whoever owned the agent when the run was claimed or the
+	/// question was put to the agent. For an agent of the workspace, it is whoever the workspace belonged to then.
 	#[schemars(length(min = 1, max = 200))]
 	pub payer: String,
 	/// All spend so far, in millionths of the workspace's `spend_unit`.

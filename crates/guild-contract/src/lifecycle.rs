@@ -126,8 +126,8 @@ const HOLDER: &str = "The holder, with the current fence";
 const LAST_HOLDER: &str =
 	"The holder of the latest run, if a stop of the workspace ended that run and the stop still lasts";
 const GUILD: &str = "Guild";
-const PLANNER: &str = "The originator, the department leader or an admin";
-const DECIDER: &str = "The originator, the department leader or an admin. A signed-in person if a decision is open";
+const PLANNER: &str = "The originator, the department leader, an admin or the agent that holds the parent";
+const DECIDER: &str = "The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open";
 const REVIEWER: &str = "The reviewer, by answering the review ask";
 
 /// Who may take each step, in the order of the published table. `Cancel` and `Reject` are absent. They apply
@@ -135,12 +135,12 @@ const REVIEWER: &str = "The reviewer, by answering the review ask";
 const WHO: &[(Status, Cause, &str)] = &[
 	(Status::Backlog, Cause::Start, PLANNER),
 	(Status::Failed, Cause::Start, "The originator, the department leader or an admin, as a signed-in person"),
-	(Status::Queued, Cause::Shelve, PLANNER),
+	(Status::Queued, Cause::Shelve, "The originator, the department leader or an admin"),
 	(Status::Queued, Cause::Claim, "The assignee, or a member of the assigned `open` department"),
 	(
 		Status::Queued,
 		Cause::Reassign,
-		"The originator, the department leader or an admin. Also the assignee who declines, or Guild, when it goes back to the leader",
+		"The originator, the department leader, an admin or the agent that holds the parent. Also the assignee who declines, or Guild, when it goes back to the leader",
 	),
 	(Status::Queued, Cause::BlockerFailed, GUILD),
 	(Status::Queued, Cause::Declined, "The assignee, when no leader can route the work item again"),
@@ -172,8 +172,10 @@ const WHO: &[(Status, Cause, &str)] = &[
 
 /// The published table. Where a step leads comes from [`next`], and a test says that none is missing.
 pub fn transitions() -> impl Iterator<Item = Transition> {
-	let closes =
-		Status::ALL.into_iter().flat_map(|from| [(from, Cause::Cancel, PLANNER), (from, Cause::Reject, PLANNER)]);
+	let closes = Status::ALL.into_iter().flat_map(|from| {
+		let who = if from == Status::Waiting { DECIDER } else { PLANNER };
+		[(from, Cause::Cancel, who), (from, Cause::Reject, who)]
+	});
 	let rows = WHO.iter().copied().chain(closes);
 	rows.filter_map(|(from, cause, by)| next(from, cause).ok().map(|to| Transition { from, cause, to, by }))
 }

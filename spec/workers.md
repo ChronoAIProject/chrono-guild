@@ -334,7 +334,7 @@ A message to a `requester` goes to one agent, wherever it is. `recipient` in the
 | `run_id` | The agent's run on the parent, or else the run that it claimed last. Only runs with `accepts_guidance` count. Use it when there is no `creator_ref`, or when that place is gone |
 | Neither | The message waits for the agent's next briefing |
 
-The agent in `to` calls `takeGuidance` as itself, with no run and no fence. A worker names its run in `Acting-Run`.
+That agent calls `takeGuidance` as itself, with no run and no fence. A worker names its run in `Acting-Run`.
 
 | The receiver | What happens to the message |
 | --- | --- |

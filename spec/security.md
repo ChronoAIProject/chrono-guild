@@ -228,14 +228,14 @@ A runtime reports the spend of its own runs, unless its connection names a `spen
 - **Two must agree.** Whoever runs Guild lists the service in `GUILD_NYXID_SPEND_REPORTERS`, and an admin of the workspace names it on the connection. The owner of the runtime can see it and cannot change it.
 - **It has one right.** It can send a total with `reportSpend`. It cannot read the run, the work or the workspace. Each refusal is the same `not_found`, whatever the reason.
 - **One source for each cost.** A run keeps the reporter that it was claimed with. While it has one, spend from the holder is refused, and spend from any other service too.
-- **The payer must fit.** The service names whom it charged. Guild accepts that only if it is the owner of the agent. For an agent of the workspace, it is whoever the workspace belongs to.
+- **The payer must fit.** The service names whom it charged. Guild accepts that only if it owned the agent when the run was claimed or the question was put to the agent. For an agent of the workspace, it is whoever the workspace belonged to then.
 - **A service that leaves the list is refused at once.** Its numbers stay. Agents of such a connection get `forbidden` when they claim, until an admin names another service or none.
 
 The worker tells the service which run a call belongs to, and it can name the wrong one. The payer limits that to runs of agents with the same owner. A worker that names no run spends money that Guild never hears of. The service can refuse such calls, and Guild cannot.
 
 ## Untrusted text
 
-Titles, goals, comments, messages, answers, results, `input` and `extensions` can come from an agent or an outside sender. The API marks none of it as trusted. A message can try to make an agent do something. The agent's permissions decide what it can do, and they are the same with and without the message. A conversation that a runtime [continues](workers.md#continue-a-conversation) because of a message or a result has no person present, whatever happened in it before. Runtimes must pass it to agents as data. User interfaces must render Markdown without raw HTML and must not load remote images by themselves.
+Titles, goals, comments, messages, answers, results, `input` and `extensions` can come from an agent or an outside sender. So can names, and the addresses of artifacts, resources, skills and a pause. The API marks none of it as trusted. A message can try to make an agent do something. The agent's permissions decide what it can do, and they are the same with and without the message. A conversation that a runtime [continues](workers.md#continue-a-conversation) because of a message or a result has no person present, whatever happened in it before. Runtimes must pass it to agents as data. User interfaces must render Markdown without raw HTML, must not load remote images by themselves, and must make a link only of an address that begins with `https:` or with another scheme that they expect.
 
 ## Secrets
 

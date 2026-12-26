@@ -91,7 +91,7 @@ pub(crate) fn name_highest(schema: &mut Value) {
 /// Says at each list of values or kinds whether v1 can add to it, because a reader must be ready for that.
 pub(crate) fn mark_lists(schemas: &mut Map<String, Value>) {
 	let one_of_them = |choice: &Value| {
-		let kind = ["type", "kind"].iter().any(|tag| choice["properties"][tag]["const"].is_string());
+		let kind = ["type", "kind", "event_type"].iter().any(|tag| choice["properties"][tag]["const"].is_string());
 		kind || choice["const"].is_string() || choice["enum"].is_array()
 	};
 	for schema in schemas.values_mut() {
@@ -253,17 +253,16 @@ fn header_parameters(operation: &Operation) -> Vec<Value> {
 		headers.push(header(
 			"Acting-As",
 			false,
-			"The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+			"The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
 			json!({ "type": "string", "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$" }),
 		));
 	}
 	if matches!(operation.output, Output::Stream(_)) && operation.access != Access::Runtime {
-		headers.push(header(
-			"Last-Event-ID",
-			false,
-			"The last SSE `id` received. It takes precedence over `after`.",
-			json!({ "type": "string", "maxLength": 512 }),
-		));
+		let about = match operation.query {
+			Some(_) => "The last SSE `id` received. It takes precedence over `after`.",
+			None => "The last SSE `id` received. The stream goes on after it.",
+		};
+		headers.push(header("Last-Event-ID", false, about, json!({ "type": "string", "maxLength": 512 })));
 	}
 	if operation.id == "receiveIdentityEvent" {
 		for (name, about) in [

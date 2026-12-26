@@ -22,8 +22,9 @@ pub enum StopReason {
 	Messages,
 	/// Agents asked as many questions under one root as they may. It refuses the next one and stops no work.
 	Asks,
-	/// As many questions from agents about one work item are open as may be. It refuses the next one until
-	/// one is answered or withdrawn, and stops no work.
+	/// As many questions are open as may be. These are 20 from agents about one work item, one of each caller to
+	/// the coordinator, and 20 to the coordinator in a workspace. It refuses the next one until one is answered or
+	/// withdrawn, and stops no work.
 	OpenAsks,
 	/// As many root work items follow from one first root as may. It refuses the next one and stops no work.
 	FollowUps,

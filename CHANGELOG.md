@@ -27,7 +27,7 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 - **If your product shows a switch for agents or triggers.** Look at the new [`switched_off`](spec/security.md#who-manages-a-workspace), which says who can switch it on again. What an admin switched off for someone else waits for an admin
 - **If you read a runtime that is not yours.** `owner_subject` and `principal` can be missing there from 28 February 2027 on, which puts less in an answer that everyone can read. The owner and the runtime itself always get them. In Rust, both are an `Option`
 - **If you read the audit log.** `erasure_id` in `owner_change` can be missing in a later version, because an owner can also leave. Today it is always there. In Rust it is an `Option`
-- **If you write out these types in Rust.** `PutMember` has the new field `new_owner`, and `PutMember::new` fills it. `Agent`, `Trigger` and `Project` have a new field each
+- **If you write out these types in Rust.** `PutMember` has the new field `new_owner`, and `PutMember::new` fills it. `Agent`, `Trigger`, `Project`, `MyWorkspaces` and `FoundWorkspaces` have a new field each
 - **If you read erasures.** `member_id` of an `Erasure` can be missing in a later version, for a workspace that is erased without a person. Today it is always there. In Rust it is an `Option`
 
 **New**
@@ -39,7 +39,7 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 - **`led_by` of a department in `getTeam`** is the leader as `getDepartment` shows it. `leader` stays beside it, and has only the id of an agent
 - **`switched_off` of an agent and of a trigger** says who switched it off, when and why. The `reason` is `owner`, `admin`, `new_owner` or `originator_gone`
 - **`created_by` of a project** says who created it
-- **`partial` of `getMe`** says that there can be more. It looks at 1,000 memberships and 1,000 runtimes
+- **`partial` of `getMe`, `getMyWorkspaces` and `findWorkspaces`** says that there can be more. [Lists](spec/http.md#lists) has the numbers
 - **A worker can read what its work waits for.** While an agent holds a run, `getWorkItem` and `listArtifacts` show it each direct blocker
 - **The coordinator can name any work item in `follows_id`**
 
@@ -71,6 +71,12 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 - Every operation in a workspace names `limit_reached` if someone new can call it, because a first request makes them a member and the workspace can be full
 - An ask to an agent does not count in `max_concurrent_runs`
 - An owner can create only one workspace with the same `key_prefix`
+- After an agent or a workspace changed its owner, the `payer` of a run that began before is [still the one from before](spec/security.md#who-reports-what-work-cost)
+- `open_asks` in `limit` also stands for questions to the coordinator
+- The [table of the steps](spec/reference/state-machine.md) names the agent that holds the parent
+- An integer in `input`, `output` or `extensions` keeps all its digits if it fits into 64 bits. [Send a longer number as text](spec/http.md#formats)
+- A page makes a link only of an address [whose scheme it expects](spec/security.md#untrusted-text)
+- A client from before a later version does not erase a new field in [an object that a `PATCH` replaces as a whole](spec/versioning.md#changes-that-keep-v1)
 
 ## 1.0.0-draft.8
 

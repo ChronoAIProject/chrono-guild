@@ -57,11 +57,11 @@ A move that is not in this table answers `invalid_state`.
 
 | From | Cause | To | Who |
 | --- | --- | --- | --- |
-| `backlog` | `start` | `queued` | The originator, the department leader or an admin |
+| `backlog` | `start` | `queued` | The originator, the department leader, an admin or the agent that holds the parent |
 | `failed` | `start` | `queued` | The originator, the department leader or an admin, as a signed-in person |
 | `queued` | `shelve` | `backlog` | The originator, the department leader or an admin |
 | `queued` | `claim` | `working` | The assignee, or a member of the assigned `open` department |
-| `queued` | `reassign` | `queued` | The originator, the department leader or an admin. Also the assignee who declines, or Guild, when it goes back to the leader |
+| `queued` | `reassign` | `queued` | The originator, the department leader, an admin or the agent that holds the parent. Also the assignee who declines, or Guild, when it goes back to the leader |
 | `queued` | `blocker_failed` | `waiting` | Guild |
 | `queued` | `declined` | `waiting` | The assignee, when no leader can route the work item again |
 | `queued` | `unclaimed` | `waiting` | Guild, when no leader can route the work item again |
@@ -78,26 +78,26 @@ A move that is not in this table answers `invalid_state`.
 | `working` | `lease_expired` | `queued` | Guild |
 | `working` | `retryable_failure` | `queued` | The holder, with the current fence |
 | `working` | `permanent_failure` | `failed` | The holder, with the current fence |
-| `working` | `reassign` | `queued` | The originator, the department leader or an admin |
+| `working` | `reassign` | `queued` | The originator, the department leader, an admin or the agent that holds the parent |
 | `working` | `restart` | `queued` | Whoever may send guidance, move the agent or remove it |
 | `working` | `limit_reached` | `waiting` | Guild |
 | `waiting` | `resume` | `queued` | Guild when the wait ends, the runtime that paused, or a signed-in person |
-| `waiting` | `reassign` | `queued` | The originator, the department leader or an admin. A signed-in person if a decision is open |
+| `waiting` | `reassign` | `queued` | The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open |
 | `waiting` | `approve` | `completed` | The person who accepts the last result when Guild stopped |
 | `in_review` | `approve` | `completed` | The reviewer, by answering the review ask |
 | `in_review` | `request_changes` | `queued` | The reviewer, by answering the review ask |
 | `in_review` | `limit_reached` | `waiting` | Guild |
 | `in_review` | `no_reviewer` | `waiting` | Guild |
-| `backlog` | `cancel` | `canceled` | The originator, the department leader or an admin |
-| `backlog` | `reject` | `rejected` | The originator, the department leader or an admin |
-| `queued` | `cancel` | `canceled` | The originator, the department leader or an admin |
-| `queued` | `reject` | `rejected` | The originator, the department leader or an admin |
-| `working` | `cancel` | `canceled` | The originator, the department leader or an admin |
-| `working` | `reject` | `rejected` | The originator, the department leader or an admin |
-| `waiting` | `cancel` | `canceled` | The originator, the department leader or an admin |
-| `waiting` | `reject` | `rejected` | The originator, the department leader or an admin |
-| `in_review` | `cancel` | `canceled` | The originator, the department leader or an admin |
-| `in_review` | `reject` | `rejected` | The originator, the department leader or an admin |
+| `backlog` | `cancel` | `canceled` | The originator, the department leader, an admin or the agent that holds the parent |
+| `backlog` | `reject` | `rejected` | The originator, the department leader, an admin or the agent that holds the parent |
+| `queued` | `cancel` | `canceled` | The originator, the department leader, an admin or the agent that holds the parent |
+| `queued` | `reject` | `rejected` | The originator, the department leader, an admin or the agent that holds the parent |
+| `working` | `cancel` | `canceled` | The originator, the department leader, an admin or the agent that holds the parent |
+| `working` | `reject` | `rejected` | The originator, the department leader, an admin or the agent that holds the parent |
+| `waiting` | `cancel` | `canceled` | The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open |
+| `waiting` | `reject` | `rejected` | The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open |
+| `in_review` | `cancel` | `canceled` | The originator, the department leader, an admin or the agent that holds the parent |
+| `in_review` | `reject` | `rejected` | The originator, the department leader, an admin or the agent that holds the parent |
 
 ## A2A 1.0 states
 

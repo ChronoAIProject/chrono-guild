@@ -333,9 +333,14 @@ pub async fn get_me(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Reply::json(200, &Me { subject, person_present, memberships, runtimes, partial })
 }
 
-/// Where the person is a member, and what their organizations open to them.
-async fn places(cx: &mut Cx<'_>, subject: &str, organizations: &[String]) -> Result<Vec<WorkspacePlace>, Fault> {
+/// Where the person is a member, and what their organizations open to them. Also whether there can be more.
+async fn places(
+	cx: &mut Cx<'_>,
+	subject: &str,
+	organizations: &[String],
+) -> Result<(Vec<WorkspacePlace>, bool), Fault> {
 	let mut all: Vec<(Workspace, Option<Member>)> = Vec::new();
+	let mut partial = false;
 	for MemberDoc { workspace_id, member, .. } in cx.tx.find(Query::default().is("subject", subject)).await? {
 		let doc: Option<WorkspaceDoc> = cx.tx.get(workspace_id.as_str()).await?;
 		all.extend(doc.map(|doc| (doc.workspace, Some(member))));
@@ -343,6 +348,7 @@ async fn places(cx: &mut Cx<'_>, subject: &str, organizations: &[String]) -> Res
 	if !organizations.is_empty() {
 		let theirs = Query::default().one_of("organization", organizations.iter().map(String::as_str));
 		let theirs: Vec<WorkspaceDoc> = cx.tx.find(theirs.limit(MOST_PLACES)).await?;
+		partial = theirs.len() == MOST_PLACES;
 		let mut open: Vec<Workspace> = theirs.into_iter().map(|doc| doc.workspace).collect();
 		open.retain(|workspace| workspace.organization_access == Some(OrganizationAccess::Members));
 		cx.tx.load::<MemberDoc>(open.iter().map(|workspace| within(&workspace.id, subject))).await?;
@@ -365,7 +371,7 @@ async fn places(cx: &mut Cx<'_>, subject: &str, organizations: &[String]) -> Res
 		let Workspace { id, name, owner, state, .. } = workspace;
 		places.extend(role.map(|role| WorkspacePlace { id, name, owner, state, role, entered }));
 	}
-	Ok(places)
+	Ok((places, partial))
 }
 
 pub async fn get_my_workspaces(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -373,9 +379,9 @@ pub async fn get_my_workspaces(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let subject = call.caller.subject.clone();
 	let organizations = call.profile.as_ref().and_then(|profile| profile.organizations.clone());
 	let ids: Vec<String> = organizations.iter().flatten().map(|one| one.id.clone()).collect();
-	let workspaces = places(cx, &subject, &ids).await?;
+	let (workspaces, partial) = places(cx, &subject, &ids).await?;
 	let name = call.profile.as_ref().and_then(|profile| profile.name.clone());
-	Reply::json(200, &MyWorkspaces { subject, name, organizations, workspaces })
+	Reply::json(200, &MyWorkspaces { subject, name, organizations, workspaces, partial })
 }
 
 pub async fn find_workspaces(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -392,8 +398,8 @@ pub async fn find_workspaces(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			can_create_for.push(id.clone());
 		}
 	}
-	let workspaces = places(cx, &wanted.subject, &wanted.organization_ids).await?;
-	Reply::json(200, &FoundWorkspaces { workspaces, can_create_for })
+	let (workspaces, partial) = places(cx, &wanted.subject, &wanted.organization_ids).await?;
+	Reply::json(200, &FoundWorkspaces { workspaces, can_create_for, partial })
 }
 
 fn most_workspaces(cx: &Cx<'_>, owner: &Owner) -> u32 {

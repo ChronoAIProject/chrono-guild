@@ -498,7 +498,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -756,7 +756,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -887,7 +887,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -1077,7 +1077,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -1173,7 +1173,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -1964,7 +1964,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -2144,7 +2144,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -2357,7 +2357,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -2441,7 +2441,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -2545,7 +2545,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -2649,7 +2649,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -3266,7 +3266,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -3738,7 +3738,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -3843,7 +3843,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -4576,7 +4576,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -4671,7 +4671,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -4795,7 +4795,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -4882,7 +4882,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -4997,7 +4997,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -5125,7 +5125,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -5231,7 +5231,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -5332,7 +5332,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -5442,7 +5442,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -5557,7 +5557,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -5671,7 +5671,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -5796,7 +5796,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -5921,7 +5921,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -6029,7 +6029,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -6119,7 +6119,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -6196,7 +6196,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -6285,7 +6285,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -6409,7 +6409,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -6496,7 +6496,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -6594,7 +6594,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -6720,7 +6720,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -6846,7 +6846,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -6971,7 +6971,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -7096,7 +7096,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -7222,7 +7222,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -7338,7 +7338,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -7463,7 +7463,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -7550,7 +7550,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -7560,7 +7560,7 @@
             "name": "Last-Event-ID",
             "in": "header",
             "required": false,
-            "description": "The last SSE `id` received. It takes precedence over `after`.",
+            "description": "The last SSE `id` received. The stream goes on after it.",
             "schema": {
               "type": "string",
               "maxLength": 512
@@ -7670,7 +7670,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -7798,7 +7798,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -7858,7 +7858,7 @@
           "Runs"
         ],
         "summary": "Confirm that the agent has the guidance",
-        "description": "Call it after the agent received the text. Until then, later briefings repeat it. The worker names its run in `Acting-Run`. The agent in `to` needs no run and no fence. The agent that the message is put to. Without `recipient`, the worker.",
+        "description": "Call it after the agent received the text. Until then, later briefings repeat it. The worker names its run in `Acting-Run`. The agent in `recipient` needs no run and no fence. The agent that the message is put to. Without `recipient`, the worker.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7904,7 +7904,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -8034,7 +8034,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -8121,7 +8121,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -8228,7 +8228,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -8332,7 +8332,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -8457,7 +8457,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -8586,7 +8586,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -8714,7 +8714,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -8823,7 +8823,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -8928,7 +8928,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -9052,7 +9052,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -9157,7 +9157,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -9270,7 +9270,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -9450,7 +9450,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -10021,7 +10021,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -10173,7 +10173,7 @@
             "name": "Acting-As",
             "in": "header",
             "required": false,
-            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person.",
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
             "schema": {
               "type": "string",
               "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -11742,7 +11742,7 @@
           {
             "type": "string",
             "const": "open_asks",
-            "description": "As many questions from agents about one work item are open as may be. It refuses the next one until\none is answered or withdrawn, and stops no work."
+            "description": "As many questions are open as may be. These are 20 from agents about one work item, one of each caller to\nthe coordinator, and 20 to the coordinator in a workspace. It refuses the next one until one is answered or\nwithdrawn, and stops no work."
           },
           {
             "type": "string",
@@ -11998,6 +11998,11 @@
               "$ref": "#/components/schemas/WorkspacePlace"
             },
             "description": "Those that the person is in, and those of their organizations that they can enter."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True if there can be more. Guild looks at 1,000 workspaces of the organizations at most.",
+            "default": false
           }
         },
         "required": [
@@ -12150,6 +12155,11 @@
               "type": "string"
             },
             "description": "The named organizations for which the person can create a workspace when they sign in to Guild."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True if there can be more. Guild looks at 1,000 workspaces of the organizations at most.",
+            "default": false
           }
         },
         "required": [
@@ -13220,7 +13230,7 @@
           },
           "payer": {
             "type": "string",
-            "description": "The NyxID subject that you charged. It must be the owner of the agent. For an agent of the workspace, it\nis whoever the workspace belongs to.",
+            "description": "The NyxID subject that you charged. It must be whoever owned the agent when the run was claimed or the\nquestion was put to the agent. For an agent of the workspace, it is whoever the workspace belonged to then.",
             "minLength": 1,
             "maxLength": 200
           },
@@ -13841,7 +13851,7 @@
           },
           "token": {
             "type": "string",
-            "description": "43 characters that are safe in an address. Whoever has it can accept. Guild keeps only its hash, so it is\nshown only here."
+            "description": "At most 100 characters that are safe in an address. Whoever has it can accept. Guild keeps only its hash, so it is\nshown only here."
           }
         },
         "required": [
@@ -18311,6 +18321,7 @@
             ],
             "format": "uint32",
             "minimum": 30,
+            "description": "How long the lease lasts from now on. Without it, as long as before.",
             "maximum": 900,
             "default": null
           },
@@ -18331,6 +18342,7 @@
             "format": "uint8",
             "minimum": 0,
             "maximum": 100,
+            "description": "How much is done, shown beside `progress`. The last one that was sent stays. Ignored before the first\n`progress`.",
             "default": null
           },
           "model": {
@@ -22646,7 +22658,7 @@
             "description": "A signing key was added or withdrawn."
           }
         ],
-        "description": "Tells Guild that something it may have cached from NyxID is no longer true. Guild clears what it\nholds and asks NyxID again. It never takes a role or status from the event, so a repeated or late\nevent is harmless."
+        "description": "Tells Guild that something it may have cached from NyxID is no longer true. Guild clears what it\nholds and asks NyxID again. It never takes a role or status from the event, so a repeated or late\nevent is harmless. After an event of a kind that it does not know, it clears everything. This list can grow in v1."
       },
       "Subject": {
         "type": "string",

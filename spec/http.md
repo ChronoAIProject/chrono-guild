@@ -86,7 +86,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 | `getTeam` | All departments, then all agents, each in the order of creation |
 | `listMembers`, `getMyWorkspaces`, `findWorkspaces` | None that means something. Sort them yourself |
 
-`getMyWorkspaces` and `findWorkspaces` have no pages. Of the workspaces that belong to the person's organizations, they look at no more than 1,000. `getMe` has no pages either. It looks at 1,000 memberships and 1,000 runtimes of the caller, and `partial` is `true` if there can be more.
+`getMyWorkspaces`, `findWorkspaces` and `getMe` have no pages. The first two look at 1,000 of the workspaces that belong to the person's organizations, and `getMe` at 1,000 memberships and 1,000 runtimes of the caller. `partial` is `true` if there can be more.
 
 **Search.** `q` in `listWorkItems` finds the work items whose title has all of its words. It can find more, for example a title with a longer word around one of them. Do not rely on that.
 
@@ -96,7 +96,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 - Ids are a prefix, `_` and 26 lowercase characters. Treat them as opaque text.
 - Times that Guild sends are RFC 3339 in UTC and end in `Z`. It accepts any offset. Times can have fractions of a second. A parser that accepts only whole seconds is not enough.
 - Money is an integer number of millionths of the workspace's `spend_unit`.
-- A text comes back exactly as it was sent.
+- A text comes back exactly as it was sent. So does an integer in `input`, `output` or `extensions` that fits into 64 bits. Any other number there is a 64-bit float, so send a longer one as text.
 - In an answer or event, a field that is null says the same as a field that is missing. Guild sends some one way and some the other.
 - An unknown field in a request is refused, at any depth. An unknown field in a response or event must be ignored.
 

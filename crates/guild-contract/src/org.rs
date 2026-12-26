@@ -283,7 +283,7 @@ pub struct CreateInvitation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NewInvitation {
 	pub invitation: Invitation,
-	/// 43 characters that are safe in an address. Whoever has it can accept. Guild keeps only its hash, so it is
+	/// At most 100 characters that are safe in an address. Whoever has it can accept. Guild keeps only its hash, so it is
 	/// shown only here.
 	pub token: String,
 }
@@ -471,6 +471,9 @@ pub struct MyWorkspaces {
 	pub organizations: Option<Vec<MyOrganization>>,
 	/// Those that the person is in, and those of their organizations that they can enter.
 	pub workspaces: Vec<WorkspacePlace>,
+	/// True if there can be more. Guild looks at 1,000 workspaces of the organizations at most.
+	#[serde(default)]
+	pub partial: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -514,4 +517,7 @@ pub struct FoundWorkspaces {
 	pub workspaces: Vec<WorkspacePlace>,
 	/// The named organizations for which the person can create a workspace when they sign in to Guild.
 	pub can_create_for: Vec<String>,
+	/// True if there can be more. Guild looks at 1,000 workspaces of the organizations at most.
+	#[serde(default)]
+	pub partial: bool,
 }

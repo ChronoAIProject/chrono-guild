@@ -5,7 +5,7 @@ use crate::common::*;
 
 /// Tells Guild that something it may have cached from NyxID is no longer true. Guild clears what it
 /// holds and asks NyxID again. It never takes a role or status from the event, so a repeated or late
-/// event is harmless.
+/// event is harmless. After an event of a kind that it does not know, it clears everything.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct IdentityEvent {
 	/// Never changes across retries.

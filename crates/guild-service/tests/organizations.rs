@@ -14,6 +14,7 @@ use guild_client::{
 		org::*, runtime::*, work::*,
 	},
 };
+use mongodb::bson::{Document, doc};
 use serde_json::json;
 use support::{nyxid::NyxId, *};
 
@@ -819,6 +820,36 @@ async fn a_picker_learns_where_a_person_can_work() -> Outcome {
 	let many: Vec<&str> = many.iter().map(String::as_str).collect();
 	picker.find_workspaces(&about_many("dan", &many)).await?;
 	assert_eq!(setup.nyxid.checks()[before..], [100]);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_very_many_workspaces_says_that_some_are_missing() -> Outcome {
+	let setup = Setup::new(1).await?;
+	// A sealed record cannot be copied, and this stores it as it is.
+	setup.guild.edit("workspaces", setup.workspace.id.as_str(), |_| ()).await?;
+	let workspaces = setup.guild.data().await?.collection::<Document>("workspaces");
+	let one = workspaces.find_one(doc! {}).await?.ok_or("there is no workspace")?;
+	setup.nyxid.set_role(ORG, "cat", Some("member"));
+	let (cat, picker) = (setup.person("cat"), client(&setup.guild.url, &setup.nyxid.service("directory")));
+	let copy = async |from: usize, to: usize| {
+		let copies = (from..to).map(|n| {
+			let mut copy = one.clone();
+			copy.insert("_id", format!("wsp_{n:026}"));
+			copy.get_document_mut("i").unwrap().insert("prefix", format!("organization/{ORG}/T{n}"));
+			copy
+		});
+		Outcome::Ok(workspaces.insert_many(copies).await?)
+	};
+	let looks = async || {
+		let mine = cat.get_my_workspaces().await?;
+		let found = picker.find_workspaces(&about_many("cat", &[ORG])).await?;
+		Outcome::Ok([(mine.workspaces.len(), mine.partial), (found.workspaces.len(), found.partial)])
+	};
+	copy(1, 999).await?;
+	assert_eq!(looks().await?, [(999, false); 2]);
+	copy(999, 1_200).await?;
+	assert_eq!(looks().await?, [(1_000, true); 2]);
 	setup.clean().await
 }
 

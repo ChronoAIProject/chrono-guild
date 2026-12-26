@@ -66,7 +66,7 @@ Also not fixed are the words of `title` and `detail` in an error, the order of f
 - Another default. The changelog names it. If you need one fixed value, send it and do not rely on the default
 - A new signature version sent beside `v1`
 
-A `PUT` sends the whole resource. If a later version adds a field to it, a `PUT` without the field leaves the stored value as it is. So a client from before does not erase what a newer one has set. `supports` of `putAgent` is there from the start of v1 and counts as empty when it is missing, because it says what the program that calls can do.
+A `PUT` sends the whole resource. If a later version adds a field to it, a `PUT` without the field leaves the stored value as it is. So a client from before does not erase what a newer one has set. The same holds for an object that a `PATCH` replaces as a whole, such as `template` in `updateTrigger`. `supports` of `putAgent` is there from the start of v1 and counts as empty when it is missing, because it says what the program that calls can do.
 
 ### What a client does with something new
 

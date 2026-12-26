@@ -1074,7 +1074,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Confirm that the agent has the guidance",
 	)
 	.acting_run()
-	.notes("Call it after the agent received the text. Until then, later briefings repeat it. The worker names its run in `Acting-Run`. The agent in `to` needs no run and no fence.")
+	.notes("Call it after the agent received the text. Until then, later briefings repeat it. The worker names its run in `Acting-Run`. The agent in `recipient` needs no run and no fence.")
 	.ok(of::<Guidance>),
 	op(
 		"listGuidance",

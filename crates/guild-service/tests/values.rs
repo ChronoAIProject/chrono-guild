@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::collections::BTreeMap;
+
 use guild_client::{
 	Client, Error, Held,
 	contract::{
@@ -155,6 +157,25 @@ async fn a_result_needs_what_the_work_requires() -> Outcome {
 	});
 	assert_eq!(edits.count(), 2);
 	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn numbers_and_strange_names_come_back_as_they_were_sent() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let sent = json!({
+		"highest": u64::MAX, "lowest": i64::MIN, "fraction": 1.1, "large": 1e300, "zero": "a\u{0}b", "$oid": "x",
+		"a.b": 1, "": [null, {}],
+	});
+	let extensions = Extensions(BTreeMap::from([("example.com/any".to_owned(), sent.clone())]));
+	let (with, input) = (extensions.clone(), Some(sent.clone()));
+	let item = create(&office, |wanted| (wanted.extensions, wanted.input) = (with, input)).await?;
+	let run = take(&office, 1, &item).await?;
+	submit(&office, 1, &run, Some(sent.clone())).await?;
+	let item = read(&office, &item).await?;
+	assert_eq!((item.input.as_ref(), &item.extensions), (Some(&sent), &extensions));
+	assert_eq!(item.result.and_then(|result| result.output), Some(sent));
 	guild.clean().await
 }
 
