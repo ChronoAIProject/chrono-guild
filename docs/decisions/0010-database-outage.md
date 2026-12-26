@@ -57,6 +57,12 @@ The fence cannot undo what a stale worker did outside Guild, such as a commit th
 
 A replica that does not reach MongoDB answers `503` at `/readyz`, so the others take its traffic.
 
+One that does not reach NyxID does the same, but only while others do. It reads in the record of part 1 when NyxID last answered a replica that takes calls. If that was in the last 10 seconds, and NyxID has not answered this replica for 30, it answers `503`.
+
+- **An outage of NyxID takes nobody away.** Then no answer in the record is new enough.
+- **One replica always stays,** also when several decide at the same moment. The one that heard from NyxID last would have to be silent for 30 seconds and to have an answer from the last 10. The 20 seconds between them are more than any delay or clock costs here.
+- **Nothing new is stored.** While NyxID is silent for one replica, each one asks it once a second and writes down the answers. A note in Valkey would need a rule of its own for late writes. If Valkey is away, the replica keeps its calls, because the others then have more to do.
+
 ## Whose rights count during the outage
 
 - **Sign-in.** Nothing changes. NyxID does not need our database, so Guild checks each token as always and remembers a yes for at most 30 seconds.

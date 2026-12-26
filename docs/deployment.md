@@ -208,7 +208,7 @@ A replica opens at most 24 connections for its work, and two more that watch the
 | 8080 | `/v1/…` | The API. Put TLS in front of it |
 | 8080 | `/`, `/auth/…` | The web board, if it is on. Everything that is no other path here is a page of it |
 | 8080 | `/healthz` | Liveness. It answers `204` while the program runs |
-| 8080 | `/readyz` | Readiness. It answers `503` when MongoDB does not answer, when the replica is stopping, and at the start until the data keys are loaded and NyxID was asked about Guild's client. It stays at `503` if NyxID refuses that client |
+| 8080 | `/readyz` | Readiness. It answers `503` when MongoDB does not answer, when the replica is stopping, and at the start until the data keys are loaded and NyxID was asked about Guild's client. It stays at `503` if NyxID refuses that client. It also answers `503` when NyxID has not answered this replica for 30 seconds [and answers another one](operations.md#readiness) |
 | 9090 | `/metrics` | Prometheus. Keep it off the public network |
 
 An event stream is one long response. Many load balancers end every response after some time, often a few minutes. The runtime then opens its stream again and misses nothing. Let responses take an hour if you can, so that this is rare.
@@ -487,6 +487,6 @@ Whoever destroys the key destroys the text of all work, also in every backup.
 
 ## After the first start
 
-1. `/readyz` answers `{"status":"ready"}`. `degraded` means that Valkey or NyxID does not answer.
+1. `/readyz` answers `{"status":"ready"}` on each replica. `degraded` means that Valkey or NyxID does not answer.
 2. A person signs in through a client from `GUILD_NYXID_PEOPLE_CLIENTS` and creates a workspace.
 3. If `/readyz` stays at 503 and the log says that NyxID refuses Guild's own client, check the id and secret of the confidential client. If Guild is ready and refuses every token with `unauthenticated`, check the issuer and the audience. The log says `wrong issuer` or `wrong audience`, and then a [name of NyxID](#the-name-of-nyxid-in-its-tokens) is missing.

@@ -20,7 +20,11 @@ use guild_client::{
 	},
 };
 use serde_json::{Value, json};
-use support::{nyxid::NyxId, *};
+use support::{
+	kms::{Kms, Mood},
+	nyxid::NyxId,
+	*,
+};
 
 const LEASE: u32 = 30;
 
@@ -338,14 +342,20 @@ async fn a_new_replica_with_a_wrong_client_secret_holds_up_no_other() -> Outcome
 	guild.clean().await
 }
 
+/// The replicas that start from now on reach NyxID over this line.
+async fn own_line(guild: &mut Guild, nyxid: &NyxId) -> Outcome<Line> {
+	let port = nyxid.url.rsplit(':').next().and_then(|port| port.parse().ok()).ok_or("a port")?;
+	let line = Line::to(port).await?;
+	guild.settings.push(("GUILD_NYXID_URL", format!("http://127.0.0.1:{}", line.port)));
+	Ok(line)
+}
+
 /// NyxID answers all the time, and most replicas do not reach it.
 #[tokio::test(flavor = "multi_thread")]
 async fn replicas_that_do_not_reach_nyxid_make_no_outage_for_the_others() -> Outcome {
 	let nyxid = NyxId::start().await?;
-	let port = nyxid.url.rsplit(':').next().and_then(|port| port.parse().ok()).ok_or("a port")?;
-	let line = Line::to(port).await?;
 	let (mut guild, _office, dead) = with_nyxid(&nyxid, 1).await?;
-	guild.settings.push(("GUILD_NYXID_URL", format!("http://127.0.0.1:{}", line.port)));
+	let line = own_line(&mut guild, &nyxid).await?;
 	let cut_off = [guild.launch().await?, guild.launch().await?, guild.launch().await?];
 	line.hold(Stall::Everything);
 	for replica in &cut_off {
@@ -366,5 +376,203 @@ async fn replicas_that_do_not_reach_nyxid_make_no_outage_for_the_others() -> Out
 	})
 	.await?;
 	assert_eq!(recorded().await?, Value::Null);
+	guild.clean().await
+}
+
+/// Each replica reaches NyxID over a line of its own.
+async fn with_lines(nyxid: &NyxId, replicas: usize) -> Outcome<(Guild, Vec<Line>)> {
+	let mut guild = Guild::serve(nyxid).await?;
+	let mut lines = vec![];
+	for _ in 0..replicas {
+		lines.push(own_line(&mut guild, nyxid).await?);
+		guild.add().await?;
+	}
+	Ok((guild, lines))
+}
+
+/// Somebody new calls this replica, so it has to ask NyxID.
+async fn a_stranger_calls(replica: &Replica, nyxid: &NyxId) -> bool {
+	client(&replica.url, &nyxid.person(&random())).get_me().await.is_ok()
+}
+
+/// What `/readyz` of each replica says: whether it takes calls, and whether nothing is wrong. Some replica always
+/// takes calls.
+async fn ready(guild: &Guild) -> Outcome<Vec<(bool, bool)>> {
+	let mut all = vec![];
+	for replica in &guild.replicas {
+		let (status, body) = replica.readiness().await?;
+		assert!(status == 200 || status == 503 && body.contains("another one does"), "{status} {body}");
+		all.push((status == 200, body.contains(r#""ready""#)));
+	}
+	assert!(all.iter().any(|(takes_calls, _)| *takes_calls), "no replica takes calls");
+	Ok(all)
+}
+
+const WELL: (bool, bool) = (true, true);
+const DEGRADED: (bool, bool) = (true, false);
+const OUT: (bool, bool) = (false, false);
+
+async fn becomes(guild: &Guild, seconds: u64, wanted: &[(bool, bool)]) -> Outcome {
+	let what = format!("{wanted:?}");
+	until(&what, seconds, async || Ok((ready(guild).await? == wanted).then_some(()))).await
+}
+
+async fn stays(guild: &Guild, seconds: u64, wanted: &[(bool, bool)]) -> Outcome {
+	let started = Instant::now();
+	while started.elapsed() < Duration::from_secs(seconds) {
+		assert_eq!(ready(guild).await?, wanted, "after {:?}", started.elapsed());
+		tokio::time::sleep(Duration::from_millis(250)).await;
+	}
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_that_does_not_reach_nyxid_leaves_its_calls_to_the_others() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let (guild, lines) = with_lines(&nyxid, 3).await?;
+	let alice = nyxid.person("alice");
+	let delivery = Delivery::Push { url: "https://receiver.invalid/events".into(), max_batch: None };
+	let callers = [alice.clone(), nyxid.access_for("runner", "svc")].map(|token| client(&guild.url, &token));
+	let office = Office::open_as(callers, delivery, 1, 2).await?;
+	let run = start(&office, 0).await?;
+	let mut stream =
+		client(&guild.replicas[0].url, &alice).stream_events(&office.workspace.id, &Default::default()).await?;
+	let works = async {
+		loop {
+			beat(&office, 0, &run).await?;
+			// So the replicas that reach NyxID keep the sign-in of the stream known.
+			let _ = office.person.get_workspace(&office.workspace.id).await;
+			seconds(5).await;
+		}
+	};
+	let checks = async {
+		lines[0].hold(Stall::Everything);
+		assert!(!a_stranger_calls(&guild.replicas[0], &nyxid).await);
+		becomes(&guild, 2, &[DEGRADED, WELL, WELL]).await?;
+		stays(&guild, 24, &[DEGRADED, WELL, WELL]).await?;
+		becomes(&guild, 20, &[OUT, WELL, WELL]).await?;
+		assert_ne!(guild.logged("so it takes no new calls"), 0);
+		stays(&guild, 5, &[OUT, WELL, WELL]).await?;
+		// The stream there goes on.
+		let new = office.assign(0).await?;
+		while let Some(event) = next(&mut stream, 15).await? {
+			if serde_json::to_string(&event)?.contains(new.id.as_str()) {
+				lines[0].hold(Stall::Nothing);
+				return becomes(&guild, 10, &[WELL; 3]).await;
+			}
+		}
+		Err("the stream ended".into())
+	};
+	tokio::select! {
+		ended = works => return ended,
+		done = checks => done?,
+	}
+	assert_eq!(stored(&guild, &run).await?["run"]["state"], "active");
+	assert_eq!(outages(&guild).await?["latest"], Value::Null);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_replicas_that_lose_nyxid_together_leave_their_calls_to_the_third() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let (guild, lines) = with_lines(&nyxid, 3).await?;
+	lines[0].set(false);
+	lines[1].set(false);
+	let calls = [0, 1].map(|replica| a_stranger_calls(&guild.replicas[replica], &nyxid));
+	assert!(!futures_util::future::join_all(calls).await.contains(&true));
+	becomes(&guild, 45, &[OUT, OUT, WELL]).await?;
+	stays(&guild, 5, &[OUT, OUT, WELL]).await?;
+
+	// The last one loses it too. It keeps its calls, and the others come back.
+	lines[2].set(false);
+	assert!(!a_stranger_calls(&guild.replicas[2], &nyxid).await);
+	let third = async || {
+		let now = ready(&guild).await?;
+		assert_eq!(now[2], DEGRADED);
+		Ok((now[..2] == [DEGRADED; 2]).then_some(()))
+	};
+	until("the two are back", 20, third).await?;
+	stays(&guild, 35, &[DEGRADED; 3]).await?;
+
+	// The first answer makes one ready, and only now do the others give their calls away.
+	lines[1].set(true);
+	becomes(&guild, 10, &[OUT, WELL, OUT]).await?;
+	lines[0].set(true);
+	lines[2].set(true);
+	becomes(&guild, 10, &[WELL; 3]).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outage_of_nyxid_takes_no_replica_out() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let lose_it = async |replicas: usize| {
+		let (guild, lines) = with_lines(&nyxid, replicas).await?;
+		lines.iter().for_each(|line| line.set(false));
+		let calls = guild.replicas.iter().map(|replica| a_stranger_calls(replica, &nyxid));
+		assert!(!futures_util::future::join_all(calls).await.contains(&true));
+		becomes(&guild, 5, &vec![DEGRADED; replicas]).await?;
+		stays(&guild, 45, &vec![DEGRADED; replicas]).await?;
+		lines.iter().for_each(|line| line.set(true));
+		until("all are ready", 10, async || {
+			Ok(ready(&guild).await?.iter().all(|replica| *replica == WELL).then_some(()))
+		})
+		.await?;
+		guild.clean().await
+	};
+	futures_util::try_join!(lose_it(1), lose_it(3)).map(drop)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_without_valkey_keeps_its_calls() -> Outcome {
+	let (nyxid, valkey) = (NyxId::start().await?, Line::to(valkey_port()).await?);
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.add().await?;
+	let line = own_line(&mut guild, &nyxid).await?;
+	guild.settings.push(("GUILD_VALKEY_URL", format!("rediss://localhost:{}", valkey.port)));
+	guild.add().await?;
+	line.set(false);
+	assert!(!a_stranger_calls(&guild.replicas[1], &nyxid).await);
+	becomes(&guild, 45, &[WELL, OUT]).await?;
+	valkey.set(false);
+	becomes(&guild, 10, &[WELL, DEGRADED]).await?;
+	stays(&guild, 5, &[WELL, DEGRADED]).await?;
+	valkey.set(true);
+	becomes(&guild, 20, &[WELL, OUT]).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_leaves_calls_to_a_replica_that_takes_none() -> Outcome {
+	let (nyxid, kms) = (NyxId::start().await?, Kms::start().await?);
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.settings.extend(kms.settings("one"));
+	guild.settings.push(("GUILD_MASTER_KEYS", String::new()));
+	guild.settings.push(("GUILD_STOP_DELAY_SECONDS", "8".into()));
+	let line = own_line(&mut guild, &nyxid).await?;
+	guild.add().await?;
+	// The second one reaches NyxID, and has no keys yet.
+	guild.settings.push(("GUILD_NYXID_URL", nyxid.url.clone()));
+	kms.mood(Mood::Away);
+	let waiting = guild.launch().await?;
+	line.set(false);
+	assert!(!a_stranger_calls(&guild.replicas[0], &nyxid).await);
+	becomes(&guild, 5, &[DEGRADED]).await?;
+	stays(&guild, 45, &[DEGRADED]).await?;
+	assert_eq!(waiting.readiness().await?.0, 503);
+	kms.mood(Mood::Well);
+	until("it is ready", 20, async || Ok((waiting.readiness().await?.0 == 200).then_some(()))).await?;
+	guild.join(waiting);
+	becomes(&guild, 10, &[OUT, WELL]).await?;
+
+	// It stops, and still takes requests for 8 seconds.
+	let answered = async || Outcome::Ok(outages(&guild).await?["nyxid_ms"].take());
+	guild.replicas[1].stop().await?;
+	seconds(3).await;
+	let last = answered().await?;
+	seconds(4).await;
+	assert_eq!(answered().await?, last, "a replica that stops still speaks for the others");
+	until("the first one is back", 15, async || Ok((guild.replicas[0].readiness().await?.0 == 200).then_some(())))
+		.await?;
 	guild.clean().await
 }

@@ -40,7 +40,9 @@ use crate::{
 	limits::Counts,
 	logs,
 	memberships::{Missing, learn, learn_people, silent},
-	messages, meters, org, plan, questions, runtimes, stops,
+	messages, meters,
+	nyxid::NyxId,
+	org, outage, plan, questions, runtimes, stops,
 	store::{Doc, Key},
 	streams::{self, Opening, Place},
 	talk, teams, totals, triggers,
@@ -213,11 +215,10 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(unavailable("This replica is stopping."));
 	}
 	// It reads like any request. A server that only greets is not enough.
-	let check = tokio::time::timeout(LONGEST_CHECK, cx.tx.get::<WorkspaceDoc>("")).await;
-	if !matches!(check, Ok(Ok(_))) {
+	let Ok(Ok(outages)) = tokio::time::timeout(LONGEST_CHECK, outage::read(cx)).await else {
 		tracing::warn!("the database does not answer");
 		return Err(no_database());
-	}
+	};
 	if cx.app.keys.waits_for().is_some() {
 		return Err(unavailable("The encryption keys are not loaded."));
 	}
@@ -228,6 +229,10 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Some(valkey) => valkey.ping().await,
 		None => Ok(()),
 	};
+	if valkey.is_ok() && outages.others_take_over(cx.app.identity.nyxid().and_then(NyxId::contact)) {
+		tracing::warn!("another replica reaches NyxID and this one does not, so it takes no new calls");
+		return Err(unavailable("This replica has not reached NyxID for a while, and another one does."));
+	}
 	let status =
 		if valkey.is_ok() && cx.app.identity.answers() { ReadinessStatus::Ready } else { ReadinessStatus::Degraded };
 	Reply::json(200, &Readiness { status })
