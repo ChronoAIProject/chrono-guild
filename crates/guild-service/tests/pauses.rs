@@ -392,3 +392,24 @@ async fn a_pause_over_the_spend_limit_stops() -> Outcome {
 	assert_eq!((stopped.usage, run.usage, run.state), (usage.into(), usage.into(), RunState::Paused));
 	guild.clean().await
 }
+
+/// One more full allowance is given, however far past the limit the work already was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_counts_also_far_past_the_limit_of_a_root() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1, 9).await?;
+	let id = &office.workspace.id;
+	let mut task = office.task(0);
+	task.limits = Limits { max_spend_micros_per_root: Some(100), ..Default::default() };
+	let item = office.person.create_work_item(id, &task, &random()).await?;
+	let (_, held) = take(&office, 0, &item).await?;
+	let usage = Some(Usage { spend_micros: 250, ..Default::default() });
+	office.worker(0).heartbeat_run(&held, &Heartbeat { usage, ..Default::default() }).await?;
+	let stopped = office.person.get_work_item(id, item.id.as_str()).await?;
+	let Some(WaitFor::Decision { ask_id }) = stopped.waiting_for else { panic!("it does not wait for a person") };
+	let answer = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
+	office.person.answer_ask(id, &ask_id, &AnswerAsk { answer, usage: None }, &random()).await?;
+	assert_eq!(office.person.get_work_item(id, item.id.as_str()).await?.holds, []);
+	take(&office, 0, &item).await?;
+	guild.clean().await
+}

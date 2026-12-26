@@ -185,7 +185,7 @@ The limits and their defaults are in [Coordination limits](reference/limits.md).
 
 A report is never refused because of a limit. A finished result that goes over a spend limit is kept, so a person can accept it instead of paying for the work again.
 
-**A limit on a period.** These are runs and spend in each `period_seconds`. When one is used up, every work item under it is held with `limit`. A root's spend limit holds the queued work under that root in the same way. Guild sends one `limit.reached` event and one inbox entry, not one for each work item. Work continues when the period has room or someone raises the limit. If the limit is spend, the run that reported the excess also ends and waits for a decision. When a person chooses `continue`, that work item may go on to twice the limit. All others stay held.
+**A limit on a period.** These are runs and spend in each `period_seconds`. When one is used up, every work item under it is held with `limit`. A root's spend limit holds the queued work under that root in the same way. Guild sends one `limit.reached` event and one inbox entry, not one for each work item. Work continues when the period has room or someone raises the limit. If the limit is spend, the run that reported the excess also ends and waits for a decision. When a person chooses `continue`, that work item can use the whole limit once more within one period. All others stay held.
 
 - **What counts.** Each run that starts, by an agent or a person, and each ask to an agent count as one. An ask to choose a worker waits until the period has room. So does an ask to review a result, but Guild never refuses that one, so that finished work does not wait for the period. Spend counts when it is reported.
 - **Where it counts.** In the workspace, in the department of the work item and those of its ancestors, and in each of these work items that has a period limit of its own.
@@ -239,7 +239,7 @@ A decision goes to the originator, the person who gave the goal, else to the wor
 
 | Choice | Effect |
 | --- | --- |
-| `continue` | Goes on past this stop once. The counter that stopped it gets one more full allowance. If a pause was stopped, the work item goes back to the queue at once |
+| `continue` | Goes on past this stop once. The counter that stopped it gets one more full allowance. For a limit on spend, this allowance starts with the answer, even if the work had gone far past the limit. If a pause was stopped, the work item goes back to the queue at once |
 | `reassign` | Goes to someone else, with the same extra allowance |
 | `accept` | Completes with the last submitted result. Offered only if there is one |
 | `cancel` | Closes the work item and its descendants |

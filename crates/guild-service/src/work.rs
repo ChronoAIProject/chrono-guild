@@ -1041,6 +1041,7 @@ impl Cx<'_> {
 			route_ask: None,
 			given_by: Some(self.actor.clone()),
 			passes: Default::default(),
+			yes: Default::default(),
 			spend_notices: 0,
 			involved,
 			place,
@@ -1158,17 +1159,27 @@ impl Cx<'_> {
 	}
 
 	pub async fn spent(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
+		let spent = self.spend_of_tree(doc).await?;
+		self.is_spent(doc, spent).await
+	}
+
+	async fn spend_of_tree(&mut self, doc: &ItemDoc) -> Result<u64, Fault> {
 		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", doc.item.root_id.as_str())).await?;
 		let others = tree.iter().filter(|d| d.item.id != doc.item.id).map(|d| d.item.spend);
-		self.is_spent(doc, others.fold(doc.item.spend, u64::saturating_add)).await
+		Ok(others.fold(doc.item.spend, u64::saturating_add))
 	}
 
 	/// Whether this is as much as the whole tree of the work item may spend.
 	async fn is_spent(&mut self, doc: &ItemDoc, spent: u64) -> Result<bool, Fault> {
 		let Some(most) = self.limits(&doc.item).await?.max_spend_micros_per_root else { return Ok(false) };
 		let root = self.other_root(doc).await?;
-		let allowed = passes(root.as_ref().unwrap_or(doc), StopReason::SpendPerRoot);
-		Ok(spent >= most.saturating_mul(1 + u64::from(allowed)))
+		let root = root.as_ref().unwrap_or(doc);
+		let yes = root.yes.get(&word(StopReason::SpendPerRoot)).and_then(|yes| yes.get(root.item.id.as_str()));
+		let most = match yes {
+			Some(yes) => yes.used.saturating_add(most),
+			None => most.saturating_mul(1 + u64::from(passes(root, StopReason::SpendPerRoot))),
+		};
+		Ok(spent >= most)
 	}
 
 	/// Queues the next attempt, or stops when there were enough.
@@ -1638,15 +1649,31 @@ impl Cx<'_> {
 		};
 		let goes_on = matches!(answer, Answer::Decision { choice: Choice::Continue | Choice::Reassign, .. });
 		let per_root = *reason == StopReason::SpendPerRoot;
-		// Several work items can stop at one crossing. Only the first answer gives the root more.
-		if goes_on && (!per_root || self.spent(doc).await?) {
-			match self.other_root(doc).await?.filter(|_| per_root) {
-				Some(mut root) => {
-					*root.passes.entry(word(reason)).or_default() += 1;
-					self.tx.put(&root).await?;
+		match reason {
+			_ if !goes_on => {}
+			StopReason::SpendPerRoot => {
+				let used = self.spend_of_tree(doc).await?;
+				// Several work items can stop at one crossing. Only the first answer gives the root more.
+				if self.is_spent(doc, used).await? {
+					let yes = Yes { at_ms: self.now_ms(), used };
+					let yes = BTreeMap::from([(doc.item.root_id.to_string(), yes)]);
+					match self.other_root(doc).await? {
+						Some(mut root) => {
+							root.go_on(*reason, yes);
+							self.tx.put(&root).await?;
+						}
+						None => doc.go_on(*reason, yes),
+					}
 				}
-				None => *doc.passes.entry(word(reason)).or_default() += 1,
 			}
+			StopReason::SpendPerPeriod => {
+				let yes = self.yes_for_period(doc).await?;
+				// If nothing stops it any more, the period has room again.
+				if !yes.is_empty() {
+					doc.go_on(*reason, yes);
+				}
+			}
+			_ => *doc.passes.entry(word(reason)).or_default() += 1,
 		}
 		if per_root {
 			self.recheck_tree(&doc.item.root_id).await?;

@@ -95,6 +95,12 @@ impl MeterDoc {
 		guild_rules::next_room_at(&self.parts, kind, now, period)
 	}
 
+	/// What the part that was open at this moment has by now, with all after it. It grows by exactly what is spent
+	/// later, as long as that part counts, and that is at least one period.
+	fn spend_from(&self, at_ms: i64) -> u64 {
+		self.parts.iter().filter(|part| part.end_ms > at_ms).fold(0, |sum, part| sum.saturating_add(part.spend))
+	}
+
 	fn add(&mut self, runs: u64, spend: u64, now: i64, period: i64) {
 		self.parts = guild_rules::add(&self.parts, runs, spend, now, period);
 	}
@@ -133,10 +139,23 @@ impl Scope {
 		}
 	}
 
-	/// Twice as much if a person let this work item go on past the stop.
-	fn most_for(&self, kind: Kind, doc: &ItemDoc) -> Option<u64> {
-		let past = if self.daily { 0 } else { passes(doc, reason(kind, false)) };
-		self.most(kind).map(|most| most.saturating_mul(1 + u64::from(past)))
+	/// The limit, if it is used up now for this work item. After a yes, the work can use the whole limit once more
+	/// within one period.
+	fn used_up(&self, kind: Kind, doc: Option<&ItemDoc>, meter: &MeterDoc, now: i64) -> Option<u64> {
+		let mut most = self.most(kind)?;
+		let mut goes_on = false;
+		if let Some(doc) = doc.filter(|_| !self.daily) {
+			let reason = reason(kind, false);
+			match doc.yes.get(&word(reason)) {
+				Some(yes) => {
+					goes_on = yes.get(&self.key).is_some_and(|yes| {
+						yes.at_ms + self.period_ms > now && meter.spend_from(yes.at_ms).saturating_sub(yes.used) < most
+					});
+				}
+				None => most = most.saturating_mul(1 + u64::from(passes(doc, reason))),
+			}
+		}
+		(!goes_on && meter.used(kind, now, self.period_ms) >= most).then_some(most)
 	}
 }
 
@@ -349,15 +368,9 @@ impl Cx<'_> {
 		let mut found: Option<UsedUp> = None;
 		for scope in self.scopes(doc.map(|doc| &*doc.item)).await? {
 			let meter = self.meter(&scope.key).await?;
-			let period = scope.period_ms;
 			for kind in KINDS {
-				let Some(most) = doc.map_or_else(|| scope.most(kind), |doc| scope.most_for(kind, doc)) else {
-					continue;
-				};
-				if meter.used(kind, now, period) < most {
-					continue;
-				}
-				let until_ms = meter.room_at(kind, most, now, period);
+				let Some(most) = scope.used_up(kind, doc, meter, now) else { continue };
+				let until_ms = meter.room_at(kind, most, now, scope.period_ms);
 				let new = UsedUp { reason: reason(kind, scope.daily), until_ms };
 				if found.as_ref().is_none_or(|old| new.lasts_longer_than(old)) {
 					found = Some(new);
@@ -371,12 +384,25 @@ impl Cx<'_> {
 	pub async fn period_spent(&mut self, doc: &ItemDoc) -> Result<Option<StopReason>, Fault> {
 		let now = self.now_ms();
 		for scope in self.scopes(Some(&doc.item)).await? {
-			let Some(most) = scope.most_for(Kind::Spend, doc) else { continue };
-			if self.meter(&scope.key).await?.used(Kind::Spend, now, scope.period_ms) >= most {
+			if scope.used_up(Kind::Spend, Some(doc), self.meter(&scope.key).await?, now).is_some() {
 				return Ok(Some(reason(Kind::Spend, scope.daily)));
 			}
 		}
 		Ok(None)
+	}
+
+	/// A yes to go on, for each limit on the spend of a period that stops this work item now. There is none for the
+	/// day of the deployment.
+	pub async fn yes_for_period(&mut self, doc: &ItemDoc) -> Result<BTreeMap<String, Yes>, Fault> {
+		let at_ms = self.now_ms();
+		let mut found = BTreeMap::new();
+		for scope in self.scopes(Some(&doc.item)).await?.into_iter().filter(|scope| !scope.daily) {
+			let meter = self.meter(&scope.key).await?;
+			if scope.used_up(Kind::Spend, Some(doc), meter, at_ms).is_some() {
+				found.insert(scope.key, Yes { at_ms, used: meter.spend_from(at_ms) });
+			}
+		}
+		Ok(found)
 	}
 }
 
@@ -412,6 +438,27 @@ mod tests {
 		}
 		assert!(starts.len() >= 4 * most as usize, "room does not come back: {}", starts.len());
 		assert!(meter.parts.len() <= guild_rules::PARTS as usize + 1, "{} parts", meter.parts.len());
+	}
+
+	/// Also while what was used before is on its way out.
+	#[test]
+	fn what_is_spent_after_a_yes_is_known_for_a_whole_period() {
+		let period = 600_000;
+		let (mut meter, mut spent, mut now) = (meter(), Vec::new(), 0);
+		while now < 4 * period {
+			let used = meter.spend_from(now);
+			let (mut later, mut after, mut at) = (meter.clone(), 0, now);
+			while at + 1_900 < now + period {
+				assert_eq!(later.spend_from(now) - used, after, "from {now} to {at}");
+				later.add(0, 3, at, period);
+				after += 3;
+				at += 1_900;
+			}
+			spent.push(after);
+			meter.add(1, 7, now, period);
+			now += 7_300;
+		}
+		assert!(spent.iter().all(|after| *after > 900), "{spent:?}");
 	}
 
 	#[test]

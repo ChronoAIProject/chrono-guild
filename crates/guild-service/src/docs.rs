@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use guild_contract::{
-	ask::{Ask, AskBody, AskState},
+	ask::{Ask, AskBody, AskState, StopReason},
 	common::*,
 	erasure::{Erasure, ErasureState},
 	event::Event,
@@ -370,8 +370,12 @@ pub struct ItemDoc {
 	/// Who gave it to its assignee. A department looks at the `access` of its agents with this.
 	#[serde(default)]
 	pub given_by: Option<Actor>,
-	/// Extra full allowances that people granted, by the reason that stopped it.
+	/// Extra full allowances that people granted, by the reason that stopped it. If `yes` has the reason, this is only
+	/// for older versions.
 	pub passes: BTreeMap<String, u32>,
+	/// The last yes to go on past a limit on spend, by the reason and by what has the limit.
+	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+	pub yes: BTreeMap<String, BTreeMap<String, Yes>>,
 	/// On a root, how many of its spend allowances people were told are used up.
 	#[serde(default)]
 	pub spend_notices: u32,
@@ -400,6 +404,14 @@ pub struct ItemDoc {
 	pub label_marks: Option<Vec<String>>,
 }
 
+/// A person let work go on past a limit on spend. From then on, it can use the whole limit once more.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Yes {
+	pub at_ms: i64,
+	/// What a root and all below it had spent. For a limit on a period, `MeterDoc::spend_from` of that moment.
+	pub used: u64,
+}
+
 /// How a work item came back to its department, or to the coordinator.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Back {
@@ -409,6 +421,12 @@ pub struct Back {
 }
 
 impl ItemDoc {
+	/// A person lets it go on past this limit on spend.
+	pub fn go_on(&mut self, reason: StopReason, yes: BTreeMap<String, Yes>) {
+		*self.passes.entry(word(reason)).or_default() += 1;
+		self.yes.entry(word(reason)).or_default().extend(yes);
+	}
+
 	/// Whose queue it is in. A department also limits work that it gave to one agent.
 	pub fn queued_for(&self) -> BTreeSet<&str> {
 		let assignee = self.item.assignee.as_ref().map(assignee_id);

@@ -260,14 +260,16 @@ async fn two_answers_to_one_crossing_raise_the_limit_once() -> Outcome {
 	};
 	assert_eq!(report(0, 100).await?.state, RunState::Revoked);
 	assert_eq!(report(1, 1).await?.state, RunState::Revoked);
-	for (item, _) in &runs[..2] {
+	for (n, (item, _)) in runs[..2].iter().enumerate() {
 		let item = office.person.get_work_item(workspace, item.as_str()).await?;
 		let Some(WaitFor::Decision { ask_id }) = item.waiting_for else { return Err("nobody was asked".into()) };
 		let answer = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
 		office.person.answer_ask(workspace, &ask_id, &AnswerAsk { answer, usage: None }, &random()).await?;
+		// What is spent between the answers counts.
+		assert_eq!(report(2, 60 + n as u64).await?.state, RunState::Active);
 	}
-	assert_eq!(report(2, 98).await?.state, RunState::Active);
-	assert_eq!(report(2, 99).await?.state, RunState::Revoked);
+	assert_eq!(report(2, 99).await?.state, RunState::Active);
+	assert_eq!(report(2, 100).await?.state, RunState::Revoked);
 	guild.clean().await
 }
 

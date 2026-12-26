@@ -578,3 +578,150 @@ async fn a_read_shows_what_a_claim_looks_at() -> Outcome {
 	take(&office, &second).await?;
 	guild.clean().await
 }
+
+/// Whoever lets work go on past a limit gives it one more full allowance, however much was used before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_counts_also_far_past_the_limit() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, most(None, Some(100)), None).await?;
+	let one = office.assign(0).await?;
+	let first = Held::from(&take(&office, &one).await?);
+	assert_eq!(spends(&office, &first, 250).await?.state, RunState::Revoked);
+	go_on(&office, &one).await?;
+	assert_eq!(holds(&office, &one).await?, []);
+	let again = Held::from(&take(&office, &one).await?);
+	assert_eq!(spends(&office, &again, 99).await?.state, RunState::Active);
+	assert_eq!(spends(&office, &again, 100).await?.state, RunState::Revoked);
+	guild.clean().await
+}
+
+/// What one work item was allowed on top does not count against the yes for another one.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_yes_lets_its_own_work_go_on() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, most(None, Some(100)), None).await?;
+	let (one, two) = (office.assign(0).await?, office.assign(0).await?);
+	let (first, second) = (Held::from(&take(&office, &one).await?), Held::from(&take(&office, &two).await?));
+	assert_eq!(spends(&office, &first, 99).await?.state, RunState::Active);
+	assert_eq!(spends(&office, &second, 1).await?.state, RunState::Revoked);
+	go_on(&office, &two).await?;
+	let second = Held::from(&take(&office, &two).await?);
+	assert_eq!(spends(&office, &second, 100).await?.state, RunState::Revoked);
+	assert_eq!(spends(&office, &first, 100).await?.state, RunState::Revoked);
+	go_on(&office, &one).await?;
+	assert_eq!(holds(&office, &one).await?, []);
+	take(&office, &one).await?;
+	guild.clean().await
+}
+
+/// The yes and the report of another run come at once, on two replicas. Then the report counts before the yes or
+/// after it, and never both or not at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_and_a_report_that_come_together_are_in_some_order() -> Outcome {
+	let guild = Guild::start(2).await?;
+	for round in 0..12 {
+		let office = open(&guild, 1, most(None, Some(100)), None).await?;
+		let there = client(&guild.replicas[1].url, "dev-service-svc");
+		let (one, two) = (office.assign(0).await?, office.assign(0).await?);
+		let (first, second) = (Held::from(&take(&office, &one).await?), Held::from(&take(&office, &two).await?));
+		assert_eq!(spends(&office, &first, 130).await?.state, RunState::Revoked);
+		let (ask, _) = stopped(&office, &one).await?;
+		let id = &office.workspace.id;
+		let usage = Some(Usage { spend_micros: 30, ..Default::default() });
+		let beat = Heartbeat { usage, ..Default::default() };
+		let agent = there.as_agent(&office.agents[0].id);
+		let (yes, key, late) = (yes(), random(), Duration::from_millis(round));
+		let answer = async {
+			tokio::time::sleep(if round % 2 == 0 { late } else { Duration::ZERO }).await;
+			office.person.answer_ask(id, &ask, &yes, &key).await
+		};
+		let report = async {
+			tokio::time::sleep(if round % 2 == 1 { late } else { Duration::ZERO }).await;
+			agent.heartbeat_run(&second, &beat).await
+		};
+		let (answered, reported) = tokio::join!(answer, report);
+		answered?;
+		assert_eq!(reported?.state, RunState::Revoked);
+		assert_eq!(holds(&office, &one).await?, []);
+		let again = Held::from(&take(&office, &one).await?);
+		assert_eq!(spends(&office, &again, 69).await?.state, RunState::Active);
+		// Whoever comes second sees what the other one stored.
+		if spends(&office, &again, 70).await?.state == RunState::Active {
+			assert_eq!(spends(&office, &again, 99).await?.state, RunState::Active);
+			assert_eq!(spends(&office, &again, 100).await?.state, RunState::Revoked);
+		}
+	}
+	guild.clean().await
+}
+
+/// In the next period, the work gets the limit once, and nothing for what was used in the last one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_is_over_with_its_period() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, most(None, Some(100)), Some(60)).await?;
+	let item = office.assign(0).await?;
+	let first = Held::from(&take(&office, &item).await?);
+	assert_eq!(spends(&office, &first, 250).await?.state, RunState::Revoked);
+	go_on(&office, &item).await?;
+	assert_eq!(holds(&office, &item).await?, []);
+	tokio::time::sleep(Duration::from_secs(63)).await;
+	let second = Held::from(&take(&office, &item).await?);
+	assert_eq!(spends(&office, &second, 99).await?.state, RunState::Active);
+	assert_eq!(spends(&office, &second, 100).await?.state, RunState::Revoked);
+	guild.clean().await
+}
+
+/// Someone raised the limit first, so nothing stops the work any more when the yes comes. Then the new limit counts once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_that_comes_when_there_is_room_gives_nothing_on_top() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, most(None, Some(100)), None).await?;
+	let item = office.assign(0).await?;
+	let first = Held::from(&take(&office, &item).await?);
+	assert_eq!(spends(&office, &first, 130).await?.state, RunState::Revoked);
+	let revision = office.person.get_workspace(&office.workspace.id).await?.revision;
+	let limits = WorkspaceLimits { ceilings: most(None, Some(200)), ..Default::default() };
+	let change = UpdateWorkspace { limits: Some(exactly(&limits)), ..Default::default() };
+	office.person.update_workspace(&office.workspace.id, revision, &change, &random()).await?;
+	go_on(&office, &item).await?;
+	let second = Held::from(&take(&office, &item).await?);
+	assert_eq!(spends(&office, &second, 69).await?.state, RunState::Active);
+	assert_eq!(spends(&office, &second, 70).await?.state, RunState::Revoked);
+	guild.clean().await
+}
+
+/// An older version stores only how often a person said yes. Then the limit counts as often, as it did there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_that_an_older_version_stored_still_counts() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let limits = Limits { max_spend_micros_per_root: Some(1_000), ..most(None, Some(100)) };
+	let office = open(&guild, 1, limits, None).await?;
+	let item = office.assign(0).await?;
+	let first = Held::from(&take(&office, &item).await?);
+	assert_eq!(spends(&office, &first, 150).await?.state, RunState::Revoked);
+	go_on(&office, &item).await?;
+	let key = format!("{}/{}", office.workspace.id, item.id);
+	guild
+		.edit("work_items", &key, |doc| {
+			assert_eq!(doc["passes"], serde_json::json!({ "spend_per_period": 1 }));
+			assert!(doc.as_object_mut().unwrap().remove("yes").is_some());
+		})
+		.await?;
+	let second = Held::from(&take(&office, &item).await?);
+	assert_eq!(spends(&office, &second, 49).await?.state, RunState::Active);
+	assert_eq!(spends(&office, &second, 50).await?.state, RunState::Revoked);
+	guild.clean().await
+}
+
+fn yes() -> AnswerAsk {
+	AnswerAsk {
+		answer: Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() },
+		usage: None,
+	}
+}
+
+async fn go_on(office: &Office, item: &WorkItem) -> Outcome {
+	let (ask, _) = stopped(office, item).await?;
+	office.person.answer_ask(&office.workspace.id, &ask, &yes(), &random()).await?;
+	Ok(())
+}
