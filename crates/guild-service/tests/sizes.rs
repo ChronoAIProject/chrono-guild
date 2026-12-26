@@ -418,3 +418,63 @@ async fn work_with_very_much_behind_it_can_still_be_claimed() -> Outcome {
 	assert_eq!((&again.run.id, again.related.len()), (&briefing.run.id, 100), "a repeat gives the same run");
 	guild.clean().await
 }
+
+/// Only a few calls need the results of other work. The others must not get slower with each of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tree_of_large_results_does_not_make_each_call_larger() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 50).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let whole = CreateWorkItem { start: false, ..office.task(0) };
+	let whole = person.create_work_item(id, &whole, &random()).await?;
+	let part = CreateWorkItem { parent_id: Some(whole.id.clone()), ..office.task(0) };
+	let result = |summary: &str, output| Submit {
+		result: Submission { summary: summary.into(), output },
+		artifacts: vec![],
+		model: None,
+		usage: None,
+		continuation: None,
+	};
+	let large = result(&"x".repeat(20_000), Some(of_size(65_536)));
+	for _ in 0..12 {
+		let item = person.create_work_item(id, &part, &random()).await?;
+		let held = Held::from(&worker.claim_work_item(id, &item.id, &claim(None), &random()).await?);
+		worker.submit_run(&held, &large, &random()).await?;
+	}
+	let next = person.create_work_item(id, &part, &random()).await?;
+	let after = CreateWorkItem { blocked_by: vec![next.id.clone()], ..part.clone() };
+	let after = person.create_work_item(id, &after, &random()).await?;
+
+	let data = guild.data().await?;
+	let calls = data.collection::<Document>("system.profile");
+	let look = async |level: i32| data.run_command(doc! { "profile": level }).await;
+	// How many bytes of work items the database sent since the look began.
+	let sent = async || -> Outcome<i32> {
+		look(0).await?;
+		let mut found = calls.find(doc! { "ns": format!("{}.work_items", data.name()) }).await?;
+		let mut bytes = 0;
+		while found.advance().await? {
+			bytes += found.deserialize_current()?.get_i32("responseLength").unwrap_or(0);
+		}
+		calls.drop().await?;
+		Ok(bytes)
+	};
+	look(2).await?;
+	person.create_work_item(id, &part, &random()).await?;
+	let create = sent().await?;
+	look(2).await?;
+	let held = Held::from(&worker.claim_work_item(id, &next.id, &claim(None), &random()).await?);
+	let take = sent().await?;
+	look(2).await?;
+	let usage = Some(Usage { spend_micros: 1, ..Default::default() });
+	worker.heartbeat_run(&held, &Heartbeat { usage, ..Default::default() }).await?;
+	let report = sent().await?;
+	look(2).await?;
+	worker.submit_run(&held, &result("It is done.", None), &random()).await?;
+	let submit = sent().await?;
+	assert_eq!(person.get_work_item(id, after.id.as_str()).await?.holds, []);
+	for (call, bytes) in [("create", create), ("claim", take), ("report", report), ("submit", submit)] {
+		assert!((1..80_000).contains(&bytes), "{call} reads {bytes} bytes, and one result has 85,000");
+	}
+	guild.clean().await
+}

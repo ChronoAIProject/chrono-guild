@@ -174,6 +174,44 @@ impl Cx<'_> {
 		}
 		Ok(())
 	}
+
+	/// Since when the counts have everything.
+	fn counted_since(&self) -> Timestamp {
+		let kept = self.today().0.first_of_month().saturating_sub(jiff::Span::new().months(MONTHS_KEPT));
+		self.workspace().counted_since.unwrap_or(self.time()).max(Timestamp(start_of(kept)))
+	}
+
+	/// What was spent under each of these roots, without a look at the work, because its results can be large.
+	/// A root that began before the counts is missing here.
+	pub async fn counted_spend(&mut self, roots: &BTreeSet<WorkItemId>) -> Result<BTreeMap<WorkItemId, u64>, Fault> {
+		let workspace_id = self.workspace_id();
+		self.tx.load::<ItemDoc>(roots.iter().map(|id| within(&workspace_id, id))).await?;
+		let since = self.counted_since();
+		let mut keys: Vec<(&WorkItemId, String)> = vec![];
+		let mut spent = BTreeMap::new();
+		for id in roots {
+			let root: Option<ItemDoc> = self.tx.get(&within(&workspace_id, id)).await?;
+			let Some(began) = root.map(|root| root.item.created_at).filter(|at| *at >= since) else { continue };
+			spent.insert(id.clone(), 0);
+			let day = |at: Timestamp| jiff::tz::TimeZone::UTC.to_datetime(at.0).date();
+			// The clock of another replica can already be in the next month, or still in the one before.
+			let mut month = day(began).saturating_sub(jiff::Span::new().days(1)).first_of_month();
+			let last = self.today().0.saturating_add(jiff::Span::new().days(1));
+			while month <= last {
+				let place = format_args!("{}/{id}/{}", word(UsageBy::Root), month_name(Date(month)));
+				keys.push((id, within(&workspace_id, place)));
+				month = month.saturating_add(jiff::Span::new().months(1));
+			}
+		}
+		self.tx.load::<TotalDoc>(keys.iter().map(|(_, key)| key.clone())).await?;
+		for (id, key) in keys {
+			let total: Option<TotalDoc> = self.tx.get(&key).await?;
+			let days = total.iter().flat_map(|total| total.days.values());
+			let sum = spent.entry(id.clone()).or_default();
+			*sum = days.map(|day| day.spend).fold(*sum, u64::saturating_add);
+		}
+		Ok(spent)
+	}
 }
 
 pub async fn get_usage(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -245,9 +283,7 @@ pub async fn get_usage(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			spend_micros: purse.sees_all(row.spenders.as_ref()).then_some(used.spend),
 		})
 	});
-	let kept = Date(cx.today().0.first_of_month().saturating_sub(jiff::Span::new().months(MONTHS_KEPT)));
-	let since = cx.workspace().counted_since.unwrap_or(cx.time()).max(Timestamp(start_of(kept.0)));
-	Reply::json(200, &UsageReport { items: items.collect(), counted_since: since, next_cursor })
+	Reply::json(200, &UsageReport { items: items.collect(), counted_since: cx.counted_since(), next_cursor })
 }
 
 impl TotalDoc {

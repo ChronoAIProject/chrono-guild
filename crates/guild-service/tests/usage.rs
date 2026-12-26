@@ -12,6 +12,7 @@ use guild_client::{
 		error::ErrorCode,
 		event::EventBody,
 		ids::*,
+		lifecycle::Status,
 		operation::{EventQuery, StreamQuery},
 		org::*,
 		request::Received,
@@ -463,5 +464,81 @@ async fn days_are_added_up_over_months_and_old_ones_go() -> Outcome {
 	assert!(alice.get_usage(id, &by(UsageBy::Root)).await?.counted_since.0 >= moment);
 	assert_eq!(alice.get_work_item(id, root.id.as_str()).await?.usage.spend_micros, Some(4));
 	assert_eq!(bob.get_work_item(id, root.id.as_str()).await?.usage.spend_micros, None, "nobody knows whose it is");
+	guild.clean().await
+}
+
+/// The spend of a root comes from the counts, which begin at some time and are kept for some time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_keeps_to_its_limit_whatever_the_counts_hold() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 9).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let totals = guild.data().await?.collection::<Document>("totals");
+	let month = |ago: i32| today().first_of_month().saturating_sub(jiff::Span::new().months(ago));
+	let first_day = |ago| jiff::tz::TimeZone::UTC.to_timestamp(month(ago).at(0, 0, 0, 0)).map(|time| time.to_string());
+	let submit = Submit {
+		result: Submission { summary: "It is done.".into(), output: None },
+		artifacts: vec![],
+		model: None,
+		usage: None,
+		continuation: None,
+	};
+	enum Past {
+		SpentLastMonth,
+		OlderThanTheCounts,
+		NotCountedByAnOlderVersion,
+	}
+	for past in
+		[None, Some(Past::SpentLastMonth), Some(Past::OlderThanTheCounts), Some(Past::NotCountedByAnOlderVersion)]
+	{
+		let mut root = CreateWorkItem { start: false, ..office.task(0) };
+		root.limits.max_spend_micros_per_root = Some(100);
+		let root = person.create_work_item(id, &root, &random()).await?;
+		let part = CreateWorkItem { parent_id: Some(root.id.clone()), ..office.task(0) };
+		let mut parts = vec![];
+		for _ in 0..3 {
+			parts.push(person.create_work_item(id, &part, &random()).await?);
+		}
+		let first = take(&worker, id, &parts[0]).await?;
+		report(&worker, &first, used(1, 1, 60)).await?;
+		worker.submit_run(&first, &submit, &random()).await?;
+
+		let key = format!("{id}/{}", root.id);
+		let made = async |ago| -> Outcome {
+			let day = first_day(ago)?;
+			guild.edit("work_items", &key, |doc| doc["item"]["created_at"] = day.clone().into()).await?;
+			guild.edit("workspaces", id.as_str(), |doc| doc["counted_since"] = day.into()).await
+		};
+		let stored = guild.all("totals").await?;
+		let mut count = stored.into_iter().find(|doc| doc["id"] == root.id.as_str()).ok_or("nothing is counted")?;
+		if past.is_some() {
+			let of_root = doc! { "_id": { "$regex": format!("^{id}/root/{}/", root.id) } };
+			assert_eq!(totals.delete_many(of_root).await?.deleted_count, 1);
+		}
+		match past {
+			None => {}
+			Some(Past::SpentLastMonth) => {
+				made(2).await?;
+				let last = month(1).strftime("%Y-%m").to_string();
+				count["month"] = format!("{last}-01").into();
+				let row = doc! { "_id": format!("{id}/root/{}/{last}", root.id), "b": count.to_string(), "i": {} };
+				totals.insert_one(row).await?;
+			}
+			Some(Past::OlderThanTheCounts) => made(20).await?,
+			Some(Past::NotCountedByAnOlderVersion) => {
+				let forget = |doc: &mut serde_json::Value| drop(doc.as_object_mut().unwrap().remove("counted_since"));
+				guild.edit("workspaces", id.as_str(), forget).await?;
+			}
+		}
+
+		let second = take(&worker, id, &parts[1]).await?;
+		report(&worker, &second, used(1, 1, 39)).await?;
+		let now = async |n: usize| person.get_work_item(id, parts[n].id.as_str()).await;
+		assert_eq!((now(1).await?.status, now(2).await?.holds), (Status::Working, vec![]));
+		report(&worker, &second, used(1, 1, 40)).await?;
+		let stopped = now(1).await?;
+		assert!(matches!(stopped.waiting_for, Some(WaitFor::Decision { .. })), "{:?}", stopped.waiting_for);
+		assert_eq!(now(2).await?.holds, [Hold::Limit]);
+	}
 	guild.clean().await
 }

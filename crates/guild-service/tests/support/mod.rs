@@ -1289,16 +1289,25 @@ pub async fn check_records(guild: &Guild) -> Outcome {
 	for workspace in &workspaces {
 		check_order(guild, workspace, &events).await?;
 	}
-	for by in ["workspace", "root"] {
-		let days =
-			totals.iter().filter(|doc| doc["by"] == by).flat_map(|doc| doc["days"].as_object().unwrap().values());
-		let counted = days.map(|day| ["input", "output", "spend"].map(|name| day[name].as_u64().unwrap()));
-		let used = items.iter().map(|doc| {
-			["input_tokens", "output_tokens", "spend_micros"]
-				.map(|name| doc["item"]["usage"][name].as_u64().unwrap_or(0))
-		});
-		let sum = |all: [u64; 3], one: [u64; 3]| std::array::from_fn(|i| all[i] + one[i]);
-		assert_eq!(counted.fold([0; 3], sum), used.fold([0; 3], sum), "the totals by {by} differ from the work");
+	let used = |doc: &Value| {
+		["input_tokens", "output_tokens", "spend_micros"].map(|name| doc["item"]["usage"][name].as_u64().unwrap_or(0))
+	};
+	let sum = |all: [u64; 3], one: [u64; 3]| std::array::from_fn(|i| all[i] + one[i]);
+	for (by, of) in [("workspace", "workspace_id"), ("root", "root_id")] {
+		let (mut counted, mut done) = (BTreeMap::new(), BTreeMap::new());
+		for doc in totals.iter().filter(|doc| doc["by"] == by) {
+			let days = doc["days"].as_object().unwrap().values();
+			let days = days.map(|day| ["input", "output", "spend"].map(|name| day[name].as_u64().unwrap()));
+			let all = counted.entry(doc["id"].to_string()).or_insert([0; 3]);
+			*all = days.fold(*all, sum);
+		}
+		for doc in &items {
+			let all = done.entry(doc["item"][of].to_string()).or_insert([0; 3]);
+			*all = sum(*all, used(doc));
+		}
+		counted.retain(|_, all| *all != [0; 3]);
+		done.retain(|_, all| *all != [0; 3]);
+		assert_eq!(counted, done, "the totals by {by} differ from the work");
 	}
 	let by_id = |docs: &[Value], part: &str| -> BTreeMap<String, Value> {
 		docs.iter().map(|d| (d[part]["id"].as_str().unwrap().to_owned(), d.clone())).collect()

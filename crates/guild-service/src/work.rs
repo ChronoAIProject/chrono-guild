@@ -463,11 +463,12 @@ impl Cx<'_> {
 			}
 			docs.sort_by_key(|d| (std::cmp::Reverse(d.item.priority), d.item.id.clone()));
 			let queued = docs.iter().filter(|d| d.item.status == Status::Queued);
-			let roots: BTreeSet<&str> = queued.map(|d| d.item.root_id.as_str()).collect();
-			round.spent.clear();
+			let mut roots: BTreeSet<WorkItemId> = queued.map(|d| d.item.root_id.clone()).collect();
+			round.spent = self.counted_spend(&roots).await?;
+			roots.retain(|root| !round.spent.contains_key(root));
 			if !roots.is_empty() {
-				let trees: Vec<ItemDoc> = self.tx.find(Query::default().one_of("root", roots)).await?;
-				for ItemDoc { item, .. } in trees {
+				let others = Query::default().one_of("root", roots.iter().map(WorkItemId::as_str));
+				for ItemDoc { item, .. } in self.tx.find(others).await? {
 					let spent = round.spent.entry(item.root_id.clone()).or_default();
 					*spent = spent.saturating_add(item.spend);
 				}
@@ -702,9 +703,11 @@ impl Cx<'_> {
 		}
 	}
 
+	/// Nothing changes for work that is closed, and its results can be large.
 	pub async fn recheck_tree(&mut self, root: &WorkItemId) -> Result<(), Fault> {
-		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", root.as_str())).await?;
-		self.recheck.extend(tree.iter().map(crate::store::Doc::key));
+		let open = Query::default().is("root", root.as_str()).is("open", 1);
+		let open: Vec<ItemDoc> = self.tx.find(open).await?;
+		self.recheck.extend(open.iter().map(crate::store::Doc::key));
 		Ok(())
 	}
 
@@ -1164,7 +1167,11 @@ impl Cx<'_> {
 	}
 
 	async fn spend_of_tree(&mut self, doc: &ItemDoc) -> Result<u64, Fault> {
-		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", doc.item.root_id.as_str())).await?;
+		let root = &doc.item.root_id;
+		if let Some(spent) = self.counted_spend(&[root.clone()].into()).await?.remove(root) {
+			return Ok(spent);
+		}
+		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", root.as_str())).await?;
 		let others = tree.iter().filter(|d| d.item.id != doc.item.id).map(|d| d.item.spend);
 		Ok(others.fold(doc.item.spend, u64::saturating_add))
 	}
@@ -1461,15 +1468,16 @@ pub fn at_limit(detail: &str, limit: StopReason) -> Box<Refusal> {
 async fn over_tree_limit(cx: &mut Cx<'_>, doc: &ItemDoc) -> Result<Option<StopReason>, Fault> {
 	let parent = &doc.item;
 	let limits = cx.limits(parent).await?;
-	let children: Vec<ItemDoc> = cx.tx.find(Query::default().is("parent", parent.id.as_str())).await?;
-	let tree: Vec<ItemDoc> = cx.tx.find(Query::default().is("root", parent.root_id.as_str())).await?;
+	// The request has stored no work item yet.
+	let children = cx.tx.count::<ItemDoc>(Query::default().is("parent", parent.id.as_str())).await?;
+	let below_root = cx.tx.count::<ItemDoc>(Query::default().is("root", parent.root_id.as_str())).await? - 1;
 	let counts = [
-		(parent.depth as usize, limits.max_depth, StopReason::Depth),
-		(children.len(), limits.max_children, StopReason::Children),
-		(tree.len() - 1, limits.max_descendants, StopReason::Descendants),
+		(u64::from(parent.depth), limits.max_depth, StopReason::Depth),
+		(children, limits.max_children, StopReason::Children),
+		(below_root, limits.max_descendants, StopReason::Descendants),
 	];
-	let over = |(count, most, reason): &(usize, Option<u32>, StopReason)| {
-		most.is_some_and(|most| *count as u64 >= u64::from(most) * u64::from(1 + passes(doc, *reason)))
+	let over = |(count, most, reason): &(u64, Option<u32>, StopReason)| {
+		most.is_some_and(|most| *count >= u64::from(most) * u64::from(1 + passes(doc, *reason)))
 	};
 	Ok(counts.into_iter().find(over).map(|(_, _, reason)| reason))
 }
