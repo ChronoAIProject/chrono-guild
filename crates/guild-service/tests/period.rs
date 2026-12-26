@@ -106,7 +106,7 @@ async fn stopped(office: &Office, item: &WorkItem) -> Outcome<(AskId, StopReason
 async fn all_replicas_together_start_exactly_as_many_runs() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1, most(Some(5), None), None).await?;
-	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let member = PutMember::new("Bob", Role::Member);
 	office.person.put_member(&office.workspace.id, "bob", &member).await?;
 	let bob = client(&guild.url, "dev-person-bob");
 	let mut items = vec![];
@@ -419,14 +419,14 @@ async fn nobody_in_a_workspace_gets_past_the_day_of_the_deployment() -> Outcome 
 		Ok(())
 	};
 	for (item, problem) in &lost {
-		// One that was held before its claim arrived is not on offer any more.
-		if let Some(limit) = problem.limit {
-			assert_eq!((problem.code, limit), (ErrorCode::NotClaimable, StopReason::RunsPerDay));
-			in_a_day(problem)?;
-		}
+		// Also for one that was held before its claim arrived, so that it was not on offer any more.
+		assert_eq!((problem.code, problem.limit), (ErrorCode::NotClaimable, Some(StopReason::RunsPerDay)));
+		in_a_day(problem)?;
 		held(&office, item).await?;
 	}
-	assert!(lost.iter().any(|(_, problem)| problem.limit.is_some()), "no refusal named the limit");
+	let Err(Error::Refused(again)) = take(&office, lost[0].0).await else { return Err("it was held".into()) };
+	assert_eq!((again.problem.code, again.problem.limit), (ErrorCode::NotClaimable, Some(StopReason::RunsPerDay)));
+	in_a_day(&again.problem)?;
 	let heard = told(&office).await?;
 	assert_eq!(heard.iter().map(|limit| limit.reason).collect::<Vec<_>>(), [StopReason::RunsPerDay]);
 	let question = CreateAsk {
@@ -559,7 +559,7 @@ async fn a_read_shows_what_a_claim_looks_at() -> Outcome {
 
 	// A member and a viewer see the runs, and that the spend stops work, and not how much was spent.
 	for (name, role) in [("bob", Role::Member), ("vera", Role::Viewer)] {
-		office.person.put_member(id, name, &PutMember { role, display_name: name.into() }).await?;
+		office.person.put_member(id, name, &PutMember::new(name, role)).await?;
 		let seen = client(&guild.url, &format!("dev-person-{name}")).get_period_use(id, &of_department).await?;
 		let spend = part(&seen, StopReason::SpendPerPeriod, None).ok_or("no limit on spend")?;
 		assert_eq!((spend.used, spend.used_up), (None, true), "{name}");

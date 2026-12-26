@@ -27,7 +27,7 @@ use guild_contract::{
 	org::{
 		CreateDepartment, CreateInvitation, CreateProject, CreateWorkspace, Department, FindWorkspaces,
 		FoundWorkspaces, Invitation, InvitationPreview, InvitationToken, Member, MyWorkspaces, NewInvitation,
-		PeriodUse, PeriodUseQuery, Project, PutMember, StopWorkspace, StoppedWorkspace, UpdateDepartment,
+		PeriodUse, PeriodUseQuery, Project, PutMember, RemoveMember, StopWorkspace, StoppedWorkspace, UpdateDepartment,
 		UpdateProject, UpdateWorkspace, Workspace,
 	},
 	runtime::{
@@ -386,6 +386,12 @@ impl Client {
 	/// Everyone can take themselves out with their own `subject`. Only an admin removes someone else.
 	pub async fn remove_member(&self, id: &WorkspaceId, subject: &str) -> Reply<()> {
 		self.call("removeMember", &[id.as_str(), subject]).empty().await
+	}
+
+	/// The same for a person whose workspace has several other owners. It belongs to `new_owner` from then on.
+	pub async fn replace_owner(&self, id: &WorkspaceId, subject: &str, new_owner: &str) -> Reply<()> {
+		let query = RemoveMember { new_owner: Some(new_owner.into()) };
+		self.call("removeMember", &[id.as_str(), subject]).query(&query).empty().await
 	}
 
 	/// How much of each period limit is used, of the workspace or as work in one department meets them.

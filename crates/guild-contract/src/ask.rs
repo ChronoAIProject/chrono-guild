@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{common::*, ids::*};
 
-/// Why Guild stopped work and put it to a person.
+/// The limit that stopped work or refused a request. Guild puts work that it stopped to a person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StopReason {

@@ -239,7 +239,7 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 /// Bob becomes an owner and takes Alice out.
 async fn take_over(office: &Office, bob: &Client) -> Outcome {
 	let id = &office.workspace.id;
-	office.person.put_member(id, "bob", &PutMember { role: Role::Owner, display_name: "Bob".into() }).await?;
+	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Owner)).await?;
 	bob.remove_member(id, "alice").await?;
 	Ok(())
 }
@@ -249,7 +249,7 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild).await?;
 	let (id, alice, bob, root) = (&office.workspace.id, &office.person, person(&guild, "bob"), person(&guild, "root"));
-	let role = |role| PutMember { role, display_name: "Bob".into() };
+	let role = |role| PutMember::new("Bob", role);
 	alice.put_member(id, "bob", &role(Role::Admin)).await?;
 	let [item, _] = write(&office, &bob).await?;
 	let member = alice.get_me().await?.memberships[0].member_id.clone();
@@ -280,6 +280,9 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	alice.create_invitation(id, &CreateInvitation { role: Role::Member }, &random()).await?;
 	bob.remove_member(id, "alice").await?;
 	assert_eq!(guild.all("invitations").await?, Vec::<Value>::new());
+	// The workspace went to Bob. Before that rule it still belonged to someone who had left.
+	assert_eq!(holding(&guild, "alice").await?, ["agents", "audit", "inbox", "members", "runtimes"]);
+	guild.edit("workspaces", id.as_str(), |doc| doc["workspace"]["owner"]["id"] = "alice".into()).await?;
 	assert_eq!(holding(&guild, "alice").await?, ["agents", "audit", "inbox", "members", "runtimes", "workspaces"]);
 	let answers = async || {
 		let answers = guild.all("replays").await?;
@@ -350,7 +353,7 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 async fn every_workspace_that_knows_a_person_is_found() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let (alice, bob, root) = (person(&guild, "alice"), person(&guild, "bob"), person(&guild, "root"));
-	let member = |role, name: &str| PutMember { role, display_name: name.into() };
+	let member = |role, name: &str| PutMember::new(name, role);
 	let mut places = vec![];
 	for n in 0..5 {
 		let office = open(&guild).await?;
@@ -420,7 +423,7 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild).await?;
 	let (id, bob, root) = (&office.workspace.id, person(&guild, "bob"), person(&guild, "root"));
-	office.person.put_member(id, "bob", &PutMember { role: Role::Admin, display_name: "Bob".into() }).await?;
+	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
 	let [first, second] = write(&office, &bob).await?;
 	take_over(&office, &bob).await?;
 	// A batch that waits for a receiver repeats the text of events.
@@ -483,13 +486,10 @@ async fn a_workspace_goes_with_its_only_person_also_after_a_crash() -> Outcome {
 	let office = open(&guild).await?;
 	let (id, root) = (&office.workspace.id, person(&guild, "root"));
 	let other = open(&guild).await?;
-	other
-		.person
-		.put_member(&other.workspace.id, "bob", &PutMember { role: Role::Member, display_name: "Bob".into() })
-		.await?;
+	other.person.put_member(&other.workspace.id, "bob", &PutMember::new("Bob", Role::Member)).await?;
 	let kept = other.assign(0).await?;
 	// Someone who left before still has entries.
-	office.person.put_member(id, "carol", &PutMember { role: Role::Member, display_name: "Carol".into() }).await?;
+	office.person.put_member(id, "carol", &PutMember::new("Carol", Role::Member)).await?;
 	let carol = person(&guild, "carol");
 	let carol_id = carol.get_me().await?.memberships[0].member_id.clone();
 	let to_carol = CreateWorkItem { assignee: Some(Assignee::Member(carol_id)), ..office.task(0) };
@@ -540,7 +540,7 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild).await?;
 	let (id, alice, bob, root) = (&office.workspace.id, &office.person, person(&guild, "bob"), person(&guild, "root"));
-	alice.put_member(id, "bob", &PutMember { role: Role::Owner, display_name: "Bob".into() }).await?;
+	alice.put_member(id, "bob", &PutMember::new("Bob", Role::Owner)).await?;
 	let product = CreateRuntime {
 		name: "Product".into(),
 		principal: Some("svc".into()),
@@ -660,7 +660,7 @@ async fn a_restored_backup_gets_the_same_owner() -> Outcome {
 	let office = open(&guild).await?;
 	let id = &office.workspace.id;
 	for (name, role) in [("bob", Role::Member), ("cara", Role::Admin)] {
-		office.person.put_member(id, name, &PutMember { role, display_name: name.into() }).await?;
+		office.person.put_member(id, name, &PutMember::new(name, role)).await?;
 	}
 	let old = backup(&guild).await?;
 	let wanted = CreateErasure { new_owner: Some("bob".into()), ..erase(&office, "alice") };
@@ -691,7 +691,7 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	let mut guild = Guild::with(1, vec![("GUILD_MASTER_KEYS", format!("1:{key}"))]).await?;
 	let office = open(&guild).await?;
 	let (id, bob, root) = (&office.workspace.id, person(&guild, "bob"), person(&guild, "root"));
-	office.person.put_member(id, "bob", &PutMember { role: Role::Admin, display_name: "Bob".into() }).await?;
+	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
 	write(&office, &bob).await?;
 	// Only Dora is in this one.
 	let [dora, svc] = [person(&guild, "dora"), client(&guild.url, "dev-service-svc")];
@@ -913,7 +913,7 @@ async fn someone_in_no_workspace_can_be_erased() -> Outcome {
 	let office = open(&guild).await?;
 	let id = &office.workspace.id;
 	// What they try elsewhere leaves nothing there.
-	let them_in = PutMember { role: Role::Member, display_name: "Someone".into() };
+	let them_in = PutMember::new("Someone", Role::Member);
 	assert_eq!(code(them.put_member(id, "x", &them_in).await), Some(ErrorCode::NotFound));
 	assert_eq!(holding(&guild, THEIRS).await?, ["audit", "runtimes"]);
 

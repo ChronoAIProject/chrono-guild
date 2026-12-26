@@ -594,7 +594,7 @@ async fn a_dump_comes_back_with_the_key_and_without_whom_was_erased() -> Outcome
 	guild.add().await?;
 	let (person, root) = (client(&guild.url, &nyxid.person("alice")), client(&guild.url, &nyxid.person("root")));
 	let id: WorkspaceId = create(&person, &random()).await?.try_into()?;
-	let bob = PutMember { role: Role::Member, display_name: "Bob the builder".into() };
+	let bob = PutMember::new("Bob the builder", Role::Member);
 	person.put_member(&id, "bob-subject", &bob).await?;
 	let dumped = std::time::Instant::now();
 	let dump = run(tool("mongodump", vec!["--db".into(), guild.database.clone()]), vec![]).await?;

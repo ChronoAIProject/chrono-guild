@@ -25,7 +25,7 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	memberships::Rounds,
 	org::{forbidden, next},
-	runtimes::rotate,
+	runtimes::{may_switch_on, rotate, stays_off},
 	schedule::Schedule,
 	store::{Doc, Query},
 	teams::take,
@@ -103,13 +103,14 @@ impl Cx<'_> {
 		Ok((who, doc))
 	}
 
-	fn owns(&self, who: &Who, doc: &TriggerDoc) -> Result<(), Fault> {
+	/// Whether it is the caller's own. If it is not, the caller must be an admin.
+	fn owns(&self, who: &Who, doc: &TriggerDoc) -> Result<bool, Fault> {
 		let Who::Member(member) = who else { return Err(forbidden("Only a person can do this.")) };
 		let own = member.role >= Role::Member && member.id == doc.trigger.originator;
 		if !own && member.role < Role::Admin {
 			return Err(forbidden("Only the trigger's originator or an admin can do this."));
 		}
-		Ok(())
+		Ok(own)
 	}
 
 	/// Whether both the caller and the originator could give this work.
@@ -135,10 +136,11 @@ impl Cx<'_> {
 	async fn disable(&mut self, doc: &mut TriggerDoc) -> Result<(), Fault> {
 		let trigger = &mut doc.trigger;
 		(trigger.enabled, trigger.next_fire_at) = (false, None);
+		trigger.switched_off = Some(self.switched_off(OffReason::OriginatorGone));
 		trigger.revision = next(trigger.revision);
 		trigger.updated_at = self.time();
 		self.tx.put(doc).await?;
-		self.trigger_changed(&doc.trigger, &["enabled"], false).await
+		self.trigger_changed(&doc.trigger, &["enabled", "switched_off"], false).await
 	}
 
 	pub async fn disable_triggers_of(&mut self, member: &MemberId) -> Result<(), Fault> {
@@ -293,6 +295,7 @@ pub async fn create_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		revision: Revision(1),
 		name: wanted.name,
 		enabled: true,
+		switched_off: None,
 		source: wanted.source,
 		template: wanted.template,
 		originator,
@@ -331,6 +334,15 @@ pub async fn update_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	{
 		return Err(refuse(ErrorCode::InvalidState, "A trigger keeps the type of its source. Create another one."));
 	}
+	let was = doc.trigger.switched_off.as_ref().map(|off| off.reason);
+	let off = match (&who, wanted.enabled) {
+		(_, Some(false)) => stays_off(was, cx.owns(&who, &doc)?),
+		(Who::Member(member), Some(true)) => {
+			may_switch_on(was, member)?;
+			None
+		}
+		_ => was,
+	};
 	if wanted.enabled == Some(true) && !doc.trigger.enabled {
 		cx.open_workspace()?;
 		if !cx.able(&originator).await? {
@@ -344,7 +356,11 @@ pub async fn update_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.check_template(&who, &originator, template).await?;
 	}
 	let old = &mut doc.trigger;
-	let fields = take!(wanted into old, name enabled source template);
+	let mut fields = take!(wanted into old, name enabled source template);
+	if off != was {
+		old.switched_off = off.map(|reason| cx.switched_off(reason));
+		fields.push("switched_off");
+	}
 	if !fields.is_empty() {
 		if fields.contains(&"source") || fields.contains(&"enabled") {
 			let next = next_fire(&old.source, cx.now)?;
@@ -368,7 +384,7 @@ pub async fn delete_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	doc.trigger.enabled = false;
 	doc.trigger.revision = next(doc.trigger.revision);
 	cx.tx.delete::<TriggerDoc>(&key);
-	cx.trigger_changed(&doc.trigger, &[], true).await?;
+	cx.trigger_changed(&doc.trigger, &["deleted"], true).await?;
 	Ok(Reply::empty())
 }
 

@@ -71,7 +71,7 @@ async fn only_runtime(guild: &Guild) -> Result<Runtime, Failure> {
 	let mut mine = vec![];
 	for id in &me.runtimes {
 		let runtime = runtime(guild, id).await?;
-		if runtime.principal == me.subject && runtime.state == Lifecycle::Active {
+		if runtime.principal.as_ref() == Some(&me.subject) && runtime.state == Lifecycle::Active {
 			mine.push(runtime);
 		}
 	}
@@ -130,8 +130,9 @@ fn only<T>(mut found: Vec<T>, names: Vec<String>, what: &str, none: impl Fn() ->
 
 /// Guild accepts no other owner in a `private` runtime.
 fn usual_owner(runtime: &Runtime) -> NewAgentOwner {
-	match runtime.visibility {
-		RuntimeVisibility::Private => NewAgentOwner::Person(runtime.owner_subject.clone()),
-		RuntimeVisibility::Public | RuntimeVisibility::Unknown => NewAgentOwner::Workspace,
+	// Guild tells a runtime who owns it.
+	match (runtime.visibility, &runtime.owner_subject) {
+		(RuntimeVisibility::Private, Some(owner)) => NewAgentOwner::Person(owner.clone()),
+		_ => NewAgentOwner::Workspace,
 	}
 }

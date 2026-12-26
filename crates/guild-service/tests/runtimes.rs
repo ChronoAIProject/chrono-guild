@@ -133,7 +133,7 @@ async fn an_agent_moves_only_where_it_may() -> Outcome {
 	let office = Office::open_as(callers, Delivery::Stream, 2, 1).await?;
 	let (id, agent, alice) = (&office.workspace.id, &office.agents[0].id, &office.person);
 	let hosted = another(&office, "hosted", &all_scopes()).await?;
-	let person = |role| PutMember { display_name: "someone".into(), role };
+	let person = |role| PutMember::new("someone", role);
 	alice.put_member(id, "bob", &person(Role::Member)).await?;
 	alice.put_member(id, "dan", &person(Role::Admin)).await?;
 	let [bob, dan] = ["bob", "dan"].map(|name| client(&guild.url, &format!("dev-person-{name}")));
@@ -338,7 +338,7 @@ async fn a_runtime_keeps_its_agents_when_its_sign_in_and_delivery_change() -> Ou
 	ends(&mut stream).await?;
 	let mut stream = office.runtime.stream_runtime_events(runtime).await?;
 	let changed = alice.update_runtime(runtime, old.revision, &to("svc2"), &random()).await?;
-	assert_eq!((&*changed.runtime.principal, changed.signing_secret), ("svc2", None));
+	assert_eq!((changed.runtime.principal.as_deref(), changed.signing_secret), (Some("svc2"), None));
 	ends(&mut stream).await?;
 	let item = office.assign(0).await?;
 	let agent = &office.agents[0].id;
@@ -397,7 +397,7 @@ async fn the_owner_finds_out_where_a_runtime_is_still_connected() -> Outcome {
 	};
 	let second = alice.create_workspace(&second, &random()).await?;
 	alice.put_connection(&second.id, &old.id, &all_scopes()).await?;
-	let bob = PutMember { role: Role::Admin, display_name: "Bob".into() };
+	let bob = PutMember::new("Bob", Role::Admin);
 	alice.put_member(id, "bob", &bob).await?;
 
 	let where_to = async |client: &Client, runtime: &RuntimeId| {
@@ -588,7 +588,7 @@ async fn a_list_of_questions_shows_what_each_caller_may_read() -> Outcome {
 	let office = Office::open_as(callers, Delivery::Stream, 3, 9).await?;
 	let (id, person) = (&office.workspace.id, &office.person);
 	for (subject, role) in [("bob", Role::Viewer), ("carol", Role::Member)] {
-		person.put_member(id, subject, &PutMember { display_name: subject.into(), role }).await?;
+		person.put_member(id, subject, &PutMember::new(subject, role)).await?;
 	}
 	let hosted = another(&office, "hosted", &all_scopes()).await?;
 	let theirs = client(&guild.url, "dev-service-hosted");

@@ -190,7 +190,7 @@ pub enum Party {
 	Member(MemberId),
 }
 
-/// Who leads a department. Today that is always an agent.
+/// Who leads a department. It is always an agent or a person, and today always an agent.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, JsonSchema)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
 pub enum Leader {
@@ -518,6 +518,35 @@ pub struct PageQuery {
 	pub limit: Option<u32>,
 	#[schemars(length(max = 512))]
 	pub cursor: Option<String>,
+}
+
+/// Why an agent or a trigger is switched off, and so who can switch it on again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OffReason {
+	/// The owner of the agent did it, or the originator of the trigger. They and every admin can switch it on.
+	Owner,
+	/// An admin did it, for an agent or a trigger that is not theirs. Only an admin can switch it on.
+	Admin,
+	/// The agent belongs to the workspace, and the workspace went to a new owner. Only this owner can switch it
+	/// on, because they pay for it from then on.
+	NewOwner,
+	/// The originator of the trigger left, or may no longer give work. They and every admin can switch it on once
+	/// the originator is a member again who may.
+	OriginatorGone,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchedOff {
+	pub reason: OffReason,
+	/// Who caused it. Absent if Guild does not know.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub by: Option<Actor>,
+	pub at: Timestamp,
 }
 
 /// Leaves null in the schema only for the fields that null clears. [`crate::request::parse_patch`]

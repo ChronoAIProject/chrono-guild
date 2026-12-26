@@ -203,20 +203,15 @@ async fn hand_over(cx: &mut Cx<'_>, person: MemberDoc, mut to: MemberDoc) -> Res
 		cx.recheck_teams_of(to.member.id.as_str()).await?;
 	}
 	let id = cx.workspace_id();
-	// It can belong to someone who is not an owner any more. Then it still does.
+	// It can belong to someone who is not an owner any more, from before it went on when they left. Then it still
+	// does.
 	let theirs = |owner: &str| owner == person.member.subject || owner.starts_with(ERASED);
-	if matches!(&cx.workspace().workspace.owner, Owner::Person(owner) if theirs(owner)) {
-		let doc = cx.change_workspace();
-		doc.workspace.owner = Owner::Person(to.member.subject.clone());
-		doc.same_prefix = false;
-		let prefix = prefix_key(doc);
-		let taken: Vec<WorkspaceDoc> = cx.tx.find(Query::default().is("prefix", prefix).limit(1)).await?;
-		cx.change_workspace().same_prefix = taken.iter().any(|doc| doc.workspace.id != id);
-		workspace_changed(cx, &["owner"]).await?;
-		cx.changed_fields.push("owner".into());
-	}
+	let goes_on = matches!(&cx.workspace().workspace.owner, Owner::Person(owner) if theirs(owner));
 	let person_id = person.member.id.clone();
-	leave(cx, person, Some(to.member.id)).await?;
+	leave(cx, person, Some(to.member.id.clone())).await?;
+	if goes_on {
+		cx.pass_on(&to.member).await?;
+	}
 	member(cx, &id, &person_id).await?.ok_or_else(not_found)
 }
 
@@ -277,7 +272,7 @@ pub async fn create_erasure(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Some(heir) => {
 			cx.owner_change = Some(OwnerChange {
 				workspace_id: workspace.clone(),
-				erasure_id: erasure.id.clone(),
+				erasure_id: Some(erasure.id.clone()),
 				from_member_id: id,
 				to_member_id: heir.member.id.clone(),
 			});
@@ -489,7 +484,10 @@ impl Job<'_> {
 		let runtimes: Vec<RuntimeDoc> = step!(self, None, |cx| cx.tx.find(listed.clone()).await)?;
 		let runtimes = runtimes.into_iter().map(|doc| doc.runtime);
 		let private = runtimes.filter(|runtime| runtime.visibility == RuntimeVisibility::Private);
-		Ok(private.filter(|runtime| owners.contains(&runtime.owner_subject)).map(|runtime| runtime.id).collect())
+		Ok(private
+			.filter(|runtime| runtime.owner_subject.as_ref().is_some_and(|owner| owners.contains(owner)))
+			.map(|runtime| runtime.id)
+			.collect())
 	}
 
 	async fn empty_inbox(&self, subject: &str) -> Result<(), Fault> {
@@ -540,15 +538,16 @@ impl Job<'_> {
 			cx.told.insert(doc.runtime.id.to_string());
 			change(cx, doc, |doc| {
 				let runtime = &mut doc.runtime;
-				if runtime.visibility == RuntimeVisibility::Private && runtime.owner_subject == subject {
+				if runtime.visibility == RuntimeVisibility::Private && runtime.owner_subject.as_deref() == Some(subject)
+				{
 					runtime.name = "Erased runtime".into();
 					runtime.delivery = Delivery::Stream;
 					runtime.state = Lifecycle::Archived;
 					doc.secrets = vec![];
 				}
 				for field in [&mut runtime.owner_subject, &mut runtime.principal] {
-					if field == subject {
-						field.clone_from(&nobody);
+					if field.as_deref() == Some(subject) {
+						*field = Some(nobody.clone());
 					}
 				}
 				runtime.revision = next(runtime.revision);

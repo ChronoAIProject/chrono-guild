@@ -151,7 +151,7 @@ async fn the_holder_of_the_parent_plans_and_only_people_raise_limits() -> Outcom
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 3).await?;
 	let id = &office.workspace.id;
-	office.person.put_member(id, "bob", &PutMember { role: Role::Member, display_name: "Bob".into() }).await?;
+	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
 	let bob = client(&guild.url, "dev-person-bob");
 	let parent = office.assign(0).await?;
 	let (_, planner) = hold(&office, 0, &parent).await?;

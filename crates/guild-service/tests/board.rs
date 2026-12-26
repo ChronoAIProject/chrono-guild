@@ -399,7 +399,7 @@ async fn an_erased_person_is_signed_out_when_they_are_active_nowhere_else() -> O
 	let own = alices.create_workspace(&new("alice"), &random()).await?.id;
 	let shared = bobs.create_workspace(&new("bob"), &random()).await?.id;
 	for name in ["alice", "carol"] {
-		let member = PutMember { role: Role::Member, display_name: name.into() };
+		let member = PutMember::new(name, Role::Member);
 		bobs.put_member(&shared, name, &member).await?;
 		bobs.remove_member(&shared, name).await?;
 	}

@@ -11,6 +11,7 @@ use guild_client::{
 		common::*,
 		error::ErrorCode,
 		event::EventBody,
+		ids::WorkspaceId,
 		operation::{EventQuery, StreamQuery},
 		org::*,
 		runtime::*,
@@ -185,7 +186,7 @@ async fn only_the_key_of_the_agents_owner_counts() -> Outcome {
 	// One key is one agent here, and only its owner or an admin says which.
 	let second = setup.robot.put_agent(id, &setup.runtime.id, "second", &agent_of("alice")).await?;
 	assert_eq!(code(setup.alice.put_agent_key(id, &second.id, &key_id).await), Some(ErrorCode::AlreadyExists));
-	let member = PutMember { display_name: "Bob".into(), role: Role::Member };
+	let member = PutMember::new("Bob", Role::Member);
 	setup.alice.put_member(id, "bob", &member).await?;
 	let bob = client(&setup.guild.url, &setup.nyxid.person("bob"));
 	assert_eq!(code(bob.put_agent_key(id, &second.id, "another").await), Some(ErrorCode::Forbidden));
@@ -316,11 +317,49 @@ async fn a_key_acts_as_its_agent_through_the_proxy_too() -> Outcome {
 	setup.guild.clean().await
 }
 
+/// The run of a person has no lease. A program that forgot the header would hold the work for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_claims_only_for_an_agent_that_it_names() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	let hers = Assignee::Member(setup.alice.get_me().await?.memberships.remove(0).member_id);
+	let task = json!({ "title": "Test", "goal": "Hold", "start": true, "assignee": hers });
+	let item = setup.alice.create_work_item(id, &serde_json::from_value(task)?, &random()).await?;
+	for kind in ["person", "service_account"] {
+		let mut claims = NyxId::assertion_claims("alice");
+		claims["principal_kind"] = kind.into();
+		let program = through_proxy(&setup, &claims);
+		let refused = program.claim_work_item(id, &item.id, &claim(None), &random()).await.unwrap_err();
+		assert_eq!(refused.code(), Some(ErrorCode::PersonRequired), "{kind}");
+		assert!(refused.to_string().contains("Name your agent with `Acting-As`"), "{refused}");
+	}
+	let mine = setup.assign().await?;
+	let itself = setup.robot.as_runtime(&setup.runtime.id);
+	let refused = itself.claim_work_item(id, &mine.id, &claim(None), &random()).await.unwrap_err();
+	assert_eq!(refused.code(), Some(ErrorCode::Forbidden));
+	assert!(refused.to_string().contains("Name your agent with `Acting-As`"), "{refused}");
+	// A service account is no member. It hears what to do, and nothing about the workspace.
+	let nowhere: WorkspaceId = "wsp_01kd2yq6v8w3x5z7a9b1c2d3e4".to_owned().try_into()?;
+	for place in [id, &nowhere] {
+		let refused = setup.robot.claim_work_item(place, &item.id, &claim(None), &random()).await;
+		let Err(Error::Refused(refusal)) = refused else { panic!("{refused:?}") };
+		let expected = "Nothing you can see has this id. A runtime names itself or its agent with `Acting-As`.";
+		assert_eq!((refusal.problem.code, refusal.problem.detail.as_str()), (ErrorCode::NotFound, expected));
+	}
+	assert_eq!(setup.alice.get_work_item(id, item.id.as_str()).await?.revision, item.revision, "nothing happened");
+
+	let run = setup.robot.as_agent(&setup.agent.id).claim_work_item(id, &mine.id, &claim(None), &random()).await?.run;
+	assert_eq!(run.holder, Party::Agent(setup.agent.id.clone()));
+	let run = setup.alice.claim_work_item(id, &item.id, &claim(None), &random()).await?.run;
+	assert!(matches!(run.holder, Party::Member(_)), "she is there herself");
+	setup.guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn who_leaves_takes_their_private_runtimes_along() -> Outcome {
 	let setup = Setup::new(1).await?;
 	let id = &setup.workspace.id;
-	let member = PutMember { display_name: "Bob".into(), role: Role::Member };
+	let member = PutMember::new("Bob", Role::Member);
 	setup.alice.put_member(id, "bob", &member).await?;
 	let bob = client(&setup.guild.url, &setup.nyxid.person("bob"));
 	let robot = &setup.robot;
@@ -445,7 +484,7 @@ async fn an_address_that_guesses_keys_has_to_wait() -> Outcome {
 async fn the_agent_keys_of_a_person_share_their_streams() -> Outcome {
 	let setup = Setup::new(1).await?;
 	let id = &setup.workspace.id;
-	let member = PutMember { display_name: "Bob".into(), role: Role::Member };
+	let member = PutMember::new("Bob", Role::Member);
 	setup.alice.put_member(id, "bob", &member).await?;
 	let mut keys = vec![];
 	for name in ["one", "two"] {
@@ -480,7 +519,7 @@ async fn the_agent_keys_of_a_person_share_their_streams() -> Outcome {
 
 	// A product acts for many people, so each of its keys has as many.
 	setup.nyxid.make_operator("alice");
-	let member = PutMember { display_name: "Robot".into(), role: Role::Member };
+	let member = PutMember::new("Robot", Role::Member);
 	setup.alice.put_member(id, "robot", &member).await?;
 	let wanted = CreateRuntime {
 		name: "Cloud".into(),
@@ -508,7 +547,7 @@ async fn the_agent_keys_of_a_person_share_their_streams() -> Outcome {
 async fn nothing_that_acts_for_a_person_can_take_them_out() -> Outcome {
 	let setup = Setup::new(1).await?;
 	let (id, alice, robot) = (&setup.workspace.id, &setup.alice, &setup.robot);
-	let member = |name: &str, role| PutMember { display_name: name.into(), role };
+	let member = |name: &str, role| PutMember::new(name, role);
 	// The runtime of this product signs in as a member, and it holds an agent of Bob.
 	for (subject, role) in [("bob", Role::Member), ("robot", Role::Member), ("eve", Role::Owner)] {
 		alice.put_member(id, subject, &member(subject, role)).await?;

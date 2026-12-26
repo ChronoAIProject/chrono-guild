@@ -53,6 +53,14 @@ pub enum Who {
 	Runtime(Box<Connection>),
 }
 
+/// An older version stored a workspace of an organization without the field. That means `invite_only`.
+fn complete(mut doc: WorkspaceDoc) -> WorkspaceDoc {
+	if matches!(doc.workspace.owner, Owner::Organization(_)) {
+		doc.workspace.organization_access.get_or_insert(OrganizationAccess::InviteOnly);
+	}
+	doc
+}
+
 impl Who {
 	pub fn actor(&self) -> Actor {
 		match self {
@@ -75,6 +83,18 @@ impl Who {
 			Self::Member(_) => None,
 			Self::Agent(_, connection) | Self::Runtime(connection) => Some(connection),
 		}
+	}
+
+	/// Whether the caller may read who and what is in the workspace. A runtime needs it to do work or to follow
+	/// all of it, and not to register agents or to create work.
+	fn reads_directory(&self) -> bool {
+		let reads = |scope: &Scope| matches!(scope, Scope::WorkPerform | Scope::WorkspaceRead);
+		self.connection().is_none_or(|connection| connection.scopes.iter().any(reads))
+	}
+
+	/// Every runtime knows its own agents.
+	pub fn may_know(&self, agent: &Agent) -> bool {
+		self.reads_directory() || self.connection().is_some_and(|own| own.runtime_id == agent.runtime_id)
 	}
 }
 
@@ -343,6 +363,8 @@ impl<'a> Cx<'a> {
 			writes: 0,
 			counted_since: Some(self.time()),
 			same_prefix: false,
+			owner_since: None,
+			owner_agreed: false,
 			stopped_ms: 0,
 			last_ids_at: None,
 		});
@@ -364,7 +386,7 @@ impl<'a> Cx<'a> {
 	}
 
 	pub async fn load_workspace(&mut self, id: &str) -> Result<(), Fault> {
-		self.workspace = Some(self.tx.get(id).await?.ok_or_else(not_found)?);
+		self.workspace = Some(complete(self.tx.get(id).await?.ok_or_else(not_found)?));
 		Ok(())
 	}
 
@@ -376,14 +398,27 @@ impl<'a> Cx<'a> {
 		Ok(who)
 	}
 
+	/// For a caller who reads the directory of the workspace.
+	pub async fn look_around(&mut self) -> Result<Who, Fault> {
+		let who = self.enter().await?;
+		if who.reads_directory() {
+			return Ok(who);
+		}
+		Err(refuse(ErrorCode::Forbidden, "The connection needs the scope `work_perform` or `workspace_read`."))
+	}
+
 	async fn come_in(&mut self) -> Result<Who, Fault> {
 		if let Some(key) = &self.call().caller.agent_key {
 			let who = self.by_key(key).await?;
 			self.actor = who.actor();
 			return Ok(who);
 		}
-		self.load_workspace(self.segment("workspace_id")).await?;
-		let who = self.who().await?;
+		let unnamed = self.header("acting-as").is_none() && !self.call().caller.person_present;
+		let who = match self.load_workspace(self.segment("workspace_id")).await {
+			Ok(()) => self.who().await,
+			Err(fault) => Err(fault),
+		};
+		let who = who.map_err(|fault| if unnamed { fault.of_unnamed() } else { fault })?;
 		self.actor = who.actor();
 		Ok(who)
 	}
@@ -417,7 +452,7 @@ impl<'a> Cx<'a> {
 	pub async fn by_key(&mut self, key: &AgentKey) -> Result<Who, Fault> {
 		let unknown = || refuse(ErrorCode::Unauthenticated, "This key belongs to no agent in this workspace.");
 		let workspace: Option<WorkspaceDoc> = self.tx.get(self.segment("workspace_id")).await?;
-		self.workspace = Some(workspace.ok_or_else(unknown)?);
+		self.workspace = Some(complete(workspace.ok_or_else(unknown)?));
 		let query = Query::default().is("key", within(&self.workspace_id(), &key.id));
 		let agent = self.tx.find::<AgentDoc>(query).await?.into_iter().next().ok_or_else(unknown)?;
 		// The agent can have another owner by now.
@@ -607,7 +642,7 @@ impl<'a> Cx<'a> {
 		if runtime.visibility != RuntimeVisibility::Private {
 			return Ok(true);
 		}
-		Ok(self.standing(owner, &runtime.owner_subject)?.is_none_or(|held| highest(held).is_some()))
+		Ok(self.standing(owner, owner_of(runtime)?)?.is_none_or(|held| highest(held).is_some()))
 	}
 
 	/// The ids of those agents whose owner is not even a `member` by their role in the organization.
@@ -659,7 +694,7 @@ impl<'a> Cx<'a> {
 	/// The caller must be this runtime's principal.
 	pub async fn own_runtime(&mut self, id: &RuntimeId) -> Result<Runtime, Fault> {
 		let runtime: Option<RuntimeDoc> = self.tx.get(id.as_str()).await?;
-		let runtime = runtime.map(|d| d.runtime).filter(|r| r.principal == self.call().caller.subject);
+		let runtime = runtime.map(|d| d.runtime).filter(|r| r.principal.as_ref() == Some(&self.call().caller.subject));
 		runtime.filter(|r| r.state == Lifecycle::Active).ok_or_else(not_found)
 	}
 

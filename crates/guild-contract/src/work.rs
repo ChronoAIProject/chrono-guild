@@ -168,8 +168,8 @@ pub struct WorkItem {
 	pub extensions: Extensions,
 	pub created_at: Timestamp,
 	pub updated_at: Timestamp,
-	/// When the work ended. Set exactly while it is over, whatever `status` says. Only failed work can start again,
-	/// and then it is absent.
+	/// When the work ended. It has a time exactly while the work is over, whatever `status` says, and is null
+	/// otherwise. Only failed work can start again.
 	pub closed_at: Option<Timestamp>,
 }
 

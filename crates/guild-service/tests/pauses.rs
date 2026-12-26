@@ -228,7 +228,7 @@ async fn a_product_ends_its_own_authorization() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1, 9).await?;
 	let id = &office.workspace.id;
-	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let member = PutMember::new("Bob", Role::Member);
 	office.person.put_member(id, "bob", &member).await?;
 	let bob = client(&guild.url, "dev-person-bob");
 	let runtime = office.runtime.as_runtime(&office.runtime_id);

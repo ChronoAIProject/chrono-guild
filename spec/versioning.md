@@ -75,7 +75,7 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | Unknown | What to do |
 | --- | --- |
 | Error code | Go by the HTTP status |
-| Work item status | Go by `closed_at`. If it is there, the work [is over](coordination.md#what-is-finished). An event has `closed` for this. Otherwise, treat it as open and offer no step that depends on the status |
+| Work item status | Go by `closed_at`. If it has a time, the work [is over](coordination.md#what-is-finished). An event has `closed` for this. Otherwise, treat it as open and offer no step that depends on the status |
 | State of an ask | Not `open`. Do not answer it, and show that it is over |
 | State of a run | Not `active`. The run is over |
 | State of an agent, workspace, department, project or runtime | Not `active`. Give it no new work, and show it |
@@ -86,6 +86,9 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | Name in `limit` | Go by the `code` and by `run_ended`. Show the `detail` |
 | Option of a decision | Leave it out of what you offer, and keep the others |
 | Kind of actor | Show that something else did it. It can come with an id or without |
+| `reason` in `switched_off` | Show that it is switched off. Offer to switch it on, and show the refusal if one comes |
+| `delivery_state` of a connection | Not `healthy`. Show it |
+| `reason` of an inbox entry | Show the entry with what it names, such as the work item |
 | Kind of leader | Show that the department has a leader of another kind. Never treat it as a department without one |
 | Type of an expected value | Show its name and description. Pass on what the agent gives |
 | Kind of ask | If it is put to your agent, [pass it on](workers.md#ask-answer-and-review) and do not start the agent. On a page, show that a question is open, and offer no answer |
@@ -104,6 +107,7 @@ Until `1.0.0-draft.7`, the kinds of actor and of leader and the review policies 
 - A different meaning for an existing value
 - A new way to start an agent. `work_item.offered`, `ask.created` and the events of [a conversation](workers.md#continue-a-conversation) stay the only ones
 - A weaker delivery, ordering or fencing guarantee
+- Refusing someone what their role or scope allowed, unless a page here announces it. One is what [a `viewer` reads](security.md#who-manages-a-workspace), and one is [who pays for an agent](security.md#who-a-workspace-belongs-to)
 
 If v2 comes, v1 keeps working for at least 6 months after v2 is available. Operations that will go away send `Deprecation` and `Sunset` headers.
 

@@ -9,6 +9,7 @@ use guild_contract::{
 	error::ErrorCode,
 	ids::AgentId,
 	lifecycle::Cause,
+	org::Owner,
 	runtime::AgentOwner,
 	usage::*,
 	work::{RunState, SpendSource},
@@ -55,8 +56,16 @@ impl Cx<'_> {
 	pub async fn bill(&mut self, agent: &AgentId) -> Result<Option<Bill>, Fault> {
 		let agent = self.agent(agent).await?.agent;
 		let connection: Option<ConnectionDoc> = self.tx.get(&within(&self.workspace_id(), &agent.runtime_id)).await?;
-		let reporter = connection.and_then(|doc| doc.connection.spend_reporter);
-		Ok(reporter.map(|reporter| Bill { reporter, agent: agent.id, owner: agent.owner, total: None }))
+		let Some(reporter) = connection.and_then(|doc| doc.connection.spend_reporter) else { return Ok(None) };
+		let owner = match (&agent.owner, self.workspace().workspace.owner.clone()) {
+			// The workspace can go to someone else before the report comes. Whoever has it now pays for this.
+			(AgentOwner::Workspace, Owner::Person(subject)) => {
+				let payer: Option<MemberDoc> = self.tx.get(&within(&self.workspace_id(), &subject)).await?;
+				payer.map_or(AgentOwner::Workspace, |doc| AgentOwner::Member(doc.member.id))
+			}
+			_ => agent.owner,
+		};
+		Ok(Some(Bill { reporter, agent: agent.id, owner, total: None }))
 	}
 
 	/// The same, for a new run. It does not start if nobody would be believed about its spend.

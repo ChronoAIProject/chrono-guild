@@ -47,6 +47,12 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Artifact during the work | Only the holder and people add it, and nobody after the end |
 | Work item that is full | Comment 10,001 and artifact 1,001 are refused by the name of their limit, also when the artifact comes with a result. The run goes on |
 | Very large results behind one work item | The briefing stays small and says which results are not whole. The worker reads those in full, and nothing else of that work |
+| Workspace that goes to another owner | Its own agents stop at once, and their work and questions go back. Only the new owner switches them on. Until then, one that comes later is off too, and a question or review for them goes to a person. Each cost stays with whom it belonged to when the run began |
+| What an admin switched off | Its owner cannot switch it on, also not by registering the agent again |
+| Who appoints admins | An admin manages everyone below, can step down and leave, and cannot make or remove an admin |
+| Runtime that does no work | Without `work_perform` and `workspace_read`, it is refused the directory and sees only its own agents |
+| Claim that names no agent | A program is refused, also with the identity of a person |
+| Change to a project | Only admins, its lead and the person who created it can make one. An agent that leads it changes the description only. Each is on record |
 | Deleted trigger | It fires no more, its webhook is unknown, and its work stays. A workspace that had 200 can add one |
 | Several changes to one work item at once | One with the newest revision wins, through both replicas, and each field is on record |
 | Agent that raises a limit it was given | Refused. Only a signed-in person raises or removes a limit |

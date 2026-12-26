@@ -56,7 +56,7 @@ async fn people_and_workers_comment() -> Outcome {
 	let id = &office.workspace.id;
 	let alice = office.person.get_me().await?.memberships[0].member_id.clone();
 	for (who, role) in [("bob", Role::Viewer), ("carol", Role::Member)] {
-		office.person.put_member(id, who, &PutMember { role, display_name: who.into() }).await?;
+		office.person.put_member(id, who, &PutMember::new(who, role)).await?;
 	}
 	let item = office.assign(0).await?;
 	let say = async |who: &Client, body: &CreateComment| who.create_comment(id, &item.id, body, &random()).await;
@@ -92,7 +92,7 @@ async fn people_and_workers_comment() -> Outcome {
 	let there = office.person.create_comment(id, &other.id, &comment("Elsewhere"), &random()).await?;
 	let astray = CreateComment { reply_to: Some(there.id), ..comment("Hi") };
 	assert_eq!(code(say(&office.person, &astray).await), Some(ErrorCode::InvalidRequest));
-	let dan = PutMember { role: Role::Member, display_name: "Dan".into() };
+	let dan = PutMember::new("Dan", Role::Member);
 	let gone = office.person.put_member(id, "dan", &dan).await?.id;
 	office.person.remove_member(id, "dan").await?;
 	let astray = CreateComment { mentions: vec![gone], ..comment("Hi") };

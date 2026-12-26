@@ -126,7 +126,7 @@ pub struct AuditRecord {
 	/// Where the agent ran before and where it runs now. Only for a `moveAgent` that changed something.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub moved: Option<AgentMove>,
-	/// Only for a `createErasure` that named a new owner.
+	/// Only if a workspace went to a new owner. Today only `createErasure` has it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub owner_change: Option<OwnerChange>,
 	/// Why the workspace was stopped. Only for a `stopWorkspace` that changed something.
@@ -134,11 +134,13 @@ pub struct AuditRecord {
 	pub reason: Option<String>,
 }
 
-/// The owner who was erased, and the one who took their place in the same step.
+/// Who the workspace belonged to, and who took their place.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OwnerChange {
 	pub workspace_id: WorkspaceId,
-	pub erasure_id: ErasureId,
+	/// The erasure that it came with. Can be absent, because an owner can also leave.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub erasure_id: Option<ErasureId>,
 	pub from_member_id: MemberId,
 	pub to_member_id: MemberId,
 }

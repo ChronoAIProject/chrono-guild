@@ -67,7 +67,7 @@ flowchart TB
 - A **project** groups work items across departments and gives their workers shared resources.
 - A **runtime** is a product or a machine that runs agents. NyxID, CMA and a laptop are each one runtime.
 - A **connection** is a workspace's permission for one runtime. It lists scopes and holds the runtime's delivery position.
-- An **agent** is one lasting identity, registered by its runtime. A person is answerable for it, or the workspace's admins when it belongs to an organization.
+- An **agent** is one lasting identity, registered by its runtime. A person is answerable for it, or the workspace's admins when it belongs to the workspace.
 - A **work item** has a goal, acceptance criteria, a status and at most one assignee. It can have children and blockers.
 - A **run** is one claim of a work item. It has a fence, and for agents a lease.
 - An **ask** needs one answer from one agent or person. Questions, reviews, routing and decisions are all asks.

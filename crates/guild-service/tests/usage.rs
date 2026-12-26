@@ -78,7 +78,7 @@ async fn place(guild: &Guild) -> Outcome<Place> {
 	let mut office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
 	let id = office.workspace.id.clone();
 	for (name, role) in [("bob", Role::Member), ("vera", Role::Viewer)] {
-		office.person.put_member(&id, name, &PutMember { role, display_name: name.into() }).await?;
+		office.person.put_member(&id, name, &PutMember::new(name, role)).await?;
 	}
 	// Only a public runtime takes the agents of others.
 	let runtime = office.person.get_runtime(&office.runtime_id).await?;
@@ -328,7 +328,7 @@ async fn only_owners_admins_and_the_owner_of_an_agent_see_what_it_cost() -> Outc
 	assert_eq!((read(1, &place.root).await?, read(1, &place.part).await?), (Some(50), None));
 
 	// The rule looks at who owns the agent and has which role now.
-	office.person.put_member(id, "vera", &PutMember { role: Role::Admin, display_name: "Vera".into() }).await?;
+	office.person.put_member(id, "vera", &PutMember::new("Vera", Role::Admin)).await?;
 	assert_eq!(seen(&place, &place.vera).await?, seen(&place, &office.person).await?);
 	assert_eq!(told(&place, &place.vera).await?, everything);
 

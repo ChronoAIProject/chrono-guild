@@ -104,7 +104,8 @@ pub enum Cause {
 	AssigneeGone,
 	/// Nobody who may review the result is left.
 	NoReviewer,
-	/// Guidance was sent with `restart`, or the agent moved, was archived or lost its runtime.
+	/// Guidance was sent with `restart`, or the agent moved, was archived or lost its runtime. Or it belongs to the
+	/// workspace, which has a new owner.
 	Restart,
 	Cancel,
 	Reject,

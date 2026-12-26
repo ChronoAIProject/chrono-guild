@@ -96,7 +96,7 @@ async fn a_change_has_the_limits_of_a_new_one() -> Outcome {
 	let put = async |name: String| office.runtime.put_agent(id, &office.runtime_id, &name, &agent).await;
 	assert_eq!(code(put("é".repeat(201)).await), INVALID);
 	assert_eq!(put("é".repeat(200)).await?.external_id, "é".repeat(200));
-	let bob = PutMember { display_name: "Bob".into(), role: Role::Member };
+	let bob = PutMember::new("Bob", Role::Member);
 	assert_eq!(code(person.put_member(id, &"b".repeat(201), &bob).await), INVALID);
 
 	for _ in 0..50 {

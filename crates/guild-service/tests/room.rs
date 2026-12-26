@@ -61,7 +61,7 @@ impl Place {
 	}
 
 	async fn member(&self, subject: &str) -> Result<Member, Error> {
-		let wanted = PutMember { role: Role::Member, display_name: subject.into() };
+		let wanted = PutMember::new(subject, Role::Member);
 		self.person.put_member(&self.id, subject, &wanted).await
 	}
 
@@ -141,7 +141,7 @@ async fn a_workspace_has_room_for_so_many_and_no_race_finds_more() -> Outcome {
 	full(place.agent("new", AgentState::Active).await, AgentsPerWorkspace);
 	full(place.agent("new", AgentState::Paused).await, AgentsPerWorkspace);
 	place.agent(name, AgentState::Active).await?;
-	let viewer = PutMember { role: Role::Viewer, display_name: "Other".into() };
+	let viewer = PutMember::new("Other", Role::Viewer);
 	place.person.put_member(&place.id, &members[0].subject, &viewer).await?;
 	place.person.put_member(&place.id, &members[0].subject, &viewer).await?;
 	let other = UpdateDepartment { description: Some("Other".into()), ..Default::default() };

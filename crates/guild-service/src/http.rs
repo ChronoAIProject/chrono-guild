@@ -736,7 +736,7 @@ async fn may_still(cx: &mut Cx<'_>) -> Result<(), Fault> {
 			return org::managed_connection(cx).await.map(drop);
 		}
 		Access::Admin => Role::Admin,
-		Access::Member => Role::Member,
+		Access::Member | Access::Worker => Role::Member,
 		_ => Role::Viewer,
 	};
 	match cx.enter().await? {
@@ -751,6 +751,8 @@ fn manages_access(operation: &Operation) -> bool {
 			operation.id,
 			"putAgent"
 				| "archiveAgent"
+				| "createProject"
+				| "updateProject"
 				| "resumeConnection"
 				| "seekConnection"
 				| "findWorkspaces"
@@ -784,6 +786,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		"agent_id",
 		"runtime_id",
 		"department_id",
+		"project_id",
 		"trigger_id",
 		"ask_id",
 		"work_item_id",

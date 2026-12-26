@@ -16,7 +16,7 @@ fn code<T: std::fmt::Debug>(outcome: Result<T, guild_client::Error>) -> Option<E
 }
 
 fn role(role: Role) -> PutMember {
-	PutMember { role, display_name: "someone".into() }
+	PutMember::new("someone", role)
 }
 
 fn home(owner: Owner, prefix: &str) -> CreateWorkspace {
@@ -151,7 +151,8 @@ async fn the_named_member_becomes_the_owner_in_the_same_step() -> Outcome {
 	let changes = setup.changes().await?;
 	let [record] = changes.as_slice() else { return Err(format!("{changes:?}").into()) };
 	let (from_member_id, to_member_id) = (hers.clone(), his.clone());
-	let expected = OwnerChange { workspace_id: id.clone(), erasure_id: begun.id.clone(), from_member_id, to_member_id };
+	let expected =
+		OwnerChange { workspace_id: id.clone(), erasure_id: Some(begun.id.clone()), from_member_id, to_member_id };
 	assert_eq!(record.owner_change.as_ref(), Some(&expected));
 	assert_eq!((record.subject.as_str(), record.operation.as_str()), ("root", "createErasure"));
 	assert_eq!((record.target.as_str(), record.outcome), (hers.as_str(), AuditOutcome::Allowed));

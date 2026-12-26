@@ -6,7 +6,7 @@ The words must, should and may have their RFC 2119 meaning. Rules have numbers s
 
 ## Core and the rest
 
-The [core set](reference/core.md) covers Connect, Start work, Hold the lease, Finish with `submitRun`, `releaseRun` or `failRun`, and Recover. Rules W1 to W11, W13, W15 and W16 belong to core. Build these first.
+The [core set](reference/core.md) covers Connect, Start work, Hold the lease, Finish with `submitRun`, `releaseRun` or `failRun`, and Recover. Rules W1 to W11, W13, W15, W16 and W23 belong to core. Build these first.
 
 Pauses, hand-offs, asks, reviews, messages and the run log come later. A core-only runtime ignores `ask.created` and `guidance.sent`. An ask that no agent answers moves to a person, and guidance waits for the next briefing, so nothing is lost. It leaves out `supports`, so it never gets work that requires a value.
 
@@ -36,28 +36,30 @@ A core-only agent needs no Guild tools. When it finishes, its product submits th
 - After `moveAgent`, Guild goes by what the old runtime said until yours calls `putAgent`. So call it before you claim anything for the agent
 - Guild keeps a name that it does not know, and does nothing with it
 
-Name the agent's owner by NyxID subject id. Use `workspace` for an agent that belongs to an organization and not to one person.
+Name the agent's owner by NyxID subject id. Use `workspace` for an agent that belongs to the workspace and not to one person, for example one of an organization. Only a `public` runtime can bring one. [Whoever the workspace belongs to](security.md#who-a-workspace-belongs-to) pays for it.
 
 | Scope | Lets the runtime |
 | --- | --- |
 | `agents_manage` | Register, change and archive its own agents |
-| `work_perform` | Act for its own agents |
+| `work_perform` | Act for its own agents, and read the directory |
 | `work_create` | Create root work items |
-| `workspace_read` | Read every work item and receive every event |
+| `workspace_read` | Read every work item and the directory, and receive every event |
 
 A call with `Acting-As` set to an agent sees what that agent may see, which is only the work that this agent is or was part of. `workspace_read` widens both. The [coordinator](coordination.md#the-coordinator) of the workspace sees everything with `Acting-As`.
 
-Every connected runtime can read the directory of members, departments, projects and agents. A leader agent needs it to route work, and a worker needs it to hand work off.
+The directory is the lists of members, departments, projects and agents, and `getTeam`. A leader agent needs it to route work, and a worker needs it to hand work off. So it takes `work_perform` or `workspace_read`. A runtime with neither gets `forbidden` there, and reads the workspace itself and its own agents.
 
 Without `workspace_read`, a runtime hears no change in this directory, except about its own agents and its own connection. Of the workspace it hears only that it was [stopped](#when-a-workspace-is-stopped) or goes on. It is not told that its agent became the leader of a department or the coordinator. The work and the asks that follow from it arrive as always. So read the directory when you need it. A later version of v1 can send more, and you must then ignore what you do not know.
 
-Without `workspace_read`, a runtime sees a work item only while one of its agents is or was the assignee, a candidate, a holder or a party to an ask, or holds its parent. Everything else looks like it does not exist.
+Without `workspace_read`, a runtime sees a work item only while one of its agents is or was the assignee, a candidate, a holder or a party to an ask, or holds its parent. It also sees the work items that it created itself, and gets their events. Everything else looks like it does not exist.
 
 An agent that creates a work item is part of it from then on. It can read it and gets its events until it closes, also when someone else works on it. This does not let it change the work item.
 
 A briefing is one exception. It holds the title, status and result of each direct blocker and child, because the work builds on them. It also names the open work items beside this one in `peers`, so that their workers can [talk](#messages-while-working). Whoever sets a blocker shares that work item with the worker. While your agent holds a run, it can read each direct blocker with `getWorkItem` and `listArtifacts`, but not its comments, runs or asks. A caller can only name a blocker or parent that it can see itself.
 
-When a call is for an agent, send `Acting-As` with the agent's id. When it is for the runtime itself, send the runtime's id. Guild accepts the header only from that runtime's principal.
+**W23.** A runtime must send `Acting-As` with every call inside a workspace. When the call is for an agent, send the agent's id. When it is for the runtime itself, send the runtime's id. Guild accepts the header only from that runtime's principal. Two kinds of call need no header, because they name the caller already. These are the operations with `runtime_id` in their address, and every call with an agent key.
+
+Without the header, Guild takes the caller for a person of the workspace and goes by their role. A service account is no member, so it gets `not_found`. A program with a person's token would act as that person, and the work would be theirs. So `claimWorkItem` without the header needs a person who is signed in, and refuses every other caller with `person_required`.
 
 An agent on a laptop or outside a product can also sign in as itself, with its own NyxID agent key. Its owner ties the key's id to the agent with `putAgentKey`. Then `Acting-As` is not needed, and the connection's scopes still apply. To rotate the key, tie the new id, change the key, and remove the old id. The agent stays the same. The key works only inside workspaces where it is tied to an agent, and only while its owner in NyxID is the agent's owner. It cannot read the runtime's events, so such an agent follows [`streamEvents`](delivery.md#streams), which shows it only its own work.
 
@@ -95,6 +97,7 @@ A person can leave a workspace, with `removeMember` for themselves, and an admin
 | --- | --- | --- |
 | The person leaves or is removed | One `agent.updated` with the `state` `archived` for each of your agents that is theirs. If the agent had work, the events about that work too | `member.updated` with `active` as `false` |
 | The person comes back | Nothing | `member.updated` with `active` as `true` |
+| The workspace belonged to the person, and [goes to another owner](security.md#who-a-workspace-belongs-to) | One `agent.updated` with `enabled` and `switched_off` in `fields` for each of your agents that belongs to the workspace. If the agent had work, `work_item.moved` with a run that is `revoked`, and `ask.escalated` for its open asks | `workspace.updated` with `owner` in `fields` |
 
 - **Do not wait for an event about the member** if you lack `workspace_read`. `agent.updated` is your only sign. While the person is away, `putAgent` for their agent is refused with `invalid_request` for `/owner/id`
 - **The ids stay.** A person who comes back has the same member id. Their agent stays archived until you call `putAgent` with the same `external_id`. It then has the same agent id and its history
@@ -231,7 +234,7 @@ Guild ends no run because of its length. Each heartbeat starts the lease again. 
 - `due_at` passes. The originator and an assigned person are told
 - `max_unclaimed_seconds`. It counts only while nobody has the work
 - The limit on runs in a period. It stops only new claims
-- `enabled` set to `false`, or the agent's state `paused`. Both stop only new offers
+- `enabled` set to `false`, or the agent's state `paused`. Both stop only new offers. The one exception is below, a new owner of the workspace
 - An archived workspace or department. What runs there goes on
 
 **What ends it.**
@@ -242,6 +245,7 @@ Guild ends no run because of its length. Each heartbeat starts the lease again. 
 | No heartbeat for a whole lease | The run is `expired`, and that counts as an attempt |
 | Someone who may do so closes, restarts or reassigns the work, or closes work above it | At once |
 | The agent is archived or moves to another runtime, its owner leaves the workspace, or a new owner or narrower `access` no longer allows the work | At once |
+| The agent belongs to the workspace, and the [workspace has a new owner](security.md#who-a-workspace-belongs-to) | At once |
 | The runtime is disconnected, or its connection loses `work_perform` | At once |
 | A platform administrator [stops the workspace](#when-a-workspace-is-stopped) | At your next heartbeat, or with the lease |
 | `max_spend_micros_per_root` is reached | At your next heartbeat that carries `usage`, also if other work under the same root spent it. With a `spend_reporter`, also when that service next reports something new for this run |
@@ -400,7 +404,7 @@ Everyone who may see the work item can read the log with `listRunLog`, or follow
 ## Recover after a restart
 
 1. List your workspaces with `listRuntimeConnections`, and send your chosen agents again with `putAgent`.
-2. Continue delivery. Push resumes by itself. A stream starts after your last acknowledged position.
+2. Continue delivery. Push resumes by itself, unless the connection is [`suspended`](delivery.md#push). Then call `resumeConnection`. A stream starts after your last acknowledged position.
 3. For each workspace, look once for [what waits for your agents](#one-look-for-all-your-agents). This finds offers and asks that you lost.
 4. For each run you still hold, send a heartbeat. Continue if the answer is `200` with the state `active`. Stop on anything W8 lists.
 

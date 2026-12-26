@@ -21,7 +21,7 @@ Every failure is an RFC 9457 problem document with the media type `application/p
 | `open_children` | 409 | A work item cannot be submitted while a child is open. | After they close |
 | `not_independent` | 409 | The same agent or person would do the work, or part of it, and review it. | With another reviewer |
 | `already_answered` | 409 | Another answer was accepted first, or the ask was withdrawn. `conflict` has the ask's `status` and the `answer`, if there is one. | No |
-| `limit_reached` | 409 | A limit refused this. `limit` names it. | After a person decides |
+| `limit_reached` | 409 | A limit refused this. `limit` names it. | When there is room. A person can make it |
 | `already_exists` | 409 | A unique value, such as a workspace key prefix, is taken. | No |
 | `events_gone` | 410 | Events after this position were deleted because of their age. Read the current state, then go on from `conflict.newest`. `conflict.oldest` is the earliest position that still works. | From `conflict.newest` |
 | `revision_mismatch` | 412 | The resource changed since the revision in `If-Match`. `conflict.revision` is the one that it has now. | After reading again |

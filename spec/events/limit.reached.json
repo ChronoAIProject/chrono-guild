@@ -273,7 +273,7 @@
           "description": "Everyone who could review the result also worked on it, or left."
         }
       ],
-      "description": "Why Guild stopped work and put it to a person. This list can grow in v1."
+      "description": "The limit that stopped work or refused a request. Guild puts work that it stopped to a person. This list can grow in v1."
     },
     "DepartmentId": {
       "type": "string",

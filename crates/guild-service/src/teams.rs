@@ -329,12 +329,29 @@ impl Cx<'_> {
 	}
 
 	/// A person with the role `member`, or a runtime for itself or one of its agents.
-	async fn enter_as_worker(&mut self) -> Result<(), Fault> {
+	async fn enter_as_worker(&mut self) -> Result<Who, Fault> {
 		match self.enter().await? {
 			Who::Member(member) if member.role < Role::Member => {
 				Err(forbidden("This needs the role `member` or higher."))
 			}
-			_ => Ok(()),
+			who => Ok(who),
+		}
+	}
+
+	/// Its resources go to everyone who works for the project, so an agent does not choose them.
+	fn may_change(&self, who: &Who, project: &Project, wanted: &UpdateProject) -> Result<(), Fault> {
+		let leads = project.lead.is_some() && project.lead == who.party();
+		match who {
+			Who::Member(member) if member.role >= Role::Admin || leads => Ok(()),
+			Who::Member(_) if project.created_by == Some(who.actor()) => Ok(()),
+			Who::Agent(..) if leads => {
+				let UpdateProject { name, description: _, lead, resources, state, extensions } = wanted;
+				if name.is_none() && lead.is_none() && resources.is_none() && state.is_none() && extensions.is_none() {
+					return Ok(());
+				}
+				Err(forbidden("An agent that leads a project can change only its `description`."))
+			}
+			_ => Err(forbidden("Only an admin, the project's lead or the person who created it can change it.")),
 		}
 	}
 }
@@ -363,14 +380,14 @@ macro_rules! take {
 pub(crate) use take;
 
 pub async fn list_departments(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	cx.enter().await?;
+	cx.look_around().await?;
 	let query: PageQuery = cx.query()?;
 	let all = Query::default().is("workspace", cx.workspace_id().as_str());
 	cx.page(all, query.limit, query.cursor, |doc: DepartmentDoc| Some(doc.department)).await
 }
 
 pub async fn get_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	cx.enter().await?;
+	cx.look_around().await?;
 	let id = cx.path_id("department_id")?;
 	Reply::json(200, &cx.department(&id).await?.department)
 }
@@ -454,14 +471,14 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 pub async fn list_projects(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	cx.enter().await?;
+	cx.look_around().await?;
 	let query: PageQuery = cx.query()?;
 	let all = Query::default().is("workspace", cx.workspace_id().as_str());
 	cx.page(all, query.limit, query.cursor, |doc: ProjectDoc| Some(doc.project)).await
 }
 
 pub async fn get_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	cx.enter().await?;
+	cx.look_around().await?;
 	let id = cx.path_id("project_id")?;
 	Reply::json(200, &cx.project(&id).await?.project)
 }
@@ -474,7 +491,7 @@ fn clean_resources(resources: &[ResourceRef]) -> Result<(), Fault> {
 }
 
 pub async fn create_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	cx.enter_as_worker().await?;
+	let who = cx.enter_as_worker().await?;
 	let wanted: CreateProject = cx.body()?;
 	cx.open_workspace()?;
 	cx.free_name::<ProjectDoc>(&wanted.name, "project").await?;
@@ -491,19 +508,22 @@ pub async fn create_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		lead: wanted.lead,
 		resources: wanted.resources,
 		state: Lifecycle::Active,
+		created_by: Some(who.actor()),
 		extensions: wanted.extensions,
 		created_at: cx.time(),
 		updated_at: cx.time(),
 	};
+	cx.target = Some(project.id.to_string());
 	cx.tx.put(&ProjectDoc { workspace_id: cx.workspace_id(), project: project.clone() }).await?;
 	cx.project_changed(&project, &[]).await?;
 	Reply::json(201, &project)
 }
 
 pub async fn update_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	cx.enter_as_worker().await?;
+	let who = cx.enter_as_worker().await?;
 	let wanted: UpdateProject = cx.body()?;
 	let mut doc = cx.project(&cx.path_id("project_id")?).await?;
+	cx.may_change(&who, &doc.project, &wanted)?;
 	let old = &mut doc.project;
 	cx.if_match(old.revision)?;
 	frozen(old.state, wanted.state, "project")?;
@@ -524,6 +544,7 @@ pub async fn update_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		old.updated_at = cx.time();
 		cx.tx.put(&doc).await?;
 		cx.project_changed(&doc.project, &fields).await?;
+		cx.changed_fields.extend(fields.into_iter().map(str::to_owned));
 	}
 	Reply::json(200, &doc.project)
 }

@@ -69,7 +69,7 @@ async fn answer(office: &Office, who: &Client, ask: &Ask) -> Result<Ask, Error> 
 }
 
 async fn add(office: &Office, subject: &str, role: Role) -> Outcome<Member> {
-	let wanted = PutMember { display_name: subject.into(), role };
+	let wanted = PutMember::new(subject, role);
 	Ok(office.person.put_member(&office.workspace.id, subject, &wanted).await?)
 }
 

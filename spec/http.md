@@ -62,7 +62,7 @@ Operations without the header are safe. The request names the end state, or carr
 
 Each resource has a `revision`. A `PATCH` with an old one is refused with `revision_mismatch`. Read, decide again and repeat with a new `Idempotency-Key`. A `revision` rises with every change, also with one that Guild makes itself. A [stop](security.md#stop-a-workspace) of a workspace and its end each raise the workspace's.
 
-A field that is absent stays as it is. Null clears a field where the schema allows null, and is refused elsewhere. A list replaces the whole old list, and an object the whole old object, for example `template` in `updateTrigger`.
+In a request, a field that is absent stays as it is. Null clears a field where the schema allows null, and is refused elsewhere. A list replaces the whole old list, and an object the whole old object, for example `template` in `updateTrigger`.
 
 Two objects are different, because more than one product can keep something in them. `limits` and `extensions` change only the keys that are sent.
 
@@ -97,6 +97,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 - Times that Guild sends are RFC 3339 in UTC and end in `Z`. It accepts any offset. Times can have fractions of a second. A parser that accepts only whole seconds is not enough.
 - Money is an integer number of millionths of the workspace's `spend_unit`.
 - A text comes back exactly as it was sent.
+- In an answer or event, a field that is null says the same as a field that is missing. Guild sends some one way and some the other.
 - An unknown field in a request is refused, at any depth. An unknown field in a response or event must be ignored.
 
 ## Product data
@@ -148,11 +149,11 @@ Errors are RFC 9457 problem documents. Branch on `code`. The list is in [Errors]
 | `code` | Fields of `conflict` |
 | --- | --- |
 | `invalid_state` | `status`, if a status or state is the reason. `stopped`, if a platform administrator [stopped the workspace](security.md#stop-a-workspace) |
-| `not_claimable` | `status` of the work item, and its `holds`. `resets_at`, if a [limit on a period](coordination.md#limits) is used up |
-| `stale_fence` | `status`, the state of the run, if the call named one that Guild has |
+| `not_claimable` | `status` of the work item, and its `holds`. `resets_at`, if a [limit on a period](coordination.md#limits) holds it and Guild can tell when it has room |
+| `stale_fence` | `status`, the state of the run, if it is over. Otherwise `detail` says what is wrong |
 | `already_answered` | `status` of the ask, and the `answer` that was accepted. An ask that was withdrawn has no answer |
 | `revision_mismatch` | `revision`, the one to read and change now |
-| `limit_reached` | `resets_at`, if waiting makes room. The name of the limit is in `limit`, beside `conflict` |
+| `limit_reached` | `resets_at`, if Guild can tell when there is room. The name of the limit is in `limit`, beside `conflict` |
 | `events_gone` | [`oldest` and `newest`](delivery.md#deleted-events) |
 
 A field that is not there says nothing. Later versions can send more of these fields with more codes.

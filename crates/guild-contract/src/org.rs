@@ -16,13 +16,13 @@ pub enum Owner {
 #[serde(rename_all = "snake_case")]
 #[schemars(extend("x-complete" = true))]
 pub enum Role {
-	/// Reads everything in the workspace.
+	/// Reads what the workspace shows to all its members. Today that is everything.
 	Viewer,
 	/// Creates and works on items, comments, answers asks and registers their own agents.
 	Member,
-	/// Manages members, departments, projects, runtimes, triggers and limits.
+	/// Manages departments, projects, runtimes, triggers, limits, and members below `admin`.
 	Admin,
-	/// An admin who can also change owners and archive the workspace.
+	/// An admin who can also change admins and owners, and archive the workspace.
 	Owner,
 }
 
@@ -82,7 +82,7 @@ pub struct Workspace {
 	/// The unit that `spend_micros` counts in millionths, for example `credit`. Never changes.
 	pub spend_unit: String,
 	pub limits: WorkspaceLimits,
-	/// Only for a workspace of an organization. If it is missing there, it is `invite_only`.
+	/// Always there for a workspace of an organization, and only there.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub organization_access: Option<OrganizationAccess>,
 	/// Present while a platform administrator has stopped the workspace. No work starts then, whatever `state` is.
@@ -237,6 +237,28 @@ pub struct PutMember {
 	#[schemars(length(min = 1, max = 100))]
 	pub display_name: String,
 	pub role: Role,
+	/// Who the workspace belongs to from now on, if it belongs to this person and `role` takes `owner` from them.
+	/// The NyxID subject id or the member id of another active owner. With only one other, you need not name them.
+	/// Leave it out if the workspace stays where it is.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 128))]
+	pub new_owner: Option<String>,
+}
+
+impl PutMember {
+	pub fn new(display_name: impl Into<String>, role: Role) -> Self {
+		Self { display_name: display_name.into(), role, new_owner: None }
+	}
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct RemoveMember {
+	/// Who the workspace belongs to from now on, if it belongs to the person who goes. The NyxID subject id or the
+	/// member id of another active owner. With only one other, you need not name them. Leave it out if the
+	/// workspace stays where it is.
+	#[schemars(length(min = 1, max = 128))]
+	pub new_owner: Option<String>,
 }
 
 /// An open invitation link. It works once.
@@ -389,6 +411,9 @@ pub struct Project {
 	pub lead: Option<Party>,
 	pub resources: Vec<ResourceRef>,
 	pub state: Lifecycle,
+	/// Absent if an older version of Guild created it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub created_by: Option<Actor>,
 	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
 	pub extensions: Extensions,
 	pub created_at: Timestamp,

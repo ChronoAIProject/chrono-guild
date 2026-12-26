@@ -1216,7 +1216,10 @@ pub fn open_decision(item: &WorkItem) -> Option<&AskId> {
 }
 
 fn stale(run: &Run) -> Fault {
-	refuse(ErrorCode::StaleFence, format!("The run is `{}`.", word(run.state))).is(run.state)
+	match run.state {
+		RunState::Active => refuse(ErrorCode::StaleFence, "`Fencing-Token` is not the `fence` of this run."),
+		over => refuse(ErrorCode::StaleFence, format!("The run is `{}`.", word(over))).is(over),
+	}
 }
 
 /// For an event, which is stored with the spend. `Sight` takes it out for those who may not see it.
@@ -1747,15 +1750,34 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Reply::json(200, &answered)
 }
 
-fn not_on_offer(item: &WorkItem) -> Conflict {
-	Conflict { status: Some(word(item.status)), holds: item.holds.clone(), ..Default::default() }
+fn not_claimable(detail: &str, item: &WorkItem, used: Option<&crate::meters::UsedUp>) -> Refusal {
+	Refusal {
+		code: ErrorCode::NotClaimable,
+		detail: detail.into(),
+		errors: vec![],
+		conflict: Some(Conflict {
+			status: Some(word(item.status)),
+			holds: item.holds.clone(),
+			resets_at: used.and_then(|used| used.resets_at()),
+			..Default::default()
+		}),
+		limit: used.map(|used| used.reason),
+		run_ended: false,
+	}
 }
 
 pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: Claim = cx.body()?;
 	let mut doc = cx.visible_item(&who).await?;
-	let party = who.party().ok_or_else(|| forbidden("A runtime claims for one of its agents."))?;
+	// The run of a person has no lease, so nobody would take the work back from a program that forgot the header.
+	if matches!(who, Who::Member(_)) && !cx.call().caller.person_present {
+		let why = "Name your agent with `Acting-As`. Without it, only a signed-in person can claim.";
+		return Err(refuse(ErrorCode::PersonRequired, why));
+	}
+	let party = who
+		.party()
+		.ok_or_else(|| forbidden("A runtime claims for one of its agents. Name your agent with `Acting-As`."))?;
 	if matches!(&who, Who::Member(member) if member.role < Role::Member) {
 		return Err(forbidden("This needs the role `member` or higher."));
 	}
@@ -1766,22 +1788,16 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		doc = cx.item(&doc.item.id).await?;
 	}
 	if !guild_rules::may_claim(doc.item.status == Status::Queued, doc.candidates.contains(&party)) {
-		let refusal = refuse(ErrorCode::NotClaimable, "This work item is not on offer to you.");
-		return Err(refusal.conflict(not_on_offer(&doc.item)));
+		let used = if doc.item.holds.contains(&Hold::Limit) { cx.used_up(Some(&doc)).await? } else { None };
+		let refusal = not_claimable("This work item is not on offer to you.", &doc.item, used.as_ref());
+		return Err(Fault::Refused(Box::new(refusal)));
 	}
 	if let Some(used) = cx.used_up(Some(&doc)).await? {
 		// The sweep has not held it yet. This stores the hold.
 		cx.recheck.insert(crate::store::Doc::key(&doc));
 		boxed(|| cx.settle_all()).await?;
 		let item = cx.item(&doc.item.id).await?.item;
-		let refusal = Refusal {
-			code: ErrorCode::NotClaimable,
-			detail: "No more runs can start in this period.".into(),
-			errors: vec![],
-			conflict: Some(Conflict { resets_at: used.resets_at(), ..not_on_offer(&item) }),
-			limit: Some(used.reason),
-			run_ended: false,
-		};
+		let refusal = not_claimable("No more runs can start in this period.", &item, Some(&used));
 		return Reply::json(409, &refusal.problem(&cx.call().request_id));
 	}
 	let next_work = next_step(&doc.item, Cause::Claim)?;

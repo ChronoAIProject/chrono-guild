@@ -295,7 +295,7 @@ async fn a_person_follows_a_workspace_until_they_are_removed() -> Outcome {
 		Some(ErrorCode::NotFound),
 		"a stranger learns nothing"
 	);
-	let viewer = PutMember { display_name: "Bob".into(), role: Role::Viewer };
+	let viewer = PutMember::new("Bob", Role::Viewer);
 	office.person.put_member(id, "bob", &viewer).await?;
 	let mut now = bob.stream_events(id, &StreamQuery::default()).await?;
 	let all = StreamQuery { after: Some(Default::default()), ..Default::default() };
@@ -700,7 +700,7 @@ async fn many_streams_on_one_replica() -> Outcome {
 	let (stop, stopped) = tokio::sync::watch::channel(u64::MAX);
 	let mut readers = tokio::task::JoinSet::new();
 	for n in 0..PEOPLE {
-		let viewer = PutMember { display_name: format!("Viewer {n}"), role: Role::Viewer };
+		let viewer = PutMember::new(format!("Viewer {n}"), Role::Viewer);
 		office.person.put_member(&id, &format!("viewer{n}"), &viewer).await?;
 		let reader = client(&guild.replicas[0].url, &format!("dev-person-viewer{n}"));
 		for _ in 0..STREAMS {

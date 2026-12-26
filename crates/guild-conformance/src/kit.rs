@@ -163,14 +163,31 @@ impl Kit {
 
 	/// Creates a runtime and connects it. The receiver answers its first `failures` pushes with 500.
 	pub async fn desk(&self, to: &Workspace, login: &(Login, Client), failures: u32) -> anyhow::Result<Desk> {
+		self.desk_by(&self.person.1, None, to, login, failures).await
+	}
+
+	/// The same for a runtime that brings agents of everyone, and of the workspace. Archive it at the end, because
+	/// every workspace can see it.
+	pub async fn public_desk(&self, to: &Workspace, login: &(Login, Client)) -> anyhow::Result<Desk> {
+		self.desk_by(self.administrator()?, Some(RuntimeVisibility::Public), to, login, 0).await
+	}
+
+	async fn desk_by(
+		&self,
+		maker: &Client,
+		visibility: Option<RuntimeVisibility>,
+		to: &Workspace,
+		login: &(Login, Client),
+		failures: u32,
+	) -> anyhow::Result<Desk> {
 		let inbox = key();
 		let wanted = CreateRuntime {
 			name: "Conformance check".into(),
 			principal: Some(login.0.subject.clone()),
-			visibility: None,
+			visibility,
 			delivery: Delivery::Push { url: format!("{}/{inbox}", self.push_url), max_batch: None },
 		};
-		let made = self.person.1.create_runtime(&wanted, &key()).await?;
+		let made = maker.create_runtime(&wanted, &key()).await?;
 		let secret = made.signing_secret.context("`push` delivery came without a signing secret")?.secret;
 		let new = Inbox {
 			failures,

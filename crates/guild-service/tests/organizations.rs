@@ -36,7 +36,7 @@ fn wanted(owner: Owner) -> CreateWorkspace {
 }
 
 fn member(role: Role) -> PutMember {
-	PutMember { display_name: "someone".into(), role }
+	PutMember::new("someone", role)
 }
 
 struct Setup {
@@ -178,7 +178,7 @@ async fn people_enter_and_act_by_their_role_in_the_organization() -> Outcome {
 	assert_eq!(place(&vic.get_my_workspaces().await?), Some((Role::Viewer, true)));
 	assert_eq!(code(vic.create_work_item(id, &task(None), &random()).await), Some(ErrorCode::Forbidden));
 	bob.create_work_item(id, &task(None), &random()).await?;
-	let new = PutMember { display_name: "Zed".into(), role: Role::Viewer };
+	let new = PutMember::new("Zed", Role::Viewer);
 	assert_eq!(code(bob.put_member(id, "zed", &new).await), Some(ErrorCode::Forbidden));
 	assert_eq!(code(eve.get_workspace(id).await), Some(ErrorCode::NotFound));
 	assert_eq!(place(&eve.get_my_workspaces().await?), None);
@@ -215,6 +215,50 @@ async fn people_enter_and_act_by_their_role_in_the_organization() -> Outcome {
 	setup.clean().await
 }
 
+/// It belongs to the organization, so nobody inherits it and nobody has to be named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_of_an_organization_stays_there_when_an_owner_goes() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	for name in ["cat", "dora", "abe", "eli"] {
+		setup.nyxid.set_role(ORG, name, Some("admin"));
+	}
+	let [ann, bob, cat, dora] = ["ann", "bob", "cat", "dora"].map(|name| setup.person(name));
+	for (name, held) in [("cat", Role::Owner), ("eli", Role::Owner), ("dora", Role::Admin)] {
+		ann.put_member(id, name, &member(held)).await?;
+	}
+	// Its admins there keep what they can do here.
+	dora.put_member(id, "abe", &member(Role::Admin)).await?;
+	dora.put_member(id, "abe", &member(Role::Member)).await?;
+	dora.put_member(id, "abe", &member(Role::Admin)).await?;
+	dora.remove_member(id, "abe").await?;
+	assert_eq!(code(dora.put_member(id, "abe", &member(Role::Owner)).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(bob.put_member(id, "abe", &member(Role::Viewer)).await), Some(ErrorCode::Forbidden));
+
+	let (robot, runtime, _) = setup.robot().await?;
+	let house = PutAgent { owner: NewAgentOwner::Workspace, ..agent_of("bob") };
+	let house = robot.put_agent(id, &runtime.id, "house", &house).await?;
+	let named = ann.replace_owner(id, "ann", "cat").await;
+	assert_eq!(code(named), Some(ErrorCode::InvalidRequest));
+	ann.remove_member(id, "ann").await?;
+	cat.put_member(id, "eli", &member(Role::Member)).await?;
+	assert_eq!(cat.get_workspace(id).await?.owner, Owner::Organization(ORG.into()));
+	assert_eq!(robot.as_runtime(&runtime.id).get_agent(id, &house.id, &AgentQuery::default()).await?, house);
+
+	// An older version left the setting out, and that meant that people are invited one by one.
+	setup
+		.guild
+		.edit("workspaces", id.as_str(), |doc| {
+			doc["workspace"].as_object_mut().unwrap().remove("organization_access");
+		})
+		.await?;
+	assert_eq!(cat.get_workspace(id).await?.organization_access, Some(OrganizationAccess::InviteOnly));
+	setup.nyxid.set_role(ORG, "moe", Some("member"));
+	assert_eq!(code(setup.person("moe").get_workspace(id).await), Some(ErrorCode::NotFound));
+	check_records(&setup.guild).await?;
+	setup.clean().await
+}
+
 /// A page that goes by the stored role would offer what Guild refuses.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_shows_the_role_that_counts() -> Outcome {
@@ -243,7 +287,7 @@ async fn a_member_shows_the_role_that_counts() -> Outcome {
 	assert_eq!(listed().await?["bob"], first["bob"]);
 
 	// Whoever changes a member sees it too.
-	let same = ann.put_member(id, "vic", &PutMember { display_name: "Vic".into(), role: Role::Member }).await?;
+	let same = ann.put_member(id, "vic", &PutMember::new("Vic", Role::Member)).await?;
 	assert_eq!((same.role, same.effective_role), (Role::Member, Some(Role::Viewer)));
 	let lower = ann.put_member(id, "bob", &member(Role::Viewer)).await?;
 	assert_eq!((lower.role, lower.effective_role), (Role::Viewer, Some(Role::Viewer)));

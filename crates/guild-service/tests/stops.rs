@@ -555,7 +555,7 @@ async fn everyone_hears_of_the_stop_and_nobody_who_made_it() -> Outcome {
 	let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
 	let (id, alice, root) = (&office.workspace.id, &office.person, person("root"));
 	for (name, role) in [("bob", Role::Admin), ("carol", Role::Viewer), ("erin", Role::Member)] {
-		alice.put_member(id, name, &PutMember { display_name: name.into(), role }).await?;
+		alice.put_member(id, name, &PutMember::new(name, role)).await?;
 	}
 	let (bob, carol, erin) = (person("bob"), person("carol"), person("erin"));
 	assert_eq!(code(office.runtime.stop_workspace(id, &because(WHY)).await), Some(ErrorCode::PersonRequired));

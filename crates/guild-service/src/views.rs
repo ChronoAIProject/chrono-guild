@@ -66,7 +66,7 @@ pub fn reads_all(who: &Who) -> bool {
 }
 
 pub async fn get_team(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let who = cx.enter().await?;
+	let who = cx.look_around().await?;
 	let query: AgentQuery = cx.query()?;
 	let work = cx.work_to_give(&who, &query).await?;
 	let limit = query.limit.map_or(PAGE, |n| n as usize);

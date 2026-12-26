@@ -56,7 +56,7 @@ errors! {
 	OpenChildren "open_children" 409 "After they close" "A work item cannot be submitted while a child is open.";
 	NotIndependent "not_independent" 409 "With another reviewer" "The same agent or person would do the work, or part of it, and review it.";
 	AlreadyAnswered "already_answered" 409 "No" "Another answer was accepted first, or the ask was withdrawn. `conflict` has the ask's `status` and the `answer`, if there is one.";
-	LimitReached "limit_reached" 409 "After a person decides" "A limit refused this. `limit` names it.";
+	LimitReached "limit_reached" 409 "When there is room. A person can make it" "A limit refused this. `limit` names it.";
 	AlreadyExists "already_exists" 409 "No" "A unique value, such as a workspace key prefix, is taken.";
 	EventsGone "events_gone" 410 "From `conflict.newest`" "Events after this position were deleted because of their age. Read the current state, then go on from `conflict.newest`. `conflict.oldest` is the earliest position that still works.";
 	RevisionMismatch "revision_mismatch" 412 "After reading again" "The resource changed since the revision in `If-Match`. `conflict.revision` is the one that it has now.";
@@ -105,7 +105,7 @@ pub struct Problem {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub limit: Option<StopReason>,
 	/// True only when the run that the caller named is over, because this refusal ended it or because it had
-	/// ended before. The agent must stop at once. Without the field the run goes on, whatever `limit` says.
+	/// ended before, or when the fence was not the one of that run. The agent must stop at once. Without the field the run goes on, whatever `limit` says.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub run_ended: bool,
 }
@@ -115,7 +115,7 @@ pub struct Problem {
 pub struct Conflict {
 	/// The `status` or `state` that does not allow this, in the words of that field. It is the one of what the path
 	/// names, or of something else that `detail` names, such as the parent. For a stream it is `replaced` when a
-	/// newer stream of the same runtime took its place, and `closed` when it ended for another reason.
+	/// newer stream of the same runtime is open, which can be your own, and `closed` when none is.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub status: Option<String>,
 	/// True if a platform administrator stopped the workspace. The same request works after the stop.
@@ -127,7 +127,7 @@ pub struct Conflict {
 	/// Why the work item is not on offer. Absent if nothing holds it.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub holds: Vec<Hold>,
-	/// When the limit in `limit` has room again. Absent if waiting alone never makes room.
+	/// When the limit in `limit` has room again. Absent if Guild cannot tell. There can be room again all the same.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub resets_at: Option<Timestamp>,
 	/// The answer that was accepted. Absent if the ask was withdrawn.

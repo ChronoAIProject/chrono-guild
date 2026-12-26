@@ -48,10 +48,13 @@ pub struct Runtime {
 	pub id: RuntimeId,
 	pub revision: Revision,
 	pub name: String,
-	/// The NyxID subject that created it and may change it.
-	pub owner_subject: String,
-	/// The NyxID subject the runtime authenticates as.
-	pub principal: String,
+	/// The NyxID subject that created it and may change it. Can be absent for a caller who is neither this nor
+	/// `principal`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub owner_subject: Option<String>,
+	/// The NyxID subject the runtime authenticates as. Can be absent like `owner_subject`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub principal: Option<String>,
 	pub visibility: RuntimeVisibility,
 	pub delivery: Delivery,
 	pub state: Lifecycle,
@@ -261,7 +264,7 @@ pub enum AgentState {
 #[schemars(extend("x-complete" = true))]
 pub enum AgentOwner {
 	Member(MemberId),
-	/// The workspace, for an agent that belongs to an organization. Its admins are answerable.
+	/// The workspace itself and not one person. Its admins are answerable, and whoever it belongs to pays.
 	Workspace,
 }
 
@@ -271,7 +274,7 @@ pub enum AgentOwner {
 pub enum NewAgentOwner {
 	/// The NyxID subject id of an active member.
 	Person(#[schemars(length(min = 1, max = 128))] String),
-	/// Refused for a `private` runtime.
+	/// The workspace itself and not one person. Refused for a `private` runtime.
 	Workspace,
 }
 
@@ -309,6 +312,9 @@ pub struct Agent {
 	pub state: AgentState,
 	/// Set by the agent's owner or a workspace admin. False stops new offers, whatever `state` says.
 	pub enabled: bool,
+	/// Who switched it off, and why. Absent while `enabled` is true, and if an older version of Guild did it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub switched_off: Option<SwitchedOff>,
 	pub max_concurrent_runs: u32,
 	pub active_runs: u32,
 	/// Words a leader can route by, for example `rust` or `legal-review`.
@@ -486,6 +492,7 @@ pub struct PutAgent {
 	pub model: Option<String>,
 	/// For a `private` runtime it must be the runtime's own owner.
 	pub owner: NewAgentOwner,
+	/// Without it, the agent goes back to `owner`. So send it each time if you want another one.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(extend("default" = "owner"))]
 	pub access: Option<AgentAccess>,

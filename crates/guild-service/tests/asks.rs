@@ -298,7 +298,7 @@ async fn only_the_holder_asks_and_withdraws() -> Outcome {
 	assert_eq!(code(runtime.create_ask(id, item, &wanted, &random()).await), Some(ErrorCode::Forbidden));
 
 	// A private agent of someone else cannot be started by an ask.
-	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let member = PutMember::new("Bob", Role::Member);
 	office.person.put_member(id, "bob", &member).await?;
 	let private = PutAgent {
 		name: "private".into(),

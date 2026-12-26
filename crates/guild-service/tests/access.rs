@@ -25,7 +25,7 @@ impl Shared {
 	async fn open(guild: &Guild) -> Outcome<Self> {
 		let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 		let mut office = Office::open_as(callers, Delivery::Stream, 1, 1).await?;
-		let person = |role, name: &str| PutMember { role, display_name: name.into() };
+		let person = |role, name: &str| PutMember::new(name, role);
 		let bob_id = office.person.put_member(&office.workspace.id, "bob", &person(Role::Admin, "Bob")).await?.id;
 		office.person.put_member(&office.workspace.id, "carol", &person(Role::Member, "Carol")).await?;
 		// The agents of a private runtime cannot get another owner.
@@ -336,9 +336,9 @@ async fn who_may_be_started_is_told_as_it_is_decided() -> Outcome {
 	let shared = Shared::open(&guild).await?;
 	let (office, alice) = (&shared.office, &shared.office.person);
 	let id = &office.workspace.id;
-	let dave = PutMember { role: Role::Member, display_name: "Dave".into() };
+	let dave = PutMember::new("Dave", Role::Member);
 	let dave_id = Party::Member(alice.put_member(id, "dave", &dave).await?.id);
-	let eve = PutMember { role: Role::Viewer, display_name: "Eve".into() };
+	let eve = PutMember::new("Eve", Role::Viewer);
 	alice.put_member(id, "eve", &eve).await?;
 	let mut inside = vec![dave_id];
 	for (n, owner) in ["alice", "bob", "carol", ""].into_iter().enumerate() {
@@ -649,7 +649,7 @@ async fn a_repeat_needs_the_access_that_the_request_needed() -> Outcome {
 	let shared = Shared::open(&guild).await?;
 	let (office, bob) = (&shared.office, &shared.bob);
 	let (id, person) = (&office.workspace.id, &office.person);
-	let role = async |role| person.put_member(id, "bob", &PutMember { role, display_name: "Bob".into() }).await;
+	let role = async |role| person.put_member(id, "bob", &PutMember::new("Bob", role)).await;
 
 	let department: CreateDepartment = serde_json::from_value(
 		serde_json::json!({ "name": "Desk", "routing": "open", "leader": Party::Agent(shared.agent.id.clone()) }),

@@ -37,7 +37,7 @@ fn person(guild: &Guild, name: &str) -> Client {
 }
 
 fn role(role: Role) -> PutMember {
-	PutMember { role, display_name: "Bob".into() }
+	PutMember::new("Bob", role)
 }
 
 fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
@@ -503,11 +503,14 @@ async fn a_deleted_trigger_is_gone_and_its_work_stays() -> Outcome {
 	let told: Vec<_> = events
 		.iter()
 		.map(|event| match &event.body {
-			EventBody::TriggerUpdated(told) => (told.change.revision.0, told.enabled, told.deleted),
+			EventBody::TriggerUpdated(told) => {
+				(told.change.revision.0, told.enabled, told.deleted, told.change.fields.concat())
+			}
 			_ => unreachable!(),
 		})
 		.collect();
-	assert_eq!(told, [(1, true, false), (2, false, true)], "a repeat tells nothing");
+	let (created, deleted) = ((1, true, false, String::new()), (2, false, true, "deleted".into()));
+	assert_eq!(told, [created, deleted], "a repeat tells nothing");
 	let audit = alice.list_audit(id, &PageQuery::default()).await?.items;
 	assert!(audit.iter().any(|r| r.operation == "deleteTrigger" && r.target == trigger.as_str()));
 	guild.clean().await
@@ -550,7 +553,7 @@ async fn a_trigger_that_cannot_work_is_refused() -> Outcome {
 	assert!(back.next_fire_at.is_some_and(|at| at.0 > Moment::now()));
 	assert_eq!(update(change()).await?, back, "a change of nothing is none");
 	let audit = alice.list_audit(id, &PageQuery::default()).await?.items;
-	let enabled = audit.iter().find(|r| r.operation == "updateTrigger" && r.fields == ["enabled"]);
+	let enabled = audit.iter().find(|r| r.operation == "updateTrigger" && r.fields == ["enabled", "switched_off"]);
 	assert_eq!(enabled.ok_or("no audit record")?.target, made.id.as_str());
 
 	let many = (0..198).map(|n| doc! { "_id": format!("{id}/other-{n}"), "i": { "workspace": id.to_string() } });

@@ -124,7 +124,7 @@
           "Me"
         ],
         "summary": "List where the signed-in person can work",
-        "description": "Shows the workspaces that the person is in, and those of their organizations that they can enter. The names of organizations come from NyxID, which tells them only to clients that it approved. Any verified caller. Must be signed in as a person.",
+        "description": "Shows the workspaces that the person is in, and those of their organizations that they can enter. It makes nobody a member. The first call into a workspace that is open to the organization does, so make one only for a workspace that the person chose. The names of organizations come from NyxID, which tells them only to clients that it approved. Any verified caller. Must be signed in as a person.",
         "parameters": [],
         "responses": {
           "200": {
@@ -1024,7 +1024,7 @@
           "Workspaces"
         ],
         "summary": "Read who is here and what they work on",
-        "description": "Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only. With `may_start_for`, each agent says whether the caller may start it for this work. Workspace viewers and above, and every connected runtime.",
+        "description": "Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only. With `may_start_for`, each agent says whether the caller may start it for this work. Workspace viewers and above, and runtimes connected with the scope `work_perform` or `workspace_read`.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1138,7 +1138,7 @@
           "Workspaces"
         ],
         "summary": "List members",
-        "description": "Workspace viewers and above, and every connected runtime.",
+        "description": "Whoever left is there too, with `active` set to `false`. Workspace viewers and above, and runtimes connected with the scope `work_perform` or `workspace_read`.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1234,7 +1234,7 @@
           "Workspaces"
         ],
         "summary": "Add a person or change their role",
-        "description": "`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner`. While an erasure of this person runs here, the answer is `invalid_state`. Workspace admins and above. Must be signed in as a person.",
+        "description": "`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner` or `admin`. In a workspace of an organization, admins of the organization can also grant and remove `admin`. If the workspace belongs to this person and they stop being an owner, it goes to another owner, as in `removeMember`. While an erasure of this person runs here, the answer is `invalid_state`. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1323,7 +1323,7 @@
           "Workspaces"
         ],
         "summary": "Remove a person, or leave",
-        "description": "Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id, and their triggers stay disabled. Whoever is out already gets the same answer. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person.",
+        "description": "Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. For admins it is the same as in `putMember`. If the workspace belongs to the person who goes, it goes to the other owner. With several others, name one in `new_owner`, and without it the answer is `invalid_request`. The new owner pays for the agents that the workspace owns, so Guild switches these off until the new owner switches them on. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id, and their triggers stay disabled. Whoever is out already gets the same answer. It also works while the workspace is stopped. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1344,6 +1344,16 @@
               "minLength": 1,
               "maxLength": 200
             }
+          },
+          {
+            "name": "new_owner",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "description": "Who the workspace belongs to from now on, if it belongs to the person who goes. The NyxID subject id or the\nmember id of another active owner. With only one other, you need not name them. Leave it out if the\nworkspace stays where it is."
           }
         ],
         "responses": {
@@ -1919,7 +1929,7 @@
           "Departments"
         ],
         "summary": "List departments",
-        "description": "Workspace viewers and above, and every connected runtime.",
+        "description": "Archived ones are there too. Workspace viewers and above, and runtimes connected with the scope `work_perform` or `workspace_read`.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -2108,7 +2118,7 @@
           "Departments"
         ],
         "summary": "Read a department",
-        "description": "Workspace viewers and above, and every connected runtime.",
+        "description": "Workspace viewers and above, and runtimes connected with the scope `work_perform` or `workspace_read`.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -2312,7 +2322,7 @@
           "Projects"
         ],
         "summary": "List projects",
-        "description": "Workspace viewers and above, and every connected runtime.",
+        "description": "Archived ones are there too. Workspace viewers and above, and runtimes connected with the scope `work_perform` or `workspace_read`.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -2509,7 +2519,7 @@
           "Projects"
         ],
         "summary": "Read a project",
-        "description": "Workspace viewers and above, and every connected runtime.",
+        "description": "Workspace viewers and above, and runtimes connected with the scope `work_perform` or `workspace_read`.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -2593,7 +2603,7 @@
           "Projects"
         ],
         "summary": "Change a project",
-        "description": "Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "For admins, the project's lead and the person who created it. An agent that leads it can change only the `description`. Workspace members and above for themselves, and connected runtimes for an agent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -3675,7 +3685,7 @@
           "Agents"
         ],
         "summary": "List agents",
-        "description": "With `may_start_for`, each agent says whether the caller may start it for this work. Workspace viewers and above, and every connected runtime.",
+        "description": "Archived ones are there too. With `may_start_for`, each agent says whether the caller may start it for this work. A runtime with neither `work_perform` nor `workspace_read` sees only its own agents. Workspace viewers and above, and every connected runtime.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -3789,7 +3799,7 @@
           "Agents"
         ],
         "summary": "Read an agent",
-        "description": "With `may_start_for`, the agent says whether the caller may start it for this work, as in `listAgents`. Workspace viewers and above, and every connected runtime.",
+        "description": "With `may_start_for`, the agent says whether the caller may start it for this work, as in `listAgents`. A runtime with neither `work_perform` nor `workspace_read` can read only its own agents. Workspace viewers and above, and every connected runtime.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -3892,7 +3902,7 @@
           "Agents"
         ],
         "summary": "Stop or allow new offers to an agent",
-        "description": "The agent's owner, or a workspace admin. Must be signed in as a person.",
+        "description": "What an admin switched off for someone else, only an admin can switch on again. An agent of the workspace that was switched off because the workspace has a new owner waits for this owner. `switched_off` says which it is, and everyone else gets `forbidden`. The agent's owner, or a workspace admin. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5511,7 +5521,7 @@
           "Work items"
         ],
         "summary": "Refuse an offered work item",
-        "description": "Only the assignee may decline. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "Only the assignee may decline. That is a person, or an agent that its runtime names in `Acting-As`. Workspace members and above for themselves, and connected runtimes for an agent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6239,7 +6249,7 @@
           "Runs"
         ],
         "summary": "Claim a work item and receive its briefing",
-        "description": "Exactly one claim succeeds for each offer. A person needs no `Acting-As` header. A repeat with the same key returns the briefing only while that run is active, and `stale_fence` after. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "Exactly one claim succeeds for each offer. A runtime claims for one of its agents, which it names in `Acting-As`. Without the header, only a signed-in person can claim, for themselves. A repeat with the same key returns the briefing only while that run is active, and `stale_fence` after. Workspace members and above for themselves, and connected runtimes for an agent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6303,7 +6313,7 @@
           },
           "403": {
             "$ref": "#/components/responses/Problem",
-            "description": "`forbidden`"
+            "description": "`forbidden`, `person_required`"
           },
           "404": {
             "$ref": "#/components/responses/Problem",
@@ -7848,7 +7858,7 @@
           "Runs"
         ],
         "summary": "Confirm that the agent has the guidance",
-        "description": "Call it after the agent received the text. Until then, later briefings repeat it. The worker names its run in `Acting-Run`. The agent in `to` needs no run and no fence. The agent that the message is put to. Without `to`, the worker.",
+        "description": "Call it after the agent received the text. Until then, later briefings repeat it. The worker names its run in `Acting-Run`. The agent in `to` needs no run and no fence. The agent that the message is put to. Without `recipient`, the worker.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -8530,7 +8540,7 @@
           "Asks"
         ],
         "summary": "Pass an ask on that the agent cannot answer",
-        "description": "Only for an agent that an open ask is put to. The ask moves to the escalation contact at once, as it does when the time to answer runs out. It is canceled if only whoever asked is left. A result that nobody else may review waits for a decision. Usage is stored even if it uses up a limit. The agent the ask is put to, or the person, signed in.",
+        "description": "Only for an agent that an open ask is put to. The ask moves to the escalation contact at once, as it does when the time to answer runs out. It is canceled if only whoever asked is left. A result that nobody else may review waits for a decision. Usage is stored even if it uses up a limit. The agent the ask is put to.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -9319,7 +9329,7 @@
           "Triggers"
         ],
         "summary": "Create a schedule or webhook",
-        "description": "The caller becomes the originator of every work item it creates. Workspace members and above, and connected runtimes for an agent or for themselves. Must be signed in as a person.",
+        "description": "The caller becomes the originator of every work item it creates. Workspace members and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -9499,7 +9509,7 @@
           "Triggers"
         ],
         "summary": "Change, enable or disable a trigger",
-        "description": "Only the originator or an admin may call this. Workspace members and above, and connected runtimes for an agent or for themselves. Must be signed in as a person.",
+        "description": "Only the originator or an admin may call this. What an admin switched off for someone else, only an admin can switch on again. Workspace members and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -9616,7 +9626,7 @@
           "Triggers"
         ],
         "summary": "Delete a trigger",
-        "description": "Only the originator or an admin may call this. It cannot be undone. The work items that it created stay. The answer is also `204` if there is no such trigger, so you can send it again. It also works while the workspace is stopped. Workspace members and above, and connected runtimes for an agent or for themselves. Must be signed in as a person.",
+        "description": "Only the originator or an admin may call this. It cannot be undone. The work items that it created stay. The answer is also `204` if there is no such trigger, so you can send it again. It also works while the workspace is stopped. Workspace members and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -9686,7 +9696,7 @@
           "Triggers"
         ],
         "summary": "Replace a webhook's signing secret",
-        "description": "Only the originator or an admin may call this. Workspace members and above, and connected runtimes for an agent or for themselves. Must be signed in as a person.",
+        "description": "Only the originator or an admin may call this. Workspace members and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -11310,7 +11320,7 @@
           },
           "run_ended": {
             "type": "boolean",
-            "description": "True only when the run that the caller named is over, because this refusal ended it or because it had\nended before. The agent must stop at once. Without the field the run goes on, whatever `limit` says."
+            "description": "True only when the run that the caller named is over, because this refusal ended it or because it had\nended before, or when the fence was not the one of that run. The agent must stop at once. Without the field the run goes on, whatever `limit` says."
           }
         },
         "required": [
@@ -11378,7 +11388,7 @@
               "string",
               "null"
             ],
-            "description": "The `status` or `state` that does not allow this, in the words of that field. It is the one of what the path\nnames, or of something else that `detail` names, such as the parent. For a stream it is `replaced` when a\nnewer stream of the same runtime took its place, and `closed` when it ended for another reason."
+            "description": "The `status` or `state` that does not allow this, in the words of that field. It is the one of what the path\nnames, or of something else that `detail` names, such as the parent. For a stream it is `replaced` when a\nnewer stream of the same runtime is open, which can be your own, and `closed` when none is."
           },
           "stopped": {
             "type": "boolean",
@@ -11411,7 +11421,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the limit in `limit` has room again. Absent if waiting alone never makes room."
+            "description": "When the limit in `limit` has room again. Absent if Guild cannot tell. There can be room again all the same."
           },
           "answer": {
             "anyOf": [
@@ -11860,7 +11870,7 @@
             "description": "Everyone who could review the result also worked on it, or left."
           }
         ],
-        "description": "Why Guild stopped work and put it to a person. This list can grow in v1."
+        "description": "The limit that stopped work or refused a request. Guild puts work that it stopped to a person. This list can grow in v1."
       },
       "Me": {
         "type": "object",
@@ -11933,7 +11943,7 @@
           {
             "type": "string",
             "const": "viewer",
-            "description": "Reads everything in the workspace."
+            "description": "Reads what the workspace shows to all its members. Today that is everything."
           },
           {
             "type": "string",
@@ -11943,12 +11953,12 @@
           {
             "type": "string",
             "const": "admin",
-            "description": "Manages members, departments, projects, runtimes, triggers and limits."
+            "description": "Manages departments, projects, runtimes, triggers, limits, and members below `admin`."
           },
           {
             "type": "string",
             "const": "owner",
-            "description": "An admin who can also change owners and archive the workspace."
+            "description": "An admin who can also change admins and owners, and archive the workspace."
           }
         ],
         "x-complete": true,
@@ -12415,7 +12425,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only for a workspace of an organization. If it is missing there, it is `invite_only`."
+            "description": "Always there for a workspace of an organization, and only there."
           },
           "stopped": {
             "anyOf": [
@@ -13415,7 +13425,7 @@
             ]
           }
         ],
-        "description": "Who leads a department. Today that is always an agent. This list can grow in v1."
+        "description": "Who leads a department. It is always an agent or a person, and today always an agent. This list can grow in v1."
       },
       "TeamAgent": {
         "type": "object",
@@ -13740,6 +13750,15 @@
           },
           "role": {
             "$ref": "#/components/schemas/Role"
+          },
+          "new_owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who the workspace belongs to from now on, if it belongs to this person and `role` takes `owner` from them.\nThe NyxID subject id or the member id of another active owner. With only one other, you need not name them.\nLeave it out if the workspace stays where it is.",
+            "minLength": 1,
+            "maxLength": 128
           }
         },
         "required": [
@@ -13985,7 +14004,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only for a `createErasure` that named a new owner."
+            "description": "Only if a workspace went to a new owner. Today only `createErasure` has it."
           },
           "reason": {
             "type": [
@@ -14130,7 +14149,15 @@
             "$ref": "#/components/schemas/WorkspaceId"
           },
           "erasure_id": {
-            "$ref": "#/components/schemas/ErasureId"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErasureId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The erasure that it came with. Can be absent, because an owner can also leave."
           },
           "from_member_id": {
             "$ref": "#/components/schemas/MemberId"
@@ -14141,11 +14168,10 @@
         },
         "required": [
           "workspace_id",
-          "erasure_id",
           "from_member_id",
           "to_member_id"
         ],
-        "description": "The owner who was erased, and the one who took their place in the same step."
+        "description": "Who the workspace belonged to, and who took their place."
       },
       "ErasureId": {
         "type": "string",
@@ -14780,6 +14806,17 @@
           "state": {
             "$ref": "#/components/schemas/Lifecycle"
           },
+          "created_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent if an older version of Guild created it."
+          },
           "extensions": {
             "$ref": "#/components/schemas/Extensions"
           },
@@ -14968,12 +15005,18 @@
             "type": "string"
           },
           "owner_subject": {
-            "type": "string",
-            "description": "The NyxID subject that created it and may change it."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The NyxID subject that created it and may change it. Can be absent for a caller who is neither this nor\n`principal`."
           },
           "principal": {
-            "type": "string",
-            "description": "The NyxID subject the runtime authenticates as."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The NyxID subject the runtime authenticates as. Can be absent like `owner_subject`."
           },
           "visibility": {
             "$ref": "#/components/schemas/RuntimeVisibility"
@@ -14995,8 +15038,6 @@
           "id",
           "revision",
           "name",
-          "owner_subject",
-          "principal",
           "visibility",
           "delivery",
           "state",
@@ -15457,6 +15498,17 @@
             "type": "boolean",
             "description": "Set by the agent's owner or a workspace admin. False stops new offers, whatever `state` says."
           },
+          "switched_off": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SwitchedOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who switched it off, and why. Absent while `enabled` is true, and if an older version of Guild did it."
+          },
           "max_concurrent_runs": {
             "type": "integer",
             "format": "uint32",
@@ -15583,7 +15635,7 @@
             "required": [
               "type"
             ],
-            "description": "The workspace, for an agent that belongs to an organization. Its admins are answerable."
+            "description": "The workspace itself and not one person. Its admins are answerable, and whoever it belongs to pays."
           }
         ],
         "description": "Who is answerable for an agent. This list is complete in v1.",
@@ -15608,6 +15660,57 @@
           }
         ],
         "description": "Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and\nwhoever gives the work. An agent counts as its owner here. A narrower value also takes away work that\nit does not allow, and ends active runs on it. `listAgents` with `may_start_for` says how it decides. This list can grow in v1."
+      },
+      "SwitchedOff": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/OffReason"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who caused it. Absent if Guild does not know."
+          },
+          "at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "reason",
+          "at"
+        ]
+      },
+      "OffReason": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "owner",
+            "description": "The owner of the agent did it, or the originator of the trigger. They and every admin can switch it on."
+          },
+          {
+            "type": "string",
+            "const": "admin",
+            "description": "An admin did it, for an agent or a trigger that is not theirs. Only an admin can switch it on."
+          },
+          {
+            "type": "string",
+            "const": "new_owner",
+            "description": "The agent belongs to the workspace, and the workspace went to a new owner. Only this owner can switch it\non, because they pay for it from then on."
+          },
+          {
+            "type": "string",
+            "const": "originator_gone",
+            "description": "The originator of the trigger left, or may no longer give work. They and every admin can switch it on once\nthe originator is a member again who may."
+          }
+        ],
+        "description": "Why an agent or a trigger is switched off, and so who can switch it on again. This list can grow in v1."
       },
       "SkillRef": {
         "type": "object",
@@ -15676,6 +15779,7 @@
                 "type": "null"
               }
             ],
+            "description": "Without it, the agent goes back to `owner`. So send it each time if you want another one.",
             "default": "owner"
           },
           "state": {
@@ -15779,7 +15883,7 @@
             "required": [
               "type"
             ],
-            "description": "Refused for a `private` runtime."
+            "description": "The workspace itself and not one person. Refused for a `private` runtime."
           }
         ],
         "description": "Names an agent's owner in the terms a product has. This list can grow in v1."
@@ -16172,7 +16276,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the work ended. Set exactly while it is over, whatever `status` says. Only failed work can start again,\nand then it is absent."
+            "description": "When the work ended. It has a time exactly while the work is over, whatever `status` says, and is null\notherwise. Only failed work can start again."
           }
         },
         "required": [
@@ -17215,7 +17319,7 @@
           {
             "type": "string",
             "const": "restart",
-            "description": "Guidance was sent with `restart`, or the agent moved, was archived or lost its runtime."
+            "description": "Guidance was sent with `restart`, or the agent moved, was archived or lost its runtime. Or it belongs to the\nworkspace, which has a new owner."
           }
         ],
         "description": "This list can grow in v1."
@@ -19032,6 +19136,17 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "switched_off": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SwitchedOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who switched it off, and why. Absent while `enabled` is true, and if an older version of Guild did it."
           },
           "source": {
             "$ref": "#/components/schemas/TriggerSource"
@@ -21677,7 +21792,7 @@
           },
           "closed": {
             "type": "boolean",
-            "description": "True when the work is over, whatever `status` says."
+            "description": "True when the work is over, whatever `status` says. Absent while it goes on."
           }
         },
         "required": [

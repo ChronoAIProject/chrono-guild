@@ -37,7 +37,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use crate::kit::{Kit, Office, Skipped, agent_named, client, conflict, is, key, refused, task};
+use crate::kit::{Desk, Kit, Office, Skipped, agent_named, client, conflict, is, key, refused, task};
 
 type Outcome = anyhow::Result<()>;
 type Check = Box<dyn Fn(Arc<Kit>) -> Pin<Box<dyn Future<Output = Outcome> + Send>>>;
@@ -72,6 +72,7 @@ checks! {
 	work_from_offer_to_result
 	w3_a_failed_push_comes_again
 	w4_one_claim_wins
+	w23_a_program_says_for_whom_it_calls
 	w10_a_repeated_claim
 	w6_w8_only_the_current_fence
 	w15_a_killed_executor_is_replaced
@@ -116,6 +117,8 @@ checks! {
 	a_workspace_changes
 	a_limit_on_a_period
 	a_link_lets_a_person_join
+	a_new_owner_agrees_to_pay
+	an_admin_has_the_last_word
 	labels_find_work
 	the_log_of_a_run
 	a_schedule_and_a_webhook
@@ -206,7 +209,7 @@ async fn workspaces_and_members(kit: Arc<Kit>) -> Outcome {
 	ensure!(mine.role == Role::Owner && mine.workspace_name == workspace.name, "`getMe` shows {mine:?}");
 
 	refused("a stranger", bob.1.get_workspace(id).await, E::NotFound)?;
-	let member = PutMember { display_name: "Second".into(), role: Role::Viewer };
+	let member = PutMember::new("Second", Role::Viewer);
 	let added = alice.1.put_member(id, &bob.0.subject, &member).await?;
 	bob.1.get_workspace(id).await?;
 	refused("a viewer", bob.1.create_work_item(id, &task(None), &key()).await, E::Forbidden)?;
@@ -229,11 +232,12 @@ async fn workspaces_and_members(kit: Arc<Kit>) -> Outcome {
 	let counts = both.iter().all(|one| one.active && one.effective_role == Some(one.role));
 	ensure!(counts, "in the workspace of a person, the role that counts is the one that was given: {both:?}");
 
-	let owner = PutMember { display_name: "Second".into(), role: Role::Owner };
+	let owner = PutMember::new("Second", Role::Owner);
 	alice.1.put_member(id, &bob.0.subject, &owner).await?;
 	alice.1.remove_member(id, &alice.0.subject).await?;
-	let contact = bob.1.get_workspace(id).await?.escalation_contact;
-	ensure!(contact == added.id, "the escalation contact left and nobody took over");
+	let now = bob.1.get_workspace(id).await?;
+	ensure!(now.escalation_contact == added.id, "the escalation contact left and nobody took over");
+	ensure!(now.owner == Owner::Person(bob.0.subject.clone()), "its owner left, and now it belongs to {:?}", now.owner);
 	alice_returns(kit.clone(), id).await?;
 
 	refused("the last owner leaving", alice.1.remove_member(id, &alice.0.subject).await, E::InvalidState)?;
@@ -247,7 +251,7 @@ async fn workspaces_and_members(kit: Arc<Kit>) -> Outcome {
 /// Undoes the first half of the check above, so that the first person is the last owner again.
 async fn alice_returns(kit: Arc<Kit>, id: &WorkspaceId) -> Outcome {
 	let (alice, bob) = (&kit.person, &kit.other_person);
-	let member = |role| PutMember { display_name: "Someone".into(), role };
+	let member = |role| PutMember::new("Someone", role);
 	bob.1.put_member(id, &alice.0.subject, &member(Role::Owner)).await?;
 	alice.1.put_member(id, &bob.0.subject, &member(Role::Viewer)).await?;
 	Ok(())
@@ -257,7 +261,7 @@ async fn who_leaves_and_returns_is_the_same(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let (desk, id, runtime) = (&office.desk, &office.workspace.id, &office.desk.runtime.id);
 	let (alice, bob) = (&kit.person, &kit.other_person);
-	let owner = |name: &str| PutMember { display_name: name.into(), role: Role::Owner };
+	let owner = |name: &str| PutMember::new(name, Role::Owner);
 	alice.1.put_member(id, &bob.0.subject, &owner("Second")).await?;
 	let all = alice.1.list_members(id, &first_page()).await?.items;
 	let was = all.into_iter().find(|one| one.subject == alice.0.subject).context("the owner is not listed")?;
@@ -305,7 +309,7 @@ async fn a_chosen_name_stays(kit: Arc<Kit>) -> Outcome {
 	let named = said.map(|name| bob.1.with(Credential::Bearer(format!("{}~{name}", bob.0.token()))));
 	let named = named.as_ref().unwrap_or(&bob.1);
 	let after_work = async |display_name: &str| -> anyhow::Result<[Member; 2]> {
-		let member = PutMember { display_name: display_name.into(), role: Role::Member };
+		let member = PutMember::new(display_name, Role::Member);
 		let put = alice.1.put_member(id, &bob.0.subject, &member).await?;
 		named.create_work_item(id, &task(None), &key()).await?;
 		let all = alice.1.list_members(id, &first_page()).await?.items;
@@ -412,7 +416,7 @@ async fn runtimes_are_seen_by_those_who_may(office: &Office) -> Outcome {
 	refused("a stranger", other.get_runtime(&runtime.id).await, E::NotFound)?;
 	refused("a stranger", other.list_connections(id, &first_page()).await, E::NotFound)?;
 	ensure!(!lists(other, &runtime.id).await?, "a stranger's list has a `private` runtime");
-	let viewer = PutMember { display_name: "Second".into(), role: Role::Viewer };
+	let viewer = PutMember::new("Second", Role::Viewer);
 	person.put_member(id, &login.subject, &viewer).await?;
 	let seen = other.get_runtime(&runtime.id).await?;
 	let Delivery::Push { url, .. } = &seen.delivery else { bail!("the delivery is {:?}", seen.delivery) };
@@ -702,6 +706,21 @@ async fn w4_one_claim_wins(kit: Arc<Kit>) -> Outcome {
 	Ok(())
 }
 
+async fn w23_a_program_says_for_whom_it_calls(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, desk) = (&office.workspace.id, &office.desk);
+	let item = office.assign(&office.task()).await?;
+	desk.offer(&item, 1, 15).await?;
+	let nobody = desk.client.claim_work_item(id, &item.id, &claim(), &key()).await;
+	refused("a claim without `Acting-As`", nobody, E::NotFound)?;
+	let itself = desk.client.as_runtime(&desk.runtime.id);
+	ensure!(itself.get_workspace(id).await?.id == *id, "a runtime that names itself reads another workspace");
+	let made = itself.claim_work_item(id, &item.id, &claim(), &key()).await;
+	refused("a claim of a runtime for itself", made, E::Forbidden)?;
+	office.worker().claim_work_item(id, &item.id, &claim(), &key()).await?;
+	Ok(())
+}
+
 async fn w10_a_repeated_claim(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let (id, worker, same) = (&office.workspace.id, office.worker(), key());
@@ -906,6 +925,16 @@ async fn a_lost_scope_returns_the_work(kit: Arc<Kit>) -> Outcome {
 	let item = office.person().get_work_item(id, item.id.as_str()).await?;
 	ensure!(item.status == Status::Queued && item.returns == 1, "{:?} after {} returns", item.status, item.returns);
 	ensure!(item.holds.contains(&Hold::NotBefore), "it does not wait: {:?}", item.holds);
+
+	let other = kit.desk(&office.workspace, &kit.other_runtime, 0).await?;
+	let hidden = other.hire("other", &kit.person.0).await?;
+	let runtime = office.desk.client.as_runtime(&office.desk.runtime.id);
+	refused("a runtime that lists members", runtime.list_members(id, &first_page()).await, E::Forbidden)?;
+	refused("a runtime that lists projects", runtime.list_projects(id, &first_page()).await, E::Forbidden)?;
+	refused("an agent of another runtime", runtime.get_agent(id, &hidden.id, &Default::default()).await, E::NotFound)?;
+	let agents = runtime.list_agents(id, &AgentQuery::default()).await?.items;
+	ensure!(agents.iter().map(|agent| &agent.id).eq([&office.agent.id]), "it knows more than its own: {agents:?}");
+	other.client.as_runtime(&other.runtime.id).list_members(id, &first_page()).await?;
 	Ok(())
 }
 
@@ -1061,7 +1090,7 @@ async fn another_tenant_learns_nothing(kit: Arc<Kit>) -> Outcome {
 			not_found("as the agent", stranger.as_agent(agent).get_workspace(id).await.map(drop))?;
 		}
 	}
-	let member = PutMember { display_name: "Me".into(), role: Role::Owner };
+	let member = PutMember::new("Me", Role::Owner);
 	let (subject, stranger) = (&kit.other_person.0.subject, &kit.other_person.1);
 	refused("adding oneself", stranger.put_member(real, subject, &member).await, E::NotFound)?;
 	let scopes = PutConnection::new(vec![Scope::WorkspaceRead]);
@@ -2166,7 +2195,7 @@ async fn a_patch_changes_the_keys_it_names(kit: Arc<Kit>) -> Outcome {
 async fn who_stops_watching_hears_no_more(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let (id, worker, bob) = (&office.workspace.id, office.worker(), &kit.other_person);
-	let viewer = PutMember { display_name: "Second".into(), role: Role::Viewer };
+	let viewer = PutMember::new("Second", Role::Viewer);
 	office.person().put_member(id, &bob.0.subject, &viewer).await?;
 	let mut items = vec![];
 	for _ in 0..2 {
@@ -2287,6 +2316,98 @@ async fn a_link_lets_a_person_join(kit: Arc<Kit>) -> Outcome {
 	refused("a link that was withdrawn", bob.preview_invitation(id, &link.invitation.id, &token).await, E::NotFound)?;
 	refused("a link from a member", bob.create_invitation(id, &wanted, &key()).await, E::Forbidden)?;
 	Ok(())
+}
+
+async fn a_new_owner_agrees_to_pay(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let desk = kit.public_desk(&office.workspace, &kit.other_runtime).await?;
+	let outcome = the_workspace_goes_on(&office, &desk).await;
+	// One of them can do it, however far that came.
+	for (_, person) in [&kit.person, &kit.other_person] {
+		person.remove_connection(&office.workspace.id, &desk.runtime.id).await.ok();
+	}
+	let end = UpdateRuntime { state: Some(Lifecycle::Archived), ..Default::default() };
+	kit.administrator()?.update_runtime(&desk.runtime.id, desk.runtime.revision, &end, &key()).await?;
+	outcome
+}
+
+async fn the_workspace_goes_on(office: &Office, desk: &Desk) -> Outcome {
+	let (kit, id) = (&office.kit, &office.workspace.id);
+	let (alice, bob) = (&kit.person, &kit.other_person);
+	alice.1.put_member(id, &bob.0.subject, &PutMember::new("Second", Role::Owner)).await?;
+	let of_all = PutAgent { owner: NewAgentOwner::Workspace, ..agent_named("house", &alice.0) };
+	let house = desk.client.put_agent(id, &desk.runtime.id, "house", &of_all).await?;
+	let as_house = desk.client.as_agent(&house.id);
+	let item = office.assign(&task(Some(Assignee::Agent(house.id.clone())))).await?;
+	desk.offer(&item, 1, 15).await?;
+	let held = Held::from(&as_house.claim_work_item(id, &item.id, &claim(), &key()).await?);
+
+	let nobody = alice.1.replace_owner(id, &alice.0.subject, "nobody").await;
+	refused("a new owner who is not there", nobody, E::InvalidRequest)?;
+	alice.1.put_member(id, &alice.0.subject, &PutMember::new("First", Role::Member)).await?;
+	let owner = alice.1.get_workspace(id).await?.owner;
+	ensure!(owner == Owner::Person(bob.0.subject.clone()), "it belongs to {owner:?}");
+	let off = |body: &EventBody| match body {
+		EventBody::AgentUpdated(it) => it.change.fields.iter().any(|field| field == "switched_off").then_some(()),
+		_ => None,
+	};
+	desk.event("the agent of the workspace is switched off", house.id.as_str(), 15, off).await?;
+	let now = alice.1.get_agent(id, &house.id, &Default::default()).await?;
+	let reason = now.switched_off.as_ref().map(|off| off.reason);
+	ensure!(!now.enabled && reason == Some(OffReason::NewOwner), "the agent of the workspace is {now:?}");
+	let own = alice.1.get_agent(id, &office.agent.id, &Default::default()).await?;
+	ensure!(own.enabled && own.switched_off.is_none(), "the agent of a person is {own:?}");
+	refused("a run from before", as_house.heartbeat_run(&held, &Heartbeat::default()).await, E::StaleFence)?;
+	let waits = bob.1.get_work_item(id, item.id.as_str()).await?;
+	let counted = (waits.status, waits.attempts, waits.holds.contains(&Hold::Capacity));
+	ensure!(counted == (Status::Queued, 0, true), "its work is {waits:?}");
+
+	let now = desk.client.put_agent(id, &desk.runtime.id, "house", &of_all).await?;
+	ensure!(!now.enabled, "its runtime switched it on");
+	let on = UpdateAgent { enabled: true };
+	refused("the earlier owner", alice.1.update_agent(id, &house.id, now.revision, &on, &key()).await, E::Forbidden)?;
+	let now = bob.1.update_agent(id, &house.id, now.revision, &on, &key()).await?;
+	ensure!(now.enabled && now.switched_off.is_none(), "the new owner agreed, and it is {now:?}");
+	desk.offer(&item, 2, NEXT_ATTEMPT).await
+}
+
+async fn an_admin_has_the_last_word(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (desk, id, agent) = (&office.desk, &office.workspace.id, &office.agent.id);
+	let (alice, bob) = (&kit.person, &kit.other_person);
+	alice.1.put_member(id, &bob.0.subject, &PutMember::new("Second", Role::Owner)).await?;
+	alice.1.put_member(id, &alice.0.subject, &PutMember::new("First", Role::Member)).await?;
+	let set = async |who: &Client, enabled: bool| {
+		let now = who.get_agent(id, agent, &Default::default()).await?.revision;
+		who.update_agent(id, agent, now, &UpdateAgent { enabled }, &key()).await
+	};
+	let reason = |off: &Option<SwitchedOff>| off.as_ref().map(|off| off.reason);
+	let now = set(&alice.1, false).await?;
+	ensure!(!now.enabled && reason(&now.switched_off) == Some(OffReason::Owner), "its owner did it, and it is {now:?}");
+	ensure!(set(&alice.1, true).await?.switched_off.is_none(), "its owner cannot switch it on again");
+	let now = set(&bob.1, false).await?;
+	ensure!(!now.enabled && reason(&now.switched_off) == Some(OffReason::Admin), "an admin did it, and it is {now:?}");
+	refused("its owner after an admin", set(&alice.1, true).await, E::Forbidden)?;
+	let again = desk.hire("worker", &alice.0).await?;
+	ensure!(!again.enabled && again.switched_off == now.switched_off, "registered again, it is {again:?}");
+	ensure!(set(&bob.1, true).await?.enabled, "an admin cannot switch it on");
+
+	let wanted = CreateTrigger {
+		name: "Trigger".into(),
+		source: TriggerSource::Webhook,
+		template: serde_json::from_value(json!({ "title": "From a trigger", "goal": "Show that it fired" }))?,
+	};
+	let trigger = alice.1.create_trigger(id, &wanted, &key()).await?.trigger;
+	let change = |enabled| UpdateTrigger { enabled: Some(enabled), ..Default::default() };
+	let off = bob.1.update_trigger(id, &trigger.id, trigger.revision, &change(false), &key()).await?;
+	ensure!(!off.enabled && reason(&off.switched_off) == Some(OffReason::Admin), "an admin did it, and it is {off:?}");
+	let on = alice.1.update_trigger(id, &trigger.id, off.revision, &change(true), &key()).await;
+	refused("its originator after an admin", on, E::Forbidden)?;
+
+	// An admin manages everyone below, and no other admin.
+	bob.1.put_member(id, &alice.0.subject, &PutMember::new("First", Role::Admin)).await?;
+	let made = alice.1.put_member(id, &key(), &PutMember::new("Third", Role::Admin)).await;
+	refused("an admin who makes someone an admin", made, E::Forbidden)
 }
 
 async fn labels_find_work(kit: Arc<Kit>) -> Outcome {
@@ -2479,6 +2600,7 @@ async fn a_project_changes(kit: Arc<Kit>) -> Outcome {
 	};
 	let first = person.create_project(id, &wanted("First"), &key()).await?;
 	let second = person.create_project(id, &wanted("Second"), &key()).await?;
+	ensure!(matches!(first.created_by, Some(Actor::Member(_))), "it was created by {:?}", first.created_by);
 	ensure!(person.get_project(id, &first.id).await? == first, "it reads differently");
 	ensure!(office.worker().get_project(id, &first.id).await? == first, "an agent reads something else");
 	refused("a stranger", kit.other_person.1.get_project(id, &first.id).await, E::NotFound)?;
@@ -2493,6 +2615,19 @@ async fn a_project_changes(kit: Arc<Kit>) -> Outcome {
 	let changed = person.update_project(id, &first.id, first.revision, &change, &key()).await?;
 	ensure!(changed.revision > first.revision, "the revision stays");
 	ensure!((&*changed.name, &changed.lead) == ("Launch", &Some(lead)), "it is {changed:?}");
+	let words = UpdateProject { description: Some("How it goes".into()), ..Default::default() };
+	let changed = office.worker().update_project(id, &first.id, changed.revision, &words, &key()).await?;
+	ensure!(changed.description == "How it goes", "its lead changed the description, and it is {changed:?}");
+	let more = UpdateProject { name: Some("Mine".into()), ..Default::default() };
+	let renamed = office.worker().update_project(id, &first.id, changed.revision, &more, &key()).await;
+	refused("an agent that leads it and changes its name", renamed, E::Forbidden)?;
+	let (login, other) = &kit.other_person;
+	person.put_member(id, &login.subject, &PutMember::new("Second", Role::Member)).await?;
+	let theirs = other.update_project(id, &first.id, changed.revision, &more, &key()).await;
+	refused("a member who has nothing to do with it", theirs, E::Forbidden)?;
+	let own = other.create_project(id, &wanted("Third"), &key()).await?;
+	let own = other.update_project(id, &own.id, own.revision, &more, &key()).await?;
+	ensure!(own.name == "Mine", "who created it changed the name, and it is {own:?}");
 	let stale = person.update_project(id, &first.id, first.revision, &change, &key()).await;
 	refused("a change to an old revision", stale, E::RevisionMismatch)?;
 	let same = UpdateProject { name: Some("Second".into()), ..Default::default() };
@@ -2626,7 +2761,7 @@ async fn a_stopped_workspace_stands_still(kit: Arc<Kit>) -> Outcome {
 async fn a_person_is_erased_from_a_workspace(kit: Arc<Kit>) -> Outcome {
 	let admin = kit.administrator()?;
 	let (alice, bob) = (&kit.person, &kit.other_person);
-	let member = PutMember { display_name: "Second".into(), role: Role::Member };
+	let member = PutMember::new("Second", Role::Member);
 	// Whoever is active elsewhere loses nothing outside the workspace, such as runtimes.
 	let elsewhere = alice.1.create_workspace(&kit.new_workspace(), &key()).await?;
 	alice.1.put_member(&elsewhere.id, &bob.0.subject, &member).await?;
@@ -2702,7 +2837,7 @@ async fn a_person_is_erased_from_a_workspace(kit: Arc<Kit>) -> Outcome {
 async fn an_administrator_clears_a_sign_in(kit: Arc<Kit>) -> Outcome {
 	let admin = kit.administrator()?;
 	let (office, bob) = (kit.office().await?, &kit.other_person);
-	let viewer = PutMember { display_name: "Second".into(), role: Role::Viewer };
+	let viewer = PutMember::new("Second", Role::Viewer);
 	office.person().put_member(&office.workspace.id, &bob.0.subject, &viewer).await?;
 	let user = ClearIdentity::User(Subject(bob.0.subject.clone()));
 	refused("a runtime that clears", kit.runtime.1.clear_identity(&user, &key()).await, E::PersonRequired)?;

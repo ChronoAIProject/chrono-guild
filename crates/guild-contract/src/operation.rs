@@ -43,15 +43,20 @@ pub enum Access {
 	Signed,
 	Subject,
 	Operator,
+	/// Every runtime that is connected, whatever its scopes.
+	Connected,
 	Directory,
 	Viewer,
 	Member,
+	/// Whoever does the work, a person or an agent.
+	Worker,
 	Admin,
 	RuntimeOwner,
 	Runtime,
 	RuntimeOrOwner,
 	Holder,
 	Addressee,
+	AskedAgent,
 	Planner,
 	Messenger,
 	Receiver,
@@ -65,12 +70,35 @@ pub enum Access {
 }
 
 impl Access {
+	/// Whether a runtime calls it too, for itself or for an agent, and so says in `Acting-As` which it is.
+	pub(crate) const fn names_the_caller(self) -> bool {
+		use Access::*;
+		match self {
+			Connected | Directory | Viewer | Member | Worker | Holder | Addressee | AskedAgent | Planner
+			| Messenger | Receiver => true,
+			Public | Signed | Subject | Operator | Admin | RuntimeOwner | Runtime | RuntimeOrOwner | AgentOwner
+			| OrganizationAdmin | Picker | Reporter => false,
+		}
+	}
+
 	/// Whether a person who was never in the workspace can call it, and is a member from then on.
 	const fn enters(self) -> bool {
 		use Access::*;
 		matches!(
 			self,
-			Directory | Viewer | Member | Admin | Holder | Addressee | Planner | Messenger | Receiver | AgentOwner
+			Connected
+				| Directory
+				| Viewer
+				| Member
+				| Worker
+				| Admin
+				| Holder
+				| Addressee
+				| AskedAgent
+				| Planner
+				| Messenger
+				| Receiver
+				| AgentOwner
 		)
 	}
 }
@@ -354,7 +382,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<Me>),
 	op("getMyWorkspaces", Get, "/v1/me/workspaces", PEOPLE, A::Subject, R::Safe, "List where the signed-in person can work")
 		.person()
-		.notes("Shows the workspaces that the person is in, and those of their organizations that they can enter. The names of organizations come from NyxID, which tells them only to clients that it approved.")
+		.notes("Shows the workspaces that the person is in, and those of their organizations that they can enter. It makes nobody a member. The first call into a workspace that is open to the organization does, so make one only for a workspace that the person chose. The names of organizations come from NyxID, which tells them only to clients that it approved.")
 		.ok(of::<MyWorkspaces>),
 	op("findWorkspaces", Post, "/v1/people/workspaces", PEOPLE, A::Picker, R::Natural, "List where a named person can work")
 		.notes("For a product in which a person chooses a workspace, such as NyxID. It only reads. Guild checks every organization with NyxID and leaves out what the person cannot enter. Each call is counted in the audit records of platform administrators.")
@@ -373,7 +401,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.body(of::<CreateWorkspace>)
 		.created(of::<Workspace>)
 		.errors(&[E::LimitReached, E::AlreadyExists]),
-	op("getWorkspace", Get, "/v1/workspaces/{workspace_id}", WORKSPACES, A::Directory, R::Safe, "Read a workspace")
+	op("getWorkspace", Get, "/v1/workspaces/{workspace_id}", WORKSPACES, A::Connected, R::Safe, "Read a workspace")
 		.ok(of::<Workspace>),
 	op(
 		"updateWorkspace",
@@ -451,6 +479,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.query(of::<AgentQuery>)
 	.ok(of::<Team>),
 	op("listMembers", Get, "/v1/workspaces/{workspace_id}/members", WORKSPACES, A::Directory, R::Safe, "List members")
+		.notes("Whoever left is there too, with `active` set to `false`.")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Member>>),
 	op(
@@ -463,7 +492,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Add a person or change their role",
 	)	.person()
 
-	.notes("`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner`. While an erasure of this person runs here, the answer is `invalid_state`.")
+	.notes("`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner` or `admin`. In a workspace of an organization, admins of the organization can also grant and remove `admin`. If the workspace belongs to this person and they stop being an owner, it goes to another owner, as in `removeMember`. While an erasure of this person runs here, the answer is `invalid_state`.")
 	.body(of::<PutMember>)
 	.ok(of::<Member>)
 	.errors(&[E::LimitReached, E::InvalidState]),
@@ -479,7 +508,8 @@ pub const OPERATIONS: &[Operation] = &[
 	.while_stopped()
 	.person()
 
-	.notes("Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id, and their triggers stay disabled. Whoever is out already gets the same answer.")
+	.notes("Members of any role may also call this for themselves, to leave. Only an owner may remove an owner, and the last one stays. For admins it is the same as in `putMember`. If the workspace belongs to the person who goes, it goes to the other owner. With several others, name one in `new_owner`, and without it the answer is `invalid_request`. The new owner pays for the agents that the workspace owns, so Guild switches these off until the new owner switches them on. It archives the person's agents, disconnects their `private` runtimes, disables triggers they originated and moves their open asks to the escalation contact. Agents that the workspace owns stay. A person who comes back has the same member id, and their triggers stay disabled. Whoever is out already gets the same answer.")
+	.query(of::<RemoveMember>)
 	.errors(&[E::InvalidState]),
 	op(
 		"listInvitations",
@@ -549,6 +579,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.query(of::<PageQuery>)
 		.ok(of::<Page<AuditRecord>>),
 	op("listDepartments", Get, "/v1/workspaces/{workspace_id}/departments", DEPARTMENTS, A::Directory, R::Safe, "List departments")
+		.notes("Archived ones are there too.")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Department>>),
 	op("createDepartment", Post, "/v1/workspaces/{workspace_id}/departments", DEPARTMENTS, A::Admin, R::Key, "Create a department")
@@ -581,6 +612,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.ok(of::<Department>)
 	.errors(&[E::LimitReached, E::AlreadyExists, E::InvalidState]),
 	op("listProjects", Get, "/v1/workspaces/{workspace_id}/projects", PROJECTS, A::Directory, R::Safe, "List projects")
+		.notes("Archived ones are there too.")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Project>>),
 	op("createProject", Post, "/v1/workspaces/{workspace_id}/projects", PROJECTS, A::Member, R::Key, "Create a project")
@@ -594,10 +626,11 @@ pub const OPERATIONS: &[Operation] = &[
 		Patch,
 		"/v1/workspaces/{workspace_id}/projects/{project_id}",
 		PROJECTS,
-		A::Member,
+		A::Worker,
 		R::KeyAndRevision,
 		"Change a project",
 	)
+	.notes("For admins, the project's lead and the person who created it. An agent that leads it can change only the `description`.")
 	.body(of::<UpdateProject>)
 	.ok(of::<Project>)
 	.errors(&[E::LimitReached, E::AlreadyExists, E::InvalidState]),
@@ -698,12 +731,12 @@ pub const OPERATIONS: &[Operation] = &[
 	.body(of::<SeekConnection>)
 	.ok(of::<Connection>)
 	.errors(&[E::PersonRequired, E::EventsGone]),
-	op("listAgents", Get, "/v1/workspaces/{workspace_id}/agents", AGENTS, A::Directory, R::Safe, "List agents")
-		.notes("With `may_start_for`, each agent says whether the caller may start it for this work.")
+	op("listAgents", Get, "/v1/workspaces/{workspace_id}/agents", AGENTS, A::Connected, R::Safe, "List agents")
+		.notes("Archived ones are there too. With `may_start_for`, each agent says whether the caller may start it for this work. A runtime with neither `work_perform` nor `workspace_read` sees only its own agents.")
 		.query(of::<AgentQuery>)
 		.ok(of::<Page<Agent>>),
-	op("getAgent", Get, "/v1/workspaces/{workspace_id}/agents/{agent_id}", AGENTS, A::Directory, R::Safe, "Read an agent")
-		.notes("With `may_start_for`, the agent says whether the caller may start it for this work, as in `listAgents`.")
+	op("getAgent", Get, "/v1/workspaces/{workspace_id}/agents/{agent_id}", AGENTS, A::Connected, R::Safe, "Read an agent")
+		.notes("With `may_start_for`, the agent says whether the caller may start it for this work, as in `listAgents`. A runtime with neither `work_perform` nor `workspace_read` can read only its own agents.")
 		.query(of::<OneAgentQuery>)
 		.ok(of::<Agent>),
 	op(
@@ -740,6 +773,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Stop or allow new offers to an agent",
 	)
 	.person()
+	.notes("What an admin switched off for someone else, only an admin can switch on again. An agent of the workspace that was switched off because the workspace has a new owner waits for this owner. `switched_off` says which it is, and everyone else gets `forbidden`.")
 	.body(of::<UpdateAgent>)
 	.ok(of::<Agent>),
 	op(
@@ -872,11 +906,11 @@ pub const OPERATIONS: &[Operation] = &[
 		Post,
 		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/decline",
 		WORK,
-		A::Member,
+		A::Worker,
 		R::Key,
 		"Refuse an offered work item",
 	)
-	.notes("Only the assignee may decline.")
+	.notes("Only the assignee may decline. That is a person, or an agent that its runtime names in `Acting-As`.")
 	.body(of::<Decline>)
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState]),
@@ -956,14 +990,14 @@ pub const OPERATIONS: &[Operation] = &[
 		Post,
 		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/claim",
 		RUNS,
-		A::Member,
+		A::Worker,
 		R::Key,
 		"Claim a work item and receive its briefing",
 	)
-	.notes("Exactly one claim succeeds for each offer. A person needs no `Acting-As` header. A repeat with the same key returns the briefing only while that run is active, and `stale_fence` after.")
+	.notes("Exactly one claim succeeds for each offer. A runtime claims for one of its agents, which it names in `Acting-As`. Without the header, only a signed-in person can claim, for themselves. A repeat with the same key returns the briefing only while that run is active, and `stale_fence` after.")
 	.body(of::<Claim>)
 	.created(of::<Briefing>)
-	.errors(&[E::NotClaimable, E::StaleFence]),
+	.errors(&[E::NotClaimable, E::StaleFence, E::PersonRequired]),
 	op("listRuns", Get, "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/runs", RUNS, A::Viewer, R::Safe, "List a work item's runs")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Run>>),
@@ -1090,7 +1124,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.may_match()
 		.notes("An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header.")
 		.errors(&[E::AlreadyAnswered, E::NotIndependent, E::InvalidState, E::PersonRequired]),
-	op("passAsk", Post, "/v1/workspaces/{workspace_id}/asks/{ask_id}/pass", ASKS, A::Addressee, R::KeyAndRevision, "Pass an ask on that the agent cannot answer")
+	op("passAsk", Post, "/v1/workspaces/{workspace_id}/asks/{ask_id}/pass", ASKS, A::AskedAgent, R::KeyAndRevision, "Pass an ask on that the agent cannot answer")
 		.body(of::<PassAsk>)
 		.ok(of::<Ask>)
 		.notes("Only for an agent that an open ask is put to. The ask moves to the escalation contact at once, as it does when the time to answer runs out. It is canceled if only whoever asked is left. A result that nobody else may review waits for a decision. Usage is stored even if it uses up a limit.")
@@ -1171,7 +1205,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Change, enable or disable a trigger",
 	)	.person()
 
-	.notes("Only the originator or an admin may call this.")
+	.notes("Only the originator or an admin may call this. What an admin switched off for someone else, only an admin can switch on again.")
 	.body(of::<UpdateTrigger>)
 	.ok(of::<Trigger>)
 	.errors(&[E::InvalidState, E::NotIndependent]),

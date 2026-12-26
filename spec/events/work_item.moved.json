@@ -189,7 +189,7 @@
         },
         "closed": {
           "type": "boolean",
-          "description": "True when the work is over, whatever `status` says."
+          "description": "True when the work is over, whatever `status` says. Absent while it goes on."
         }
       },
       "required": [
@@ -388,7 +388,7 @@
         {
           "type": "string",
           "const": "restart",
-          "description": "Guidance was sent with `restart`, or the agent moved, was archived or lost its runtime."
+          "description": "Guidance was sent with `restart`, or the agent moved, was archived or lost its runtime. Or it belongs to the\nworkspace, which has a new owner."
         }
       ],
       "description": "This list can grow in v1."

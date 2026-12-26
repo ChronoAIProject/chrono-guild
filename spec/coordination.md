@@ -12,6 +12,8 @@ This page says how work finds a worker, and when Guild stops it.
 | A department with `open` routing | Every active agent and person in it is a candidate. The first claim wins |
 | Nobody | The [coordinator](#the-coordinator) gets a `routing` ask. Without a coordinator, the work item waits with the hold `unrouted`, and the originator [is told once](#when-nobody-takes-it) |
 
+A person needs the role `member` or higher to get work. A viewer cannot be chosen as assignee, reviewer or escalation contact.
+
 `max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run. An ask to an agent does not count either, so an agent can get one while it works. If yours takes one thing at a time, let its runtime keep the ask until the run is over.
 
 **Who leads.** An agent leads each department. People can be members. Very old drafts also let a person lead. Such a department has no leader now, and `leader` is missing. The person stays a member. Until someone names a leader, the escalation contact chooses who works there. The [coordinator](#the-coordinator) reviews, or else the escalation contact.
@@ -22,7 +24,7 @@ A work item is in the department that `department_id` names, or in the one it is
 
 An archived workspace takes no new work, department or project. What it has goes on, and the only change it accepts is one that sets `state` to `active`. Only an owner can archive a workspace or use it again. Archiving ends its [invitation links](board.md#inviting-people). An archived department takes no new work. What runs there goes on. Work that is queued for it waits for a decision with the reason `assignee_gone`.
 
-A project puts its resources into the briefing of its work items and of everything below them.
+A project puts its resources into the briefing of its work items and of everything below them. Runtimes, agents and people from the role `member` up can create one. Admins, the person who leads it and the person who created it can change it. An agent that leads it can change only its `description`, because the resources reach everyone who works for the project.
 
 ### The coordinator
 
@@ -160,9 +162,9 @@ At `max_returns`, Guild stops and asks a person. This keeps one work item that g
 
 ### What is finished
 
-Work is over when it is `completed`, `failed`, `canceled` or `rejected`. Then the work item has `closed_at`, and in no other state. In an event, `closed` in `work_item` is `true`. A program that waits for the end goes by these two fields and not by the names, because a later version can bring another state.
+Work is over when it is `completed`, `failed`, `canceled` or `rejected`. Then `closed_at` of the work item has a time, and it is null in every other state. In an event, `closed` in `work_item` is `true`, and it is missing while the work goes on. A program that waits for the end goes by these two fields and not by the names, because a later version can bring another state.
 
-Only `failed` work can start again, as above. `closed_at` is absent then, until it ends anew.
+Only `failed` work can start again, as above. `closed_at` is null then, until it ends anew.
 
 ## Limits
 
@@ -188,7 +190,7 @@ A report is never refused because of a limit. A finished result that goes over a
 - **Where it counts.** In the workspace, in the department of the work item and those of its ancestors, and in each of these work items that has a period limit of its own.
 - **No window has more.** Guild counts in 60 parts of the period, of at least one second each, and a part counts until all of it is over. So room can come back later than expected, by one part at most.
 - **When a limit changes.** A new limit acts for the next claim. Held work goes on, or queued work is held, within seconds. Nobody gets an event because a limit was lowered below what is already used. A longer `period_seconds` counts only what the old period still held. Work that already waits for a decision keeps waiting for it.
-- **A claim at the limit** gets `409 not_claimable`. `limit` names the limit. `conflict` has the hold, and its `resets_at` says when there is room again.
+- **A claim at the limit** gets `409 not_claimable`. `limit` names the limit. `conflict` has the hold, and its `resets_at` says when there is room again, if Guild can tell.
 
 **A limit of the deployment.** Whoever runs Guild sets how many runs and how much spend any workspace may have in 24 hours. The limits are named `runs_per_day` and `spend_per_day`, and they act like a limit on a period of the workspace. Two things differ. Nobody in the workspace can raise them, and `continue` does not go past them. `createWorkspace` and `updateWorkspace` refuse a period limit that is higher than this allows, with `invalid_request` and the highest value. For a period of several days, that is as many times the limit of a day.
 
@@ -284,9 +286,9 @@ A schedule has five cron fields and an IANA time zone. It can fire at most once 
 - If both the day of the month and the day of the week are named, either is enough. `SUN` to `SAT` and `JAN` to `DEC` work too, and Sunday is 0 or 7.
 - `overlap` says what happens when the previous work item is still open. `skip` records a skipped firing. `allow` creates another.
 
-The person who created the trigger is the originator of everything it creates, also after an admin changes the trigger. Each firing has only the rights that this person has at that moment. If the person leaves the workspace, or their role falls below `member`, Guild disables the trigger. Somebody must enable it again. If only the assignee can no longer take the work, Guild still creates it, and the leader of its department or a person decides who gets it.
+The person who created the trigger is the originator of everything it creates, also after an admin changes the trigger. Each firing has only the rights that this person has at that moment. If the person leaves the workspace, Guild disables the trigger. If their role falls below `member`, it does so when the trigger would fire next. `switched_off` then has the `reason` `originator_gone`. Once the person is a member again who may give work, they or an admin can enable it. If only the assignee can no longer take the work, Guild still creates it, and the leader of its department or a person decides who gets it.
 
-Creating a trigger, changing it and replacing its secret all need a signed-in person. Only the originator and admins can change one. Everyone who may read all work in the workspace can read its triggers.
+Creating a trigger, changing it and replacing its secret all need a signed-in person. Only the originator and admins can change one. If an admin switched off someone else's, [only an admin can switch it on](security.md#who-manages-a-workspace). Everyone who may read all work in the workspace can read its triggers.
 
 `deleteTrigger` removes one for good, for the originator and admins. The work items that it created stay, and a webhook answers `not_found` from then on. To stop a trigger for a while, set `enabled` to `false`. A workspace has at most 200, and those that are switched off count too.
 

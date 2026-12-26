@@ -173,7 +173,7 @@ async fn admins_change_a_workspace_and_everyone_hears_of_it() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, Limits::default()).await?;
 	let (id, alice, bob) = (&office.workspace.id, &office.person, client(&guild.url, "dev-person-bob"));
-	let as_role = |role| PutMember { role, display_name: "Bob".into() };
+	let as_role = |role| PutMember::new("Bob", role);
 	let named = |name: &str| UpdateWorkspace { name: Some(name.into()), ..Default::default() };
 	let viewer = alice.put_member(id, "bob", &as_role(Role::Viewer)).await?;
 	let to_bob = UpdateWorkspace { escalation_contact: Some(viewer.id.clone()), ..Default::default() };
@@ -216,7 +216,7 @@ async fn an_archived_workspace_takes_no_new_work() -> Outcome {
 	let state = |state| UpdateWorkspace { state: Some(state), ..Default::default() };
 	// An admin changes the rest, but only an owner archives the workspace or uses it again.
 	let bob = client(&guild.url, "dev-person-bob");
-	alice.put_member(id, "bob", &PutMember { role: Role::Admin, display_name: "Bob".into() }).await?;
+	alice.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
 	assert_eq!(code(change(&office, &bob, &state(Lifecycle::Archived)).await), Some(ErrorCode::Forbidden));
 	let same = UpdateWorkspace { name: Some("Bob's".into()), ..state(Lifecycle::Active) };
 	assert_eq!(change(&office, &bob, &same).await?.name, "Bob's");
@@ -330,7 +330,7 @@ async fn a_person_has_only_so_many_active_private_runtimes() -> Outcome {
 }
 
 fn joins(role: Role) -> PutMember {
-	PutMember { role, display_name: "Bob".into() }
+	PutMember::new("Bob", role)
 }
 
 impl Office {

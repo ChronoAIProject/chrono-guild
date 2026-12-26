@@ -69,7 +69,7 @@ async fn people_find_what_waits_for_them() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 2).await?;
 	let (id, alice) = (&office.workspace.id, &office.person);
-	let wanted = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let wanted = PutMember::new("Bob", Role::Member);
 	let bob_id = alice.put_member(id, "bob", &wanted).await?.id;
 	let bob = client(&guild.url, "dev-person-bob");
 	let alice_id = alice.get_me().await?.memberships[0].member_id.clone();
@@ -177,7 +177,7 @@ async fn work_that_nobody_is_asked_to_do_reaches_the_originator_once() -> Outcom
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1).await?;
 	let (id, alice) = (&office.workspace.id, &office.person);
-	alice.put_member(id, "bob", &PutMember { role: Role::Member, display_name: "Bob".into() }).await?;
+	alice.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
 	let bob = client(&guild.url, "dev-person-bob");
 	let limits = Limits { max_unclaimed_seconds: Some(60), ..Default::default() };
 	let loose = CreateWorkItem { assignee: None, limits, ..office.task(0) };
@@ -235,7 +235,7 @@ async fn work_and_questions_that_move_reach_the_next_person() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 2).await?;
 	let (id, alice) = (&office.workspace.id, &office.person);
-	let wanted = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let wanted = PutMember::new("Bob", Role::Member);
 	let bob_id = alice.put_member(id, "bob", &wanted).await?.id;
 	let bob = client(&guild.url, "dev-person-bob");
 	let alice_id = alice.get_me().await?.memberships[0].member_id.clone();
@@ -331,7 +331,7 @@ async fn admins_read_who_changed_access() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1).await?;
 	let (id, alice) = (&office.workspace.id, &office.person);
-	let wanted = |role| PutMember { role, display_name: "Bob".into() };
+	let wanted = |role| PutMember::new("Bob", role);
 	alice.put_member(id, "bob", &wanted(Role::Member)).await?;
 	let bob = client(&guild.url, "dev-person-bob");
 	assert_eq!(code(bob.put_member(id, "carol", &wanted(Role::Owner)).await), Some(ErrorCode::Forbidden));
@@ -371,7 +371,7 @@ async fn audit_records_are_in_the_order_of_their_times() -> Outcome {
 	let office = open(&guild, 1).await?;
 	let (id, alice) = (&office.workspace.id, &office.person);
 	let add = async |n: usize| {
-		let member = PutMember { role: Role::Viewer, display_name: "Someone".into() };
+		let member = PutMember::new("Someone", Role::Viewer);
 		alice.put_member(id, &format!("someone-{n}"), &member).await
 	};
 	futures_util::future::try_join_all((0..60).map(add)).await?;
@@ -402,7 +402,7 @@ async fn the_audit_names_what_changed_and_what_was_refused() -> Outcome {
 	let refused =
 		|operation: &str, target: &str| (operation.to_owned(), vec![], AuditOutcome::Denied, target.to_owned());
 
-	let bob = |role| PutMember { role, display_name: "Bob".into() };
+	let bob = |role| PutMember::new("Bob", role);
 	alice.put_member(id, "bob", &bob(Role::Member)).await?;
 	alice.put_member(id, "bob", &bob(Role::Viewer)).await?;
 	alice.put_member(id, "bob", &bob(Role::Viewer)).await?;

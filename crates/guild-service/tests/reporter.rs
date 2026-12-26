@@ -321,7 +321,7 @@ async fn whoever_owned_the_agent_at_the_claim_pays_also_after_it_got_another_own
 	let mut desk = Desk::open(Some("costs")).await?;
 	let alice = &desk.office.person;
 	let id = desk.office.workspace.id.clone();
-	alice.put_member(&id, "bob", &PutMember { role: Role::Member, display_name: "Bob".into() }).await?;
+	alice.put_member(&id, "bob", &PutMember::new("Bob", Role::Member)).await?;
 	let product = CreateRuntime {
 		name: "Product".into(),
 		principal: Some("svc".into()),

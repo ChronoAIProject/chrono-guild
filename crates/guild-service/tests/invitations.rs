@@ -52,7 +52,7 @@ impl Setup {
 	}
 
 	async fn put(&self, name: &str, role: Role) -> Outcome<Member> {
-		Ok(self.alice.put_member(&self.id, name, &PutMember { role, display_name: name.into() }).await?)
+		Ok(self.alice.put_member(&self.id, name, &PutMember::new(name, role)).await?)
 	}
 
 	async fn link(&self, maker: &Client, role: Role) -> Result<NewInvitation, Error> {

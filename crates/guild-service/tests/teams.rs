@@ -158,9 +158,9 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 2, 1).await?;
 	let (id, alice) = (&office.workspace.id, &office.person);
-	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let member = PutMember::new("Bob", Role::Member);
 	let bob_id = Party::Member(alice.put_member(id, "bob", &member).await?.id);
-	let viewer = PutMember { role: Role::Viewer, display_name: "Vera".into() };
+	let viewer = PutMember::new("Vera", Role::Viewer);
 	let vera_id = Party::Member(alice.put_member(id, "vera", &viewer).await?.id);
 	let (bob, vera) = (client(&guild.url, "dev-person-bob"), client(&guild.url, "dev-person-vera"));
 
@@ -247,7 +247,9 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	assert_eq!(code(bob.create_project(id, &secret, &random()).await), Some(ErrorCode::InvalidRequest));
 	assert_eq!(vera.list_projects(id, &PageQuery::default()).await?.items, std::slice::from_ref(&launch));
 	let lead = UpdateProject { lead: Some(Some(agent(&office, 0))), ..Default::default() };
-	let led = office.worker(0).update_project(id, &launch.id, launch.revision, &lead, &random()).await?;
+	let refused = office.worker(0).update_project(id, &launch.id, launch.revision, &lead, &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::Forbidden));
+	let led = bob.update_project(id, &launch.id, launch.revision, &lead, &random()).await?;
 	assert_eq!(led.lead, Some(agent(&office, 0)));
 	let nobody = UpdateProject { lead: Some(None), state: Some(Lifecycle::Archived), ..Default::default() };
 	assert_eq!(bob.update_project(id, &launch.id, led.revision, &nobody, &random()).await?.lead, None);
@@ -394,7 +396,7 @@ async fn a_department_offers_work_only_to_those_who_may_do_it() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 2, 1).await?;
 	let (id, alice) = (&office.workspace.id, &office.person);
-	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let member = PutMember::new("Bob", Role::Member);
 	let bob_id = Party::Member(alice.put_member(id, "bob", &member).await?.id);
 	let bob = client(&guild.url, "dev-person-bob");
 	let mine = [agent(&office, 0), agent(&office, 1)];
@@ -475,7 +477,7 @@ async fn a_department_offers_work_only_to_those_who_may_do_it() -> Outcome {
 	let people = founded(&office, &team("People", vec![bob_id.clone(), his_id.clone()])).await?;
 	let open = work_for(&office, &people).await?;
 	assert_eq!(offers(&office, &open).await?, [[bob_id.clone()]]);
-	let viewer = PutMember { role: Role::Viewer, display_name: "Bob".into() };
+	let viewer = PutMember::new("Bob", Role::Viewer);
 	alice.put_member(id, "bob", &viewer).await?;
 	assert_eq!(read(&office, &open).await?.holds, [Hold::Capacity]);
 	alice.put_member(id, "bob", &member).await?;
@@ -534,7 +536,7 @@ async fn the_originator_hears_once_that_no_person_took_the_work_of_a_department(
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 2, 1).await?;
 	let (id, alice) = (&office.workspace.id, &office.person);
-	let role = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let role = PutMember::new("Bob", Role::Member);
 	let member = alice.put_member(id, "bob", &role).await?;
 	let him = Party::Member(member.id.clone());
 	let bob = client(&guild.url, "dev-person-bob");

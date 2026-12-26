@@ -284,6 +284,10 @@ async fn a_repeated_request_never_reaches_work_that_went_on() -> Outcome {
 	table.push(("while its run is active, through the other replica", again(1, 30, &key).await, own.clone()));
 	table.push(("with another body", again(1, 60, &key).await, Err(Some(ErrorCode::IdempotencyConflict))));
 
+	let another = Held { fence: Fence(first.run.fence.0 + 1), ..Held::from(&first) };
+	let wrong = desk.worker(0, 0).release_run(&another, &release(), &random()).await;
+	let Err(Error::Refused(wrong)) = wrong else { return Err("it took the fence of another run".into()) };
+	assert_eq!((wrong.problem.code, wrong.problem.conflict), (ErrorCode::StaleFence, None), "this run goes on");
 	desk.worker(0, 0).release_run(&Held::from(&first), &release(), &random()).await?;
 	let stale = Err(Some(ErrorCode::StaleFence));
 	table.push(("after its run was released", again(1, 30, &key).await, stale.clone()));

@@ -364,7 +364,7 @@ async fn a_department_that_a_person_led_goes_on_without_a_leader() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 2, Limits { max_attempts: Some(1), ..Default::default() }).await?;
 	let (id, alice) = (&office.workspace.id, &office.person);
-	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let member = PutMember::new("Bob", Role::Member);
 	let bob = Party::Member(alice.put_member(id, "bob", &member).await?.id);
 	let research = led_by(&office, &agent(&office, 0), Routing::Leader).await?;
 	let research = guild.led_by_person(&office, &research, &bob).await?;

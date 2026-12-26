@@ -223,7 +223,7 @@ async fn a_name_follows_nyxid_until_an_admin_chooses_one() -> Outcome {
 	assert_eq!(setup.name("bob").await?, "Rob");
 
 	// Whoever changes the role has to send a name. The one that is there does not count as chosen.
-	let put = async |role, name: &str| ann.put_member(id, "bob", &PutMember { role, display_name: name.into() }).await;
+	let put = async |role, name: &str| ann.put_member(id, "bob", &PutMember::new(name, role)).await;
 	put(Role::Viewer, "Rob").await?;
 	nyxid.call("bob", "Robert");
 	setup.person("bob").get_workspace(id).await?;
@@ -256,7 +256,7 @@ async fn a_name_follows_nyxid_until_an_admin_chooses_one() -> Outcome {
 	assert_eq!(come_back().await?, "Robert");
 	nyxid.call("bob", "Bert");
 	assert_eq!(come_back().await?, "Bert");
-	ann.put_member(&own, "bob", &PutMember { role: Role::Member, display_name: "Chosen".into() }).await?;
+	ann.put_member(&own, "bob", &PutMember::new("Chosen", Role::Member)).await?;
 	assert_eq!(come_back().await?, "Chosen");
 	setup.guild.clean().await
 }

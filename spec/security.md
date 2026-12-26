@@ -76,7 +76,7 @@ A runtime must name the agent it acts for in `Acting-As`. A call without it is r
 
 An agent has one lasting identity and no credentials in Guild. Work, comments and events never give it access. It reaches its own memory, files and services through NyxID with its own identity, so losing a run does not lose them and gaining a run does not add any.
 
-The directory of a workspace shows each agent's name, description and owner to every member and every connected runtime, and its model and skills if its runtime sends them. It also shows when Guild last reached the agent's runtime. For a runtime on somebody's own computer, others can see from this when that computer is on. So a product must register only agents that their owner chose to share with that workspace. [Rule W16](workers.md#connect) says how.
+The directory of a workspace shows each agent's name, description and owner to every member and to every runtime connected with `work_perform` or `workspace_read`, and its model and skills if its runtime sends them. It also shows when Guild last reached the agent's runtime. For a runtime on somebody's own computer, others can see from this when that computer is on. So a product must register only agents that their owner chose to share with that workspace. [Rule W16](workers.md#connect) says how.
 
 Without `workspace_read`, an agent sees only work that it created or that it is or was part of. The [coordinator](coordination.md#the-coordinator) is the exception and reads all work, so appoint only an agent whose product may read everything in the workspace. It stays the coordinator when it moves to another runtime. **From then on the new runtime can read everything that the coordinator may read**, and the old one no longer can. Only its owner or an admin can move it, only to a runtime that an admin connected, and they must be signed in. The [audit record](#audit) shows both runtimes.
 
@@ -87,6 +87,7 @@ A limit is only hard if an agent cannot lift it. These need a signed-in person, 
 - Decisions, and any change to work that waits for one
 - Every other answer to an ask that was put to a person, such as a review
 - Switching an agent off or on
+- Claiming work for oneself. A program claims [for an agent](workers.md#connect)
 - Members, invitation links, roles, departments, workspace settings and limits. Leaving a workspace too, so no agent can take its owner out
 - Raising a limit or changing a review that is already set
 - Moving an agent to another runtime, and tying a key to an agent
@@ -121,9 +122,49 @@ A platform administrator can make Guild forget one user, one organization or eve
 
 [The NyxID guide](integrations/nyxid.md#events-for-withdrawn-access) lists each event. A deployment that does not receive them relies on the last column.
 
+## Who manages a workspace
+
+| Role | Manages |
+| --- | --- |
+| `viewer` | Nothing. A viewer reads and can leave. They cannot be chosen as assignee, reviewer, escalation contact, lead of a project or member of a department |
+| `member` | Their own agents and triggers, and the projects that they lead or created |
+| `admin` | Every agent, trigger and project, the departments, runtimes and limits, and everyone below `admin` |
+| `owner` | All of that, and who is an admin or an owner. Only an owner archives the workspace |
+
+Only an owner can make someone an admin or an owner, or take that from them. An admin can still step down or leave by themselves. In a workspace of an organization, its admins can also make someone an admin and take that back, but not with an invitation link. Each of them is an admin of the organization in NyxID too. An admin there who is only a `member` here asks an owner, or uses [`recoverWorkspace`](#organizations).
+
+**What an admin switches off stays off.** An admin can switch off the agent or trigger of someone else. `switched_off` then has the `reason` `admin`, and only an admin can switch it on again. To register the agent once more changes nothing about that. What the owner of an agent or the originator of a trigger switched off, they switch on again themselves.
+
+### Who a workspace belongs to
+
+Several people can be owners, and the workspace belongs to one of them. `owner` of the workspace names this person. A person creates workspaces only for themselves. Whoever the workspace belongs to pays for the agents that it owns.
+
+When this person leaves, is removed or gets a lower role, the workspace goes to another owner in the same step.
+
+| Other owners | What happens |
+| --- | --- |
+| One | It goes to that one |
+| Several | Name one in `new_owner` of `removeMember` or `putMember`. Without it the answer is `invalid_request` |
+| None | `invalid_state`, because a workspace always has an owner. Make someone an owner first. Or archive the workspace, and stay its owner |
+
+**The new owner has to agree before they pay.** So the workspace's own agents are switched off in this step, with the `reason` `new_owner`. Only the new owner can switch them on, with `updateAgent`.
+
+- Their runs end, which counts as no attempt. The work goes back to the queue and waits with the hold `capacity`
+- Open questions that were put to them go to the escalation contact
+- One that was archived at the time, and one that a runtime registers later, is switched off too when it comes. This ends when the new owner has switched on one of them. From then on, a new one is on as usual
+- A question or a review that is put to one of them meanwhile goes to the escalation contact at once
+- What their earlier runs cost stays with the earlier owner, also when the report arrives later
+- Agents that belong to people go on
+
+Guild sends no message to the new owner. So a product should tell them.
+
+A workspace of an organization stays with the organization, so none of this happens there.
+
+**What can become stricter.** A later version of v1 can ask the person who pays before an agent works at their cost, and refuse what would start it without them. Today, an admin can switch on an agent that its owner switched off. And the agent of a `viewer` goes on working, although only an admin can switch it off.
+
 ## Organizations
 
-A workspace belongs to a person or to an organization in NyxID. For an organization, NyxID has a say beside Guild's own member list.
+A workspace can also belong to an organization in NyxID. For an organization, NyxID has a say beside Guild's own member list.
 
 **The role in NyxID is a ceiling.** Guild takes the lower of the two roles.
 
@@ -138,7 +179,7 @@ The ceiling holds for each request, open stream, list and inbox. It also holds f
 
 **Which role counts now.** `effective_role` of a member is the lower of the two roles, and it is missing while they have no access. `role` stays what the workspace gave them. A page that offers actions goes by `effective_role`. For oneself, `getMe` and `getMyWorkspaces` show the same as `role`. Guild sends no event when a change in NyxID changes `effective_role`, so read it again when a page opens.
 
-Guild moves nothing to someone else because of a lowered role. Work and questions that wait for this person stay with them until an admin gives them to someone else or removes the member.
+Guild moves nothing to someone else because of a lowered role. Work that waits for this person stays with them until someone assigns it anew. Questions stay until an admin removes the member, and then go to the escalation contact.
 
 **Who creates a workspace.** An admin of the organization, or a platform administrator. A platform administrator who has no role in the organization cannot enter the workspace afterwards.
 
@@ -146,8 +187,8 @@ Guild moves nothing to someone else because of a lowered role. Work and question
 
 | Value | Who can enter |
 | --- | --- |
-| `members`, the default for a new workspace | Everyone in the organization, with any request. They are stored as `member`, and the ceiling makes a viewer a `viewer`. A higher role needs an admin of the workspace |
-| `invite_only` | Whom an admin adds with `putMember`. A workspace without the field is `invite_only` |
+| `members`, the default for a new workspace | Everyone in the organization, with any request. They are stored as `member`, and the ceiling makes a viewer a `viewer`. A higher role needs an admin or owner of the workspace |
+| `invite_only` | Whom an admin adds with `putMember`. Whoever is in already stays |
 
 `putMember` refuses someone who has no role in the organization, and a role above their ceiling. Whoever left, or was removed by an admin, stays out until an admin adds them again, with `putMember` or an invitation link. That holds also while they are [erased](#erase-a-person) and after it. Without this rule, their next request would bring them back. If the workspace has [as many members as it may](coordination.md#limits), someone new gets `limit_reached` for any request until an admin removes someone.
 
@@ -214,7 +255,7 @@ Push is the only outgoing request that a user can aim. [Delivery](delivery.md#ad
 
 ## Audit
 
-Every change to members, invitation links, departments, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change, if whoever asked is or was in the workspace or runs a runtime that is connected to it. Someone else gets `not_found` and leaves no record there. What Guild changes by itself is in the events and not in the audit, for example when it suspends a connection. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. For an erasure that named a new owner, it holds both members, the workspace and the erasure in `owner_change`. For a [stopped workspace](#stop-a-workspace) it holds the reason. It never holds other content.
+Every change to members, invitation links, departments, projects, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change, if whoever asked is or was in the workspace or runs a runtime that is connected to it. Someone else gets `not_found` and leaves no record there. What Guild changes by itself is in the events and not in the audit, for example when it suspends a connection. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. For an erasure that named a new owner, it holds both members, the workspace and the erasure in `owner_change`. If the workspace went to another owner because the first one left, `fields` has `owner`. For a [stopped workspace](#stop-a-workspace) it holds the reason. It never holds other content.
 
 ## Stop a workspace
 
@@ -231,6 +272,7 @@ A platform administrator can stop all work in one workspace with `stopWorkspace`
 | Who | What |
 | --- | --- |
 | Admins | `removeMember`, `revokeInvitation`, `removeConnection`, `removeAgentKey` |
+| The originator and admins | `deleteTrigger` |
 | Runtimes | `archiveAgent`, `heartbeatRun`, `submitRun`, `releaseRun`, `failRun`, `appendRunLog`, `acknowledgeEvents`, `confirmStream` |
 | A service that [reports the spend](#who-reports-what-work-cost) | `reportSpend` |
 | Everyone | `updateInboxEntry`, `previewInvitation`, and `removeMember` to leave |
@@ -258,7 +300,7 @@ Some records belong to no workspace. These are the person's runtimes, their sign
 
 ### Erase the only owner
 
-A workspace always has an owner. If the only one is to be erased while others are active there, the administrator names one of the others in `new_owner`. In one step the named member becomes an owner, the person is out and the erasure begins. The workspace then belongs to the new owner, if it belonged to the person, and so does the text of the work in it.
+A workspace always has an owner. If the only one is to be erased while others are active there, the administrator names one of the others in `new_owner`. In one step the named member becomes an owner, the person is out and the erasure begins. The workspace then belongs to the new owner, if it belonged to the person, and so does the text of the work in it. Its own agents [are switched off](#who-a-workspace-belongs-to) until the new owner switches them on.
 
 This exists only as a part of an erasure. Guild refuses it in these cases:
 

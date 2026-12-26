@@ -174,7 +174,7 @@
         },
         "closed": {
           "type": "boolean",
-          "description": "True when the work is over, whatever `status` says."
+          "description": "True when the work is over, whatever `status` says. Absent while it goes on."
         }
       },
       "required": [

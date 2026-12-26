@@ -259,7 +259,7 @@ async fn a_person_replaces_the_reviewer_and_ends_the_rounds() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 3).await?;
 	let (id, alice) = (&office.workspace.id, &office.person);
-	let member = PutMember { role: Role::Member, display_name: "Bob".into() };
+	let member = PutMember::new("Bob", Role::Member);
 	let bob_id = Party::Member(alice.put_member(id, "bob", &member).await?.id);
 	let bob = client(&guild.url, "dev-person-bob");
 	let parent = office.assign(2).await?;

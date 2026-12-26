@@ -110,6 +110,14 @@ impl Cx<'_> {
 		self.withdraw_questions(Some(gone)).await
 	}
 
+	/// These agents answer nobody for now. What they asked themselves goes on.
+	pub async fn pass_on_asks_to(&mut self, agents: Vec<String>) -> Result<(), Fault> {
+		for ask in self.tx.find::<AskDoc>(Query::default().one_of("open_to", agents)).await? {
+			self.escalate(ask, None).await?;
+		}
+		Ok(())
+	}
+
 	/// The agent's `access` changed, and does not allow some who wait for its answer.
 	pub async fn pass_on_asks_without_access(&mut self, agent: &Agent) -> Result<(), Fault> {
 		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", agent.id.as_str())).await? {
@@ -262,14 +270,24 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Party::Member(id) => Assignee::Member(id),
 	};
 	cx.check_party(&who, &originator, &to, "/to/id").await?;
+	let waits_for_owner = match &wanted.to {
+		Party::Agent(id) => {
+			let agent = cx.agent(id).await?;
+			cx.waits_for_owner(&agent)
+		}
+		Party::Member(_) => false,
+	};
 	let escalates_at = match (&wanted.to, wanted.escalate_after_seconds) {
+		(Party::Agent(_), _) if waits_for_owner => None,
 		(Party::Agent(_), seconds) => Some(cx.after(seconds.unwrap_or(DEFAULT_ESCALATION_SECONDS).into())),
 		(Party::Member(_), None) => None,
 		(Party::Member(_), Some(_)) => {
 			return Err(Fault::field("/escalate_after_seconds", "is for asks that are put to an agent"));
 		}
 	};
-	let starts_agent = matches!(wanted.to, Party::Agent(_));
+	let contact = Party::Member(cx.workspace().workspace.escalation_contact.clone());
+	let (to, escalated_from) = if waits_for_owner { (contact, Some(wanted.to)) } else { (wanted.to, None) };
+	let starts_agent = matches!(to, Party::Agent(_));
 	if starts_agent && let Some(used) = cx.used_up(Some(&doc)).await? {
 		// People heard of it when the limit was reached.
 		return Err(used.refusal("No more agents can start in this period."));
@@ -291,19 +309,19 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		line = Some(first.item.id.clone());
 	}
 	// Whoever must answer has to see the work.
-	doc.involved.insert(party_id(&wanted.to).to_owned());
+	doc.involved.insert(party_id(&to).to_owned());
 	let ask = Ask {
 		id: cx.id(),
 		revision: Revision(1),
 		work_item_id: Some(doc.item.id.clone()),
 		from: who.actor(),
-		to: wanted.to,
+		to,
 		body: AskBody::Question { text: wanted.text, choices: wanted.choices },
 		state: AskState::Open,
 		answer: None,
 		answered_by: None,
 		escalates_at,
-		escalated_from: None,
+		escalated_from,
 		pass_reason: None,
 		spend_reporter: None,
 		created_at: cx.time(),

@@ -75,7 +75,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 		extensions: bag.clone(),
 	};
 	alice.create_workspace(&wanted, &random()).await?;
-	let member = PutMember { role: Role::Member, display_name: text("Bob") };
+	let member = PutMember::new(text("Bob"), Role::Member);
 	let bob = alice.put_member(id, "bob", &member).await?;
 	let link = ResourceRef {
 		kind: "document".into(),

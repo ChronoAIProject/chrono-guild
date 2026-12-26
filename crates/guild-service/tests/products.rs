@@ -284,7 +284,7 @@ async fn each_person_has_their_own_agents_and_conversations() -> Outcome {
 	let agents = setup.alice.list_agents(&setup.workspace, &AgentQuery::default()).await?.items;
 	assert_eq!(agents, [], "connecting a product shares nobody");
 	setup.share().await?;
-	let bob = PutMember { display_name: "Bob".into(), role: Role::Member };
+	let bob = PutMember::new("Bob", Role::Member);
 	setup.alice.put_member(&setup.workspace, "bob", &bob).await?;
 	let say = |text: &str| Some(json!({ "text": text }));
 	setup.assistant.ask("alice", "/conversations/launch", say("A page for the launch")).await?;

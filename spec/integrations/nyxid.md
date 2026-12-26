@@ -17,7 +17,7 @@ NyxID has two roles. It is the identity provider for every Guild caller, and it 
 | Assistant turn | Part of a run | A run can take several turns |
 | Action card | `pauseRun` with `authorization` | NyxID keeps the approval. Guild shows the wait |
 | Schedule of the assistant | Nothing | It is for one person and stays in NyxID. A workspace has triggers of its own. **Q5** |
-| Credits | `spend_unit` of `credit` | Send it with `createWorkspace`. Without it the unit is `usd`, and it never changes. **Q7** |
+| Credits | `spend_unit` of `credit` | This is the default of `createWorkspace`, and it never changes. **Q7** |
 | Private threads, memory, credentials, approval records | Stay in NyxID | Guild gets summaries and results only |
 
 ## What NyxID must build

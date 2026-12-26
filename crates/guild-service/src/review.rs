@@ -104,7 +104,7 @@ impl Cx<'_> {
 		let here = match party {
 			Party::Agent(id) => {
 				let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
-				found.is_some_and(|d| d.agent.state == AgentState::Active)
+				found.is_some_and(|d| d.agent.state == AgentState::Active && !self.waits_for_owner(&d))
 			}
 			Party::Member(id) => self.member(id).await?.is_some_and(|m| m.active && m.role >= Role::Member),
 		};

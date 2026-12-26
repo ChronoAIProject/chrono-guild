@@ -44,7 +44,7 @@ async fn an_erasure_outlasts_every_transaction_from_before_it() -> Outcome {
 	let (_mongodb, guild) = start(1).await?;
 	let (office, root) = (office(&guild.url).await?, client(&guild.url, "dev-person-root"));
 	let (id, all) = (&office.workspace.id, PageQuery { limit: Some(200), cursor: None });
-	office.person.put_member(id, "zanzibar", &PutMember { role: Role::Member, display_name: "Z".into() }).await?;
+	office.person.put_member(id, "zanzibar", &PutMember::new("Z", Role::Member)).await?;
 	office.person.remove_member(id, "zanzibar").await?;
 
 	let audit = guild.data().await?.collection::<Document>("audit");

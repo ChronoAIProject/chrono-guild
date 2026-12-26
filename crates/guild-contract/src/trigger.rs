@@ -94,6 +94,9 @@ pub struct Trigger {
 	pub revision: Revision,
 	pub name: String,
 	pub enabled: bool,
+	/// Who switched it off, and why. Absent while `enabled` is true, and if an older version of Guild did it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub switched_off: Option<SwitchedOff>,
 	pub source: TriggerSource,
 	pub template: WorkTemplate,
 	/// The member each work item is for. Guild disables the trigger if this member is removed or their role

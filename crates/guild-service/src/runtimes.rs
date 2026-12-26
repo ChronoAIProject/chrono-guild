@@ -29,7 +29,7 @@ impl Cx<'_> {
 		let id: RuntimeId = self.path_id("runtime_id")?;
 		let doc: Option<RuntimeDoc> = self.tx.get(id.as_str()).await?;
 		let subject = &self.call().caller.subject;
-		doc.filter(|doc| doc.runtime.owner_subject == *subject).ok_or_else(not_found)
+		doc.filter(|doc| doc.runtime.owner_subject.as_ref() == Some(subject)).ok_or_else(not_found)
 	}
 
 	fn sealed_secret(&self, id: &RuntimeId, secret: &str) -> Result<SealedSecret, Fault> {
@@ -38,15 +38,20 @@ impl Cx<'_> {
 
 	/// The agent in the path, for its owner or an admin.
 	async fn owned_agent(&mut self) -> Result<AgentDoc, Fault> {
+		Ok(self.own_or_managed_agent().await?.0)
+	}
+
+	/// The agent, the caller, and whether it is the caller's own.
+	async fn own_or_managed_agent(&mut self) -> Result<(AgentDoc, Member, bool), Fault> {
 		let who = self.enter().await?;
 		let id: AgentId = self.path_id("agent_id")?;
 		let doc = self.agent(&id).await?;
 		let Who::Member(member) = who else { return Err(forbidden("Only a person can do this.")) };
-		let own = member.role >= Role::Member && doc.agent.owner == AgentOwner::Member(member.id);
+		let own = member.role >= Role::Member && doc.agent.owner == AgentOwner::Member(member.id.clone());
 		if !own && member.role < Role::Admin {
 			return Err(forbidden("Only the agent's owner or an admin can do this."));
 		}
-		Ok(doc)
+		Ok((doc, member, own))
 	}
 
 	async fn keys_changed(&mut self, doc: &mut AgentDoc) -> Result<(), Fault> {
@@ -86,13 +91,17 @@ pub async fn update_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let old = doc.runtime.clone();
 	let runtime = &mut doc.runtime;
-	let fields = take!(wanted into runtime, name principal visibility delivery state);
+	let mut fields = take!(wanted into runtime, name visibility delivery state);
+	if wanted.principal.is_some() && wanted.principal != runtime.principal {
+		runtime.principal = wanted.principal;
+		fields.push("principal");
+	}
 	if fields.is_empty() {
 		return Reply::json(200, &RuntimeAndSecret { runtime: old, signing_secret: None });
 	}
 	if is_counted(runtime) && !is_counted(&old) {
 		let most = cx.app.limits.runtimes_per_person;
-		cx.room_for_another::<RuntimeDoc>(&runtime.owner_subject, most, StopReason::RuntimesPerPerson).await?;
+		cx.room_for_another::<RuntimeDoc>(owner_of(runtime)?, most, StopReason::RuntimesPerPerson).await?;
 	}
 	runtime.revision = next(runtime.revision);
 	runtime.updated_at = cx.time();
@@ -188,20 +197,53 @@ pub fn rotate<D: Sealed>(
 }
 
 pub async fn update_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let mut doc = cx.owned_agent().await?;
+	let (doc, member, own) = cx.own_or_managed_agent().await?;
 	cx.if_match(doc.agent.revision)?;
 	let wanted: UpdateAgent = cx.body()?;
-	if doc.agent.enabled != wanted.enabled {
-		doc.agent.enabled = wanted.enabled;
-		doc.agent.revision = next(doc.agent.revision);
-		doc.agent.updated_at = cx.time();
-		cx.changed_fields.push("enabled".into());
-		cx.tx.put(&doc).await?;
-		cx.agent_changed(&doc.agent, vec!["enabled".into()]).await?;
-		cx.recheck_queue_of(doc.agent.id.as_str()).await?;
-		cx.recheck_teams_of(doc.agent.id.as_str()).await?;
+	let waits_for_owner = cx.waits_for_owner(&doc);
+	let was = doc.agent.switched_off.as_ref().map(|off| off.reason);
+	let was = if waits_for_owner { Some(OffReason::NewOwner) } else { was };
+	let pays = matches!(&cx.workspace().workspace.owner, Owner::Person(owner) if *owner == member.subject);
+	let off = match wanted.enabled {
+		true if waits_for_owner && !pays => {
+			return Err(forbidden("The workspace has a new owner, and only they can switch on its agents again."));
+		}
+		true => {
+			may_switch_on(was, &member)?;
+			None
+		}
+		false => stays_off(was, own),
+	};
+	let asks = cx.workspace().owner_since.is_some() && !cx.workspace().owner_agreed;
+	if asks && pays && off.is_none() && doc.agent.owner == AgentOwner::Workspace {
+		cx.change_workspace().owner_agreed = true;
 	}
-	Reply::json(200, &doc.agent)
+	let before = doc.agent.clone();
+	let agent = cx.switch(doc, off).await?;
+	if agent.enabled != before.enabled {
+		cx.changed_fields.push("enabled".into());
+	}
+	if agent.switched_off != before.switched_off {
+		cx.changed_fields.push("switched_off".into());
+	}
+	Reply::json(200, &agent)
+}
+
+pub fn may_switch_on(was: Option<OffReason>, member: &Member) -> Result<(), Fault> {
+	if was == Some(OffReason::Admin) && member.role < Role::Admin {
+		return Err(forbidden("An admin switched this off, so only an admin can switch it on again."));
+	}
+	Ok(())
+}
+
+/// The reason after someone switches it off, who may do it a second time. A word of an admin counts more than the
+/// one of the owner, and nobody takes away what a new owner of the workspace has to decide.
+pub fn stays_off(was: Option<OffReason>, own: bool) -> Option<OffReason> {
+	match was {
+		Some(OffReason::Admin | OffReason::NewOwner) => was,
+		_ if own => Some(OffReason::Owner),
+		_ => Some(OffReason::Admin),
+	}
 }
 
 /// Longer than any id of NyxID.
@@ -286,7 +328,7 @@ pub async fn move_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let runtime: Option<RuntimeDoc> = cx.tx.get(wanted.runtime_id.as_str()).await?;
 	let runtime = runtime.ok_or_else(|| Fault::Internal("a connection has no runtime".into()))?.runtime;
-	if runtime.visibility == RuntimeVisibility::Private && owner.as_ref() != Some(&runtime.owner_subject) {
+	if runtime.visibility == RuntimeVisibility::Private && owner != runtime.owner_subject {
 		return Err(forbidden("An agent of a `private` runtime belongs to the runtime's owner."));
 	}
 	if !cx.may_connect(&cx.workspace().workspace.owner, &runtime)? {

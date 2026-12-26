@@ -114,6 +114,19 @@ pub fn not_found() -> Fault {
 	refuse(ErrorCode::NotFound, "Nothing you can see has this id.")
 }
 
+impl Fault {
+	/// For a program that said for whom it calls neither a runtime nor an agent. It is the same whether the
+	/// workspace exists or not.
+	pub fn of_unnamed(mut self) -> Self {
+		if let Self::Refused(refusal) = &mut self
+			&& refusal.code == ErrorCode::NotFound
+		{
+			refusal.detail.push_str(" A runtime names itself or its agent with `Acting-As`.");
+		}
+		self
+	}
+}
+
 /// What the clients of the drafts read in place of `conflict`. These drafts are served until 28 February 2027.
 fn as_in_the_drafts(code: ErrorCode, conflict: &Conflict) -> Value {
 	match code {

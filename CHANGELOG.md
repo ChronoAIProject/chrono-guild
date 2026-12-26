@@ -8,25 +8,37 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 The final version, `1.0.0`, gets the contents of this draft. It has 115 operations, one more than draft.8.
 
-**You can go back** to `1.0.0-draft.5`, as from draft.8. The form of what Guild stores has not changed.
+**You can go back** to `1.0.0-draft.5`, as from draft.8. The form of what Guild stores has not changed. An older version does not know who switched an agent or a trigger off, or who created a project, and drops that from what it changes. After you are on this version again, the owner can switch on such an agent, and only admins and the lead can change such a project.
 
 **What you must change**
 
 - **If you read `current` in an error.** Read [`conflict`](spec/http.md#what-stands-in-the-way) in its place. `current` had another form for each `code`, and the contract did not say which. `conflict` is one object with a field for each thing, such as `status`, `stopped`, `holds`, `revision`, `answer` and `resets_at`. Guild goes on sending `current` beside it until 28 February 2027, so a client of a draft notices nothing. The contract no longer has it. In Rust, `Problem` has the new field `conflict`, and `Error::events_gone` reads either
 - **If you follow a workspace with the Rust client.** `Client::stream_events` takes a `StreamQuery`. The contract of `streamEvents` no longer names `before`, `order` and `limit`. Guild refused the first two there and ignored the third, and it still does
 - **If you generate a client from `openapi.json`.** `by`, `from` and `to` of `getUsage` are marked as required. The call never worked without them
-- **If you create workspaces without `spend_unit`.** The unit is now `credit`, and it was `usd`. NyxID counts in credits, so its agents work only in a workspace with this unit. Name the unit if you want another one, because it never changes
+- **If you create workspaces without `spend_unit`.** The unit is now `credit`, and it was `usd`. NyxID counts in credits, so its agents work only in a workspace with this unit. Name the unit if you want another one, because it never changes. The default limits keep their numbers, so they are now 100 credits in a period and 20 for a root
 - **If you go by `invalid_state` to see that something is full.** Five limits now answer `limit_reached`, with their name in `limit`. They are 200 triggers, 50 blockers, 10 keys of an agent, 5 signing secrets at once, and the full log of a run. The HTTP status is `409` as before. [Limits](spec/coordination.md#limits) has them all
 - **If you choose an `external_id` for an agent.** A new one must not be `.` or `..`, and must not contain `/`, `\` or control characters, because it is a part of an address. This holds for `putAgent` and `moveAgent`. An agent that has such an id keeps it, and works as before
+- **If your program claims work.** Name the agent in `Acting-As`. A claim without the header needs a signed-in person, and every other caller gets `person_required`, or `not_found` if it is no member. Rule [W23](spec/workers.md#connect) says that a runtime sends the header with every call inside a workspace
+- **If an admin makes other people admins in your product.** This is for [owners](spec/security.md#who-manages-a-workspace) now, and so is taking it back. In a workspace of an organization, its admins can do both too, but not with an invitation link. Everyone else gets `forbidden` from `putMember` and `removeMember`. Admins manage everyone below, and can step down and leave
+- **If your program changes projects.** Admins, the person who leads the project and the person who created it [can change it](spec/coordination.md#assign). An agent that leads it changes the `description`. A runtime that creates a project names the agent or the person who leads it, or asks an admin for a change
+- **If a connection has neither `work_perform` nor `workspace_read`.** It reads the workspace and its own agents. For the lists of members, departments, projects and all agents, and for `getTeam`, `getDepartment` and `getProject`, give it one of these scopes
+- **If your product lets people leave or removes them.** When the person goes whom the workspace belongs to, it [goes to another owner](spec/security.md#who-a-workspace-belongs-to). If there are several, name one in the new `new_owner` of `removeMember`, and of `putMember` when it takes the role `owner` away. The workspace's own agents are then off until the new owner switches them on
+- **If your runtime brings agents that belong to the workspace.** When the workspace gets a new owner, their runs end at once, and they are switched off until this owner agrees. So is an agent that you register after that. You hear of it with [`agent.updated` and `work_item.moved`](spec/workers.md#when-the-owner-leaves)
+- **If your product shows a switch for agents or triggers.** Look at the new [`switched_off`](spec/security.md#who-manages-a-workspace), which says who can switch it on again. What an admin switched off for someone else waits for an admin
+- **If you read a runtime that is not yours.** `owner_subject` and `principal` can be missing there from 28 February 2027 on, which puts less in an answer that everyone can read. The owner and the runtime itself always get them. In Rust, both are an `Option`
+- **If you read the audit log.** `erasure_id` in `owner_change` can be missing in a later version, because an owner can also leave. Today it is always there. In Rust it is an `Option`
+- **If you write out these types in Rust.** `PutMember` has the new field `new_owner`, and `PutMember::new` fills it. `Agent`, `Trigger` and `Project` have a new field each
 - **If you read erasures.** `member_id` of an `Erasure` can be missing in a later version, for a workspace that is erased without a person. Today it is always there. In Rust it is an `Option`
 
 **New**
 
-- **`closed` in the work item of an event** is `true` when the work is over. With `closed_at` of a work item, a program knows the end of work without a list of states. [What is finished](spec/coordination.md#what-is-finished) has the rule
-- **A runtime can learn why its stream closed.** `conflict.status` of `confirmStream` and `acknowledgeEvents` is `replaced` when a newer stream took its place, and `closed` otherwise. [Two processes of one runtime](spec/delivery.md#two-processes-of-one-runtime) says what to do
+- **`closed` in the work item of an event** is `true` when the work is over. With `closed_at` of a work item, a program knows the end of work without a list of states. [What is finished](spec/coordination.md#what-is-finished) has the rule. An event from before this draft never has `closed`
+- **A runtime can learn why its stream closed.** `conflict.status` of `confirmStream` and `acknowledgeEvents` is `replaced` when a newer stream of the runtime is open, and `closed` when none is. [Two processes of one runtime](spec/delivery.md#two-processes-of-one-runtime) says what to do
 - **`deleteTrigger`** removes a trigger for good, for its originator and admins. The work that it created stays. `trigger.updated` then has `deleted` set to `true`. Before, a workspace with 200 triggers could never get another one
 - **`recipient` of a message**, also in `guidance.sent` and `guidance.taken`, says who it is put to. Today it names the same agent as `to`. A later version can name a person there, and `to` is then missing. So [look at `recipient` first](spec/workers.md#messages-while-working)
 - **`led_by` of a department in `getTeam`** is the leader as `getDepartment` shows it. `leader` stays beside it, and has only the id of an agent
+- **`switched_off` of an agent and of a trigger** says who switched it off, when and why. The `reason` is `owner`, `admin`, `new_owner` or `originator_gone`
+- **`created_by` of a project** says who created it
 - **`partial` of `getMe`** says that there can be more. It looks at 1,000 memberships and 1,000 runtimes
 - **A worker can read what its work waits for.** While an agent holds a run, `getWorkItem` and `listArtifacts` show it each direct blocker
 - **The coordinator can name any work item in `follows_id`**
@@ -35,10 +47,17 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 
 - **A refusal because of the sign-in is not kept for a repeat.** After `person_required` or `unauthenticated`, sign in and send the same request with the same key
 - **The results in a briefing have a limit.** `related` has up to 1 MiB of them. If they are more, Guild leaves out the `output` of the oldest first, and sets `result_left_out` there. `getWorkItem` has it
+- **A claim of work that a limit holds** always names the limit, and says when there is room again if Guild can tell. Only the first such claim did
+- **A program that forgot `Acting-As`** reads in the `detail` of the refusal what to do. The `code` is the same as before
+- **Changes to projects are in the audit log**
 - **A work item has room for 10,000 comments and 1,000 artifacts.** One more gets `limit_reached` with `comments_per_work_item` or `artifacts_per_work_item`
 
 **Clearer rules**
 
+- `organization_access` is always there for a workspace of an organization
+- `viewer` reads what the workspace shows to all its members. Today that is everything, and a later version can add something that a viewer does not see
+- A runtime sees the work that it created itself, and gets its events
+- The lists of members, departments, projects and agents include whoever left and what is archived
 - [Which key to send with the next try](spec/http.md#repeat-a-request-safely). It is the same one also after `idempotency_in_flight`, after `401`, and after a refusal because the workspace is stopped
 - [What to do with a value that you do not know](spec/versioning.md#what-a-client-does-with-something-new) now has a line for each list that a client acts on
 - [Sizes hold for what you send](spec/http.md#sizes-and-rates). Do not check them in an answer or event, because a later version can raise them
@@ -50,7 +69,7 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 - [After a pause in an `open` department](spec/README.md#life-of-a-work-item), everyone there is asked, and only the agent that paused gets its `continuation`. Guild may ask that one first
 - Every operation in a workspace names `limit_reached` if someone new can call it, because a first request makes them a member and the workspace can be full
 - An ask to an agent does not count in `max_concurrent_runs`
-- An owner can have only one workspace with the same `key_prefix`
+- An owner can create only one workspace with the same `key_prefix`
 
 ## 1.0.0-draft.8
 

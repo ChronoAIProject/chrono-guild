@@ -141,6 +141,12 @@ pub struct WorkspaceDoc {
 	/// never changes, so this one leaves it to the other.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub same_prefix: bool,
+	/// When it went from one person to another. None if it never did, or if an older version did it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub owner_since: Option<Timestamp>,
+	/// Whether this owner has switched on one of its own agents since then, and so agreed to pay for them.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub owner_agreed: bool,
 	/// How long all stops were that have ended.
 	#[serde(default)]
 	pub stopped_ms: i64,
@@ -281,6 +287,9 @@ pub struct Batch {
 pub struct AgentDoc {
 	pub workspace_id: WorkspaceId,
 	pub agent: Agent,
+	/// None if it is not archived, or if an older version archived it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub archived_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -789,9 +798,14 @@ impl ConnectionDoc {
 	}
 }
 
+/// The contract lets an answer leave this out. A stored runtime always has it.
+pub fn owner_of(runtime: &Runtime) -> Result<&str, crate::fault::Fault> {
+	runtime.owner_subject.as_deref().ok_or_else(|| crate::fault::Fault::Internal("a runtime has no owner".into()))
+}
+
 impl RuntimeDoc {
 	pub fn belongs_to(&self, subject: &str) -> bool {
-		self.runtime.owner_subject == subject || self.runtime.principal == subject
+		[&self.runtime.owner_subject, &self.runtime.principal].into_iter().flatten().any(|known| known == subject)
 	}
 
 	/// A runtime without a secret still says so, because a missing field stands for the older format.
@@ -801,7 +815,8 @@ impl RuntimeDoc {
 
 	fn listed_for(&self) -> BTreeSet<String> {
 		let runtime = &self.runtime;
-		let mut callers = BTreeSet::from([subject_key(&runtime.owner_subject), subject_key(&runtime.principal)]);
+		let known = [&runtime.owner_subject, &runtime.principal].into_iter().flatten();
+		let mut callers: BTreeSet<String> = known.map(|subject| subject_key(subject)).collect();
 		if runtime.visibility == RuntimeVisibility::Public {
 			callers.insert(EVERYONE.to_owned());
 		}
@@ -913,7 +928,7 @@ docs! {
 	RuntimeDoc "runtimes", |d| d.runtime.id.to_string(), [
 		"for" => d.listed_for(),
 		"sealed" => d.data_keys(),
-		"owner" => is_counted(&d.runtime).then_some(d.runtime.owner_subject.as_str()),
+		"owner" => d.runtime.owner_subject.as_deref().filter(|_| is_counted(&d.runtime)),
 		"v" => [RUNTIMES_VERSION]
 	];
 	ConnectionDoc "connections", |d| within(&d.connection.workspace_id, &d.connection.runtime_id), [

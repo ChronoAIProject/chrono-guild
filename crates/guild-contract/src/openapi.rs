@@ -150,21 +150,27 @@ fn who(operation: &Operation) -> String {
 		Access::Signed => "The sender proves itself with a signature, not a token.",
 		Access::Subject => "Any verified caller.",
 		Access::Operator => "Platform administrators.",
-		Access::Directory => "Workspace viewers and above, and every connected runtime.",
+		Access::Connected => "Workspace viewers and above, and every connected runtime.",
+		Access::Directory => {
+			"Workspace viewers and above, and runtimes connected with the scope `work_perform` or `workspace_read`."
+		}
 		Access::Viewer => "Workspace viewers and above. A connected runtime sees what its scopes allow.",
+		Access::Member if operation.person => "Workspace members and above.",
 		Access::Member => "Workspace members and above, and connected runtimes for an agent or for themselves.",
+		Access::Worker => "Workspace members and above for themselves, and connected runtimes for an agent.",
 		Access::Admin => "Workspace admins and above.",
 		Access::RuntimeOwner => "The runtime's owner.",
 		Access::Runtime => "The runtime's own principal.",
 		Access::RuntimeOrOwner => "The runtime's own principal, or the owner of a `private` runtime.",
 		Access::Holder => "The run's holder, with the run's fence.",
 		Access::Addressee => "The agent the ask is put to, or the person, signed in.",
+		Access::AskedAgent => "The agent the ask is put to.",
 		Access::AgentOwner => "The agent's owner, or a workspace admin.",
 		Access::OrganizationAdmin => "An admin of the organization in NyxID.",
 		Access::Picker => "A service account that this deployment lets ask about people.",
 		Access::Reporter => "A service account that this deployment accepts spend from.",
 		Access::Planner => "The work item's originator, its department leader, or an admin.",
-		Access::Receiver => "The agent that the message is put to. Without `to`, the worker.",
+		Access::Receiver => "The agent that the message is put to. Without `recipient`, the worker.",
 		Access::Messenger => {
 			"The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent."
 		}
@@ -243,19 +249,7 @@ fn header_parameters(operation: &Operation) -> Vec<Value> {
 			json!({ "type": "string", "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$" }),
 		));
 	}
-	let acts = !operation.person
-		&& matches!(
-			operation.access,
-			Access::Directory
-				| Access::Viewer
-				| Access::Member
-				| Access::Holder
-				| Access::Addressee
-				| Access::Planner
-				| Access::Messenger
-				| Access::Receiver
-		);
-	if acts {
+	if !operation.person && operation.access.names_the_caller() {
 		headers.push(header(
 			"Acting-As",
 			false,

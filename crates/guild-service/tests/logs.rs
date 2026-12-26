@@ -241,7 +241,7 @@ async fn whoever_loses_access_hears_no_more_of_the_log() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1).await?;
 	let id = &office.workspace.id;
-	office.person.put_member(id, "bob", &PutMember { role: Role::Viewer, display_name: "Bob".into() }).await?;
+	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Viewer)).await?;
 	let (worker, held) = take(&office, 0).await?;
 	worker.append_run_log(&held, &lines([1])).await?;
 	let mut stream = at(&guild, 1, "dev-person-bob").stream_run_log(id, &held.run_id, 0).await?;

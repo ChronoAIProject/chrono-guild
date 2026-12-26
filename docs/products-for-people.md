@@ -52,6 +52,8 @@ Your page can also have a box for questions such as how things are. Send the tex
 
 An agent's `access` can leave out the person at your page. So call `listAgents` with `may_start_for`, before you show a list to choose from. Send the id of the work item, or `new` for a new one. Each agent then says in `may_start` whether this person may start it for this work, and what is in the way. Do not write these [rules](../spec/coordination.md#who-may-start-an-agent) again in your product. For a single agent, `getAgent` says the same.
 
+**Say who can switch it on.** An agent that is switched off has `switched_off`, and a trigger too. Offer the switch to its owner and to admins if the `reason` is `owner`, only to admins if it is `admin`, and only to the person in `owner` of the workspace if it is `new_owner`. If it is `originator_gone`, the originator of the trigger has to be a member again first. Then they and the admins can.
+
 An agent that is only `paused`, `disconnected` or `offline` can be chosen, and the work waits for it. Say so beside its name. The answer holds for the moment, so show the refusal if the assignment still gets one.
 
 **Say when an agent is offline.** Take this from `offline` in `obstacles`, and add "last seen 3 hours ago" from `last_seen_at`. Do not decide it from the time alone. It can be over a minute old while the agent is there, and much older if its runtime uses `push` delivery and there was nothing to send. `connected` is a permission and says nothing about it. No event tells that an agent went offline or came back, so read it when your page opens and whenever an event makes you read the agents again.
@@ -70,9 +72,10 @@ If `getWorkspace` has `stopped`, a platform administrator [stopped all work](../
 
 ### Let a person leave
 
-Call `removeMember` with the person's own subject id and their own token. Members of every role can do this, also while the workspace is stopped. Say first what ends: their agents there are archived, their triggers are switched off, and their open questions go to the escalation contact.
+Call `removeMember` with the person's own subject id and their own token. Members of every role can do this, also while the workspace is stopped or archived. Say first what ends: their agents there are archived, their triggers are switched off, and their open questions go to the escalation contact. If they are the escalation contact, an owner takes their place.
 
 - **The last owner gets `invalid_state`.** Let them make someone else an owner with `putMember` first, or archive the workspace
+- **The workspace can belong to them.** Then `owner` names them, and it [goes to another owner](../spec/security.md#who-a-workspace-belongs-to). If there are several, ask who gets it and send that person in `new_owner`. Say that the workspace's own agents stay off until the new owner switches them on
 - **They cannot come back by themselves,** also not in a workspace that is open to everyone in its organization. An admin adds them again or sends an invitation link. Only an admin of that organization can come back alone, with `recoverWorkspace`. They are then the same member as before, and their agents stay archived until their product [asks them again](../spec/workers.md#when-the-owner-leaves)
 
 ### Read values from a result
