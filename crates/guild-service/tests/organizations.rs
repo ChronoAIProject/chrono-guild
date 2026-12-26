@@ -637,6 +637,31 @@ async fn whoever_leaves_while_nyxid_is_silent_leaves_nothing_open() -> Outcome {
 	setup.clean().await
 }
 
+/// A stop holds back almost every change, and leaving is none of them, also when NyxID says no role.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_leaves_a_stopped_workspace_while_nyxid_is_silent() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, ann, bob) = (&setup.workspace.id, setup.person("ann"), setup.person("bob"));
+	setup.nyxid.make_operator("root");
+	let why = StopWorkspace { reason: "It is looked into".into() };
+	let stop = setup.person("root").stop_workspace(id, &why).await?.stopped;
+	setup.nyxid.silence_organizations(true);
+	setup.change("bob", Some("member")).await?;
+	let silent = async || match bob.get_workspace(id).await {
+		Ok(_) => Ok(None),
+		Err(error) => Ok(Some(error.code())),
+	};
+	assert_eq!(until("the old answer is cleared", 10, silent).await?, Some(ErrorCode::IdentityUnavailable));
+	bob.remove_member(id, "bob").await?;
+	setup.nyxid.silence_organizations(false);
+
+	assert_eq!(code(bob.get_workspace(id).await), Some(ErrorCode::NotFound));
+	let members = ann.list_members(id, &PageQuery::default()).await?.items;
+	assert!(members.iter().any(|one| one.subject == "bob" && !one.active), "{members:?}");
+	assert_eq!(ann.get_workspace(id).await?.stopped, Some(stop), "it is stopped as before");
+	setup.clean().await
+}
+
 /// Who counts as another owner is the same for whoever leaves and for whoever is removed.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_last_owner_makes_someone_else_an_owner_first() -> Outcome {
