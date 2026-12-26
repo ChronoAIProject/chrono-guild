@@ -64,6 +64,7 @@ NEWEST = [
     ("docs/status.md", r"^\| \[Specification\].*?`([^`]+)`"),
     ("spec/README.md", r"^This is version `([^`]+)`"),
     ("spec/versioning.md", r"^The API version .* now `([^`]+)`"),
+    ("spec/versioning.md", r"^Each draft is a git tag, .* to `v([^`]+)`"),
     ("spec/versioning.md", r"^\| .*?`([^`]+)`[^`]*\| [^|]*\|$"),
 ]
 changes = (ROOT / "CHANGELOG.md").read_text().split("\n## ")[1:]
@@ -74,6 +75,9 @@ if re.match(r"\nThis (draft|version) is of \d{1,2} [A-Z][a-z]+ \d{4}\b", entry):
     for page, pattern in NEWEST:
         if version not in re.findall(pattern, (ROOT / page).read_text(), re.M):
             failures.append(f"{page}: does not name {version}, which has a day in the changelog")
+    sizes = f"with {len(OPERATIONS)} operations and {len(EVENTS)} kinds of event"
+    if sizes not in (ROOT / "docs/status.md").read_text():
+        failures.append(f"docs/status.md: the contract comes {sizes}")
     for page in () if "-draft." in version else ("README.md", "spec/README.md", "docs/status.md"):
         if re.search(r"\bdraft\b(?!\.\d)", (ROOT / page).read_text(), re.I):
             failures.append(f"{page}: speaks of a draft, and {version} is final")

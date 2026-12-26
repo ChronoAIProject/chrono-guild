@@ -15,7 +15,7 @@ After `1.0.0`, the rules below hold for everything that [v1 fixes](#what-v1-fixe
 
 **Everything else.** It can change in any draft. The changelog lists each change.
 
-Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.8`. Depend on a tag and never on a branch.
+Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.9`. Depend on a tag and never on a branch.
 
 ### Which drafts are served
 

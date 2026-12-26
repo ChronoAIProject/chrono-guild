@@ -6,7 +6,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.0.0-draft.9
 
-The final version, `1.0.0`, gets the contents of this draft. It has 115 operations, one more than draft.8.
+This draft is of 28 December 2026. The final version, `1.0.0`, gets its contents. It has 115 operations, one more than draft.8.
 
 **You can go back** to `1.0.0-draft.5`, as from draft.8. The form of what Guild stores has not changed. An older version does not know who switched an agent or a trigger off, or who created a project, and drops that from what it changes. After you are on this version again, the owner and every admin can switch on such an agent, and only admins and the lead can change such a project. An older version also lets the agents of a `viewer` work.
 

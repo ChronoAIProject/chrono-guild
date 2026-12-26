@@ -1,10 +1,10 @@
 # Status
 
-Last changed on 26 December 2026. Nothing is called done here unless it has run.
+Last changed on 28 December 2026. Nothing is called done here unless it has run.
 
 | Part | State |
 | --- | --- |
-| [Specification](../spec/README.md) | Draft `1.0.0-draft.8` of 26 December 2026, with 114 operations and 29 kinds of event. The final version gets the contents of `1.0.0-draft.9`, which comes next |
+| [Specification](../spec/README.md) | Draft `1.0.0-draft.9` of 28 December 2026, with 115 operations and 29 kinds of event. The final version gets its contents |
 | [Kit](kit.md): Rust client, mock server, conformance checks | The mock serves every operation. The checks call every operation of the contract. All pass against the mock, and against two replicas on MongoDB |
 | Service | Serves every operation on MongoDB and Valkey. It runs in a test installation, where NyxID uses it, and not in production yet. The [image](deployment.md) is built and started in CI |
 | [Web board](../spec/board.md) | Built, in English and Simplified Chinese |
@@ -18,7 +18,7 @@ They run real processes of Guild with MongoDB and Valkey. Stand-ins take the pla
 
 - **The service.** Tests kill replicas, change the primary of MongoDB, and stop and empty Valkey during work. No work and no event is lost or done twice. [What the tests prove](tests.md) has the list.
 - **The web board.** Browser tests go through each page on a computer and a phone.
-- **The runner.** It works in folders of its own, takes messages in the middle of a turn, returns values, answers, reviews and passes questions on. It goes on after a crash, a stop and a lost lease. An [update](runner.md#update-the-runner) from the published runner of draft.7 keeps open work, sessions, settings and the sign-in, and so does the way back. CI tries both for each change.
+- **The runner.** It works in folders of its own, takes messages in the middle of a turn, returns values, answers, reviews and passes questions on. It goes on after a crash, a stop and a lost lease. An [update](runner.md#update-the-runner) from the published runner of draft.8 keeps open work, sessions, settings and the sign-in, and so does the way back. CI tries both for each change.
 - **The example products.** They hand work to each other through two replicas, by push and by stream. Both crash during it, and a person asks for a change and approves.
 - **The proofs** hold for one work item with any order of steps, and for one meter with any number of uses. That MongoDB puts the steps in one order, that clocks agree and that the service asks at the right moment is tested and not proved.
 
