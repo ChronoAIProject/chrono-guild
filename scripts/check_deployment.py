@@ -326,8 +326,13 @@ class Machine:
 		return self
 
 	def __exit__(self, failed, *_):
-		self.process.kill()
-		self.process.wait()
+		# It ends its agents when it stops, and leaves them when it is killed.
+		self.process.terminate()
+		try:
+			self.process.wait(30)
+		except subprocess.TimeoutExpired:
+			self.process.kill()
+			self.process.wait()
 		self.log.close()
 		if failed:
 			print((self.folder / "log").read_text()[-4000:], file=sys.stderr)
