@@ -50,7 +50,15 @@ struct Setup {
 	folder: PathBuf,
 	/// More variables for the runner.
 	environment: Vec<(&'static str, String)>,
+	/// The one that starts next.
+	program: PathBuf,
 	runner: Option<Child>,
+}
+
+/// The runner that was built, or the one that this variable names. `scripts/runner_update.sh` names a published one.
+fn runner(variable: &str) -> PathBuf {
+	let built = || Path::new(env!("CARGO_BIN_EXE_guild")).with_file_name("guild-runner");
+	std::env::var_os(variable).map_or_else(built, PathBuf::from)
 }
 
 fn git(folder: &Path, words: &[&str]) -> String {
@@ -117,18 +125,18 @@ impl Setup {
 		// Not that of whoever runs the tests.
 		fs::create_dir_all(folder.join("home/.codex"))?;
 		let environment = vec![("CODEX_HOME", folder.join("home/.codex").display().to_string())];
-		let mut setup = Self { guild, office, line, folder, environment, runner: None };
+		let program = runner("GUILD_TEST_RUNNER_FIRST");
+		let mut setup = Self { guild, office, line, folder, environment, program, runner: None };
 		setup.run()?;
 		Ok(setup)
 	}
 
 	fn run(&mut self) -> Outcome {
-		let program = Path::new(env!("CARGO_BIN_EXE_guild")).with_file_name("guild-runner");
-		if !program.exists() {
+		if !self.program.exists() {
 			return Err("build the workspace first, because this test needs `guild-runner`".into());
 		}
 		let log = fs::File::options().create(true).append(true).open(self.folder.join("log"))?;
-		let mut command = Command::new(program);
+		let mut command = Command::new(&self.program);
 		command.arg("--settings").arg(self.folder.join("guild-runner.toml")).stdin(Stdio::null()).stderr(log);
 		let needed = ["PATH", "HOME", "TMPDIR"];
 		command
@@ -154,23 +162,21 @@ impl Setup {
 	async fn check(&self, change: impl Fn(String) -> String) -> Outcome<(bool, String)> {
 		let path = self.folder.join("check.toml");
 		fs::write(&path, change(fs::read_to_string(self.folder.join("guild-runner.toml"))?))?;
-		Self::ask(&path, "--check").await
+		self.ask(&path, "--check").await
 	}
 
-	async fn ask(settings: &Path, what: &str) -> Outcome<(bool, String)> {
-		let program = Path::new(env!("CARGO_BIN_EXE_guild")).with_file_name("guild-runner");
-		let said = Command::new(program).arg("--settings").arg(settings).arg(what).output().await?;
+	async fn ask(&self, settings: &Path, what: &str) -> Outcome<(bool, String)> {
+		let said = Command::new(&self.program).arg("--settings").arg(settings).arg(what).output().await?;
 		Ok((said.status.success(), String::from_utf8([said.stdout, said.stderr].concat())?))
 	}
 
 	async fn sign_out(&self) -> Outcome<(bool, String)> {
-		Self::ask(&self.folder.join("guild-runner.toml"), "sign-out").await
+		self.ask(&self.folder.join("guild-runner.toml"), "sign-out").await
 	}
 
 	/// The test is the browser. Returns the page at the end, and what the terminal says.
 	async fn sign_in(&self, nyxid: &NyxId, subject: &str) -> Outcome<(String, String)> {
-		let program = Path::new(env!("CARGO_BIN_EXE_guild")).with_file_name("guild-runner");
-		let mut command = Command::new(program);
+		let mut command = Command::new(&self.program);
 		command.arg("sign-in").arg("--settings").arg(self.folder.join("guild-runner.toml")).kill_on_drop(true);
 		// Without a screen it opens no real browser.
 		let mut runner = command.env("SSH_CONNECTION", "somewhere").stdout(Stdio::piped()).spawn()?;
@@ -302,12 +308,16 @@ impl Setup {
 		until("the run is gone from the disk", 10, async || Ok(self.kept_in().is_err().then_some(()))).await
 	}
 
+	async fn stop(&mut self) -> Outcome {
+		let Some(mut runner) = self.runner.take() else { return Ok(()) };
+		signal(&runner, "TERM").await?;
+		let ended = tokio::time::timeout(Duration::from_secs(30), runner.wait()).await;
+		assert!(ended.map_err(|_| "the runner does not stop")??.success());
+		Ok(())
+	}
+
 	async fn clean(mut self) -> Outcome {
-		if let Some(mut runner) = self.runner.take() {
-			signal(&runner, "TERM").await?;
-			let ended = tokio::time::timeout(Duration::from_secs(30), runner.wait()).await;
-			assert!(ended.map_err(|_| "the runner does not stop")??.success());
-		}
+		self.stop().await?;
 		check_records(&self.guild).await?;
 		fs::remove_dir_all(&self.folder)?;
 		self.guild.clean().await
@@ -2439,5 +2449,86 @@ async fn a_runner_whose_sign_in_ends_keeps_its_agent_and_takes_no_work() -> Outc
 	fs::write(setup.file(&item.id, "go"), "")?;
 	setup.ends_in_one_run(&item.id, "Done").await?;
 	setup.reach(&next.id, Status::Completed, 60).await?;
+	setup.clean().await
+}
+
+/// Somebody updates the runner while there is work in every state.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_keeps_the_work_and_the_settings() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let half = |n: usize| {
+		json!({
+			"first": [["write", "a.txt", format!("one {n} ")], ["write", "ready.txt", "x"], ["sleep", 600]],
+			"again": [["write", "a.txt", format!("two {n}")], ["tool", "finish", { "summary": "Both halves" }]],
+		})
+	};
+	let ends = (jiff::Timestamp::now() + Duration::from_secs(25)).to_string();
+	let pause = json!({
+		"first": [["write", "a.txt", "before "], ["tool", "wait", { "for": "time", "until": ends }]],
+		"again": [["write", "a.txt", "after"], ["tool", "finish", { "summary": "Waited" }]],
+	});
+	let open = [setup.give(0, half(0)).await?, setup.give(1, half(1)).await?];
+	let paused = [setup.give(0, pause.clone()).await?, setup.give(1, pause).await?];
+	for item in &open {
+		setup.wait_for_file(&item.id, "ready.txt").await?;
+	}
+	for item in &paused {
+		setup.reach(&item.id, Status::Waiting, 30).await?;
+	}
+	let settings = setup.folder.join("guild-runner.toml");
+	let before = fs::read(&settings)?;
+	setup.stop().await?;
+
+	// While none runs, one work item is closed and new work comes.
+	let new = setup.give(1, json!([finish()])).await?;
+	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
+	setup.office.person.close_work_item(&setup.office.workspace.id, &open[1].id, &close, &random()).await?;
+	assert!(setup.file(&open[1].id, "a.txt").exists());
+
+	setup.program = runner("GUILD_TEST_RUNNER_THEN");
+	let (content, said) = setup.ask(&settings, "--check").await?;
+	assert!(content, "{said}");
+	setup.run()?;
+	for (item, text) in [(&open[0], "one 0 two 0"), (&paused[0], "before after"), (&paused[1], "before after")] {
+		let done = setup.reach(&item.id, Status::Completed, 90).await?;
+		assert_eq!((done.attempts, &*setup.committed(&done, "a.txt")), (0, text));
+	}
+	setup.reach(&new.id, Status::Completed, 60).await?;
+	for item in open.iter().chain(&paused) {
+		let gone = async || Ok((!setup.file(&item.id, "a.txt").exists()).then_some(()));
+		until("the folder of closed work goes", 30, gone).await?;
+	}
+	assert_eq!(git(&setup.repository(), &["show", &format!("guild/{}:a.txt", open[1].id)]), "one 1");
+	assert_eq!(fs::read(&settings)?, before);
+	setup.clean().await
+}
+
+/// `--check` of the new one renews the sign-in that the old one uses at the same moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_keeps_the_sign_in() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	nyxid.access_lives(10);
+	let mut setup = Setup::personal(&nyxid).await?;
+	setup.sign_in(&nyxid, "alice").await?;
+	setup.says("connected").await?;
+	let settings = setup.folder.join("guild-runner.toml");
+	setup.program = runner("GUILD_TEST_RUNNER_THEN");
+	let (before, mut checks) = (nyxid.renewals(), 0);
+	until("the old one renews it twice between the checks of the new one", 90, async || {
+		let (content, said) = setup.ask(&settings, "--check").await?;
+		assert!(content, "{said}");
+		checks += 1;
+		seconds(1).await;
+		Ok((nyxid.renewals() >= before + checks + 2).then_some(()))
+	})
+	.await?;
+	let item = setup.give(0, json!([["write", "a.txt", "old"], finish()])).await?;
+	setup.reach(&item.id, Status::Completed, 40).await?;
+	setup.stop().await?;
+	setup.run()?;
+	let item = setup.give(1, json!([["write", "a.txt", "new"], finish()])).await?;
+	setup.reach(&item.id, Status::Completed, 40).await?;
+	assert_eq!(nyxid.refresh_tokens(), [setup.signed_in()?]);
+	assert!(!setup.log()?.contains("ended the sign-in"));
 	setup.clean().await
 }

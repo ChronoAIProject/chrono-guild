@@ -192,6 +192,7 @@ jobs:
       - run: cargo test --locked -p guild-runner
       - run: scripts/dev-tls.sh && docker compose up -d --wait
       - run: cargo test --locked --workspace --all-features --test runner
+      - run: scripts/runner_update.sh
 
   # Builds the client as a product would, with the Rust version of each product.
   client:
