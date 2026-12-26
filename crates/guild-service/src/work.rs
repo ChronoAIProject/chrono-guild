@@ -14,7 +14,7 @@ use guild_contract::{
 	trigger::WorkTemplate,
 	work::*,
 };
-use guild_rules::Work;
+use guild_rules::{Work, spend};
 use serde_json::Value;
 
 use crate::{
@@ -1124,9 +1124,9 @@ impl Cx<'_> {
 		let Some(new) = usage else { return Ok(None) };
 		let item = &mut doc.item;
 		let add = |total: &mut u64, old: &mut u64, new: u64| {
-			let more = new.saturating_sub(*old);
+			let (new, more) = spend::raise(*old, new);
 			*total = plus(*total, more);
-			*old = new.max(*old);
+			*old = new;
 			more
 		};
 		let more = Usage {
@@ -1175,11 +1175,7 @@ impl Cx<'_> {
 		let root = self.other_root(doc).await?;
 		let root = root.as_ref().unwrap_or(doc);
 		let yes = root.yes.get(&word(StopReason::SpendPerRoot)).and_then(|yes| yes.get(root.item.id.as_str()));
-		let most = match yes {
-			Some(yes) => yes.used.saturating_add(most),
-			None => most.saturating_mul(1 + u64::from(passes(root, StopReason::SpendPerRoot))),
-		};
-		Ok(spent >= most)
+		Ok(spend::root_is_spent(spent, most, yes.map(|yes| yes.used), passes(root, StopReason::SpendPerRoot)))
 	}
 
 	/// Queues the next attempt, or stops when there were enough.

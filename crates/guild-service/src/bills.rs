@@ -14,6 +14,7 @@ use guild_contract::{
 	usage::*,
 	work::{RunState, SpendSource},
 };
+use guild_rules::spend;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -37,9 +38,10 @@ pub struct Bill {
 impl Bill {
 	/// How much more this is, and whether it is the first report. An older total changes nothing.
 	fn raise(&mut self, total: u64) -> (u64, bool) {
-		let (old, first) = (self.total.unwrap_or_default(), self.total.is_none());
-		self.total = Some(old.max(total));
-		(total.saturating_sub(old), first)
+		let first = self.total.is_none();
+		let (total, more) = spend::raise(self.total.unwrap_or_default(), total);
+		self.total = Some(total);
+		(more, first)
 	}
 }
 

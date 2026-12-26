@@ -7,6 +7,7 @@ pub mod leases;
 pub mod members;
 mod meters;
 pub mod roles;
+pub mod spend;
 mod steps;
 pub mod switches;
 

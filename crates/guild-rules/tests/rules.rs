@@ -7,7 +7,9 @@ use guild_rules::{
 	members::{Answer, By, change, may_offer},
 	next_room_at,
 	roles::{Role, can_work, role_here},
-	room_at, step,
+	room_at,
+	spend::{goes_on, raise, root_is_spent, spent_since},
+	step,
 	switches::{self, Caller, Reason, Reasons, Switched, agrees, caller, register, switch_off, switch_on},
 	used,
 };
@@ -232,4 +234,39 @@ fn a_link_offers_less_than_its_maker_has() {
 	assert_eq!(offers(Role::Owner), [Role::Viewer, Role::Member, Role::Admin]);
 	assert_eq!(offers(Role::Admin), [Role::Viewer, Role::Member]);
 	assert_eq!(offers(Role::Member), []);
+}
+
+#[test]
+fn a_report_counts_only_what_is_new() {
+	assert_eq!(raise(0, 5), (5, 5));
+	assert_eq!(raise(5, 5), (5, 0), "the same report again");
+	assert_eq!(raise(5, 3), (5, 0), "an older report comes late");
+	assert_eq!(raise(5, u64::MAX), (u64::MAX, u64::MAX - 5));
+}
+
+#[test]
+fn a_yes_gives_a_root_the_whole_limit_once_more() {
+	assert!(!root_is_spent(99, 100, None, 0) && root_is_spent(100, 100, None, 0));
+	// What an older version stored gives twice the limit.
+	assert!(!root_is_spent(199, 100, None, 1) && root_is_spent(200, 100, None, 1));
+	assert!(!root_is_spent(349, 100, Some(250), 1) && root_is_spent(350, 100, Some(250), 1));
+	assert!(root_is_spent(250, 0, Some(250), 1), "a limit of nothing");
+	assert!(!root_is_spent(u64::MAX - 1, 100, Some(u64::MAX - 1), 1), "near the end of the numbers");
+}
+
+#[test]
+fn a_yes_lasts_one_period() {
+	let (at, period) = (10_000, 60_000);
+	let parts = add(&[], 1, 250, at - 1, period);
+	let before = spent_since(&parts, at);
+	assert_eq!(before, 250, "the part is still open");
+	assert!(goes_on(&parts, at, before, 100, at, period));
+	let more = |spend, now| add(&parts, 0, spend, now, period);
+	assert!(goes_on(&more(99, at), at, before, 100, at, period));
+	assert!(!goes_on(&more(100, at), at, before, 100, at, period));
+	let last = at + period - 1;
+	assert!(goes_on(&more(99, last), at, before, 100, last, period));
+	assert!(!goes_on(&more(100, last), at, before, 100, last, period));
+	assert!(!goes_on(&parts, at, before, 100, last + 1, period), "the next period has begun");
+	assert!(!goes_on(&parts, at, before, 0, at, period), "a limit of nothing");
 }

@@ -614,6 +614,25 @@ async fn each_yes_lets_its_own_work_go_on() -> Outcome {
 	guild.clean().await
 }
 
+/// Both may go on, and what either of them uses counts for both. So the limit is used once more, and not twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_with_a_yes_at_the_same_time_shares_the_limit() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, most(None, Some(100)), None).await?;
+	let (one, two) = (office.assign(0).await?, office.assign(0).await?);
+	let (first, second) = (Held::from(&take(&office, &one).await?), Held::from(&take(&office, &two).await?));
+	assert_eq!(spends(&office, &first, 130).await?.state, RunState::Revoked);
+	assert_eq!(spends(&office, &second, 1).await?.state, RunState::Revoked);
+	go_on(&office, &one).await?;
+	go_on(&office, &two).await?;
+	let (first, second) = (Held::from(&take(&office, &one).await?), Held::from(&take(&office, &two).await?));
+	assert_eq!(spends(&office, &first, 60).await?.state, RunState::Active);
+	assert_eq!(spends(&office, &second, 39).await?.state, RunState::Active);
+	assert_eq!(spends(&office, &second, 40).await?.state, RunState::Revoked);
+	assert_eq!(spends(&office, &first, 61).await?.state, RunState::Revoked);
+	guild.clean().await
+}
+
 /// The yes and the report of another run come at once, on two replicas. Then the report counts before the yes or
 /// after it, and never both or not at all.
 #[tokio::test(flavor = "multi_thread")]

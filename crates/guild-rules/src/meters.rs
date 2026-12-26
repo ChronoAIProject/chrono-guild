@@ -241,12 +241,12 @@ pub open spec fn really(uses: Seq<Use>, kind: Kind, moment: int, period: int) ->
 	}
 }
 
-/// At this moment the new parts count all that the old ones did, and the new use for as long as it is in the
-/// period. Then it counts for one more part at most, together with the others of that part.
+/// At this moment the new parts count all that the old ones did, and the new use for as long as the last part counts.
+/// That is one whole period, and one more part at most.
 pub open spec fn covers(old: Seq<Part>, new: Seq<Part>, what: Use, kind: Kind, moment: int, period: int) -> bool {
 	let (was, is) = (counted(old, kind, moment, period, 0), counted(new, kind, moment, period, 0));
 	&&& is <= was + size(kind, what)
-	&&& what.at + period > moment ==> capped(is) == capped(was + size(kind, what))
+	&&& new.last().end_ms + period > moment ==> capped(is) == capped(was + size(kind, what))
 	&&& capped(is) >= capped(was)
 	&&& new.last().end_ms + period <= moment ==> is <= was
 }

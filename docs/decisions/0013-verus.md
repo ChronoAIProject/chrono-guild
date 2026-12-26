@@ -24,6 +24,10 @@ There is one implementation to review and to ship.
   - What counts is never more than what was used in the period and one part before it, so room is late by one part at most.
   - A sum that does not fit into 64 bits counts as the largest number. It never starts again at 0.
   - The time when there is room again is the first such moment, if nothing more is used. It is missing only for a limit of 0, because then waiting never helps.
+- [Spend and a person's yes](../../crates/guild-rules/src/spend.rs) hold for any number of reports in any order:
+  - A report counts once. What Guild counts for a run or an ask adds up to its highest report, also if reports repeat or an older one comes late.
+  - When a person lets work go on past [a limit on spend](../../spec/coordination.md#limits), the whole limit can be spent from then on, and no more. What was used before does not matter, however much it was.
+  - For a limit on a period, a yes lasts exactly one period. All spend under this limit that is counted in it counts, also that of other work.
 - After the holder check, a [run call](../../spec/workers.md#hold-the-lease) needs the exact fence and an active run or time left in the grace period.
   The service passes zero seconds for ordinary calls and 60 for the run log. Equality at the deadline is too late.
   The proof takes a grace period of 0 to 60 seconds and an end time no later than year 9999.
@@ -64,6 +68,7 @@ It refuses to store a step if the run does not agree, because the calls of a wor
 [The service](../../crates/guild-service/src/outage.rs) keeps the record in MongoDB and reads it in the transaction that ends a run. The proven functions say what is in the record, and what happens with the lease.
 
 [The service](../../crates/guild-service/src/meters.rs) keeps the parts of a meter as `add` returns them, and asks the proven functions what counts and when there is room.
+It stores the moment of a yes, and what the proven function says was used, in the transaction of the answer. [The work items](../../crates/guild-service/src/work.rs) do the same for a root.
 
 [The service](../../crates/guild-service/src/switches.rs) keeps who said what and when. The proven functions decide which of these records stay, which one is new and which one everyone sees.
 
@@ -79,6 +84,8 @@ The proof of the meters is about one meter whose uses are stored one after the o
 It takes the time of each use from the replica that stored it. If their clocks differ, it holds for the period that ends at the latest of them,
 and room can be late by the difference as well. It also takes one length of the period. After a workspace chooses a longer one,
 use that was over under the old length no longer counts. The proof does not say that every start and every report is counted, and tests cover that.
+The proof of a yes needs that the clock of the replica that counts later spend is not behind the moment of the yes. If it is, a little of what it counts right after the yes can be missing, and the work can use that much more.
+It is about what is counted, so a run can still pass the limit with its last report. That a yes and a report at the same moment have an order is the work of the transactions.
 The proof of the lease is about one run, and one clock that never goes back. In the service, a lease goes by the clocks of the replicas and the record by the one of the database, so their difference comes on top.
 It takes the record as the replicas store it, and does not say that everything a replica has heard is in it.
 That no moment counts twice holds from a record on in which the outages lie one after the other, as in every new one.

@@ -15,7 +15,7 @@ use guild_contract::{
 	runtime::Scope as AgentScope,
 	work::*,
 };
-use guild_rules::{Kind, Part};
+use guild_rules::{Kind, Part, spend};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
@@ -95,10 +95,12 @@ impl MeterDoc {
 		guild_rules::next_room_at(&self.parts, kind, now, period)
 	}
 
-	/// What the part that was open at this moment has by now, with all after it. It grows by exactly what is spent
-	/// later, as long as that part counts, and that is at least one period.
-	fn spend_from(&self, at_ms: i64) -> u64 {
-		self.parts.iter().filter(|part| part.end_ms > at_ms).fold(0, |sum, part| sum.saturating_add(part.spend))
+	fn yes_at(&self, at_ms: i64) -> Yes {
+		Yes { at_ms, used: spend::spent_since(&self.parts, at_ms) }
+	}
+
+	fn goes_on(&self, yes: Yes, most: u64, now: i64, period: i64) -> bool {
+		spend::goes_on(&self.parts, yes.at_ms, yes.used, most, now, period)
 	}
 
 	fn add(&mut self, runs: u64, spend: u64, now: i64, period: i64) {
@@ -148,9 +150,7 @@ impl Scope {
 			let reason = reason(kind, false);
 			match doc.yes.get(&word(reason)) {
 				Some(yes) => {
-					goes_on = yes.get(&self.key).is_some_and(|yes| {
-						yes.at_ms + self.period_ms > now && meter.spend_from(yes.at_ms).saturating_sub(yes.used) < most
-					});
+					goes_on = yes.get(&self.key).is_some_and(|yes| meter.goes_on(*yes, most, now, self.period_ms));
 				}
 				None => most = most.saturating_mul(1 + u64::from(passes(doc, reason))),
 			}
@@ -402,7 +402,7 @@ impl Cx<'_> {
 		for scope in scopes {
 			let meter = self.meter(&scope.key).await?;
 			if scope.used_up(Kind::Spend, doc, meter, at_ms).is_some() {
-				found.insert(scope.key, Yes { at_ms, used: meter.spend_from(at_ms) });
+				found.insert(scope.key, meter.yes_at(at_ms));
 			}
 		}
 		Ok(found)
@@ -449,10 +449,10 @@ mod tests {
 		let period = 600_000;
 		let (mut meter, mut spent, mut now) = (meter(), Vec::new(), 0);
 		while now < 4 * period {
-			let used = meter.spend_from(now);
+			let used = meter.yes_at(now).used;
 			let (mut later, mut after, mut at) = (meter.clone(), 0, now);
 			while at + 1_900 < now + period {
-				assert_eq!(later.spend_from(now) - used, after, "from {now} to {at}");
+				assert_eq!(later.yes_at(now).used - used, after, "from {now} to {at}");
 				later.add(0, 3, at, period);
 				after += 3;
 				at += 1_900;

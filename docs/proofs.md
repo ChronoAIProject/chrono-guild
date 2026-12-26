@@ -43,6 +43,11 @@ Verus rejected each of these changes separately.
 | Meters | Make a part twice as long, or empty | The length of a part |
 | Meters | Name a millisecond too early or too late for room, or none for a limit of 1 | Room is at the first moment with less than the limit |
 | Meters | Name the end of a part without any use | The count goes down at that moment |
+| Spend | Count a report whole each time, an older one, or one less | A report counts once |
+| Spend | Compare the whole use with the limit or with twice the limit after a yes, or allow one more | After a yes, the whole limit can be spent and no more |
+| Spend | Let a yes never end, or end a millisecond late | A yes lasts exactly one period |
+| Spend | Leave out the part that is open at the yes, or count one that is over | What was spent since a moment |
+| Spend | Add, multiply or subtract without a check | Overflow |
 | Switches | Let an owner take back what an admin did, or an admin what the owner did | Everyone keeps their own say |
 | Switches | Let every admin switch on an agent that waits for the new owner | No agent works before the new owner agrees |
 | Switches | Register an agent for the workspace again without the wait, or end the wait by registering it once more | The same |

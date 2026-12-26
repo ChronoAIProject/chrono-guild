@@ -408,7 +408,7 @@ pub struct ItemDoc {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Yes {
 	pub at_ms: i64,
-	/// What a root and all below it had spent. For a limit on a period, `MeterDoc::spend_from` of that moment.
+	/// What a root and all below it had spent. For a limit on a period, `spend::spent_since` of that moment.
 	pub used: u64,
 }
 
