@@ -23,7 +23,7 @@ NyxID's outage goes into the same document. A replica whose checks have failed f
 - **A crash before the commit.** Nothing is recorded, and the old time is still there. The next replica finds the same gap and records it, with a later end.
 - **A crash after the commit.** The record is complete, and the others read it.
 - **Two replicas at once.** Both write the same document, so MongoDB refuses one of them. That one reads again and finds what the other wrote.
-- **Different times.** Outages that overlap, or lie less than 10 seconds apart, become one. It starts at the earliest start and ends at the latest end. This also joins an outage of MongoDB with one of NyxID, because a worker needs both for a heartbeat. A joined outage keeps the id of the first, and its end never moves back. A start is never earlier than the last known success.
+- **Different times.** Outages that overlap, or lie less than 10 seconds apart, become one. It starts at the earliest start and ends at the latest end. This also joins an outage of MongoDB with one of NyxID, because a worker needs both for a heartbeat. A joined outage keeps the id of the first, and its end never moves back. A start is never earlier than the last known success, or than the end of the outage before it. So no moment counts twice, also when a replica reports late.
 
 **No replica ends a lease, ends an offer or escalates an ask before it has read this document in the same transaction.** It goes on only if the last time is fresh and no outage is open. A replica that finds a gap records it first and starts again.
 

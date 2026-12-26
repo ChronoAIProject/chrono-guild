@@ -40,6 +40,9 @@ pub struct Outages {
 	latest: Option<Outage>,
 	/// The length of all outages before the latest.
 	earlier_ms: i64,
+	/// When the last of them ended. None if there was none, or if an older version recorded it.
+	#[serde(default)]
+	earlier_to_ms: Option<i64>,
 }
 
 impl Outage {
@@ -49,15 +52,19 @@ impl Outage {
 }
 
 impl Outages {
-	/// Outages that overlap, or have less than the gap between them, are one.
+	/// Outages that overlap, or have less than the gap between them, are one. A late report can move the start of
+	/// the latest back, but never into what `earlier_ms` counts already.
 	fn add(&mut self, from: i64, to: Option<i64>) {
 		match &mut self.latest {
 			Some(latest) if latest.to_ms.is_none_or(|end| from - end < GAP_MS) => {
-				latest.from_ms = latest.from_ms.min(from);
+				let unknown = (self.earlier_ms > 0).then_some(latest.from_ms);
+				let counted = self.earlier_to_ms.or(unknown).unwrap_or(i64::MIN);
+				latest.from_ms = latest.from_ms.min(from.max(counted));
 				latest.to_ms = latest.to_ms.zip(to).map(|(a, b)| a.max(b));
 			}
 			latest => {
 				self.earlier_ms += latest.as_ref().map_or(0, |ended| ended.length(from));
+				self.earlier_to_ms = latest.as_ref().and_then(|ended| ended.to_ms);
 				let id = random::<8>().iter().map(|byte| format!("{byte:02x}")).collect();
 				*latest = Some(Outage { id, from_ms: from, to_ms: to });
 			}
@@ -208,6 +215,8 @@ pub async fn ask_nyxid(app: Shared) {
 
 #[cfg(test)]
 mod tests {
+	use std::collections::BTreeSet;
+
 	use super::*;
 
 	const S: i64 = 1000;
@@ -286,5 +295,95 @@ mod tests {
 		assert!(!steady(&outages, 120), "NyxID is away");
 		outages.learn(121 * S, answered(0));
 		assert!(steady(&outages, 121));
+	}
+
+	/// MongoDB is away from 100 to 120 and from 161 to 200. Before that, NyxID answered at 90.
+	fn two_outages_of_mongodb() -> Outages {
+		let mut outages = Outages::default();
+		outages.learn(100 * S, answered(10));
+		for now in [120, 128, 136, 144, 152, 161, 200] {
+			outages.learn(now * S, None);
+		}
+		assert_eq!((latest(&outages), total(&outages, 200 * S)), ((161, Some(200)), 59));
+		outages
+	}
+
+	#[test]
+	fn a_late_report_counts_only_what_no_earlier_outage_has() {
+		let mut outages = two_outages_of_mongodb();
+		// A replica that could not write for long says that NyxID has been silent since 95.
+		outages.learn(201 * S, silent(106));
+		assert_eq!((latest(&outages), total(&outages, 201 * S)), ((120, None), 20 + 81));
+		outages.learn(203 * S, answered(0));
+		assert_eq!((latest(&outages), total(&outages, 300 * S)), ((120, Some(203)), 20 + 83));
+		// NyxID has answered since then, so this one is too old to say anything.
+		outages.learn(204 * S, silent(109));
+		assert_eq!((latest(&outages), total(&outages, 300 * S)), ((120, Some(203)), 20 + 83));
+	}
+
+	#[test]
+	fn a_late_report_moves_the_start_back_to_where_the_silence_began() {
+		let mut outages = two_outages_of_mongodb();
+		outages.learn(201 * S, silent(51));
+		assert_eq!((latest(&outages), total(&outages, 201 * S)), ((150, None), 20 + 51));
+	}
+
+	#[test]
+	fn two_replicas_that_see_other_edges_of_one_outage_count_it_once() {
+		// MongoDB is away from 112 to 140. One replica has heard nothing from NyxID since 105, and the other one
+		// does not know that.
+		for order in [[None, silent(36)], [silent(35), None]] {
+			let mut outages = Outages::default();
+			outages.learn(104 * S, answered(1));
+			outages.learn(112 * S, None);
+			for (now, contact) in [140, 141].into_iter().zip(order) {
+				outages.learn(now * S, contact);
+			}
+			assert_eq!((latest(&outages), total(&outages, 141 * S)), ((105, None), 36));
+			outages.learn(143 * S, answered(0));
+			outages.learn(144 * S, silent(39));
+			assert_eq!((latest(&outages), total(&outages, 200 * S)), ((105, Some(143)), 38));
+		}
+	}
+
+	#[test]
+	fn no_moment_counts_twice_whatever_the_replicas_report() {
+		const START: i64 = 1_000;
+		let mut state = 1_u64;
+		let mut below = |end: i64| {
+			state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+			(state >> 33) % end as u64
+		};
+		let mut late = 0;
+		for _ in 0..2_000 {
+			let (mut outages, mut now) = (Outages::default(), START);
+			// Every second that the record ever took for a part of an outage.
+			let mut away = BTreeSet::new();
+			outages.learn(now * S, None);
+			for _ in 0..30 {
+				let (before, last) = (outages.latest.clone(), total(&outages, now * S));
+				now += [1, 1, 2, 9, 15, 30][below(6) as usize];
+				let ago = below(now - START + 1);
+				outages.learn(now * S, [None, answered(ago.min(60)), silent(ago)][below(3) as usize]);
+				if let Some(outage) = &outages.latest {
+					away.extend(outage.from_ms / S..outage.to_ms.map_or(now, |to| to / S));
+					let moved = |old: Outage| old.id == outage.id && old.from_ms > outage.from_ms;
+					late += usize::from(outages.earlier_ms > 0 && before.is_some_and(moved));
+				}
+				let total = total(&outages, now * S);
+				assert_eq!(total, away.len() as i64, "{outages:?} at {now}");
+				assert!((last..=now - START).contains(&total), "{total} after {last} at {now}");
+			}
+		}
+		assert!(late > 200, "only {late} late reports");
+	}
+
+	#[test]
+	fn a_record_of_an_older_version_goes_on_without_counting_twice() {
+		let mut stored = serde_json::to_value(two_outages_of_mongodb()).unwrap();
+		assert_eq!(stored.as_object_mut().unwrap().remove("earlier_to_ms"), Some((120 * S).into()));
+		let mut outages: Outages = serde_json::from_value(stored).unwrap();
+		outages.learn(201 * S, silent(106));
+		assert_eq!((latest(&outages), total(&outages, 201 * S)), ((161, None), 20 + 40));
 	}
 }
