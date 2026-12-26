@@ -50,6 +50,14 @@ fn next_fire(source: &TriggerSource, now: Moment) -> Result<Option<Timestamp>, F
 	Ok(schedule_of(source, now)?.and_then(|schedule| schedule.after(now)).map(Timestamp))
 }
 
+/// Whether the originator may not choose this one any more. Every other error stays one.
+fn refused(checked: Result<(), Fault>) -> Result<bool, Fault> {
+	match checked {
+		Err(Fault::Refused(refusal)) if refusal.code.status() < 429 => Ok(true),
+		checked => checked.map(|()| false),
+	}
+}
+
 /// The same work as if someone had asked for it.
 fn work(template: WorkTemplate, input: Option<Value>) -> CreateWorkItem {
 	CreateWorkItem {
@@ -186,13 +194,16 @@ impl Cx<'_> {
 		if let Some(Assignee::Department(id)) = &wanted.assignee {
 			wanted.department_id = Some(id.clone());
 		}
+		let who = Who::Member(member);
 		let gone = match &wanted.assignee {
-			Some(assignee) => match self.check_assignee(&Who::Member(member), &originator, assignee).await {
-				Err(Fault::Refused(refusal)) if refusal.code.status() < 429 => true,
-				checked => checked.map(|()| false)?,
-			},
+			Some(assignee) => refused(self.check_assignee(&who, &originator, assignee).await)?,
 			None => false,
 		};
+		if let ReviewPolicy::Reviewer { reviewer } = &mut wanted.review
+			&& refused(self.check_party(&who, &originator, &assignee_of(reviewer), "/review/reviewer/id").await)?
+		{
+			*reviewer = Party::Member(self.workspace().workspace.escalation_contact.clone());
+		}
 		let item = self.create(wanted, originator, None, None, None).await?;
 		let id = item.item.id.clone();
 		if gone {

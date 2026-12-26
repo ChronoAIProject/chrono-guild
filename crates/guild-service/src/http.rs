@@ -3,7 +3,7 @@
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	net::{IpAddr, SocketAddr},
-	sync::LazyLock,
+	sync::{LazyLock, atomic::Ordering},
 	time::{Duration, Instant},
 };
 
@@ -39,7 +39,7 @@ use crate::{
 	identity, inbox, invitations,
 	limits::Counts,
 	logs,
-	memberships::{Missing, learn, learn_people},
+	memberships::{Missing, learn, learn_people, silent},
 	messages, meters, org, plan, questions, runtimes, stops,
 	store::{Doc, Key},
 	streams::{self, Opening, Place},
@@ -426,6 +426,7 @@ async fn run(
 		profile,
 		received,
 		counted: Default::default(),
+		asking: Default::default(),
 		request_id,
 		arrived,
 		audit_id: crate::vault::new_id(arrived),
@@ -435,7 +436,13 @@ async fn run(
 		None => LONGEST_REQUEST,
 	};
 	let reply = tokio::time::timeout(longest, boxed(|| perform(app, &call))).await;
-	let reply = reply.unwrap_or(Err(Fault::Unreachable));
+	let reply = reply.unwrap_or_else(|_| {
+		if call.asking.load(Ordering::Relaxed) {
+			tracing::warn!(operation = operation.id, call.request_id, "NyxID did not answer in time");
+			return Err(Missing::Silent.into());
+		}
+		Err(Fault::Unreachable)
+	});
 	if matches!(reply, Err(Fault::Unreachable)) {
 		tracing::warn!(operation = operation.id, call.request_id, "the database does not answer");
 		return Err(no_database());
@@ -467,6 +474,14 @@ impl Opened {
 			headers.insert(HeaderName::from_static("stream-id"), id);
 		}
 	}
+}
+
+/// Waits for an answer of NyxID, and lets the request know what it waits for.
+async fn asking<T>(call: &Call, question: impl Future<Output = T>) -> T {
+	call.asking.store(true, Ordering::Relaxed);
+	let said = question.await;
+	call.asking.store(false, Ordering::Relaxed);
+	said
 }
 
 async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
@@ -501,6 +516,9 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 	let mut turn = None;
 	// A claim looks at other work too, and never waits for NyxID because of that.
 	let mut asks = operation.id != "claimWorkItem";
+	// Each question is about all that the rounds so far missed. A slow answer would otherwise come when the one
+	// before it is too old. The request can do without what it only wishes to know.
+	let (mut needs, mut wishes) = (BTreeSet::new(), BTreeSet::new());
 	loop {
 		// A heartbeat seldom writes the workspace, so it queues there only if it lost with that.
 		let queues = operation.method != Method::Get
@@ -528,15 +546,21 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 			Err(Fault::Membership(checks)) if Instant::now() < gives_up => {
 				// Others in this workspace go on meanwhile.
 				turn = None;
-				learn(app, Some(call), &checks).await?;
+				needs.extend(checks);
+				asking(call, learn(app, Some(call), &needs)).await?;
 			}
 			Err(Fault::Wish(checks)) => {
 				turn = None;
-				asks = Instant::now() < gives_up && learn(app, Some(call), &checks).await.is_ok();
+				wishes.extend(checks);
+				let all = needs.union(&wishes).cloned().collect();
+				let question = tokio::time::timeout_at(gives_up.into(), learn(app, Some(call), &all));
+				asks = !silent(app) && asking(call, question).await.is_ok_and(|said| said.is_ok());
 			}
-			Err(Fault::People(people)) if Instant::now() < gives_up => learn_people(app, &people).await?,
+			Err(Fault::People(people)) if Instant::now() < gives_up => {
+				asking(call, learn_people(app, &people)).await?;
+			}
 			Err(Fault::Name) if call.asked_name.get().is_none() => {
-				let _ = call.asked_name.set(app.identity.name(&call.headers).await);
+				let _ = call.asked_name.set(asking(call, app.identity.name(&call.headers)).await);
 			}
 			Err(Fault::Membership(_) | Fault::People(_) | Fault::Name) => return Err(Missing::Silent.into()),
 			Err(Fault::Conflict) => return Err(unavailable("Too many changes happened at once. Try again.")),

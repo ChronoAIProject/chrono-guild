@@ -50,6 +50,19 @@ struct Setup {
 impl Setup {
 	/// Ann is an admin, Bob a member and Vic a viewer. Eve is not in the organization.
 	async fn new(replicas: usize) -> Outcome<Self> {
+		Self::with(replicas, vec![]).await
+	}
+
+	/// Valkey is gone. So nobody but the replica itself remembers what NyxID said, and only for 2 seconds.
+	async fn without_valkey() -> Outcome<Self> {
+		let line = Line::to(valkey_port()).await?;
+		let url = format!("rediss://localhost:{}", line.port);
+		let setup = Self::with(1, vec![("GUILD_VALKEY_URL", url)]).await?;
+		line.set(false);
+		Ok(setup)
+	}
+
+	async fn with(replicas: usize, more: Vec<(&'static str, String)>) -> Outcome<Self> {
 		let nyxid = NyxId::start().await?;
 		nyxid.allow_roles(true);
 		for (who, role) in [("ann", "admin"), ("bob", "member"), ("vic", "viewer")] {
@@ -58,6 +71,7 @@ impl Setup {
 		let mut guild = Guild::serve(&nyxid).await?;
 		guild.settings.push(("GUILD_NYXID_SERVICE_ACCOUNTS", "robot,directory".into()));
 		guild.settings.push(("GUILD_NYXID_DIRECTORY_ACCOUNTS", "directory".into()));
+		guild.settings.extend(more);
 		for _ in 0..replicas {
 			guild.add().await?;
 		}
@@ -792,11 +806,15 @@ async fn an_agent_needs_an_owner_who_may_work() -> Outcome {
 
 impl Setup {
 	/// The worker of this run is gone, and its time is over now.
-	async fn loses(&self, run: &Held) -> Outcome {
+	async fn ends(&self, run: &Held) -> Outcome {
 		let past = jiff::Timestamp::now() - Duration::from_secs(1);
 		let key = format!("{}/{}", self.workspace.id, run.run_id);
 		let over = |doc: &mut serde_json::Value| doc["run"]["lease_expires_at"] = past.to_string().into();
-		self.guild.edit_due(("runs", "i.lease"), &key, past, over).await?;
+		self.guild.edit_due(("runs", "i.lease"), &key, past, over).await
+	}
+
+	async fn loses(&self, run: &Held) -> Outcome {
+		self.ends(run).await?;
 		until("the run has ended", 40, async || {
 			let runs = self.guild.all("runs").await?;
 			let stored = runs.into_iter().find(|doc| doc["run"]["id"] == run.run_id.as_str()).ok_or("no such run")?;
@@ -931,6 +949,198 @@ async fn a_slow_nyxid_holds_up_no_lease_that_does_not_need_it() -> Outcome {
 	let last = all.values().max().ok_or("none ended")?;
 	assert!(*last < answer * 3, "one after the other: {all:?}");
 	assert_eq!(setup.nyxid.checks()[asked..], [5], "one question for the five owners");
+	setup.nyxid.slow_organizations(Duration::ZERO);
+	setup.clean().await
+}
+
+/// The question about Pat's run fails when the run is gone already. The next one that needs NyxID is Bob's, much later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_question_counts_only_for_what_it_was_about() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	let ann = setup.person("ann");
+	let (robot, runtime, _) = setup.robot().await?;
+	let mut runs = vec![];
+	for name in ["pat", "bob"] {
+		setup.nyxid.set_role(ORG, name, Some("member"));
+		setup.person(name).get_workspace(id).await?;
+		let agent = robot.put_agent(id, &runtime.id, name, &agent_of(name)).await?.id;
+		let item = ann.create_work_item(id, &task(Some(Assignee::Agent(agent.clone()))), &random()).await?.id;
+		let run = robot.as_agent(&agent).claim_work_item(id, &item, &claim(None), &random()).await?;
+		runs.push((item, Held::from(&run)));
+	}
+	let [(pats, first), (bobs, second)] = <[_; 2]>::try_from(runs).map_err(|_| "one for each")?;
+	setup.change("pat", Some("member")).await?;
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	ann.get_workspace(id).await?;
+	setup.nyxid.silence_organizations(true);
+	setup.nyxid.slow_organizations(Duration::from_secs(4));
+	let asked = setup.nyxid.checks().len();
+	setup.ends(&first).await?;
+	until("Guild asks", 10, async || Ok((setup.nyxid.checks().len() > asked).then_some(()))).await?;
+	let canceled = Close { outcome: CloseAs::Canceled, reason: String::new() };
+	ann.close_work_item(id, &pats, &canceled, &random()).await?;
+	tokio::time::sleep(Duration::from_secs(5)).await;
+	setup.nyxid.silence_organizations(false);
+	setup.nyxid.slow_organizations(Duration::ZERO);
+
+	setup.change("bob", Some("viewer")).await?;
+	setup.nyxid.set_role(ORG, "new", Some("member"));
+	let new = setup.person("new");
+	until("Guild hears that NyxID answers again", 30, async || Ok(new.get_workspace(id).await.ok())).await?;
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	setup.loses(&second).await?;
+	let attempts = ann.get_work_item(id, bobs.as_str()).await?.attempts;
+	assert_eq!(attempts, 0, "nobody asked whether he may work here");
+	setup.clean().await
+}
+
+/// A result that the leader of a department reviews, and who has to review it.
+struct Reviewed {
+	robot: Client,
+	/// Ann's own agent does the work.
+	worker: AgentId,
+	/// Bob's agent leads the department.
+	leader: AgentId,
+	department: DepartmentId,
+	runtime: RuntimeId,
+}
+
+impl Reviewed {
+	async fn new(setup: &Setup) -> Outcome<Self> {
+		let (id, ann) = (&setup.workspace.id, setup.person("ann"));
+		setup.person("bob").get_workspace(id).await?;
+		let (robot, runtime, leader) = setup.robot().await?;
+		let worker = robot.put_agent(id, &runtime.id, "hers", &agent_of("ann")).await?.id;
+		let to = |agent: &AgentId| json!({ "type": "agent", "id": agent });
+		let crew = json!({ "name": "Crew", "leader": to(&leader.id), "members": [to(&worker)], "routing": "leader" });
+		let department = ann.create_department(id, &serde_json::from_value(crew)?, &random()).await?.id;
+		Ok(Self { robot, worker, leader: leader.id, department, runtime: runtime.id })
+	}
+
+	async fn start(&self, setup: &Setup, worker: &AgentId) -> Outcome<Held> {
+		let wanted = CreateWorkItem {
+			review: ReviewPolicy::Leader,
+			department_id: Some(self.department.clone()),
+			..task(Some(Assignee::Agent(worker.clone())))
+		};
+		let (id, ann) = (&setup.workspace.id, setup.person("ann"));
+		let item = ann.create_work_item(id, &wanted, &random()).await?.id;
+		Ok(Held::from(&self.robot.as_agent(worker).claim_work_item(id, &item, &claim(None), &random()).await?))
+	}
+
+	async fn submit(&self, worker: &AgentId, run: &Held) -> Result<WorkItem, guild_client::Error> {
+		let done = json!({ "result": { "summary": "Done" } });
+		let done: Submit = serde_json::from_value(done).expect("a result needs only this");
+		self.robot.as_agent(worker).submit_run(run, &done, &random()).await
+	}
+}
+
+/// Guild learns only from the first answer whom it has to ask about next. Each answer takes longer than the one
+/// before it counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_answer_leaves_the_ones_before_it_in_force() -> Outcome {
+	let setup = Setup::without_valkey().await?;
+	let (id, ann) = (&setup.workspace.id, setup.person("ann"));
+	let reviewed = Reviewed::new(&setup).await?;
+	let run = reviewed.start(&setup, &reviewed.worker).await?;
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	setup.nyxid.slow_organizations(Duration::from_secs(3));
+	let asked = setup.nyxid.checks().len();
+	let done = reviewed.submit(&reviewed.worker, &run).await?;
+	assert_eq!(done.status, Status::InReview);
+	assert_eq!(setup.nyxid.checks()[asked..], [1, 2]);
+	let about = AskQuery { work_item_id: Some(done.id), ..Default::default() };
+	let review = ann.list_asks(id, &about).await?.items.pop().ok_or("nobody reviews")?;
+	assert_eq!(review.to, Party::Agent(reviewed.leader.clone()));
+
+	// Now a third answer is missing, and it would come too late. The request can do without that one.
+	setup.nyxid.slow_organizations(Duration::ZERO);
+	setup.nyxid.set_role(ORG, "dan", Some("member"));
+	setup.person("dan").get_workspace(id).await?;
+	let dans = reviewed.robot.put_agent(id, &reviewed.runtime, "dan", &agent_of("dan")).await?;
+	let appoint =
+		UpdateWorkspace { coordinator: Some(Some(dans.id.clone())), coordinator_reads_all: true, ..Default::default() };
+	ann.update_workspace(id, ann.get_workspace(id).await?.revision, &appoint, &random()).await?;
+	let run = reviewed.start(&setup, &reviewed.worker).await?;
+	setup.nyxid.set_role(ORG, "bob", Some("viewer"));
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	setup.nyxid.slow_organizations(Duration::from_millis(4300));
+	assert_eq!(reviewed.submit(&reviewed.worker, &run).await?.status, Status::InReview);
+	setup.nyxid.slow_organizations(Duration::ZERO);
+	setup.clean().await
+}
+
+/// This one needs three answers, one after the other, and cannot do without any of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_waited_too_long_for_nyxid_reads_that_it_was_nyxid() -> Outcome {
+	let setup = Setup::without_valkey().await?;
+	let (id, ann) = (&setup.workspace.id, setup.person("ann"));
+	let (robot, runtime, his) = setup.robot().await?;
+	setup.nyxid.set_role(ORG, "dan", Some("member"));
+	setup.person("dan").get_workspace(id).await?;
+	let dans = robot.put_agent(id, &runtime.id, "dan", &agent_of("dan")).await?.id;
+	let review = ReviewPolicy::Reviewer { reviewer: Party::Agent(dans) };
+	let wanted = CreateWorkItem { review, ..task(Some(Assignee::Agent(his.id))) };
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	setup.nyxid.slow_organizations(Duration::from_millis(2500));
+	let asked = setup.nyxid.checks().len();
+	ann.create_work_item(id, &wanted, &random()).await?;
+	assert_eq!(setup.nyxid.checks()[asked..], [1, 2, 3]);
+	setup.nyxid.slow_organizations(Duration::from_millis(4300));
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	assert_eq!(code(ann.create_work_item(id, &wanted, &random()).await), Some(ErrorCode::IdentityUnavailable));
+	setup.nyxid.slow_organizations(Duration::ZERO);
+	setup.clean().await
+}
+
+/// Dan's role goes down while Guild asks about somebody else for the same request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_that_changes_during_a_question_counts_after_it() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	let reviewed = Reviewed::new(&setup).await?;
+	setup.nyxid.set_role(ORG, "dan", Some("member"));
+	let dan = setup.person("dan");
+	dan.get_workspace(id).await?;
+	let dans = reviewed.robot.put_agent(id, &reviewed.runtime, "dan", &agent_of("dan")).await?.id;
+	let run = reviewed.start(&setup, &dans).await?;
+	setup.change("bob", Some("member")).await?;
+	dan.get_workspace(id).await?;
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	setup.nyxid.slow_organizations(Duration::from_secs(4));
+	let asked = setup.nyxid.checks().len();
+	let change = async {
+		until("Guild asks", 10, async || Ok((setup.nyxid.checks().len() > asked).then_some(()))).await?;
+		setup.nyxid.slow_organizations(Duration::ZERO);
+		setup.change("dan", Some("viewer")).await
+	};
+	let (done, changed) = tokio::join!(reviewed.submit(&dans, &run), change);
+	changed?;
+	assert_eq!(code(done), Some(ErrorCode::Forbidden), "his old role counted once more");
+	setup.clean().await
+}
+
+/// Guild waits for the first answer, and then knows that NyxID says nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_can_do_without_nyxid_does_not_wait_while_it_is_silent() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, ann) = (&setup.workspace.id, setup.person("ann"));
+	let reviewed = Reviewed::new(&setup).await?;
+	setup.change("bob", Some("member")).await?;
+	ann.get_workspace(id).await?;
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	setup.nyxid.slow_organizations(Duration::from_secs(30));
+	assert_eq!(code(setup.person("new").get_workspace(id).await), Some(ErrorCode::IdentityUnavailable));
+	let department = Some(reviewed.department.clone());
+	let led = task(Some(Assignee::Department(reviewed.department.clone())));
+	let led = CreateWorkItem { department_id: department, ..led };
+	let since = Instant::now();
+	let made = ann.create_work_item(id, &led, &random()).await?;
+	assert!(since.elapsed() < Duration::from_secs(3), "it waited for {:?}", since.elapsed());
+	let about = AskQuery { work_item_id: Some(made.id), ..Default::default() };
+	let chooses = ann.list_asks(id, &about).await?.items.pop().ok_or("nobody chooses")?;
+	assert_eq!(chooses.to, Party::Agent(reviewed.leader.clone()), "the role that Guild stores counts");
 	setup.nyxid.slow_organizations(Duration::ZERO);
 	setup.clean().await
 }

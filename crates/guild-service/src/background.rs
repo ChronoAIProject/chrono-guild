@@ -35,7 +35,7 @@ use crate::{
 	docs::*,
 	due::{AHEAD_MS, Timed},
 	fault::Fault,
-	memberships::{Check, Rounds, learn},
+	memberships::{Check, Rounds, learn, silent},
 	meters::MeterDoc,
 	org::next,
 	store::{Doc, Query},
@@ -274,6 +274,8 @@ async fn work_due(app: &Shared, sender: &Sender, timed: Timed, held: &mut Held) 
 		// Another replica may have done some of them meanwhile.
 		let due: BTreeSet<&str> = found.iter().map(|(key, _)| &**key).collect();
 		held.needs.retain(|key, _| due.contains(&**key));
+		// What was asked for is gone, so the next one that needs NyxID asks for itself.
+		held.unanswered &= !held.needs.is_empty();
 	}
 	if found.is_empty() {
 		return Ok(());
@@ -287,8 +289,7 @@ async fn work_due(app: &Shared, sender: &Sender, timed: Timed, held: &mut Held) 
 	tracing::debug!(step = timed.name(), count = found.len(), "this is due");
 	held.locked.retain(|_, at| at.elapsed() < AFTER_LOCK);
 	// Only a schedule cannot do without the answer, so it asks again also while NyxID is silent.
-	let silent = app.identity.memberships().is_some_and(|memberships| memberships.silent_since().is_some());
-	let asks = !std::mem::take(&mut held.unanswered) && (timed == Timed::Schedule || !silent);
+	let asks = !std::mem::take(&mut held.unanswered) && (timed == Timed::Schedule || !silent(app));
 	// One that cannot be done must not keep the others.
 	for (key, _) in found {
 		if held.waits(&key) {

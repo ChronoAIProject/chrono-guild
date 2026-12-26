@@ -5,9 +5,9 @@ mod support;
 use std::collections::BTreeSet;
 
 use guild_client::{
-	Client, Error,
+	Client, Error, Held,
 	contract::{
-		ask::StopReason,
+		ask::*,
 		common::*,
 		error::{ErrorCode, Problem},
 		event::EventBody,
@@ -468,6 +468,57 @@ async fn a_trigger_has_only_the_rights_of_its_originator() -> Outcome {
 	// No replica hears of this change, and each looks every 5 seconds.
 	tokio::time::sleep(std::time::Duration::from_secs(6)).await;
 	assert_eq!(firings(&office, &plain.id).await?, []);
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+/// Alice's agent reviews what Bob's trigger creates, until its `access` leaves him out.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reviewer_of_a_trigger_follows_the_rule_of_its_assignee() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let (id, alice, bob) = (&office.workspace.id, &office.person, person(&guild, "bob"));
+	let him = alice.put_member(id, "bob", &role(Role::Member)).await?.id;
+	let put = async |access: &str| -> Outcome {
+		let owner = json!({ "type": "person", "id": "alice" });
+		let agent = json!({ "name": "reviewer", "access": access, "owner": owner });
+		office.runtime.put_agent(id, &office.runtime_id, "w0", &serde_json::from_value(agent)?).await?;
+		Ok(())
+	};
+	put("workspace").await?;
+	let agent = Party::Agent(office.agents[0].id.clone());
+	let wanted = WorkTemplate {
+		assignee: Some(Assignee::Member(him)),
+		review: ReviewPolicy::Reviewer { reviewer: agent.clone() },
+		..template(&office)
+	};
+	let made = CreateTrigger { template: wanted.clone(), ..hook(&office) };
+	let made = bob.create_trigger(id, &made, &random()).await?;
+	let (trigger, secret) = (made.trigger, made.signing_secret.ok_or("no secret")?.secret);
+	let reviewer = async |message_id: &str| -> Outcome<Party> {
+		let fired = send(&guild, message(&trigger.id, &secret, message_id)).await?;
+		let item = fired.map_err(|refused| format!("{refused:?}"))?.work_item_id.ok_or("no work")?;
+		let run = Held::from(&bob.claim_work_item(id, &item, &claim(None), &random()).await?);
+		let done: Submit = serde_json::from_value(json!({ "result": { "summary": "Done" } }))?;
+		let done = bob.submit_run(&run, &done, &random()).await?;
+		let about = AskQuery { work_item_id: Some(item), ..Default::default() };
+		let ask = alice.list_asks(id, &about).await?.items.pop().ok_or("nobody reviews")?;
+		assert_eq!(done.review, ReviewPolicy::Reviewer { reviewer: ask.to.clone() });
+		Ok(ask.to)
+	};
+	assert_eq!(reviewer("one").await?, agent);
+
+	put("owner").await?;
+	let contact = alice.get_workspace(id).await?.escalation_contact;
+	assert_eq!(reviewer("two").await?, Party::Member(contact));
+	let other = WorkTemplate { goal: "Say what is old".into(), ..wanted.clone() };
+	let other = UpdateTrigger { template: Some(other), ..change() };
+	let now = alice.get_trigger(id, &trigger.id).await?.revision;
+	assert_eq!(code(bob.update_trigger(id, &trigger.id, now, &other, &random()).await), Some(ErrorCode::Forbidden));
+	let form = UpdateTrigger { name: Some("Weekly".into()), template: Some(wanted), ..change() };
+	assert_eq!(bob.update_trigger(id, &trigger.id, now, &form, &random()).await?.name, "Weekly");
+	put("workspace").await?;
+	assert_eq!(reviewer("three").await?, agent);
 	check_records(&guild).await?;
 	guild.clean().await
 }

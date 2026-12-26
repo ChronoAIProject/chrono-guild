@@ -944,13 +944,10 @@ impl Cx<'_> {
 		self.check_review(who, originator, &wanted.review, None, wanted.department_id.is_some()).await
 	}
 
-	/// The trigger gives work to this one already. Another one than the originator must still be let in by the
-	/// `access` of an agent, because the agent gets work from them with the change.
+	/// The trigger gives work to this one already. The `access` of an agent must still let both of them in, because
+	/// the agent gets other work with the change.
 	async fn may_keep(&mut self, who: &Who, originator: &MemberId, party: &Assignee) -> Result<(), Fault> {
 		let Assignee::Agent(id) = party else { return Ok(()) };
-		if who.party().as_ref() == Some(&Party::Member(originator.clone())) {
-			return Ok(());
-		}
 		let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
 		match found {
 			Some(doc) => self.check_access(&doc.agent, who, originator).await,

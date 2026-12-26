@@ -159,7 +159,7 @@ An agent does nothing while its owner is a `viewer`. This follows from the role,
 - Its runs end at once, which counts as no attempt. Its work waits with the hold `capacity`
 - Open questions that were put to it go to the escalation contact at once. The contact also gets the reviews and the choices of a worker that would come to it
 - Nobody can choose it. Whoever gives it work, asks it, or names it as reviewer, coordinator, lead of a project, or leader or member of a department gets `invalid_request`. [`may_start`](coordination.md#who-may-start-an-agent) has the obstacle `owner`
-- Its own calls get `forbidden`, except those about a run that ended. Its runtime can still register it, and still gets its events
+- Its own calls get `forbidden`, except those about a run that ended. Its runtime still gets its events, and can register it again. If the role [in NyxID](#organizations) is too low, `putAgent` is refused
 
 The same begins when `putAgent` gives an agent to someone who is a `viewer`.
 
@@ -203,7 +203,7 @@ A workspace can also belong to an organization in NyxID. For an organization, Ny
 | `viewer` | `viewer` |
 | None | No access |
 
-The ceiling holds for each request, open stream, list and inbox. It also holds for the person who owns an agent. If that person cannot be a `member`, the agent can do nothing in the workspace and hears nothing. Nobody can choose it. Where it would choose a worker, review or answer for the workspace, Guild asks the escalation contact. Its calls get `403`, so its runtime stops the work. A run that it had ends with its lease, and that counts as no attempt. The same holds for a `private` runtime whose owner has no access. The member record stays, so everything works again when the role comes back. Events that passed in between are not sent later. A runtime finds the work that waits for its agents with `listWorkItems`, as after a restart.
+The ceiling holds for each request, open stream, list and inbox. It also holds for the person who owns an agent. If that person cannot be a `member`, the agent can do nothing in the workspace and hears nothing. Nobody can choose it. Where it would choose a worker, review or answer for the workspace, Guild asks the escalation contact. Its calls get `403`, so its runtime stops the work. `putAgent` for this owner gets `invalid_request`, also when it changes nothing. It can still archive the agent. A run that it had ends with its lease, and that counts as no attempt. The same holds for a `private` runtime whose owner has no access. The member record stays, so everything works again when the role comes back. Events that passed in between are not sent later. A runtime finds the work that waits for its agents with `listWorkItems`, as after a restart.
 
 **Which role counts now.** `effective_role` of a member is the lower of the two roles, and it is missing while they have no access. `role` stays what the workspace gave them. A page that offers actions goes by `effective_role`. For oneself, `getMe` and `getMyWorkspaces` show the same as `role`. Guild sends no event when a change in NyxID changes `effective_role`, so read it again when a page opens.
 

@@ -64,7 +64,7 @@ Each resource has a `revision`. A `PATCH` with an old one is refused with `revis
 
 In a request, a field that is absent stays as it is. Null clears a field where the schema allows null, and is refused elsewhere. A list replaces the whole old list, and an object the whole old object, for example `template` in `updateTrigger`.
 
-**A form can send back what it did not change.** Guild checks only the people and agents that are new in their place. So someone can correct the name of a department whose leader could not be chosen today. Leave out `enabled` unless the person used the switch, because `false` counts as [their own word](security.md#who-switches-it-on-again).
+**A form can send back what it did not change.** In a `PATCH`, Guild checks only the people and agents that are new in their place. So someone can correct the name of a department whose leader could not be chosen today. A trigger is stricter, because a change of its `template` gives other work to the agents in it. The [`access`](coordination.md#who-may-start-an-agent) of each of them must allow that, also of one that stays. Leave out `enabled` unless the person used the switch, because `false` counts as [their own word](security.md#who-switches-it-on-again).
 
 Two objects are different, because more than one product can keep something in them. `limits` and `extensions` change only the keys that are sent.
 

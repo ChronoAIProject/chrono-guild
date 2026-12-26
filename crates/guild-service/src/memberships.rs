@@ -223,13 +223,14 @@ impl Memberships {
 
 	/// Finds out what these checks need. `fresh` asks NyxID now, whatever is remembered.
 	pub async fn learn(&self, checks: &BTreeSet<Check>, fresh: bool) -> Result<(), Missing> {
+		let begun = Instant::now();
 		let looks = checks.iter().map(async |check| (check, self.look(check).await));
 		let mut places: BTreeMap<&Check, Place> = BTreeMap::new();
 		let mut found = Vec::new();
 		let mut open = BTreeSet::new();
 		for (check, looked) in futures_util::future::join_all(looks).await {
 			match looked {
-				Some((_, Some(held))) if !fresh => found.push((check.clone(), held, None)),
+				Some((_, Some(held))) if !fresh => found.push((check.clone(), held)),
 				Some((place, _)) => {
 					places.insert(check, place);
 					open.insert(check.clone());
@@ -237,20 +238,24 @@ impl Memberships {
 				None => drop(open.insert(check.clone())),
 			}
 		}
+		let asked = Instant::now();
+		let mut said = Said::new();
 		if !open.is_empty() {
-			let asked = Instant::now();
-			let mut said = self.asker.ask(&open).await?;
+			said = self.asker.ask(&open).await?;
 			let cleared = self.remember(&places, &said).await;
 			if !cleared.is_empty() {
 				// These were cleared during the question, so the answer may be from before that.
 				said.extend(self.asker.ask(&cleared).await?);
 			}
-			found.extend(said.into_iter().map(|(check, held)| (check, held, Some(asked))));
 		}
 		let mut carried = self.carried.lock().expect("no holder panics");
 		carried.retain(|_, known| known.learned.elapsed() < CARRIED);
+		for (check, held) in found {
+			// It can be cleared since then, so the time of the question does not make it newer.
+			carried.entry(check).or_insert(Known { held, asked: None, learned: begun });
+		}
 		let learned = Instant::now();
-		carried.extend(found.into_iter().map(|(check, held, asked)| (check, Known { held, asked, learned })));
+		carried.extend(said.into_iter().map(|(check, held)| (check, Known { held, asked: Some(asked), learned })));
 		Ok(())
 	}
 
@@ -490,6 +495,11 @@ impl Rounds {
 		}
 		learn(app, call, checks).await
 	}
+}
+
+/// Whether NyxID is known to say nothing at present. Whoever can do without its answer does not wait for it then.
+pub fn silent(app: &Shared) -> bool {
+	app.identity.memberships().is_some_and(|memberships| memberships.silent_since().is_some())
 }
 
 pub async fn learn(app: &Shared, call: Option<&Call>, checks: &BTreeSet<Check>) -> Result<(), Fault> {

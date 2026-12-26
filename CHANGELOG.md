@@ -57,7 +57,7 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 - **A refusal leaves out a long value.** `detail` and `errors` name the field and the rule as before
 - **An escalation contact who gets a role below `member` is replaced**, by the admin who did it or else by an owner. Open questions that were put to them go along
 - **A question that only its asker could still answer is canceled**, also if it is about a work item. It went back to them before. So if one person is alone in a workspace, a question that their agent does not answer or passes on ends with `ask.canceled`, and `pass_reason` says why it was passed on. Work that is paused for it goes on
-- **A form can send back what it did not change.** Guild checks [only the people and agents that are new](spec/http.md#change-without-overwriting) in their place
+- **A form can send back what it did not change.** In a `PATCH`, Guild checks [only the people and agents that are new](spec/http.md#change-without-overwriting) in their place
 - **Whoever lowered their own role** and repeats the same `putMember` gets the same answer again
 - **A run that ends with its lease** is no attempt if NyxID says that the agent's owner may not work in the organization any more
 - **The audit log names `deleted` for a trigger** only if the request removed it
@@ -65,6 +65,7 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 
 **Clearer rules**
 
+- A trigger's reviewer [follows the same rule as its assignee](spec/coordination.md#schedules)
 - `organization_access` is always there for a workspace of an organization
 - In a workspace of an organization, [the role in NyxID](spec/security.md#organizations) also decides who can be named as the leader or a member of a department, or as the lead of a project
 - After `invalid_request` for a result, the run is still active. [Correct the result and send it again](spec/workers.md#finish) with a new key before the lease ends

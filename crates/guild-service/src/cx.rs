@@ -115,6 +115,8 @@ pub struct Call {
 	pub received: Instant,
 	/// Whether a limit counted it that the operation itself applies.
 	pub counted: std::sync::atomic::AtomicBool,
+	/// Whether it waits for NyxID at this moment.
+	pub asking: std::sync::atomic::AtomicBool,
 	pub request_id: String,
 	/// In whole milliseconds, like an id.
 	pub arrived: jiff::Timestamp,
