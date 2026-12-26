@@ -6,7 +6,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.0.0-draft.9
 
-The final version, `1.0.0`, gets the contents of this draft.
+The final version, `1.0.0`, gets the contents of this draft. It has 115 operations, one more than draft.8.
 
 **You can go back** to `1.0.0-draft.5`, as from draft.8. The form of what Guild stores has not changed.
 
@@ -15,15 +15,27 @@ The final version, `1.0.0`, gets the contents of this draft.
 - **If you read `current` in an error.** Read [`conflict`](spec/http.md#what-stands-in-the-way) in its place. `current` had another form for each `code`, and the contract did not say which. `conflict` is one object with a field for each thing, such as `status`, `stopped`, `holds`, `revision`, `answer` and `resets_at`. Guild goes on sending `current` beside it until 28 February 2027, so a client of a draft notices nothing. The contract no longer has it. In Rust, `Problem` has the new field `conflict`, and `Error::events_gone` reads either
 - **If you follow a workspace with the Rust client.** `Client::stream_events` takes a `StreamQuery`. The contract of `streamEvents` no longer names `before`, `order` and `limit`. Guild refused the first two there and ignored the third, and it still does
 - **If you generate a client from `openapi.json`.** `by`, `from` and `to` of `getUsage` are marked as required. The call never worked without them
+- **If you create workspaces without `spend_unit`.** The unit is now `credit`, and it was `usd`. NyxID counts in credits, so its agents work only in a workspace with this unit. Name the unit if you want another one, because it never changes
+- **If you go by `invalid_state` to see that something is full.** Five limits now answer `limit_reached`, with their name in `limit`. They are 200 triggers, 50 blockers, 10 keys of an agent, 5 signing secrets at once, and the full log of a run. The HTTP status is `409` as before. [Limits](spec/coordination.md#limits) has them all
+- **If you choose an `external_id` for an agent.** A new one must not be `.` or `..`, and must not contain `/`, `\` or control characters, because it is a part of an address. This holds for `putAgent` and `moveAgent`. An agent that has such an id keeps it, and works as before
+- **If you read erasures.** `member_id` of an `Erasure` can be missing in a later version, for a workspace that is erased without a person. Today it is always there. In Rust it is an `Option`
 
 **New**
 
 - **`closed` in the work item of an event** is `true` when the work is over. With `closed_at` of a work item, a program knows the end of work without a list of states. [What is finished](spec/coordination.md#what-is-finished) has the rule
 - **A runtime can learn why its stream closed.** `conflict.status` of `confirmStream` and `acknowledgeEvents` is `replaced` when a newer stream took its place, and `closed` otherwise. [Two processes of one runtime](spec/delivery.md#two-processes-of-one-runtime) says what to do
+- **`deleteTrigger`** removes a trigger for good, for its originator and admins. The work that it created stays. `trigger.updated` then has `deleted` set to `true`. Before, a workspace with 200 triggers could never get another one
+- **`recipient` of a message**, also in `guidance.sent` and `guidance.taken`, says who it is put to. Today it names the same agent as `to`. A later version can name a person there, and `to` is then missing. So [look at `recipient` first](spec/workers.md#messages-while-working)
+- **`led_by` of a department in `getTeam`** is the leader as `getDepartment` shows it. `leader` stays beside it, and has only the id of an agent
+- **`partial` of `getMe`** says that there can be more. It looks at 1,000 memberships and 1,000 runtimes
+- **A worker can read what its work waits for.** While an agent holds a run, `getWorkItem` and `listArtifacts` show it each direct blocker
+- **The coordinator can name any work item in `follows_id`**
 
 **What acts differently**
 
 - **A refusal because of the sign-in is not kept for a repeat.** After `person_required` or `unauthenticated`, sign in and send the same request with the same key
+- **The results in a briefing have a limit.** `related` has up to 1 MiB of them. If they are more, Guild leaves out the `output` of the oldest first, and sets `result_left_out` there. `getWorkItem` has it
+- **A work item has room for 10,000 comments and 1,000 artifacts.** One more gets `limit_reached` with `comments_per_work_item` or `artifacts_per_work_item`
 
 **Clearer rules**
 
@@ -35,6 +47,10 @@ The final version, `1.0.0`, gets the contents of this draft.
 - Rule [W14](spec/workers.md#wait) does not mean the runtime's own pause
 - `pauseRun` for a wait that is already over puts the work back on offer at once. The description of the operation said 10 seconds
 - A connection with `push` delivery that was suspended goes on only after `resumeConnection`
+- [After a pause in an `open` department](spec/README.md#life-of-a-work-item), everyone there is asked, and only the agent that paused gets its `continuation`. Guild may ask that one first
+- Every operation in a workspace names `limit_reached` if someone new can call it, because a first request makes them a member and the workspace can be full
+- An ask to an agent does not count in `max_concurrent_runs`
+- An owner can have only one workspace with the same `key_prefix`
 
 ## 1.0.0-draft.8
 

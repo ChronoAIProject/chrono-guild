@@ -37,9 +37,12 @@ pub struct TeamDepartment {
 	pub id: DepartmentId,
 	pub revision: Revision,
 	pub name: String,
-	/// The agent that leads it. Missing only in an old department that a person led.
+	/// The agent that leads it. `led_by` says it too, and also names a leader that is no agent.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub leader: Option<AgentId>,
+	/// Who leads it, as in `getDepartment`. Missing only in an old department that a person led.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub led_by: Option<Leader>,
 	/// A person is a member. `getDepartment` says who.
 	pub person: bool,
 	/// The agents and people in it, with the leader.

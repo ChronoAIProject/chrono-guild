@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use guild_client::{
 	Error, Held,
-	contract::{ask::StopReason, common::*, error::ErrorCode, operation::*, org::*, runtime::*, work::*},
+	contract::{
+		ask::StopReason, common::*, error::ErrorCode, lifecycle::Status, operation::*, org::*, runtime::*, work::*,
+	},
 };
 use mongodb::bson::{Document, doc};
 use serde_json::{Value, json};
@@ -102,8 +104,7 @@ async fn a_change_has_the_limits_of_a_new_one() -> Outcome {
 		person.put_blocker(id, &item.id, &blocker.id).await?;
 	}
 	let blocker = office.assign(0).await?;
-	let refused = code(person.put_blocker(id, &item.id, &blocker.id).await);
-	assert!(refused.is_some(), "a work item has more than 50 blockers");
+	full(person.put_blocker(id, &item.id, &blocker.id).await, StopReason::BlockersPerWorkItem);
 	guild.clean().await
 }
 
@@ -117,7 +118,7 @@ async fn only_so_many_secrets_count_at_once() -> Outcome {
 	for _ in 0..4 {
 		rotate(None).await?;
 	}
-	assert_eq!(code(rotate(None).await), Some(ErrorCode::InvalidState));
+	full(rotate(None).await, StopReason::SigningSecrets);
 	rotate(Some(0)).await?;
 	rotate(None).await?;
 	guild.clean().await
@@ -274,6 +275,49 @@ async fn a_body_has_to_arrive_in_time() -> Outcome {
 	guild.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_briefing_shows_every_summary_before_any_output() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 2, 50).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let whole = person.create_work_item(id, &CreateWorkItem { start: false, ..office.task(0) }, &random()).await?;
+	let mut blockers = vec![];
+	for n in 0..18 {
+		// Someone else does it, so the worker of the whole can read it for one reason only.
+		let item = office.assign(1).await?;
+		let held = Held::from(&office.worker(1).claim_work_item(id, &item.id, &claim(None), &random()).await?);
+		let result = Submission { summary: format!("Part {n}"), output: Some(of_size(65_536)) };
+		let done = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
+		office.worker(1).submit_run(&held, &done, &random()).await?;
+		person.put_blocker(id, &whole.id, &item.id).await?;
+		blockers.push(item.id);
+	}
+	let worker = office.worker(0);
+	assert_eq!(code(worker.get_work_item(id, blockers[0].as_str()).await), Some(ErrorCode::NotFound));
+	person.start_work_item(id, &whole.id, &random()).await?;
+	let briefing = worker.claim_work_item(id, &whole.id, &claim(None), &random()).await?;
+	let left_out = |n: usize| {
+		let shown = briefing.related.iter().find(|related| related.work_item_id == blockers[n]).unwrap();
+		let result = shown.result.as_ref().unwrap();
+		assert_eq!((&result.summary, result.output.is_none()), (&format!("Part {n}"), shown.result_left_out));
+		shown.result_left_out
+	};
+	let left_out: Vec<usize> = (0..18).filter(|&n| left_out(n)).collect();
+	assert_eq!(left_out, [0, 1, 2], "15 of the outputs fit into 1 MiB with all the summaries");
+
+	let read = worker.get_work_item(id, blockers[0].as_str()).await?;
+	assert!(read.result.is_some_and(|result| result.output.is_some()));
+	worker.list_artifacts(id, &blockers[0], &PageQuery::default()).await?;
+	// Nothing else about it, nobody else, and not for longer than the run.
+	let about = worker.list_comments(id, &blockers[0], &PageQuery::default()).await;
+	assert_eq!(code(about), Some(ErrorCode::NotFound));
+	let held = Held::from(&briefing);
+	let away = Release { reason: "Later".into(), continuation: None, usage: None, counts: false };
+	worker.release_run(&held, &away, &random()).await?;
+	assert_eq!(code(worker.get_work_item(id, blockers[0].as_str()).await), Some(ErrorCode::NotFound));
+	guild.clean().await
+}
+
 /// Every result here is as large as it may be, and the work item brings many of them.
 #[tokio::test(flavor = "multi_thread")]
 async fn work_with_very_much_behind_it_can_still_be_claimed() -> Outcome {
@@ -313,6 +357,23 @@ async fn work_with_very_much_behind_it_can_still_be_claimed() -> Outcome {
 	let key = random();
 	let briefing = worker.claim_work_item(id, &whole.id, &claim(None), &key).await?;
 	assert_eq!(briefing.related.len(), 100);
+	// A summary has 80,000 bytes here, so 13 of them fit and no output does. The newest ones stay.
+	let mut newest =
+		office.person.list_work_items(id, &WorkItemQuery { limit: Some(200), ..Default::default() }).await?.items;
+	newest.retain(|item| item.status == Status::Completed);
+	newest.sort_by_key(|item| std::cmp::Reverse(item.closed_at));
+	assert_eq!(newest.len(), 100);
+	for (n, item) in newest.iter().enumerate() {
+		let shown = briefing.related.iter().find(|related| related.work_item_id == item.id).ok_or("it is missing")?;
+		assert!(shown.result_left_out);
+		let summary = shown.result.as_ref().map(|result| (result.summary.chars().count(), result.output.is_some()));
+		assert_eq!(summary, (n < 13).then_some((20_000, false)), "result {n}");
+	}
+	// The worker can read what is left out, of a child and of what the work waits for.
+	let whole_result = |item: WorkItem| item.result.is_some_and(|result| result.output.is_some());
+	for item in [&items[0], &items[99]] {
+		assert!(whole_result(worker.get_work_item(id, item.id.as_str()).await?));
+	}
 	let again = worker.claim_work_item(id, &whole.id, &claim(None), &key).await?;
 	assert_eq!((&again.run.id, again.related.len()), (&briefing.run.id, 100), "a repeat gives the same run");
 	guild.clean().await

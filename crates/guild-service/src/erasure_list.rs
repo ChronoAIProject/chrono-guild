@@ -73,7 +73,7 @@ mod tests {
 		let erasure = |n: usize| Erasure {
 			id: format!("ers_{n:026}").try_into().unwrap(),
 			workspace_id: "wsp_01j00000000000000000000000".to_owned().try_into().unwrap(),
-			member_id: "mem_01j00000000000000000000000".to_owned().try_into().unwrap(),
+			member_id: Some("mem_01j00000000000000000000000".to_owned().try_into().unwrap()),
 			erase_text: false,
 			erase_workspace: false,
 			new_owner: None,

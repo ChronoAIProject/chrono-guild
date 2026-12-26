@@ -199,7 +199,7 @@ async fn only_the_key_of_the_agents_owner_counts() -> Outcome {
 	for n in 1..10 {
 		setup.alice.put_agent_key(id, agent, &format!("key-{n}")).await?;
 	}
-	assert_eq!(code(setup.alice.put_agent_key(id, agent, "key-10").await), Some(ErrorCode::InvalidState));
+	full(setup.alice.put_agent_key(id, agent, "key-10").await, StopReason::KeysPerAgent);
 	setup.guild.clean().await
 }
 

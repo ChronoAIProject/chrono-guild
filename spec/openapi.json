@@ -72,7 +72,7 @@
           "Me"
         ],
         "summary": "Show who the caller is",
-        "description": "Any verified caller.",
+        "description": "Has where the caller is a member, and the runtimes that they own or authenticate as. Any verified caller.",
         "parameters": [],
         "responses": {
           "200": {
@@ -397,7 +397,7 @@
           "Workspaces"
         ],
         "summary": "Create a workspace",
-        "description": "For an organization, the caller must be an admin of it in NyxID, or a platform administrator. Any verified caller. Must be signed in as a person.",
+        "description": "A person creates one for themselves. For an organization, the caller must be an admin of it in NyxID, or a platform administrator. An owner can have only one workspace with the same `key_prefix`, and archived ones count. Any verified caller. Must be signed in as a person.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -531,6 +531,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -786,6 +790,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -912,6 +920,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -1099,6 +1111,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -1190,6 +1206,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -1348,7 +1368,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`invalid_state`"
+            "description": "`invalid_state`, `limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -1431,6 +1451,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -1590,6 +1614,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -1865,6 +1893,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -1955,6 +1987,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -2131,6 +2167,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -2341,6 +2381,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -2524,6 +2568,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -3049,7 +3097,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -3242,6 +3290,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -3317,7 +3369,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`invalid_state`"
+            "description": "`invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -3396,6 +3448,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -3482,7 +3538,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -3573,7 +3629,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "410": {
             "$ref": "#/components/responses/Problem",
@@ -3706,6 +3762,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -3807,6 +3867,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -3900,7 +3964,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -3946,7 +4010,7 @@
           "Agents"
         ],
         "summary": "Register or change an agent",
-        "description": "Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The runtime's own principal.",
+        "description": "Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters. The runtime's own principal.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4183,7 +4247,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -4287,7 +4351,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_exists`, `invalid_state`"
+            "description": "`already_exists`, `invalid_state`, `limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -4361,6 +4425,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -4531,6 +4599,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -4747,6 +4819,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -4829,6 +4905,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -4943,7 +5023,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `not_independent`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`, `stale_fence`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -5069,6 +5149,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -5173,7 +5257,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `stale_fence`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -5274,7 +5358,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -5384,7 +5468,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `not_independent`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -5499,7 +5583,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -5613,7 +5697,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -5738,7 +5822,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -5863,7 +5947,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`dependency_cycle`, `invalid_state`, `stale_fence`"
+            "description": "`dependency_cycle`, `invalid_state`, `limit_reached`, `stale_fence`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -5971,7 +6055,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`invalid_state`, `stale_fence`"
+            "description": "`invalid_state`, `limit_reached`, `stale_fence`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -6054,7 +6138,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`invalid_state`"
+            "description": "`invalid_state`, `limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -6131,7 +6215,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`invalid_state`"
+            "description": "`invalid_state`, `limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -6227,7 +6311,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `not_claimable`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_claimable`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -6349,6 +6433,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -6431,6 +6519,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -6528,7 +6620,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`stale_fence`"
+            "description": "`limit_reached`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -6654,7 +6746,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `open_children`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `limit_reached`, `open_children`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -6780,7 +6872,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -7030,7 +7122,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `limit_reached`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -7156,7 +7248,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `limit_reached`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -7199,7 +7291,7 @@
           "Runs"
         ],
         "summary": "Append to the run's log",
-        "description": "Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that. A log takes at most 10,000 entries and 10 MB of text. `invalid_state` says that it is full, and the run goes on. It also works while the workspace is stopped. The run's holder, with the run's fence.",
+        "description": "Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that. A log takes at most 10,000 entries and 10 MB of text. `limit_reached` says that it is full, and the run goes on. It also works while the workspace is stopped. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7272,7 +7364,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`invalid_state`, `stale_fence`"
+            "description": "`invalid_state`, `limit_reached`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -7395,6 +7487,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -7490,6 +7586,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -7722,6 +7822,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -7826,7 +7930,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`invalid_state`, `stale_fence`"
+            "description": "`invalid_state`, `limit_reached`, `stale_fence`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -7954,6 +8058,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -8036,6 +8144,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -8371,7 +8483,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_answered`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `not_independent`"
+            "description": "`already_answered`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -8500,7 +8612,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`already_answered`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`already_answered`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -8628,7 +8740,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `stale_fence`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -8735,6 +8847,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -8838,7 +8954,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -8960,6 +9076,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -9063,7 +9183,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -9174,6 +9294,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -9247,7 +9371,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `not_independent`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -9350,6 +9474,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -9443,7 +9571,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `not_independent`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -9481,6 +9609,74 @@
             }
           }
         }
+      },
+      "delete": {
+        "operationId": "deleteTrigger",
+        "tags": [
+          "Triggers"
+        ],
+        "summary": "Delete a trigger",
+        "description": "Only the originator or an admin may call this. It cannot be undone. The work items that it created stay. The answer is also `204` if there is no such trigger, so you can send it again. It also works while the workspace is stopped. Workspace members and above, and connected runtimes for an agent or for themselves. Must be signed in as a person.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "trigger_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "x-people": true
       }
     },
     "/v1/workspaces/{workspace_id}/triggers/{trigger_id}/rotate-secret": {
@@ -9552,7 +9748,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -9849,6 +10045,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "410": {
             "$ref": "#/components/responses/Problem",
             "description": "`events_gone`"
@@ -10009,6 +10209,10 @@
           "404": {
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
           },
           "410": {
             "$ref": "#/components/responses/Problem",
@@ -11597,6 +11801,41 @@
           },
           {
             "type": "string",
+            "const": "triggers_per_workspace",
+            "description": "The workspace has 200 triggers. It refuses the next one until one is deleted, and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "comments_per_work_item",
+            "description": "The work item has 10,000 comments. It refuses the next one and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "artifacts_per_work_item",
+            "description": "The work item has 1,000 artifacts. It refuses more, also those of a result, and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "blockers_per_work_item",
+            "description": "The work item waits for 50 others. It refuses the next blocker until one is removed."
+          },
+          {
+            "type": "string",
+            "const": "keys_per_agent",
+            "description": "The agent has 10 keys of NyxID. It refuses the next one until one is removed."
+          },
+          {
+            "type": "string",
+            "const": "signing_secrets",
+            "description": "Five secrets of a runtime or webhook still count. It refuses a new one until one has expired."
+          },
+          {
+            "type": "string",
+            "const": "run_log",
+            "description": "The log of the run has 10,000 entries or 10 MB. It refuses more, and the run goes on."
+          },
+          {
+            "type": "string",
             "const": "runs_per_day",
             "description": "The workspace started as many runs in 24 hours as the deployment allows any workspace. Nobody in the\nworkspace can raise it."
           },
@@ -11646,6 +11885,11 @@
               "$ref": "#/components/schemas/RuntimeId"
             },
             "description": "The runtimes that the caller owns or authenticates as."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True if there can be more. Guild looks at 1,000 of each at most.",
+            "default": false
           }
         },
         "required": [
@@ -12157,7 +12401,7 @@
           },
           "spend_unit": {
             "type": "string",
-            "description": "The unit that `spend_micros` counts in millionths, for example `usd`. Never changes."
+            "description": "The unit that `spend_micros` counts in millionths, for example `credit`. Never changes."
           },
           "limits": {
             "$ref": "#/components/schemas/WorkspaceLimits"
@@ -12427,7 +12671,7 @@
               "null"
             ],
             "pattern": "^[a-z][a-z0-9_.-]{0,31}$",
-            "default": "usd"
+            "default": "credit"
           },
           "limits": {
             "$ref": "#/components/schemas/WorkspaceLimits",
@@ -13111,7 +13355,18 @@
                 "type": "null"
               }
             ],
-            "description": "The agent that leads it. Missing only in an old department that a person led."
+            "description": "The agent that leads it. `led_by` says it too, and also names a leader that is no agent."
+          },
+          "led_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Leader"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who leads it, as in `getDepartment`. Missing only in an old department that a person led."
           },
           "person": {
             "type": "boolean",
@@ -13140,6 +13395,27 @@
           "member_count",
           "max_concurrent_runs"
         ]
+      },
+      "Leader": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "agent"
+              },
+              "id": {
+                "$ref": "#/components/schemas/AgentId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          }
+        ],
+        "description": "Who leads a department. Today that is always an agent. This list can grow in v1."
       },
       "TeamAgent": {
         "type": "object",
@@ -13984,27 +14260,6 @@
           "created_at",
           "updated_at"
         ]
-      },
-      "Leader": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "const": "agent"
-              },
-              "id": {
-                "$ref": "#/components/schemas/AgentId"
-              }
-            },
-            "required": [
-              "type",
-              "id"
-            ]
-          }
-        ],
-        "description": "Who leads a department. Today that is always an agent. This list can grow in v1."
       },
       "Party": {
         "oneOf": [
@@ -15551,7 +15806,7 @@
           },
           "external_id": {
             "type": "string",
-            "description": "The new runtime's own lasting id for this agent.",
+            "description": "The new runtime's own lasting id for this agent, as in `putAgent`.",
             "minLength": 1,
             "maxLength": 200
           }
@@ -16362,7 +16617,7 @@
                 "type": "null"
               }
             ],
-            "description": "For a root that an agent creates in a conversation which an event continued. Names the work item of\nthat event, which the same agent must have created."
+            "description": "For a root that an agent creates in a conversation which an event continued. Names the work item of\nthat event, which the same agent must have created. The coordinator can name any work item."
           },
           "review": {
             "$ref": "#/components/schemas/ReviewPolicy",
@@ -17193,7 +17448,7 @@
             "items": {
               "$ref": "#/components/schemas/RelatedResult"
             },
-            "description": "Results of blockers and children."
+            "description": "Results of blockers and children. When they are more than 1 MiB together, the oldest are left out, first\ntheir `output` and then their `summary`."
           },
           "asks": {
             "type": "array",
@@ -17444,6 +17699,10 @@
                 "type": "null"
               }
             ]
+          },
+          "result_left_out": {
+            "type": "boolean",
+            "description": "True if the result or its `output` is missing here, because all results together are too large.\n`getWorkItem` has it."
           },
           "failure": {
             "anyOf": [
@@ -17789,7 +18048,18 @@
                 "type": "null"
               }
             ],
-            "description": "The agent it is put to. Absent when it is for whoever works on the work item."
+            "description": "The agent it is put to. `recipient` says it too, and also names someone who is no agent."
+          },
+          "recipient": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Party"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who it is put to. Absent when it is for whoever works on the work item. If someone else is named here,\nthe message is not for you."
           },
           "text": {
             "type": "string"
@@ -20984,7 +21254,7 @@
           },
           {
             "title": "trigger.updated",
-            "description": "A trigger was created, changed, enabled or disabled.",
+            "description": "A trigger was created, changed, enabled, disabled or deleted.",
             "type": "object",
             "properties": {
               "specversion": {
@@ -21729,7 +21999,18 @@
                 "type": "null"
               }
             ],
-            "description": "The agent it is put to. Its run can be about another work item. Absent when it is for whoever works\non this one."
+            "description": "The agent it is put to. Its run can be about another work item. `recipient` says it too, and also names\nsomeone who is no agent."
+          },
+          "recipient": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Party"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who it is put to. Absent when it is for whoever works on the work item. If someone else is named here,\nthe message is not for you."
           },
           "creator_ref": {
             "type": [
@@ -21862,6 +22143,10 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "True when the trigger is gone."
           }
         },
         "required": [
@@ -22431,7 +22716,15 @@
             "$ref": "#/components/schemas/WorkspaceId"
           },
           "member_id": {
-            "$ref": "#/components/schemas/MemberId"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person. Today every erasure names one. Absent when a workspace is erased without a person."
           },
           "erase_text": {
             "type": "boolean"
@@ -22470,7 +22763,6 @@
         "required": [
           "id",
           "workspace_id",
-          "member_id",
           "erase_text",
           "erase_workspace",
           "state",

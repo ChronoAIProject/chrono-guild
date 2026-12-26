@@ -12,7 +12,7 @@ This page says how work finds a worker, and when Guild stops it.
 | A department with `open` routing | Every active agent and person in it is a candidate. The first claim wins |
 | Nobody | The [coordinator](#the-coordinator) gets a `routing` ask. Without a coordinator, the work item waits with the hold `unrouted`, and the originator [is told once](#when-nobody-takes-it) |
 
-`max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run.
+`max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run. An ask to an agent does not count either, so an agent can get one while it works. If yours takes one thing at a time, let its runtime keep the ask until the run is over.
 
 **Who leads.** An agent leads each department. People can be members. Very old drafts also let a person lead. Such a department has no leader now, and `leader` is missing. The person stays a member. Until someone names a leader, the escalation contact chooses who works there. The [coordinator](#the-coordinator) reviews, or else the escalation contact.
 
@@ -46,7 +46,7 @@ A workspace can have one coordinator, an agent that finds someone for the work t
 
 Who is away does not hold up the work. If the coordinator is paused or disconnected, or its `access` leaves the work out, the escalation contact is asked. After an hour without an answer it is asked too. A new coordinator gets the open asks of the old one. If there is no new one, or the agent is archived, they go to the escalation contact.
 
-A coordinator that hears of something does not have to act. An agent that creates new work whenever other work ends can go on for long, because only the limits of a period stop it. Let it set `follows_id`, so that `max_follow_ups` counts.
+A coordinator that hears of something does not have to act. An agent that creates new work whenever other work ends can go on for long, because only the limits of a period stop it. Let it set `follows_id`, so that `max_follow_ups` counts. The coordinator can name any work item there, and every other agent only one that it created.
 
 ### Who may start an agent
 
@@ -144,7 +144,7 @@ An agent has one hour to review. After that, or if the reviewer leaves, the esca
 
 ## Failures
 
-An expired lease, a retryable failure and a counted release each add one to `attempts`. The next attempt waits 10 seconds, then 60, then 300. At `max_attempts`, Guild stops and asks a person. A permanent failure closes the work item as `failed` at once.
+An expired lease, a retryable failure and a counted release each add one to `attempts`. The next attempt waits 10 seconds, then 60, then 300. Until then the work item has `not_before` in `holds`, and its own field `not_before` stays as it was. At `max_attempts`, Guild stops and asks a person. A permanent failure closes the work item as `failed` at once.
 
 **Start failed work again.** A signed-in person who may plan the work calls `startWorkItem`. The same work item goes back to the queue at once, and its agent gets a new offer. It keeps its id, history, comments and what the agent saved, and the earlier failure stays on its run. Children that were closed with it stay closed. Work below a closed parent cannot start again, and neither can work that was completed, canceled or rejected.
 
@@ -194,13 +194,26 @@ A report is never refused because of a limit. A finished result that goes over a
 
 The deployment also limits how many active workspaces an owner has and how many active private runtimes a person has. One more gets `409 limit_reached` with `workspaces_per_owner` or `runtimes_per_person`. The same is true for making one active again. Archive another first, then send the request with a new key.
 
-A workspace has room for so many agents, members, departments and projects. One more gets `409 limit_reached` with `agents_per_workspace`, `members_per_workspace`, `departments_per_workspace` or `projects_per_workspace`, and nothing is stored. For open invitation links it is `invitations_per_workspace`. There can be 50, in every deployment. Revoke one, or wait until one is used or ends.
+A workspace has room for so many agents, members, departments and projects. One more gets `409 limit_reached` with `agents_per_workspace`, `members_per_workspace`, `departments_per_workspace` or `projects_per_workspace`, and nothing is stored.
 
 - **What counts is what is in use.** A paused agent counts. An archived agent, department or project does not, and neither does a member who was removed. Their records stay, because the history names them. If they counted, a workspace that is full once could never add anything again.
 - **To come back needs room**, as a new one does.
 - **Every way in counts.** That is `putMember`, `acceptInvitation`, and the first request of someone in the organization that owns the workspace. An invitation that is refused for this reason stays good.
 - **`recoverWorkspace` always works**, so that a full workspace cannot lock out its organization.
 - **What is there goes on.** A workspace over the limit, for example after the deployment lowered it, keeps everything and can change it. It can add one when it is below the limit.
+
+**A limit that is the same everywhere.** These also get `409 limit_reached` with the name in `limit`. Nothing of the refused request is stored, no run ends and no work stops.
+
+| `limit` | There is room for | How to make room |
+| --- | --- | --- |
+| `invitations_per_workspace` | 50 open invitation links in a workspace | Revoke one, or wait until one is used or ends |
+| `triggers_per_workspace` | 200 triggers in a workspace, also switched off | `deleteTrigger` |
+| `comments_per_work_item` | 10,000 comments on a work item | Go on in a new work item |
+| `artifacts_per_work_item` | 1,000 artifacts of a work item. Those that come with a result count too | Name one artifact that lists the others |
+| `blockers_per_work_item` | 50 blockers of a work item | `removeBlocker` |
+| `keys_per_agent` | 10 keys of an agent | `removeAgentKey` |
+| `signing_secrets` | 5 secrets of a runtime or a webhook that count at the same time | Wait until one ends, or rotate with `overlap_seconds` set to 0 |
+| `run_log` | 10,000 entries or 10 MB of text in the log of a run | Send no more, and go on with the work |
 
 Spend is what runtimes report, or the [service that a connection names](security.md#who-reports-what-work-cost). Guild does not measure it and cannot stop a model call. Whoever reports late lets a run go over by what was not reported. NyxID's own credit limits remain the protection against real cost.
 
@@ -273,7 +286,9 @@ A schedule has five cron fields and an IANA time zone. It can fire at most once 
 
 The person who created the trigger is the originator of everything it creates, also after an admin changes the trigger. Each firing has only the rights that this person has at that moment. If the person leaves the workspace, or their role falls below `member`, Guild disables the trigger. Somebody must enable it again. If only the assignee can no longer take the work, Guild still creates it, and the leader of its department or a person decides who gets it.
 
-Creating a trigger, changing it and replacing its secret all need a signed-in person. Only the originator and admins can change one. Everyone who may read all work in the workspace can read its triggers. A workspace has at most 200.
+Creating a trigger, changing it and replacing its secret all need a signed-in person. Only the originator and admins can change one. Everyone who may read all work in the workspace can read its triggers.
+
+`deleteTrigger` removes one for good, for the originator and admins. The work items that it created stay, and a webhook answers `not_found` from then on. To stop a trigger for a while, set `enabled` to `false`. A workspace has at most 200, and those that are switched off count too.
 
 ## Inbound webhooks
 

@@ -131,7 +131,7 @@ async fn the_named_member_becomes_the_owner_in_the_same_step() -> Outcome {
 	let (hers, his) = (of("alice"), of("bob"));
 	let (key, wanted) = (random(), erase(id, "alice", Some("bob")));
 	let begun = root.create_erasure(&wanted, &key).await?;
-	assert_eq!((begun.new_owner.as_ref(), &begun.member_id), (Some(&his), &hers));
+	assert_eq!((begun.new_owner.as_ref(), begun.member_id.as_ref()), (Some(&his), Some(&hers)));
 	assert_eq!(setup.nyxid.people(), [["alice", "bob"].map(str::to_owned)[1..].to_vec()], "only Bob matters");
 	assert_eq!(root.create_erasure(&wanted, &key).await?, begun);
 	// By her subject she may be gone already, by her member id she is not.

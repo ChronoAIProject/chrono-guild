@@ -25,6 +25,7 @@ use crate::{
 	invitations::{end_all, end_beyond},
 	kept_out::{closed_to, let_in},
 	memberships::{can_work, highest},
+	runtimes::check_external_id,
 	starts::WorkToGive,
 	store::Query,
 	teams::{frozen, take},
@@ -197,7 +198,9 @@ impl Cx<'_> {
 
 pub async fn get_me(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let caller = &cx.call().caller;
-	let members: Vec<MemberDoc> = cx.tx.find(Query::default().is("subject", caller.subject.as_str())).await?;
+	let subject = Query::default().is("subject", caller.subject.as_str());
+	let members: Vec<MemberDoc> = cx.tx.find(subject.limit(MOST_PLACES)).await?;
+	let mut partial = members.len() == MOST_PLACES;
 	let mut all = Vec::new();
 	for MemberDoc { workspace_id, member, .. } in members {
 		let workspace: Option<WorkspaceDoc> = cx.tx.get(workspace_id.as_str()).await?;
@@ -212,10 +215,12 @@ pub async fn get_me(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			memberships.push(Membership { workspace_id, workspace_name, member_id: member.id, role: member.role });
 		}
 	}
-	let runtimes: Vec<RuntimeDoc> = cx.tx.find(Query::default().is("for", subject_key(&caller.subject))).await?;
+	let theirs = Query::default().is("for", subject_key(&caller.subject));
+	let runtimes: Vec<RuntimeDoc> = cx.tx.find(theirs.limit(MOST_PLACES)).await?;
+	partial |= runtimes.len() == MOST_PLACES;
 	let runtimes = runtimes.into_iter().map(|d| d.runtime.id).collect();
 	let (subject, person_present) = (caller.subject.clone(), caller.person_present);
-	Reply::json(200, &Me { subject, person_present, memberships, runtimes })
+	Reply::json(200, &Me { subject, person_present, memberships, runtimes, partial })
 }
 
 /// Where the person is a member, and what their organizations open to them.
@@ -325,7 +330,7 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		state: Lifecycle::Active,
 		escalation_contact: member.id.clone(),
 		coordinator: None,
-		spend_unit: wanted.spend_unit.unwrap_or_else(|| "usd".into()),
+		spend_unit: wanted.spend_unit.unwrap_or_else(|| "credit".into()),
 		limits: wanted.limits,
 		organization_access,
 		stopped: None,
@@ -995,6 +1000,10 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(Fault::field("external_id", "stands for an agent that was erased"));
 	}
 	let old = registered(cx, &runtime.id).await?;
+	// Whoever has another one from before this rule keeps it.
+	if old.is_none() {
+		check_external_id("external_id", &external_id)?;
+	}
 	// With another owner, the erasure would not find it any more.
 	if let Some(AgentOwner::Member(id)) = old.as_ref().map(|doc| &doc.agent.owner)
 		&& cx.member(id).await?.is_some_and(|owner| owner.subject.starts_with(ERASED))

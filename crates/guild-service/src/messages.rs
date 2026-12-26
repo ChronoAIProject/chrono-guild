@@ -16,6 +16,12 @@ use crate::{
 /// How many waiting messages one briefing holds.
 const IN_BRIEFING: usize = 50;
 
+/// A message that an older version stored has only `to`.
+fn addressed(mut message: Guidance) -> Guidance {
+	message.recipient = message.to.clone().map(Party::Agent);
+	message
+}
+
 impl Cx<'_> {
 	/// The work item that the caller holds. An agent proves it with `Acting-Run`.
 	async fn held_by(&mut self, who: &Who, doc: &ItemDoc) -> Result<Option<ItemDoc>, Fault> {
@@ -29,7 +35,7 @@ impl Cx<'_> {
 		}
 	}
 
-	async fn holder(&mut self, item: &WorkItem) -> Result<Option<Party>, Fault> {
+	pub async fn holder(&mut self, item: &WorkItem) -> Result<Option<Party>, Fault> {
 		let Some(run) = &item.run_id else { return Ok(None) };
 		Ok(Some(self.run(run).await?.run.holder.clone()))
 	}
@@ -103,6 +109,7 @@ impl Cx<'_> {
 			work_item_id: doc.item.id.clone(),
 			run_id,
 			to: guidance.to.clone(),
+			recipient: guidance.recipient.clone(),
 			creator_ref: None,
 			state: guidance.state,
 		};
@@ -117,7 +124,7 @@ impl Cx<'_> {
 			to.push(("for_agent", id.as_str()));
 		}
 		let found: Vec<GuidanceDoc> = self.tx.find(Query::default().either(to).limit(IN_BRIEFING)).await?;
-		Ok(found.into_iter().map(|d| d.guidance).collect())
+		Ok(found.into_iter().map(|d| addressed(d.guidance)).collect())
 	}
 }
 
@@ -179,6 +186,7 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		work_item_id: doc.item.id.clone(),
 		from: who.actor(),
 		from_work_item_id,
+		recipient: to.clone().map(Party::Agent),
 		to,
 		text: wanted.text,
 		state: GuidanceState::Pending,
@@ -198,6 +206,7 @@ pub async fn take_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let id: GuidanceId = cx.path_id("guidance_id")?;
 	let found: Option<GuidanceDoc> = cx.tx.get(&within(&cx.workspace_id(), &id)).await?;
 	let mut found = found.filter(|d| d.guidance.work_item_id == doc.item.id).ok_or_else(not_found)?;
+	found.guidance = addressed(found.guidance);
 	let receiver = match &found.guidance.to {
 		Some(agent) => who.party() == Some(Party::Agent(agent.clone())),
 		None => held.as_ref().is_some_and(|held| held.item.id == doc.item.id),
@@ -221,5 +230,6 @@ pub async fn list_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let doc = cx.visible_item(&who).await?;
 	let messages = Query::default().is("item", doc.item.id.as_str());
 	let wanted = |message: &Guidance| query.state.is_none_or(|state| state == message.state);
-	cx.page(messages, query.limit, query.cursor, |doc: GuidanceDoc| Some(doc.guidance).filter(wanted)).await
+	let show = |doc: GuidanceDoc| Some(addressed(doc.guidance)).filter(wanted);
+	cx.page(messages, query.limit, query.cursor, show).await
 }

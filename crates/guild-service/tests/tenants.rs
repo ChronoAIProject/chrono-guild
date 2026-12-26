@@ -268,7 +268,7 @@ async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
 	let guild = Guild::start(1).await?;
 	let (theirs, own) = (full(&guild, "alice", "svc").await?, full(&guild, "mallory", "stranger").await?);
 	let nowhere = missing(&theirs);
-	let before = guild.snapshot(["work_items", "agents", "members", "connections", "departments"]).await?;
+	let before = guild.snapshot(["work_items", "agents", "members", "connections", "departments", "triggers"]).await?;
 
 	let callers = [
 		Caller::new("a person", "dev-person-mallory", None),
@@ -308,7 +308,7 @@ async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
 				let shown = real.1.clone();
 				let (real, none) = (without_ids(real, &with(&theirs)), without_ids(none, &with(&nowhere)));
 				// Taking away what is not there succeeds, and changes nothing.
-				let removes = ["revokeInvitation", "removeBlocker"].contains(&operation.id);
+				let removes = ["revokeInvitation", "removeBlocker", "deleteTrigger"].contains(&operation.id);
 				if real != none || (real.0.is_success() && !removes) {
 					let place = format!("{} by {} with {name}", operation.id, caller.name);
 					wrong.push(format!("{place}: {real:?} {shown}, and for nothing {none:?}"));
@@ -319,8 +319,8 @@ async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
 	}
 	assert!(wrong.is_empty(), "{} of {checked}:\n{}", wrong.len(), wrong.join("\n"));
 	assert!(checked > 500, "{checked}");
-	let after = guild.snapshot(["work_items", "agents", "members", "connections", "departments"]).await?;
-	let of_them = |all: &[Vec<Value>; 5]| -> Vec<String> {
+	let after = guild.snapshot(["work_items", "agents", "members", "connections", "departments", "triggers"]).await?;
+	let of_them = |all: &[Vec<Value>; 6]| -> Vec<String> {
 		all.iter().flatten().map(Value::to_string).filter(|doc| doc.contains(&theirs["workspace_id"])).collect()
 	};
 	assert_eq!(of_them(&before), of_them(&after));
@@ -433,7 +433,7 @@ async fn a_stopped_workspace_takes_only_what_the_contract_says() -> Outcome {
 }
 
 /// What the page on security lists. Removing one from the contract's table must be a decision.
-const FOR_PEOPLE: [&str; 28] = [
+const FOR_PEOPLE: [&str; 29] = [
 	"acceptInvitation",
 	"clearIdentity",
 	"createDepartment",
@@ -442,6 +442,7 @@ const FOR_PEOPLE: [&str; 28] = [
 	"createRuntime",
 	"createTrigger",
 	"createWorkspace",
+	"deleteTrigger",
 	"findPersonRecords",
 	"getMyWorkspaces",
 	"moveAgent",

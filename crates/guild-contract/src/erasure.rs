@@ -92,7 +92,9 @@ pub enum ErasureState {
 pub struct Erasure {
 	pub id: ErasureId,
 	pub workspace_id: WorkspaceId,
-	pub member_id: MemberId,
+	/// The person. Today every erasure names one. Absent when a workspace is erased without a person.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub member_id: Option<MemberId>,
 	pub erase_text: bool,
 	pub erase_workspace: bool,
 	/// Who became the owner with this erasure.

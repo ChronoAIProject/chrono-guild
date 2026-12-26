@@ -3,6 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use guild_contract::{
+	ask::StopReason,
 	common::*,
 	error::ErrorCode,
 	event::*,
@@ -28,7 +29,7 @@ use crate::{
 	schedule::Schedule,
 	store::{Doc, Query},
 	teams::take,
-	work::small,
+	work::{at_limit, small},
 };
 
 /// In one workspace.
@@ -98,12 +99,17 @@ impl Cx<'_> {
 	async fn own_trigger(&mut self) -> Result<(Who, TriggerDoc), Fault> {
 		let who = self.enter().await?;
 		let doc = self.trigger().await?;
-		let Who::Member(member) = &who else { return Err(forbidden("Only a person can do this.")) };
+		self.owns(&who, &doc)?;
+		Ok((who, doc))
+	}
+
+	fn owns(&self, who: &Who, doc: &TriggerDoc) -> Result<(), Fault> {
+		let Who::Member(member) = who else { return Err(forbidden("Only a person can do this.")) };
 		let own = member.role >= Role::Member && member.id == doc.trigger.originator;
 		if !own && member.role < Role::Admin {
 			return Err(forbidden("Only the trigger's originator or an admin can do this."));
 		}
-		Ok((who, doc))
+		Ok(())
 	}
 
 	/// Whether both the caller and the originator could give this work.
@@ -116,13 +122,13 @@ impl Cx<'_> {
 		checked.await.map_err(|fault: Fault| fault.under("/template"))
 	}
 
-	async fn trigger_changed(&mut self, trigger: &Trigger, fields: &[&str]) -> Result<(), Fault> {
+	async fn trigger_changed(&mut self, trigger: &Trigger, fields: &[&str], deleted: bool) -> Result<(), Fault> {
 		let change = Changed {
 			id: trigger.id.clone(),
 			revision: trigger.revision,
 			fields: fields.iter().map(|field| (*field).to_owned()).collect(),
 		};
-		let body = EventBody::TriggerUpdated(TriggerChanged { change, enabled: trigger.enabled });
+		let body = EventBody::TriggerUpdated(TriggerChanged { change, enabled: trigger.enabled, deleted });
 		self.emit(trigger.id.as_str(), Default::default(), body).await.map(drop)
 	}
 
@@ -132,7 +138,7 @@ impl Cx<'_> {
 		trigger.revision = next(trigger.revision);
 		trigger.updated_at = self.time();
 		self.tx.put(doc).await?;
-		self.trigger_changed(&doc.trigger, &["enabled"]).await
+		self.trigger_changed(&doc.trigger, &["enabled"], false).await
 	}
 
 	pub async fn disable_triggers_of(&mut self, member: &MemberId) -> Result<(), Fault> {
@@ -276,7 +282,8 @@ pub async fn create_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let originator = member.id.clone();
 	let all = Query::default().is("workspace", cx.workspace_id().as_str());
 	if cx.tx.count::<TriggerDoc>(all).await? >= MOST as u64 {
-		return Err(refuse(ErrorCode::InvalidState, format!("A workspace has at most {MOST} triggers.")));
+		let why = format!("These are all {MOST} triggers that a workspace may have. Delete one first.");
+		return Err(Fault::Refused(at_limit(&why, StopReason::TriggersPerWorkspace)));
 	}
 	let next_fire_at = next_fire(&wanted.source, cx.now)?;
 	cx.check_template(&who, &originator, &wanted.template).await?;
@@ -310,7 +317,7 @@ pub async fn create_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	cx.target = Some(id.to_string());
 	cx.tx.put(&doc).await?;
-	cx.trigger_changed(&trigger, &[]).await?;
+	cx.trigger_changed(&trigger, &[], false).await?;
 	Reply::json(201, &CreatedTrigger { trigger, signing_secret })
 }
 
@@ -346,10 +353,23 @@ pub async fn update_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		old.revision = next(old.revision);
 		old.updated_at = cx.time();
 		cx.tx.put(&doc).await?;
-		cx.trigger_changed(&doc.trigger, &fields).await?;
+		cx.trigger_changed(&doc.trigger, &fields, false).await?;
 		cx.changed_fields.extend(fields.into_iter().map(str::to_owned));
 	}
 	Reply::json(200, &doc.trigger)
+}
+
+/// Nothing is kept of it but its events. What it created stays.
+pub async fn delete_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let key = within(&cx.workspace_id(), &cx.path_id::<TriggerId>("trigger_id")?);
+	let Some(mut doc) = cx.tx.get::<TriggerDoc>(&key).await? else { return Ok(Reply::empty()) };
+	cx.owns(&who, &doc)?;
+	doc.trigger.enabled = false;
+	doc.trigger.revision = next(doc.trigger.revision);
+	cx.tx.delete::<TriggerDoc>(&key);
+	cx.trigger_changed(&doc.trigger, &[], true).await?;
+	Ok(Reply::empty())
 }
 
 pub async fn rotate_trigger_secret(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

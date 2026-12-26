@@ -265,7 +265,7 @@ pub async fn create_erasure(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let erasure = Erasure {
 		id: cx.id(),
 		workspace_id: workspace.clone(),
-		member_id: id.clone(),
+		member_id: Some(id.clone()),
 		erase_text: wanted.erase_text,
 		erase_workspace: wanted.erase_workspace,
 		new_owner: heir.as_ref().map(|doc| doc.member.id.clone()),
@@ -395,6 +395,11 @@ fn is_settled(app: &Shared, erasure: &Erasure) -> bool {
 	jiff::Timestamp::now().as_millisecond() >= erasure.created_at.0.as_millisecond() + wait
 }
 
+/// Every erasure that this version begins has a person.
+fn whom(erasure: &Erasure) -> Result<&MemberId, Fault> {
+	erasure.member_id.as_ref().ok_or_else(|| Fault::Internal("an erasure names no person".into()))
+}
+
 /// Whether the person has a new record in the workspace. Nobody gets one while the erasure runs, but a replica of
 /// an older version may have let them in.
 async fn is_back(tx: &mut Tx, erasure: &Erasure, subject: Option<&str>) -> Result<bool, Fault> {
@@ -414,7 +419,7 @@ async fn go_through(app: &Shared, id: &str) -> Result<bool, Fault> {
 		return Ok(false);
 	}
 	let settled = is_settled(app, &doc.erasure);
-	let job = Job { app, erasure: &doc.erasure, subject: doc.subject.as_deref() };
+	let job = Job { app, erasure: &doc.erasure, member: whom(&doc.erasure)?, subject: doc.subject.as_deref() };
 	if doc.erasure.erase_workspace {
 		job.whole_workspace().await?;
 	} else if there {
@@ -449,13 +454,14 @@ async fn begin_step<'a>(app: &'a Shared, workspace: Option<&WorkspaceId>, again:
 struct Job<'a> {
 	app: &'a Shared,
 	erasure: &'a Erasure,
+	member: &'a MemberId,
 	/// Missing if the identity was already gone when this began.
 	subject: Option<&'a str>,
 }
 
 impl Job<'_> {
 	async fn person(&self) -> Result<(), Fault> {
-		let (here, id) = (&self.erasure.workspace_id, &self.erasure.member_id);
+		let (here, id) = (&self.erasure.workspace_id, self.member);
 		let theirs = Query::default().is("owner", id.as_str());
 		each!(self, Some(here), theirs, AT_ONCE, |cx, doc: AgentDoc| forget_agent(cx, doc).await?);
 		let runtimes = self.own_runtimes().await?;
@@ -477,7 +483,7 @@ impl Job<'_> {
 
 	/// The private runtimes of the person, also after their identity was taken out of them.
 	async fn own_runtimes(&self) -> Result<Vec<RuntimeId>, Fault> {
-		let nobody = marker(&self.erasure.member_id);
+		let nobody = marker(self.member);
 		let owners: Vec<String> = self.subject.map(str::to_owned).into_iter().chain([nobody]).collect();
 		let listed = Query::default().one_of("for", owners.iter().map(|owner| subject_key(owner)));
 		let runtimes: Vec<RuntimeDoc> = step!(self, None, |cx| cx.tx.find(listed.clone()).await)?;
@@ -497,7 +503,7 @@ impl Job<'_> {
 	}
 
 	async fn clean_audit(&self, cx: &mut Cx<'_>, doc: AuditDoc, subject: &str) -> Result<(), Fault> {
-		let id = self.erasure.member_id.as_str();
+		let id = self.member.as_str();
 		change(cx, doc, |doc| {
 			if doc.record.subject == subject {
 				doc.record.subject = id.to_owned();
@@ -520,7 +526,7 @@ impl Job<'_> {
 		if !active.is_empty() {
 			return Ok(true);
 		}
-		let nobody = marker(&self.erasure.member_id);
+		let nobody = marker(self.member);
 		for runtime in self.own_runtimes().await? {
 			let of = Query::default().is("runtime", runtime.as_str());
 			let connections: Vec<ConnectionDoc> = step!(self, None, |cx| cx.tx.find(of.clone()).await)?;
@@ -601,7 +607,7 @@ impl Job<'_> {
 
 	/// Removes what the person, their agents and their private runtimes wrote.
 	async fn text(&self, runtimes: &[RuntimeId]) -> Result<(), Fault> {
-		let (here, id) = (&self.erasure.workspace_id, &self.erasure.member_id);
+		let (here, id) = (&self.erasure.workspace_id, self.member);
 		let theirs = Query::default().is("owner", id.as_str());
 		let agents: Vec<AgentDoc> = step!(self, None, |cx| cx.tx.find(theirs.clone()).await)?;
 		let agents = agents.into_iter().map(|doc| doc.agent.id.to_string());
@@ -943,7 +949,7 @@ pub async fn refuse_part_of_a_list(app: &App) -> Result<(), String> {
 }
 
 async fn repeat(app: &Shared, erasure: &Erasure) -> Result<Option<String>, Fault> {
-	let job = Job { app, erasure, subject: None };
+	let job = Job { app, erasure, member: whom(erasure)?, subject: None };
 	let here = &erasure.workspace_id;
 	let there = step!(job, None, |cx| Ok(cx.tx.get::<WorkspaceDoc>(here.as_str()).await?.is_some()))?;
 	let note = step!(job, there.then_some(here), |cx| begin_again(cx, erasure, there).await)?;
@@ -954,7 +960,8 @@ async fn repeat(app: &Shared, erasure: &Erasure) -> Result<Option<String>, Fault
 }
 
 async fn begin_again(cx: &mut Cx<'_>, erasure: &Erasure, there: bool) -> Result<Option<String>, Fault> {
-	let doc = member(cx, &erasure.workspace_id, &erasure.member_id).await?;
+	let id = whom(erasure)?;
+	let doc = member(cx, &erasure.workspace_id, id).await?;
 	let erasure = Erasure { state: ErasureState::Running, completed_at: None, ..erasure.clone() };
 	let known: Option<ErasureDoc> = cx.tx.get(erasure.id.as_str()).await?;
 	let Some(mut doc) = doc.filter(|_| there) else {
@@ -964,7 +971,7 @@ async fn begin_again(cx: &mut Cx<'_>, erasure: &Erasure, there: bool) -> Result<
 	};
 	let mut note = None;
 	if doc.member.active && !erasure.erase_workspace {
-		let others = others(cx, &erasure.workspace_id, &erasure.member_id).await?;
+		let others = others(cx, &erasure.workspace_id, id).await?;
 		let heir = others.iter().find(|other| erasure.new_owner.as_ref() == Some(&other.member.id)).cloned();
 		if let Some(heir) = heir {
 			let note = format!("{} is now an owner of {}", heir.member.id, erasure.workspace_id);
@@ -989,7 +996,7 @@ async fn begin_again(cx: &mut Cx<'_>, erasure: &Erasure, there: bool) -> Result<
 				leave(cx, doc.clone(), Some(doc.member.id)).await?;
 			}
 		}
-		doc = member(cx, &erasure.workspace_id, &erasure.member_id).await?.ok_or_else(not_found)?;
+		doc = member(cx, &erasure.workspace_id, id).await?.ok_or_else(not_found)?;
 	}
 	begin_with(cx, erasure, known, doc).await?;
 	Ok(note)

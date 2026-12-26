@@ -522,7 +522,7 @@ pub struct PutAgent {
 pub struct MoveAgent {
 	/// Must be connected to the workspace with `agents_manage` and `work_perform`.
 	pub runtime_id: RuntimeId,
-	/// The new runtime's own lasting id for this agent.
+	/// The new runtime's own lasting id for this agent, as in `putAgent`.
 	#[schemars(length(min = 1, max = 200))]
 	pub external_id: String,
 }

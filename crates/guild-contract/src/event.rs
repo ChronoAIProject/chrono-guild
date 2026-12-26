@@ -213,10 +213,14 @@ pub struct GuidanceChanged {
 	/// The active run that should read it now. Absent when there is none that accepts guidance.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub run_id: Option<RunId>,
-	/// The agent it is put to. Its run can be about another work item. Absent when it is for whoever works
-	/// on this one.
+	/// The agent it is put to. Its run can be about another work item. `recipient` says it too, and also names
+	/// someone who is no agent.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub to: Option<AgentId>,
+	/// Who it is put to. Absent when it is for whoever works on the work item. If someone else is named here,
+	/// the message is not for you.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub recipient: Option<Party>,
 	/// The place where the agent in `to` created the work item. Only for the runtime that set it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub creator_ref: Option<String>,
@@ -244,6 +248,9 @@ pub struct TriggerChanged {
 	#[serde(flatten)]
 	pub change: Changed<TriggerId>,
 	pub enabled: bool,
+	/// True when the trigger is gone.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub deleted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -435,7 +442,7 @@ events! {
 	CommentCreated(CommentAdded) "comment.created" "A comment was added. It must not start an agent.";
 	ArtifactCreated(ArtifactAdded) "artifact.created" "An artifact reference was added.";
 	LimitReached(LimitUsedUp) "limit.reached" "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages, questions and follow-ups stop only the next one.";
-	TriggerUpdated(TriggerChanged) "trigger.updated" "A trigger was created, changed, enabled or disabled.";
+	TriggerUpdated(TriggerChanged) "trigger.updated" "A trigger was created, changed, enabled, disabled or deleted.";
 	TriggerFiredEvent(TriggerFired) "trigger.fired" "A trigger fired or skipped a firing.";
 }
 

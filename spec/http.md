@@ -86,7 +86,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 | `getTeam` | All departments, then all agents, each in the order of creation |
 | `listMembers`, `getMyWorkspaces`, `findWorkspaces` | None that means something. Sort them yourself |
 
-`getMyWorkspaces` and `findWorkspaces` have no pages. Of the workspaces that belong to the person's organizations, they look at no more than 1,000.
+`getMyWorkspaces` and `findWorkspaces` have no pages. Of the workspaces that belong to the person's organizations, they look at no more than 1,000. `getMe` has no pages either. It looks at 1,000 memberships and 1,000 runtimes of the caller, and `partial` is `true` if there can be more.
 
 **Search.** `q` in `listWorkItems` finds the work items whose title has all of its words. It can find more, for example a title with a longer word around one of them. Do not rely on that.
 
@@ -152,10 +152,12 @@ Errors are RFC 9457 problem documents. Branch on `code`. The list is in [Errors]
 | `stale_fence` | `status`, the state of the run, if the call named one that Guild has |
 | `already_answered` | `status` of the ask, and the `answer` that was accepted. An ask that was withdrawn has no answer |
 | `revision_mismatch` | `revision`, the one to read and change now |
-| `limit_reached` | `resets_at`, if waiting makes room |
+| `limit_reached` | `resets_at`, if waiting makes room. The name of the limit is in `limit`, beside `conflict` |
 | `events_gone` | [`oldest` and `newest`](delivery.md#deleted-events) |
 
 A field that is not there says nothing. Later versions can send more of these fields with more codes.
+
+**Any first request can meet a full workspace.** It makes someone from the workspace's organization a member. So even a read can answer `limit_reached` with `members_per_workspace`.
 
 ### Which code a case has
 

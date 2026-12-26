@@ -90,6 +90,7 @@ async fn the_team_shows_departments_agents_and_what_they_do() -> Outcome {
 	assert_eq!((&first.id, &first.leader, first.person), (&research.id, &Some(office.agents[0].id.clone()), false));
 	assert_eq!((first.member_count, first.max_concurrent_runs), (2, 3));
 	assert_eq!((&second.id, &second.leader, second.person, second.member_count), (&law.id, &None, true, 3));
+	assert_eq!([&first.led_by, &second.led_by], [&Some(Leader::Agent(office.agents[0].id.clone())), &None]);
 	let [leader, worker, idle] = &team.agents[..] else { return Err(format!("{:?}", team.agents).into()) };
 	assert_eq!(
 		(&leader.id, &leader.department_ids[..]),

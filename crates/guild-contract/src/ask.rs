@@ -55,6 +55,20 @@ pub enum StopReason {
 	/// The workspace has 50 open invitation links. It refuses the next one until one is used, revoked or over,
 	/// and stops no work.
 	InvitationsPerWorkspace,
+	/// The workspace has 200 triggers. It refuses the next one until one is deleted, and stops no work.
+	TriggersPerWorkspace,
+	/// The work item has 10,000 comments. It refuses the next one and stops no work.
+	CommentsPerWorkItem,
+	/// The work item has 1,000 artifacts. It refuses more, also those of a result, and stops no work.
+	ArtifactsPerWorkItem,
+	/// The work item waits for 50 others. It refuses the next blocker until one is removed.
+	BlockersPerWorkItem,
+	/// The agent has 10 keys of NyxID. It refuses the next one until one is removed.
+	KeysPerAgent,
+	/// Five secrets of a runtime or webhook still count. It refuses a new one until one has expired.
+	SigningSecrets,
+	/// The log of the run has 10,000 entries or 10 MB. It refuses more, and the run goes on.
+	RunLog,
 	/// The workspace started as many runs in 24 hours as the deployment allows any workspace. Nobody in the
 	/// workspace can raise it.
 	RunsPerDay,

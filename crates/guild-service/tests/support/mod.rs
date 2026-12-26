@@ -27,7 +27,10 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use guild_client::{
 	Client, Credential, Push,
-	contract::{common::*, ids::*, org::*, request::Received, runtime::*, signing::Secret, work::*},
+	contract::{
+		ask::StopReason, common::*, error::ErrorCode, ids::*, org::*, request::Received, runtime::*, signing::Secret,
+		work::*,
+	},
 	receive,
 };
 use mongodb::{
@@ -1136,6 +1139,18 @@ pub fn next(
 		let heard = tokio::time::timeout(Duration::from_secs(seconds), wait).await;
 		heard.map_err(|_| format!("the stream is silent for {seconds} s at {place}"))?
 	}
+}
+
+/// There was no room for it, and the caller learns which limit it is.
+#[track_caller]
+pub fn full<T>(outcome: Result<T, guild_client::Error>, limit: StopReason) {
+	// An answer can hold a secret, so it is never printed.
+	let refusal = match outcome.map(drop) {
+		Err(guild_client::Error::Refused(refusal)) => refusal,
+		other => panic!("it must be refused with {limit:?} and was {other:?}"),
+	};
+	assert_eq!((refusal.problem.code, refusal.problem.limit), (ErrorCode::LimitReached, Some(limit)));
+	assert!(!refusal.problem.run_ended);
 }
 
 pub async fn until<T>(what: &str, seconds: u64, mut look: impl AsyncFnMut() -> Outcome<Option<T>>) -> Outcome<T> {

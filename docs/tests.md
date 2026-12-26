@@ -45,6 +45,9 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Work that an agent gave away | Its creator gets every move and each new assignee. Without `creator_ref` they start nobody |
 | Comment | People and the holder add it, and people also after the end. It starts nobody, and the next briefing has the latest 50 |
 | Artifact during the work | Only the holder and people add it, and nobody after the end |
+| Work item that is full | Comment 10,001 and artifact 1,001 are refused by the name of their limit, also when the artifact comes with a result. The run goes on |
+| Very large results behind one work item | The briefing stays small and says which results are not whole. The worker reads those in full, and nothing else of that work |
+| Deleted trigger | It fires no more, its webhook is unknown, and its work stays. A workspace that had 200 can add one |
 | Several changes to one work item at once | One with the newest revision wins, through both replicas, and each field is on record |
 | Agent that raises a limit it was given | Refused. Only a signed-in person raises or removes a limit |
 | Blockers in a loop, also through a parent and its children, and two halves at once * | Refused |

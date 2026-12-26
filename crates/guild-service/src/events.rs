@@ -81,6 +81,9 @@ fn with_newer_fields(mut event: Event) -> Event {
 	if let Some(item) = state_mut(&mut event.body) {
 		item.closed = item.status.is_terminal();
 	}
+	if let EventBody::GuidanceSent(message) | EventBody::GuidanceTaken(message) = &mut event.body {
+		message.recipient = message.to.clone().map(Party::Agent);
+	}
 	event
 }
 

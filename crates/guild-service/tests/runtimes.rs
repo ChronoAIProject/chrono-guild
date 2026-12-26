@@ -18,6 +18,7 @@ use guild_client::{
 		work::*,
 	},
 };
+use mongodb::bson::{Document, doc};
 use support::{nyxid::NyxId, *};
 
 const LONG: u64 = 20;
@@ -178,6 +179,67 @@ async fn an_agent_moves_only_where_it_may() -> Outcome {
 	let mut idle =
 		others.iter().filter(|record| record.operation == "moveAgent" && record.outcome == AuditOutcome::Allowed);
 	assert!(idle.all(|record| record.fields.is_empty()));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_with_very_many_runtimes_is_told_that_some_are_missing() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
+	// A sealed record cannot be copied, and this stores it as it is.
+	guild.edit("runtimes", office.runtime_id.as_str(), |_| ()).await?;
+	let runtimes = guild.data().await?.collection::<Document>("runtimes");
+	let one = runtimes.find_one(doc! {}).await?.ok_or("there is no runtime")?;
+	let copy = async |from: usize, to: usize| {
+		let copies = (from..to).map(|n| {
+			let mut copy = one.clone();
+			copy.insert("_id", format!("rtm_{n:026}"));
+			copy
+		});
+		Outcome::Ok(runtimes.insert_many(copies).await?)
+	};
+	copy(1, 999).await?;
+	let me = office.person.get_me().await?;
+	assert_eq!((me.runtimes.len(), me.partial), (999, false));
+	copy(999, 1_200).await?;
+	let me = office.person.get_me().await?;
+	assert_eq!((me.runtimes.len(), me.partial), (1_000, true));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_id_of_a_new_agent_can_stand_in_an_address() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 1).await?;
+	let (id, agent, alice) = (&office.workspace.id, &office.agents[0], &office.person);
+	let hosted = another(&office, "hosted", &all_scopes()).await?;
+	let old = "team/writer";
+	let register = async |name: &str| office.runtime.put_agent(id, &office.runtime_id, name, &put("Writer")).await;
+	for wrong in [old, "..\\writer", "a\nb", "\u{85}"] {
+		assert_eq!(code(register(wrong).await), Some(ErrorCode::InvalidRequest), "{wrong:?}");
+		let moved = alice.move_agent(id, &agent.id, &to(&hosted, wrong), &random()).await;
+		assert_eq!(code(moved), Some(ErrorCode::InvalidRequest), "{wrong:?}");
+	}
+	// A library for addresses would not send these two in a path.
+	for wrong in [".", ".."] {
+		let moved = alice.move_agent(id, &agent.id, &to(&hosted, wrong), &random()).await;
+		assert_eq!(code(moved), Some(ErrorCode::InvalidRequest), "{wrong:?}");
+	}
+	for good in ["...", "a.b", "writer:1@example.com", "\u{4f5c}\u{8005} \u{1f98a}", "50%"] {
+		assert_eq!(register(good).await?.external_id, good);
+	}
+
+	// An agent that has such an id from before keeps it.
+	let named = |doc: &mut serde_json::Value| doc["agent"]["external_id"] = old.into();
+	guild.edit("agents", &format!("{id}/{}", agent.id), named).await?;
+	let place = doc! { "$set": { "i.external": [format!("{id}/{}/{old}", office.runtime_id)] } };
+	let agents = guild.data().await?.collection::<Document>("agents");
+	agents.update_one(doc! { "_id": format!("{id}/{}", agent.id) }, place).await?;
+	assert_eq!(register(old).await?.id, agent.id);
+	let moved = alice.move_agent(id, &agent.id, &to(&hosted, old), &random()).await?;
+	assert_eq!((moved.id, moved.external_id.as_str()), (agent.id.clone(), old));
+	client(&guild.url, "dev-service-hosted").archive_agent(id, &hosted.id, old).await?;
 	guild.clean().await
 }
 

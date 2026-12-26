@@ -216,7 +216,7 @@ pub struct CreateWorkItem {
 	#[schemars(length(min = 1, max = 200))]
 	pub creator_ref: Option<String>,
 	/// For a root that an agent creates in a conversation which an event continued. Names the work item of
-	/// that event, which the same agent must have created.
+	/// that event, which the same agent must have created. The coordinator can name any work item.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub follows_id: Option<WorkItemId>,
 	#[serde(default)]
@@ -473,7 +473,8 @@ pub struct Briefing {
 	pub skills: Vec<SkillRef>,
 	/// The agent's own `resources`, such as its memory. The agent opens them with its own identity.
 	pub agent_resources: Vec<ResourceRef>,
-	/// Results of blockers and children.
+	/// Results of blockers and children. When they are more than 1 MiB together, the oldest are left out, first
+	/// their `output` and then their `summary`.
 	pub related: Vec<RelatedResult>,
 	/// The latest 50 asks on this work item with their answers, oldest first. Includes review feedback.
 	pub asks: Vec<Ask>,
@@ -510,6 +511,10 @@ pub struct RelatedResult {
 	pub status: Status,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub result: Option<Submission>,
+	/// True if the result or its `output` is missing here, because all results together are too large.
+	/// `getWorkItem` has it.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub result_left_out: bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub failure: Option<Failure>,
 }
@@ -707,9 +712,13 @@ pub struct Guidance {
 	/// The work item that the sender held. To answer a sender with the same parent, send guidance on it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub from_work_item_id: Option<WorkItemId>,
-	/// The agent it is put to. Absent when it is for whoever works on the work item.
+	/// The agent it is put to. `recipient` says it too, and also names someone who is no agent.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub to: Option<AgentId>,
+	/// Who it is put to. Absent when it is for whoever works on the work item. If someone else is named here,
+	/// the message is not for you.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub recipient: Option<Party>,
 	pub text: String,
 	pub state: GuidanceState,
 	/// The run that took it. Absent when the agent took it outside a run.

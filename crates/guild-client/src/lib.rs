@@ -929,6 +929,10 @@ impl Client {
 		call.revision(revision).body(body).key(key).json().await
 	}
 
+	pub async fn delete_trigger(&self, id: &WorkspaceId, trigger: &TriggerId) -> Reply<()> {
+		self.call("deleteTrigger", &[id.as_str(), trigger.as_str()]).empty().await
+	}
+
 	pub async fn rotate_trigger_secret(
 		&self,
 		id: &WorkspaceId,

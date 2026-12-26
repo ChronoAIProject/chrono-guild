@@ -91,6 +91,7 @@ operations! {
 	"createTrigger" => triggers::create_trigger,
 	"getTrigger" => triggers::get_trigger,
 	"updateTrigger" => triggers::update_trigger,
+	"deleteTrigger" => triggers::delete_trigger,
 	"rotateTriggerSecret" => triggers::rotate_trigger_secret,
 	"receiveHook" => triggers::receive_hook,
 	"updateRuntime" => runtimes::update_runtime,

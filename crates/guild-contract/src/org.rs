@@ -79,7 +79,7 @@ pub struct Workspace {
 	/// The agent that says who does work without an assignee, and that may read all work here.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub coordinator: Option<AgentId>,
-	/// The unit that `spend_micros` counts in millionths, for example `usd`. Never changes.
+	/// The unit that `spend_micros` counts in millionths, for example `credit`. Never changes.
 	pub spend_unit: String,
 	pub limits: WorkspaceLimits,
 	/// Only for a workspace of an organization. If it is missing there, it is `invite_only`.
@@ -127,7 +127,7 @@ pub struct CreateWorkspace {
 	#[schemars(regex(pattern = r"^[A-Z][A-Z0-9]{1,9}$"))]
 	pub key_prefix: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	#[schemars(regex(pattern = r"^[a-z][a-z0-9_.-]{0,31}$"), extend("default" = "usd"))]
+	#[schemars(regex(pattern = r"^[a-z][a-z0-9_.-]{0,31}$"), extend("default" = "credit"))]
 	pub spend_unit: Option<String>,
 	#[serde(default)]
 	pub limits: WorkspaceLimits,

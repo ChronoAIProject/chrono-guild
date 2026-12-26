@@ -47,6 +47,8 @@ fn retry_delay_seconds(attempts: u32) -> i64 {
 
 /// How many work items one look for a loop may read.
 const MAX_CHAIN: usize = 1000;
+/// For the results of other work in one briefing.
+const RESULTS_BYTES: usize = 1 << 20;
 
 /// What the queued work that is looked at together has in common, so that it is read once.
 #[derive(Default)]
@@ -87,6 +89,25 @@ impl Cx<'_> {
 	pub async fn visible_item(&mut self, who: &Who) -> Result<ItemDoc, Fault> {
 		let doc = self.named_item().await?;
 		if self.may_see(who, &doc).await? { Ok(doc) } else { Err(not_found()) }
+	}
+
+	/// Like [`Cx::visible_item`]. An agent can also read what the work that it holds waits for, because its briefing
+	/// can leave the result out.
+	pub async fn readable_item(&mut self, who: &Who) -> Result<ItemDoc, Fault> {
+		let doc = self.named_item().await?;
+		if self.may_see(who, &doc).await? || self.waits_for(who, &doc).await? { Ok(doc) } else { Err(not_found()) }
+	}
+
+	/// Whether the caller holds work that waited for this.
+	async fn waits_for(&mut self, who: &Who, blocker: &ItemDoc) -> Result<bool, Fault> {
+		let own = self.own_ids(who).await?;
+		let held = Query::default().is("blocker", blocker.item.id.as_str()).is("status", word(Status::Working));
+		for doc in self.tx.find::<ItemDoc>(held).await? {
+			if self.holder(&doc.item).await?.is_some_and(|holder| own.contains(party_id(&holder))) {
+				return Ok(true);
+			}
+		}
+		Ok(false)
 	}
 
 	pub async fn may_see(&mut self, who: &Who, doc: &ItemDoc) -> Result<bool, Fault> {
@@ -694,7 +715,12 @@ impl Cx<'_> {
 	async fn first_of_line(&mut self, who: &Who, followed: &WorkItemId) -> Result<ItemDoc, Fault> {
 		let missing = || Fault::field("/follows_id", "is not a work item that this agent created");
 		let found: Option<ItemDoc> = self.tx.get(&within(&self.workspace_id(), followed)).await?;
-		let own = |doc: &ItemDoc| matches!(who, Who::Agent(..)) && doc.item.created_by == who.actor();
+		let coordinator = self.workspace().workspace.coordinator.clone();
+		// The coordinator hears how the work of others ends, and can read all of it.
+		let own = |doc: &ItemDoc| match who {
+			Who::Agent(agent, _) => coordinator.as_ref() == Some(&agent.id) || doc.item.created_by == who.actor(),
+			_ => false,
+		};
 		let followed = found.filter(own).ok_or_else(missing)?;
 		self.line_of(&followed).await
 	}
@@ -1419,7 +1445,7 @@ async fn over_tree_limit(cx: &mut Cx<'_>, doc: &ItemDoc) -> Result<Option<StopRe
 
 pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
-	let doc = cx.visible_item(&who).await?;
+	let doc = cx.readable_item(&who).await?;
 	Reply::json(200, &cx.shown(&who, doc).await?)
 }
 
@@ -1878,24 +1904,53 @@ async fn briefing(
 		inherited_resources,
 		skills,
 		agent_resources,
-		related: related
-			.into_iter()
-			.map(|d| d.item.bare())
-			.map(|item| RelatedResult {
-				work_item_id: item.id,
-				key: item.key,
-				title: item.title,
-				status: item.status,
-				result: item.result,
-				failure: item.failure,
-			})
-			.collect(),
+		related: results_of(related),
 		asks: asks.into_iter().map(|d| d.ask).collect(),
 		comments: comments.into_iter().map(|d| d.comment).collect(),
 		guidance,
 		peers: peers.map(|i| Peer { work_item_id: i.id, key: i.key, title: i.title, assignee: i.assignee }).collect(),
 		earlier_runs,
 	})
+}
+
+/// The results as a briefing shows them. When all together are too large, the oldest are left out. Every `summary`
+/// goes before any `output`, because the agent reads those.
+fn results_of(related: Vec<ItemDoc>) -> Vec<RelatedResult> {
+	let related = related.into_iter().map(|d| d.item.bare()).map(|item| {
+		let result = RelatedResult {
+			work_item_id: item.id,
+			key: item.key,
+			title: item.title,
+			status: item.status,
+			result: item.result,
+			result_left_out: false,
+			failure: item.failure,
+		};
+		// Work that is still open has the newest one.
+		((item.closed_at.is_none(), item.closed_at), result)
+	});
+	let (closed, mut related): (Vec<_>, Vec<_>) = related.unzip();
+	let mut newest: Vec<usize> = (0..related.len()).collect();
+	newest.sort_by_key(|&i| std::cmp::Reverse(closed[i]));
+	let mut left = Some(RESULTS_BYTES);
+	for &i in &newest {
+		let Some(result) = &related[i].result else { continue };
+		left = left.and_then(|left| left.checked_sub(result.summary.len()));
+		if left.is_none() {
+			related[i].result = None;
+			related[i].result_left_out = true;
+		}
+	}
+	for &i in &newest {
+		let Some(Submission { output: Some(output), .. }) = &related[i].result else { continue };
+		let size = serde_json::to_vec(output).map_or(usize::MAX, |text| text.len());
+		left = left.and_then(|left| left.checked_sub(size));
+		if left.is_none() {
+			related[i].result.as_mut().expect("it was just there").output = None;
+			related[i].result_left_out = true;
+		}
+	}
+	related
 }
 
 pub async fn list_runs(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -1992,9 +2047,7 @@ pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let over = cx.report(&mut doc, run, wanted.usage).await?;
 	doc.item.result = Some(wanted.result.clone());
 	cx.tx.put(&doc).await?;
-	for artifact in wanted.artifacts {
-		cx.add_artifact(&doc, Some(run_id.clone()), who.actor(), artifact).await?;
-	}
+	cx.add_artifacts(&doc, Some(run_id.clone()), who.actor(), wanted.artifacts).await?;
 	cx.end_run(&mut doc, RunState::Submitted, |run| run.result = Some(wanted.result)).await?;
 	if let Some(reason) = over {
 		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;

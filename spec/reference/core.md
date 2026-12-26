@@ -2,12 +2,12 @@
 
 # Core set
 
-The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 36 of 114 operations and 3 of 29 event types. In `openapi.json` each core operation has `x-core` set to true.
+The smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has 36 of 115 operations and 3 of 29 event types. In `openapi.json` each core operation has `x-core` set to true.
 
 | Operation | Does | Rules and who may call |
 | --- | --- | --- |
-| `getMe` | Show who the caller is | Any verified caller. |
-| `createWorkspace` | Create a workspace | For an organization, the caller must be an admin of it in NyxID, or a platform administrator. Any verified caller. Must be signed in as a person. |
+| `getMe` | Show who the caller is | Has where the caller is a member, and the runtimes that they own or authenticate as. Any verified caller. |
+| `createWorkspace` | Create a workspace | A person creates one for themselves. For an organization, the caller must be an admin of it in NyxID, or a platform administrator. An owner can have only one workspace with the same `key_prefix`, and archived ones count. Any verified caller. Must be signed in as a person. |
 | `getWorkspace` | Read a workspace | Workspace viewers and above, and every connected runtime. |
 | `listMembers` | List members | Workspace viewers and above, and every connected runtime. |
 | `putMember` | Add a person or change their role | `subject` is the person's NyxID subject id. Only an owner may grant or remove `owner`. While an erasure of this person runs here, the answer is `invalid_state`. Workspace admins and above. Must be signed in as a person. |
@@ -22,7 +22,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 | `resumeConnection` | Resume suspended delivery | The runtime's own principal may also call this. Anyone else must be signed in as a person. Workspace admins and above. |
 | `listAgents` | List agents | With `may_start_for`, each agent says whether the caller may start it for this work. Workspace viewers and above, and every connected runtime. |
 | `getAgent` | Read an agent | With `may_start_for`, the agent says whether the caller may start it for this work, as in `listAgents`. Workspace viewers and above, and every connected runtime. |
-| `putAgent` | Register or change an agent | Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The runtime's own principal. |
+| `putAgent` | Register or change an agent | Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\` or control characters. The runtime's own principal. |
 | `archiveAgent` | Archive an agent without naming its owner | Needs the `agents_manage` scope. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again. It also works while the workspace is stopped. The runtime's own principal. |
 | `listWorkItems` | List work items | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `createWorkItem` | Create a work item | An agent may create children of a work item it holds. With `Acting-Run`, `parent_id` must be the work item of that run. A runtime needs `work_create` to create a root. A root with `follows_id` counts toward `max_follow_ups`. Workspace members and above, and connected runtimes for an agent or for themselves. |

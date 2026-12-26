@@ -16,6 +16,7 @@ use crate::{
 	org::{forbidden, next},
 	store::Query,
 	teams::{frozen, take},
+	work::at_limit,
 };
 
 /// How long the old signing secret counts, if the owner does not say it.
@@ -174,7 +175,7 @@ pub fn rotate<D: Sealed>(
 	secrets.retain(|old| old.expires_ms.is_none_or(|at| at > now));
 	if secrets.len() >= MOST_SECRETS {
 		let why = "Too many earlier secrets still count. Wait until one has expired, or set `overlap_seconds` to 0.";
-		return Err(refuse(ErrorCode::InvalidState, why));
+		return Err(Fault::Refused(at_limit(why, StopReason::SigningSecrets)));
 	}
 	let previous_expires_at = match secrets.first() {
 		Some(_) => Some(Timestamp(jiff::Timestamp::from_millisecond(until).map_err(Fault::internal)?)),
@@ -228,7 +229,8 @@ pub async fn put_agent_key(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(refuse(ErrorCode::AlreadyExists, "Another agent in this workspace has this key."));
 	}
 	if doc.agent.key_ids.len() == KEYS_OF_AN_AGENT {
-		return Err(refuse(ErrorCode::InvalidState, "The agent has 10 keys. Remove one first."));
+		let why = format!("These are all {KEYS_OF_AN_AGENT} keys that an agent may have. Remove one first.");
+		return Err(Fault::Refused(at_limit(&why, StopReason::KeysPerAgent)));
 	}
 	doc.agent.key_ids.push(id);
 	cx.keys_changed(&mut doc).await?;
@@ -246,6 +248,14 @@ pub async fn remove_agent_key(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Ok(Reply::empty())
 }
 
+/// Refuses an id that cannot be a part of an address, because some of the operations name the agent there.
+pub fn check_external_id(field: &str, id: &str) -> Result<(), Fault> {
+	if matches!(id, "." | "..") || id.contains(|c: char| c.is_control() || matches!(c, '/' | '\\')) {
+		return Err(Fault::field(field, "must not be `.` or `..`, or contain `/`, `\\` or control characters"));
+	}
+	Ok(())
+}
+
 /// The agent stays who it is. Only a person may do this, because the new runtime then acts with the agent's
 /// name and reads its history.
 pub async fn move_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -253,6 +263,9 @@ pub async fn move_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: MoveAgent = cx.body()?;
 	if wanted.external_id.starts_with(ERASED) {
 		return Err(Fault::field("/external_id", "stands for an agent that was erased"));
+	}
+	if wanted.external_id != doc.agent.external_id {
+		check_external_id("/external_id", &wanted.external_id)?;
 	}
 	let owner = match &doc.agent.owner {
 		AgentOwner::Member(id) => cx.member(id).await?.map(|owner| owner.subject),

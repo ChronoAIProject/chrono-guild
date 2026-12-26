@@ -1,7 +1,7 @@
 {
   "type": "object",
   "title": "trigger.updated",
-  "description": "A trigger was created, changed, enabled or disabled.",
+  "description": "A trigger was created, changed, enabled, disabled or deleted.",
   "properties": {
     "specversion": {
       "const": "1.0"
@@ -86,6 +86,10 @@
         },
         "enabled": {
           "type": "boolean"
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "True when the trigger is gone."
         }
       },
       "required": [

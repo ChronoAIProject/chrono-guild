@@ -1077,6 +1077,6 @@ docs! {
 	ErasureDoc "erasures", |d| d.erasure.id.to_string(), [
 		"unfinished" => (d.erasure.state != ErasureState::Done).then_some(1),
 		"waits" => d.waits.then_some(1),
-		"of" => [within(&d.erasure.workspace_id, &d.erasure.member_id)]
+		"of" => d.erasure.member_id.as_ref().map(|id| within(&d.erasure.workspace_id, id))
 	];
 }

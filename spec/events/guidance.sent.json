@@ -97,7 +97,18 @@
               "type": "null"
             }
           ],
-          "description": "The agent it is put to. Its run can be about another work item. Absent when it is for whoever works\non this one."
+          "description": "The agent it is put to. Its run can be about another work item. `recipient` says it too, and also names\nsomeone who is no agent."
+        },
+        "recipient": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Party"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who it is put to. Absent when it is for whoever works on the work item. If someone else is named here,\nthe message is not for you."
         },
         "creator_ref": {
           "type": [
@@ -135,6 +146,49 @@
       "type": "string",
       "description": "Identifies an agent registered in one workspace.",
       "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    },
+    "Party": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "agent"
+            },
+            "id": {
+              "$ref": "#/$defs/AgentId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "member"
+            },
+            "id": {
+              "$ref": "#/$defs/MemberId"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      ],
+      "x-complete": true,
+      "description": "This list is complete in v1."
+    },
+    "MemberId": {
+      "type": "string",
+      "description": "Identifies a person's membership of one workspace.",
+      "pattern": "^mem_[0-7][0-9a-hjkmnp-tv-z]{25}$"
     },
     "GuidanceState": {
       "oneOf": [

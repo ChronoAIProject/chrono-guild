@@ -142,7 +142,8 @@ pub async fn put_blocker(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	if !doc.item.blocked_by.contains(&id) {
 		if doc.item.blocked_by.len() >= MAX_BLOCKERS {
-			return Err(refuse(ErrorCode::InvalidState, "A work item can wait for at most 50 others."));
+			let why = format!("A work item can wait for at most {MAX_BLOCKERS} others.");
+			return Err(Fault::Refused(at_limit(&why, StopReason::BlockersPerWorkItem)));
 		}
 		cx.no_loop(blocker, &doc.item.id).await?;
 		if matches!(who, Who::Agent(..)) {

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use guild_client::{
 	Client, Error, Held, LogEntries,
 	contract::{
+		ask::StopReason,
 		common::Timestamp,
 		error::ErrorCode,
 		org::{PutMember, Role},
@@ -229,8 +230,7 @@ async fn a_log_that_is_full_does_not_stop_the_work() -> Outcome {
 		guild.edit("log_ends", &format!("{id}/{}", held.run_id), |end| end[field] = almost.into()).await?;
 		let next = if field == "through" { almost + 1 } else { 2 };
 		assert_eq!(worker.append_run_log(&held, &lines([next])).await?.stored_through, next);
-		let refused = worker.append_run_log(&held, &lines([next + 1, next + 2])).await.unwrap_err();
-		assert_eq!((refused.code(), refused.ends_run()), (Some(ErrorCode::InvalidState), false), "{field}");
+		full(worker.append_run_log(&held, &lines([next + 1, next + 2])).await, StopReason::RunLog);
 		worker.submit_run(&held, &submit(), &random()).await?;
 	}
 	guild.clean().await

@@ -232,6 +232,13 @@ async fn only_the_present_coordinator_reads_everything() -> Outcome {
 	appoint(&office, Some(&office.agents[0])).await?;
 	assert!(reads(0, &foreign).await?);
 	assert!(!reads(1, &foreign).await?);
+	// It can also tell which work its own follows, whoever created that.
+	let creates = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
+	office.person.put_connection(id, &office.runtime_id, &creates).await?;
+	let next_work = CreateWorkItem { follows_id: Some(foreign.id.clone()), ..office.task(2) };
+	let by = async |n: usize| office.worker(n).create_work_item(id, &next_work, &random()).await;
+	assert_eq!(by(0).await?.follows_id, Some(foreign.id.clone()));
+	assert_eq!(code(by(1).await), Some(ErrorCode::InvalidRequest));
 	// The runtime itself reads no more than before. It has to ask as the agent.
 	let mut stream = office.worker(0).stream_events(id, &StreamQuery::default()).await?;
 	let more = create(&office, |task| task.assignee = Some(to_agent(&office, 3))).await?;

@@ -64,6 +64,17 @@ pub enum Access {
 	Reporter,
 }
 
+impl Access {
+	/// Whether a person who was never in the workspace can call it, and is a member from then on.
+	const fn enters(self) -> bool {
+		use Access::*;
+		matches!(
+			self,
+			Directory | Viewer | Member | Admin | Holder | Addressee | Planner | Messenger | Receiver | AgentOwner
+		)
+	}
+}
+
 pub enum Output {
 	Json(u16, TypeFn),
 	NoContent,
@@ -231,6 +242,10 @@ impl Operation {
 		if self.in_a_workspace() && !self.works_while_stopped() {
 			all.push(InvalidState);
 		}
+		// The first request of someone new makes them a member, and the workspace can be full.
+		if self.in_a_workspace() && self.access.enters() {
+			all.push(LimitReached);
+		}
 		all.extend(self.errors);
 		all.sort_by_key(|code| (code.status(), code.as_str()));
 		all.dedup();
@@ -328,12 +343,15 @@ pub const PEOPLE_OPERATIONS: &[&str] = &[
 	"createTrigger",
 	"getTrigger",
 	"updateTrigger",
+	"deleteTrigger",
 	"listEvents",
 	"streamEvents",
 ];
 
 pub const OPERATIONS: &[Operation] = &[
-	op("getMe", Get, "/v1/me", PEOPLE, A::Subject, R::Safe, "Show who the caller is").ok(of::<Me>),
+	op("getMe", Get, "/v1/me", PEOPLE, A::Subject, R::Safe, "Show who the caller is")
+		.notes("Has where the caller is a member, and the runtimes that they own or authenticate as.")
+		.ok(of::<Me>),
 	op("getMyWorkspaces", Get, "/v1/me/workspaces", PEOPLE, A::Subject, R::Safe, "List where the signed-in person can work")
 		.person()
 		.notes("Shows the workspaces that the person is in, and those of their organizations that they can enter. The names of organizations come from NyxID, which tells them only to clients that it approved.")
@@ -350,7 +368,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.body(of::<UpdateInboxEntry>)
 		.ok(of::<InboxEntry>),
 	op("createWorkspace", Post, "/v1/workspaces", WORKSPACES, A::Subject, R::Key, "Create a workspace")
-		.notes("For an organization, the caller must be an admin of it in NyxID, or a platform administrator.")
+		.notes("A person creates one for themselves. For an organization, the caller must be an admin of it in NyxID, or a platform administrator. An owner can have only one workspace with the same `key_prefix`, and archived ones count.")
 		.person()
 		.body(of::<CreateWorkspace>)
 		.created(of::<Workspace>)
@@ -615,7 +633,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("During the overlap every push carries one signature for each secret.")
 	.body(of::<RotateSecret>)
 	.ok(of::<IssuedSecret>)
-	.errors(&[E::InvalidState]),
+	.errors(&[E::LimitReached, E::InvalidState]),
 	op(
 		"listRuntimeConnections",
 		Get,
@@ -697,7 +715,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Register or change an agent",
 	)
-	.notes("Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history.")
+	.notes("Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters.")
 	.body(of::<PutAgent>)
 	.ok(of::<Agent>)
 	.errors(&[E::LimitReached, E::InvalidState]),
@@ -750,7 +768,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.person()
 	.notes("`key_id` is NyxID's id of the key, never the key itself. The key must belong to the agent's owner. Guild cannot check that here, because it learns the owner only when the key signs in. So the id of someone else's key is stored but never signs in. An agent can have several, so a new key can be added before the old one is removed.")
 	.ok(of::<Agent>)
-	.errors(&[E::AlreadyExists, E::InvalidState]),
+	.errors(&[E::LimitReached, E::AlreadyExists, E::InvalidState]),
 	op(
 		"removeAgentKey",
 		Delete,
@@ -901,7 +919,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.acting_run()
 	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person.")
 	.ok(of::<WorkItem>)
-	.errors(&[E::DependencyCycle, E::InvalidState, E::PersonRequired]),
+	.errors(&[E::LimitReached, E::DependencyCycle, E::InvalidState, E::PersonRequired]),
 	op(
 		"removeBlocker",
 		Delete,
@@ -968,7 +986,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.notes("Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. If a stop of the workspace has ended the run, the result still counts while the stop lasts.")
 		.body(of::<Submit>)
 		.ok(of::<WorkItem>)
-		.errors(&[E::OpenChildren]),
+		.errors(&[E::LimitReached, E::OpenChildren]),
 	op("pauseRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/pause", RUNS, A::Holder, R::Key, "Stop until something happens")
 		.notes("If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds.")
 		.body(of::<Pause>)
@@ -988,10 +1006,10 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<WorkItem>),
 	op("appendRunLog", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/log", RUNS, A::Holder, R::Natural, "Append to the run's log")
 		.while_stopped()
-		.notes("Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that. A log takes at most 10,000 entries and 10 MB of text. `invalid_state` says that it is full, and the run goes on.")
+		.notes("Entry numbers make a repeat safe. Accepted for 60 seconds after the run ends, and `stale_fence` after that. A log takes at most 10,000 entries and 10 MB of text. `limit_reached` says that it is full, and the run goes on.")
 		.body(of::<AppendLog>)
 		.ok(of::<LogPosition>)
-		.errors(&[E::InvalidState]),
+		.errors(&[E::LimitReached, E::InvalidState]),
 	op("listRunLog", Get, "/v1/workspaces/{workspace_id}/runs/{run_id}/log", RUNS, A::Viewer, R::Safe, "Read a run's log")
 		.query(of::<LogQuery>)
 		.ok(of::<LogSlice>),
@@ -1105,7 +1123,8 @@ pub const OPERATIONS: &[Operation] = &[
 	.acting_run()
 	.notes("An agent may comment on work that it holds, that its department received while it leads it, or that has an ask for it.")
 	.body(of::<CreateComment>)
-	.created(of::<Comment>),
+	.created(of::<Comment>)
+	.errors(&[E::LimitReached]),
 	op(
 		"listArtifacts",
 		Get,
@@ -1130,7 +1149,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("An agent must hold the work item.")
 	.body(of::<NewArtifact>)
 	.created(of::<Artifact>)
-	.errors(&[E::InvalidState]),
+	.errors(&[E::LimitReached, E::InvalidState]),
 	op("listTriggers", Get, "/v1/workspaces/{workspace_id}/triggers", TRIGGERS, A::Viewer, R::Safe, "List triggers")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Trigger>>),
@@ -1139,7 +1158,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.person()
 		.body(of::<CreateTrigger>)
 		.created(of::<CreatedTrigger>)
-		.errors(&[E::InvalidState, E::NotIndependent]),
+		.errors(&[E::LimitReached, E::InvalidState, E::NotIndependent]),
 	op("getTrigger", Get, "/v1/workspaces/{workspace_id}/triggers/{trigger_id}", TRIGGERS, A::Viewer, R::Safe, "Read a trigger")
 		.ok(of::<Trigger>),
 	op(
@@ -1157,6 +1176,18 @@ pub const OPERATIONS: &[Operation] = &[
 	.ok(of::<Trigger>)
 	.errors(&[E::InvalidState, E::NotIndependent]),
 	op(
+		"deleteTrigger",
+		Delete,
+		"/v1/workspaces/{workspace_id}/triggers/{trigger_id}",
+		TRIGGERS,
+		A::Member,
+		R::Natural,
+		"Delete a trigger",
+	)
+	.while_stopped()
+	.person()
+	.notes("Only the originator or an admin may call this. It cannot be undone. The work items that it created stay. The answer is also `204` if there is no such trigger, so you can send it again."),
+	op(
 		"rotateTriggerSecret",
 		Post,
 		"/v1/workspaces/{workspace_id}/triggers/{trigger_id}/rotate-secret",
@@ -1169,7 +1200,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("Only the originator or an admin may call this.")
 	.body(of::<RotateSecret>)
 	.ok(of::<IssuedSecret>)
-	.errors(&[E::InvalidState]),
+	.errors(&[E::LimitReached, E::InvalidState]),
 	op("receiveHook", Post, "/v1/hooks/{trigger_id}", TRIGGERS, A::Signed, R::Natural, "Fire a webhook trigger")
 		.notes("Signed as described in the signing document. A repeated `webhook-id` returns the first firing.")
 		.body(of::<HookPayload>)

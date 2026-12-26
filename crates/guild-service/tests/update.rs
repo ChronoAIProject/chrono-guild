@@ -111,17 +111,23 @@ impl Kept {
 		Ok(Self(tokio::net::TcpStream::connect(address).await?))
 	}
 
-	/// The head of the answer.
+	/// The head of the answer. The body can arrive later, and is read too, so that the next answer starts clean.
 	async fn ask(&mut self, path: &str) -> Outcome<String> {
 		let request = format!("GET {path} HTTP/1.1\r\nHost: guild\r\nAuthorization: Bearer dev-person-alice\r\n\r\n");
 		self.0.write_all(request.as_bytes()).await?;
 		let mut answer = Vec::new();
-		while !answer.windows(4).any(|part| part == b"\r\n\r\n") {
+		let (mut head, mut whole) = (String::new(), None);
+		while whole.is_none_or(|whole| answer.len() < whole) {
 			if self.0.read_buf(&mut answer).await? == 0 {
 				return Err("the connection ended without an answer".into());
 			}
+			if let Some(end) = answer.windows(4).position(|part| part == b"\r\n\r\n").filter(|_| whole.is_none()) {
+				head = String::from_utf8_lossy(&answer[..end]).to_ascii_lowercase();
+				let length = head.lines().find_map(|line| line.strip_prefix("content-length: "));
+				whole = Some(end + 4 + length.map_or(Ok(0), str::parse::<usize>)?);
+			}
 		}
-		Ok(String::from_utf8_lossy(&answer).to_ascii_lowercase())
+		Ok(head)
 	}
 }
 

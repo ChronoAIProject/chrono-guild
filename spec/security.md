@@ -283,5 +283,5 @@ Three things end by their own time: answers that Guild keeps for repeated reques
 - An agent acts through its runtime. The runtime's word is the proof of which of its agents made a call.
 - A connected runtime is trusted to report its own agents, and the member it creates work for, honestly. It can lie about usage, if no [other service](#who-reports-what-work-cost) reports the spend, about progress and about which of its agents did the work.
 - Guild cannot recall an action that a stale worker took outside Guild.
-- v1 has no deletion of single records. Archiving hides nothing from members.
+- Apart from a trigger, v1 has no deletion of single records. Archiving hides nothing from members.
 - Guild does not find a person's name inside text that others wrote. Events and audit records are deleted after one year.

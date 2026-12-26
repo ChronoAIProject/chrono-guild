@@ -1,14 +1,15 @@
 //! What an agent did during a run, line by line. It is apart from the run and from the order of events,
 //! so a long log slows down nothing else.
 
-use guild_contract::{error::ErrorCode, work::*};
+use guild_contract::{ask::StopReason, work::*};
 
 use crate::{
 	cx::{Cx, Reply},
 	docs::*,
-	fault::{Fault, not_found, refuse},
+	fault::{Fault, not_found},
 	store::Query,
 	streams::Opening,
+	work::at_limit,
 };
 
 /// The most entries in one request.
@@ -81,7 +82,7 @@ pub async fn append_run_log(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	if !entries.is_empty() {
 		if end.through > MOST_ENTRIES || end.bytes > MOST_BYTES {
-			return Err(refuse(ErrorCode::InvalidState, "The log of this run is full."));
+			return Err(Fault::Refused(at_limit("The log of this run is full.", StopReason::RunLog)));
 		}
 		cx.tx.put(&end).await?;
 		let holder = party_id(&run.run.holder).to_owned();

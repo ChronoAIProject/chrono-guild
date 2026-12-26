@@ -5,7 +5,7 @@ mod support;
 use futures_util::future::join_all;
 use guild_client::{
 	Client, Error,
-	contract::{ask::StopReason, common::*, error::ErrorCode, ids::*, lifecycle::Status, org::*, runtime::*},
+	contract::{ask::StopReason, common::*, ids::*, lifecycle::Status, org::*, runtime::*},
 };
 use mongodb::bson::{Document, doc};
 use support::*;
@@ -100,16 +100,6 @@ impl Place {
 		let wanted = UpdateProject { state: Some(state), ..Default::default() };
 		self.person.update_project(&self.id, &old.id, old.revision, &wanted, &random()).await
 	}
-}
-
-#[track_caller]
-fn full<T: std::fmt::Debug>(outcome: Result<T, Error>, limit: StopReason) {
-	let refusal = match outcome {
-		Err(Error::Refused(refusal)) => refusal,
-		other => panic!("it must be refused with {limit:?} and was {other:?}"),
-	};
-	assert_eq!((refusal.problem.code, refusal.problem.limit), (ErrorCode::LimitReached, Some(limit)));
-	assert!(!refusal.problem.run_ended);
 }
 
 /// Of these, all that there was room for were stored, and the rest was refused because of the limit.

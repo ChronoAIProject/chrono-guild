@@ -196,10 +196,12 @@ async fn workspaces_and_members(kit: Arc<Kit>) -> Outcome {
 	let wanted = kit.new_workspace();
 	let workspace = alice.1.create_workspace(&wanted, &key()).await?;
 	let id = &workspace.id;
+	ensure!(workspace.spend_unit == "credit", "a workspace without a named unit counts in {}", workspace.spend_unit);
 	refused("the same key prefix", alice.1.create_workspace(&wanted, &key()).await, E::AlreadyExists)?;
 	ensure!(alice.1.get_workspace(id).await? == workspace, "`getWorkspace` differs from the creation");
 	let me = alice.1.get_me().await?;
 	ensure!(me.subject == alice.0.subject && me.person_present, "`getMe` does not show the signed-in person");
+	ensure!(!me.partial, "`getMe` leaves something out");
 	let mine = me.memberships.iter().find(|m| m.workspace_id == *id).context("`getMe` misses the new workspace")?;
 	ensure!(mine.role == Role::Owner && mine.workspace_name == workspace.name, "`getMe` shows {mine:?}");
 
@@ -459,6 +461,8 @@ async fn agents_keep_their_id(kit: Arc<Kit>) -> Outcome {
 	}];
 	let leaky = desk.client.put_agent(id, &desk.runtime.id, "worker", &leaky).await;
 	refused("a resource address with a password", leaky, E::InvalidRequest)?;
+	let parted = desk.client.put_agent(id, &desk.runtime.id, "worker/two", &agent_named("two", &kit.person.0)).await;
+	refused("an id that would divide an address", parted, E::InvalidRequest)?;
 	wanted.state = Some(AgentState::Active);
 	let back = desk.client.put_agent(id, &desk.runtime.id, "worker", &wanted).await?;
 	ensure!(back.id == first.id, "an archived agent came back as another one");
@@ -559,6 +563,9 @@ async fn an_agent_moves_to_another_runtime(kit: Arc<Kit>) -> Outcome {
 	let there = MoveAgent { runtime_id: new.runtime.id.clone(), external_id: "worker-here".into() };
 	let itself = old.client.move_agent(id, &agent.id, &there, &key()).await;
 	refused("a runtime that moves an agent", itself, E::PersonRequired)?;
+	let parted = MoveAgent { external_id: "..".into(), ..there.clone() };
+	let parted = office.person().move_agent(id, &agent.id, &parted, &key()).await;
+	refused("an id that stands for a folder", parted, E::InvalidRequest)?;
 	let moved = office.person().move_agent(id, &agent.id, &there, &key()).await?;
 	ensure!(moved.id == agent.id, "the move made another agent");
 	ensure!((&moved.runtime_id, &moved.external_id) == (&there.runtime_id, &there.external_id), "it shows {moved:?}");
@@ -1358,6 +1365,7 @@ async fn messages_while_working(kit: Arc<Kit>) -> Outcome {
 	let event = office.desk.event("the message", item.id.as_str(), 15, sent_as(sent.id.clone())).await?;
 	ensure!(event.run_id.as_ref() == Some(&held.run_id), "the event names the run {:?}", event.run_id);
 	ensure!(event.creator_ref.is_none(), "a message to the worker names the creator's place");
+	ensure!(event.recipient.is_none() && sent.recipient.is_none(), "a message to whoever works is put to {event:?}");
 	refused("someone else's message", creator.take_guidance(id, &item.id, &sent.id).await, E::Forbidden)?;
 	let taken = worker.take_guidance(id, &item.id, &sent.id).await?;
 	ensure!(taken.taken_by.as_ref() == Some(&held.run_id), "the message was taken by {:?}", taken.taken_by);
@@ -1365,6 +1373,11 @@ async fn messages_while_working(kit: Arc<Kit>) -> Outcome {
 	let answer = worker.send_guidance(id, &item.id, &up, &key()).await?;
 	let event = office.desk.event("the answer", item.id.as_str(), 15, sent_as(answer.id.clone())).await?;
 	ensure!(event.to == Some(office.agent.id.clone()), "the answer is put to {:?}", event.to);
+	let creator_is = Some(Party::Agent(office.agent.id.clone()));
+	ensure!(
+		event.recipient == creator_is && answer.recipient == creator_is,
+		"`recipient` differs from `to`: {event:?}"
+	);
 	ensure!(event.creator_ref == task.creator_ref, "the answer names the place {:?}", event.creator_ref);
 	let waiting = GuidanceQuery { state: Some(GuidanceState::Pending), ..Default::default() };
 	let listed = creator.list_guidance(id, &item.id, &waiting).await?.items;
@@ -2054,6 +2067,7 @@ async fn a_map_can_be_drawn(kit: Arc<Kit>) -> Outcome {
 	}
 	let found = departments.iter().find(|found| found.id == department.id).context("the department is missing")?;
 	ensure!(found.leader.as_ref() == Some(&office.agent.id) && !found.person, "the department is {found:?}");
+	ensure!(found.led_by == department.leader, "`led_by` differs from `getDepartment`: {found:?}");
 	let worker = agents.iter().find(|found| found.id == office.agent.id).context("the agent is missing")?;
 	let chat = (&worker.runtime_id, &worker.external_id);
 	ensure!(chat == (&office.agent.runtime_id, &office.agent.external_id), "nobody could open a chat: {worker:?}");
@@ -2412,6 +2426,8 @@ async fn a_schedule_and_a_webhook(kit: Arc<Kit>) -> Outcome {
 	refused("a trigger that a service creates", itself, E::PersonRequired)?;
 	let made = person.create_trigger(id, &wanted, &key()).await?;
 	let trigger = &made.trigger.id;
+	let itself = office.desk.client.delete_trigger(id, &daily.id).await;
+	refused("a trigger that a service deletes", itself, E::PersonRequired)?;
 	let url = format!("{}/v1/hooks/{trigger}", kit.url.trim_end_matches('/'));
 	let send = async |secret: &str, message: &str| {
 		let (at, body) = (jiff::Timestamp::now().as_second(), r#"{"news":true}"#);
@@ -2438,6 +2454,16 @@ async fn a_schedule_and_a_webhook(kit: Arc<Kit>) -> Outcome {
 	ensure!((old, new) == (401, 200), "the old secret got {old} and the new one {new}");
 	let all = person.list_triggers(id, &first_page()).await?.items;
 	ensure!(all.len() == 2 && person.get_trigger(id, trigger).await?.enabled, "the triggers are {all:?}");
+
+	person.delete_trigger(id, trigger).await?;
+	person.delete_trigger(id, trigger).await.context("deleting it again")?;
+	refused("a deleted trigger", person.get_trigger(id, trigger).await, E::NotFound)?;
+	let late = send(&rotated.secret, &key()).await?.0;
+	ensure!(late == 404, "a message to a deleted trigger got {late}");
+	let left = person.list_triggers(id, &first_page()).await?.items;
+	ensure!(left.iter().map(|left| &left.id).eq([&daily.id]), "after one is deleted, the triggers are {left:?}");
+	let kept = person.get_work_item(id, item.key.as_str()).await?;
+	ensure!(kept.created_by == item.created_by, "the work of a deleted trigger is {kept:?}");
 	Ok(())
 }
 
@@ -2640,7 +2666,7 @@ async fn a_person_is_erased_from_a_workspace(kit: Arc<Kit>) -> Outcome {
 	refused("a runtime that looks", kit.runtime.1.list_erasures(&first_page()).await, E::Forbidden)?;
 
 	let begun = admin.create_erasure(&wanted, &key()).await?;
-	ensure!(begun.member_id == was.id && begun.workspace_id == *id, "the erasure is {begun:?}");
+	ensure!(begun.member_id.as_ref() == Some(&was.id) && begun.workspace_id == *id, "the erasure is {begun:?}");
 	refused("the erasure by who it was, once it began", admin.create_erasure(&wanted, &key()).await, E::NotFound)?;
 	let wanted = CreateErasure { member: was.id.to_string(), ..wanted };
 	let again = admin.create_erasure(&wanted, &key()).await?;

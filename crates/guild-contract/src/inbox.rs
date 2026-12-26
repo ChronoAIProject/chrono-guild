@@ -90,6 +90,9 @@ pub struct Me {
 	pub memberships: Vec<Membership>,
 	/// The runtimes that the caller owns or authenticates as.
 	pub runtimes: Vec<RuntimeId>,
+	/// True if there can be more. Guild looks at 1,000 of each at most.
+	#[serde(default)]
+	pub partial: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -118,6 +118,7 @@ fn team_department(department: guild_contract::org::Department) -> TeamDepartmen
 		revision: department.revision,
 		name: department.name,
 		leader: department.leader.as_ref().and_then(Leader::agent).cloned(),
+		led_by: department.leader,
 		person,
 		member_count: department.members.len() as u32,
 		max_concurrent_runs: department.max_concurrent_runs,

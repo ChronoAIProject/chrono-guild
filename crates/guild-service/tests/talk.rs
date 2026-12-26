@@ -9,12 +9,14 @@ use guild_client::{
 		common::{Actor, NewArtifact, PageQuery, Party},
 		error::ErrorCode,
 		event::EventBody,
+		lifecycle::Status,
 		operation::EventQuery,
 		org::{PutMember, Role},
 		runtime::{Delivery, PutConnection, Scope},
 		work::*,
 	},
 };
+use mongodb::bson::{Document, doc};
 use support::*;
 
 async fn open(guild: &Guild, agents: usize) -> Outcome<Office> {
@@ -138,6 +140,43 @@ async fn a_briefing_holds_the_latest_comments() -> Outcome {
 	}
 	let (briefing, _) = hold(&office, 0, &item).await?;
 	assert_eq!(briefing.comments, said[3..]);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_work_item_takes_so_many_comments_and_artifacts() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let id = &office.workspace.id;
+	let item = office.assign(0).await?;
+	let (briefing, worker) = hold(&office, 0, &item).await?;
+	let there = |name: &'static str, count: u32| {
+		let (id, item) = (id.to_string(), item.id.to_string());
+		let docs = (0..count).map(move |n| doc! { "_id": format!("{id}/{n}"), "i": { "item": [&item] } });
+		let guild = &guild;
+		async move { Outcome::Ok(guild.data().await?.collection::<Document>(name).insert_many(docs).await?) }
+	};
+	there("comments", 9_999).await?;
+	there("artifacts", 998).await?;
+	worker.create_comment(id, &item.id, &comment("The last one"), &random()).await?;
+	full(worker.create_comment(id, &item.id, &comment("Too many"), &random()).await, StopReason::CommentsPerWorkItem);
+	full(
+		office.person.create_comment(id, &item.id, &comment("Me too"), &random()).await,
+		StopReason::CommentsPerWorkItem,
+	);
+	worker.create_artifact(id, &item.id, &report("https://example.com/1"), &random()).await?;
+
+	// A result with too many is refused as a whole, and the worker can send it with fewer.
+	let submit = |count: usize| Submit {
+		result: Submission { summary: "Done".into(), output: None },
+		artifacts: vec![report("https://example.com/2"); count],
+		model: None,
+		usage: None,
+		continuation: None,
+	};
+	full(worker.submit_run(&Held::from(&briefing), &submit(2), &random()).await, StopReason::ArtifactsPerWorkItem);
+	let done = worker.submit_run(&Held::from(&briefing), &submit(1), &random()).await?;
+	assert_eq!(done.status, Status::Completed);
 	guild.clean().await
 }
 

@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use guild_client::{
 	Client, Error,
 	contract::{
+		ask::StopReason,
 		common::*,
 		error::{ErrorCode, Problem},
 		event::EventBody,
@@ -472,6 +473,47 @@ async fn a_trigger_has_only_the_rights_of_its_originator() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_trigger_is_gone_and_its_work_stays() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let made = alice.create_trigger(id, &hook(&office), &random()).await?;
+	let (trigger, secret) = (made.trigger.id, made.signing_secret.ok_or("no secret")?.secret);
+	let firing = send(&guild, message(&trigger, &secret, "one")).await?.map_err(|e| format!("{e:?}"))?;
+	let item = firing.work_item_id.ok_or("it created nothing")?;
+
+	for (name, may) in [("bob", Role::Member), ("carol", Role::Admin)] {
+		alice.put_member(id, name, &role(may)).await?;
+	}
+	assert_eq!(code(person(&guild, "bob").delete_trigger(id, &trigger).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(office.runtime.delete_trigger(id, &trigger).await), Some(ErrorCode::PersonRequired));
+	person(&guild, "carol").delete_trigger(id, &trigger).await?;
+	alice.delete_trigger(id, &trigger).await?;
+
+	assert_eq!(code(alice.get_trigger(id, &trigger).await), Some(ErrorCode::NotFound));
+	assert!(alice.list_triggers(id, &PageQuery::default()).await?.items.is_empty());
+	let late = send(&guild, message(&trigger, &secret, "two")).await?;
+	assert_eq!(late.map_err(|(status, _)| status).unwrap_err(), 404);
+	let kept = alice.get_work_item(id, item.as_str()).await?;
+	assert_eq!((kept.status, kept.created_by), (Status::Queued, Actor::Trigger(trigger.clone())));
+
+	let about = EventQuery { limit: Some(200), ..Default::default() };
+	let mut events = alice.list_events(id, &about).await?.items;
+	events.retain(|event| matches!(&event.body, EventBody::TriggerUpdated(_)) && event.subject == trigger.as_str());
+	let told: Vec<_> = events
+		.iter()
+		.map(|event| match &event.body {
+			EventBody::TriggerUpdated(told) => (told.change.revision.0, told.enabled, told.deleted),
+			_ => unreachable!(),
+		})
+		.collect();
+	assert_eq!(told, [(1, true, false), (2, false, true)], "a repeat tells nothing");
+	let audit = alice.list_audit(id, &PageQuery::default()).await?.items;
+	assert!(audit.iter().any(|r| r.operation == "deleteTrigger" && r.target == trigger.as_str()));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_trigger_that_cannot_work_is_refused() -> Outcome {
 	let guild = Guild::start(1).await?;
 	let office = open(&guild, 1).await?;
@@ -514,6 +556,8 @@ async fn a_trigger_that_cannot_work_is_refused() -> Outcome {
 	let many = (0..198).map(|n| doc! { "_id": format!("{id}/other-{n}"), "i": { "workspace": id.to_string() } });
 	guild.data().await?.collection::<Document>("triggers").insert_many(many).await?;
 	make(at("0 0 * * *")).await?;
-	assert_eq!(code(make(at("0 0 * * *")).await), Some(ErrorCode::InvalidState), "it has 200");
+	full(make(at("0 0 * * *")).await, StopReason::TriggersPerWorkspace);
+	alice.delete_trigger(id, &made.id).await?;
+	make(at("0 0 * * *")).await?;
 	guild.clean().await
 }

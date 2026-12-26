@@ -288,7 +288,7 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	assert!(answers().await? > 5);
 
 	let begun = root.create_erasure(&erase(&office, "alice"), &random()).await?;
-	assert_eq!((begun.state, &begun.member_id), (ErasureState::Running, &member));
+	assert_eq!((begun.state, begun.member_id.as_ref()), (ErasureState::Running, Some(&member)));
 	assert_eq!(root.create_erasure(&erase(&office, member.as_str()), &random()).await?, begun);
 	let erased = bob.list_members(id, &PageQuery::default()).await?.items;
 	let erased = erased.iter().find(|m| m.id == member).ok_or("the record is gone")?;
@@ -453,7 +453,7 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let plain = root.create_erasure(&erase(&office, "alice"), &random()).await?;
 	done(&root, &plain.id).await?;
 	assert!(holding(&guild, THEIRS).await?.len() >= 10, "the text went although nobody asked");
-	let wanted = CreateErasure { erase_text: true, ..erase(&office, plain.member_id.as_str()) };
+	let wanted = CreateErasure { erase_text: true, ..erase(&office, plain.member_id.as_ref().unwrap().as_str()) };
 	let begun = root.create_erasure(&wanted, &random()).await?;
 	assert_ne!(begun.id, plain.id);
 	done(&root, &begun.id).await?;
@@ -521,7 +521,9 @@ async fn a_workspace_goes_with_its_only_person_also_after_a_crash() -> Outcome {
 	done(&root, &begun.id).await?;
 	assert_eq!(holding(&guild, id.as_str()).await?, ["erasures"]);
 	assert_eq!(
-		root.create_erasure(&CreateErasure { member: begun.member_id.to_string(), ..whole }, &random()).await?.id,
+		root.create_erasure(&CreateErasure { member: begun.member_id.unwrap().to_string(), ..whole }, &random())
+			.await?
+			.id,
 		begun.id
 	);
 

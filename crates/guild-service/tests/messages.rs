@@ -9,7 +9,7 @@ use guild_client::{
 	Client, Error, Events, Held,
 	contract::{
 		ask::StopReason,
-		common::{Limits, PageQuery},
+		common::{Limits, PageQuery, Party},
 		error::ErrorCode,
 		event::{Event, EventBody, GuidanceChanged},
 		ids::WorkItemId,
@@ -205,6 +205,23 @@ async fn a_message_waits_for_the_next_briefing() -> Outcome {
 	for message in &again.guidance {
 		holding.take_guidance(id, &item.id, &message.id).await?;
 	}
+
+	// Messages and events of an older version have only `to`, and the same reader finds the same in them.
+	let to = Party::Agent(office.agents[0].id.clone());
+	assert_eq!((&answer.recipient, &again.guidance[0].recipient), (&Some(to.clone()), &None));
+	let forget = |doc: &mut serde_json::Value| drop(doc["guidance"].as_object_mut().unwrap().remove("recipient"));
+	guild.edit("guidance", &format!("{id}/{}", answer.id), forget).await?;
+	let all = all_events(&office).await?;
+	let about = |event: &&Event| matches!(&event.body, EventBody::GuidanceSent(sent) if sent.id == answer.id);
+	let event = all.iter().find(about).ok_or("nobody was told")?;
+	let forget = |doc: &mut serde_json::Value| {
+		drop(doc.pointer_mut("/event/data").unwrap().as_object_mut().unwrap().remove("recipient"));
+	};
+	guild.edit("events", &format!("{id}/{:019}", event.sequence.get()), forget).await?;
+	assert_eq!(all_events(&office).await?, all);
+	let EventBody::GuidanceSent(told) = &event.body else { unreachable!() };
+	assert_eq!(told.recipient, Some(to));
+	assert!(pending(&office.person, &office, &item.id).await?.contains(&answer));
 
 	// The requester held no run and named no place. It reads the answer with whatever it does next.
 	let other = begin(&office, &office.person, 0, None, &claim(None)).await?;

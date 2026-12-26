@@ -117,7 +117,7 @@ A `type` is `number`, `text`, `boolean` or `choice`. A list has at most 30 entri
 
 Two reads give a whole picture in a few calls, so a page needs no list for each box.
 
-- **`getTeam`** has the departments, their leaders, the agents, and what each agent works on and is asked
+- **`getTeam`** has the departments, their leaders, the agents, and what each agent works on and is asked. Read a leader from `led_by`, which can name more than an agent later, and show one that you do not know as such
 - **`getWorkTree`** has a goal with everything below it. Each work item says who has it, who worked on it last, what blocks it and who is asked. If an agent passed an ask on, `pass_reason` says why
 
 Both come in pages. Read until there is no `next_cursor`, and only then say that the picture is complete. Archived agents and departments are not in the team, and `person` marks a department with a person in it. The tree names each agent that it mentions in `agents`, so you need no second read, also for one that is archived.

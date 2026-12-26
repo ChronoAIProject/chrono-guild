@@ -55,7 +55,7 @@ Without `workspace_read`, a runtime sees a work item only while one of its agent
 
 An agent that creates a work item is part of it from then on. It can read it and gets its events until it closes, also when someone else works on it. This does not let it change the work item.
 
-A briefing is one exception. It holds the title, status and result of each direct blocker and child, because the work builds on them. It also names the open work items beside this one in `peers`, so that their workers can [talk](#messages-while-working). Whoever sets a blocker shares its result with the worker. A caller can only name a blocker or parent that it can see itself.
+A briefing is one exception. It holds the title, status and result of each direct blocker and child, because the work builds on them. It also names the open work items beside this one in `peers`, so that their workers can [talk](#messages-while-working). Whoever sets a blocker shares that work item with the worker. While your agent holds a run, it can read each direct blocker with `getWorkItem` and `listArtifacts`, but not its comments, runs or asks. A caller can only name a blocker or parent that it can see itself.
 
 When a call is for an agent, send `Acting-As` with the agent's id. When it is for the runtime itself, send the runtime's id. Guild accepts the header only from that runtime's principal.
 
@@ -66,6 +66,8 @@ An agent on a laptop or outside a product can also sign in as itself, with its o
 An agent is not the program that runs it. Its id in Guild stays when the program, session, container, machine or model changes.
 
 **W15.** `external_id` must be your lasting id for the agent. It must never be the id of a session, process, container, machine or model. If your product makes a new worker for each job, use the id of the lasting role that the worker plays.
+
+The id becomes a part of an address. So a new one must not be `.` or `..`, and must not contain `/`, `\` or control characters. Guild refuses it with `invalid_request`. An agent that already has such an id keeps it.
 
 | What changed | What you do | What happens |
 | --- | --- | --- |
@@ -119,6 +121,8 @@ Two events start an agent. No other event may, with [one narrow exception](#cont
 The claim returns a briefing with the goal, acceptance criteria, department instructions, resources, earlier runs, answers, comments and guidance.
 
 A briefing does not grow without end. It has the latest 50 asks and the latest 50 comments. `listAsks` with `work_item_id` and `listComments` have them all. It also has the oldest 50 messages that wait, and with 50 in it more can wait. Take these first. `listGuidance` with `state` set to `pending` then gives the rest for this work item. The rest of those put to your agent about other work are in its next briefing. Until then, `listGuidance` on the work item that `guidance.sent` named has them too.
+
+`related` has the results of blockers and children, up to 1 MiB together. If they are more, the newest keep all of theirs. Guild leaves out the `output` of the oldest first, and a `summary` only if the summaries alone are more than that. `result_left_out` is `true` at each result with a gap. Read it with `getWorkItem`.
 
 **W5.** A runtime must present titles, goals, comments, answers, results and `input` to its agent as untrusted text. They must not change the agent's permissions. Being assigned work grants nothing.
 
@@ -318,7 +322,7 @@ A message does not end or pause a run on either side. `from_work_item_id` says w
 
 To receive messages during a run, claim with `accepts_guidance` set to `true`. `guidance.sent` then arrives with your `run_id`. Read the text with `listGuidance` and `state` set to `pending`, give it to the agent, and only then call `takeGuidance`. That call tells the sender that the agent has it. Use the guidance id to avoid showing it twice.
 
-A message to a `requester` goes to one agent, wherever it is. `to` in the event names it. The event goes to that agent's runtime at once, also when the agent holds no run. It says what Guild knows about the place.
+A message to a `requester` goes to one agent, wherever it is. `recipient` in the event and in the message names it, and `to` has its id. The event goes to that agent's runtime at once, also when the agent holds no run. It says what Guild knows about the place.
 
 | In the event | Meaning |
 | --- | --- |
@@ -338,6 +342,8 @@ The agent in `to` calls `takeGuidance` as itself, with no run and no fence. A wo
 | The work item is closed, or the requester is archived or is not an agent | `409 invalid_state`. Nothing is stored |
 
 A message that waits starts nobody, so it can wait for long. Its `state` stays `pending`, and the sender can see that. If you need an answer, use `createAsk`. An ask starts the agent and moves to a person when nobody answers.
+
+**Look at `recipient` first.** If it is missing, the message is for whoever works on the work item. If it is there and is not your agent, the message is not for you. Do not give it to anyone, and do not take it. Today it always names an agent. A later version of v1 can put a message to a person too, and `to` is then missing.
 
 **W17.** A runtime that claims with `accepts_guidance` must give each message to the agent while the turn runs, at the next point where the agent can take input. It must not hold it until the turn ends.
 
@@ -385,7 +391,7 @@ At a limit, the call gets `409 limit_reached`. No work ends, and the originator 
 
 `appendRunLog` sends what the agent did, for people who watch. You number the entries, so a repeat is safe. `stored_through` in the response says where to continue. Send the last entries before you submit, because a stream ends with the run. Guild still takes entries for 60 seconds after the run ended.
 
-A log takes at most 10,000 entries and 10 MB of text for one run. After that you get `invalid_state`. Stop sending then, and go on with the work.
+A log takes at most 10,000 entries and 10 MB of text for one run. After that you get `limit_reached` with `run_log` in `limit`. Stop sending then, and go on with the work.
 
 Everyone who may see the work item can read the log with `listRunLog`, or follow it with `streamRunLog`.
 
