@@ -196,6 +196,9 @@ export function startNyxId(url: string, issuer: string) {
 			response.writeHead(500).end()
 		})
 	})
+	// Guild keeps its connections open for its next question. Without this, the stand-in closes one
+	// after five quiet seconds, and a question sent at that moment gets no answer.
+	server.keepAliveTimeout = 0
 	server.listen(Number(new URL(url).port), 'localhost')
 	return server
 }
