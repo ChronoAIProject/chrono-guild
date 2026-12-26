@@ -1,6 +1,12 @@
 //! The checks. Names start with the rule or the part of the contract that they prove.
 
-use std::{future::Future, pin::Pin, process::Stdio, sync::Arc, time::Duration};
+use std::{
+	future::Future,
+	pin::Pin,
+	process::Stdio,
+	sync::Arc,
+	time::{Duration, Instant},
+};
 
 use anyhow::{Context, bail, ensure};
 use guild_client::{
@@ -8,8 +14,10 @@ use guild_client::{
 	contract::{
 		ask::*,
 		common::*,
+		erasure::*,
 		error::ErrorCode as E,
 		event::*,
+		identity::{ClearIdentity, Subject},
 		ids::{AgentId, AskId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
 		inbox::{InboxQuery, InboxReason, InboxState},
 		lifecycle::{Cause, Status},
@@ -28,7 +36,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use crate::kit::{Kit, Office, agent_named, client, key, refused, task};
+use crate::kit::{Kit, Office, Skipped, agent_named, client, key, refused, task};
 
 type Outcome = anyhow::Result<()>;
 type Check = Box<dyn Fn(Arc<Kit>) -> Pin<Box<dyn Future<Output = Outcome> + Send>>>;
@@ -93,8 +101,12 @@ checks! {
 	a_result_has_the_values_that_work_requires
 	who_returns_text_only_gets_no_such_work
 	inbox_and_audit
+	who_stops_watching_hears_no_more
 	reviews
 	departments_and_projects
+	a_project_changes
+	a_key_belongs_to_one_agent
+	a_service_reports_the_spend
 	a_leader_routes
 	a_coordinator_routes_and_reads
 	an_agent_passes_an_ask_on
@@ -106,6 +118,9 @@ checks! {
 	labels_find_work
 	the_log_of_a_run
 	a_schedule_and_a_webhook
+	a_stopped_workspace_stands_still
+	a_person_is_erased_from_a_workspace
+	an_administrator_clears_a_sign_in
 	nyxid_events
 }
 
@@ -2128,6 +2143,41 @@ async fn a_patch_changes_the_keys_it_names(kit: Arc<Kit>) -> Outcome {
 	Ok(())
 }
 
+async fn who_stops_watching_hears_no_more(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker, bob) = (&office.workspace.id, office.worker(), &kit.other_person);
+	let viewer = PutMember { display_name: "Second".into(), role: Role::Viewer };
+	office.person().put_member(id, &bob.0.subject, &viewer).await?;
+	let mut items = vec![];
+	for _ in 0..2 {
+		let (item, held) = office.start(&office.task()).await?;
+		bob.1.watch_work_item(id, &item.id).await?;
+		if items.is_empty() {
+			for _ in 0..2 {
+				bob.1.unwatch_work_item(id, &item.id).await?;
+			}
+		}
+		worker.submit_run(&held, &submit("Done"), &key()).await?;
+		items.push(item);
+	}
+	let mut query = InboxQuery { limit: Some(200), ..Default::default() };
+	let mut here = vec![];
+	loop {
+		let page = bob.1.list_inbox(&query).await?;
+		here.extend(page.items.into_iter().filter(|entry| entry.workspace_id == *id));
+		query.cursor = page.next_cursor;
+		if query.cursor.is_none() {
+			break;
+		}
+	}
+	let [entry] = &here[..] else { bail!("there must be one entry, for the item that is still watched: {here:?}") };
+	ensure!(
+		entry.reason == InboxReason::Finished && entry.work_item_id.as_ref() == Some(&items[1].id),
+		"it is {entry:?}"
+	);
+	Ok(())
+}
+
 async fn departments_and_projects(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let (id, person) = (&office.workspace.id, office.person());
@@ -2385,9 +2435,261 @@ async fn a_schedule_and_a_webhook(kit: Arc<Kit>) -> Outcome {
 	Ok(())
 }
 
+async fn a_project_changes(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let wanted = |name: &str| CreateProject {
+		name: name.into(),
+		description: String::new(),
+		lead: None,
+		resources: vec![],
+		extensions: Default::default(),
+	};
+	let first = person.create_project(id, &wanted("First"), &key()).await?;
+	let second = person.create_project(id, &wanted("Second"), &key()).await?;
+	ensure!(person.get_project(id, &first.id).await? == first, "it reads differently");
+	ensure!(office.worker().get_project(id, &first.id).await? == first, "an agent reads something else");
+	refused("a stranger", kit.other_person.1.get_project(id, &first.id).await, E::NotFound)?;
+	let page = person.list_projects(id, &PageQuery { limit: Some(1), cursor: None }).await?;
+	let next =
+		PageQuery { cursor: Some(page.next_cursor.context("the first page has no `next_cursor`")?), limit: None };
+	let all = [page.items, person.list_projects(id, &next).await?.items].concat();
+	ensure!(all.len() == 2 && all.contains(&first) && all.contains(&second), "the projects are {all:?}");
+
+	let lead = Party::Agent(office.agent.id.clone());
+	let change = UpdateProject { name: Some("Launch".into()), lead: Some(Some(lead.clone())), ..Default::default() };
+	let changed = person.update_project(id, &first.id, first.revision, &change, &key()).await?;
+	ensure!(changed.revision > first.revision, "the revision stays");
+	ensure!((&*changed.name, &changed.lead) == ("Launch", &Some(lead)), "it is {changed:?}");
+	let stale = person.update_project(id, &first.id, first.revision, &change, &key()).await;
+	refused("a change to an old revision", stale, E::RevisionMismatch)?;
+	let same = UpdateProject { name: Some("Second".into()), ..Default::default() };
+	let same = person.update_project(id, &first.id, changed.revision, &same, &key()).await;
+	refused("the name of another project", same, E::AlreadyExists)?;
+
+	let end = UpdateProject { lead: Some(None), state: Some(Lifecycle::Archived), ..Default::default() };
+	let ended = person.update_project(id, &first.id, changed.revision, &end, &key()).await?;
+	let now = (&*ended.name, &ended.lead, ended.state);
+	ensure!(now == ("Launch", &None, Lifecycle::Archived), "a change touches only what it names: {ended:?}");
+	let task = CreateWorkItem { project_id: Some(first.id.clone()), ..office.task() };
+	refused("work for an archived project", person.create_work_item(id, &task, &key()).await, E::InvalidRequest)
+}
+
+async fn a_key_belongs_to_one_agent(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, agent, alice) = (&office.workspace.id, &office.agent.id, &kit.person);
+	let second = office.desk.hire("second", &alice.0).await?;
+	let key_id = key();
+	let by_runtime = office.desk.client.put_agent_key(id, agent, &key_id).await;
+	refused("a key from a runtime", by_runtime, E::PersonRequired)?;
+	refused("a key from a stranger", kit.other_person.1.put_agent_key(id, agent, &key_id).await, E::NotFound)?;
+	for _ in 0..2 {
+		let tied = alice.1.put_agent_key(id, agent, &key_id).await?;
+		ensure!(tied.key_ids == [key_id.clone()], "the keys are {:?}", tied.key_ids);
+	}
+	refused("the key of another agent", alice.1.put_agent_key(id, &second.id, &key_id).await, E::AlreadyExists)?;
+
+	// The development sign-in takes any key. Elsewhere only NyxID makes them.
+	let made = alice.0.token().starts_with("dev-person-");
+	let own = made.then(|| format!("dev-agent-key-{key_id}.{}", alice.0.subject));
+	let own = own.map(|token| kit.anonymous.with(Credential::Bearer(token)));
+	let item = office.assign(&office.task()).await?;
+	if let Some(own) = &own {
+		let run = own.claim_work_item(id, &item.id, &claim(), &key()).await?.run;
+		ensure!(run.holder == Party::Agent(agent.clone()), "the key works as {:?}", run.holder);
+		let other = own.as_agent(&second.id).get_work_item(id, item.id.as_str()).await;
+		refused("the key as another agent", other, E::Forbidden)?;
+	}
+	for _ in 0..2 {
+		alice.1.remove_agent_key(id, agent, &key_id).await?;
+	}
+	let left = alice.1.get_agent(id, agent, &Default::default()).await?.key_ids;
+	ensure!(left.is_empty(), "the keys are {left:?}");
+	if let Some(own) = &own {
+		refused("a key that was removed", own.get_work_item(id, item.id.as_str()).await, E::Unauthenticated)?;
+	}
+	Ok(())
+}
+
+async fn a_service_reports_the_spend(kit: Arc<Kit>) -> Outcome {
+	let (login, costs) = kit.spend_reporter()?;
+	let office = kit.office().await?;
+	let (id, worker, person) = (&office.workspace.id, office.worker(), office.person());
+	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform];
+	let named = PutConnection { spend_reporter: Some(Some(login.subject.clone())), ..PutConnection::new(scopes) };
+	person.put_connection(id, &office.desk.runtime.id, &named).await?;
+	let (_, held) = office.start(&office.task()).await?;
+	let run = person.get_run(id, &held.run_id).await?;
+	let now = (run.spend_reporter.as_ref(), run.spend_source);
+	ensure!(now == (Some(&login.subject), SpendSource::Unknown), "the run says {now:?}");
+	let used = Usage { input_tokens: 1, output_tokens: 1, spend_micros: 9 };
+	let own = Submit { usage: Some(used), ..submit("Done") };
+	refused("spend from the agent itself", worker.submit_run(&held, &own, &key()).await, E::InvalidRequest)?;
+	worker.submit_run(&held, &submit("Done"), &key()).await?;
+
+	let bill = |payer: &str, spend_micros| ReportSpend {
+		on: SpendOn::Run(held.run_id.clone()),
+		payer: payer.into(),
+		spend_micros,
+	};
+	let payer = &kit.person.0.subject;
+	// It comes late, twice and in the wrong order.
+	for (total, expected) in [(30, 30), (50, 50), (50, 50), (20, 50)] {
+		let heard = costs.report_spend(id, &bill(payer, total)).await?.spend_micros;
+		ensure!(heard == expected, "after a report of {total}, Guild has {heard} and not {expected}");
+	}
+	refused("a wrong payer", costs.report_spend(id, &bill("nobody", 60)).await, E::NotFound)?;
+	let by_runtime = office.desk.client.report_spend(id, &bill(payer, 60)).await;
+	refused("a report from a service that nobody named", by_runtime, E::NotFound)?;
+	let run = person.get_run(id, &held.run_id).await?;
+	let now = (run.usage.spend_micros, run.spend_source);
+	ensure!(now == (Some(50), SpendSource::Reporter), "the run says {now:?}");
+	Ok(())
+}
+
+async fn a_stopped_workspace_stands_still(kit: Arc<Kit>) -> Outcome {
+	let admin = kit.administrator()?;
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let (item, held) = office.start(&office.task()).await?;
+	let why = StopWorkspace { reason: "A check of the conformance kit".into() };
+	refused("a stop by a runtime", office.desk.client.stop_workspace(id, &why).await, E::PersonRequired)?;
+	let stopped = admin.stop_workspace(id, &why).await?;
+	ensure!(stopped.workspace_id == *id && stopped.stopped.reason == why.reason, "the answer is {stopped:?}");
+	ensure!(admin.stop_workspace(id, &why).await? == stopped, "the same reason again changed something");
+	let listed = async || {
+		let mut query = PageQuery { limit: Some(200), cursor: None };
+		loop {
+			let page = admin.list_stopped_workspaces(&query).await?;
+			if let Some(found) = page.items.into_iter().find(|one| one.workspace_id == *id) {
+				return anyhow::Ok(Some(found));
+			}
+			query.cursor = page.next_cursor;
+			if query.cursor.is_none() {
+				return Ok(None);
+			}
+		}
+	};
+	ensure!(listed().await?.as_ref() == Some(&stopped), "the list of stopped workspaces misses it");
+	let seen = person.get_workspace(id).await?.stopped;
+	ensure!(seen.as_ref() == Some(&stopped.stopped), "a member reads {seen:?}");
+	refused("new work during the stop", person.create_work_item(id, &office.task(), &key()).await, E::InvalidState)?;
+	office.worker().submit_run(&held, &submit("Done"), &key()).await?;
+	let status = person.get_work_item(id, item.id.as_str()).await?.status;
+	ensure!(status == Status::Completed, "what a run submits during the stop counts, and the item is {status:?}");
+
+	refused("an end by a runtime", office.desk.client.resume_workspace(id).await, E::PersonRequired)?;
+	for _ in 0..2 {
+		admin.resume_workspace(id).await?;
+	}
+	ensure!(listed().await?.is_none(), "it is still listed after the end of the stop");
+	ensure!(person.get_workspace(id).await?.stopped.is_none(), "a member still sees the stop");
+	office.start(&office.task()).await?;
+	Ok(())
+}
+
+async fn a_person_is_erased_from_a_workspace(kit: Arc<Kit>) -> Outcome {
+	let admin = kit.administrator()?;
+	let (alice, bob) = (&kit.person, &kit.other_person);
+	let member = PutMember { display_name: "Second".into(), role: Role::Member };
+	// Whoever is active elsewhere loses nothing outside the workspace, such as runtimes.
+	let elsewhere = alice.1.create_workspace(&kit.new_workspace(), &key()).await?;
+	alice.1.put_member(&elsewhere.id, &bob.0.subject, &member).await?;
+
+	let id = &alice.1.create_workspace(&kit.new_workspace(), &key()).await?.id;
+	let was = alice.1.put_member(id, &bob.0.subject, &member).await?;
+	let item = bob.1.create_work_item(id, &task(None), &key()).await?;
+	let record = async || {
+		let mut wanted = FindPersonRecords { subject: bob.0.subject.clone(), limit: Some(200), cursor: None };
+		loop {
+			let page = admin.find_person_records(&wanted).await?;
+			if let Some(found) = page.items.into_iter().find(|one| one.workspace_id == *id) {
+				return anyhow::Ok(Some(found));
+			}
+			wanted.cursor = page.next_cursor;
+			if wanted.cursor.is_none() {
+				return Ok(None);
+			}
+		}
+	};
+	let expected =
+		|active, needs| Some(PersonRecord { workspace_id: id.clone(), member_id: was.id.clone(), active, needs });
+	let found = record().await?;
+	ensure!(found == expected(true, Some(ErasureNeed::Removal)), "of a member, the list says {found:?}");
+	let wanted = CreateErasure {
+		workspace_id: id.clone(),
+		member: bob.0.subject.clone(),
+		erase_text: false,
+		erase_workspace: false,
+		new_owner: None,
+	};
+	refused("the erasure of an active member", admin.create_erasure(&wanted, &key()).await, E::InvalidState)?;
+	alice.1.remove_member(id, &bob.0.subject).await?;
+	let found = record().await?;
+	ensure!(found == expected(false, None), "of someone who was removed, the list says {found:?}");
+	refused("a runtime that erases", kit.runtime.1.create_erasure(&wanted, &key()).await, E::PersonRequired)?;
+	refused("a runtime that looks", kit.runtime.1.list_erasures(&first_page()).await, E::Forbidden)?;
+
+	let begun = admin.create_erasure(&wanted, &key()).await?;
+	ensure!(begun.member_id == was.id && begun.workspace_id == *id, "the erasure is {begun:?}");
+	refused("the erasure by who it was, once it began", admin.create_erasure(&wanted, &key()).await, E::NotFound)?;
+	let wanted = CreateErasure { member: was.id.to_string(), ..wanted };
+	let again = admin.create_erasure(&wanted, &key()).await?;
+	ensure!(again.id == begun.id, "a repeat began another erasure, {again:?}");
+	ensure!(record().await?.is_none(), "the workspace is still listed after the erasure began");
+	let all = alice.1.list_members(id, &first_page()).await?.items;
+	let now = all.iter().find(|one| one.id == was.id).context("the record of the member is gone")?;
+	let known = now.active || now.subject == bob.0.subject || now.display_name == was.display_name;
+	ensure!(!known, "the member still shows who it was: {now:?}");
+	let kept = alice.1.get_work_item(id, item.id.as_str()).await?;
+	ensure!(kept.goal == item.goal, "the text belongs to the workspace and stays, and it is {:?}", kept.goal);
+
+	// A database lets a request that began before go on for a while, and Guild looks again after that.
+	let until = Instant::now() + Duration::from_mins(5);
+	let done = loop {
+		let now = admin.get_erasure(&begun.id).await?;
+		if now.state == ErasureState::Done {
+			break now;
+		}
+		ensure!(Instant::now() < until, "the erasure is not done after 5 minutes");
+		tokio::time::sleep(Duration::from_millis(500)).await;
+	};
+	ensure!(done.completed_at.is_some(), "it is done and does not say when: {done:?}");
+	let listed = admin.list_erasures(&PageQuery { limit: Some(200), cursor: None }).await?.items;
+	ensure!(listed.contains(&done), "the newest erasures miss it");
+	let new = alice.1.put_member(id, &bob.0.subject, &member).await;
+	let new = new.context("the person cannot come back")?;
+	ensure!(new.id != was.id, "whoever comes back is known as the erased member");
+	alice.1.remove_member(id, &bob.0.subject).await?;
+	Ok(())
+}
+
+async fn an_administrator_clears_a_sign_in(kit: Arc<Kit>) -> Outcome {
+	let admin = kit.administrator()?;
+	let (office, bob) = (kit.office().await?, &kit.other_person);
+	let viewer = PutMember { display_name: "Second".into(), role: Role::Viewer };
+	office.person().put_member(&office.workspace.id, &bob.0.subject, &viewer).await?;
+	let user = ClearIdentity::User(Subject(bob.0.subject.clone()));
+	refused("a runtime that clears", kit.runtime.1.clear_identity(&user, &key()).await, E::PersonRequired)?;
+	refused("a runtime that reads the audit", kit.runtime.1.list_operator_audit(&first_page()).await, E::Forbidden)?;
+	let newest = admin.list_operator_audit(&PageQuery { limit: Some(1), cursor: None }).await?.items;
+	let same = key();
+	for _ in 0..2 {
+		admin.clear_identity(&user, &same).await?;
+	}
+	ensure!(bob.1.get_me().await?.subject == bob.0.subject, "the person cannot sign in any more");
+	let records = admin.list_operator_audit(&PageQuery { limit: Some(200), cursor: None }).await?.items;
+	ensure!(records.is_sorted_by(|a, b| a.at >= b.at), "the newest record is not first");
+	let new = records.iter().take_while(|record| newest.first().is_none_or(|last| last.id != record.id));
+	let cleared = new.filter(|record| record.operation == "clearIdentity" && record.target == bob.0.subject);
+	let count = cleared.count();
+	ensure!(count == 1, "one clear that was sent twice left {count} audit records");
+	Ok(())
+}
+
 async fn nyxid_events(kit: Arc<Kit>) -> Outcome {
 	if kit.identity_secret.is_empty() {
-		return Ok(());
+		bail!(Skipped("there is no `--identity-secret`"));
 	}
 	let url = format!("{}/v1/identity/events", kit.url.trim_end_matches('/'));
 	let now = jiff::Timestamp::now();
@@ -2424,21 +2726,31 @@ async fn nyxid_events(kit: Arc<Kit>) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-	use guild_client::contract::operation::{CORE_OPERATIONS, PEOPLE_OPERATIONS};
+	use guild_client::contract::operation::OPERATIONS;
+
+	/// A webhook and an event from NyxID come from others, so the client has no method for them.
+	const SENT_BY_HAND: [(&str, &str); 2] =
+		[("receiveHook", "/v1/hooks/"), ("receiveIdentityEvent", "/v1/identity/events")];
 
 	#[test]
-	fn every_operation_of_the_two_promised_sets_is_checked() {
-		let source = concat!(include_str!("checks.rs"), include_str!("kit.rs"));
-		let promised = CORE_OPERATIONS.iter().chain(PEOPLE_OPERATIONS);
-		for id in promised.filter(|id| **id != "receiveIdentityEvent") {
-			let mut method = String::from(".");
-			for letter in id.chars() {
-				if letter.is_ascii_uppercase() {
-					method.push('_');
-				}
-				method.push(letter.to_ascii_lowercase());
-			}
-			assert!(source.contains(&format!("{method}(")), "no check calls {id}");
+	fn every_operation_is_checked() {
+		let source = concat!(include_str!("kit.rs"), include_str!("checks.rs"));
+		let source = source.split("#[cfg(test)]").next().unwrap();
+		for id in OPERATIONS.iter().map(|operation| operation.id) {
+			let by_hand = SENT_BY_HAND.iter().find(|(name, _)| *name == id);
+			let call = by_hand.map_or_else(|| format!(".{}(", snake(id)), |(_, path)| (*path).into());
+			assert!(source.contains(&call), "no check calls {id}");
 		}
+	}
+
+	fn snake(id: &str) -> String {
+		let mut name = String::new();
+		for letter in id.chars() {
+			if letter.is_ascii_uppercase() {
+				name.push('_');
+			}
+			name.push(letter.to_ascii_lowercase());
+		}
+		name
 	}
 }

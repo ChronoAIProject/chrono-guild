@@ -17,6 +17,7 @@ use guild_contract::{
 	erasure::{CreateErasure, Erasure, FindPersonRecords, PersonRecord},
 	error::{ErrorCode, Problem},
 	event::{EventSlice, EventsGone},
+	identity::ClearIdentity,
 	ids::{
 		AgentId, AskId, DepartmentId, ErasureId, GuidanceId, InboxEntryId, InvitationId, ProjectId, RunId, RuntimeId,
 		StreamId, TriggerId, WorkItemId, WorkspaceId,
@@ -323,6 +324,11 @@ impl Client {
 
 	pub async fn list_stopped_workspaces(&self, query: &PageQuery) -> Reply<Page<StoppedWorkspace>> {
 		self.call("listStoppedWorkspaces", &[]).query(query).json().await
+	}
+
+	/// Forgets what Guild knows about sign-ins from NyxID. It asks NyxID again with the next request.
+	pub async fn clear_identity(&self, body: &ClearIdentity, key: &str) -> Reply<()> {
+		self.call("clearIdentity", &[]).body(body).key(key).empty().await
 	}
 
 	pub async fn list_operator_audit(&self, query: &PageQuery) -> Reply<Page<AuditRecord>> {
@@ -1059,15 +1065,15 @@ fn escape(segment: &str) -> String {
 mod tests {
 	use std::io::{Read, Write};
 
-	use guild_contract::operation::{CORE_OPERATIONS, PEOPLE_OPERATIONS};
-
 	use super::*;
 
 	/// The runner in `guild-conformance` proves that each method works. This proves that none is missing.
 	#[test]
-	fn every_core_operation_has_a_method() {
+	fn every_operation_has_a_method() {
+		// NyxID sends the one, and the source of a webhook the other.
+		let sent_by_others = ["receiveIdentityEvent", "receiveHook"];
 		let source = include_str!("lib.rs");
-		for id in CORE_OPERATIONS.iter().chain(PEOPLE_OPERATIONS).filter(|id| **id != "receiveIdentityEvent") {
+		for id in OPERATIONS.iter().map(|operation| operation.id).filter(|id| !sent_by_others.contains(id)) {
 			assert!(source.contains(&format!("(\"{id}\", ")), "{id} has no method");
 		}
 	}

@@ -39,6 +39,12 @@ pub struct Args {
 		hide_env_values = true
 	)]
 	other_runtime: kit::Login,
+	/// `subject=token` for a platform administrator who is signed in. An empty one skips those checks.
+	#[arg(long, env = "GUILD_CHECK_ADMINISTRATOR", default_value = "root=dev-person-root", hide_env_values = true)]
+	administrator: kit::MaybeLogin,
+	/// A service account that may report the spend of others. An empty one skips that check.
+	#[arg(long, env = "GUILD_CHECK_SPEND_REPORTER", default_value = "costs=dev-service-costs", hide_env_values = true)]
+	spend_reporter: kit::MaybeLogin,
 	/// The key that signs NyxID's events. An empty one skips that check.
 	#[arg(long, env = "GUILD_IDENTITY_EVENT_SECRET", default_value = "mock-identity-secret", hide_env_values = true)]
 	identity_secret: String,
@@ -81,7 +87,7 @@ async fn main() -> anyhow::Result<ExitCode> {
 			(name, work.await, started.elapsed().as_secs_f32())
 		});
 	}
-	let (mut passed, mut failed) = (0, 0);
+	let (mut passed, mut failed, mut skipped) = (0, 0, 0);
 	while let Some(done) = running.join_next().await {
 		let (name, outcome, seconds) = done?;
 		match outcome {
@@ -89,12 +95,16 @@ async fn main() -> anyhow::Result<ExitCode> {
 				passed += 1;
 				println!("ok    {name} ({seconds:.1} s)");
 			}
+			Err(error) if error.is::<kit::Skipped>() => {
+				skipped += 1;
+				println!("skip  {name}: {error}");
+			}
 			Err(error) => {
 				failed += 1;
 				println!("FAIL  {name} ({seconds:.1} s)\n      {error:#}");
 			}
 		}
 	}
-	println!("{passed} passed, {failed} failed");
+	println!("{passed} passed, {failed} failed, {skipped} skipped");
 	Ok(if failed == 0 && passed > 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

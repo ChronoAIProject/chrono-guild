@@ -24,6 +24,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 - **An agent on `guild-runner` can have skills of its own.** Name their folder in the new setting [`skills`](docs/runner.md#give-an-agent-skills). It has them with Claude Code and with Codex, for work and for a question. If you use `--plugin-dir` in `arguments` for this, you can go on, but the agent then has no skills for a question. An older runner does not start with the setting
 - In Rust, `CreateWorkItem`, `WorkTemplate` and `PutAgent` have a new field each, so a struct that you write out needs a line for it. `values::wrong_values` in the contract crate is the check that Guild makes, for a runtime that wants to look first
 - **A person can leave a workspace.** `removeMember` works for oneself with every role, and needs the person signed in, as before. It does the same as a removal by an admin. The last owner still cannot leave. An older Guild answers `forbidden` to everyone below `admin`
+- **The Rust client has `Client::clear_identity`.** It lacked a method for that operation
 - **`effective_role` of a member** is the role that counts now. In a workspace of an organization it is lower than `role` while the person's role in NyxID allows no more, and missing while they have no access. A page that offers actions should go by it, as [Organizations](spec/security.md#organizations) says. An older Guild leaves the field out, so take `role` then only if the person is `active`
 - **Whoever is out already gets `204` for `removeMember` with their own subject id.** Before, a repeat after a lost answer got `not_found`
 
@@ -36,6 +37,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 - **Every list in `openapi.json` says whether it can grow.** A complete one has `x-complete` set to true
 - **The `outbox` of the Rust client writes one entry at a time.** Before, `keep` could fail if Guild refused the call of another run at the same moment. `guild-runner` then did finished work again
 - **The audit record of `clearIdentity` says what was cleared**, in `target`. It was empty
+- **The conformance kit calls every operation.** It now also checks what a platform administrator and a service that reports spend can do. If you run it against your own Guild, name them with `--administrator` and `--spend-reporter`, or give an empty text to [skip those checks](docs/kit.md#run-the-checks)
 - **A refused `review` of a work item without a department names the right field**, `/review/type`. It named one that does not exist
 - **`run.progressed` is kept for at least 30 days and no longer for a year.** Every other event still is. If you need to know later how a run went on, store it when it arrives. [Deleted events](spec/delivery.md#deleted-events) has the rule
 - **All drafts are served until 28 February 2027.** Before, draft.4 had 31 January, and the later ones had no day. A client changes the tag that it depends on, and does what an entry says under "What you must change"

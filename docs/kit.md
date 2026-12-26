@@ -6,7 +6,7 @@ The kit lets your team write and test an integration now. NyxID, CMA and later p
 | --- | --- |
 | `guild` | The mock server. It is the real service with its data in memory and a sign-in that believes everyone |
 | `guild-client` | A Rust crate with the types, one method for each operation that a product calls, and the check for pushed events. Only NyxID signs and sends `receiveIdentityEvent` |
-| `guild-conformance` | Checks a running Guild from outside. It calls every operation of the two promised sets and most of the others |
+| `guild-conformance` | Checks a running Guild from outside. It calls every operation of the contract |
 
 The mock serves every operation of the contract. [Versioning](../spec/versioning.md#what-you-can-rely-on) says which of them you can rely on. The methods of the client carry the same promise as their operations.
 
@@ -144,6 +144,15 @@ scripts/conformance.sh
 ```
 
 It starts a mock and runs every check against it, in about a minute. To check another Guild, run `cargo run -p guild-conformance -- --help` and set its address and tokens. It creates workspaces and leaves them there, so never point it at production. That Guild needs room for them, so raise [`GUILD_MAX_WORKSPACES_PER_PERSON` and `GUILD_MAX_RUNTIMES_PER_PERSON`](deployment.md#limits) there first.
+
+Two callers are not needed for a product, so you can leave them out with an empty text.
+
+| Option | Who it is | Without it |
+| --- | --- | --- |
+| `--administrator` | A platform administrator who is signed in | The kit does not check stopping a workspace, erasing a person and clearing a sign-in |
+| `--spend-reporter` | A service account that may call `reportSpend` | It does not check reports of spend |
+
+A check that cannot run shows as `skip`, with the reason, and does not count as a failure. With an administrator, one check erases the second person from a workspace that it made. The person keeps everything outside that workspace. On a Guild with a database, this check alone takes more than two minutes, because Guild waits until no older request can write there any more.
 
 One check starts a real worker process, kills it and starts another for the same agent. The agent keeps its id, gets the work back with its saved continuation, and can read its own past. Another agent cannot.
 

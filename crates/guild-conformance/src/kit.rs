@@ -58,6 +58,36 @@ impl Login {
 	}
 }
 
+/// A caller that only some deployments have. An empty text means that there is none.
+#[derive(Clone)]
+pub struct MaybeLogin(Option<Login>);
+
+impl std::fmt::Display for MaybeLogin {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		self.0.as_ref().map_or(Ok(()), |login| login.fmt(f))
+	}
+}
+
+impl FromStr for MaybeLogin {
+	type Err = &'static str;
+
+	fn from_str(text: &str) -> Result<Self, Self::Err> {
+		Ok(Self(if text.is_empty() { None } else { Some(text.parse()?) }))
+	}
+}
+
+/// Why a check could not run. It is no failure.
+#[derive(Debug)]
+pub struct Skipped(pub &'static str);
+
+impl std::fmt::Display for Skipped {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str(self.0)
+	}
+}
+
+impl std::error::Error for Skipped {}
+
 pub fn client(url: &str, login: Option<&Login>) -> anyhow::Result<Client> {
 	let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
 	Ok(Client::new(http, url, login.map(|l| Credential::Bearer(l.token.clone()))))
@@ -71,6 +101,8 @@ pub struct Kit {
 	pub other_person: (Login, Client),
 	pub runtime: (Login, Client),
 	pub other_runtime: (Login, Client),
+	administrator: Option<(Login, Client)>,
+	spend_reporter: Option<(Login, Client)>,
 	receiver: Arc<Receiver>,
 	push_url: String,
 }
@@ -92,11 +124,21 @@ impl Kit {
 			other_person: login(&args.other_person)?,
 			runtime: login(&args.runtime)?,
 			other_runtime: login(&args.other_runtime)?,
+			administrator: args.administrator.0.as_ref().map(login).transpose()?,
+			spend_reporter: args.spend_reporter.0.as_ref().map(login).transpose()?,
 			receiver,
 			push_url: push_url.trim_end_matches('/').to_owned(),
 		};
 		kit.anonymous.get_readiness().await.with_context(|| format!("no Guild is ready at {}", args.url))?;
 		Ok(Arc::new(kit))
+	}
+
+	pub fn administrator(&self) -> Result<&Client, Skipped> {
+		self.administrator.as_ref().map(|(_, client)| client).ok_or(Skipped("nobody is named in `--administrator`"))
+	}
+
+	pub fn spend_reporter(&self) -> Result<&(Login, Client), Skipped> {
+		self.spend_reporter.as_ref().ok_or(Skipped("nobody is named in `--spend-reporter`"))
 	}
 
 	pub fn new_workspace(&self) -> CreateWorkspace {
