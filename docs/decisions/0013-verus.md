@@ -29,11 +29,13 @@ There is one implementation to review and to ship.
   The proof takes a grace period of 0 to 60 seconds and an end time no later than year 9999.
 - The outcome of a run that [a stop of the workspace](../../spec/security.md#stop-a-workspace) has ended counts only while that stop lasts, while the item is queued, and with the fence of its latest run.
   So nobody else has had the work.
-- For an expired lease and a [closed outage](0010-database-outage.md#what-the-outage-changes), the extra time ends exactly one lease after the outage ended.
-  [The calculation](../../crates/guild-service/src/outage.rs) returns only positive time.
-  If another outage already gave extra time, there is none until the next heartbeat.
-  Both database timestamps must be between the Unix epoch and the last millisecond of year 9999.
-
+- [The end of a lease](../../crates/guild-rules/src/leases.rs) holds for any number of heartbeats, outages and looks, in any order:
+  - A run ends only after a whole lease without a heartbeat, in which its worker could have sent one. In this time the replicas wrote the [record of outages](0010-database-outage.md#what-the-outage-changes) at least every 10 seconds, and it knew of no outage.
+  - The one exception is a run that already got more time for an earlier outage. Between two heartbeats, a run gets more time for one outage only.
+  - The end lies one lease after the last heartbeat. If it lies later, it is not more than one lease after the end of an outage.
+  - A lost run ends. Whoever looks one lease after its last heartbeat and after the latest outage ends it, unless the record is old or knows of an outage that still lasts.
+  - Only what lasts longer than 10 seconds is an outage, and the record misses none in which nobody wrote it for so long. NyxID is away when no replica heard from it for so long, as far as the record knows. The first answer that came after the beginning ends this.
+  - No moment counts twice. All outages together are never longer than the time that has passed, whatever the replicas report, however late and in whatever order. Their sum never goes down. Questions and offers get [their extra time](0010-database-outage.md#what-the-outage-changes) from this sum.
 - [The switches of agents and triggers](../../crates/guild-rules/src/switches.rs) hold for any number of steps in any order, by any number of people:
   - Everyone who switched it off [keeps their own say](../../spec/security.md#who-switches-it-on-again). It is on again only after each of these reasons was taken back later, by someone who has that say in the published table.
   - The reason that everyone sees is the one whose turn it is. Whoever comes earlier is refused and changes nothing. Whoever has the turn takes back all that is theirs and nothing else.
@@ -59,6 +61,8 @@ and adds who may take it. A test compares the published rows with every status a
 [The service](../../crates/guild-service/src/work.rs) takes each step with the proven function. It writes the status, the holder and the fence that come back.
 It refuses to store a step if the run does not agree, because the calls of a worker are checked against the run.
 
+[The service](../../crates/guild-service/src/outage.rs) keeps the record in MongoDB and reads it in the transaction that ends a run. The proven functions say what is in the record, and what happens with the lease.
+
 [The service](../../crates/guild-service/src/meters.rs) keeps the parts of a meter as `add` returns them, and asks the proven functions what counts and when there is room.
 
 [The service](../../crates/guild-service/src/switches.rs) keeps who said what and when. The proven functions decide which of these records stay, which one is new and which one everyone sees.
@@ -75,6 +79,10 @@ The proof of the meters is about one meter whose uses are stored one after the o
 It takes the time of each use from the replica that stored it. If their clocks differ, it holds for the period that ends at the latest of them,
 and room can be late by the difference as well. It also takes one length of the period. After a workspace chooses a longer one,
 use that was over under the old length no longer counts. The proof does not say that every start and every report is counted, and tests cover that.
+The proof of the lease is about one run, and one clock that never goes back. In the service, a lease goes by the clocks of the replicas and the record by the one of the database, so their difference comes on top.
+It takes the record as the replicas store it, and does not say that everything a replica has heard is in it.
+That no moment counts twice holds from a record on in which the outages lie one after the other, as in every new one.
+It also takes from the service that a claim and a heartbeat give a whole lease, and that each outage has an id of its own.
 The proofs also do not say that a row leads to the right place if another place would break none of the properties above.
 A changed row shows as a difference in [the published states](../../spec/reference/state-machine.md), which CI refuses until someone generates it again.
 The proofs of the switches are about one agent or trigger. They take from the service that the caller is who they say, whose the agent is, and that whoever the workspace belongs to is one of its owners.
@@ -84,7 +92,7 @@ They do not say that the organization allows a new role, which is a check of its
 [The tests of rights](../../crates/guild-service/tests/rights.rs), [of a new owner](../../crates/guild-service/tests/new_owner.rs), [of links](../../crates/guild-service/tests/invitations.rs)
 and [of organizations](../../crates/guild-service/tests/organizations.rs) cover these.
 [The replica tests](../../crates/guild-service/tests/replicas.rs) race actual claims.
-[The outage tests](../../crates/guild-service/tests/outage.rs) cover failures and recovery.
+[The outage tests](../../crates/guild-service/tests/outage.rs) cover failures and recovery with real databases, among them that no run ends while its worker could not reach Guild.
 
 ## Cost and upkeep
 

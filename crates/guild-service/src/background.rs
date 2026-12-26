@@ -17,6 +17,7 @@ use guild_contract::{
 	signing::{ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER},
 	work::RunState,
 };
+use guild_rules::leases::Due;
 use guild_valkey::Signal;
 use reqwest::{
 	Client,
@@ -384,19 +385,17 @@ async fn end_lease(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
 	cx.asks = asks;
 	cx.load_workspace(workspace_of(key)).await?;
 	let Some(mut run) = cx.tx.get::<RunDoc>(key).await? else { return Ok(()) };
-	let over = run.run.lease_expires_at.is_some_and(|at| at.0 <= cx.now);
-	if run.run.state != RunState::Active || !over {
-		return Ok(());
-	}
+	let Some(until) = run.run.lease_expires_at.filter(|_| run.run.state == RunState::Active) else { return Ok(()) };
 	let outages = crate::outage::read(&mut cx).await?;
-	if !outages.steady() {
-		return Ok(());
-	}
-	if let Some((left, outage)) = outages.extra_lease(&run) {
-		run.run.lease_expires_at = Some(cx.after_ms(left));
-		run.extra_lease_for = Some(outage);
-		cx.tx.put(&run).await?;
-		return cx.commit().await;
+	match outages.due(&run, until.0.as_millisecond() - cx.now_ms()) {
+		Due::Wait => return Ok(()),
+		Due::Extend { left_ms } => {
+			run.run.lease_expires_at = Some(cx.after_ms(left_ms));
+			run.extra_lease_for = outages.latest().cloned();
+			cx.tx.put(&run).await?;
+			return cx.commit().await;
+		}
+		Due::End => {}
 	}
 	let agent: Option<AgentDoc> = match &run.run.holder {
 		Party::Agent(id) => cx.tx.get(&within(&cx.workspace_id(), id)).await?,

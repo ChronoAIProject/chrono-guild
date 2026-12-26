@@ -1,7 +1,9 @@
 //! Check the boundaries in the ordinary Rust build.
 
 use guild_rules::{
-	Cause, Kind, Part, Status, Work, accepts_outcome, accepts_run, add, extra_lease_ms, may_claim,
+	Cause, Kind, Part, Status, Work, accepts_outcome, accepts_run, add,
+	leases::{Contact, Due, Earlier, Extra, Lease, Outage, Record, due, learn, total_ms},
+	may_claim,
 	members::{Answer, By, change, may_offer},
 	next_room_at,
 	roles::{Role, can_work, role_here},
@@ -10,6 +12,7 @@ use guild_rules::{
 	used,
 };
 
+const NONE: Earlier = Earlier { sum_ms: 0, to_ms: None };
 const NEW: Work = Work { status: Status::Queued, held: false, fence: 0 };
 
 #[test]
@@ -66,9 +69,42 @@ fn an_outcome_after_a_stop_is_from_the_latest_run() {
 
 #[test]
 fn a_second_outage_needs_a_heartbeat() {
-	assert_eq!(extra_lease_ms(1000, 30, 30_999, false), Some(1));
-	assert_eq!(extra_lease_ms(1000, 30, 30_999, true), None);
-	assert_eq!(extra_lease_ms(1000, 30, 31_000, false), None);
+	let latest = Some(Outage { from_ms: 100_000, to_ms: Some(120_000) });
+	let looks = |extra, now_ms| {
+		let record = Record { reached_ms: Some(now_ms - 10_000), nyxid_ms: None, latest, earlier: NONE };
+		due(Lease { until_ms: 130_000, seconds: 30, extra }, record, now_ms)
+	};
+	assert_eq!(looks(Extra::None, 129_999), Due::Wait);
+	assert_eq!(looks(Extra::None, 130_000), Due::Extend { left_ms: 20_000 });
+	assert_eq!(looks(Extra::Latest, 149_999), Due::Extend { left_ms: 1 }, "the same outage ended later");
+	assert_eq!(looks(Extra::None, 150_000), Due::End);
+	assert_eq!(looks(Extra::Earlier, 130_000), Due::End);
+}
+
+#[test]
+fn no_lease_ends_while_the_record_is_old_or_an_outage_lasts() {
+	let lease = Lease { until_ms: 130_000, seconds: 30, extra: Extra::Earlier };
+	let looks = |reached_ms, latest| due(lease, Record { reached_ms, nyxid_ms: None, latest, earlier: NONE }, 200_000);
+	assert_eq!(looks(None, None), Due::Wait);
+	assert_eq!(looks(Some(189_999), None), Due::Wait);
+	assert_eq!(looks(Some(190_000), None), Due::End);
+	assert_eq!(looks(Some(200_000), Some(Outage { from_ms: 180_000, to_ms: None })), Due::Wait);
+}
+
+#[test]
+fn a_late_report_never_reaches_into_an_earlier_outage() {
+	let latest = Some(Outage { from_ms: 161_000, to_ms: Some(200_000) });
+	let after = |earlier, for_ms| {
+		let record = Record { reached_ms: Some(200_000), nyxid_ms: Some(90_000), latest, earlier };
+		let learned = learn(record, 201_000, Some(Contact::Silent { for_ms }));
+		assert!(!learned.another && learned.record.earlier == earlier);
+		(learned.record.latest.unwrap().from_ms, total_ms(learned.record, 201_000))
+	};
+	let earlier = Earlier { sum_ms: 20_000, to_ms: Some(120_000) };
+	assert_eq!(after(earlier, 80_999), (120_001, 20_000 + 80_999));
+	assert_eq!(after(earlier, 81_001), (120_000, 20_000 + 81_000));
+	assert_eq!(after(NONE, 106_000), (95_000, 106_000), "there was no earlier one");
+	assert_eq!(after(Earlier { to_ms: None, ..earlier }, 81_000), (161_000, 60_000), "nobody noted when it ended");
 }
 
 #[test]

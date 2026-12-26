@@ -10,7 +10,7 @@ Last changed on 26 December 2026. Nothing is called done here unless it has run.
 | [Web board](../spec/board.md) | Built, in English and Simplified Chinese |
 | [Runner](runner.md) for Codex and Claude Code | Built, for Linux and macOS |
 | [Two example products](examples.md) | Built. One stands for NyxID and one for CMA |
-| [Proofs](decisions/0013-verus.md) | Verus checks the code that decides the steps of a work item, the use of a limit in a period, who may claim, which fence counts, how long a lease goes on after an outage, who switches an agent or a trigger on again, which role counts, and who gives and takes one |
+| [Proofs](decisions/0013-verus.md) | Verus checks the code that decides the steps of a work item, the use of a limit in a period, who may claim, which fence counts, when a run without a heartbeat ends, what counts as an outage, who switches an agent or a trigger on again, which role counts, and who gives and takes one |
 
 ## What our tests show
 

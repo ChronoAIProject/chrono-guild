@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use guild_rules::leases::{self, Due, Earlier, Extra, Learned, Lease, Record};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -17,8 +18,6 @@ use crate::{
 	vault::random,
 };
 
-/// Longer than a usual change of the primary.
-const GAP_MS: i64 = 10_000;
 const RENEW_MS: i64 = 2_000;
 const LOOK: Duration = Duration::from_secs(1);
 
@@ -45,62 +44,37 @@ pub struct Outages {
 	earlier_to_ms: Option<i64>,
 }
 
-impl Outage {
-	fn length(&self, now: i64) -> i64 {
-		self.to_ms.unwrap_or(now) - self.from_ms
-	}
-}
-
 impl Outages {
-	/// Outages that overlap, or have less than the gap between them, are one. A late report can move the start of
-	/// the latest back, but never into what `earlier_ms` counts already.
-	fn add(&mut self, from: i64, to: Option<i64>) {
-		match &mut self.latest {
-			Some(latest) if latest.to_ms.is_none_or(|end| from - end < GAP_MS) => {
-				let unknown = (self.earlier_ms > 0).then_some(latest.from_ms);
-				let counted = self.earlier_to_ms.or(unknown).unwrap_or(i64::MIN);
-				latest.from_ms = latest.from_ms.min(from.max(counted));
-				latest.to_ms = latest.to_ms.zip(to).map(|(a, b)| a.max(b));
-			}
-			latest => {
-				self.earlier_ms += latest.as_ref().map_or(0, |ended| ended.length(from));
-				self.earlier_to_ms = latest.as_ref().and_then(|ended| ended.to_ms);
-				let id = random::<8>().iter().map(|byte| format!("{byte:02x}")).collect();
-				*latest = Some(Outage { id, from_ms: from, to_ms: to });
-			}
+	fn record(&self) -> Record {
+		let latest = self.latest.as_ref();
+		Record {
+			reached_ms: self.reached_ms,
+			nyxid_ms: self.nyxid_ms,
+			latest: latest.map(|o| leases::Outage { from_ms: o.from_ms, to_ms: o.to_ms }),
+			earlier: Earlier { sum_ms: self.earlier_ms, to_ms: self.earlier_to_ms },
 		}
 	}
 
-	fn gap(&self, now: i64) -> Option<i64> {
-		self.reached_ms.filter(|last| now - last > GAP_MS)
-	}
-
 	fn open(&self) -> bool {
-		self.latest.as_ref().is_some_and(|latest| latest.to_ms.is_none())
+		leases::open(self.record().latest)
 	}
 
 	/// Adds what one replica knows. It has just reached MongoDB.
 	fn learn(&mut self, now: i64, nyxid: Option<Contact>) {
-		if let Some(last) = self.gap(now) {
-			self.add(last, Some(now));
-		}
-		self.reached_ms = Some(now);
-		match nyxid {
-			Some(Contact::Answered(ago)) => {
-				let at = now - milliseconds(ago);
-				self.nyxid_ms = self.nyxid_ms.max(Some(at));
-				if let Some(latest) = self.latest.as_mut().filter(|o| o.to_ms.is_none() && at > o.from_ms) {
-					latest.to_ms = Some(now);
-				}
-			}
-			Some(Contact::Silent(since)) if !self.open() && milliseconds(since) > GAP_MS => {
-				let from = self.nyxid_ms.unwrap_or(i64::MIN).max(now - milliseconds(since));
-				if now - from > GAP_MS {
-					self.add(from, None);
-				}
-			}
-			_ => {}
-		}
+		let ago = |time| milliseconds(time).min(now);
+		let heard = nyxid.map(|contact| match contact {
+			Contact::Answered(time) => leases::Contact::Answered { ago_ms: ago(time) },
+			Contact::Silent(time) => leases::Contact::Silent { for_ms: ago(time) },
+		});
+		let Learned { record, another } = leases::learn(self.record(), now, heard);
+		let same = self.latest.take().filter(|_| !another).map(|outage| outage.id);
+		self.latest = record.latest.map(|leases::Outage { from_ms, to_ms }| Outage {
+			id: same.unwrap_or_else(|| random::<8>().iter().map(|byte| format!("{byte:02x}")).collect()),
+			from_ms,
+			to_ms,
+		});
+		(self.reached_ms, self.nyxid_ms) = (record.reached_ms, record.nyxid_ms);
+		(self.earlier_ms, self.earlier_to_ms) = (record.earlier.sum_ms, record.earlier.to_ms);
 	}
 }
 
@@ -118,7 +92,7 @@ pub struct Seen {
 impl Seen {
 	/// Whether an end that is due may happen now. During an outage, and before it is recorded, none may.
 	pub fn steady(&self) -> bool {
-		self.outages.reached_ms.is_some() && self.outages.gap(self.now).is_none() && !self.outages.open()
+		leases::steady(self.outages.record(), self.now)
 	}
 
 	/// How long ago the latest outage ended. Zero during one, and before it is recorded.
@@ -129,16 +103,23 @@ impl Seen {
 
 	/// How long all outages up to now were. The difference of two such numbers is what lies between.
 	pub fn total_ms(&self) -> i64 {
-		self.outages.earlier_ms + self.outages.latest.as_ref().map_or(0, |latest| latest.length(self.now))
+		leases::total_ms(self.outages.record(), self.now)
 	}
 
-	/// How much longer this run may go on because of the latest outage, and which one that is. A run gets
-	/// this for one outage only, until its next heartbeat.
-	pub fn extra_lease(&self, run: &RunDoc) -> Option<(i64, String)> {
-		let latest = self.outages.latest.as_ref()?;
-		let another = run.extra_lease_for.as_ref().is_some_and(|id| *id != latest.id);
-		let left = guild_rules::extra_lease_ms(latest.to_ms?, run.lease_seconds?, self.now, another)?;
-		Some((left, latest.id.clone()))
+	/// What happens with the lease of this run, of which this much is left.
+	pub fn due(&self, run: &RunDoc, left_ms: i64) -> Due {
+		let extra = match &run.extra_lease_for {
+			None => Extra::None,
+			Some(id) if self.latest() == Some(id) => Extra::Latest,
+			Some(_) => Extra::Earlier,
+		};
+		let lease = Lease { until_ms: self.now + left_ms, seconds: run.lease_seconds.unwrap_or(0), extra };
+		leases::due(lease, self.outages.record(), self.now)
+	}
+
+	/// The id of the latest outage.
+	pub fn latest(&self) -> Option<&String> {
+		self.outages.latest.as_ref().map(|latest| &latest.id)
 	}
 }
 

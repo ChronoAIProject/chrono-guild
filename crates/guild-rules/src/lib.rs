@@ -3,6 +3,7 @@
 // For the promises about loops. Only Verus sees it.
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
+pub mod leases;
 pub mod members;
 mod meters;
 pub mod roles;
@@ -45,23 +46,4 @@ pub fn accepts_run(current: u64, supplied: u64, active: bool, ended_ms: i64, gra
 ))]
 pub fn accepts_outcome(ended_by_this_stop: bool, queued: bool, latest: u64, of_run: u64, supplied: u64) -> bool {
 	ended_by_this_stop && queued && supplied == of_run && of_run == latest
-}
-
-/// The remaining time for an expired lease, measured from the end of a recorded outage.
-/// The database clock supplies both timestamps.
-/// The proof covers timestamps from the Unix epoch through the last millisecond of year 9999.
-#[cfg_attr(verus_only, verus_spec(left =>
-	requires
-		0 <= end_ms <= 253_402_300_799_999,
-		0 <= now_ms <= 253_402_300_799_999,
-	ensures
-		left.is_some() == (!used_for_another && now_ms < end_ms + seconds * 1000),
-		left matches Some(ms) ==> ms > 0 && now_ms + ms == end_ms + seconds * 1000,
-))]
-pub fn extra_lease_ms(end_ms: i64, seconds: u32, now_ms: i64, used_for_another: bool) -> Option<i64> {
-	if used_for_another {
-		return None;
-	}
-	let left = end_ms + i64::from(seconds) * 1000 - now_ms;
-	if left > 0 { Some(left) } else { None }
 }

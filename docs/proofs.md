@@ -62,7 +62,14 @@ Verus rejected each of these changes separately.
 | Members | Offer `owner` in a link, let a member make links, or let an admin make none | A link gives less than its maker has |
 | Run call | Accept a lower fence, or accept the exact grace deadline | Its promise |
 | Outcome after a stop | Accept it from a run that is not the latest, or after the stop | Its promise |
-| Extra lease | Add a millisecond, reverse the check for an earlier outage, or return zero time | Its promise |
+| Leases | End one before its time, while the record is old, during an outage of NyxID, or before there is a record | A worker had a whole lease |
+| Leases | Give more time for every outage, none if the same outage went on, one second less, or no time at all | More time for one outage, and one whole lease after it |
+| Outages | Record no gap, one of exactly 10 seconds, or only one of 11 | Only a gap of more than 10 seconds is an outage, and every one is |
+| Outages | Join two and take the earlier end or the later beginning, or count them as two | A joined outage covers both |
+| Outages | Let one silent replica be enough, forget the last answer of the others, or never call silence an outage | NyxID is away when no replica heard from it |
+| Outages | End one with an answer from before, at the time of the answer, or never | The first answer after the beginning ends it |
+| Outages | Let a late report reach into an earlier one, or let it move no start or the wrong one | All outages together are never longer than the time that has passed, and silence counts from its beginning |
+| Outages | Forget the length or the end of an earlier one, or count a joined one twice | No moment counts twice, and the sum never goes down |
 
 The unchanged functions passed. The check also refused each of these ways around a proof:
 a function without a promise, a type or a body that Verus should not look at, an assumption, also between the steps of a proof inside a function, another body for Cargo than for Verus,
