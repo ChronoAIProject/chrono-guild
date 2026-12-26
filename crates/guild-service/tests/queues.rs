@@ -23,12 +23,7 @@ impl Setup {
 		let guild = Guild::start(1).await?;
 		let people = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 		let office = Office::open_as(people, Delivery::Stream, 1, 1).await?;
-		let mut queue = vec![];
-		while queue.len() < MANY {
-			for made in futures_util::future::join_all((0..20).map(|_| office.assign(0))).await {
-				queue.push(made?);
-			}
-		}
+		let queue = few_at_a_time((0..MANY).map(|_| office.assign(0))).await?;
 		Ok(Self { guild, office, queue })
 	}
 

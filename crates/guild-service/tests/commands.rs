@@ -136,9 +136,7 @@ async fn a_list_of_many_questions_asks_the_database_no_more_often() -> Outcome {
 	};
 	let mut costs = vec![];
 	for (more, all) in [(2, 2), (43, 45)] {
-		for made in futures_util::future::join_all((0..more).map(|_| part())).await {
-			made?;
-		}
+		few_at_a_time((0..more).map(|_| part())).await?;
 		costs.push([list(&other, 0).await?, list(&holder, all).await?, list(person, all).await?]);
 	}
 	assert_eq!(costs[0], costs[1]);
@@ -188,9 +186,7 @@ async fn a_large_tree_asks_the_database_no_more_often() -> Outcome {
 	};
 	let mut costs = vec![];
 	for (more, all) in [(2, 2), (16, 18)] {
-		for made in futures_util::future::join_all((0..more).map(|_| part())).await {
-			made?;
-		}
+		few_at_a_time((0..more).map(|_| part())).await?;
 		let everything = 2 + 2 * all;
 		costs.push([
 			show(&other, 1, 0).await?,

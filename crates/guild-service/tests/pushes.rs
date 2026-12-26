@@ -11,7 +11,7 @@ use std::{
 };
 
 use axum::{Router, body::Body, serve::ListenerExt};
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::TryStreamExt;
 use guild_client::contract::{ids::*, org::*, runtime::*};
 use mongodb::bson::{Document, doc};
 use support::{nyxid::NyxId, *};
@@ -54,7 +54,7 @@ async fn connect(guild: &Guild, receiver: &Receiver, workspaces: usize) -> Outco
 	let delivery = Delivery::Push { url: receiver.url.clone(), max_batch: None };
 	let wanted = CreateRuntime { name: "Test".into(), principal: Some("svc".into()), visibility: None, delivery };
 	let runtime = alice.create_runtime(&wanted, &random()).await?.runtime.id;
-	let made = stream::iter(0..workspaces).map(async |n| {
+	let made = (0..workspaces).map(async |n| {
 		let wanted = CreateWorkspace {
 			organization_access: None,
 			owner: Owner::Person("alice".into()),
@@ -68,7 +68,7 @@ async fn connect(guild: &Guild, receiver: &Receiver, workspaces: usize) -> Outco
 		alice.put_connection(&workspace.id, &runtime, &PutConnection::new(vec![Scope::WorkPerform])).await?;
 		Ok::<_, guild_client::Error>(workspace)
 	});
-	let workspaces = made.buffer_unordered(8).try_collect().await?;
+	let workspaces = few_at_a_time(made).await?;
 	Ok((runtime, workspaces))
 }
 

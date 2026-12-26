@@ -481,16 +481,7 @@ async fn a_list_reads_a_bounded_part_in_each_call() -> Outcome {
 	let hidden = office.assign(0).await?;
 	let wanted = question(Party::Member(office.person.get_me().await?.memberships[0].member_id.clone()));
 	// One call looks at 250. The last one that the second call looks at is the first that the agent may see.
-	// A workspace takes one change after another, so a busy machine needs long for many at once.
-	for size in [25; 19].into_iter().chain([24]) {
-		let batch = (0..size).map(|_| {
-			let (person, item, wanted) = (&office.person, &hidden.id, &wanted);
-			async move { person.create_ask(id, item, wanted, &random()).await }
-		});
-		for asked in join_all(batch).await {
-			asked?;
-		}
-	}
+	few_at_a_time((0..499).map(async |_| office.person.create_ask(id, &hidden.id, &wanted, &random()).await)).await?;
 	let own = office.assign(1).await?;
 	let mut mine = vec![];
 	for _ in 0..3 {

@@ -370,9 +370,13 @@ async fn audit_records_are_in_the_order_of_their_times() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1).await?;
 	let (id, alice) = (&office.workspace.id, &office.person);
-	let add = async |n: usize| {
-		let member = PutMember::new("Someone", Role::Viewer);
-		alice.put_member(id, &format!("someone-{n}"), &member).await
+	let member = PutMember::new("Someone", Role::Viewer);
+	// They come at once, and the last ones can wait for longer than Guild lets them.
+	let add = async |n: usize| loop {
+		match alice.put_member(id, &format!("someone-{n}"), &member).await {
+			Err(error) if error.repeat().is_some() => tokio::time::sleep(error.repeat().unwrap()).await,
+			done => return done,
+		}
 	};
 	futures_util::future::try_join_all((0..60).map(add)).await?;
 	let records = alice.list_audit(id, &PageQuery { limit: Some(200), cursor: None }).await?.items;

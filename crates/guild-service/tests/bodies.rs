@@ -7,7 +7,6 @@ use std::{
 	sync::{Arc, Mutex},
 };
 
-use futures_util::future::join_all;
 use guild_client::{
 	Client, Held,
 	contract::{ask::*, common::*, inbox::*, lifecycle::Status, org::*, runtime::*, work::*},
@@ -251,10 +250,7 @@ async fn no_text_is_readable_in_the_database_valkey_or_the_logs() -> Outcome {
 async fn a_database_with_data_is_sealed_while_work_goes_on() -> Outcome {
 	let mut guild = Guild::start(2).await?;
 	let office = Office::open(&guild, &Receiver::start().await?, 2, 9).await?;
-	let mut known = vec![];
-	while known.len() < 300 {
-		known.extend(join_all((0..10).map(|_| office.assign(0))).await.into_iter().collect::<Result<Vec<_>, _>>()?);
-	}
+	let mut known = few_at_a_time((0..300).map(|_| office.assign(0))).await?;
 	for replica in &mut guild.replicas {
 		replica.kill().await;
 	}

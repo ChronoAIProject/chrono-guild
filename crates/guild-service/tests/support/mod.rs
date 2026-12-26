@@ -25,6 +25,7 @@ use axum::{
 	response::Response,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use guild_client::{
 	Client, Credential, Push,
 	contract::{
@@ -1182,6 +1183,15 @@ pub async fn until_refused<T>(
 		}
 	};
 	tokio::time::timeout(Duration::from_secs(60), sent).await.map_err(|_| "no limit refused anything in 60 s")?
+}
+
+/// Does all of these with at most 8 under way, and returns what they made in the same order. A test prepares with it.
+/// The changes in one workspace wait for each other, and Guild refuses one that has waited for 10 seconds. On a slow
+/// machine, many at the same moment take longer than that.
+pub async fn few_at_a_time<T, E>(
+	all: impl IntoIterator<Item = impl Future<Output = Result<T, E>>>,
+) -> Result<Vec<T>, E> {
+	stream::iter(all).buffered(8).try_collect().await
 }
 
 pub async fn until<T>(what: &str, seconds: u64, mut look: impl AsyncFnMut() -> Outcome<Option<T>>) -> Outcome<T> {

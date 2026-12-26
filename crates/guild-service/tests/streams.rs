@@ -522,23 +522,20 @@ async fn an_event_does_not_wait_for_the_signals_of_others() -> Outcome {
 	guild.settings.push(("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", database.port)));
 	guild.add().await?;
 	let far = guild.replicas[1].url.clone();
-	let mut others = vec![];
-	for group in (0..OTHERS).collect::<Vec<_>>().chunks(50) {
-		let made = group.iter().map(async |n| {
-			let person = client(&far, &format!("dev-person-other{n}"));
-			let wanted = CreateWorkspace {
-				organization_access: None,
-				owner: Owner::Person(format!("other{n}")),
-				name: "Other".into(),
-				key_prefix: "OTHER".into(),
-				spend_unit: None,
-				limits: WorkspaceLimits::default(),
-				extensions: Default::default(),
-			};
-			person.create_workspace(&wanted, &random()).await.map(|made| (person, made.id))
-		});
-		others.extend(futures_util::future::try_join_all(made).await?);
-	}
+	let others = (0..OTHERS).map(async |n| {
+		let person = client(&far, &format!("dev-person-other{n}"));
+		let wanted = CreateWorkspace {
+			organization_access: None,
+			owner: Owner::Person(format!("other{n}")),
+			name: "Other".into(),
+			key_prefix: "OTHER".into(),
+			spend_unit: None,
+			limits: WorkspaceLimits::default(),
+			extensions: Default::default(),
+		};
+		person.create_workspace(&wanted, &random()).await.map(|made| (person, made.id))
+	});
+	let others = few_at_a_time(others).await?;
 	// Signals go out in the order of the ids, and the newest workspace comes last.
 	let office = open(&guild).await?;
 	let mut stream = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await?;

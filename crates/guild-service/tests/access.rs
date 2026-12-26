@@ -385,23 +385,19 @@ async fn who_may_be_started_is_told_as_it_is_decided() -> Outcome {
 		};
 		let told = caller.list_agents(id, &AgentQuery { limit: all().limit, ..one.clone() }).await?.items;
 		assert_eq!(told.len(), agents.len());
-		let mut decisions = tokio::task::JoinSet::new();
-		for agent in told {
+		let decisions = told.iter().map(async |agent| {
 			let task = CreateWorkItem {
 				assignee: Some(Assignee::Agent(agent.id.clone())),
 				originator_subject: originator_subject.clone(),
 				start: false,
 				..office.task(0)
 			};
-			let (caller, id, one) = (caller.clone(), id.clone(), one.clone());
-			decisions.spawn(async move {
-				let alone = caller.get_agent(&id, &agent.id, &one).await;
-				(agent, alone, caller.create_work_item(&id, &task, &random()).await)
-			});
-		}
-		for (agent, alone, decided) in decisions.join_all().await {
-			assert_eq!(alone?, agent, "asked about it alone, {who} hears something else");
-			agrees(who, &agent, decided.map(drop), &mut seen);
+			let alone = caller.get_agent(id, &agent.id, &one).await?;
+			Outcome::Ok((agent, alone, caller.create_work_item(id, &task, &random()).await))
+		});
+		for (agent, alone, decided) in few_at_a_time(decisions).await? {
+			assert_eq!(alone, *agent, "asked about it alone, {who} hears something else");
+			agrees(who, agent, decided.map(drop), &mut seen);
 		}
 	}
 

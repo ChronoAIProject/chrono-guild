@@ -271,7 +271,7 @@ async fn a_crowd_of_sessions_signs_nobody_out() -> Outcome {
 	let setup = Setup::new(1).await?;
 	let people: Vec<_> = (0..40).map(|n| format!("guest-{n}")).collect();
 	setup.nyxid.access_lives(10);
-	let all = join_all(people.iter().map(|name| setup.sign_in(name))).await.into_iter().collect::<Outcome<Vec<_>>>()?;
+	let all = few_at_a_time(people.iter().map(|name| setup.sign_in(name))).await?;
 	setup.nyxid.access_lives(900);
 	tokio::time::sleep(Duration::from_secs(11)).await;
 	setup.nyxid.slow(Duration::from_secs(3));
@@ -290,7 +290,7 @@ async fn a_crowd_of_sessions_signs_nobody_out() -> Outcome {
 	}
 	assert!((1..40).contains(&crowded), "{crowded} of 40 found no place");
 	setup.nyxid.slow(Duration::ZERO);
-	let after = join_all(all.iter().map(|one| one.status())).await.into_iter().collect::<Outcome<Vec<_>>>()?;
+	let after = few_at_a_time(all.iter().map(|one| one.status())).await?;
 	assert_eq!(after, [200; 40]);
 	setup.done().await
 }

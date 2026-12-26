@@ -71,12 +71,9 @@ async fn claims_in_one_workspace() -> Outcome {
 		let ceilings = Limits { max_runs_per_period: Some(100_000), ..Default::default() };
 		let limits = WorkspaceLimits { ceilings, period_seconds: None };
 		let office = Arc::new(Office::limited(people, Delivery::Stream, AGENTS, 100, limits).await?);
-		let mut queue = vec![];
-		while queue.len() < 640 {
-			let more = futures_util::future::join_all((0..AGENTS).map(|agent| office.assign(agent))).await;
-			queue.extend(more.into_iter().enumerate().map(|(agent, item)| item.map(|item| (agent, item))));
-		}
-		let queue = Arc::new(Mutex::new(queue.into_iter().collect::<Result<Vec<_>, _>>()?));
+		let agents = (0..640).map(|n| n % AGENTS);
+		let queue = few_at_a_time(agents.map(async |agent| Outcome::Ok((agent, office.assign(agent).await?)))).await?;
+		let queue = Arc::new(Mutex::new(queue));
 		let started = Instant::now();
 		let mut workers = JoinSet::new();
 		for _ in 0..callers {
@@ -176,11 +173,8 @@ async fn a_long_queue() -> Outcome {
 		let people = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 		let office = Office::limited(people, Delivery::Stream, 1, 1, WorkspaceLimits::default()).await?;
 		let id = &office.workspace.id;
-		let mut queue = vec![];
-		while queue.len() < most {
-			queue.extend(futures_util::future::join_all((0..16).map(|_| office.assign(0))).await);
-		}
-		let first = queue.into_iter().next().ok_or("none")??;
+		let queue = few_at_a_time((0..most).map(|_| office.assign(0))).await?;
+		let first = &queue[0];
 		let took =
 			async |what: &str, call: std::pin::Pin<Box<dyn Future<Output = Result<(), guild_client::Error>> + '_>>| {
 				let started = Instant::now();

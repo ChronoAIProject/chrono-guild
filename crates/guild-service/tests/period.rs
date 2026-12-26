@@ -208,10 +208,7 @@ async fn a_refused_claim_stores_the_hold() -> Outcome {
 async fn a_long_queue_is_held_too() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1, most(Some(1), None), None).await?;
-	let mut items = vec![];
-	while items.len() < 230 {
-		items.extend(join_all((0..10).map(|_| office.assign(0))).await.into_iter().collect::<Result<Vec<_>, _>>()?);
-	}
+	let items = few_at_a_time((0..230).map(|_| office.assign(0))).await?;
 	take(&office, &items[0]).await?;
 	until("all are held", 60, async || {
 		let docs = guild.all("work_items").await?;

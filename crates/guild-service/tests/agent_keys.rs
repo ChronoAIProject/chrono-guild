@@ -494,8 +494,7 @@ async fn the_agent_keys_of_a_person_share_their_streams() -> Outcome {
 		keys.push(client(&setup.guild.url, &key));
 	}
 	let open = async |caller: &Client, count: usize| -> Outcome<Vec<guild_client::Events>> {
-		let all = (0..count).map(|_| async { caller.stream_events(id, &StreamQuery::default()).await });
-		Ok(futures_util::future::join_all(all).await.into_iter().collect::<Result<_, _>>()?)
+		Ok(few_at_a_time((0..count).map(async |_| caller.stream_events(id, &StreamQuery::default()).await)).await?)
 	};
 	let full = async |caller: &Client| match caller.stream_events(id, &StreamQuery::default()).await {
 		Err(Error::Refused(refusal)) => refusal.problem.limit,
