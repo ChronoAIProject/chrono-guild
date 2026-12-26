@@ -13388,7 +13388,8 @@
             "description": "The operation id in the OpenAPI document."
           },
           "target": {
-            "type": "string"
+            "type": "string",
+            "description": "The id of what the call was about. It is empty if there is none, or if the call named a person of whom\nGuild keeps no record."
           },
           "request_id": {
             "type": "string"

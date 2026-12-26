@@ -113,6 +113,8 @@ pub struct AuditRecord {
 	pub subject: String,
 	/// The operation id in the OpenAPI document.
 	pub operation: String,
+	/// The id of what the call was about. It is empty if there is none, or if the call named a person of whom
+	/// Guild keeps no record.
 	pub target: String,
 	pub request_id: String,
 	pub outcome: AuditOutcome,

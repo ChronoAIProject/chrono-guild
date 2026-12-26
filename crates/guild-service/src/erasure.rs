@@ -128,18 +128,25 @@ pub async fn find_person_records(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !cx.tx.find::<MemberDoc>(old).await?.is_empty() {
 		return Err(unavailable("Guild still prepares older records for this search."));
 	}
-	let of = |subject: &str| Query::default().is("person", subject);
-	// Who was erased everywhere must not come back through the record of this question.
-	if !cx.tx.find::<MemberDoc>(of(&wanted.subject).limit(1)).await?.is_empty() {
+	if is_known(cx, &wanted.subject).await? {
 		cx.target = Some(wanted.subject.clone());
 	}
-	let mut pages = Pages::new(of(&wanted.subject), wanted.limit, wanted.cursor)?;
+	let mut pages = Pages::new(records_of(&wanted.subject), wanted.limit, wanted.cursor)?;
 	while let Some(MemberDoc { workspace_id, member, .. }) = pages.next(cx).await? {
 		let owner = cx.owner_of(&workspace_id).await?;
 		let needs = need(&owner, &member, &others(cx, &workspace_id, &member.id).await?);
 		pages.add(PersonRecord { workspace_id, member_id: member.id, active: member.active, needs });
 	}
 	pages.reply(cx)
+}
+
+fn records_of(person: &str) -> Query {
+	Query::default().is("person", person)
+}
+
+/// An audit record names only such a person. Who was erased everywhere must not come back through it.
+pub async fn is_known(cx: &mut Cx<'_>, person: &str) -> Result<bool, Fault> {
+	Ok(!cx.tx.find::<MemberDoc>(records_of(person).limit(1)).await?.is_empty())
 }
 
 /// Everyone else who is active there.

@@ -341,19 +341,27 @@ async fn while_nyxid_is_silent_nothing_new_is_believed() -> Outcome {
 async fn an_operator_can_make_guild_forget() -> Outcome {
 	let setup = Setup::new().await?;
 	setup.nyxid.make_operator("root");
-	let clear = async |subject: &str| -> Outcome<StatusCode> {
+	let clear = async |subject: &str, what: &'static str| -> Outcome<StatusCode> {
 		let request = reqwest::Client::new().post(format!("{}/v1/admin/identity-clears", setup.guild.url));
 		let request = request.bearer_auth(setup.nyxid.person(subject)).header("content-type", "application/json");
-		let request = request.header("idempotency-key", random()).body(r#"{ "type": "user", "id": "alice" }"#);
+		let request = request.header("idempotency-key", random()).body(what);
 		Ok(request.send().await?.status())
 	};
+	let alice = r#"{ "type": "user", "id": "alice" }"#;
 	setup.warm().await;
 	setup.nyxid.revoke("alice");
-	assert_eq!(clear("bob").await?, StatusCode::FORBIDDEN);
+	assert_eq!(clear("bob", alice).await?, StatusCode::FORBIDDEN);
 	setup.warm().await;
-	assert_eq!(clear("root").await?, StatusCode::NO_CONTENT);
+	assert_eq!(clear("root", alice).await?, StatusCode::NO_CONTENT);
 	setup.refused_after(&[0, 1], 5).await?;
-	assert!(setup.guild.all("audit").await?.iter().any(|d| d["record"]["operation"] == "clearIdentity"));
+	for other in [r#"{ "type": "user", "id": "nobody" }"#, r#"{ "type": "everything" }"#] {
+		assert_eq!(clear("root", other).await?, StatusCode::NO_CONTENT);
+	}
+	let audit = setup.guild.all("audit").await?;
+	let about = |who: &str| {
+		audit.iter().filter(|d| d["record"]["operation"] == "clearIdentity" && d["record"]["target"] == who).count()
+	};
+	assert_eq!((about("alice"), about("nobody"), about("everything")), (1, 0, 1));
 	setup.guild.clean().await
 }
 

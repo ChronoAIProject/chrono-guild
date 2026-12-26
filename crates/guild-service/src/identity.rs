@@ -16,6 +16,7 @@ use crate::{
 	background::{in_time, report},
 	cx::{Cx, Reply},
 	docs::{ClearDoc, SessionDoc},
+	erasure::is_known,
 	fault::{Fault, refuse},
 	org::forbidden,
 	store::{Doc, Query},
@@ -78,6 +79,11 @@ pub async fn clear_identity(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(forbidden("Only a platform administrator can do this."));
 	}
 	let clear = cx.body()?;
+	cx.target = match &clear {
+		ClearIdentity::User(Subject(person)) => is_known(cx, person).await?.then(|| person.clone()),
+		ClearIdentity::Organization(Subject(id)) => Some(id.clone()),
+		ClearIdentity::Everything => Some("everything".into()),
+	};
 	let key = format!("operator/{}", cx.call().request_id);
 	order(cx, key, clear).await?;
 	Ok(Reply::empty())

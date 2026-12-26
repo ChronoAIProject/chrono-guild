@@ -117,7 +117,7 @@ These are the longest times that v1 allows. An access token counts for NyxID unt
 
 A write checks Guild's own permissions against the database in the same transaction. Nothing remembered ever decides that.
 
-A platform administrator can make Guild forget one user, one organization or everything with `clearIdentity`. It writes an audit record.
+A platform administrator can make Guild forget one user, one organization or everything with `clearIdentity`. It writes an audit record, whose `target` is the id of that user or organization, or `everything`. It leaves out a user of whom Guild has no record as a member.
 
 [The NyxID guide](integrations/nyxid.md#events-for-withdrawn-access) lists each event. A deployment that does not receive them relies on the last column.
 
