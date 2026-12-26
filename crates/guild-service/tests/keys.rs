@@ -630,7 +630,7 @@ async fn a_dump_comes_back_with_the_key_and_without_whom_was_erased() -> Outcome
 	let mut apply = copy.stored_command(&["erasures", "apply"]);
 	apply.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
 	let said = String::from_utf8(run(apply, list.into_bytes()).await?)?;
-	assert!(said.contains("erasures repeated: 1"), "{said}");
+	assert!(said.contains("workspaces with raised event numbers: 1\nerasures repeated: 1"), "{said}");
 	assert!(!known(&copy).await?);
 	let (current, said) = copy.command(&["keys"]).await?;
 	assert!(current && said.contains("sealed with the current key"), "{said}");

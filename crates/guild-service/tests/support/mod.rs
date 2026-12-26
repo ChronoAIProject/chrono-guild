@@ -1302,13 +1302,25 @@ pub async fn check_records(guild: &Guild) -> Outcome {
 	Ok(())
 }
 
-/// The events of a workspace are numbered from 1 to its counter. Both must come from one snapshot.
+/// The events of a workspace are numbered from 1 to its counter, without the numbers that a restore passed over.
+/// The workspace and the events must come from one snapshot.
 pub async fn check_order(guild: &Guild, workspace: &Value, events: &[Value]) -> Outcome {
 	let sequence = |event: &Value| event["event"]["sequence"].as_str().unwrap().parse::<u64>().unwrap();
 	let counter = workspace["sequence"].as_u64().unwrap();
 	let events: Vec<&Value> =
 		events.iter().filter(|event| event["event"]["workspaceid"] == workspace["workspace"]["id"]).collect();
-	if events.iter().copied().map(sequence).eq(1..=counter) {
+	let mut given = vec![];
+	let mut next = 1;
+	for kept in guild.all("kept").await?.iter().filter(|kept| kept["workspace_id"] == workspace["workspace"]["id"]) {
+		for passed in kept["passed_over"].as_array().into_iter().flatten() {
+			let end = |name: &str| passed[name].as_str().unwrap().parse::<u64>().unwrap();
+			given.push(next..=end("from"));
+			next = end("to") + 1;
+		}
+	}
+	given.push(next..=counter);
+	let given = || given.iter().cloned().flatten();
+	if events.iter().copied().map(sequence).eq(given()) {
 		return Ok(());
 	}
 	let had: BTreeSet<u64> = events.iter().copied().map(sequence).collect();
@@ -1316,7 +1328,7 @@ pub async fn check_order(guild: &Guild, workspace: &Value, events: &[Value]) -> 
 	let later = guild.all("events").await?;
 	let later = later.iter().filter(|event| event["event"]["workspaceid"] == workspace["workspace"]["id"]);
 	let later: BTreeSet<u64> = later.map(sequence).collect();
-	let missing: Vec<_> = (1..=counter).filter(|n| !had.contains(n)).map(|n| (n, later.contains(&n))).collect();
+	let missing: Vec<_> = given().filter(|n| !had.contains(n)).map(|n| (n, later.contains(&n))).collect();
 	let beyond: Vec<_> = had.range(counter + 1..).collect();
 	Err(format!("the order has a gap. Counter {counter}, missing (and there 5 s later) {missing:?}, beyond {beyond:?}")
 		.into())

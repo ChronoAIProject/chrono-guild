@@ -2,10 +2,17 @@
 
 mod support;
 
-use std::{process::Stdio, time::Duration};
+use std::{
+	collections::BTreeMap,
+	process::Stdio,
+	sync::{Arc, Mutex},
+	time::Duration,
+};
 
+use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use guild_client::{
-	Client, Held,
+	Client, Heard, Held,
 	contract::{
 		ask::*,
 		common::*,
@@ -654,9 +661,7 @@ async fn apply(guild: &Guild, list: &str) -> Outcome<String> {
 /// Whoever was named owns the workspace again, and not whoever has the highest role in the backup.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_backup_gets_the_same_owner() -> Outcome {
-	use base64::Engine;
-	let key = base64::engine::general_purpose::STANDARD.encode(guild_service::vault::mock_key("test"));
-	let mut guild = Guild::with(1, vec![("GUILD_MASTER_KEYS", format!("1:{key}"))]).await?;
+	let mut guild = Guild::with(1, vec![stored_key()]).await?;
 	let office = open(&guild).await?;
 	let id = &office.workspace.id;
 	for (name, role) in [("bob", Role::Member), ("cara", Role::Admin)] {
@@ -722,9 +727,7 @@ async fn whoever_watches_guild_sees_that_no_new_list_was_written() -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_backup_forgets_them_again() -> Outcome {
-	use base64::Engine;
-	let key = base64::engine::general_purpose::STANDARD.encode(guild_service::vault::mock_key("test"));
-	let mut guild = Guild::with(1, vec![("GUILD_MASTER_KEYS", format!("1:{key}"))]).await?;
+	let mut guild = Guild::with(1, vec![stored_key()]).await?;
 	let office = open(&guild).await?;
 	let (id, bob, root) = (&office.workspace.id, person(&guild, "bob"), person(&guild, "root"));
 	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
@@ -768,7 +771,7 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	let name = file.to_str().ok_or("not UTF-8")?;
 	std::fs::write(&file, "the list of yesterday")?;
 	let mut export = guild.stored_command(&["erasures", "export", "--file", name]);
-	let other = base64::engine::general_purpose::STANDARD.encode(guild_service::vault::mock_key("other"));
+	let other = STANDARD.encode(guild_service::vault::mock_key("other"));
 	assert!(!export.env("GUILD_MASTER_KEYS", format!("1:{other}")).output().await?.status.success());
 	assert_eq!(std::fs::read_to_string(&file)?, "the list of yesterday");
 	assert_eq!(guild.command(&["erasures", "export", "--file", name]).await?, (true, String::new()));
@@ -803,11 +806,17 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 		.session(&mut other)
 		.await?;
 	let stopped = from_file().await?;
+	assert!(!stopped.status.success() && String::from_utf8(stopped.stderr)?.contains("are not all raised"));
+	other.abort_transaction().await?;
+	other.start_transaction().await?;
+	data.collection::<Document>("members")
+		.update_one(doc! { "_id": format!("{id}/alice") }, doc! { "$set": { "touched": 1 } })
+		.session(&mut other)
+		.await?;
+	let stopped = from_file().await?;
 	assert!(!stopped.status.success() && String::from_utf8(stopped.stderr)?.contains("is not finished"));
 	other.abort_transaction().await?;
-	let mut start = guild.stored_command(&["mock", "--listen", "127.0.0.1:0"]);
-	let started = start.env("GUILD_MOCK_KEY", "test").kill_on_drop(true).output();
-	let started = tokio::time::timeout(Duration::from_secs(30), started).await.map_err(|_| "it serves")??;
+	let started = start_again(&guild).await?;
 	let said = String::from_utf8(started.stderr)?;
 	assert!(!started.status.success() && said.contains("2 of them are missing"), "{said}");
 
@@ -815,6 +824,8 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 		let text =
 			if round == 0 { String::from_utf8(from_file().await?.stdout)? } else { apply(&guild, &list).await? };
 		assert!(text.contains("erasures repeated: 2"), "{text}");
+		// The second time, one of them is erased.
+		assert!(text.contains(&format!("workspaces with raised event numbers: {}", 2 - round)), "{text}");
 		// Bob was not an owner yet when the backup was made.
 		assert_eq!(text.contains("is now an owner of"), round == 0, "{text}");
 		for word in ["alice", "dora", THEIRS] {
@@ -843,6 +854,180 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	assert_eq!(known.len(), 2);
 	std::fs::remove_dir_all(&folder)?;
 	check_records(&guild).await?;
+	guild.clean().await
+}
+
+/// It remembers which event had which number, and refuses another event with the same number.
+#[derive(Clone, Default)]
+struct Memory(Arc<Mutex<Remembered>>);
+
+#[derive(Default)]
+struct Remembered {
+	events: BTreeMap<u64, String>,
+	refused: usize,
+}
+
+impl Memory {
+	async fn listen(&self) -> Outcome<String> {
+		async fn arrive(State(memory): State<Memory>, Json(events): Json<Vec<Value>>) -> StatusCode {
+			let mut memory = memory.0.lock().unwrap();
+			for event in events {
+				let number = event["sequence"].as_str().unwrap().parse().unwrap();
+				let id = event["id"].as_str().unwrap();
+				if memory.events.entry(number).or_insert_with(|| id.to_owned()) != id {
+					memory.refused += 1;
+					return StatusCode::BAD_REQUEST;
+				}
+			}
+			StatusCode::NO_CONTENT
+		}
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+		let url = format!("http://{}", listener.local_addr()?);
+		let router = Router::new().fallback(post(arrive)).with_state(self.clone());
+		tokio::spawn(async move { axum::serve(listener, router).await });
+		Ok(url)
+	}
+
+	fn highest(&self) -> u64 {
+		self.0.lock().unwrap().events.keys().next_back().copied().unwrap_or(0)
+	}
+}
+
+fn at(position: u64) -> Sequence {
+	Sequence::new(position).unwrap()
+}
+
+fn stored_key() -> (&'static str, String) {
+	("GUILD_MASTER_KEYS", format!("1:{}", STANDARD.encode(guild_service::vault::mock_key("test"))))
+}
+
+async fn start_again(guild: &Guild) -> Outcome<std::process::Output> {
+	let mut start = guild.stored_command(&["mock", "--listen", "127.0.0.1:0"]);
+	let started = start.env("GUILD_MOCK_KEY", "test").kill_on_drop(true).output();
+	Ok(tokio::time::timeout(Duration::from_secs(30), started).await.map_err(|_| "it serves")??)
+}
+
+/// Every reader outside knows events that the restored database does not have. The same backup comes back twice,
+/// so the second time they also know events from after the first time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_workspace_gives_no_event_number_a_second_time() -> Outcome {
+	let mut guild = Guild::with(1, vec![stored_key()]).await?;
+	let memory = Memory::default();
+	let push = Delivery::Push { url: memory.listen().await?, max_batch: None };
+	let callers = [person(&guild, "alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, push, 1, 9).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let listener = client(&guild.url, "dev-service-ears");
+	let wanted = CreateRuntime {
+		name: "Ears".into(),
+		principal: Some("ears".into()),
+		visibility: None,
+		delivery: Delivery::Stream,
+	};
+	let ears = alice.create_runtime(&wanted, &random()).await?.runtime.id;
+	alice.put_connection(id, &ears, &PutConnection::new(vec![Scope::WorkspaceRead])).await?;
+	office.assign(0).await?;
+	settled(&guild, &office).await?;
+	let kept = memory.highest();
+	let old = backup(&guild).await?;
+	let (well, list) = guild.command(&["erasures", "export"]).await?;
+	assert!(well);
+	let after = |number| EventQuery { after: Some(at(number)), ..Default::default() };
+	let onwards = |number| StreamQuery { after: Some(at(number)), ..Default::default() };
+
+	for _ in 0..2 {
+		let begin = memory.highest();
+		let mut page = alice.stream_events(id, &onwards(begin)).await?;
+		let mut heard = listener.stream_runtime_events(&ears).await?;
+		for _ in 0..3 {
+			office.assign(0).await?;
+		}
+		settled(&guild, &office).await?;
+		let lost = memory.highest();
+		assert!(lost > begin);
+		for stream in [&mut page, &mut heard] {
+			while number(next(stream, 10).await?.ok_or("closed")?.sequence) < lost {}
+		}
+
+		guild.replicas.last_mut().ok_or("no replica")?.kill().await;
+		restore(&guild, &old).await?;
+		let said = apply(&guild, &list).await?;
+		assert!(said.contains("workspaces with raised event numbers: 1"), "{said}");
+		guild.add().await?;
+		// Nothing is left to send, so nobody looks for it again and again.
+		settled(&guild, &office).await?;
+
+		// The page has seen what is not there any more, so it has to read everything again.
+		let gone = alice.list_events(id, &after(lost)).await.unwrap_err();
+		assert_eq!(gone.code(), Some(ErrorCode::EventsGone));
+		let gone = gone.events_gone().ok_or("no positions")?;
+		assert!(gone.oldest == at(0) && number(gone.newest) > lost, "{gone:?}");
+		let mut page = alice.stream_events(id, &onwards(lost)).await?;
+		assert_eq!(page.next().await?, Some(Heard::ReadAgain { from: gone.newest }));
+		// Someone who saw nothing of that time misses nothing, and neither does who has just read the state.
+		let mut calm = alice.stream_events(id, &onwards(kept)).await?;
+		assert_eq!(alice.list_events(id, &after(number(gone.newest))).await?.items, []);
+		let mut heard = listener.stream_runtime_events(&ears).await?;
+		let position = Acknowledge {
+			stream_id: heard.stream_id().ok_or("no id")?.clone(),
+			workspace_id: id.clone(),
+			through: at(lost),
+		};
+		listener.acknowledge_events(&ears, &position).await?;
+
+		office.assign(0).await?;
+		for stream in [&mut page, &mut calm] {
+			assert_eq!(number(next(stream, 10).await?.ok_or("closed")?.sequence), number(gone.newest) + 1);
+		}
+		while number(next(&mut heard, 10).await?.ok_or("closed")?.sequence) <= lost {}
+		settled(&guild, &office).await?;
+		assert_eq!(memory.0.lock().unwrap().refused, 0, "a number came with another event");
+	}
+	let all = alice.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
+	let numbers: Vec<u64> = all.items.iter().map(|event| number(event.sequence)).collect();
+	assert!(!all.more && numbers.is_sorted() && numbers[0] == 1, "{numbers:?}");
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guild_starts_only_when_every_workspace_has_new_event_numbers() -> Outcome {
+	let mut guild = Guild::with(1, vec![stored_key()]).await?;
+	let office = open(&guild).await?;
+	guild.replicas[0].kill().await;
+	let (_, list) = guild.command(&["erasures", "export"]).await?;
+	let data = guild.data().await?;
+	let mut other = data.client().start_session().await?;
+	other.start_transaction().await?;
+	data.collection::<Document>("workspaces")
+		.update_one(doc! { "_id": office.workspace.id.as_str() }, doc! { "$set": { "touched": 1 } })
+		.session(&mut other)
+		.await?;
+	let folder = std::env::temp_dir().join(format!("guild-numbers-{}", random()));
+	std::fs::write(&folder, &list)?;
+	let words = ["erasures", "apply", "--file", folder.to_str().ok_or("not UTF-8")?];
+	let stopped = guild.stored_command(&words).output().await?;
+	assert!(!stopped.status.success() && String::from_utf8(stopped.stderr)?.contains("are not all raised"));
+	other.abort_transaction().await?;
+	// A new list changes nothing about it.
+	assert!(guild.command(&["erasures", "export"]).await?.0);
+	let started = start_again(&guild).await?;
+	let said = String::from_utf8(started.stderr)?;
+	assert!(!started.status.success() && said.contains("before every workspace had new event numbers"), "{said}");
+
+	let mut last = 0;
+	for _ in 0..3 {
+		let (well, said) = guild.command(&words).await?;
+		assert!(well && said.contains("workspaces with raised event numbers: 1"), "{said}");
+		let raised = guild.all("workspaces").await?[0]["sequence"].as_u64().ok_or("no number")?;
+		assert!(raised > last && raised < 1 << 53, "{raised} after {last}");
+		last = raised;
+		let kept = guild.all("kept").await?;
+		assert_eq!(kept[0]["passed_over"].as_array().map(Vec::len), Some(1), "{kept:?}");
+	}
+	std::fs::remove_file(&folder)?;
+	guild.add().await?;
+	office.assign(0).await?;
 	guild.clean().await
 }
 

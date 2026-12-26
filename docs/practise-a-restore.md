@@ -86,14 +86,14 @@ head -n 1 list > half
 target/release/guild erasures apply --file half
 ```
 
-Then apply the whole list. It ends with `erasures repeated: 1` and the time of the list. If someone was erased after that time, they are not in it, and you have to erase them again once Guild serves.
+Then apply the whole list. It prints `workspaces with raised event numbers: 1`, because [no number may come twice](operations.md#event-numbers-after-a-restore). It ends with `erasures repeated: 1` and the time of the list. If someone was erased after that time, they are not in it, and you have to erase them again once Guild serves.
 
 ```sh
 target/release/guild erasures apply --file list
 target/release/guild keys
 ```
 
-The second command says that the documents are sealed with the current key. If `apply` stops halfway, run it again. Guild does not start until every erasure of the list has at least begun, and it says how many are missing.
+The second command says that the documents are sealed with the current key. If `apply` stops halfway, run it again. Guild does not start until every workspace has new event numbers and every erasure of the list has at least begun, and it says what is missing.
 
 ## 7. Check, and serve again
 
@@ -110,7 +110,7 @@ call alice GET "workspaces/$workspace/work-items" | jq -c '.items[] | .title'
 
 The first command says `there is no such document`. Then Guild finds no records of Bob, shows an `Erased person` in his place, and the title of his work item is `Erased`.
 
-With Valkey, a restored database needs an empty one or another `GUILD_ENVIRONMENT`, because event numbers can repeat.
+With Valkey, give a restored database an empty one or another `GUILD_ENVIRONMENT`, so that nothing from before the restore stays there.
 
 ## 8. Clean up
 

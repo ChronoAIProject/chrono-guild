@@ -228,7 +228,8 @@ pub enum Erasures {
 		#[command(flatten)]
 		stored: Box<Stored>,
 	},
-	/// Read what `export` printed and do each erasure again. Do this before a restored database serves.
+	/// Read what `export` printed and do each erasure again. Also raises the event numbers of every workspace, so
+	/// that none comes twice. Do this before a restored database serves.
 	Apply {
 		/// Read the list from this file and not from the standard input.
 		#[arg(long)]
@@ -265,9 +266,11 @@ impl Erasures {
 				};
 				let ErasureList { erasures, written_at } = ErasureList::read(&list)?;
 				let count = erasures.len();
-				for note in erasure::apply(&stored.app().await?.into(), erasures).await? {
+				let applied = erasure::apply(&stored.app().await?.into(), erasures).await?;
+				for note in applied.notes {
 					println!("{note}");
 				}
+				println!("workspaces with raised event numbers: {}", applied.raised);
 				println!("erasures repeated: {count}");
 				println!("The list is from {}. If someone was erased later, erase them again.", written_at.0);
 			}

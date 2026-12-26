@@ -453,8 +453,8 @@ To see that a restore forgets someone, put a test person into a workspace, wait 
 
 1. Restore the newest backup into an **empty, separate** database or cluster.
 2. **Start no replica on it.** `guild serve` would send pushes to real products, fire schedules and end leases a second time. The commands below start nothing.
-3. Give a shell the settings for the restored database and for the key. These are `GUILD_MONGODB_URL`, `GUILD_KEY_PROVIDER`, and `GUILD_KMS_KEY` or `GUILD_MASTER_KEYS`. **Check that the address is not the one of the live database.** Check the name of the database too. The commands take an empty database for a new one and report no mistake, and only step 6 shows that the data is there.
-4. Run `guild erasures apply --file <file>`. It opens every data key first, so it fails if the key does not fit the backup. It ends with `erasures repeated:` and their number, and with the time of the list. A list with no erasures tests the key alone.
+3. Give a shell the settings for the restored database and for the key. These are `GUILD_MONGODB_URL`, `GUILD_KEY_PROVIDER`, and `GUILD_KMS_KEY` or `GUILD_MASTER_KEYS`. **Check that the address is not the one of the live database.** Check the name of the database too. The commands take an empty database for a new one and report no mistake. Steps 4 and 6 show that the data is there.
+4. Run `guild erasures apply --file <file>`. It opens every data key first, so it fails if the key does not fit the backup. It says `workspaces with raised event numbers:` and their number, which is 0 if the database is empty. It ends with `erasures repeated:` and their number, and with the time of the list. A list with no erasures still tests the key and the numbers.
 5. Run `guild keys`. It must say `sealed with the current key`.
 6. Take the `_id` of a work item from the restored database and run `guild show --kind work_items --key <_id> --by <your name>`. It must print the title as readable text.
 7. Run `guild show --kind members --key <workspace>/<subject> --by <your name>` for the test person that you erased. It must find nothing.

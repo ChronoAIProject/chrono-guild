@@ -47,11 +47,13 @@ const REST: Duration = Duration::from_secs(10);
 /// What Guild remembers of a sign-in ends by itself before this, also if nobody could clear it.
 const CLEARED_MS: i64 = 90_000;
 const AT_ONCE: usize = 100;
-/// One work item brings all its records along.
+/// One work item brings all its records along, and one workspace its connections.
 const ITEMS_AT_ONCE: usize = 10;
 /// Parts of a log can hold a lot of text.
 const LOGS_AT_ONCE: usize = 4;
 const TRIES: u32 = 10;
+/// How far a workspace's event numbers go up if the clock is behind them, which a right clock never is.
+const FAR: u64 = 1_000_000_000_000;
 /// Requests go first.
 const BREATH: Duration = Duration::from_millis(10);
 /// The fields of a work item that hold text.
@@ -910,7 +912,8 @@ pub async fn note_list(app: &App, list: &ErasureList) -> Result<(), String> {
 
 async fn note_time(app: &App, written_ms: i64) -> Result<(), Fault> {
 	let mut tx = app.store.begin().await?;
-	tx.put(&ErasureListDoc { written_ms }).await?;
+	let known: Option<ErasureListDoc> = tx.get(ErasureListDoc::KEY).await?;
+	tx.put(&ErasureListDoc { written_ms, raising: known.is_some_and(|doc| doc.raising) }).await?;
 	tx.commit().await
 }
 
@@ -929,8 +932,15 @@ async fn tell_age_of_list(app: &Shared) -> Result<(), Fault> {
 	Ok(())
 }
 
-/// Repeats every erasure on a restored database. Returns what a person has to look at.
-pub async fn apply(app: &Shared, erasures: Vec<Erasure>) -> Result<Vec<String>, String> {
+pub struct Applied {
+	/// What a person has to look at.
+	pub notes: Vec<String>,
+	/// How many workspaces got new event numbers.
+	pub raised: usize,
+}
+
+/// Prepares a restored database. It raises the event numbers of every workspace and repeats every erasure.
+pub async fn apply(app: &Shared, erasures: Vec<Erasure>) -> Result<Applied, String> {
 	let listed: BTreeSet<_> = erasures.iter().map(|erasure| &erasure.id).collect();
 	let known = list(app).await?.erasures;
 	let unlisted: Vec<_> =
@@ -940,12 +950,72 @@ pub async fn apply(app: &Shared, erasures: Vec<Erasure>) -> Result<Vec<String>, 
 		return Err(format!("the list is older than this database, which also knows {unlisted}. Take a newer list"));
 	}
 	note_all(app, &erasures).await.map_err(|fault| format!("nothing is erased yet, so do it again: {fault:?}"))?;
+	// First, because an erasure sends events too.
+	let raised = raise_all(app).await;
+	let raised = raised.map_err(|fault| format!("the event numbers are not all raised, so do it again: {fault:?}"))?;
 	let mut notes = vec![];
 	for erasure in erasures {
 		let note = repeat(app, &erasure).await;
 		notes.extend(note.map_err(|fault| format!("{} is not finished, so do it again: {fault:?}", erasure.id))?);
 	}
-	Ok(notes)
+	Ok(Applied { notes, raised })
+}
+
+/// Receivers remember which event had which number. A database from a backup would give the numbers of the time
+/// that it lost to other events, so each workspace goes on above them. Doing it twice does no harm.
+async fn raise_all(app: &Shared) -> Result<usize, Fault> {
+	struct Job<'a> {
+		app: &'a Shared,
+	}
+	let job = Job { app };
+	let raising = async |raising: bool| {
+		step!(job, None, |cx| {
+			let known: Option<ErasureListDoc> = cx.tx.get(ErasureListDoc::KEY).await?;
+			let written_ms = known.map_or(cx.now_ms(), |doc| doc.written_ms);
+			cx.tx.put(&ErasureListDoc { written_ms, raising }).await
+		})
+	};
+	raising(true).await?;
+	let mut raised = BTreeSet::new();
+	each!(job, None, Query::default(), ITEMS_AT_ONCE, |cx, doc: WorkspaceDoc| {
+		raised.insert(doc.key());
+		raise(cx, doc).await?;
+	});
+	raising(false).await?;
+	Ok(raised.len())
+}
+
+async fn raise(cx: &mut Cx<'_>, mut doc: WorkspaceDoc) -> Result<(), Fault> {
+	let position = |number| Sequence::new(number).ok_or_else(|| Fault::Internal("the event order ran out".into()));
+	let from = position(doc.sequence)?;
+	doc.sequence = above(doc.sequence, jiff::Timestamp::now());
+	doc.writes += 1;
+	let to = position(doc.sequence)?;
+	let id = doc.workspace.id.clone();
+	// Who has every event still has every event. Otherwise each sweep looks for the rest until a new one comes.
+	let connections: Vec<ConnectionDoc> = cx.tx.find(Query::default().starting(format!("{id}/"))).await?;
+	for mut doc in connections.into_iter().filter(|doc| doc.connection.acknowledged == from) {
+		doc.connection.acknowledged = to;
+		cx.tx.put(&doc).await?;
+	}
+	let kept: Option<KeptDoc> = cx.tx.get(id.as_str()).await?;
+	let mut kept = kept.unwrap_or_else(|| KeptDoc::new(id));
+	match kept.passed_over.last_mut() {
+		// Nothing has happened since the last time.
+		Some(last) if last.to == from => last.to = to,
+		_ => kept.passed_over.push(PassedOver { from, to }),
+	}
+	kept.writes += 1;
+	cx.tx.put(&doc).await?;
+	cx.tx.put(&kept).await
+}
+
+/// The microseconds since 1970. A workspace never has a million events in one second, so this is above all that
+/// it gave out before this moment, also after an earlier restore of the same backup. A fixed distance would give
+/// the same numbers to both. A program that keeps numbers as floating point still reads it exactly.
+fn above(sequence: u64, now: jiff::Timestamp) -> u64 {
+	let now = u64::try_from(now.as_microsecond()).unwrap_or_default();
+	if now > sequence { now } else { sequence + FAR }
 }
 
 /// If this stops halfway, the database knows it, and `refuse_part_of_a_list` lets nobody serve.
@@ -967,11 +1037,20 @@ async fn note_all(app: &Shared, erasures: &[Erasure]) -> Result<(), Fault> {
 
 /// Call this before the first request and before any background work.
 pub async fn refuse_part_of_a_list(app: &App) -> Result<(), String> {
-	let waiting =
-		in_time(async { app.store.begin().await?.count::<ErasureDoc>(Query::default().is("waits", 1)).await });
-	match waiting.await {
-		Ok(0) => Ok(()),
-		Ok(count) => Err(format!(
+	let left = in_time(async {
+		let mut tx = app.store.begin().await?;
+		let list: Option<ErasureListDoc> = tx.get(ErasureListDoc::KEY).await?;
+		let waiting = tx.count::<ErasureDoc>(Query::default().is("waits", 1)).await?;
+		Ok((waiting, list.is_some_and(|list| list.raising)))
+	});
+	match left.await {
+		Ok((0, false)) => Ok(()),
+		Ok((0, true)) => {
+			Err("`guild erasures apply` ended before every workspace had new event numbers. Run it again \
+			 with the whole list, and then start Guild"
+				.into())
+		}
+		Ok((count, _)) => Err(format!(
 			"the list of erasures was applied only in part, and {count} of them are missing in this database. \
 			 Run `guild erasures apply` again with the whole list, and then start Guild"
 		)),
@@ -1044,4 +1123,46 @@ async fn begin_with(cx: &mut Cx<'_>, erasure: Erasure, known: Option<ErasureDoc>
 		cx.tx.put(&ErasureDoc { erasure, subject: Some(subject), looked: false, waits: false }).await?;
 	}
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn id() -> WorkspaceId {
+		WorkspaceId::try_from("wsp_01makwx0x1x4w7dx95xjqrfy5j".to_owned()).unwrap()
+	}
+
+	#[test]
+	fn new_event_numbers_are_above_all_earlier_ones_and_exact_everywhere() {
+		let now = jiff::Timestamp::now();
+		let later = |seconds| now + jiff::SignedDuration::from_secs(seconds);
+		let first = above(7, now);
+		// The same backup comes back a minute later. Until then, the workspace gave out a thousand numbers a second.
+		assert!(above(7, later(60)) > first + 60_000);
+		// The clock was an hour ahead at the time of the first restore.
+		let wrong = above(7, later(3600));
+		assert_eq!(above(wrong, now), wrong + FAR);
+		assert!(above(7, later(100 * 366 * 86_400)) < 1 << 53);
+	}
+
+	#[test]
+	fn documents_from_before_the_raise_are_read() {
+		let kept = serde_json::json!({
+			"workspace_id": id(), "gone": Sequence::default(), "held_by": [], "writes": 3
+		});
+		let kept: KeptDoc = serde_json::from_value(kept).unwrap();
+		assert!(!kept.passed(Sequence::new(5).unwrap()));
+		let list: ErasureListDoc = serde_json::from_value(serde_json::json!({ "written_ms": 9 })).unwrap();
+		assert!(!list.raising);
+	}
+
+	#[test]
+	fn a_position_counts_as_lost_only_between_the_backup_and_the_new_numbers() {
+		let at = |number| Sequence::new(number).unwrap();
+		let mut kept = KeptDoc::new(id());
+		kept.passed_over = vec![PassedOver { from: at(10), to: at(100) }, PassedOver { from: at(105), to: at(900) }];
+		let lost: Vec<u64> = (0..=901).filter(|number| kept.passed(at(*number))).collect();
+		assert!(lost.into_iter().eq((11..100).chain(106..900)));
+	}
 }

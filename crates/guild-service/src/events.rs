@@ -326,19 +326,25 @@ impl Cx<'_> {
 	pub async fn kept(&mut self) -> Result<KeptDoc, Fault> {
 		let workspace_id = self.workspace_id();
 		let kept: Option<KeptDoc> = self.tx.get(workspace_id.as_str()).await?;
-		let new = || KeptDoc { workspace_id, gone: Sequence::default(), held_by: BTreeSet::new(), writes: 0 };
-		Ok(kept.unwrap_or_else(new))
+		Ok(kept.unwrap_or_else(|| KeptDoc::new(workspace_id)))
 	}
 
-	/// Refuses to go on from a position after which events were deleted. An answer without them would look
-	/// as if nothing had happened.
+	/// Refuses to go on from a position after which events were deleted, or that a restore took away. An answer
+	/// without them would look as if nothing had happened.
 	pub async fn not_gone(&mut self, after: Sequence) -> Result<(), Fault> {
-		let oldest = self.kept().await?.gone;
-		if after >= oldest {
-			return Ok(());
-		}
+		let kept = self.kept().await?;
+		let oldest = kept.gone;
+		let gone = match after {
+			_ if after < oldest => events_gone(),
+			_ if kept.passed(after) => {
+				let why =
+					"This position is from a time that a restore of the database took away. Read the state again.";
+				refuse(ErrorCode::EventsGone, why)
+			}
+			_ => return Ok(()),
+		};
 		let newest = self.newest();
-		Err(events_gone().conflict(Conflict { oldest: Some(oldest), newest: Some(newest), ..Default::default() }))
+		Err(gone.conflict(Conflict { oldest: Some(oldest), newest: Some(newest), ..Default::default() }))
 	}
 
 	fn newest(&self) -> Sequence {

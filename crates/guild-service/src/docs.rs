@@ -717,6 +717,27 @@ pub struct KeptDoc {
 	pub held_by: BTreeSet<RuntimeId>,
 	/// Rises when a position moves back, so that events after it are not deleted at the same moment.
 	pub writes: u64,
+	/// The numbers that restores passed over, oldest first.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub passed_over: Vec<PassedOver>,
+}
+
+/// The numbers between these two belong to a time that a restore took away. Neither is one of them.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PassedOver {
+	pub from: Sequence,
+	pub to: Sequence,
+}
+
+impl KeptDoc {
+	pub fn new(workspace_id: WorkspaceId) -> Self {
+		Self { workspace_id, gone: Sequence::default(), held_by: BTreeSet::new(), writes: 0, passed_over: vec![] }
+	}
+
+	/// Whether someone at this position has seen events that the restored database does not have.
+	pub fn passed(&self, position: Sequence) -> bool {
+		self.passed_over.iter().any(|numbers| numbers.from < position && position < numbers.to)
+	}
 }
 
 /// Names the one stream of a runtime that may acknowledge. None after a replay or skip closed it.
@@ -766,6 +787,9 @@ impl SealingDoc {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ErasureListDoc {
 	pub written_ms: i64,
+	/// Some workspaces of a restored database may still give out numbers that others know.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub raising: bool,
 }
 
 impl ErasureListDoc {

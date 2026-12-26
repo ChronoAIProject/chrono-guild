@@ -158,26 +158,39 @@ Each replica looks through its share at its start and then once an hour. When it
 | Audit records | After 365 days |
 | Stored answers for repeated requests | After 7 days |
 
-`kept` holds for each workspace the position up to which all of its events are gone. Do not delete it. Without it, a reader with an old position would miss events and not hear of it.
+`kept` holds for each workspace the position up to which all of its events are gone, and the numbers that a restore passed over. Do not delete it. Without it, a reader with such a position would miss events and not hear of it.
 
 A runtime that is connected and does not take its events keeps them for ever. `guild_connections_holding_events` shows how many connections do this with events that are over a year old, and the admins of the workspace get an inbox entry. `removeConnection` ends it. Its audit record names the field `acknowledged` when it let go of such events.
 
 ## Restore a backup
 
-A backup is older than some erasures, so a restored database knows people again who were erased. Keep a list of the erasures outside the database, and apply it before the database serves.
+A backup is older than some erasures, so a restored database knows people again who were erased. Keep a list of the erasures outside the database, and apply it before the database serves. The same command gives every workspace [new event numbers](#event-numbers-after-a-restore), so run it after every restore, also if nobody was ever erased.
 
 1. **Every day, and after each erasure**, run `guild erasures export --file <file>` and store the file apart from the database. The command replaces an older file only when the new list is whole. The list has one JSON object for each erasure, with ids and times. The last line has their number, a digest and the time. It has no names and no text, so it needs no protection beyond that of a log. Each list has every erasure that was ever made here, so you need only the newest. `guild_erasure_list_age_seconds` says how old it is. Guild knows only that the command wrote it, and not whether it is still where you store it.
 2. **Stop every replica that uses the database which you replace**, and start none before step 6. A replica that runs would go on writing into a database that changes under it. Then **restore the database**, together with access to the key that wraps its data keys. If others use the cluster too, restore into a separate one, because a restore in place also sets their data back.
-3. **Run `guild erasures apply --file <file>`** with the settings for the database and the keys. Without `--file`, it reads the list from the standard input. It refuses a list that was cut off or changed, that an older version of Guild wrote, or that is older than the backup, and then it has changed nothing. Otherwise it repeats each erasure and ends when all are done. If it stops halfway, run it again. Until each erasure has at least begun, no replica starts, and the message says how many are missing. Running it twice does no harm.
+3. **Run `guild erasures apply --file <file>`** with the settings for the database and the keys. Without `--file`, it reads the list from the standard input. It refuses a list that was cut off or changed, that an older version of Guild wrote, or that is older than the backup, and then it has changed nothing. Otherwise it raises the event numbers of every workspace, repeats each erasure, and ends when all are done. If it stops halfway, run it again. Until every workspace has new numbers and each erasure has at least begun, no replica starts, and the message says what is missing. Running it twice does no harm.
 
    If the backup is newer than every list, as it can be after a restore to a point in time, write a list from the restored database with `guild erasures export` and apply that. Then erase again whoever was erased after the backup, because no list has them.
-4. **Read what it printed.** If the person was the only owner in the backup, the member with the highest role becomes an owner, and the command names them. If a workspace has no active member left, it says so.
+4. **Read what it printed.** `workspaces with raised event numbers:` has to be the number of all workspaces. With 0, the database is empty. If the person was the only owner in the backup, the member with the highest role becomes an owner, and the command names them. If a workspace has no active member left, it says so.
 5. If you restored into a separate cluster, stop the replicas that still use the old one. Then let Guild use the new one, or copy Guild's database back with `mongodump` and `mongorestore --drop`.
-6. Empty Valkey or change `GUILD_ENVIRONMENT`, because event numbers can repeat. Then start the replicas.
+6. Empty Valkey or change `GUILD_ENVIRONMENT`, so that nothing from before the restore stays there. Then start the replicas.
+7. The database does not have what a product registered after the backup. If a product keeps its own list of runtimes, connections or agents, let it register them again.
 
 [Practise a restore](practise-a-restore.md) goes through all of this with made-up people on your own machine. [Test a restore](deployment.md#test-a-restore) does it with a real backup, without harm to the live service.
 
 **A restored database must not serve before the list was applied.** Guild cannot see that a database comes from a backup, so nothing stops you if you forget `apply`. [How long backups live](deployment.md#backups) is up to the database service. Keep the list of erasures for longer than that.
+
+### Event numbers after a restore
+
+Receivers remember which event had which number. A restored database does not know the last of them, and would give their numbers to other events. So `apply` raises the number of each workspace to the microseconds since 1970. That is above every number that the workspace ever gave out, also when the same backup is restored several times. The numbers stay in order, with one gap, and [a gap is normal](../spec/delivery.md#guarantees).
+
+- A receiver goes on with the next event. It has nothing to do.
+- A reader that comes back with a position from the lost time gets [`events_gone`](../spec/delivery.md#deleted-events), so it reads the current state again.
+- A reader with a position from before the backup misses nothing and is told nothing.
+
+The command uses the clock of the machine that it runs on, so check that this clock is right.
+
+### Erasures that are not done
 
 `guild_erasures_open` shows the erasures that are not done. Each replica looks for new ones every 5 seconds, and once a second while one is open. A replica that finds an error tries again after 10 seconds. An erasure looks at everything a second time after two minutes, because a transaction that began before it can still store something until then.
 
