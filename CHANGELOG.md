@@ -6,9 +6,9 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.0.0
 
-This version is of 31 December 2026 and the first final one. Its contract is the one of draft.9, with the same 115 operations, 29 kinds of event, fields and values. From now on, a later version of v1 [only adds to it](spec/versioning.md#what-you-can-rely-on).
+This version is of 31 December 2026 and the first final one. Its contract is the one of draft.9 with one addition, `order` in two lists. The 115 operations, the 29 kinds of event and all fields and values are the same. From now on, a later version of v1 [only adds to it](spec/versioning.md#what-you-can-rely-on).
 
-**You can go back** to `1.0.0-draft.5`, as from draft.9. Guild stores three things more. An older version does not look at the first, which is when the list of erasures was last written, and does without the second, which is when the last outage but one ended. The third is how much was used when a person let work go on past a limit on spend. An older version drops it and counts only how often that happened, so it can hold work again that had gone far past the limit, until there is room or somebody raises the limit. If `GUILD_NYXID_ISSUER` or `GUILD_NYXID_AUDIENCE` has several values, [leave one in each](docs/deployment.md#the-name-of-nyxid-in-its-tokens) before you go back, because an older version takes them for one long name.
+**You can go back** to `1.0.0-draft.5`, as from draft.9. Guild stores four things more. An older version does not look at the first, which is when the list of erasures was last written, and does without the second, which is when the last outage but one ended. The third is how much was used when a person let work go on past a limit on spend. An older version drops it and counts only how often that happened, so it can hold work again that had gone far past the limit, until there is room or somebody raises the limit. The fourth is when a replica last heard nothing from NyxID. An older version drops it, and then one replica that alone does not reach NyxID can begin an outage. If `GUILD_NYXID_ISSUER` or `GUILD_NYXID_AUDIENCE` has several values, [leave one in each](docs/deployment.md#the-name-of-nyxid-in-its-tokens) before you go back, because an older version takes them for one long name.
 
 **What you must change**
 
@@ -17,11 +17,18 @@ This version is of 31 December 2026 and the first final one. Its contract is the
 - **If you come from an older draft.** Change the tag, and do what this page says for each draft in between
 - **If you stay on a draft for now.** Guild serves draft.4 to draft.9 [until 28 February 2027](spec/versioning.md#which-drafts-are-served)
 - **If you run Guild.** It needs [NyxID 0.81.0 or later](docs/deployment.md#what-must-exist-first)
+- **If you write out these types in Rust.** `WorkItemQuery` and `AskQuery` have the new field `order`
+
+**New**
+
+- **`listWorkItems` and `listAsks` can begin with the newest.** Send `order=newest`, as for `listEvents`. The [order](spec/http.md#lists) is the one in which the work items and asks were created. Without `order`, the oldest come first as before. During an update of Guild, a replica of an older version still answers `invalid_request` to it, so use it once every replica is updated
 
 **What acts differently**
 
 - **`guild-runner` opens its next stream at once,** however short the last one was. Before, it waited up to 30 seconds after several short ones
 - **An outage counts once.** Offers and questions get [more time](docs/decisions/0010-database-outage.md) for the time in which nobody could work. If the database and NyxID were away one after the other, a part of it could count twice, and a person was asked later by as much
+- **One replica that alone does not reach NyxID begins no outage.** It is one only when no replica gets an answer. All of them ask before that, also those that nobody calls
+- **A list with a filter for the state is fast in a workspace with a long past.** `listWorkItems` with `status` and `listAsks` with `state` read everything that was ever closed if little or nothing had that state. New indexes in MongoDB end this. Guild creates them at its first start, which took under a second for 100,000 work items on a laptop
 - **`continue` always gives one more full allowance** when a [limit on spend](spec/coordination.md#limits) stopped the work, even if the work had gone far past the limit. For a limit on a period, this lasts one period
 
 **New for those who run Guild**
