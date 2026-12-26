@@ -236,7 +236,7 @@ async fn expiry(at: Option<i64>) {
 fn passes(fault: &Fault) -> bool {
 	match fault {
 		Fault::Conflict | Fault::Unreachable | Fault::Limited { .. } => true,
-		Fault::Membership(_) | Fault::People(_) | Fault::Name => true,
+		Fault::Membership(_) | Fault::Wish(_) | Fault::People(_) | Fault::Name => true,
 		Fault::Refused(refusal) => matches!(refusal.code, ErrorCode::Unavailable | ErrorCode::IdentityUnavailable),
 		Fault::Full | Fault::Internal(_) => false,
 	}

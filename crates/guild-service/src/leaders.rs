@@ -46,10 +46,16 @@ impl Cx<'_> {
 		Ok(self.is_there(&agent).await? && self.may_do(&agent, doc).await?)
 	}
 
-	/// Whether the agent can do something now.
-	pub async fn is_there(&mut self, agent: &Agent) -> Result<bool, Fault> {
+	/// Whether the agent can do something now, by what Guild stores. A claim also settles other work with this, and
+	/// must not ask NyxID for it.
+	pub async fn is_on(&mut self, agent: &Agent) -> Result<bool, Fault> {
 		let on = agent.enabled && agent.state == AgentState::Active;
 		Ok(on && self.has_runtime(agent).await? && self.idle(&[agent]).await?.is_empty())
+	}
+
+	/// Whether Guild can choose this agent to lead, review or answer now.
+	pub async fn is_there(&mut self, agent: &Agent) -> Result<bool, Fault> {
+		Ok(self.is_on(agent).await? && self.owner_works(agent).await?)
 	}
 
 	/// Asks who should do the work. Settling calls this when nothing else holds it.

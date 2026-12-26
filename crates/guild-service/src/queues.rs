@@ -95,9 +95,10 @@ impl Cx<'_> {
 }
 
 /// Does the next part of a queue.
-pub async fn go_on(app: &Shared, key: &str) -> Result<(), Fault> {
+pub async fn go_on(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
 	let _turn = app.turns.take(workspace_of(key)).await;
 	let mut cx = Cx::begin(app, None).await?;
+	cx.asks = asks;
 	cx.load_workspace(workspace_of(key)).await?;
 	let Some(rest) = cx.tx.get::<QueueDoc>(key).await? else { return Ok(()) };
 	cx.tx.delete::<QueueDoc>(key);

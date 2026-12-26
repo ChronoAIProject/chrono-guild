@@ -50,7 +50,7 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let originator = doc.item.originator.clone();
 		cx.check_review(&who, &originator, review, Some(&doc), doc.item.department_id.is_some()).await?;
 	}
-	if let Some(Some(id)) = &wanted.project_id {
+	if let Some(Some(id)) = wanted.project_id.as_ref().filter(|id| **id != doc.item.project_id) {
 		cx.open_project(id, "/project_id").await?;
 	}
 	let old = &doc.item;

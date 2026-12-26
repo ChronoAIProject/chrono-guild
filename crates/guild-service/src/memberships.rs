@@ -1,7 +1,7 @@
 //! What NyxID says about who belongs to an organization, and as what.
 //!
 //! A transaction never waits for NyxID. It stops with [`Fault::Membership`], the checks that it needs are
-//! made outside it, and it runs again.
+//! made outside it, and it runs again. [`Fault::Wish`] does the same for what the transaction can do without.
 
 use std::{
 	collections::{BTreeMap, BTreeSet, HashMap},
@@ -188,6 +188,14 @@ impl Memberships {
 		let carried = self.carried.lock().expect("no holder panics");
 		let known = carried.get(check).filter(|known| known.learned.elapsed() < CARRIED)?;
 		since.is_none_or(|since| known.asked.is_some_and(|asked| asked >= since)).then_some(known.held)
+	}
+
+	/// What this replica or the shared cache remembers. This asks NyxID nothing, so a transaction can wait for it.
+	pub async fn remembered(&self, check: &Check) -> Option<Held> {
+		match self.carried(check, None) {
+			Some(held) => Some(held),
+			None => self.look(check).await?.1,
+		}
 	}
 
 	/// Those of these people who can sign in. None if NyxID was not asked for all of them after that moment.

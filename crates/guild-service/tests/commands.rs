@@ -11,11 +11,13 @@ use guild_client::{
 		ask::*,
 		common::{Assignee, PageQuery, Party},
 		ids::WorkItemId,
-		runtime::Delivery,
+		org::{PutMember, Role},
+		runtime::*,
 		work::*,
 	},
 };
 use guild_valkey::{Settings, Shards, Valkey};
+use serde_json::json;
 use support::*;
 use tokio::time::Instant;
 
@@ -61,6 +63,47 @@ async fn a_write_asks_the_database_only_as_often_as_it_must() -> Outcome {
 		let least = rounds.iter().map(|round| &round[n]).min_by_key(|asked| asked.len()).ok_or("no round")?;
 		assert_eq!(least.len(), most, "a {name} asks for {least:#?}");
 	}
+	guild.clean().await
+}
+
+/// Work for a department looks at everyone in it, with one read for the agents, one for the people and one for the
+/// connections. Here each agent has a runtime of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_for_a_large_department_asks_the_database_no_more_often() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let mut members = vec![];
+	for n in 0..12 {
+		let wanted = json!({ "name": "Own", "principal": "svc", "delivery": { "type": "stream" } });
+		let runtime = person.create_runtime(&serde_json::from_value(wanted)?, &random()).await?.runtime.id;
+		let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
+		person.put_connection(id, &runtime, &scopes).await?;
+		let wanted = json!({ "name": "worker", "owner": { "type": "person", "id": "alice" } });
+		let agent = office.runtime.put_agent(id, &runtime, &n.to_string(), &serde_json::from_value(wanted)?).await?;
+		members.push(Party::Agent(agent.id));
+	}
+	for n in 0..12 {
+		let member = person.put_member(id, &format!("p{n}"), &PutMember::new("someone", Role::Member)).await?;
+		members.push(Party::Member(member.id));
+	}
+	let mut costs = vec![];
+	for (name, some) in [("Small", [&members[..2], &members[12..14]].concat()), ("Large", members.clone())] {
+		let wanted = json!({ "name": name, "leader": members[0], "members": some, "routing": "open" });
+		let team = person.create_department(id, &serde_json::from_value(wanted)?, &random()).await?;
+		let mut least = usize::MAX;
+		for _ in 0..3 {
+			line.heard();
+			let assignee = Some(Assignee::Department(team.id.clone()));
+			person.create_work_item(id, &CreateWorkItem { assignee, ..office.task(0) }, &random()).await?;
+			least = least.min(asked(&line)?.len());
+		}
+		costs.push(least);
+	}
+	assert_eq!(costs[0], costs[1], "4 and 24 members");
 	guild.clean().await
 }
 

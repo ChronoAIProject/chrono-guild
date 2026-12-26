@@ -683,6 +683,186 @@ async fn the_agent_of_a_viewer_does_nothing_until_they_work_here_again() -> Outc
 	setup.done().await
 }
 
+/// The runtime can name a viewer as the new owner of an agent. Then the agent stops as if its owner had become one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_goes_to_a_viewer_stops() -> Outcome {
+	let setup = Setup::new(&[("bob", Role::Member), ("vic", Role::Viewer), ("dan", Role::Member)]).await?;
+	let (id, alice) = (&setup.id, setup.person("alice"));
+	let give = async |owner: &str| setup.agent("one", NewAgentOwner::Person(owner.into())).await;
+	let one = give("bob").await?;
+	let task = json!({ "title": "T", "goal": "G", "start": true, "assignee": { "type": "agent", "id": one.id } });
+	let item = alice.create_work_item(id, &serde_json::from_value(task)?, &random()).await?.id;
+	let worker = setup.runtime.as_agent(&one.id);
+	let run = Held::from(&worker.claim_work_item(id, &item, &claim(None), &random()).await?);
+	let to_it = question(Party::Agent(one.id.clone()));
+	let asked = setup.person("dan").create_ask(id, &item, &to_it, &random()).await?;
+	// Someone else who works here changes nothing.
+	assert_eq!(give("dan").await?.active_runs, 1);
+	worker.heartbeat_run(&run, &Heartbeat::default()).await?;
+
+	let given = give("vic").await?;
+	assert_eq!((given.enabled, given.switched_off, given.active_runs), (true, None, 0));
+	assert_eq!(code(worker.heartbeat_run(&run, &Heartbeat::default()).await), Some(ErrorCode::StaleFence));
+	let now = alice.get_work_item(id, item.as_str()).await?;
+	assert_eq!((now.status, now.attempts), (Status::Queued, 0), "it was no attempt");
+	assert!(now.holds.contains(&Hold::Capacity), "{now:?}");
+	let contact = Party::Member(alice.get_workspace(id).await?.escalation_contact);
+	assert_eq!(setup.person("dan").get_ask(id, &asked.id).await?.to, contact);
+	setup.done().await
+}
+
+/// The contact would get their own question back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_only_its_asker_could_answer_is_canceled() -> Outcome {
+	let setup = Setup::new(&[("bob", Role::Admin), ("dan", Role::Member)]).await?;
+	let (id, alice, dan) = (&setup.id, setup.person("alice"), setup.person("dan"));
+	let b = Party::Member(setup.member("alice", "bob").await?.id);
+	let (one, other) = (setup.agent_of("dan").await?, setup.agent("other", NewAgentOwner::Workspace).await?);
+	let task = json!({ "title": "T", "goal": "G", "start": true, "assignee": { "type": "agent", "id": one.id } });
+	let item = alice.create_work_item(id, &serde_json::from_value(task)?, &random()).await?.id;
+	let worker = setup.runtime.as_agent(&one.id);
+	let run = Held::from(&worker.claim_work_item(id, &item, &claim(None), &random()).await?);
+	let revision = alice.get_workspace(id).await?.revision;
+	let Party::Member(contact) = b.clone() else { unreachable!() };
+	let name = UpdateWorkspace { escalation_contact: Some(contact), ..Default::default() };
+	alice.update_workspace(id, revision, &name, &random()).await?;
+	let hers = alice.create_ask(id, &item, &question(b.clone()), &random()).await?;
+	let his = dan.create_ask(id, &item, &question(b), &random()).await?;
+	// The agent waits for the answer to hers.
+	let until = json!({ "until": { "type": "asks", "ask_ids": [hers.id] } });
+	worker.pause_run(&run, &serde_json::from_value(until)?, &random()).await?;
+	assert_eq!(alice.get_work_item(id, item.as_str()).await?.status, Status::Waiting);
+
+	alice.put_member(id, "bob", &role(Role::Viewer)).await?;
+	let a = Party::Member(alice.get_workspace(id).await?.escalation_contact);
+	let now = alice.get_ask(id, &hers.id).await?;
+	assert_eq!((now.state, now.escalated_from), (AskState::Canceled, None));
+	let now = alice.get_ask(id, &his.id).await?;
+	assert_eq!((now.state, now.to), (AskState::Open, a), "Alice can answer this one");
+	assert_eq!(alice.get_work_item(id, item.as_str()).await?.status, Status::Queued, "nothing more to wait for");
+	// The same if an agent passes it on.
+	let hers = alice.create_ask(id, &item, &question(Party::Agent(other.id.clone())), &random()).await?;
+	let no = serde_json::from_value(json!({ "reason": "needs_person" }))?;
+	let passed = setup.runtime.as_agent(&other.id).pass_ask(id, &hers.id, hers.revision, &no, &random()).await?;
+	assert_eq!((passed.state, passed.to, passed.pass_reason.is_some()), (AskState::Canceled, hers.to, true));
+	setup.done().await
+}
+
+/// A form sends back every field, also those that nobody touched. Only what differs has to be right now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_can_send_back_whom_nobody_could_choose_now() -> Outcome {
+	let people = [("bob", Role::Admin), ("dan", Role::Member), ("eve", Role::Member)];
+	let setup = Setup::new(&people).await?;
+	let (id, alice, bob) = (&setup.id, setup.person("alice"), setup.person("bob"));
+	let (his, gone, new) = (setup.agent_of("dan").await?, setup.agent_of("eve").await?, setup.agent_of("bob").await?);
+	let to = |agent: &Agent| json!({ "type": "agent", "id": agent.id });
+	let eve = json!({ "type": "member", "id": setup.member("alice", "eve").await?.id });
+	let appoint = json!({ "coordinator": his.id, "coordinator_reads_all": true });
+	let now = alice.get_workspace(id).await?.revision;
+	alice.update_workspace(id, now, &serde_json::from_value(appoint.clone())?, &random()).await?;
+	let team = json!({ "name": "Team", "leader": to(&his), "members": [eve, to(&gone)], "routing": "open" });
+	let team = alice.create_department(id, &serde_json::from_value(team)?, &random()).await?;
+	let project = json!({ "name": "Project", "lead": to(&his) });
+	let project = alice.create_project(id, &serde_json::from_value(project)?, &random()).await?;
+	let review = |agent: &Agent| json!({ "type": "reviewer", "reviewer": to(agent) });
+	let work = |goal: &str, does: &Agent, reviews: &Agent| -> Value {
+		json!({ "title": "T", "goal": goal, "assignee": to(does), "review": review(reviews) })
+	};
+	let trigger = json!({ "name": "Daily", "source": { "type": "webhook" }, "template": work("G", &his, &gone) });
+	let mut trigger = alice.create_trigger(id, &serde_json::from_value(trigger)?, &random()).await?.trigger;
+	let plain = json!({ "title": "T", "goal": "G" });
+	let dans = json!({ "name": "Dan's", "source": { "type": "webhook" }, "template": plain });
+	let dans = setup.person("dan").create_trigger(id, &serde_json::from_value(dans)?, &random()).await?.trigger.id;
+	let old = json!({ "name": "Old", "lead": eve });
+	let old = alice.create_project(id, &serde_json::from_value(old)?, &random()).await?;
+	let item = json!({ "title": "T", "goal": "G", "project_id": old.id });
+	let item = alice.create_work_item(id, &serde_json::from_value(item)?, &random()).await?;
+	let archive = json!({ "state": "archived" });
+	alice.update_project(id, &old.id, old.revision, &serde_json::from_value(archive)?, &random()).await?;
+	alice.put_member(id, "dan", &role(Role::Viewer)).await?;
+	alice.remove_member(id, "eve").await?;
+
+	let now = alice.get_workspace(id).await?;
+	let mut form = appoint;
+	form.as_object_mut().unwrap().extend([
+		("name".to_owned(), json!("Another name")),
+		("escalation_contact".to_owned(), json!(now.escalation_contact)),
+	]);
+	let after = alice.update_workspace(id, now.revision, &serde_json::from_value(form)?, &random()).await?;
+	assert_eq!((after.name.as_str(), after.coordinator), ("Another name", Some(his.id.clone())));
+
+	let change = async |change: Value| {
+		let now = alice.get_department(id, &team.id).await.unwrap().revision;
+		alice.update_department(id, &team.id, now, &serde_json::from_value(change).unwrap(), &random()).await
+	};
+	let form = |name: &str| json!({ "name": name, "leader": team.leader, "members": team.members });
+	let after = change(form("Other team")).await?;
+	assert_eq!((after.name.as_str(), &after.leader, &after.members), ("Other team", &team.leader, &team.members));
+	let mut more = form("Team");
+	more["members"].as_array_mut().unwrap().push(to(&new));
+	assert_eq!(change(more).await?.members.len(), 4);
+	// A place that is new for someone is looked at.
+	assert_eq!(wrong(change(json!({ "leader": to(&gone) })).await), "/leader/id");
+	change(json!({ "leader": to(&new), "members": [] })).await?;
+	assert_eq!(wrong(change(json!({ "leader": to(&his) })).await), "/leader/id");
+	assert_eq!(wrong(change(json!({ "members": [to(&new), to(&his)] })).await), "/members/1/id");
+
+	let form = json!({ "name": "Other project", "lead": project.lead });
+	let after =
+		alice.update_project(id, &project.id, project.revision, &serde_json::from_value(form)?, &random()).await?;
+	assert_eq!((after.name.as_str(), &after.lead), ("Other project", &project.lead));
+
+	let form = serde_json::from_value(json!({ "title": "Other", "project_id": old.id }))?;
+	let after = alice.update_work_item(id, &item.id, item.revision, &form, &random()).await?;
+	assert_eq!((after.title.as_str(), after.project_id), ("Other", Some(old.id)));
+
+	// Dan can give no work now, and an admin changes the name.
+	let now = alice.get_trigger(id, &dans).await?.revision;
+	let form = serde_json::from_value(json!({ "name": "His", "template": plain }))?;
+	assert_eq!(alice.update_trigger(id, &dans, now, &form, &random()).await?.name, "His");
+
+	let mut change = async |who: &Client, name: &str, template: Value| {
+		let wanted = serde_json::from_value(json!({ "name": name, "template": template })).unwrap();
+		let done = who.update_trigger(id, &trigger.id, trigger.revision, &wanted, &random()).await;
+		if let Ok(now) = &done {
+			trigger = now.clone();
+		}
+		done.map(|now| (now.name, now.template.goal))
+	};
+	let same = work("G", &his, &gone);
+	assert_eq!(change(&alice, "Weekly", same).await?, ("Weekly".into(), "G".into()));
+	assert_eq!(change(&alice, "Daily", work("New", &his, &gone)).await?, ("Daily".into(), "New".into()));
+	assert_eq!(change(&bob, "Daily", work("His", &his, &gone)).await?, ("Daily".into(), "His".into()));
+	assert_eq!(wrong(change(&alice, "Daily", work("His", &gone, &his)).await), "/template/assignee/id");
+	assert_eq!(wrong(change(&alice, "Daily", work("His", &new, &his)).await), "/template/review/reviewer/id");
+	setup.done().await
+}
+
+/// An admin can change the trigger of someone else, but gives no work to an agent that is not open to them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_a_trigger_gives_nobody_work_for_a_private_agent() -> Outcome {
+	let setup = Setup::new(&[("bob", Role::Admin)]).await?;
+	let (id, alice, bob) = (&setup.id, setup.person("alice"), setup.person("bob"));
+	let mut wanted = agent(NewAgentOwner::Person("alice".into()));
+	wanted.access = Some(AgentAccess::Owner);
+	let hers = setup.runtime.put_agent(id, &setup.runtime_id, "private", &wanted).await?;
+	let template = |goal: &str| {
+		let assignee = json!({ "type": "agent", "id": hers.id });
+		json!({ "title": "T", "goal": goal, "assignee": assignee })
+	};
+	let made = json!({ "name": "Daily", "source": { "type": "webhook" }, "template": template("G") });
+	let trigger = alice.create_trigger(id, &serde_json::from_value(made)?, &random()).await?.trigger;
+	let change = |name: &str, goal: &str| -> UpdateTrigger {
+		serde_json::from_value(json!({ "name": name, "template": template(goal) })).unwrap()
+	};
+	let refused = bob.update_trigger(id, &trigger.id, trigger.revision, &change("Daily", "Mine"), &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::Forbidden));
+	let named = bob.update_trigger(id, &trigger.id, trigger.revision, &change("Weekly", "G"), &random()).await?;
+	assert_eq!(named.name, "Weekly");
+	alice.update_trigger(id, &trigger.id, named.revision, &change("Weekly", "Hers"), &random()).await?;
+	setup.done().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_owner_appoints_and_removes_admins() -> Outcome {
 	let setup = Setup::new(&[("bob", Role::Member), ("cara", Role::Admin), ("dan", Role::Admin)]).await?;

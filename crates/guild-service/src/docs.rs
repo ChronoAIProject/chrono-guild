@@ -912,6 +912,13 @@ pub fn assignee_id(assignee: &Assignee) -> &str {
 	}
 }
 
+pub fn assignee_of(party: &Party) -> Assignee {
+	match party.clone() {
+		Party::Agent(id) => Assignee::Agent(id),
+		Party::Member(id) => Assignee::Member(id),
+	}
+}
+
 pub fn actor_id(actor: &Actor) -> Option<&str> {
 	match actor {
 		Actor::Agent(id) => Some(id.as_str()),

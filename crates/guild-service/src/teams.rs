@@ -9,7 +9,7 @@ use guild_contract::{
 
 use crate::{
 	app::fits,
-	cx::{Cx, Reply, Who},
+	cx::{Cx, Reply, Who, owner_may_not},
 	docs::*,
 	fault::{Fault, not_found, refuse},
 	org::{forbidden, next},
@@ -209,17 +209,20 @@ impl Cx<'_> {
 		if !teams.contains_key(id) {
 			let department = self.department(id).await?.department;
 			let full = self.active_runs_in(id).await? >= department.max_concurrent_runs as usize;
+			let known = self.people_and_agents(&department.members).await?;
 			let (mut people, mut found) = (vec![], vec![]);
 			for party in &department.members {
 				match party {
 					Party::Member(id) => {
-						if self.active_member(id).await?.is_some_and(|m| m.role >= Role::Member) {
+						if known.get(id).is_some_and(|m| m.active && m.role >= Role::Member) {
 							people.push(party.clone());
 						}
 					}
 					Party::Agent(id) => found.push(self.agent(id).await?.agent),
 				}
 			}
+			let runtimes = found.iter().map(|agent| within(&self.workspace_id(), &agent.runtime_id));
+			self.tx.load::<ConnectionDoc>(runtimes.collect::<Vec<_>>()).await?;
 			let idle = self.idle(&found.iter().collect::<Vec<_>>()).await?;
 			let mut agents = vec![];
 			for agent in found {
@@ -275,36 +278,84 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	/// The people and agents that a department or project names must be there.
-	pub async fn present(&mut self, party: &Party, field: &str) -> Result<(), Fault> {
-		let here = match party {
-			Party::Member(id) => self.active_member(id).await?.is_some_and(|m| m.role >= Role::Member),
-			Party::Agent(id) => {
-				let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
-				match found.map(|doc| doc.agent).filter(|agent| agent.state != AgentState::Archived) {
-					Some(agent) => self.idle(&[&agent]).await?.is_empty(),
-					None => false,
-				}
-			}
-		};
-		if here { Ok(()) } else { Err(Fault::field(field, "is not an active agent or member of this workspace")) }
+	/// Reads all of these together. After that, a look at each agent costs nothing more.
+	async fn people_and_agents(&mut self, parties: &[Party]) -> Result<BTreeMap<MemberId, Member>, Fault> {
+		let workspace = self.workspace_id();
+		let agents = parties.iter().filter_map(|party| match party {
+			Party::Agent(id) => Some(within(&workspace, id)),
+			Party::Member(_) => None,
+		});
+		self.tx.load::<AgentDoc>(agents.collect::<Vec<_>>()).await?;
+		let people = parties.iter().filter_map(|party| match party {
+			Party::Member(id) => Some(id.as_str()),
+			Party::Agent(_) => None,
+		});
+		self.members_among(&workspace, people.collect()).await
 	}
 
-	/// The leader is always a member, and nobody is one twice.
-	async fn crew(&mut self, leader: Option<&Leader>, members: Vec<Party>) -> Result<Vec<Party>, Fault> {
-		let (mut seen, mut crew) = (BTreeSet::new(), vec![]);
+	/// The people and agents that a department or project names must be there and may work here, each with the
+	/// field that names it. One question to NyxID covers all of them.
+	pub async fn present(&mut self, named: &[(Party, String)]) -> Result<(), Fault> {
+		let parties: Vec<Party> = named.iter().map(|(party, _)| party.clone()).collect();
+		let people = self.people_and_agents(&parties).await?;
+		let mut agents = BTreeMap::new();
+		for party in &parties {
+			let Party::Agent(id) = party else { continue };
+			let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
+			if let Some(agent) = found.map(|doc| doc.agent).filter(|agent| agent.state != AgentState::Archived) {
+				agents.insert(id.clone(), agent);
+			}
+		}
+		let owners = self.owners_of(&self.workspace_id(), agents.values()).await?;
+		let place = self.workspace().workspace.owner.clone();
+		self.need(people.values().chain(owners.values()).map(|member| (&place, member.subject.as_str())))?;
+		let works = |member: Option<&Member>| -> Result<bool, Fault> {
+			let Some(member) = member else { return Ok(false) };
+			Ok(self.here(&place, member.clone())?.is_some_and(|member| member.role >= Role::Member))
+		};
+		for (party, field) in named {
+			let missing = || Fault::field(field, "is not an active agent or member of this workspace");
+			match party {
+				Party::Member(id) if works(people.get(id))? => {}
+				Party::Member(_) => return Err(missing()),
+				Party::Agent(id) => {
+					if let AgentOwner::Member(owner) = &agents.get(id).ok_or_else(missing)?.owner
+						&& !works(owners.get(owner))?
+					{
+						return Err(owner_may_not(field));
+					}
+				}
+			}
+		}
+		Ok(())
+	}
+
+	/// The leader is always a member, and nobody is one twice. Whoever has the same place in `old` is not checked
+	/// again, so that a form can send back what it did not change.
+	async fn crew(
+		&mut self,
+		leader: Option<&Leader>,
+		members: Vec<Party>,
+		old: Option<&Department>,
+	) -> Result<Vec<Party>, Fault> {
+		let (mut seen, mut crew, mut new) = (BTreeSet::new(), vec![], vec![]);
 		if let Some(id) = leader.and_then(Leader::agent) {
-			let leader = Party::Agent(id.clone());
-			self.present(&leader, "/leader/id").await?;
+			let party = Party::Agent(id.clone());
+			if old.is_none_or(|old| old.leader.as_ref() != leader) {
+				new.push((party.clone(), "/leader/id".to_owned()));
+			}
 			seen.insert(id.to_string());
-			crew.push(leader);
+			crew.push(party);
 		}
 		for (i, member) in members.into_iter().enumerate() {
 			if seen.insert(party_id(&member).to_owned()) {
-				self.present(&member, &format!("/members/{i}/id")).await?;
+				if old.is_none_or(|old| !old.members.contains(&member)) {
+					new.push((member.clone(), format!("/members/{i}/id")));
+				}
 				crew.push(member);
 			}
 		}
+		self.present(&new).await?;
 		Ok(crew)
 	}
 
@@ -413,7 +464,7 @@ pub async fn create_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Clean::default().name("/name", &wanted.name)?;
 	cx.open_workspace()?;
 	cx.free_name::<DepartmentDoc>(&wanted.name, "department").await?;
-	let members = cx.crew(Some(&wanted.leader), wanted.members).await?;
+	let members = cx.crew(Some(&wanted.leader), wanted.members, None).await?;
 	cx.room_here::<DepartmentDoc>(StopReason::DepartmentsPerWorkspace).await?;
 	let department = Department {
 		id: cx.id(),
@@ -449,16 +500,8 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	if wanted.leader.is_some() || wanted.members.is_some() {
 		let leader = wanted.leader.as_ref().or(old.leader.as_ref());
-		// Someone who left since then does not stop a change of the leader alone.
-		wanted.members = Some(match wanted.members {
-			Some(members) => cx.crew(leader, members).await?,
-			None => {
-				let mut members = cx.crew(leader, vec![]).await?;
-				let others: Vec<Party> = old.members.iter().filter(|m| !members.contains(m)).cloned().collect();
-				members.extend(others);
-				members
-			}
-		});
+		let members = wanted.members.unwrap_or_else(|| old.members.clone());
+		wanted.members = Some(cx.crew(leader, members, Some(&*old)).await?);
 	}
 	let fields = take!(wanted into old, name description instructions leader members routing max_concurrent_runs limits state extensions);
 	fits(&old.extensions)?;
@@ -508,7 +551,7 @@ pub async fn create_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.open_workspace()?;
 	cx.free_name::<ProjectDoc>(&wanted.name, "project").await?;
 	if let Some(lead) = &wanted.lead {
-		cx.present(lead, "/lead/id").await?;
+		cx.present(&[(lead.clone(), "/lead/id".into())]).await?;
 	}
 	cx.room_here::<ProjectDoc>(StopReason::ProjectsPerWorkspace).await?;
 	let project = Project {
@@ -541,8 +584,8 @@ pub async fn update_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(name) = wanted.name.as_ref().filter(|name| **name != old.name) {
 		cx.free_name::<ProjectDoc>(name, "project").await?;
 	}
-	if let Some(Some(lead)) = &wanted.lead {
-		cx.present(lead, "/lead/id").await?;
+	if let Some(Some(lead)) = wanted.lead.as_ref().filter(|lead| **lead != old.lead) {
+		cx.present(&[(lead.clone(), "/lead/id".into())]).await?;
 	}
 	let clean = Clean::default().keeps([&old.name]).keeps_resources(&old.resources);
 	wanted.name.iter().try_for_each(|name| clean.name("/name", name))?;

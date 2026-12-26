@@ -29,6 +29,8 @@ pub enum Fault {
 	Unreachable,
 	/// NyxID must say this first. Learn it outside the transaction, and run the transaction again.
 	Membership(std::collections::BTreeSet<crate::memberships::Check>),
+	/// The same, but if NyxID does not answer, the transaction goes on without it. See [`crate::cx::Cx::asks`].
+	Wish(std::collections::BTreeSet<crate::memberships::Check>),
 	/// The same for whether these people can still sign in.
 	People(std::collections::BTreeSet<String>),
 	/// The same for what the caller is called.

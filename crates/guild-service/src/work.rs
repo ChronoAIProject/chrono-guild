@@ -11,6 +11,7 @@ use guild_contract::{
 	lifecycle::{Cause, Status},
 	org::*,
 	runtime::*,
+	trigger::WorkTemplate,
 	work::*,
 };
 use guild_rules::Work;
@@ -560,7 +561,7 @@ impl Cx<'_> {
 			Some(Assignee::Member(id)) => candidates.push(Party::Member(id.clone())),
 			Some(Assignee::Agent(id)) => {
 				let agent = self.agent(id).await?.agent;
-				switched_off = !self.is_there(&agent).await?;
+				switched_off = !self.is_on(&agent).await?;
 				if !full && (switched_off || agent.active_runs >= agent.max_concurrent_runs) {
 					holds.push(Hold::Capacity);
 				}
@@ -917,19 +918,44 @@ impl Cx<'_> {
 		}
 	}
 
-	/// Whether the caller may give this work to its assignee and its reviewer, for the originator.
+	/// Whether the caller may give this work to its assignee and its reviewer, for the originator. A change of a
+	/// trigger does not check those again that `old` names.
 	pub async fn check_people(
 		&mut self,
 		who: &Who,
 		originator: &MemberId,
 		wanted: &CreateWorkItem,
+		old: Option<&WorkTemplate>,
 	) -> Result<(), Fault> {
 		if let Some(assignee) = &wanted.assignee {
-			self.check_assignee(who, originator, assignee).await?;
+			if old.is_some_and(|old| old.assignee.as_ref() == Some(assignee)) {
+				self.may_keep(who, originator, assignee).await?;
+			} else {
+				self.check_assignee(who, originator, assignee).await?;
+			}
 			self.not_the_reviewer(assignee, &wanted.review, wanted.parent_id.as_ref()).await?;
 			self.can_return(assignee, &wanted.expected_values, "/assignee/id").await?;
 		}
+		if let ReviewPolicy::Reviewer { reviewer } = &wanted.review
+			&& old.is_some_and(|old| old.review == wanted.review)
+		{
+			return self.may_keep(who, originator, &assignee_of(reviewer)).await;
+		}
 		self.check_review(who, originator, &wanted.review, None, wanted.department_id.is_some()).await
+	}
+
+	/// The trigger gives work to this one already. Another one than the originator must still be let in by the
+	/// `access` of an agent, because the agent gets work from them with the change.
+	async fn may_keep(&mut self, who: &Who, originator: &MemberId, party: &Assignee) -> Result<(), Fault> {
+		let Assignee::Agent(id) = party else { return Ok(()) };
+		if who.party().as_ref() == Some(&Party::Member(originator.clone())) {
+			return Ok(());
+		}
+		let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
+		match found {
+			Some(doc) => self.check_access(&doc.agent, who, originator).await,
+			None => Ok(()),
+		}
 	}
 
 	/// Stores new work after every check, as the current actor's.
@@ -1077,7 +1103,11 @@ impl Cx<'_> {
 		let doc: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
 		let agent = doc.map(|d| d.agent).filter(|a| a.state != AgentState::Archived).ok_or_else(missing)?;
 		self.can_be_chosen(&agent, field).await?;
-		if self.may_start(&agent, &who.actor(), originator).await? {
+		self.check_access(&agent, who, originator).await
+	}
+
+	async fn check_access(&mut self, agent: &Agent, who: &Who, originator: &MemberId) -> Result<(), Fault> {
+		if self.may_start(agent, &who.actor(), originator).await? {
 			return Ok(());
 		}
 		Err(forbidden("The agent's `access` does not allow this person to give it work."))
@@ -1362,7 +1392,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let subject = wanted.originator_subject.as_deref();
 	let originator = cx.originator(&who, parent.as_ref(), subject, "/originator_subject").await?;
-	cx.check_people(&who, &originator, &wanted).await?;
+	cx.check_people(&who, &originator, &wanted, None).await?;
 	if let Some(parent) = &parent {
 		if parent.item.status.is_terminal() {
 			return Err(refuse(ErrorCode::InvalidState, "The parent is closed.").is(parent.item.status));

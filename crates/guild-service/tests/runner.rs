@@ -1880,7 +1880,7 @@ async fn an_agent_that_cannot_answer_passes_the_question_on() -> Outcome {
 	let setup = Setup::new().await?;
 	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
 	let item = setup.give(1, json!([["sleep", 600]])).await?;
-	let contact = Party::Member(setup.office.workspace.escalation_contact.clone());
+	let contact = setup.office.other_contact().await?;
 	// Claude Code is the first agent here and Codex the second.
 	for (n, steps, reason) in [
 		(0, json!([["tool", "pass_on", { "why": "cannot_judge" }]]), PassReason::CannotJudge),
@@ -1909,6 +1909,7 @@ async fn a_kind_of_question_that_the_runner_does_not_know_goes_to_a_person_at_on
 	let mut setup = Setup::new().await?;
 	setup.runner.take().unwrap().kill().await?;
 	let (me, person) = (setup.office.workspace.id.clone(), setup.office.person.clone());
+	let contact = setup.office.other_contact().await?;
 	let begun = setup.folder.join("begun");
 	let steps = json!([["write", begun.to_str().unwrap(), "x"], ["tool", "answer", { "text": "Yes" }]]);
 	let to = Party::Agent(setup.office.agents[0].id.clone());
@@ -1917,7 +1918,6 @@ async fn a_kind_of_question_that_the_runner_does_not_know_goes_to_a_person_at_on
 	let ask = person.create_ask(&me, &item.id, &ask, &random()).await?;
 	setup.guild.edit("asks", &format!("{me}/{}", ask.id), |doc| doc["ask"]["body"]["kind"] = "estimate".into()).await?;
 	setup.run()?;
-	let contact = Party::Member(setup.office.workspace.escalation_contact.clone());
 	let moved = until("a person has the question", 30, async || {
 		Ok(Some(person.get_ask(&me, &ask.id).await?).filter(|ask| ask.to == contact))
 	});

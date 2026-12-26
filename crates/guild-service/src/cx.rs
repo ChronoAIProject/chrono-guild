@@ -160,6 +160,9 @@ pub struct Cx<'a> {
 	pub(crate) changed_fields: Vec<String>,
 	/// What the audit record says about an agent that moved.
 	pub(crate) moved: Option<AgentMove>,
+	/// Whether NyxID can be asked about someone whom Guild chooses by itself. Whoever sets this runs the transaction
+	/// again after a [`Fault::Wish`], and without it if there was no answer.
+	pub(crate) asks: bool,
 	/// What it says about an owner who was named with an erasure.
 	pub(crate) owner_change: Option<OwnerChange>,
 	/// Why a workspace was stopped, as it says too.
@@ -192,6 +195,10 @@ impl Reply {
 	pub fn stream(opening: Opening) -> Self {
 		Self { status: 200, stream: Some(opening), ..Self::empty() }
 	}
+}
+
+pub fn owner_may_not(field: &str) -> Fault {
+	Fault::field(field, "is an agent whose owner may not work here")
 }
 
 impl<'a> Cx<'a> {
@@ -229,6 +236,7 @@ impl<'a> Cx<'a> {
 			target: None,
 			changed_fields: vec![],
 			moved: None,
+			asks: false,
 			owner_change: None,
 			reason: None,
 		})
@@ -651,7 +659,7 @@ impl<'a> Cx<'a> {
 	}
 
 	/// The people whose agents these are, with the role that Guild stores.
-	async fn owners_of(
+	pub async fn owners_of(
 		&mut self,
 		workspace: &WorkspaceId,
 		agents: impl IntoIterator<Item = &Agent>,
@@ -660,11 +668,19 @@ impl<'a> Cx<'a> {
 			AgentOwner::Member(id) => Some(id.as_str()),
 			AgentOwner::Workspace => None,
 		});
-		let owners: BTreeSet<&str> = owners.collect();
-		let query = match owners.first() {
+		self.members_among(workspace, owners.collect()).await
+	}
+
+	/// Those of these people who are or were members, with one read for all of them.
+	pub async fn members_among(
+		&mut self,
+		workspace: &WorkspaceId,
+		people: BTreeSet<&str>,
+	) -> Result<BTreeMap<MemberId, Member>, Fault> {
+		let query = match people.first() {
 			None => return Ok(BTreeMap::new()),
-			Some(one) if owners.len() == 1 => Query::default().is("id", *one),
-			Some(_) => Query::default().one_of("id", owners),
+			Some(one) if people.len() == 1 => Query::default().is("id", *one),
+			Some(_) => Query::default().one_of("id", people),
 		};
 		let found: Vec<MemberDoc> = self.tx.find(query).await?;
 		let here = found.into_iter().filter(|doc| doc.workspace_id == *workspace);
@@ -682,12 +698,37 @@ impl<'a> Cx<'a> {
 		Ok(idle.map(|agent| agent.id.clone()).collect())
 	}
 
+	/// Whether Guild can choose this agent for something now, as far as its owner goes.
+	pub async fn owner_works(&mut self, agent: &Agent) -> Result<bool, Fault> {
+		match &agent.owner {
+			AgentOwner::Member(id) => self.works_here(id).await,
+			AgentOwner::Workspace => Ok(true),
+		}
+	}
+
+	/// Whether Guild can choose this person for something now. The role that Guild stores counts alone while NyxID
+	/// does not say theirs, so that its silence never looks like a lower role.
+	pub async fn works_here(&mut self, id: &MemberId) -> Result<bool, Fault> {
+		let member = self.member(id).await?.filter(|member| member.active && member.role >= Role::Member);
+		let Some(member) = member else { return Ok(false) };
+		let owner = self.workspace().workspace.owner.clone();
+		let checks = match self.standing(&owner, &member.subject) {
+			Ok(held) => return Ok(held.is_none_or(can_work)),
+			Err(Fault::Membership(checks)) => checks,
+			Err(_) => return Ok(true),
+		};
+		if let (Some(memberships), Some(check)) = (self.app.identity.memberships(), checks.first())
+			&& let Some(held) = memberships.remembered(check).await
+		{
+			return Ok(can_work(held));
+		}
+		if self.asks { Err(Fault::Wish(checks)) } else { Ok(true) }
+	}
+
 	/// Whoever gives work to an agent, or asks it, hears at once that its owner may not work here.
 	pub async fn can_be_chosen(&mut self, agent: &Agent, field: &str) -> Result<(), Fault> {
 		match &agent.owner {
-			AgentOwner::Member(owner) if !self.able(owner).await? => {
-				Err(Fault::field(field, "is an agent whose owner may not work here"))
-			}
+			AgentOwner::Member(owner) if !self.able(owner).await? => Err(owner_may_not(field)),
 			_ => Ok(()),
 		}
 	}

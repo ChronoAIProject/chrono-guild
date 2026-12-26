@@ -19,11 +19,9 @@ use serde_json::Value;
 
 use crate::{
 	app::Shared,
-	background::in_time,
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
-	memberships::Rounds,
 	org::{forbidden, next},
 	runtimes::rotate,
 	schedule::Schedule,
@@ -115,7 +113,7 @@ impl Cx<'_> {
 		Ok(own)
 	}
 
-	/// Whether both the caller and the originator could give this work.
+	/// Whether both the caller and the originator could give this work. `old` is what a change starts from.
 	async fn check_template(
 		&mut self,
 		who: &Who,
@@ -130,7 +128,7 @@ impl Cx<'_> {
 		let mut wanted = work(template.clone(), None);
 		let checked = async {
 			self.check_parts(&mut wanted, &clean).await?;
-			self.check_people(who, originator, &wanted).await
+			self.check_people(who, originator, &wanted, old).await
 		};
 		checked.await.map_err(|fault: Fault| fault.under("/template"))
 	}
@@ -372,7 +370,7 @@ pub async fn update_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			return Err(refuse(ErrorCode::InvalidState, "The trigger's originator can no longer give work here."));
 		}
 	}
-	if let Some(template) = &wanted.template {
+	if let Some(template) = wanted.template.as_ref().filter(|template| **template != doc.trigger.template) {
 		if !cx.able(&originator).await? {
 			return Err(refuse(ErrorCode::InvalidState, "The trigger's originator can no longer give work here."));
 		}
@@ -469,21 +467,13 @@ pub async fn receive_hook(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 /// Fires a schedule that is due.
-pub async fn fire(app: &Shared, key: &str) -> Result<(), Fault> {
-	let mut rounds = Rounds::default();
-	loop {
-		let once = async {
-			let _turn = app.turns.take(workspace_of(key)).await;
-			let mut cx = Cx::begin(app, None).await?;
-			cx.load_workspace(workspace_of(key)).await?;
-			if let Some(doc) = cx.tx.get::<TriggerDoc>(key).await? {
-				cx.fire_schedule(doc).await?;
-			}
-			cx.commit().await
-		};
-		match in_time(once).await {
-			Err(Fault::Membership(checks)) => rounds.learn(app, None, &checks).await?,
-			done => return done,
-		}
+pub async fn fire(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
+	let _turn = app.turns.take(workspace_of(key)).await;
+	let mut cx = Cx::begin(app, None).await?;
+	cx.asks = asks;
+	cx.load_workspace(workspace_of(key)).await?;
+	if let Some(doc) = cx.tx.get::<TriggerDoc>(key).await? {
+		cx.fire_schedule(doc).await?;
 	}
+	cx.commit().await
 }

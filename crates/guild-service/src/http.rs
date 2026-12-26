@@ -499,6 +499,8 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 		None => None,
 	};
 	let mut turn = None;
+	// A claim looks at other work too, and never waits for NyxID because of that.
+	let mut asks = operation.id != "claimWorkItem";
 	loop {
 		// A heartbeat seldom writes the workspace, so it queues there only if it lost with that.
 		let queues = operation.method != Method::Get
@@ -515,7 +517,7 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 			let waits =
 				tokio::time::timeout_at(gives_up.into(), app.turns.take_runs(ends.chain(beat.map(|run| &**run))));
 			let _runs = waits.await.map_err(too_long)?;
-			boxed(|| attempt(app, call, replay.as_ref(), lost_before, &mut contested, &mut turn)).await
+			boxed(|| attempt(app, call, replay.as_ref(), lost_before, asks, &mut contested, &mut turn)).await
 		};
 		match outcome {
 			Err(Fault::Conflict | Fault::Unreachable) if Instant::now() < gives_up => {
@@ -527,6 +529,10 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 				// Others in this workspace go on meanwhile.
 				turn = None;
 				learn(app, Some(call), &checks).await?;
+			}
+			Err(Fault::Wish(checks)) => {
+				turn = None;
+				asks = Instant::now() < gives_up && learn(app, Some(call), &checks).await.is_ok();
 			}
 			Err(Fault::People(people)) if Instant::now() < gives_up => learn_people(app, &people).await?,
 			Err(Fault::Name) if call.asked_name.get().is_none() => {
@@ -606,11 +612,13 @@ async fn attempt(
 	call: &Call,
 	replay: Option<&ReplayKey>,
 	lost_before: bool,
+	asks: bool,
 	contested: &mut BTreeSet<Key>,
 	turn: &mut Option<Turn<'_>>,
 ) -> Result<Reply, Fault> {
 	let held: Vec<Key> = contested.iter().filter(|_| lost_before).cloned().collect();
 	let mut cx = Cx::begin_holding(app, Some(call), &held).await?;
+	cx.asks = asks;
 	if let Some(replay) = replay
 		&& let Some(stored) = cx.tx.get::<ReplayDoc>(&replay.key).await?
 		&& cx.now_ms() - stored.created_ms < REPLAY_MS
@@ -871,7 +879,7 @@ fn respond(outcome: Result<Reply, Fault>, request_id: &str) -> Response {
 		let refusal = match fault {
 			Fault::Refused(refusal) => refusal,
 			Fault::Unreachable => refused(ErrorCode::Unavailable, "The database does not answer."),
-			Fault::Membership(_) | Fault::People(_) | Fault::Name => {
+			Fault::Membership(_) | Fault::Wish(_) | Fault::People(_) | Fault::Name => {
 				refused(ErrorCode::IdentityUnavailable, "NyxID did not say who belongs here.")
 			}
 			Fault::Limited { limit, why, .. } => {

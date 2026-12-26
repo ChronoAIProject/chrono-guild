@@ -76,17 +76,24 @@ impl Cx<'_> {
 		self.emit_ask(doc, &ask.ask, EventBody::AskCanceled).await
 	}
 
-	/// Puts the ask to the person whom the workspace names for that. `passed` is what an agent says that passes
-	/// it on.
+	/// Puts the ask to the person whom the workspace names for that. If they asked it themselves, nobody is left who
+	/// could tell them, and it is canceled. `passed` is what an agent says that passes it on.
 	pub async fn escalate(&mut self, mut ask: AskDoc, passed: Option<PassReason>) -> Result<(), Fault> {
 		ask.ask.pass_reason = passed;
 		if matches!(ask.ask.body, AskBody::Review { .. }) && !self.contact_reviews(&mut ask).await? {
 			return Ok(());
 		}
 		let contact = self.workspace().workspace.escalation_contact.clone();
-		if ask.ask.work_item_id.is_none() && ask.ask.from == Actor::Member(contact.clone()) {
-			// Nobody is left who could tell them.
-			return self.cancel(None, &mut ask).await;
+		let mut doc = match &ask.ask.work_item_id {
+			Some(id) => Some(self.item(id).await?),
+			None => None,
+		};
+		if ask.ask.from == Actor::Member(contact.clone()) {
+			self.cancel(doc.as_ref(), &mut ask).await?;
+			return match &mut doc {
+				Some(doc) => self.look_at_wait(doc).await,
+				None => Ok(()),
+			};
 		}
 		let contact = Party::Member(contact);
 		ask.ask.escalated_from = Some(std::mem::replace(&mut ask.ask.to, contact));
@@ -96,10 +103,6 @@ impl Cx<'_> {
 		if ask.untold {
 			return Ok(());
 		}
-		let doc = match &ask.ask.work_item_id {
-			Some(id) => Some(self.item(id).await?),
-			None => None,
-		};
 		self.emit_ask(doc.as_ref(), &ask.ask, EventBody::AskEscalated).await
 	}
 
@@ -266,11 +269,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").is(doc.item.status));
 	}
 	let originator = doc.item.originator.clone();
-	let to = match wanted.to.clone() {
-		Party::Agent(id) => Assignee::Agent(id),
-		Party::Member(id) => Assignee::Member(id),
-	};
-	cx.check_party(&who, &originator, &to, "/to/id").await?;
+	cx.check_party(&who, &originator, &assignee_of(&wanted.to), "/to/id").await?;
 	let nobody_pays = match &wanted.to {
 		Party::Agent(id) => waits_for_owner(&cx.agent(id).await?.agent),
 		Party::Member(_) => false,

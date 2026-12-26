@@ -36,11 +36,7 @@ impl Cx<'_> {
 			ReviewPolicy::Unknown => return Err(Fault::field("/review/type", "is not known")),
 			ReviewPolicy::Reviewer { reviewer } => reviewer,
 		};
-		let to = match reviewer.clone() {
-			Party::Agent(id) => Assignee::Agent(id),
-			Party::Member(id) => Assignee::Member(id),
-		};
-		self.check_party(who, originator, &to, "/review/reviewer/id").await?;
+		self.check_party(who, originator, &assignee_of(reviewer), "/review/reviewer/id").await?;
 		if let Some(doc) = doc {
 			let (mut busy, below) = self.workers(doc).await?;
 			busy.extend(
@@ -106,7 +102,7 @@ impl Cx<'_> {
 			Party::Agent(id) => {
 				let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
 				match found.map(|doc| doc.agent).filter(|agent| agent.state == AgentState::Active) {
-					Some(agent) => !waits_for_owner(&agent) && self.idle(&[&agent]).await?.is_empty(),
+					Some(agent) => !waits_for_owner(&agent) && self.owner_works(&agent).await?,
 					None => false,
 				}
 			}

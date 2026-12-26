@@ -1013,6 +1013,16 @@ pub fn client(url: &str, token: &str) -> Client {
 }
 
 impl Office {
+	/// Bob becomes the escalation contact. A question that Alice asks can then go to a person.
+	pub async fn other_contact(&self) -> Outcome<Party> {
+		let id = &self.workspace.id;
+		let bob = self.person.put_member(id, "bob", &PutMember::new("someone", Role::Member)).await?.id;
+		let contact = UpdateWorkspace { escalation_contact: Some(bob.clone()), ..Default::default() };
+		let now = self.person.get_workspace(id).await?.revision;
+		self.person.update_workspace(id, now, &contact, &random()).await?;
+		Ok(Party::Member(bob))
+	}
+
 	pub async fn open(guild: &Guild, receiver: &Receiver, agents: usize, at_once: u32) -> Outcome<Self> {
 		let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 		let delivery = Delivery::Push { url: receiver.url.clone(), max_batch: None };
@@ -1191,8 +1201,8 @@ pub async fn settled(guild: &Guild, office: &Office) -> Outcome {
 pub async fn check_records(guild: &Guild) -> Outcome {
 	// The last deferred start and its wake-up are over by then.
 	tokio::time::sleep(Duration::from_secs(2)).await;
-	let [workspaces, agents, items, runs, events, totals] =
-		guild.snapshot(["workspaces", "agents", "work_items", "runs", "events", "totals"]).await?;
+	let [workspaces, members, agents, items, runs, events, totals] =
+		guild.snapshot(["workspaces", "members", "agents", "work_items", "runs", "events", "totals"]).await?;
 	let now = jiff::Timestamp::now().as_millisecond();
 	for workspace in &workspaces {
 		check_order(guild, workspace, &events).await?;
@@ -1248,7 +1258,10 @@ pub async fn check_records(guild: &Guild) -> Outcome {
 		let Some(agent) = item["assignee"]["id"].as_str().and_then(|id| by_agent.get(id)) else { continue };
 		let agent = &agent["agent"];
 		let full = agent["active_runs"].as_u64() >= agent["max_concurrent_runs"].as_u64();
-		let expected: Vec<&str> = [(blocked, "blocked"), (early, "not_before"), (full, "capacity")]
+		// The agent of a viewer does nothing.
+		let owner = members.iter().map(|doc| &doc["member"]).find(|member| member["id"] == agent["owner"]["id"]);
+		let idle = owner.is_some_and(|owner| owner["role"] == "viewer" || owner["active"] == false);
+		let expected: Vec<&str> = [(blocked, "blocked"), (early, "not_before"), (full || idle, "capacity")]
 			.into_iter()
 			.filter_map(|(on, name)| on.then_some(name))
 			.collect();

@@ -585,7 +585,9 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	frozen(old.state, wanted.state, "workspace")?;
 	let clean = Clean::default().keeps([&old.name]);
 	wanted.name.iter().try_for_each(|name| clean.name("/name", name))?;
-	if let Some(contact) = &wanted.escalation_contact
+	// A form can send back what it did not change, also if someone could not be chosen for it any more.
+	let had = cx.workspace().workspace.clone();
+	if let Some(contact) = wanted.escalation_contact.as_ref().filter(|contact| **contact != had.escalation_contact)
 		&& !cx.able(contact).await?
 	{
 		return Err(Fault::field("/escalation_contact", "is not an active agent or member of this workspace"));
@@ -595,13 +597,16 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			let why = "must be true, because the coordinator can read all work of the workspace";
 			return Err(Fault::field("/coordinator_reads_all", why));
 		}
-		let found: Option<AgentDoc> = cx.tx.get(&within(&cx.workspace_id(), id)).await?;
-		let found = found.map(|doc| doc.agent).filter(|agent| agent.state == AgentState::Active);
-		let found = found.ok_or_else(|| Fault::field("/coordinator", "is not an active agent of this workspace"))?;
-		cx.can_be_chosen(&found, "/coordinator").await?;
+		if had.coordinator.as_ref() != Some(id) {
+			let found: Option<AgentDoc> = cx.tx.get(&within(&cx.workspace_id(), id)).await?;
+			let found = found.map(|doc| doc.agent).filter(|agent| agent.state == AgentState::Active);
+			let found =
+				found.ok_or_else(|| Fault::field("/coordinator", "is not an active agent of this workspace"))?;
+			cx.can_be_chosen(&found, "/coordinator").await?;
+		}
 	}
 	access_of(&cx.workspace().workspace.owner, wanted.organization_access)?;
-	let had = cx.workspace().workspace.coordinator.clone();
+	let had = had.coordinator;
 	let mut changed = cx.workspace().workspace.clone();
 	let access = wanted.organization_access.filter(|new| Some(*new) != changed.organization_access);
 	let mut fields = take!(wanted into changed, name escalation_contact coordinator limits state extensions);
@@ -1314,8 +1319,13 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			let archived_at = old.archived_at.filter(|_| state == AgentState::Archived);
 			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone(), archived_at, also_off }).await?;
 			cx.agent_changed(&agent, differences(&old.agent, &agent)).await?;
-			let changed = agent.access != old.agent.access || agent.owner != old.agent.owner;
-			if changed && agent.access != AgentAccess::Workspace {
+			let new_owner = agent.owner != old.agent.owner;
+			if new_owner && !cx.idle(&[&agent]).await?.is_empty() {
+				// As when its owner becomes a viewer.
+				let why = "The agent has a new owner, who may not work here.";
+				cx.stop_agents(vec![agent.id.to_string()], why).await?;
+			}
+			if (new_owner || agent.access != old.agent.access) && agent.access != AgentAccess::Workspace {
 				cx.enforce_access(&agent).await?;
 			}
 		}

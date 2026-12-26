@@ -2,7 +2,7 @@
 //! one transaction that checks the state it expects, so two replicas that try the same step do it once.
 
 use std::{
-	collections::{BTreeSet, HashMap, hash_map::Entry},
+	collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
 	net::{IpAddr, SocketAddr},
 	sync::{Arc, Mutex},
 	time::{Duration, Instant},
@@ -25,6 +25,7 @@ use reqwest::{
 };
 use tokio::{
 	sync::{Notify, Semaphore, mpsc::UnboundedReceiver, oneshot},
+	task::JoinHandle,
 	time::MissedTickBehavior,
 };
 
@@ -34,7 +35,7 @@ use crate::{
 	docs::*,
 	due::{AHEAD_MS, Timed},
 	fault::Fault,
-	memberships::Rounds,
+	memberships::{Check, Rounds, learn},
 	meters::MeterDoc,
 	org::next,
 	store::{Doc, Query},
@@ -195,17 +196,18 @@ pub(crate) fn interval(every: Duration) -> tokio::time::Interval {
 async fn watch(app: Shared, sender: Sender, timed: Timed) {
 	let mut draining = app.draining.subscribe();
 	let mut tick = interval(TICK);
-	let mut locked = HashMap::new();
+	let mut held = Held::default();
 	loop {
 		tokio::select! {
 			_ = tick.tick() => {}
+			() = held.heard() => {}
 			() = drained(&mut draining) => return,
 		}
 		// It cannot read any work before.
 		if app.keys.waits_for().is_some() {
 			continue;
 		}
-		let done = work_due(&app, &sender, timed, &mut locked).await;
+		let done = work_due(&app, &sender, timed, &mut held).await;
 		if done.is_err() {
 			app.due.expect(timed, 0);
 		}
@@ -213,14 +215,46 @@ async fn watch(app: Shared, sender: Sender, timed: Timed) {
 	}
 }
 
-/// `locked` says when each run was last seen locked. MongoDB keeps what a crashed replica wrote locked for up
-/// to a minute and a half, which can be longer than a lease. No heartbeat gets in until then.
-async fn work_due(
-	app: &Shared,
-	sender: &Sender,
-	timed: Timed,
-	locked: &mut HashMap<String, Instant>,
-) -> Result<(), Fault> {
+/// What keeps single steps of one kind, while the others go on.
+#[derive(Default)]
+struct Held {
+	/// When each run was last seen locked. MongoDB keeps what a crashed replica wrote locked for up to a minute
+	/// and a half, which can be longer than a lease. No heartbeat gets in until then.
+	locked: HashMap<String, Instant>,
+	/// What NyxID has to say before each of these steps.
+	needs: BTreeMap<String, BTreeSet<Check>>,
+	/// One question for all of that. It ends with whether NyxID answered.
+	question: Option<JoinHandle<bool>>,
+	/// NyxID did not answer the last question, so the next round goes on without it.
+	unanswered: bool,
+}
+
+impl Held {
+	/// Returns when NyxID has answered, or not in time.
+	async fn heard(&mut self) {
+		match &mut self.question {
+			Some(question) => self.unanswered = !question.await.unwrap_or(false),
+			None => std::future::pending().await,
+		}
+		self.question = None;
+	}
+
+	/// Whether the step has to wait for an answer that is on its way.
+	fn waits(&self, key: &str) -> bool {
+		self.question.is_some() && self.needs.contains_key(key)
+	}
+
+	/// Asks for all steps of a round together, and beside the next rounds. However slow NyxID is, it holds up only
+	/// the steps that need it.
+	fn ask(&mut self, app: &Shared) {
+		if self.question.is_none() && !self.needs.is_empty() {
+			let (app, all) = (app.clone(), self.needs.values().flatten().cloned().collect());
+			self.question = Some(tokio::spawn(async move { learn(&app, None, &all).await.is_ok() }));
+		}
+	}
+}
+
+async fn work_due(app: &Shared, sender: &Sender, timed: Timed, held: &mut Held) -> Result<(), Fault> {
 	let now = jiff::Timestamp::now().as_millisecond();
 	let hears = app.shards.held().is_some() && app.valkey.as_ref().is_some_and(guild_valkey::Valkey::hears);
 	// Nobody else says when there is something new while it hears no signals. So it looks every time then.
@@ -229,11 +263,17 @@ async fn work_due(
 	}
 	let mut look = app.store.look().await?;
 	let (kind, field) = timed.field();
-	let query = own(app, Query::default().at_most(field, now + AHEAD_MS)).limit(AT_ONCE);
+	// Those that wait come first, and must not hide the others.
+	let query = own(app, Query::default().at_most(field, now + AHEAD_MS)).limit(AT_ONCE + held.needs.len());
 	let mut found = in_time(look.first_by(kind, field, &query)).await?;
 	let later = found.split_off(found.partition_point(|(_, at)| *at <= now));
 	if let Some((_, first)) = later.first() {
 		app.due.expect(timed, *first);
+	}
+	if held.question.is_none() {
+		// Another replica may have done some of them meanwhile.
+		let due: BTreeSet<&str> = found.iter().map(|(key, _)| &**key).collect();
+		held.needs.retain(|key, _| due.contains(&**key));
 	}
 	if found.is_empty() {
 		return Ok(());
@@ -245,29 +285,43 @@ async fn work_due(
 	}
 	drop(look);
 	tracing::debug!(step = timed.name(), count = found.len(), "this is due");
-	locked.retain(|_, at| at.elapsed() < AFTER_LOCK);
+	held.locked.retain(|_, at| at.elapsed() < AFTER_LOCK);
+	// Only a schedule cannot do without the answer, so it asks again also while NyxID is silent.
+	let silent = app.identity.memberships().is_some_and(|memberships| memberships.silent_since().is_some());
+	let asks = !std::mem::take(&mut held.unanswered) && (timed == Timed::Schedule || !silent);
 	// One that cannot be done must not keep the others.
 	for (key, _) in found {
+		if held.waits(&key) {
+			continue;
+		}
 		let done = match timed {
-			Timed::Lease if locked.contains_key(&key) => Err(Fault::Conflict),
-			Timed::Lease => end_lease(app, &key).await,
-			Timed::Wake => in_time(wake(app, &key)).await,
-			Timed::LateAsk => in_time(late_ask(app, &key)).await,
-			Timed::Overdue => in_time(overdue(app, &key)).await,
-			Timed::Sweep => in_time(sweep(app, &key)).await,
-			Timed::Queue => in_time(crate::queues::go_on(app, &key)).await,
-			Timed::Schedule => crate::triggers::fire(app, &key).await,
+			Timed::Lease if held.locked.contains_key(&key) => Err(Fault::Conflict),
+			Timed::Lease => in_time(end_lease(app, &key, asks)).await,
+			Timed::Wake => in_time(wake(app, &key, asks)).await,
+			Timed::LateAsk => in_time(late_ask(app, &key, asks)).await,
+			Timed::Overdue => in_time(overdue(app, &key, asks)).await,
+			Timed::Sweep => in_time(sweep(app, &key, asks)).await,
+			Timed::Queue => in_time(crate::queues::go_on(app, &key, asks)).await,
+			Timed::Schedule => in_time(crate::triggers::fire(app, &key, asks)).await,
 			// A stored batch whose next attempt is due. Once that starts, the batch is not due any more.
 			Timed::Retry => {
 				start(app, sender, &key);
 				Ok(())
 			}
 		};
+		if let Err(Fault::Membership(checks) | Fault::Wish(checks)) = &done
+			&& asks
+		{
+			held.needs.entry(key).or_default().extend(checks.iter().cloned());
+			continue;
+		}
+		held.needs.remove(&key);
 		if timed == Timed::Lease && matches!(done, Err(Fault::Conflict)) && is_locked(app, &key).await {
-			locked.insert(key, Instant::now());
+			held.locked.insert(key, Instant::now());
 		}
 		report(timed.name(), done);
 	}
+	held.ask(app);
 	Ok(())
 }
 
@@ -305,6 +359,7 @@ pub(crate) fn report(step: &str, outcome: Result<(), Fault>) {
 		Err(Fault::Refused(refusal)) if refusal.code == ErrorCode::IdentityUnavailable => {
 			tracing::warn!(step, "NyxID does not answer");
 		}
+		Err(Fault::Membership(_) | Fault::Wish(_)) => tracing::warn!(step, "NyxID does not answer"),
 		Err(Fault::Unreachable) => tracing::warn!(step, "the database does not answer"),
 		Err(fault) => tracing::error!(step, ?fault, "background work failed"),
 	}
@@ -322,20 +377,10 @@ async fn is_locked(app: &Shared, key: &str) -> bool {
 
 /// A lost lease counts as an attempt, except if the agent's owner may not work here any more. For that, NyxID
 /// must have said so. Without its answer this is an ordinary end.
-async fn end_lease(app: &Shared, key: &str) -> Result<(), Fault> {
-	let mut rounds = Rounds::default();
-	let mut asks = app.identity.memberships().is_none_or(|memberships| memberships.silent_since().is_none());
-	loop {
-		match in_time(end_lease_once(app, key, asks)).await {
-			Err(Fault::Membership(checks)) if asks => asks = rounds.learn(app, None, &checks).await.is_ok(),
-			done => return done,
-		}
-	}
-}
-
-async fn end_lease_once(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
+async fn end_lease(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
 	let _turn = app.turns.take(workspace_of(key)).await;
 	let mut cx = Cx::begin(app, None).await?;
+	cx.asks = asks;
 	cx.load_workspace(workspace_of(key)).await?;
 	let Some(mut run) = cx.tx.get::<RunDoc>(key).await? else { return Ok(()) };
 	let over = run.run.lease_expires_at.is_some_and(|at| at.0 <= cx.now);
@@ -367,9 +412,10 @@ async fn end_lease_once(app: &Shared, key: &str, asks: bool) -> Result<(), Fault
 }
 
 /// A work item waits for this moment.
-async fn wake(app: &Shared, key: &str) -> Result<(), Fault> {
+async fn wake(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
 	let _turn = app.turns.take(workspace_of(key)).await;
 	let mut cx = Cx::begin(app, None).await?;
+	cx.asks = asks;
 	cx.load_workspace(workspace_of(key)).await?;
 	cx.recheck.insert(key.to_owned());
 	cx.commit().await
@@ -377,10 +423,11 @@ async fn wake(app: &Shared, key: &str) -> Result<(), Fault> {
 
 /// A limit on a period was reached, or the workspace was stopped. The claim already refuses more, so holding
 /// the queue can take several steps, however long it is. The end of either goes the same way.
-async fn sweep(app: &Shared, key: &str) -> Result<(), Fault> {
+async fn sweep(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
 	let workspace = workspace_of(key);
 	let _turn = app.turns.take(workspace).await;
 	let mut cx = Cx::begin(app, None).await?;
+	cx.asks = asks;
 	cx.load_workspace(workspace).await?;
 	let Some(mut meter) = cx.tx.get::<MeterDoc>(key).await? else { return Ok(()) };
 	let Some(last) = meter.sweep.take() else { return Ok(()) };
@@ -395,17 +442,19 @@ async fn sweep(app: &Shared, key: &str) -> Result<(), Fault> {
 	cx.commit().await
 }
 
-async fn overdue(app: &Shared, key: &str) -> Result<(), Fault> {
+async fn overdue(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
 	let _turn = app.turns.take(workspace_of(key)).await;
 	let mut cx = Cx::begin(app, None).await?;
+	cx.asks = asks;
 	cx.load_workspace(workspace_of(key)).await?;
 	cx.is_overdue(key).await?;
 	cx.commit().await
 }
 
-async fn late_ask(app: &Shared, key: &str) -> Result<(), Fault> {
+async fn late_ask(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
 	let _turn = app.turns.take(workspace_of(key)).await;
 	let mut cx = Cx::begin(app, None).await?;
+	cx.asks = asks;
 	cx.load_workspace(workspace_of(key)).await?;
 	cx.ask_is_late(key).await?;
 	cx.commit().await
