@@ -16,6 +16,7 @@ use guild_contract::{
 	trigger::*,
 	work::*,
 };
+use guild_rules::positions::{self, Position};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -857,6 +858,22 @@ pub struct SessionDoc {
 const CLEAR_KEPT_MS: i64 = 7 * 24 * 3_600_000;
 
 impl ConnectionDoc {
+	pub fn position(&self) -> Position {
+		Position {
+			acknowledged: self.connection.acknowledged.get(),
+			batch: self.batch.as_ref().map(|batch| batch.through.get()),
+			closing: self.closing.map(Sequence::get),
+		}
+	}
+
+	/// The runtime has everything up to this event.
+	pub fn reach(&mut self, through: Sequence) {
+		let position = positions::reach(self.position(), through.get());
+		self.connection.acknowledged = Sequence::new(position.acknowledged).unwrap_or(through);
+		self.batch.take_if(|_| position.batch.is_none());
+		self.closing.take_if(|_| position.closing.is_none());
+	}
+
 	fn may_deliver(&self) -> bool {
 		(self.connected || self.closing.is_some()) && self.connection.delivery_state != DeliveryState::Suspended
 	}

@@ -995,7 +995,7 @@ async fn raise(cx: &mut Cx<'_>, mut doc: WorkspaceDoc) -> Result<(), Fault> {
 	// Who has every event still has every event. Otherwise each sweep looks for the rest until a new one comes.
 	let connections: Vec<ConnectionDoc> = cx.tx.find(Query::default().starting(format!("{id}/"))).await?;
 	for mut doc in connections.into_iter().filter(|doc| doc.connection.acknowledged == from) {
-		doc.connection.acknowledged = to;
+		doc.reach(to);
 		cx.tx.put(&doc).await?;
 	}
 	let kept: Option<KeptDoc> = cx.tx.get(id.as_str()).await?;

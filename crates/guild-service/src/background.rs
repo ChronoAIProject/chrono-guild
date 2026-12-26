@@ -17,7 +17,10 @@ use guild_contract::{
 	signing::{ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER},
 	work::RunState,
 };
-use guild_rules::leases::Due;
+use guild_rules::{
+	leases::Due,
+	positions::{self, Room, Taken},
+};
 use guild_valkey::Signal;
 use reqwest::{
 	Client,
@@ -680,7 +683,8 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 		runtime.secrets.into_iter().filter(|s| s.expires_ms.is_none_or(|at| at > now)).map(|s| s.sealed).collect();
 	let sight = cx.sight_of_runtime(&doc.connection).await?;
 	let withheld = sight.withheld();
-	let stored = doc.batch.clone().filter(|b| b.scopes == doc.connection.scopes && b.withheld == withheld);
+	let stored = doc.batch.clone().filter(|_| positions::waits(doc.position()));
+	let stored = stored.filter(|b| b.scopes == doc.connection.scopes && b.withheld == withheld);
 	if let Some(batch) = stored {
 		doc.next_attempt_ms = now + ATTEMPT_MS;
 		cx.tx.put(&doc).await?;
@@ -691,27 +695,26 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 	let position = String::from(doc.connection.acknowledged);
 	let after = Query::default().is("workspace", workspace.as_str()).after(Some(within(workspace, position)));
 	let events: Vec<EventDoc> = cx.tx.find(after.limit(AT_ONCE)).await?;
-	let most = max_batch.map_or(AT_ONCE, |n| n as usize);
-	let (mut bodies, mut size, mut through) = (Vec::new(), 2, None);
-	let mut oldest = None;
+	let room = Room { count: max_batch.map_or(AT_ONCE, |n| n as usize), bytes: BATCH_BYTES };
+	let closing = doc.closing.map(Sequence::get);
+	// The brackets around the bodies, which have a comma each.
+	let mut taken = Taken { through: doc.connection.acknowledged.get(), count: 0, bytes: 2 };
+	let (mut bodies, mut through, mut oldest) = (Vec::new(), None, None);
 	for event in events {
-		if doc.closing.is_some_and(|last| event.event.sequence > last) {
-			break;
-		}
 		let sequence = event.event.sequence;
-		if let Some(event) = sight.of(&event) {
-			let body = serde_json::to_string(&event).map_err(Fault::internal)?;
-			if bodies.len() == most || !bodies.is_empty() && size + body.len() + 1 > BATCH_BYTES {
-				break;
-			}
-			size += body.len() + 1;
+		let shown = sight.of(&event);
+		let body = shown.as_ref().map(serde_json::to_string).transpose().map_err(Fault::internal)?;
+		let size = body.as_ref().map(|body| body.len() + 1);
+		let Some(more) = positions::look(taken, sequence.get(), size, room, closing) else { break };
+		(taken, through) = (more, Some(sequence));
+		if let (Some(event), Some(body)) = (shown, body) {
 			bodies.push(body);
 			oldest.get_or_insert(event.time.0);
 		}
-		through = Some(sequence);
 	}
 	let Some(through) = through else {
-		if doc.next_attempt_ms > 0 {
+		let done = doc.batch.take().is_some();
+		if done || doc.next_attempt_ms > 0 {
 			doc.next_attempt_ms = 0;
 			cx.tx.put(&doc).await?;
 			cx.commit().await?;
@@ -719,9 +722,7 @@ async fn prepare(app: &Shared, key: &str) -> Result<Next, Fault> {
 		return Ok(Next::Nothing);
 	};
 	if bodies.is_empty() {
-		doc.batch = None;
-		doc.connection.acknowledged = through;
-		doc.closing = doc.closing.filter(|last| *last > through);
+		doc.reach(through);
 		cx.tx.put(&doc).await?;
 		cx.commit().await?;
 		return Ok(Next::Skipped);
@@ -761,12 +762,10 @@ async fn settle(
 			return Ok(true);
 		};
 		if accepted {
-			doc.connection.acknowledged = batch.through;
+			doc.reach(batch.through);
 			doc.connection.last_acknowledged_at = Some(cx.time());
 			doc.connection.last_seen_at = Some(cx.time());
 			doc.connection.delivery_state = DeliveryState::Healthy;
-			doc.closing = doc.closing.filter(|last| *last > batch.through);
-			doc.batch = None;
 			(doc.failures, doc.failing_since_ms, doc.next_attempt_ms) = (0, None, 0);
 		} else {
 			let since = *doc.failing_since_ms.get_or_insert(cx.now_ms());

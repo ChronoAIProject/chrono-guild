@@ -9,6 +9,7 @@ use std::{
 
 use axum::body::{Body, Bytes};
 use guild_contract::{ask::StopReason, common::Timestamp, error::ErrorCode, event::Event, ids::*, work::LogSlice};
+use guild_rules::positions::{self, Room, Taken};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -38,6 +39,8 @@ const SLOWEST: Duration = Duration::from_secs(30);
 /// How often a connection notes that its stream is open.
 const SEEN: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(1);
+/// A stream takes whatever one read of the database finds.
+const NO_LIMIT: Room = Room { count: usize::MAX, bytes: usize::MAX };
 /// For one person on one replica, together with their agent keys.
 const MOST: usize = 100;
 /// The part of a replica's streams that only runtimes can open, as one in so many. Without its stream, an agent
@@ -465,27 +468,28 @@ impl Stream {
 				line.look = look;
 			}
 		}
-		let Some(look) = self.lines.get(workspace).and_then(|line| line.look.as_ref()) else { return Ok(()) };
+		let Some(line) = self.lines.get(workspace) else { return Ok(()) };
+		let Some(look) = line.look.as_ref() else { return Ok(()) };
 		let mut text = String::new();
-		let mut reached = None;
+		let mut taken = Taken { through: line.position, count: 0, bytes: 0 };
 		for doc in &found {
 			let sequence = doc.event.sequence.get();
-			if look.last.is_some_and(|last| sequence > last) {
-				break;
-			}
-			reached = Some(sequence);
-			if let Some(event) = look.sight.of(doc).filter(|_| sequence > look.from)
-				&& self.wants(doc).await?
-			{
-				text.push_str(&self.frame(&event)?);
-			}
+			let event = look.sight.of(doc).filter(|_| sequence > look.from);
+			let frame = match event {
+				Some(event) if self.wants(doc).await? => Some(self.frame(&event)?),
+				_ => None,
+			};
+			let size = frame.as_ref().map(String::len);
+			let Some(more) = positions::look(taken, sequence, size, NO_LIMIT, look.last) else { break };
+			taken = more;
+			text.extend(frame);
 		}
 		if !text.is_empty() {
 			send(&self.out, text).await?;
 		}
-		if let (Some(line), Some(reached)) = (self.lines.get_mut(workspace), reached) {
-			line.position = reached;
-			if reached == newest && found.len() == AT_ONCE {
+		if let Some(line) = self.lines.get_mut(workspace) {
+			line.position = taken.through;
+			if taken.through == newest && found.len() == AT_ONCE {
 				self.bell.add(workspace);
 			}
 		}

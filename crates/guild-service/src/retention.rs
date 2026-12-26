@@ -167,9 +167,7 @@ async fn some_events(app: &Shared, workspace: &str) -> Result<Step, Fault> {
 		// A runtime that is no longer connected keeps nothing. It goes on with what is left for it.
 		for mut doc in connections.into_iter().filter(|doc| !doc.connected && doc.closing.is_some()) {
 			if doc.connection.acknowledged < kept.gone {
-				doc.connection.acknowledged = kept.gone;
-				doc.closing = doc.closing.filter(|last| *last > kept.gone);
-				doc.batch = None;
+				doc.reach(kept.gone);
 				cx.tx.put(&doc).await?;
 			}
 		}

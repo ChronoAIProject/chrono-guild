@@ -493,12 +493,9 @@ pub async fn acknowledge_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let workspace: Option<WorkspaceDoc> = cx.tx.get(wanted.workspace_id.as_str()).await?;
 	let through = cx.position("/through", wanted.through, workspace.map_or(0, |d| d.sequence))?;
 	if through > doc.connection.acknowledged {
-		doc.connection.acknowledged = through;
-		// A push from before a change of delivery began at the old position.
-		doc.batch = None;
+		doc.reach(through);
 		doc.connection.last_acknowledged_at = Some(cx.time());
 		doc.connection.last_seen_at = Some(cx.time());
-		doc.closing = doc.closing.filter(|last| *last > through);
 		cx.tx.put(&doc).await?;
 	}
 	Reply::json(200, &doc.connection)

@@ -79,6 +79,11 @@ Verus rejected each of these changes separately.
 | Outages | End one with an answer from before, at the time of the answer, or never | The first answer after the beginning ends it |
 | Outages | Let a late report reach into an earlier one, or let it move no start or the wrong one | All outages together are never longer than the time that has passed, and silence counts from its beginning |
 | Outages | Forget the length or the end of an earlier one, or count a joined one twice | No moment counts twice, and the sum never goes down |
+| Positions | Stop before what is not for the runtime, leave the position there, or go one too far | Every event is looked at once, and what is for the runtime is in the batch |
+| Positions | Take one more or one less than fits, forget the count or the size, or never send a large event | A batch ends only when it is full, and a single event always fits |
+| Positions | Go past the event of the disconnection, stop before it, end the delivery before it, or never | A runtime hears of its disconnection |
+| Positions | Go back with a late answer, or stay where it was | Only a seek moves a position back |
+| Positions | Keep a batch after the position has moved, or drop one that still waits | A batch begins at the position |
 
 The unchanged functions passed. The check also refused each of these ways around a proof:
 a function without a promise, a type or a body that Verus should not look at, an assumption, also between the steps of a proof inside a function, another body for Cargo than for Verus,

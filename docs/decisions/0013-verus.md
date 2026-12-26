@@ -1,4 +1,4 @@
-# 13. Check work, limits, leases, switches and roles with Verus
+# 13. Check work, limits, leases, events, switches and roles with Verus
 
 **Decision.** Put the decisions that need no I/O in [guild-rules](../../crates/guild-rules/src/lib.rs).
 The service calls these functions. [Verus](https://github.com/verus-lang/verus) checks their Rust bodies against the conditions above them.
@@ -45,6 +45,12 @@ There is one implementation to review and to ship.
   - A lost run ends. Whoever looks one lease after its last heartbeat and after the latest outage ends it, unless the record is old or knows of an outage that still lasts.
   - Only what lasts longer than 10 seconds is an outage, and the record misses none in which nobody wrote it for so long. NyxID is away when no replica heard from it for so long, as far as the record knows. The first answer that came after the beginning ends this.
   - No moment counts twice. All outages together are never longer than the time that has passed, whatever the replicas report, however late and in whatever order. Their sum never goes down. Questions and offers get [their extra time](0010-database-outage.md#what-the-outage-changes) from this sum.
+- [How far a runtime has come](../../crates/guild-rules/src/positions.rs) in the events of a workspace holds for any number of batches, answers, acknowledgements and seeks, in any order:
+  - No event is passed over. The runtime has said that it has every event up to its position that is for it. The rest is still to come. Two things are left out: what somebody passed over with `seekConnection`, and what was deleted for its age after the runtime was disconnected.
+  - Nothing is acknowledged ahead of its turn. A position moves only to the end of a batch that the runtime took, to what it acknowledged itself, or past events that are not for it. It is never after the newest event.
+  - Only `seekConnection` moves a position back. An answer that comes late or twice does not.
+  - A batch ends only when it is full or at the event of the disconnection. An event that is larger than a batch goes alone, so none holds up the others.
+  - A runtime that was disconnected [still hears of that](../../spec/delivery.md), unless its receiver refuses everything for a day.
 - [The switches of agents and triggers](../../crates/guild-rules/src/switches.rs) hold for any number of steps in any order, by any number of people:
   - Everyone who switched it off [keeps their own say](../../spec/security.md#who-switches-it-on-again). It is on again only after each of these reasons was taken back later, by someone who has that say in the published table.
   - The reason that everyone sees is the one whose turn it is. Whoever comes earlier is refused and changes nothing. Whoever has the turn takes back all that is theirs and nothing else.
@@ -75,6 +81,8 @@ It refuses to store a step if the run does not agree, because the calls of a wor
 [The service](../../crates/guild-service/src/meters.rs) keeps the parts of a meter as `add` returns them, and asks the proven functions what counts, whether a limit is used up and when there is room.
 It stores the moment of a yes, and what the proven function says was used, in the transaction of the answer. [The work items](../../crates/guild-service/src/work.rs) do the same for a root.
 
+[The service](../../crates/guild-service/src/background.rs) makes the batches for a push with the proven function, and [the streams](../../crates/guild-service/src/streams.rs) decide with it how far they have come. Every place that moves a position forward asks the same function.
+
 [The service](../../crates/guild-service/src/switches.rs) keeps who said what and when. The proven functions decide which of these records stay, which one is new and which one everyone sees.
 
 [The service](../../crates/guild-service/src/org.rs) reads who asks, both roles and whether NyxID names an admin of the organization. The proven function answers what it takes, and the service then looks for another owner in the same transaction.
@@ -99,6 +107,10 @@ That no moment counts twice holds from a record on in which the outages lie one 
 It also takes from the service that a claim and a heartbeat give a whole lease, and that each outage has an id of its own.
 The proofs also do not say that a row leads to the right place if another place would break none of the properties above.
 A changed row shows as a difference in [the published states](../../spec/reference/state-machine.md), which CI refuses until someone generates it again.
+The proof of the positions is about one runtime in one workspace, whose steps are stored one after the other. It takes from the database that a read returns the events in order and leaves none out.
+What is for a runtime is what its connection allows when a replica looks, and a later change of its scopes brings nothing back. That a runtime has stored what it says it has is its own promise.
+The proof also takes from the service that events are deleted only after every connected runtime has them, and that a stream which was replaced can acknowledge nothing.
+It does not cover what a replica keeps of the newest events in memory, or the positions that readers of `streamEvents` keep themselves. [The tests of streams](../../crates/guild-service/tests/streams.rs) and [of replicas](../../crates/guild-service/tests/replicas.rs) cover these.
 The proofs of the switches are about one agent or trigger. They take from the service that the caller is who they say, whose the agent is, and that whoever the workspace belongs to is one of its owners.
 They do not say that a stopped agent has no run left, that every place asks for the role that counts, or that the answer of NyxID is new enough.
 The proofs of who gives a role are about one workspace whose changes are stored one after the other. Another owner there is a member who is stored as `owner`, also if NyxID allows them less now.

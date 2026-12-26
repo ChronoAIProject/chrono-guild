@@ -7,6 +7,7 @@ use guild_rules::{
 	may_claim,
 	members::{Answer, By, change, may_offer},
 	next_room_at,
+	positions::{Position, Room, Taken, look, reach, waits},
 	roles::{Role, can_work, role_here},
 	room_at,
 	spend::{goes_on, raise, root_is_spent, spent_since},
@@ -293,4 +294,33 @@ fn work_stops_at_the_limit_and_once_more_after_each_yes() {
 
 	assert_eq!(used_up(&full, Kind::Runs, 2, None, 0, 10, period), None);
 	assert_eq!(used_up(&[], Kind::Spend, 0, None, 0, 10, period), Some(0), "a limit of nothing");
+}
+
+#[test]
+fn a_batch_ends_where_the_next_event_does_not_fit() {
+	let (room, nothing) = (Room { count: 2, bytes: 10 }, Taken { through: 7, count: 0, bytes: 0 });
+	let one = look(nothing, 8, Some(99), room, None);
+	assert_eq!(one, Some(Taken { through: 8, count: 1, bytes: 99 }), "a large one goes alone");
+	assert_eq!(look(one.unwrap(), 9, Some(1), room, None), None);
+	assert_eq!(look(one.unwrap(), 9, None, room, None), Some(Taken { through: 9, count: 1, bytes: 99 }));
+	let half = Taken { through: 8, count: 1, bytes: 5 };
+	assert_eq!(look(half, 12, Some(5), room, None), Some(Taken { through: 12, count: 2, bytes: 10 }));
+	assert_eq!(look(half, 12, Some(6), room, None), None);
+	assert_eq!(look(Taken { count: 2, ..half }, 12, Some(1), room, None), None);
+	assert_eq!(look(half, 12, None, room, Some(12)), Some(Taken { through: 12, ..half }));
+	assert_eq!(look(half, 13, None, room, Some(12)), None, "after the disconnection");
+	let all = Room { count: usize::MAX, bytes: usize::MAX };
+	assert!(look(Taken { bytes: usize::MAX, ..half }, 9, Some(1), all, None).is_some());
+}
+
+#[test]
+fn a_late_answer_takes_no_position_back() {
+	let at = |acknowledged, batch, closing| Position { acknowledged, batch, closing };
+	assert_eq!(reach(at(5, Some(8), None), 8), at(8, None, None));
+	assert_eq!(reach(at(5, Some(8), None), 7), at(7, None, None), "the batch began before 7");
+	assert_eq!(reach(at(5, Some(8), Some(9)), 5), at(5, Some(8), Some(9)), "nothing new");
+	assert_eq!(reach(at(9, Some(8), None), 8), at(9, None, None), "from an older version");
+	assert_eq!(reach(at(5, None, Some(8)), 7).closing, Some(8));
+	assert_eq!(reach(at(5, None, Some(8)), 8).closing, None);
+	assert!(waits(at(5, Some(6), None)) && !waits(at(6, Some(6), None)) && !waits(at(5, None, None)));
 }
