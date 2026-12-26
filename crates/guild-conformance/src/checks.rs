@@ -1,6 +1,7 @@
 //! The checks. Names start with the rule or the part of the contract that they prove.
 
 use std::{
+	collections::BTreeSet,
 	future::Future,
 	pin::Pin,
 	process::Stdio,
@@ -2672,15 +2673,17 @@ async fn an_administrator_clears_a_sign_in(kit: Arc<Kit>) -> Outcome {
 	let user = ClearIdentity::User(Subject(bob.0.subject.clone()));
 	refused("a runtime that clears", kit.runtime.1.clear_identity(&user, &key()).await, E::PersonRequired)?;
 	refused("a runtime that reads the audit", kit.runtime.1.list_operator_audit(&first_page()).await, E::Forbidden)?;
-	let newest = admin.list_operator_audit(&PageQuery { limit: Some(1), cursor: None }).await?.items;
+	let newest = PageQuery { limit: Some(200), cursor: None };
+	let known: BTreeSet<_> = admin.list_operator_audit(&newest).await?.items.into_iter().map(|one| one.id).collect();
 	let same = key();
 	for _ in 0..2 {
 		admin.clear_identity(&user, &same).await?;
 	}
 	ensure!(bob.1.get_me().await?.subject == bob.0.subject, "the person cannot sign in any more");
-	let records = admin.list_operator_audit(&PageQuery { limit: Some(200), cursor: None }).await?.items;
+	let records = admin.list_operator_audit(&newest).await?.items;
 	ensure!(records.is_sorted_by(|a, b| a.at >= b.at), "the newest record is not first");
-	let new = records.iter().take_while(|record| newest.first().is_none_or(|last| last.id != record.id));
+	// Not only those above the last known one, because records of the same millisecond have no order.
+	let new = records.iter().filter(|record| !known.contains(&record.id));
 	let cleared = new.filter(|record| record.operation == "clearIdentity" && record.target == bob.0.subject);
 	let count = cleared.count();
 	ensure!(count == 1, "one clear that was sent twice left {count} audit records");
