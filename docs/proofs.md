@@ -84,6 +84,10 @@ Verus rejected each of these changes separately.
 | Positions | Go past the event of the disconnection, stop before it, end the delivery before it, or never | A runtime hears of its disconnection |
 | Positions | Go back with a late answer, or stay where it was | Only a seek moves a position back |
 | Positions | Keep a batch after the position has moved, or drop one that still waits | A batch begins at the position |
+| Rates | Give each replica the whole rate or the whole burst, one more than its part, or nothing if there are many | Together they keep to the whole limit, and each lets one in |
+| Rates | Forget the last request, do not count this one or count it twice, or let somebody save up while they do not ask | At most the burst, and one more for each interval. Nobody is refused who keeps to that |
+| Rates | Let in one more or one less at once, or name a wait that is a microsecond too short | The same, and the wait is right |
+| Rates | Skip a limit, never refuse, refuse without a reason, or name another limit than the one with the longest wait | What refuses a request, and how long |
 
 The unchanged functions passed. The check also refused each of these ways around a proof:
 a function without a promise, a type or a body that Verus should not look at, an assumption, also between the steps of a proof inside a function, another body for Cargo than for Verus,

@@ -8,6 +8,7 @@ use guild_rules::{
 	members::{Answer, By, change, may_offer},
 	next_room_at,
 	positions::{Position, Room, Taken, look, reach, waits},
+	rates::{Found, Share, find, refusing, share},
 	roles::{Role, can_work, role_here},
 	room_at,
 	spend::{goes_on, raise, root_is_spent, spent_since},
@@ -323,4 +324,27 @@ fn a_late_answer_takes_no_position_back() {
 	assert_eq!(reach(at(5, None, Some(8)), 7).closing, Some(8));
 	assert_eq!(reach(at(5, None, Some(8)), 8).closing, None);
 	assert!(waits(at(5, Some(6), None)) && !waits(at(6, Some(6), None)) && !waits(at(5, None, None)));
+}
+
+#[test]
+fn replicas_that_count_alone_have_equal_parts_of_a_limit() {
+	assert_eq!(share(50, 200, 1), Share { every_us: 20_000, burst: 200 });
+	assert_eq!(share(50, 200, 3), Share { every_us: 60_000, burst: 66 });
+	assert_eq!(share(3, 2, 5), Share { every_us: 333_333 * 5, burst: 1 }, "each lets one in");
+	assert_eq!(share(0, 0, 1), Share { every_us: 1_000_000, burst: 1 });
+	assert_eq!(share(u32::MAX, u32::MAX, u32::MAX), Share { every_us: u64::from(u32::MAX), burst: 1 });
+}
+
+#[test]
+fn a_request_waits_exactly_until_there_is_room() {
+	let two = Share { every_us: 10, burst: 2 };
+	assert_eq!(find(None, 100, two), Found { full_us: 110, wait_us: 0 });
+	assert_eq!(find(Some(110), 100, two), Found { full_us: 120, wait_us: 0 });
+	assert_eq!(find(Some(120), 100, two), Found { full_us: 130, wait_us: 10 });
+	assert_eq!(find(Some(120), 109, two).wait_us, 1);
+	assert_eq!(find(Some(120), 110, two).wait_us, 0);
+	assert_eq!(find(Some(120), 500, two).full_us, 510, "nobody saves up more than the burst");
+	let waits = |of: &[u64]| refusing(&of.iter().map(|&wait_us| Found { full_us: 0, wait_us }).collect::<Vec<_>>());
+	assert_eq!((waits(&[]), waits(&[0, 0])), (None, None));
+	assert_eq!((waits(&[0, 3, 5, 5]), waits(&[1, 0])), (Some(2), Some(0)));
 }

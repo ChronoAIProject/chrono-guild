@@ -19,6 +19,12 @@ There is one implementation to review and to ship.
   - If the fence is still the same after some steps, no run has held the item in between.
   - New work can reach every status, so each row of the table can happen. Whatever is open can be canceled or rejected.
   - If no fence is left, a claim is refused. The [contract](../../crates/guild-contract/src/common.rs) limits a fence to 53 bits, so this never happens in practice.
+- [The rate of requests](../../crates/guild-rules/src/rates.rs) that a replica lets in while it [counts without Valkey](../operations.md#when-nyxid-or-valkey-is-down) holds for any number of requests at any moments:
+  - In any stretch of time, one replica lets in at most its share of the burst, and one more request for each interval of its share.
+  - All replicas together keep to the whole limit, as long as no more run than `GUILD_MAX_REPLICAS`. The one exception is a burst that is smaller than this number. Then each replica still lets one request in.
+  - Nobody who keeps to the share of a replica is refused there. A request is refused only if it would be one too many since some earlier moment.
+  - The wait in the answer is right. If nobody else comes in between, the request gets in after that time and not before, also if several limits count it.
+  - The interval is a second divided by the limit, rounded down to a microsecond.
 - [The meters](../../crates/guild-rules/src/meters.rs) of the limits on runs and spend hold for any number of uses:
   - What counts is never less than what was really used in the period. So if a run starts only while less than the limit counts, no period has more runs than the limit.
   - What counts is never more than what was used in the period and one part before it, so room is late by one part at most.
@@ -81,6 +87,9 @@ It refuses to store a step if the run does not agree, because the calls of a wor
 [The service](../../crates/guild-service/src/meters.rs) keeps the parts of a meter as `add` returns them, and asks the proven functions what counts, whether a limit is used up and when there is room.
 It stores the moment of a yes, and what the proven function says was used, in the transaction of the answer. [The work items](../../crates/guild-service/src/work.rs) do the same for a root.
 
+[The limiter](../../crates/guild-valkey/src/rate.rs) keeps one moment for each limit in memory. It asks the proven functions what a request finds there and which limit refuses it, and stores the new moments only if none does. The time is that of the replica, read inside the lock.
+The [script in Valkey](../../crates/guild-valkey/src/rate.lua) has the same rule for the count of all replicas, with the same functions for its interval and burst. No proof covers it. [A test](../../crates/guild-valkey/tests/rate.rs) runs it beside the proven rule on 5,000 requests and compares every answer.
+
 [The service](../../crates/guild-service/src/background.rs) makes the batches for a push with the proven function, and [the streams](../../crates/guild-service/src/streams.rs) decide with it how far they have come. Every place that moves a position forward asks the same function.
 
 [The service](../../crates/guild-service/src/switches.rs) keeps who said what and when. The proven functions decide which of these records stay, which one is new and which one everyone sees.
@@ -107,6 +116,8 @@ That no moment counts twice holds from a record on in which the outages lie one 
 It also takes from the service that a claim and a heartbeat give a whole lease, and that each outage has an id of its own.
 The proofs also do not say that a row leads to the right place if another place would break none of the properties above.
 A changed row shows as a difference in [the published states](../../spec/reference/state-machine.md), which CI refuses until someone generates it again.
+The proof of the rate is about counts that begin at nothing or at what a replica kept. A replica that starts has forgotten what it let in before. While some replicas count together in Valkey and others alone, both kinds keep to the limit, so a caller can get up to twice as much.
+It takes from the service that a limit has one name and one size, and that a request names each limit once.
 The proof of the positions is about one runtime in one workspace, whose steps are stored one after the other. It takes from the database that a read returns the events in order and leaves none out.
 What is for a runtime is what its connection allows when a replica looks, and a later change of its scopes brings nothing back. That a runtime has stored what it says it has is its own promise.
 The proof also takes from the service that events are deleted only after every connected runtime has them, and that a stream which was replaced can acknowledge nothing.

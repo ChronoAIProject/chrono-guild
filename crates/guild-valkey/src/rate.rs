@@ -4,6 +4,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use guild_rules::rates::{self, Share};
 use redis::Script;
 
 use crate::{Valkey, digest};
@@ -14,27 +15,9 @@ const REMEMBERED: usize = 10_000;
 
 /// Each key holds the time at which an allowance is full again. The server's clock counts, so every
 /// replica sees one limit. A request that any count refuses uses up none of them. Returns the count with
-/// the longest wait and the microseconds to wait, or two zeros.
-static TAKE: LazyLock<Script> = LazyLock::new(|| {
-	Script::new(
-		r"
-		local time = redis.call('TIME')
-		local now = tonumber(time[1]) * 1000000 + tonumber(time[2])
-		local full, longest, which = {}, 0, 0
-		for i, key in ipairs(KEYS) do
-			local every, burst = tonumber(ARGV[2 * i - 1]), tonumber(ARGV[2 * i])
-			full[i] = math.max(tonumber(redis.call('GET', key) or now), now) + every
-			local wait = full[i] - every * burst - now
-			if wait > longest then longest, which = wait, i end
-		end
-		if longest > 0 then return { which, longest } end
-		for i, key in ipairs(KEYS) do
-			redis.call('SET', key, string.format('%.0f', full[i]), 'PX', math.ceil((full[i] - now) / 1000) + 1)
-		end
-		return { 0, 0 }
-		",
-	)
-});
+/// the longest wait and the microseconds to wait, or two zeros. A test compares it with the proven rule, which a
+/// replica alone goes by.
+static TAKE: LazyLock<Script> = LazyLock::new(|| Script::new(include_str!("rate.lua")));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rate {
@@ -44,8 +27,9 @@ pub struct Rate {
 }
 
 impl Rate {
-	fn every_micros(self) -> u64 {
-		(1_000_000 / u64::from(self.per_second.max(1))).max(1)
+	/// What each of this many replicas gives, and with 1 the whole limit.
+	fn share(self, replicas: u32) -> Share {
+		rates::share(self.per_second, self.burst, replicas)
 	}
 }
 
@@ -71,13 +55,14 @@ pub struct Limiter {
 	valkey: Option<Valkey>,
 	/// The most replicas that this deployment ever runs.
 	replicas: u32,
-	/// When each share is full again.
-	alone: Mutex<HashMap<String, Instant>>,
+	/// When each share is full again, in microseconds since `started`.
+	alone: Mutex<HashMap<String, u64>>,
+	started: Instant,
 }
 
 impl Limiter {
 	pub fn new(valkey: Option<Valkey>, replicas: u32) -> Self {
-		Self { valkey, replicas: replicas.max(1), alone: Mutex::default() }
+		Self { valkey, replicas: replicas.max(1), alone: Mutex::default(), started: Instant::now() }
 	}
 
 	/// Counts one request toward all of these, or toward none of them if one is full.
@@ -86,7 +71,8 @@ impl Limiter {
 		let mut call = TAKE.prepare_invoke();
 		for count in counts {
 			call.key(valkey.key(count.name, &digest(count.of), ""));
-			call.arg(count.rate.every_micros()).arg(count.rate.burst.max(1));
+			let whole = count.rate.share(1);
+			call.arg(whole.every_us).arg(whole.burst);
 		}
 		match valkey.ask_count(LIMIT, async |c| call.invoke_async::<(usize, u64)>(c).await).await {
 			Ok((0, _)) => Ok(()),
@@ -103,31 +89,21 @@ impl Limiter {
 	}
 
 	fn take_share(&self, counts: &[Count<'_>], replicas: u32) -> Result<(), Full> {
-		let now = Instant::now();
+		let keys: Vec<_> = counts.iter().map(|count| format!("{}/{}", count.name, digest(count.of))).collect();
 		let mut alone = self.alone.lock().expect("no holder panics");
+		// Read after the wait for the lock, so that no request comes before the one that got in ahead of it.
+		let now = self.started.elapsed().as_micros() as u64;
 		if alone.len() >= REMEMBERED {
 			alone.retain(|_, full| *full > now);
 		}
-		let mut longest: Option<Full> = None;
-		let mut taken = Vec::with_capacity(counts.len());
-		for (which, count) in counts.iter().enumerate() {
-			let every = Duration::from_micros(count.rate.every_micros()) * replicas;
-			let burst = (count.rate.burst / replicas).max(1);
-			let key = format!("{}/{}", count.name, digest(count.of));
-			let full = alone.get(&key).copied().unwrap_or(now).max(now) + every;
-			let wait = (full - now).saturating_sub(every * burst);
-			if wait > longest.map_or(Duration::ZERO, |longest| longest.wait) {
-				longest = Some(Full { which, wait });
-			}
-			taken.push((key, full));
+		let look =
+			|(key, count): (_, &Count<'_>)| rates::find(alone.get(key).copied(), now, count.rate.share(replicas));
+		let found: Vec<_> = keys.iter().zip(counts).map(look).collect();
+		if let Some(which) = rates::refusing(&found) {
+			return Err(Full { which, wait: Duration::from_micros(found[which].wait_us) });
 		}
-		match longest {
-			Some(full) => Err(full),
-			None => {
-				alone.extend(taken);
-				Ok(())
-			}
-		}
+		alone.extend(keys.into_iter().zip(found.iter().map(|found| found.full_us)));
+		Ok(())
 	}
 }
 

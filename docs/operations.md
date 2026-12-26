@@ -238,7 +238,7 @@ A command may take 100 ms, and a rate limit check 50 ms. After 5 failures in 10 
 
 | Use | Fallback | What people notice |
 | --- | --- | --- |
-| Rate limits | Each replica that lost Valkey enforces the limit divided by the configured highest number of replicas. Limiting never stops. The others go on with the shared count, so a caller who reaches both kinds can get up to the limit times one plus the share of replicas that lost it. This also happens for a single request when Valkey needs more than 50 ms for it. A caller can never get more than twice the limit | Some callers get `rate_limited` early |
+| Rate limits | Each replica that lost Valkey enforces the limit divided by the configured highest number of replicas. Limiting never stops. The others go on with the shared count, so a caller who reaches both kinds can get up to the limit times one plus the share of replicas that lost it. This also happens for a single request when Valkey needs more than 50 ms for it. A caller can never get more than twice the limit, unless the burst is smaller than the number of replicas | Some callers get `rate_limited` early |
 | Caches | Ask NyxID, with one question at a time for each key in a replica | Slower answers |
 | Wake-ups | The replica that wrote also sends. The 15-second check continues | Nothing for push |
 | Streams | Each replica looks for new events once a second. An older stream of a runtime closes within 15 seconds, because it looks by itself | Events arrive up to a second later, and some twice. Up to 5 seconds later while only the replica that stored them is without Valkey, and for a moment after Valkey returns |

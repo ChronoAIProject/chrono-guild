@@ -8,6 +8,7 @@ pub mod limits;
 pub mod members;
 mod meters;
 pub mod positions;
+pub mod rates;
 pub mod roles;
 pub mod spend;
 mod steps;

@@ -19,6 +19,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Replay | A subscriber goes back and gets the same events in the same order |
 | Tenants | Every operation on another tenant's id looks the same as on an id that does not exist |
 | Shared rate limit * | Calls through both replicas together get exactly the limit. When Valkey is slow, each call above it is one that a replica allowed from its own share |
+| Script in Valkey for the shared rate limit | On 5,000 random requests that count toward one to four limits, it lets in, refuses, names the wait and stores exactly as the [proven rule](decisions/0013-verus.md) says |
 | Events between replicas * | A write through one replica reaches a stream on the other |
 | Same agent, old run * | An old run of an agent that has claimed again cannot create a child, ask, withdraw an ask, comment, add an artifact or change a blocker |
 | An agent with its owner's identity * | It cannot answer an ask put to the owner, or switch itself on |
