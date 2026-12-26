@@ -902,6 +902,13 @@ pub fn hand_on(answer: reqwest::Response) -> Response {
 	response
 }
 
+/// The same for a stream that ends after this time.
+pub fn hand_on_for(answer: reqwest::Response, lasts: Duration) -> Response {
+	let (parts, body) = hand_on(answer).into_parts();
+	let end = Box::pin(tokio::time::sleep(lasts));
+	Response::from_parts(parts, Body::from_stream(body.into_data_stream().take_until(end)))
+}
+
 async fn proxy(addresses: Addresses) -> Outcome<String> {
 	static TURN: AtomicUsize = AtomicUsize::new(0);
 	async fn pass(State((addresses, http)): State<(Addresses, reqwest::Client)>, request: Request) -> Response {

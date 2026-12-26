@@ -46,7 +46,7 @@ use guild_contract::{
 pub use push::{Push, PushError, receive};
 use reqwest::{RequestBuilder, Response, StatusCode, header::HeaderValue};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-pub use stream::{Events, Heard, LogEntries};
+pub use stream::{Events, Heard, LogEntries, Reconnect};
 
 /// Guild said no.
 #[derive(Debug)]
@@ -95,6 +95,16 @@ impl Error {
 			}
 			_ => None,
 		}
+	}
+
+	/// Whether the stream in the call is closed because a newer one of the same runtime took its place. If you opened
+	/// none yourself, another process works for this runtime.
+	pub fn replaced(&self) -> bool {
+		let conflict = match self {
+			Self::Refused(refusal) => refusal.problem.conflict.as_ref(),
+			_ => None,
+		};
+		conflict.is_some_and(|conflict| conflict.status.as_deref() == Some("replaced"))
 	}
 
 	/// Quote this when you report a problem. It is in Guild's log.

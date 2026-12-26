@@ -209,6 +209,18 @@ impl Setup {
 		until(text, 30, async || Ok(self.log()?.contains(text).then_some(()))).await
 	}
 
+	/// Until the runner has stored each event that it may see.
+	async fn has_every_event(&self) -> Outcome {
+		let (runtime, workspace) = (&self.office.runtime_id, &self.office.workspace.id);
+		until("the runner has every event", 60, async || {
+			let connections = self.office.person.list_connections(workspace, &PageQuery::default()).await?.items;
+			let query = EventQuery { after: Some(connections[0].acknowledged), ..Default::default() };
+			let left = self.office.runtime.as_runtime(runtime).list_events(workspace, &query).await?;
+			Ok((left.items.is_empty() && !left.more).then_some(()))
+		})
+		.await
+	}
+
 	/// The refresh token on the disk.
 	fn signed_in(&self) -> Outcome<String> {
 		let kept: Value = serde_json::from_slice(&fs::read(self.folder.join("state/sign-in.json"))?)?;
@@ -796,6 +808,8 @@ struct Busy {
 	/// The position in each acknowledgement, and whether Guild got it.
 	positions: Arc<Mutex<Vec<(Sequence, bool)>>>,
 	over: Arc<AtomicBool>,
+	/// How long each stream lasts. Without it they end only when Guild or the runner ends them.
+	short: Arc<Mutex<Option<Duration>>>,
 	/// The last word of each path that the runner reads.
 	reads: Arc<Mutex<Vec<String>>>,
 	/// Set for a Guild that is older. How often it was asked to confirm a stream, which it does not know.
@@ -852,6 +866,8 @@ impl Busy {
 						return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "5")]).into_response();
 					}
 				}
+				let stream = parts.uri.path().ends_with("/events/stream");
+				let short = seen.short.lock().unwrap().filter(|_| stream);
 				let query = parts.uri.query().unwrap_or_default();
 				let for_all = parts
 					.headers
@@ -912,7 +928,10 @@ impl Busy {
 				}
 				let sent = http.request(parts.method, format!("{guild}{}", parts.uri)).headers(parts.headers);
 				match sent.body(body).send().await {
-					Ok(answer) if !lost => hand_on(answer),
+					Ok(answer) if !lost => match short {
+						Some(lasts) => hand_on_for(answer, lasts),
+						None => hand_on(answer),
+					},
 					_ => StatusCode::BAD_GATEWAY.into_response(),
 				}
 			}
@@ -1047,6 +1066,88 @@ async fn a_full_guild_says_when_the_runner_opens_its_stream_again() -> Outcome {
 	setup.ends_in_one_run(&item.id, "Done").await?;
 	let streams = busy.streams();
 	assert!(streams[1] - streams[0] >= Duration::from_secs(5), "{streams:?}");
+	setup.clean().await
+}
+
+/// A stream can end every minute, for example with the token behind it. Here each one ends after a second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_whose_streams_all_end_soon_opens_the_next_one_at_once() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	*busy.short.lock().unwrap() = Some(Duration::from_secs(1));
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	let opened = async |times| {
+		until("one stream after the other", 60, async || Ok((busy.streams().len() >= times).then_some(()))).await
+	};
+	let mut items = vec![];
+	for round in 1..=4 {
+		opened(3 * round).await?;
+		items.push(setup.give(round % 2, json!({ "first": [["tool", "finish", { "summary": "Done" }]] })).await?);
+	}
+	for item in &items {
+		setup.ends_in_one_run(&item.id, "Done").await?;
+	}
+	opened(15).await?;
+	setup.has_every_event().await?;
+	setup.clean().await
+}
+
+/// What it cannot store comes again with the next stream at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_that_cannot_store_an_event_waits_longer_each_time() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	let opened =
+		async |times| until("it opens a stream", 60, async || Ok((busy.streams().len() >= times).then_some(()))).await;
+	opened(1).await?;
+	let (events, away) = (setup.folder.join("state/events"), setup.folder.join("state/away"));
+	fs::rename(&events, &away)?;
+	fs::write(&events, "This is no folder")?;
+	setup.give(0, json!({ "first": [["tool", "finish", { "summary": "Done" }]] })).await?;
+	opened(5).await?;
+	fs::remove_file(&events)?;
+	fs::rename(&away, &events)?;
+	let streams = busy.streams();
+	for (n, pair) in streams[1..5].windows(2).enumerate() {
+		assert!(pair[1] - pair[0] >= Duration::from_secs(2 << n), "{streams:?}");
+	}
+	setup.has_every_event().await?;
+	setup.clean().await
+}
+
+/// Two processes of one runtime take the stream from each other. Each one waits longer every time, so they do not cost
+/// Guild a stream every second. An older Guild does not say who took it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_that_loses_its_stream_to_another_process_waits_longer_each_time() -> Outcome {
+	let mut setup = Setup::new().await?;
+	for older in [false, true] {
+		let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+		busy.over.store(true, Ordering::Relaxed);
+		*busy.unknown.lock().unwrap() = older.then_some(0);
+		setup
+			.again(|settings| {
+				let (before, after) = settings.split_once("127.0.0.1:").unwrap();
+				format!("{before}127.0.0.1:{port}{}", after.trim_start_matches(|c: char| c.is_ascii_digit()))
+			})
+			.await?;
+		for times in 1..=4 {
+			until("it opens a stream", 30, async || Ok((busy.streams().len() >= times).then_some(()))).await?;
+			// The one of the runner has to be open before another process takes its place.
+			seconds(1).await;
+			setup.office.runtime.stream_runtime_events(&setup.office.runtime_id).await?;
+		}
+		until("it opens another one", 30, async || Ok((busy.streams().len() >= 5).then_some(()))).await?;
+		let streams = busy.streams();
+		for (n, pair) in streams.windows(2).enumerate().take(4) {
+			assert!(pair[1] - pair[0] >= Duration::from_secs(1 << n), "older: {older}, {streams:?}");
+		}
+	}
+	setup.says("another process with these settings took the stream").await?;
 	setup.clean().await
 }
 

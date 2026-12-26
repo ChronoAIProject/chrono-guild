@@ -150,7 +150,7 @@ A page of a filtered history can be empty and still have `more`. Continue until 
 
 A user interface should list first and stream second. Every list has `as_of`. Start the stream with `after` set to that value and nothing is missed.
 
-Guild sends a comment line every 15 seconds to keep proxies from closing an idle stream. If 45 seconds pass without a byte, reconnect. Guild closes a stream when the caller's token expires or its access ends. An assertion from the NyxID proxy expires soon, so a stream that came through the proxy closes soon too. Open the next one, and nothing is missed. Guild can close a stream at other times, for example when it restarts.
+Guild sends a comment line as soon as a stream is open, and then every 15 seconds to keep proxies from closing an idle one. If 45 seconds pass without a byte, the stream is broken. Close it and [open the next one](#when-a-stream-ends).
 
 Keep the stream of a runtime open for as long as its agents can work. After 3 minutes without one, they show as [`offline`](coordination.md#who-may-start-an-agent) to whoever chooses an agent.
 
@@ -163,15 +163,25 @@ Keep the stream of a runtime open for as long as its agents can work. After 3 mi
 - It takes nothing from the limits that your other requests share
 - Measure the minute by the time of day. The clock that programs use for waiting can stand still while a computer sleeps
 
+### When a stream ends
+
+Every stream ends at some time, and that is no error. Guild closes it when the caller's token expires or their access ends, and when it restarts. An assertion from the NyxID proxy expires soon, so a stream that came through the proxy can end every minute, again and again.
+
+- **Open the next one at once,** also if the last one was short. Open at most one in a second
+- **Nothing is missed if you say where to go on.** With `streamEvents`, send the `sequence` of the last event that you got, as `Last-Event-ID` or as `after`. If no event came, send the same position as before. Without one, the stream starts now, and what happened in between is not in it. The stream of a runtime goes on after your last acknowledgement by itself
+- **Wait only after a try that brought no stream.** Begin with one second, and wait twice as long after each further one, up to 30 seconds. Never wait less than `Retry-After` says. Do the same if you cannot store what a stream brings, because the next one brings it again at once
+- **After a stream that was open, begin with one second again.** If you do not, the wait only grows, and in the end you hear of everything half a minute late
+- **For the stream of a runtime, first ask why it ended.** The next section says how
+
 ### Two processes of one runtime
 
-A runtime has one stream. If somebody starts its program twice, or an old process is still there after an update, each new stream closes the other one. So a stream that closed is no reason to open the next one at once.
+A runtime has one stream. If somebody starts its program twice, or an old process is still there after an update, each new stream closes the other one. This does not happen with `streamEvents`.
 
-- **Wait before you open a stream again.** Begin with one second, and wait longer each time that one closes early, up to 30 seconds. This holds for every end of a stream, whatever the reason was
-- **Ask why it closed before you open the next one**, with `confirmStream` for the stream that closed. It gets `409 invalid_state`. In `conflict`, `status` is `replaced` when a newer stream of this runtime is open, and `closed` when none is. `204` means that Guild still takes your stream for open, so only the line broke. Open a new one after `closed` and after `204`
-- **After `replaced`, another process works for this runtime.** That holds if you have opened no newer stream yourself. If you have, `replaced` can mean your own, for example in the answer to a late `acknowledgeEvents`. The older process should stop, or tell whoever runs it. If it goes on, both hear of the same questions, and both can pay for an answer
+- **Ask why it closed before you open the next one**, with `confirmStream` for the stream that closed. It gets `409 invalid_state`. In `conflict`, `status` is `replaced` when a newer stream of this runtime is open, and `closed` when none is. `204` means that Guild still takes your stream for open, so only the line broke. After `closed` and after `204`, open the next one at once. Do the same if you get no answer
+- **After `replaced`, another process works for this runtime.** That holds if you have opened no newer stream yourself. If you have, `replaced` can mean your own, for example in the answer to a late `acknowledgeEvents`. The older process should stop, or tell whoever runs it
+- **If it goes on, it waits as after a try that brought no stream,** and longer each time. Otherwise the two take the stream from each other every second. Both hear of the same questions, and both can pay for an answer
 
-If opening a stream gets `503`, wait as long as `Retry-After` says and try again. A part of Guild can have as many open streams as it takes, while another part has room. The last places are for `streamRuntimeEvents`, so that open pages do not keep an agent from its events.
+If opening a stream gets `503`, a part of Guild has as many open streams as it takes. Another part can have room, so try again after `Retry-After`. The last places are for `streamRuntimeEvents`, so that open pages do not keep an agent from its events.
 
 ## How fast
 

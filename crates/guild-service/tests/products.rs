@@ -4,10 +4,13 @@
 mod support;
 
 use std::{
+	collections::BTreeMap,
 	path::{Path, PathBuf},
+	sync::{Arc, Mutex},
 	time::Duration,
 };
 
+use axum::{Router, body::to_bytes, extract::Request, http::StatusCode, response::IntoResponse};
 use guild_client::{
 	Client,
 	contract::{common::*, ids::*, lifecycle::Status, org::*, runtime::*, work::*},
@@ -29,8 +32,15 @@ struct Product {
 }
 
 impl Product {
-	/// Registers it as a platform administrator would, connects it to the workspace and starts it.
-	async fn start(guild: &Guild, workspace: &WorkspaceId, program: &'static str, push: bool) -> Outcome<Self> {
+	/// Registers it as a platform administrator would, connects it to the workspace and starts it. `address` is where
+	/// it finds Guild.
+	async fn start(
+		guild: &Guild,
+		address: &str,
+		workspace: &WorkspaceId,
+		program: &'static str,
+		push: bool,
+	) -> Outcome<Self> {
 		let port = port();
 		let url = format!("http://127.0.0.1:{port}");
 		let account = format!("svc-{program}");
@@ -46,7 +56,7 @@ impl Product {
 		let made = alice.create_runtime(&new, &random()).await?;
 		alice.put_connection(workspace, &made.runtime.id, &PutConnection::new(SCOPES.into())).await?;
 		let folder = std::env::temp_dir().join(format!("guild-products-{program}-{}", random()));
-		let words = ["--guild", &guild.url, "--runtime", made.runtime.id.as_str(), "--listen", &url[7..], "--folder"];
+		let words = ["--guild", address, "--runtime", made.runtime.id.as_str(), "--listen", &url[7..], "--folder"];
 		let mut arguments: Vec<String> = words.map(Into::into).into();
 		arguments.push(folder.display().to_string());
 		if program == "hosted" {
@@ -116,12 +126,53 @@ struct Setup {
 	workspace: WorkspaceId,
 	assistant: Product,
 	hosted: Product,
+	/// How often each product opened a stream, by its path. Only if the streams end soon.
+	streams: Streams,
+}
+
+type Streams = Arc<Mutex<BTreeMap<String, usize>>>;
+
+/// Stands in front of this Guild, and ends every stream after a second.
+async fn ends_streams(guild: String) -> Outcome<(Streams, String)> {
+	let streams = Streams::default();
+	let seen = streams.clone();
+	let http = reqwest::Client::new();
+	let pass = move |request: Request| {
+		let (seen, http, guild) = (seen.clone(), http.clone(), guild.clone());
+		async move {
+			let (parts, body) = request.into_parts();
+			let body = to_bytes(body, usize::MAX).await.unwrap();
+			let path = parts.uri.path().to_owned();
+			let sent = http.request(parts.method, format!("{guild}{}", parts.uri)).headers(parts.headers).body(body);
+			match sent.send().await {
+				Ok(answer) if path.ends_with("/events/stream") => {
+					*seen.lock().unwrap().entry(path).or_default() += 1;
+					hand_on_for(answer, Duration::from_secs(1))
+				}
+				Ok(answer) => hand_on(answer),
+				Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+			}
+		}
+	};
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+	let url = format!("http://{}", listener.local_addr()?);
+	tokio::spawn(async move { axum::serve(listener, Router::new().fallback(pass)).await });
+	Ok((streams, url))
+}
+
+/// How a product hears from Guild.
+#[derive(Clone, Copy, PartialEq)]
+enum Hears {
+	Push,
+	Stream,
+	/// Each stream ends after a second.
+	ShortStreams,
 }
 
 impl Setup {
-	/// Each product hears from Guild by push or by stream.
-	async fn new(assistant_push: bool, hosted_push: bool) -> Outcome<Self> {
+	async fn new(assistant: Hears, hosted: Hears) -> Outcome<Self> {
 		let guild = Guild::start(2).await?;
+		let (streams, short) = ends_streams(guild.url.clone()).await?;
 		let alice = client(&guild.url, "dev-person-alice");
 		let new = CreateWorkspace {
 			organization_access: None,
@@ -133,9 +184,13 @@ impl Setup {
 			extensions: Default::default(),
 		};
 		let workspace = alice.create_workspace(&new, &random()).await?.id;
-		let assistant = Product::start(&guild, &workspace, "assistant", assistant_push).await?;
-		let hosted = Product::start(&guild, &workspace, "hosted", hosted_push).await?;
-		Ok(Self { guild, alice, workspace, assistant, hosted })
+		let start = async |program, hears| {
+			let address = if hears == Hears::ShortStreams { &short } else { &guild.url };
+			Product::start(&guild, address, &workspace, program, hears == Hears::Push).await
+		};
+		let assistant = start("assistant", assistant).await?;
+		let hosted = start("hosted", hosted).await?;
+		Ok(Self { guild, alice, workspace, assistant, hosted, streams })
 	}
 
 	async fn share(&self) -> Outcome {
@@ -178,8 +233,8 @@ impl Setup {
 /// The whole way. Alice asks her assistant. It gives the work to a builder in the other product. The builder
 /// gives the text to a writer in the first one. Both products crash on the way. Alice asks for a change, and
 /// then approves.
-async fn a_piece_of_work_crosses_both_products(assistant_push: bool, hosted_push: bool) -> Outcome {
-	let mut setup = Setup::new(assistant_push, hosted_push).await?;
+async fn a_piece_of_work_crosses_both_products(hears: Hears) -> Outcome {
+	let mut setup = Setup::new(hears, hears).await?;
 	setup.share().await?;
 	let say = json!({ "text": "A page for the launch" });
 	setup.assistant.ask("alice", "/conversations/launch", Some(say)).await?;
@@ -247,6 +302,13 @@ async fn a_piece_of_work_crosses_both_products(assistant_push: bool, hosted_push
 		agents.iter().find(|agent| agent.id == *id).unwrap().runtime_id.clone()
 	};
 	assert_ne!(runtime(&items[0]), runtime(&items[1]), "each product did its part");
+	if hears == Hears::ShortStreams {
+		until("each product opens ten streams", 60, async || {
+			let streams = setup.streams.lock().unwrap();
+			Ok((streams.len() == 2 && streams.values().all(|times| *times >= 10)).then_some(()))
+		})
+		.await?;
+	}
 	tell(&setup, &items).await?;
 	setup.guild.clean().await
 }
@@ -269,18 +331,23 @@ async fn tell(setup: &Setup, items: &[WorkItem]) -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn work_crosses_two_products_by_push() -> Outcome {
-	a_piece_of_work_crosses_both_products(true, true).await
+	a_piece_of_work_crosses_both_products(Hears::Push).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn work_crosses_two_products_by_stream() -> Outcome {
-	a_piece_of_work_crosses_both_products(false, false).await
+	a_piece_of_work_crosses_both_products(Hears::Stream).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_crosses_two_products_whose_streams_all_end_soon() -> Outcome {
+	a_piece_of_work_crosses_both_products(Hears::ShortStreams).await
 }
 
 /// Nothing is shared by itself, and nobody else gets at what Alice has.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_person_has_their_own_agents_and_conversations() -> Outcome {
-	let setup = Setup::new(true, true).await?;
+	let setup = Setup::new(Hears::Push, Hears::Push).await?;
 	let agents = setup.alice.list_agents(&setup.workspace, &AgentQuery::default()).await?.items;
 	assert_eq!(agents, [], "connecting a product shares nobody");
 	setup.share().await?;

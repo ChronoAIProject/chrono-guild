@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use guild_contract::{common::Sequence, event::Event, ids::StreamId, request::Received, work::LogEntry};
 use serde::de::DeserializeOwned;
 
@@ -16,6 +18,35 @@ pub enum Heard {
 	ReadAgain { from: Sequence },
 	/// Nothing happened, and the stream is alive. Guild says so every 15 seconds.
 	Alive,
+}
+
+/// How long to wait before the next stream. Keep one for each stream that you keep open. It has no clock either, so
+/// sleep for as long as it says.
+#[derive(Clone, Debug, Default)]
+pub struct Reconnect {
+	failed: u32,
+}
+
+impl Reconnect {
+	const SHORTEST: Duration = Duration::from_secs(1);
+	const LONGEST: Duration = Duration::from_secs(30);
+
+	/// After a stream that Guild had opened, whatever ended it. That is normal, and it can happen every minute. So
+	/// the next one is opened at once, and the waiting time starts from the beginning. `passed` is the time since
+	/// you asked for the stream. If it was less than a second, wait for the rest of it.
+	pub fn ended(&mut self, passed: Duration) -> Duration {
+		self.failed = 0;
+		Self::SHORTEST.saturating_sub(passed)
+	}
+
+	/// After a try that brought no stream, after a stream that [another process took](Error::replaced), and if you
+	/// could not store what a stream brought. It is 1 second at first, then twice as long each time, and 30 seconds
+	/// at most. `told` is what [`Error::repeat`] says. The wait is never shorter than that.
+	pub fn failed(&mut self, told: Option<Duration>) -> Duration {
+		let wait = Self::SHORTEST * (1 << self.failed.min(5));
+		self.failed = self.failed.saturating_add(1);
+		wait.min(Self::LONGEST).max(told.unwrap_or_default())
+	}
 }
 
 /// An open event stream. If [`Events::next`] brings nothing for 45 seconds, drop it and open another one.
@@ -44,8 +75,9 @@ impl Events {
 		self.stream_id.as_ref()
 	}
 
-	/// None when Guild closed the stream. Open another one, and it goes on after the last
-	/// acknowledgement.
+	/// None when Guild closed the stream. That is normal. [`Reconnect::ended`] says when to open another one. The
+	/// stream of a runtime goes on after the last acknowledgement. For one workspace, set `after` to the `sequence`
+	/// of the last event that you got.
 	pub async fn next(&mut self) -> Result<Option<Heard>, Error> {
 		if let Some(first) = self.first.take() {
 			return Ok(Some(first));
@@ -111,6 +143,22 @@ fn take<T: DeserializeOwned>(buffer: &mut Vec<u8>) -> Result<Option<Option<T>>, 
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn only_what_failed_makes_the_next_wait_longer() {
+		let second = Duration::from_secs(1);
+		let mut reconnect = Reconnect::default();
+		let mut fails = |times| (0..times).map(|_| reconnect.failed(None).as_secs()).collect::<Vec<_>>();
+		assert_eq!(fails(8), [1, 2, 4, 8, 16, 30, 30, 30]);
+		assert_eq!(reconnect.failed(Some(45 * second)), 45 * second, "Guild asked for more");
+		assert_eq!(reconnect.failed(Some(5 * second)), 30 * second);
+		for _ in 0..10 {
+			assert_eq!(reconnect.ended(60 * second), Duration::ZERO);
+			assert_eq!(reconnect.ended(second / 4), second * 3 / 4, "never more than one in a second");
+		}
+		assert_eq!(reconnect.failed(None), second);
+		assert_eq!(Reconnect { failed: u32::MAX }.failed(None), 30 * second);
+	}
 
 	#[test]
 	fn messages_are_found_wherever_the_chunks_end() {

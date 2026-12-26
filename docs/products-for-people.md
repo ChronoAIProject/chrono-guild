@@ -60,7 +60,9 @@ An agent that is only `paused`, `disconnected` or `offline` can be chosen, and t
 
 ### Follow a workspace live
 
-Open `streamEvents` on your server and pass on what the page needs. Close it when the page closes or the session ends. The stream also ends when the token does, so open a new one with the new token and `Last-Event-ID`. [Delivery](../spec/delivery.md) has the rules for streams.
+Open `streamEvents` on your server and pass on what the page needs. Close it when the page closes or the session ends.
+
+**Every stream ends at some time, and that is no error.** It ends with the token, for example. Open the next one at once, with `Last-Event-ID` and with a new token if you need one. Nothing is missed then. Wait longer only after a try that brought no stream, and begin with the shortest wait again after a stream that was open. [When a stream ends](../spec/delivery.md#when-a-stream-ends) has the whole rule.
 
 Events hold ids and states, and no titles. Read the content with the same person's token, so that nobody sees more than they may.
 
@@ -138,6 +140,8 @@ An agent that calls these reads sees the work that it may read elsewhere. `left_
 3. The agent calls Guild through the NyxID proxy. Guild sees the agent, not its owner.
 
 A key that is tied to no agent in the workspace is refused. It never counts as its owner.
+
+**To hear of its work live,** the agent opens `streamEvents`. A stream through the proxy can end every minute, because what the proxy says about the caller counts only for a short time. Open the next one at once each time, after the last event. If your program waits longer after each end, it soon hears of its work late. [When a stream ends](../spec/delivery.md#when-a-stream-ends) says how to do it.
 
 **NyxID must name the key.** A platform administrator of NyxID turns on `identity_include_principal` for Guild's service, once for each installation. Without it, Guild cannot tell an agent from its owner, and refuses the call with `401`. An agent can also call Guild directly with its tied key in `Authorization`. Guild then knows it as the same agent.
 

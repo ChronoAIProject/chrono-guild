@@ -84,7 +84,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 - It builds with Rust 1.96 and later. CI builds it with the versions that NyxID and CMA use, 1.100 and 1.96.
 - It takes your own `reqwest` 0.12 client. You choose its TLS features and its timeout.
 - It contains no server code. It turns on no feature that changes another crate in your build.
-- It follows event streams. Put `Events::next` into a timeout of 45 seconds, and open a new stream when that ends or the stream closes. The timeout of your own client does not apply to streams. If `acknowledgeEvents` is refused and `Error::repeat` says to send it again, keep the stream. A runtime whose computer can sleep or lose its network also calls `Client::confirm_stream` [once a minute](../spec/delivery.md#streams).
+- It follows event streams. Put `Events::next` into a timeout of 45 seconds, and open a new stream when that ends or the stream closes. [Every stream ends at some time](../spec/delivery.md#when-a-stream-ends), and `Reconnect` says how long to wait before the next one. The timeout of your own client does not apply to streams. If `acknowledgeEvents` is refused and `Error::repeat` says to send it again, keep the stream. A runtime whose computer can sleep or lose its network also calls `Client::confirm_stream` [once a minute](../spec/delivery.md#streams).
 - It never retries, sleeps or starts a task. `Error::repeat` says when the same call may be sent again.
 
 Receive events first. Use the bytes as they arrived.

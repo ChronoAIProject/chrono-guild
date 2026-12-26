@@ -10,7 +10,7 @@ use std::{
 };
 
 use guild_client::{
-	Client, Events, Heard, Held,
+	Client, Error, Events, Heard, Held, Reconnect,
 	contract::{
 		ask::{Ask, AskQuery, AskState},
 		common::*,
@@ -167,9 +167,14 @@ async fn end_all(folder: &Folder) -> Result<(), Failure> {
 	Ok(())
 }
 
+/// Whether Guild refused a call because the stream in it is closed.
+fn is_closed(error: &Failure) -> bool {
+	error.downcast_ref().and_then(Error::code) == Some(ErrorCode::InvalidState)
+}
+
 /// Whether Guild does not know the field yet.
 fn is_older(error: &Failure) -> bool {
-	matches!(error.downcast_ref(), Some(guild_client::Error::Refused(refusal))
+	matches!(error.downcast_ref(), Some(Error::Refused(refusal))
 		if refusal.problem.errors.iter().any(|error| error.field == "/supports"))
 }
 
@@ -217,20 +222,32 @@ impl Runner {
 			self.machine.folder.done_event(&event.id)?;
 		}
 		self.tidy().await;
-		let mut wait = Duration::from_secs(1);
+		let mut reconnect = Reconnect::default();
 		loop {
 			let begun = Instant::now();
-			let mut told = Duration::ZERO;
-			if let Err(error) = self.listen().await {
-				tracing::warn!(%error, "the stream ended");
-				told = error.downcast_ref().and_then(guild_client::Error::repeat).unwrap_or_default();
-			}
-			wait = if begun.elapsed() > SILENCE {
-				Duration::from_secs(1)
-			} else {
-				(wait * 2).min(Duration::from_secs(30))
+			let wait = match self.open().await {
+				Ok((stream, id)) => match self.listen(stream, id.clone()).await {
+					Ok(()) if self.taken(&id, begun.elapsed()).await => {
+						tracing::warn!("another process with these settings took the stream");
+						reconnect.failed(None)
+					}
+					Ok(()) => reconnect.ended(begun.elapsed()),
+					Err(error) => {
+						// The next stream can bring the same at once.
+						tracing::warn!(%error, "the stream was given up");
+						reconnect.failed(None)
+					}
+				},
+				Err(error) => {
+					tracing::warn!(%error, "no stream was opened");
+					let told = match error.downcast_ref() {
+						Some(error) => self.machine.guild.again(error).await,
+						None => None,
+					};
+					reconnect.failed(told)
+				}
 			};
-			tokio::time::sleep(wait.max(told)).await;
+			tokio::time::sleep(wait).await;
 		}
 	}
 
@@ -274,10 +291,26 @@ impl Runner {
 		lock(&self.agents).len()
 	}
 
-	async fn listen(self: &Arc<Self>) -> Result<(), Failure> {
+	async fn open(&self) -> Result<(Events, StreamId), Failure> {
 		let runtime = &self.machine.place.runtime;
 		let stream = self.machine.guild.client().await?.stream_runtime_events(runtime).await?;
 		let id = stream.stream_id().cloned().ok_or("the stream has no id")?;
+		Ok((stream, id))
+	}
+
+	/// Whether another process took this stream. If nobody can tell now, none did.
+	async fn taken(&self, stream: &StreamId, lasted: Duration) -> bool {
+		let Ok(client) = self.machine.guild.client().await else { return false };
+		let ask = client.confirm_stream(&self.machine.place.runtime, stream);
+		let Ok(Err(error)) = tokio::time::timeout(Duration::from_secs(5), ask).await else { return false };
+		// An older Guild does not know the call, or does not say why. There it counts as taken if it closed soon.
+		let older = matches!(&error, Error::Refused(refusal) if refusal.problem.conflict.is_none()
+			&& matches!(refusal.problem.code, ErrorCode::NotFound | ErrorCode::InvalidState));
+		error.replaced() || (older && lasted < SILENCE)
+	}
+
+	/// Until the stream ends. It fails only if the runner cannot go on with what the stream brings.
+	async fn listen(self: &Arc<Self>, stream: Events, id: StreamId) -> Result<(), Failure> {
 		tracing::info!("connected");
 		// A Guild that was too old is perhaps updated now. An old replica beside the new one can still drop what it
 		// does not know, so the agents say it twice.
@@ -294,7 +327,7 @@ impl Runner {
 		tokio::select! {
 			ended = self.follow(stream, through) => ended,
 			refused = self.acknowledge(id.clone(), stored) => refused,
-			refused = self.confirm(id) => refused,
+			() = self.confirm(id) => Ok(()),
 		}
 	}
 
@@ -315,21 +348,24 @@ impl Runner {
 			for (workspace_id, through) in newest {
 				let body = &Acknowledge { stream_id: stream_id.clone(), workspace_id, through };
 				let tell = |c: Client| async move { c.acknowledge_events(runtime, body).await };
-				self.machine.guild.settle(Duration::MAX, tell).await?;
+				match self.machine.guild.settle(Duration::MAX, tell).await {
+					Err(error) if is_closed(&error) => return Ok(()),
+					told => told?,
+				};
 			}
 		}
 		Ok(())
 	}
 
 	/// Lets Guild notice when this machine sleeps or has no network. Nobody closes the stream then.
-	async fn confirm(&self, stream: StreamId) -> Result<(), Failure> {
+	/// Ends when Guild has closed the stream.
+	async fn confirm(&self, stream: StreamId) {
 		let (runtime, stream) = (&self.machine.place.runtime, &stream);
-		let code = |error: &Failure| error.downcast_ref().and_then(guild_client::Error::code);
 		loop {
 			let last = SystemTime::now();
 			let tell = |c: Client| async move { c.confirm_stream(runtime, stream).await };
 			match self.machine.guild.settle(PATIENCE, tell).await {
-				Err(error) if code(&error) == Some(ErrorCode::InvalidState) => return Err(error),
+				Err(error) if is_closed(&error) => return,
 				// An older Guild does not know the call. A replica of it can also answer in the middle of an update.
 				Err(error) => tracing::debug!(%error, "the stream could not be confirmed"),
 				Ok(()) => {}
@@ -349,24 +385,36 @@ impl Runner {
 		let mut look = tokio::time::interval_at(Instant::now() + LOOK_AGAIN, LOOK_AGAIN);
 		loop {
 			let heard = tokio::select! {
-				heard = tokio::time::timeout(SILENCE, stream.next()) => heard.map_err(|_| "the stream is silent")??,
+				heard = tokio::time::timeout(SILENCE, stream.next()) => heard,
 				_ = look.tick() => {
 					self.look();
 					continue;
 				}
 			};
+			let heard = match heard {
+				Ok(Ok(Some(heard))) => heard,
+				Ok(Ok(None)) => return Ok(()),
+				Ok(Err(error @ Error::NoAnswer(_))) => {
+					tracing::info!(%error, "the stream broke");
+					return Ok(());
+				}
+				Ok(Err(error)) => return Err(error.into()),
+				Err(_) => {
+					tracing::info!("the stream is silent");
+					return Ok(());
+				}
+			};
 			match heard {
-				None => return Ok(()),
-				Some(Heard::Alive) => {}
-				Some(Heard::ReadAgain { .. }) => self.look(),
-				Some(Heard::Event(Received::Known(event))) => {
+				Heard::Alive => {}
+				Heard::ReadAgain { .. } => self.look(),
+				Heard::Event(Received::Known(event)) => {
 					// On the disk before Guild may forget it. Rule W2.
 					self.machine.folder.put_event(&event)?;
 					self.handle(&event);
 					self.machine.folder.done_event(&event.id)?;
 					let _ = through.send((event.workspaceid.clone(), event.sequence));
 				}
-				Some(Heard::Event(Received::Unknown(event))) => {
+				Heard::Event(Received::Unknown(event)) => {
 					let position = (
 						event["workspaceid"].as_str().and_then(|id| id.to_owned().try_into().ok()),
 						event["sequence"].as_str().and_then(|sequence| sequence.to_owned().try_into().ok()),

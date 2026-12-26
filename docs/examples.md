@@ -40,6 +40,6 @@ They leave out what a real product needs. A real one gets a new service token fr
 
 ## What the tests show
 
-`tests/products.rs` runs both programs against two replicas of Guild, once with push and once with streams. Both programs are killed during the work. The person asks for a change and then approves. At the end all events are sent again, and nothing happens twice.
+`tests/products.rs` runs both programs against two replicas of Guild, once with push, once with streams, and once with streams that all end after a second. Both programs are killed during the work. The person asks for a change and then approves. At the end all events are sent again, and nothing happens twice.
 
 `web/e2e/products.spec.ts` does it in a browser. The person signs in on the board, creates the workspace there, and approves on the page of the assistant. Guild checks every token with a stand-in for NyxID.

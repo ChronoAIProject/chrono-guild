@@ -14,8 +14,10 @@ use axum::{
 	routing,
 };
 use guild_client::{
-	Client, Credential, Error, Heard, Held,
-	contract::{event::Event, ids::*, request::Received, runtime::Acknowledge, signing::Secret, work::*},
+	Client, Credential, Error, Events, Heard, Held, Reconnect,
+	contract::{
+		error::ErrorCode, event::Event, ids::*, request::Received, runtime::Acknowledge, signing::Secret, work::*,
+	},
 	receive,
 };
 use shelf::Shelf;
@@ -162,28 +164,62 @@ fn start<T: Acts>(product: &Arc<Product<T>>, event: Event) {
 
 /// For a product without a public address.
 async fn stream<T: Acts>(product: Arc<Product<T>>) {
+	let guild = product.guild.as_runtime(&product.runtime);
+	let mut reconnect = Reconnect::default();
 	loop {
-		if let Err(error) = follow(&product).await {
-			eprintln!("the stream ended: {error}");
-		}
-		tokio::time::sleep(Duration::from_secs(1)).await;
+		let asked = Instant::now();
+		let wait = match guild.stream_runtime_events(&product.runtime).await {
+			Ok(events) => {
+				let id = events.stream_id().cloned();
+				match follow(&product, &guild, events).await {
+					Ok(()) if taken(&product, &guild, id).await => {
+						eprintln!("another process works for this runtime too");
+						reconnect.failed(None)
+					}
+					// The usual end. The next one goes on after the last acknowledgement, so nothing is missed.
+					Ok(()) => reconnect.ended(asked.elapsed()),
+					Err(error) => {
+						eprintln!("what the stream brought was not stored: {error}");
+						reconnect.failed(None)
+					}
+				}
+			}
+			Err(error) => {
+				eprintln!("no stream was opened: {error}");
+				reconnect.failed(error.repeat())
+			}
+		};
+		tokio::time::sleep(wait).await;
 	}
 }
 
-async fn follow<T: Acts>(product: &Arc<Product<T>>) -> Outcome {
-	let guild = product.guild.as_runtime(&product.runtime);
-	let mut events = guild.stream_runtime_events(&product.runtime).await?;
+/// Whether a newer stream took the place of this one. This process opens only one at a time.
+async fn taken<T>(product: &Product<T>, guild: &Client, id: Option<StreamId>) -> bool {
+	let Some(id) = id else { return false };
+	guild.confirm_stream(&product.runtime, &id).await.is_err_and(|error| error.replaced())
+}
+
+/// Until the stream ends, because Guild closed it, the line broke, or nothing came for 45 seconds.
+async fn follow<T: Acts>(product: &Arc<Product<T>>, guild: &Client, mut events: Events) -> Outcome {
 	let stream_id = events.stream_id().ok_or("the stream has no id")?.clone();
-	while let Some(heard) = tokio::time::timeout(Duration::from_secs(45), events.next()).await?? {
+	loop {
+		let heard = match tokio::time::timeout(Duration::from_secs(45), events.next()).await {
+			Ok(Ok(Some(heard))) => heard,
+			Ok(Ok(None) | Err(Error::NoAnswer(_))) | Err(_) => return Ok(()),
+			Ok(Err(error)) => return Err(error.into()),
+		};
 		let Heard::Event(event) = heard else { continue };
 		let Received::Known(known) = &event else { continue };
 		let (workspace_id, through) = (known.workspaceid.clone(), known.sequence);
 		take(product, event)?;
 		let body = Acknowledge { stream_id: stream_id.clone(), workspace_id, through };
 		// A busy Guild gets it again on the same stream, because a new stream costs it far more.
-		answered(|| guild.acknowledge_events(&product.runtime, &body)).await?;
+		match answered(|| guild.acknowledge_events(&product.runtime, &body)).await {
+			// The stream is closed.
+			Err(error) if error.code() == Some(ErrorCode::InvalidState) => return Ok(()),
+			told => told?,
+		};
 	}
-	Ok(())
 }
 
 /// Sends a call until Guild has answered it. The caller keeps the key the same. Rule W10.
