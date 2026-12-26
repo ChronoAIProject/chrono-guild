@@ -4,7 +4,9 @@
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
 mod meters;
+pub mod roles;
 mod steps;
+pub mod switches;
 
 #[cfg(verus_only)]
 use vstd::prelude::*;

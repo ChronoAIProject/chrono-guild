@@ -1,4 +1,4 @@
-# 13. Check work, limits and leases with Verus
+# 13. Check work, limits, leases and switches with Verus
 
 **Decision.** Put the decisions that need no I/O in [guild-rules](../../crates/guild-rules/src/lib.rs).
 The service calls these functions. [Verus](https://github.com/verus-lang/verus) checks their Rust bodies against the conditions above them.
@@ -34,12 +34,27 @@ There is one implementation to review and to ship.
   If another outage already gave extra time, there is none until the next heartbeat.
   Both database timestamps must be between the Unix epoch and the last millisecond of year 9999.
 
+- [The switches of agents and triggers](../../crates/guild-rules/src/switches.rs) hold for any number of steps in any order, by any number of people:
+  - Everyone who switched it off [keeps their own say](../../spec/security.md#who-switches-it-on-again). It is on again only after each of these reasons was taken back later, by someone who has that say in the published table.
+  - The reason that everyone sees is the one whose turn it is. Whoever comes earlier is refused and changes nothing. Whoever has the turn takes back all that is theirs and nothing else.
+  - Nothing stays off for good. For what belongs to a person, an admin and then this person are enough. For an agent of the workspace, one admin is, or whoever the workspace belongs to while the agent waits for them.
+  - While [the new owner of a workspace](../../spec/security.md#who-a-workspace-belongs-to) has agreed to pay for none of its agents, none of them is on. That holds also if a runtime gives the agent to a person in between, and back.
+  - A runtime that registers an agent once more switches nothing on.
+  - A viewer switches nothing, not even what is theirs.
+- [The role that counts](../../crates/guild-rules/src/roles.rs) is never above the one that Guild stores, and never above [the ceiling](../../spec/security.md#organizations) in the organization.
+  - A lower role on either side never gives a right, and a higher one never takes one away.
+  - Where the organization has no say, or NyxID gives no answer, the stored role counts as it is.
+  - Someone may work by the role that counts exactly if both roles allow it. So the parts of the service that look at only one of the two never disagree with those that look at both.
+    [The agent of a viewer](../../spec/security.md#the-agent-of-a-viewer) stops by the stored role alone, whatever NyxID says.
+
 There is one table of steps. The [contract](../../crates/guild-contract/src/lifecycle.rs) publishes where each step leads from this function,
 and adds who may take it. A test compares the published rows with every status and cause.
 [The service](../../crates/guild-service/src/work.rs) takes each step with the proven function. It writes the status, the holder and the fence that come back.
 It refuses to store a step if the run does not agree, because the calls of a worker are checked against the run.
 
 [The service](../../crates/guild-service/src/meters.rs) keeps the parts of a meter as `add` returns them, and asks the proven functions what counts and when there is room.
+
+[The service](../../crates/guild-service/src/switches.rs) keeps who said what and when. The proven functions decide which of these records stay, which one is new and which one everyone sees.
 
 ## What still needs tests
 
@@ -53,6 +68,10 @@ and room can be late by the difference as well. It also takes one length of the 
 use that was over under the old length no longer counts. The proof does not say that every start and every report is counted, and tests cover that.
 The proofs also do not say that a row leads to the right place if another place would break none of the properties above.
 A changed row shows as a difference in [the published states](../../spec/reference/state-machine.md), which CI refuses until someone generates it again.
+The proofs of the switches are about one agent or trigger. They take from the service that the caller is who they say, whose the agent is, and that whoever the workspace belongs to is one of its owners.
+They do not say that a stopped agent has no run left, that every place asks for the role that counts, or that the answer of NyxID is new enough.
+They also do not cover who may give or take a role. [The tests of rights](../../crates/guild-service/tests/rights.rs), [of a new owner](../../crates/guild-service/tests/new_owner.rs)
+and [of organizations](../../crates/guild-service/tests/organizations.rs) do.
 [The replica tests](../../crates/guild-service/tests/replicas.rs) race actual claims.
 [The outage tests](../../crates/guild-service/tests/outage.rs) cover failures and recovery.
 

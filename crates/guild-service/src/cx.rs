@@ -32,7 +32,7 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	gate::Entry,
 	kept_out::closed_to,
-	memberships::{self, Check, Held, Missing, Source, can_work, highest},
+	memberships::{self, Check, Held, Missing, Source, can_work, highest, role_here},
 	meters::MeterDoc,
 	store::{Doc, Key, Query, Tx},
 	streams::Opening,
@@ -567,15 +567,12 @@ impl<'a> Cx<'a> {
 	}
 
 	/// The member with the role that counts now. None if they have no access.
-	pub fn here(&self, owner: &Owner, mut member: Member) -> Result<Option<Member>, Fault> {
+	pub fn here(&self, owner: &Owner, member: Member) -> Result<Option<Member>, Fault> {
 		if !member.active {
 			return Ok(None);
 		}
-		if let Some(held) = self.standing(owner, &member.subject)? {
-			let Some(most) = highest(held) else { return Ok(None) };
-			member.role = member.role.min(most);
-		}
-		Ok(Some(member))
+		let role = role_here(Some(member.role), self.ceiling(owner, &member.subject)?);
+		Ok(role.map(|role| Member { role, ..member }))
 	}
 
 	/// The member as an answer shows it, with the role that counts now. The database never holds that one.
@@ -584,11 +581,16 @@ impl<'a> Cx<'a> {
 		Ok(Member { effective_role: counts.map(|member| member.role), ..member })
 	}
 
+	/// The highest role that this person can have in a workspace of this owner. None is no access.
+	fn ceiling(&self, owner: &Owner, subject: &str) -> Result<Option<Role>, Fault> {
+		Ok(self.standing(owner, subject)?.map_or(Some(Role::Owner), highest))
+	}
+
 	/// The highest role that this person can have in the loaded workspace. None is no access. The transaction
 	/// starts again if NyxID has to be asked, so pass every error on. An operation that gives a role belongs
 	/// into `memberships::CHANGES_ACCESS`, so that the answer is from that moment.
 	pub fn role_ceiling(&self, subject: &str) -> Result<Option<Role>, Fault> {
-		Ok(self.standing(&self.workspace().workspace.owner, subject)?.map_or(Some(Role::Owner), highest))
+		self.ceiling(&self.workspace().workspace.owner, subject)
 	}
 
 	/// Refuses to give someone a role in the loaded workspace above their ceiling.
@@ -694,7 +696,7 @@ impl<'a> Cx<'a> {
 	pub async fn idle(&mut self, agents: &[&Agent]) -> Result<BTreeSet<AgentId>, Fault> {
 		let owners = self.owners_of(&self.workspace_id(), agents.iter().copied()).await?;
 		let idle = agents.iter().filter(|agent| match &agent.owner {
-			AgentOwner::Member(id) => !owners.get(id).is_some_and(|m| m.active && m.role >= Role::Member),
+			AgentOwner::Member(id) => !can_work(owners.get(id).filter(|m| m.active).map(|m| m.role)),
 			AgentOwner::Workspace => false,
 		});
 		Ok(idle.map(|agent| agent.id.clone()).collect())
@@ -711,18 +713,19 @@ impl<'a> Cx<'a> {
 	/// Whether Guild can choose this person for something now. The role that Guild stores counts alone while NyxID
 	/// does not say theirs, so that its silence never looks like a lower role.
 	pub async fn works_here(&mut self, id: &MemberId) -> Result<bool, Fault> {
-		let member = self.member(id).await?.filter(|member| member.active && member.role >= Role::Member);
+		let member = self.member(id).await?.filter(|member| member.active && can_work(Some(member.role)));
 		let Some(member) = member else { return Ok(false) };
+		let works = |most| Ok(can_work(role_here(Some(member.role), most)));
 		let owner = self.workspace().workspace.owner.clone();
-		let checks = match self.standing(&owner, &member.subject) {
-			Ok(held) => return Ok(held.is_none_or(can_work)),
+		let checks = match self.ceiling(&owner, &member.subject) {
+			Ok(most) => return works(most),
 			Err(Fault::Membership(checks)) => checks,
 			Err(_) => return Ok(true),
 		};
 		if let (Some(memberships), Some(check)) = (self.app.identity.memberships(), checks.first())
 			&& let Some(held) = memberships.remembered(check).await
 		{
-			return Ok(can_work(held));
+			return works(highest(held));
 		}
 		if self.asks { Err(Fault::Wish(checks)) } else { Ok(true) }
 	}
@@ -748,7 +751,7 @@ impl<'a> Cx<'a> {
 		for doc in agents {
 			if let AgentOwner::Member(id) = &doc.agent.owner
 				&& !match owners.get(id) {
-					Some(member) => self.standing(&owner, &member.subject)?.is_none_or(can_work),
+					Some(member) => can_work(self.ceiling(&owner, &member.subject)?),
 					None => false,
 				} {
 				without.insert(doc.agent.id.to_string());
@@ -769,7 +772,7 @@ impl<'a> Cx<'a> {
 	/// A member who can do work, as far as anyone knows at this moment.
 	pub async fn able(&mut self, id: &MemberId) -> Result<bool, Fault> {
 		let Some(member) = self.member(id).await? else { return Ok(false) };
-		Ok(self.here(&self.workspace().workspace.owner, member)?.is_some_and(|m| m.role >= Role::Member))
+		Ok(can_work(self.here(&self.workspace().workspace.owner, member)?.map(|member| member.role)))
 	}
 
 	/// The caller must be this runtime's principal.

@@ -14,6 +14,7 @@ use guild_contract::{
 	trigger::*,
 	work::*,
 };
+use guild_rules::switches::{Caller, Switched};
 use jiff::Timestamp as Moment;
 use serde_json::Value;
 
@@ -107,18 +108,15 @@ impl Cx<'_> {
 	async fn own_trigger(&mut self) -> Result<(Who, TriggerDoc), Fault> {
 		let who = self.enter().await?;
 		let doc = self.trigger().await?;
-		self.owns(&who, &doc)?;
+		self.changes_trigger_as(&who, &doc)?;
 		Ok((who, doc))
 	}
 
-	/// Whether it is the caller's own. If it is not, the caller must be an admin.
-	fn owns(&self, who: &Who, doc: &TriggerDoc) -> Result<bool, Fault> {
+	/// As whom the caller changes it. It is theirs, or they are an admin.
+	fn changes_trigger_as(&self, who: &Who, doc: &TriggerDoc) -> Result<Caller, Fault> {
 		let Who::Member(member) = who else { return Err(forbidden("Only a person can do this.")) };
-		let own = member.role >= Role::Member && member.id == doc.trigger.originator;
-		if !own && member.role < Role::Admin {
-			return Err(forbidden("Only the trigger's originator or an admin can do this."));
-		}
-		Ok(own)
+		let by = self.changes_as(member, member.id == doc.trigger.originator);
+		by.ok_or_else(|| forbidden("Only the trigger's originator or an admin can do this."))
 	}
 
 	/// Whether both the caller and the originator could give this work. `old` is what a change starts from.
@@ -152,9 +150,11 @@ impl Cx<'_> {
 	}
 
 	async fn disable(&mut self, doc: &mut TriggerDoc) -> Result<(), Fault> {
+		let mut offs = Offs::of_trigger(doc);
+		offs.add(self.switched_off(OffReason::OriginatorGone));
 		let trigger = &mut doc.trigger;
 		(trigger.enabled, trigger.next_fire_at) = (false, None);
-		trigger.switched_off = Some(self.switched_off(OffReason::OriginatorGone));
+		(trigger.switched_off, doc.also_off) = offs.split();
 		trigger.revision = next(trigger.revision);
 		trigger.updated_at = self.time();
 		self.tx.put(doc).await?;
@@ -361,19 +361,11 @@ pub async fn update_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	{
 		return Err(refuse(ErrorCode::InvalidState, "A trigger keeps the type of its source. Create another one."));
 	}
-	let own = cx.owns(&who, &doc)?;
-	let before = Offs::new(doc.trigger.switched_off.as_ref(), &doc.also_off);
+	let by = cx.changes_trigger_as(&who, &doc)?;
+	let before = Offs::of_trigger(&doc);
 	let mut offs = before.clone();
-	match wanted.enabled {
-		Some(false) => offs.add(cx.switched_off(if own { OffReason::Owner } else { OffReason::Admin })),
-		Some(true) => offs.lift(|reason| match reason {
-			OffReason::NewOwner | OffReason::Admin => {
-				matches!(&who, Who::Member(member) if member.role >= Role::Admin)
-			}
-			OffReason::Owner => own,
-			OffReason::OriginatorGone | OffReason::Unknown => true,
-		})?,
-		None => {}
+	if let Some(on) = wanted.enabled {
+		offs.switch(on, Switched::Trigger, by, |reason| cx.switched_off(reason))?;
 	}
 	// One that was switched off before Guild kept a reason has none.
 	let enabled = wanted.enabled.map_or(doc.trigger.enabled, |_| offs.is_empty());
@@ -418,7 +410,7 @@ pub async fn delete_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let key = within(&cx.workspace_id(), &cx.path_id::<TriggerId>("trigger_id")?);
 	let Some(mut doc) = cx.tx.get::<TriggerDoc>(&key).await? else { return Ok(Reply::empty()) };
-	cx.owns(&who, &doc)?;
+	cx.changes_trigger_as(&who, &doc)?;
 	doc.trigger.enabled = false;
 	doc.trigger.revision = next(doc.trigger.revision);
 	cx.tx.delete::<TriggerDoc>(&key);

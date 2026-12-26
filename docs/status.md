@@ -10,7 +10,7 @@ Last changed on 28 December 2026. Nothing is called done here unless it has run.
 | [Web board](../spec/board.md) | Built, in English and Simplified Chinese |
 | [Runner](runner.md) for Codex and Claude Code | Built, for Linux and macOS |
 | [Two example products](examples.md) | Built. One stands for NyxID and one for CMA |
-| [Proofs](decisions/0013-verus.md) | Verus checks the code that decides the steps of a work item, the use of a limit in a period, who may claim, which fence counts, and how long a lease goes on after an outage |
+| [Proofs](decisions/0013-verus.md) | Verus checks the code that decides the steps of a work item, the use of a limit in a period, who may claim, which fence counts, how long a lease goes on after an outage, who switches an agent or a trigger on again, and which role counts |
 
 ## What our tests show
 
@@ -20,7 +20,7 @@ They run real processes of Guild with MongoDB and Valkey. Stand-ins take the pla
 - **The web board.** Browser tests go through each page on a computer and a phone.
 - **The runner.** It works in folders of its own, takes messages in the middle of a turn, returns values, answers, reviews and passes questions on. It goes on after a crash, a stop and a lost lease. An [update](runner.md#update-the-runner) from the published runner of draft.8 keeps open work, sessions, settings and the sign-in, and so does the way back. CI tries both for each change.
 - **The example products.** They hand work to each other through two replicas, by push and by stream. Both crash during it, and a person asks for a change and approves.
-- **The proofs** hold for one work item with any order of steps, and for one meter with any number of uses. That MongoDB puts the steps in one order, that clocks agree and that the service asks at the right moment is tested and not proved.
+- **The proofs** hold for one work item with any order of steps, for one meter with any number of uses, and for one agent or trigger that people switch off and on in any order. That MongoDB puts the steps in one order, that clocks agree and that the service asks at the right moment is tested and not proved. Who may give or take a role is tested too.
 
 ## What has run with the real NyxID
 

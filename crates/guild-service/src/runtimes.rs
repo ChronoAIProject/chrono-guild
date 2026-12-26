@@ -6,6 +6,8 @@ use guild_contract::{
 	ask::StopReason, common::*, error::ErrorCode, event::*, ids::*, inbox::AgentMove, org::*, runtime::*, work::*,
 };
 
+use guild_rules::switches::{Caller, agrees};
+
 use crate::{
 	background::ATTEMPT_MS,
 	cx::{Cx, Reply, Who},
@@ -15,7 +17,7 @@ use crate::{
 	keys::Sealed,
 	org::{forbidden, next},
 	store::Query,
-	switches::Offs,
+	switches::{Offs, agent_of},
 	teams::{frozen, take},
 	texts::Clean,
 	work::at_limit,
@@ -43,17 +45,15 @@ impl Cx<'_> {
 		Ok(self.own_or_managed_agent().await?.0)
 	}
 
-	/// The agent, the caller, and whether it is the caller's own.
-	async fn own_or_managed_agent(&mut self) -> Result<(AgentDoc, Member, bool), Fault> {
+	/// The agent, and as whom the caller changes it.
+	async fn own_or_managed_agent(&mut self) -> Result<(AgentDoc, Caller), Fault> {
 		let who = self.enter().await?;
 		let id: AgentId = self.path_id("agent_id")?;
 		let doc = self.agent(&id).await?;
 		let Who::Member(member) = who else { return Err(forbidden("Only a person can do this.")) };
-		let own = member.role >= Role::Member && doc.agent.owner == AgentOwner::Member(member.id.clone());
-		if !own && member.role < Role::Admin {
-			return Err(forbidden("Only the agent's owner or an admin can do this."));
-		}
-		Ok((doc, member, own))
+		let theirs = doc.agent.owner == AgentOwner::Member(member.id.clone());
+		let by = self.changes_as(&member, theirs);
+		Ok((doc, by.ok_or_else(|| forbidden("Only the agent's owner or an admin can do this."))?))
 	}
 
 	async fn keys_changed(&mut self, doc: &mut AgentDoc) -> Result<(), Fault> {
@@ -201,26 +201,14 @@ pub fn rotate<D: Sealed>(
 }
 
 pub async fn update_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let (doc, member, own) = cx.own_or_managed_agent().await?;
+	let (doc, by) = cx.own_or_managed_agent().await?;
 	cx.if_match(doc.agent.revision)?;
 	let wanted: UpdateAgent = cx.body()?;
-	let of_workspace = doc.agent.owner == AgentOwner::Workspace;
-	let pays = matches!(&cx.workspace().workspace.owner, Owner::Person(owner) if *owner == member.subject);
-	let admin = member.role >= Role::Admin;
+	let what = agent_of(&doc.agent.owner);
 	let before = Offs::of(&doc);
 	let mut offs = before.clone();
-	if wanted.enabled {
-		offs.lift(|reason| match reason {
-			OffReason::NewOwner => of_workspace && pays,
-			OffReason::Admin => admin,
-			OffReason::Owner => own || of_workspace && admin,
-			OffReason::OriginatorGone | OffReason::Unknown => true,
-		})?;
-	} else {
-		offs.add(cx.switched_off(if own { OffReason::Owner } else { OffReason::Admin }));
-	}
-	let asks = cx.workspace().owner_since.is_some() && !cx.workspace().owner_agreed;
-	if asks && pays && of_workspace && offs.is_empty() {
+	offs.switch(wanted.enabled, what, by, |reason| cx.switched_off(reason))?;
+	if cx.unasked() && agrees(what, by, offs.reasons()) {
 		cx.change_workspace().owner_agreed = true;
 	}
 	let was_enabled = doc.agent.enabled;

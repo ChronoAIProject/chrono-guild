@@ -2,7 +2,10 @@
 
 use guild_rules::{
 	Cause, Kind, Part, Status, Work, accepts_outcome, accepts_run, add, extra_lease_ms, may_claim, next_room_at,
-	room_at, step, used,
+	roles::{Role, can_work, role_here},
+	room_at, step,
+	switches::{self, Caller, Reason, Reasons, Switched, agrees, caller, register, switch_off, switch_on},
+	used,
 };
 
 const NEW: Work = Work { status: Status::Queued, held: false, fence: 0 };
@@ -86,4 +89,65 @@ fn room_comes_back_with_the_part_that_makes_the_difference() {
 	assert_eq!(room_at(&parts, Kind::Spend, 0, 5_000, 60_000), None);
 	assert_eq!(next_room_at(&parts, Kind::Runs, 5_000, 60_000), Some(61_000));
 	assert_eq!(next_room_at(&parts, Kind::Runs, 66_000, 60_000), None);
+}
+
+const ON: Reasons = Reasons { new_owner: false, admin: false, owner: false, originator_gone: false, other: false };
+
+#[test]
+fn a_viewer_changes_nothing_and_a_member_only_what_is_theirs() {
+	assert_eq!(caller(Role::Viewer, true, false), None);
+	assert_eq!(caller(Role::Member, false, false), None);
+	assert_eq!(caller(Role::Member, true, false), Some(Caller { own: true, admin: false, pays: false }));
+	assert_eq!(caller(Role::Admin, false, false), Some(Caller { own: false, admin: true, pays: false }));
+}
+
+#[test]
+fn both_must_take_back_what_they_said() {
+	let what = Switched::AgentOfPerson;
+	let owner = caller(Role::Member, true, false).unwrap();
+	let admin = caller(Role::Admin, false, false).unwrap();
+	let both = switch_off(admin, switch_off(owner, ON));
+	assert_eq!(both, Reasons { admin: true, owner: true, ..ON });
+	assert_eq!(switch_off(owner, both), both);
+	assert_eq!(switches::first(both), Some(Reason::Admin));
+	assert_eq!(switch_on(what, owner, both), None, "it is the turn of an admin");
+	let left = switch_on(what, admin, both).unwrap();
+	assert_eq!(left, Reasons { owner: true, ..ON });
+	assert_eq!(switch_on(what, admin, left), None, "it is the turn of the owner");
+	assert_eq!(switch_on(what, owner, left), Some(ON));
+}
+
+#[test]
+fn only_the_new_owner_agrees_to_pay() {
+	let what = Switched::AgentOfWorkspace;
+	let admin = caller(Role::Admin, false, false).unwrap();
+	let pays = caller(Role::Owner, false, true).unwrap();
+	let off = switches::add(switch_off(admin, ON), Reason::NewOwner);
+	assert_eq!(switch_on(what, admin, off), None);
+	assert_eq!(switch_on(what, pays, off), Some(ON));
+	assert!(agrees(what, pays, ON) && !agrees(what, admin, ON) && !agrees(what, pays, off));
+	assert!(!agrees(Switched::AgentOfPerson, pays, ON), "it does not work at the cost of the workspace");
+}
+
+#[test]
+fn an_agent_that_a_person_gets_in_between_waits_again_for_the_new_owner() {
+	let (person, workspace) = (Switched::AgentOfPerson, Switched::AgentOfWorkspace);
+	let waits = Reasons { new_owner: true, ..ON };
+	assert_eq!(register(Some(workspace), workspace, true, waits), waits);
+	let theirs = register(Some(workspace), person, true, waits);
+	assert_eq!(theirs, Reasons { owner: true, ..ON }, "this person has to agree now");
+	let on = switch_on(person, caller(Role::Member, true, false).unwrap(), theirs).unwrap();
+	assert_eq!(register(Some(person), workspace, true, on), waits);
+	assert_eq!(register(None, workspace, true, ON), waits);
+	assert_eq!(register(None, workspace, false, ON), ON);
+}
+
+#[test]
+fn the_lower_role_counts_and_silence_takes_nothing() {
+	assert_eq!(role_here(Some(Role::Owner), Some(Role::Viewer)), Some(Role::Viewer));
+	assert_eq!(role_here(Some(Role::Viewer), Some(Role::Owner)), Some(Role::Viewer));
+	assert_eq!(role_here(Some(Role::Admin), Some(Role::Owner)), Some(Role::Admin));
+	assert_eq!(role_here(Some(Role::Owner), None), None);
+	assert_eq!(role_here(None, Some(Role::Owner)), None);
+	assert!(can_work(Some(Role::Member)) && !can_work(Some(Role::Viewer)) && !can_work(None));
 }

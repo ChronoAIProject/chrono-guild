@@ -9,6 +9,7 @@ Use Linux or macOS on x86-64 or Arm64 with rustup, curl, shasum, unzip, and Pyth
    Put the result you expect in `ensures`. Use `requires` only for facts the caller supplies.
    Explain where each fact comes from. Reviewers must check the calls themselves.
    Say what a reader cares about. A promise that only repeats the body proves little.
+   A proof about it proves no more, so write there who may do what in the words of the published rule.
    A loop needs its own promise, `invariant`, and what gets smaller, `decreases`.
    Properties of many steps go into a `verus!` block with `spec fn` and `proof fn`. [steps.rs](../crates/guild-rules/src/steps.rs) is an example.
 3. Add a boundary test to [rules.rs](../crates/guild-rules/tests/rules.rs) and test the service through its public calls.
@@ -42,6 +43,17 @@ Verus rejected each of these changes separately.
 | Meters | Make a part twice as long, or empty | The length of a part |
 | Meters | Name a millisecond too early or too late for room, or none for a limit of 1 | Room is at the first moment with less than the limit |
 | Meters | Name the end of a part without any use | The count goes down at that moment |
+| Switches | Let an owner take back what an admin did, or an admin what the owner did | Everyone keeps their own say |
+| Switches | Let every admin switch on an agent that waits for the new owner | No agent works before the new owner agrees |
+| Switches | Register an agent for the workspace again without the wait, or end the wait by registering it once more | The same |
+| Switches | Give a waiting agent to a person and leave it on | To register an agent switches nothing on |
+| Switches | Let nobody take back one of the reasons | Nothing stays off for good |
+| Switches | Switch on out of turn, leave a reason that is theirs, or take back one more | Whoever has the turn takes back exactly what is theirs |
+| Switches | Forget an earlier reason when someone adds theirs, or note an owner as an admin | One more reason changes no other one |
+| Switches | Show the reason of the owner before that of an admin, or none although one is left | The first one is the one whose turn it is |
+| Switches | Let a viewer switch what is theirs, or let a member switch what is not | Who may change it |
+| Roles | Take the higher one of two roles, only the stored one, or the stored one for someone without access | The role that counts is above neither of the two |
+| Roles | Count a viewer as someone who may work | Its promise |
 | Run call | Accept a lower fence, or accept the exact grace deadline | Its promise |
 | Outcome after a stop | Accept it from a run that is not the latest, or after the stop | Its promise |
 | Extra lease | Add a millisecond, reverse the check for an earlier outage, or return zero time | Its promise |

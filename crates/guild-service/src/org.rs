@@ -24,11 +24,11 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	invitations::{end_all, end_beyond},
 	kept_out::{closed_to, let_in},
-	memberships::{can_work, highest},
+	memberships::{can_work, highest, role_here},
 	runtimes::check_external_id,
 	starts::WorkToGive,
 	store::Query,
-	switches::Offs,
+	switches::{Offs, agent_of},
 	teams::{frozen, take},
 	texts::Clean,
 };
@@ -207,6 +207,11 @@ impl Cx<'_> {
 			(doc.agent.revision, doc.agent.updated_at) = (next(doc.agent.revision), at);
 		}
 		doc
+	}
+
+	/// Whether the workspace has a new owner who has agreed to pay for none of its agents yet.
+	pub fn unasked(&self) -> bool {
+		self.workspace().owner_since.is_some() && !self.workspace().owner_agreed
 	}
 
 	/// Who switched something off now, and why.
@@ -407,7 +412,7 @@ async fn places(
 		let entered = member.is_some();
 		let role = match member {
 			Some(member) => cx.here(&workspace.owner, member)?.map(|member| member.role),
-			None => cx.standing(&workspace.owner, subject)?.and_then(highest).map(|most| most.min(Role::Member)),
+			None => role_here(Some(Role::Member), cx.standing(&workspace.owner, subject)?.and_then(highest)),
 		};
 		let Workspace { id, name, owner, state, .. } = workspace;
 		places.extend(role.map(|role| WorkspacePlace { id, name, owner, state, role, entered }));
@@ -1220,7 +1225,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			// An agent can be withdrawn, whatever happened to its owner.
 			if wanted.state != Some(AgentState::Archived)
 				&& let Some(held) = cx.standing(&cx.workspace().workspace.owner, &subject)?
-				&& !can_work(held)
+				&& !can_work(highest(held))
 			{
 				return Err(Fault::field("/owner/id", "may not work here, by their role in the organization"));
 			}
@@ -1284,22 +1289,10 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		may_start: None,
 	};
 	let mut offs = old.as_ref().map(Offs::of).unwrap_or_default();
-	let of_workspace = old.as_ref().is_some_and(|old| old.agent.owner == AgentOwner::Workspace);
-	let waited = offs.has(OffReason::NewOwner);
-	let unasked = cx.workspace().owner_since.is_some() && !cx.workspace().owner_agreed;
-	let waits = agent.owner == AgentOwner::Workspace && if of_workspace { waited } else { unasked };
-	if waits != waited {
-		// Who has to agree changes here, and the runtime did not cause that.
-		let by_nobody = |reason| SwitchedOff { by: None, ..cx.switched_off(reason) };
-		if waits {
-			offs.add(by_nobody(OffReason::NewOwner));
-		} else {
-			offs.remove(OffReason::NewOwner);
-			// What was before that counts again. Without anything, the person who pays now has to agree.
-			if offs.is_empty() {
-				offs.add(by_nobody(OffReason::Owner));
-			}
-		}
+	let was = old.as_ref().map(|old| agent_of(&old.agent.owner));
+	// Who has to agree can change here, and the runtime did not cause that.
+	let by_nobody = |reason| SwitchedOff { by: None, ..cx.switched_off(reason) };
+	if offs.register(was, agent_of(&agent.owner), cx.unasked(), by_nobody) {
 		agent.enabled = false;
 	}
 	let also_off;

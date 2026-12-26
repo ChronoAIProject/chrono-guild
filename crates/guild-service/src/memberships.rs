@@ -16,6 +16,7 @@ use guild_contract::{
 	error::ErrorCode,
 	org::{OrganizationRole, Role},
 };
+use guild_rules::roles;
 use guild_valkey::{Answers, Place};
 use nyxid_client::{Client, Error, NyxId};
 use serde::{Deserialize, Serialize};
@@ -70,9 +71,30 @@ pub fn highest(held: Held) -> Option<Role> {
 	}
 }
 
-/// Whether they can do work, and own agents that do.
-pub fn can_work(held: Held) -> bool {
-	highest(held).is_some_and(|most| most >= Role::Member)
+/// The same in `guild_rules`, where it is decided which one counts.
+pub fn rule(role: Role) -> roles::Role {
+	match role {
+		Role::Viewer => roles::Role::Viewer,
+		Role::Member => roles::Role::Member,
+		Role::Admin => roles::Role::Admin,
+		Role::Owner => roles::Role::Owner,
+	}
+}
+
+/// The role that counts, from the one that Guild stores and the highest that the organization allows. None is no
+/// access.
+pub fn role_here(stored: Option<Role>, most: Option<Role>) -> Option<Role> {
+	Some(match roles::role_here(stored.map(rule), most.map(rule))? {
+		roles::Role::Viewer => Role::Viewer,
+		roles::Role::Member => Role::Member,
+		roles::Role::Admin => Role::Admin,
+		roles::Role::Owner => Role::Owner,
+	})
+}
+
+/// Whether someone with this role can do work, and own agents that do.
+pub fn can_work(role: Option<Role>) -> bool {
+	roles::can_work(role.map(rule))
 }
 
 /// What changes members, owners, connections, keys or the workspace itself. NyxID is asked for each.
