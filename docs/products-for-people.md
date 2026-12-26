@@ -72,7 +72,7 @@ If `getWorkspace` has `stopped`, a platform administrator [stopped all work](../
 
 ### Let a person leave
 
-Call `removeMember` with the person's own subject id and their own token. Members of every role can do this, also while the workspace is stopped or archived. Say first what ends: their agents there are archived, their triggers are switched off, and their open questions go to the escalation contact. If they are the escalation contact, an owner takes their place.
+Call `removeMember` with the person's own subject id and their own token. [Everyone can do this](../spec/security.md#who-manages-a-workspace), whatever their role is here or in NyxID, also while the workspace is stopped or archived. Say first what ends: their agents there are archived, their triggers are switched off, and their open questions go to the escalation contact. If they are the escalation contact, an owner takes their place.
 
 - **The last owner gets `invalid_state`.** Let them make someone else an owner with `putMember` first, or archive the workspace
 - **The workspace can belong to them.** Then `owner` names them, and it [goes to another owner](../spec/security.md#who-a-workspace-belongs-to). If there are several, ask who gets it and send that person in `new_owner`. Say that the workspace's own agents stay off until the new owner switches them on

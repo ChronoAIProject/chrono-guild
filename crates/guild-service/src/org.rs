@@ -65,15 +65,13 @@ impl Cx<'_> {
 		}
 	}
 
-	/// Whether the caller names themselves and is out already. Whoever takes themselves out may have lost the
-	/// answer, and then gets the same one again.
-	async fn has_left(&mut self, subject: &str) -> Result<bool, Fault> {
+	/// The caller's own record, if they name themselves. This asks NyxID for no role.
+	async fn own_record(&mut self, subject: &str) -> Result<Option<MemberDoc>, Fault> {
 		if self.call().caller.subject != subject || self.header("acting-as").is_some() {
-			return Ok(false);
+			return Ok(None);
 		}
 		self.load_workspace(self.segment("workspace_id")).await?;
-		let doc: Option<MemberDoc> = self.tx.get(&within(&self.workspace_id(), subject)).await?;
-		Ok(doc.is_some_and(|doc| !doc.member.active))
+		self.tx.get(&within(&self.workspace_id(), subject)).await
 	}
 
 	async fn runtime_agents(&mut self, runtime: &RuntimeId) -> Result<Vec<AgentDoc>, Fault> {
@@ -802,31 +800,42 @@ pub async fn seat(
 	Ok(member)
 }
 
-/// An admin removes others. Everyone can take themselves out.
+/// An admin removes others. Everyone can take themselves out, and needs no role for it. So it also works for someone
+/// who has none in NyxID any more, and while NyxID does not say which one.
 pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let subject = cx.segment("subject").to_owned();
-	if cx.has_left(&subject).await? {
-		return Ok(Reply::empty());
-	}
-	let caller = match cx.enter().await? {
-		Who::Member(member) if member.role >= Role::Admin || member.subject == subject => member,
-		_ => return Err(needs(Role::Admin)),
+	let (caller, doc) = match cx.own_record(&subject).await? {
+		// Whoever takes themselves out may have lost the answer, and then gets the same one again.
+		Some(doc) if !doc.member.active => return Ok(Reply::empty()),
+		Some(doc) => {
+			cx.actor = Actor::Member(doc.member.id.clone());
+			(doc.member.clone(), doc)
+		}
+		None => {
+			let caller = match cx.enter().await? {
+				// Someone new can leave an open workspace too, and then stays out.
+				Who::Member(member) if member.role >= Role::Admin || member.subject == subject => member,
+				_ => return Err(needs(Role::Admin)),
+			};
+			let doc: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), &subject)).await?;
+			(caller, doc.ok_or_else(not_found)?)
+		}
 	};
 	let RemoveMember { new_owner } = cx.query()?;
-	let doc: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), &subject)).await?;
-	let doc = doc.ok_or_else(not_found)?;
 	if !doc.member.active {
 		return Ok(Reply::empty());
 	}
-	if doc.member.role == Role::Admin && caller.id != doc.member.id {
+	let leaves = caller.id == doc.member.id;
+	if doc.member.role == Role::Admin && !leaves {
 		cx.may_name_admins(&caller)?;
 	}
 	if doc.member.role == Role::Owner {
-		if caller.role != Role::Owner {
+		if !leaves && caller.role != Role::Owner {
 			return Err(forbidden("Only an owner may remove an owner."));
 		}
 		if another_owner(cx, &subject).await?.is_none() {
-			return Err(refuse(ErrorCode::InvalidState, "The last owner cannot be removed."));
+			let why = "This is the last owner, and a workspace always has one. Make someone else an owner first.";
+			return Err(refuse(ErrorCode::InvalidState, why));
 		}
 	}
 	let owner = Some(&doc.member).filter(|member| member.role == Role::Owner);

@@ -609,6 +609,7 @@ async fn everyone_hears_of_the_stop_and_nobody_who_made_it() -> Outcome {
 	for gone in [&carol, &erin] {
 		assert_eq!(code(gone.get_workspace(id).await), Some(ErrorCode::NotFound));
 	}
+	assert!(bob.get_workspace(id).await?.stopped.is_some(), "nobody ended it by that");
 
 	root.resume_workspace(id).await?;
 	assert!(!heard().await?);

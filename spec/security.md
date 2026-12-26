@@ -135,6 +135,8 @@ Only an owner can make someone an admin or an owner, or take that from them. An 
 
 **Who gets a lower role.** If the escalation contact gets a role below `member`, someone else takes this place at once, and gets the open questions that were put to them. That is the admin who changed the role. If the person did it themselves, it is an owner.
 
+**Everyone can leave,** with `removeMember` for themselves. That needs no role. So it also works for someone whose role [in NyxID](#organizations) is lower now or gone, and while NyxID does not say which one they have. They still have to be signed in. Only the last owner gets `invalid_state`, and makes someone else an owner first. The [same things end](workers.md#when-the-owner-leaves) as when an admin removes them. What someone else stopped or switched off stays as it is.
+
 ### Who switches it on again
 
 Several people can switch off an agent or a trigger, each for their own reason. `switched_off` names the reason, and with it who can take it back.
@@ -222,7 +224,7 @@ Guild moves nothing to someone else because a role in NyxID got lower. Work that
 
 **When nobody can answer for it.** With `recoverWorkspace`, an admin of the organization becomes an owner at any time, also after they left or an admin of the workspace removed them. If the escalation contact can no longer work there, the caller takes its place and gets its open questions. It writes an audit record.
 
-**How long an answer counts.** Guild asks NyxID with one call for up to 100 people, remembers each role for less than 60 seconds, and forgets it when NyxID [says so](#when-access-is-withdrawn). NyxID sends no event when someone joins, so Guild remembers for less than 10 seconds that someone has no role. A change to members, owners, connections, agents, keys or the workspace always asks again. If NyxID does not answer and nothing is remembered, Guild refuses with `identity_unavailable`. It never lets someone in without the answer, and never takes the silence for a removal or a lower role. Where Guild itself looks for a leader, a reviewer or the coordinator, the role that it stores counts alone then. A workspace of a person needs none of this.
+**How long an answer counts.** Guild asks NyxID with one call for up to 100 people, remembers each role for less than 60 seconds, and forgets it when NyxID [says so](#when-access-is-withdrawn). NyxID sends no event when someone joins, so Guild remembers for less than 10 seconds that someone has no role. A change to members, owners, connections, agents, keys or the workspace always asks again, except when [someone leaves](#who-manages-a-workspace). If NyxID does not answer and nothing is remembered, Guild refuses with `identity_unavailable`. It never lets someone in without the answer, and never takes the silence for a removal or a lower role. Where Guild itself looks for a leader, a reviewer or the coordinator, the role that it stores counts alone then. A workspace of a person needs none of this.
 
 **Before NyxID allows the question,** Guild's own list counts alone, and only a platform administrator creates workspaces for organizations. Guild asks once a minute whether this changed. After the first answer it never goes back to its own list, whatever happens to the permission.
 

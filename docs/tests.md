@@ -53,6 +53,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Escalation contact with a lower role | Someone else takes the place and gets the open questions |
 | Names and addresses | A name of two lines or without anything to see is refused, and so is an address that a browser would run. What is stored from before can be read, and be sent again unchanged |
 | Who appoints admins | An admin manages everyone below, can step down and leave, and cannot make or remove an admin |
+| Whoever leaves | Everyone but the last owner can go, with any role here and in NyxID, also with none there and while NyxID does not answer. What an admin switched off stays off when they come back |
 | Runtime that does no work | Without `work_perform` and `workspace_read`, it is refused the directory and sees only its own agents |
 | Claim that names no agent | A program is refused, also with the identity of a person |
 | Change to a project | Only admins, its lead and the person who created it can make one. An agent that leads it changes the description only. Each is on record |

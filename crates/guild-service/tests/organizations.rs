@@ -10,8 +10,8 @@ use std::{
 use guild_client::{
 	Client, Held,
 	contract::{
-		ask::*, common::*, erasure::*, error::ErrorCode, ids::*, inbox::InboxQuery, lifecycle::Status,
-		operation::StreamQuery, org::*, runtime::*, work::*,
+		ask::*, common::*, erasure::*, error::ErrorCode, ids::*, inbox::*, lifecycle::Status, operation::StreamQuery,
+		org::*, runtime::*, work::*,
 	},
 };
 use mongodb::bson::{Document, doc};
@@ -533,10 +533,181 @@ async fn whoever_leaves_an_open_workspace_stays_out() -> Outcome {
 	let token = InvitationToken { token: link.token };
 	let back = bob.accept_invitation(id, &link.invitation.id, &token, &random()).await?;
 	assert_eq!((back.id, back.active), (first, true));
-	// Who has no role in the organization is not here, so there is nothing to leave.
+	// Eve is not in the organization and never was here, so there is nothing to leave.
+	assert_eq!(code(setup.person("eve").remove_member(id, "eve").await), Some(ErrorCode::NotFound));
+	setup.clean().await
+}
+
+/// Leaving takes a right away and needs none, so nothing that NyxID says about the person can stand in the way.
+#[tokio::test(flavor = "multi_thread")]
+async fn everyone_can_leave_whatever_nyxid_says_about_them() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let (id, ann) = (&setup.workspace.id, setup.person("ann"));
+	let mut people = vec![];
+	for stored in [Role::Viewer, Role::Member, Role::Admin, Role::Owner] {
+		for (said, most) in [
+			(Some("admin"), Some(Role::Owner)),
+			(Some("member"), Some(Role::Member)),
+			(Some("viewer"), Some(Role::Viewer)),
+			(None, None),
+		] {
+			let name = format!("{stored:?}-{}", said.unwrap_or("nobody")).to_lowercase();
+			setup.nyxid.set_role(ORG, &name, Some("admin"));
+			ann.put_member(id, &name, &member(stored)).await?;
+			setup.change(&name, said).await?;
+			people.push((name, most.map(|most| most.min(stored))));
+		}
+	}
+	let mut refused = vec![];
+	for (name, counts) in &people {
+		setup.has_role(name, *counts).await?;
+		let person = setup.person(name);
+		for _ in 0..2 {
+			let answer = person.remove_member(id, name).await;
+			refused.extend(answer.err().map(|error| format!("{name}: {error}")));
+		}
+	}
+	assert!(refused.is_empty(), "{refused:#?}");
+	for (name, _) in &people {
+		assert_eq!(code(setup.person(name).get_workspace(id).await), Some(ErrorCode::NotFound), "{name}");
+	}
+	let all = PageQuery { limit: Some(200), cursor: None };
+	let members = ann.list_members(id, &all).await?.items;
+	let active: Vec<_> = members.iter().filter(|one| one.active).map(|one| &*one.subject).collect();
+	assert_eq!((active, members.len()), (vec!["ann", "bob"], people.len() + 2));
+	// The record names who did it.
+	let audit = ann.list_audit(id, &all).await?.items;
+	let left = audit.iter().filter(|record| record.operation == "removeMember" && record.fields == ["active"]);
+	let mut left: Vec<_> = left.map(|record| (record.outcome, record.subject.clone())).collect();
+	left.sort_by(|one, other| one.1.cmp(&other.1));
+	let mut expected: Vec<_> = people.iter().map(|(name, _)| (AuditOutcome::Allowed, name.clone())).collect();
+	expected.sort_by(|one, other| one.1.cmp(&other.1));
+	assert_eq!(left, expected);
+	setup.clean().await
+}
+
+/// Whatever hangs on the person ends as always, and nobody asks NyxID for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_leaves_while_nyxid_is_silent_leaves_nothing_open() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, ann, bob) = (&setup.workspace.id, setup.person("ann"), setup.person("bob"));
+	setup.nyxid.set_role(ORG, "bob", Some("admin"));
+	ann.put_member(id, "bob", &member(Role::Owner)).await?;
+	let of = async |name: &str| {
+		let members = ann.list_members(id, &PageQuery::default()).await?.items;
+		Outcome::Ok(members.into_iter().find(|one| one.subject == name).ok_or("they are a member")?.id)
+	};
+	let (a, b) = (of("ann").await?, of("bob").await?);
+	let (robot, _, agent) = setup.robot().await?;
+	let helpers = robot.as_agent(&agent.id);
+	let work = ann.create_work_item(id, &task(Some(Assignee::Agent(agent.id.clone()))), &random()).await?.id;
+	let run = helpers.claim_work_item(id, &work, &claim(None), &random()).await?;
+	let his = ann.create_work_item(id, &task(Some(Assignee::Member(b.clone()))), &random()).await?.id;
+	let question =
+		|to: Party| CreateAsk { to, text: "Which way?".into(), choices: vec![], escalate_after_seconds: None };
+	let asked = ann.create_ask(id, &work, &question(Party::Member(b.clone())), &random()).await?;
+	let to_agent = ann.create_ask(id, &his, &question(Party::Agent(agent.id.clone())), &random()).await?;
+	let daily = json!({ "name": "Daily", "source": { "type": "webhook" }, "template": { "title": "T", "goal": "G" } });
+	let trigger = bob.create_trigger(id, &serde_json::from_value(daily)?, &random()).await?.trigger.id;
+	let now = ann.get_workspace(id).await?.revision;
+	let contact = UpdateWorkspace { escalation_contact: Some(b.clone()), ..Default::default() };
+	ann.update_workspace(id, now, &contact, &random()).await?;
+
+	setup.nyxid.silence_organizations(true);
+	setup.change("bob", Some("viewer")).await?;
+	let silent = async || match bob.get_workspace(id).await {
+		Ok(_) => Ok(None),
+		Err(error) => Ok(Some(error.code())),
+	};
+	assert_eq!(until("the old answer is cleared", 10, silent).await?, Some(ErrorCode::IdentityUnavailable));
+	bob.remove_member(id, "bob").await?;
+	// To put someone else out still needs a role that NyxID confirms.
+	assert_eq!(code(ann.remove_member(id, "bob").await), Some(ErrorCode::IdentityUnavailable));
+	setup.nyxid.silence_organizations(false);
+
+	assert_eq!(ann.get_workspace(id).await?.escalation_contact, a, "an owner takes over");
+	assert_eq!(ann.get_agent(id, &agent.id, &Default::default()).await?.state, AgentState::Archived);
+	assert_eq!(ann.get_run(id, &run.run.id).await?.state, RunState::Revoked);
+	for one in [asked, to_agent] {
+		let now = ann.get_ask(id, &one.id).await?;
+		assert_eq!((now.state, now.escalated_from), (AskState::Canceled, None), "she asked it herself");
+	}
+	let off = ann.get_trigger(id, &trigger).await?.switched_off.ok_or("it is off")?;
+	assert_eq!((off.reason, off.by), (OffReason::OriginatorGone, Some(Actor::Member(b))));
+	setup.clean().await
+}
+
+/// Who counts as another owner is the same for whoever leaves and for whoever is removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_owner_makes_someone_else_an_owner_first() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, ann, cat) = (&setup.workspace.id, setup.person("ann"), setup.person("cat"));
+	let stays = async |person: &Client, name: &str| match person.remove_member(id, name).await {
+		Err(guild_client::Error::Refused(refusal)) => {
+			assert_eq!(refusal.problem.code, ErrorCode::InvalidState, "{name}");
+			let says = refusal.problem.detail;
+			assert!(says.contains("Make someone else an owner first"), "{name}: {says}");
+			Outcome::Ok(())
+		}
+		other => Err(format!("{name}: {other:?}").into()),
+	};
+	stays(&ann, "ann").await?;
+	setup.nyxid.set_role(ORG, "cat", Some("admin"));
+	ann.put_member(id, "cat", &member(Role::Owner)).await?;
+	// Cat is an owner here, whatever role she has in the organization now.
+	setup.change("cat", None).await?;
+	setup.has_role("cat", None).await?;
+	ann.remove_member(id, "ann").await?;
+	stays(&cat, "cat").await?;
+	setup.change("cat", Some("viewer")).await?;
+	setup.has_role("cat", Some(Role::Viewer)).await?;
+	stays(&cat, "cat").await?;
+	// An admin of the organization takes over, and then she can go.
+	ann.recover_workspace(id).await?;
+	cat.remove_member(id, "cat").await?;
+	stays(&ann, "ann").await?;
+	setup.clean().await
+}
+
+/// Leaving and coming back is no way around what someone else said.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_admin_switched_off_stays_off_when_its_owner_leaves() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, ann, bob) = (&setup.workspace.id, setup.person("ann"), setup.person("bob"));
+	let (robot, runtime, agent) = setup.robot().await?;
+	let daily = json!({ "name": "Daily", "source": { "type": "webhook" }, "template": { "title": "T", "goal": "G" } });
+	let trigger = bob.create_trigger(id, &serde_json::from_value(daily)?, &random()).await?.trigger.id;
+	let switch_agent = async |who: &Client, enabled| {
+		let now = ann.get_agent(id, &agent.id, &Default::default()).await?.revision;
+		who.update_agent(id, &agent.id, now, &UpdateAgent { enabled }, &random()).await
+	};
+	let switch_trigger = async |who: &Client, enabled| {
+		let now = ann.get_trigger(id, &trigger).await?.revision;
+		who.update_trigger(
+			id,
+			&trigger,
+			now,
+			&serde_json::from_value(json!({ "enabled": enabled })).unwrap(),
+			&random(),
+		)
+		.await
+	};
+	switch_agent(&ann, false).await?;
+	switch_trigger(&ann, false).await?;
 	setup.change("bob", None).await?;
 	setup.has_role("bob", None).await?;
-	assert_eq!(code(bob.remove_member(id, "bob").await), Some(ErrorCode::NotFound));
+	bob.remove_member(id, "bob").await?;
+
+	setup.change("bob", Some("member")).await?;
+	ann.put_member(id, "bob", &member(Role::Member)).await?;
+	let back = robot.put_agent(id, &runtime.id, "helper", &agent_of("bob")).await?;
+	assert_eq!((back.state, back.switched_off.map(|off| off.reason)), (AgentState::Active, Some(OffReason::Admin)));
+	assert_eq!(code(switch_agent(&bob, true).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(switch_trigger(&bob, true).await), Some(ErrorCode::Forbidden));
+	let off = ann.get_trigger(id, &trigger).await?.switched_off.map(|off| off.reason);
+	assert_eq!(off, Some(OffReason::Admin));
+	assert!(switch_agent(&ann, true).await?.enabled);
+	assert!(switch_trigger(&ann, true).await?.enabled);
 	setup.clean().await
 }
 
