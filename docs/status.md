@@ -18,7 +18,7 @@ They run real processes of Guild with MongoDB and Valkey. Stand-ins take the pla
 
 - **The service.** Tests kill replicas, change the primary of MongoDB, and stop and empty Valkey during work. No work and no event is lost or done twice. [What the tests prove](tests.md) has the list.
 - **The web board.** Browser tests go through each page on a computer and a phone.
-- **The runner.** It works in folders of its own, takes messages in the middle of a turn, returns values, answers, reviews and passes questions on. It goes on after a crash, a stop and a lost lease. An [update](runner.md#update-the-runner) from the published runner of draft.8 keeps open work, sessions, settings and the sign-in, and so does the way back. CI tries both for each change.
+- **The runner.** It works in folders of its own, takes messages in the middle of a turn, returns values, answers, reviews and passes questions on. It goes on after a crash, a stop and a lost lease. An [update](runner.md#update-the-runner) from the published runner of draft.9 keeps open work, sessions, settings and the sign-in, and so does the way back. CI tries both for each change.
 - **The example products.** They hand work to each other through two replicas, by push and by stream. Both crash during it, and a person asks for a change and approves.
 - **The proofs** hold for one work item with any order of steps, for one meter with any number of uses, and for one agent or trigger that people switch off and on in any order. That MongoDB puts the steps in one order, that clocks agree and that the service asks at the right moment is tested and not proved. Who may give or take a role is tested too.
 

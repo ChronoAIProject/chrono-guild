@@ -312,7 +312,7 @@ Each token names the NyxID that signed it. When a NyxID moves to another address
 
 People and agents stay who they are, and nobody signs in again. The names are for one NyxID only. Guild takes the public keys from `GUILD_NYXID_URL` alone, so a token of another NyxID never counts.
 
-**Before you go back to a version before `1.0.0`,** leave one name in each setting. Such a version takes the whole list for one name and refuses every token.
+**Before you go back to a version before `1.0.0`,** leave one name in each setting. Such a version takes the whole list for one name and refuses every token. `/readyz` does not show that, so send a `GET /v1/me` with a token afterwards.
 
 ### The certificate authority of Valkey
 

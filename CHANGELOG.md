@@ -8,7 +8,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 This version is of 31 December 2026 and the first final one. Its contract is the one of draft.9, with the same 115 operations, 29 kinds of event, fields and values. From now on, a later version of v1 [only adds to it](spec/versioning.md#what-you-can-rely-on).
 
-**You can go back** to `1.0.0-draft.5`, as from draft.9. The form of what Guild stores has not changed.
+**You can go back** to `1.0.0-draft.5`, as from draft.9. Guild stores two things more. An older version does not look at the first, which is when the list of erasures was last written. The second is how much was used when a person let work go on past a limit on spend. An older version drops it and counts only how often that happened, so it can hold work again that had gone far past the limit, until there is room or somebody raises the limit. If `GUILD_NYXID_ISSUER` or `GUILD_NYXID_AUDIENCE` has several values, [leave one in each](docs/deployment.md#the-name-of-nyxid-in-its-tokens) before you go back, because an older version takes them for one long name.
 
 **What you must change**
 
@@ -16,6 +16,15 @@ This version is of 31 December 2026 and the first final one. Its contract is the
 - **If you come from an older draft.** Change the tag, and do what this page says for each draft in between
 - **If you stay on a draft for now.** Guild serves draft.4 to draft.9 [until 28 February 2027](spec/versioning.md#which-drafts-are-served)
 - **If you run Guild.** It needs [NyxID 0.81.0 or later](docs/deployment.md#what-must-exist-first)
+
+**What acts differently**
+
+- **`continue` always gives one more full allowance** when a [limit on spend](spec/coordination.md#limits) stopped the work, even if the work had gone far past the limit. For a limit on a period, this lasts one period
+
+**New for those who run Guild**
+
+- **You can see how old the list of erasures is.** `guild_erasure_list_age_seconds` says how long ago `guild erasures export` last wrote the whole list, and the alert `GuildErasureListIsOld` comes after 26 hours. [Restore a backup](docs/operations.md#restore-a-backup) says what the list is for
+- **Your NyxID can move to another address.** `GUILD_NYXID_ISSUER` takes [every name](docs/deployment.md#the-name-of-nyxid-in-its-tokens) that this one NyxID has in its tokens, and people and agents stay who they are. `issuer` in the settings of `guild-runner` [can be a list too](docs/runner.md#if-nyxid-has-two-names)
 
 ## 1.0.0-draft.9
 
