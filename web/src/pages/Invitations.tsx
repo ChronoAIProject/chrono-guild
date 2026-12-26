@@ -136,7 +136,7 @@ export function Invitations({ id, role, members }: { id: string; role: Role; mem
 			return client.invalidateQueries({ queryKey: invitationsQuery(id).queryKey })
 		},
 	})
-	const full = create.error instanceof ApiError && create.error.code === 'invalid_state'
+	const full = create.error instanceof ApiError && create.error.code === 'limit_reached'
 	const choices: Role[] = role === 'owner' ? ['admin', 'member', 'viewer'] : ['member', 'viewer']
 	const submit = (event: SubmitEvent) => {
 		event.preventDefault()

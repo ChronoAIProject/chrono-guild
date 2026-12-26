@@ -188,7 +188,7 @@ A report is never refused because of a limit. A finished result that goes over a
 
 The deployment also limits how many active workspaces an owner has and how many active private runtimes a person has. One more gets `409 limit_reached` with `workspaces_per_owner` or `runtimes_per_person`. The same is true for making one active again. Archive another first, then send the request with a new key.
 
-A workspace has room for so many agents, members, departments and projects. One more gets `409 limit_reached` with `agents_per_workspace`, `members_per_workspace`, `departments_per_workspace` or `projects_per_workspace`, and nothing is stored.
+A workspace has room for so many agents, members, departments and projects. One more gets `409 limit_reached` with `agents_per_workspace`, `members_per_workspace`, `departments_per_workspace` or `projects_per_workspace`, and nothing is stored. For open invitation links it is `invitations_per_workspace`. There can be 50, in every deployment. Revoke one, or wait until one is used or ends.
 
 - **What counts is what is in use.** A paused agent counts. An archived agent, department or project does not, and neither does a member who was removed. Their records stay, because the history names them. If they counted, a workspace that is full once could never add anything again.
 - **To come back needs room**, as a new one does.

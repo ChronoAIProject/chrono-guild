@@ -16,6 +16,16 @@ async function invite(maker: Person, workspace: string, role: string): Promise<s
 const token = (link: string) => link.slice(link.lastIndexOf('.') + 1)
 const gone = (page: Page) => page.getByRole('heading', { name: 'This link doesn’t work any more' })
 
+test('someone with 50 open links reads that one has to go first', async ({ page }) => {
+	const ada = new Person('Ada')
+	const id = await ada.owns('Garden')
+	await Promise.all(Array.from({ length: 50 }, () => invite(ada, id, 'viewer')))
+	await page.goto(`/w/${id}`)
+	await ada.signIn(page)
+	await page.getByRole('button', { name: 'Make a link' }).click()
+	await expect(page.getByRole('alert')).toContainText('No more links are possible right now.')
+})
+
 test('an owner makes a link, and someone new joins with it', async ({ page, browser }) => {
 	const [ada, ben] = [new Person('Ada'), new Person('Ben')]
 	const id = await ada.owns('Garden')

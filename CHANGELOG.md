@@ -38,6 +38,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 - **The `outbox` of the Rust client writes one entry at a time.** Before, `keep` could fail if Guild refused the call of another run at the same moment. `guild-runner` then did finished work again
 - **The audit record of `clearIdentity` says what was cleared**, in `target`. It was empty
 - **The conformance kit calls every operation.** It now also checks what a platform administrator and a service that reports spend can do. If you run it against your own Guild, name them with `--administrator` and `--spend-reporter`, or give an empty text to [skip those checks](docs/kit.md#run-the-checks)
+- **The 51st open invitation link gets `limit_reached`** with `invitations_per_workspace` in `limit`, like one member too many. It got `invalid_state`. An archived workspace still answers `invalid_state`
 - **A refused `review` of a work item without a department names the right field**, `/review/type`. It named one that does not exist
 - **`run.progressed` is kept for at least 30 days and no longer for a year.** Every other event still is. If you need to know later how a run went on, store it when it arrives. [Deleted events](spec/delivery.md#deleted-events) has the rule
 - **All drafts are served until 28 February 2027.** Before, draft.4 had 31 January, and the later ones had no day. A client changes the tag that it depends on, and does what an entry says under "What you must change"

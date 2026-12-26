@@ -5,7 +5,9 @@ mod support;
 use futures_util::future::join_all;
 use guild_client::{
 	Client, Error,
-	contract::{common::*, error::ErrorCode, event::*, ids::*, inbox::*, operation::EventQuery, org::*},
+	contract::{
+		ask::StopReason, common::*, error::ErrorCode, event::*, ids::*, inbox::*, operation::EventQuery, org::*,
+	},
 };
 use mongodb::bson::{Document, doc};
 use support::*;
@@ -279,8 +281,11 @@ async fn only_one_of_many_gets_in_and_links_are_few() -> Outcome {
 	// Requests at the same moment do not get past the limit either.
 	let last = join_all((0..4).map(|_| setup.link(&setup.alice, Role::Viewer))).await;
 	assert_eq!(last.iter().filter(|outcome| outcome.is_ok()).count(), 1);
-	let refused = last.into_iter().filter(Result::is_err);
-	assert!(refused.into_iter().all(|outcome| code(outcome) == Some(ErrorCode::InvalidState)));
+	for refused in last.into_iter().filter_map(Result::err) {
+		let Error::Refused(refusal) = refused else { return Err(refused.into()) };
+		let told = (refusal.problem.code, refusal.problem.limit);
+		assert_eq!(told, (ErrorCode::LimitReached, Some(StopReason::InvitationsPerWorkspace)));
+	}
 	setup.guild.clean().await
 }
 

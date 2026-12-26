@@ -483,11 +483,11 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"Make an invitation link",
 	)
-	.notes("The link works once, for 7 days. No link gives `owner`, and only an owner's link gives `admin`. A workspace can have 50 open links. A repeat with the same key gets a new `token`, and the earlier one stops working.")
+	.notes("The link works once, for 7 days. No link gives `owner`, and only an owner's link gives `admin`. A workspace can have 50 open links, and one more gets `limit_reached` with `invitations_per_workspace`. A repeat with the same key gets a new `token`, and the earlier one stops working.")
 	.person()
 	.body(of::<CreateInvitation>)
 	.created(of::<NewInvitation>)
-	.errors(&[E::InvalidState]),
+	.errors(&[E::InvalidState, E::LimitReached]),
 	op(
 		"revokeInvitation",
 		Delete,

@@ -1450,7 +1450,7 @@
           "Workspaces"
         ],
         "summary": "Make an invitation link",
-        "description": "The link works once, for 7 days. No link gives `owner`, and only an owner's link gives `admin`. A workspace can have 50 open links. A repeat with the same key gets a new `token`, and the earlier one stops working. Workspace admins and above. Must be signed in as a person.",
+        "description": "The link works once, for 7 days. No link gives `owner`, and only an owner's link gives `admin`. A workspace can have 50 open links, and one more gets `limit_reached` with `invitations_per_workspace`. A repeat with the same key gets a new `token`, and the earlier one stops working. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -1502,7 +1502,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -11277,6 +11277,11 @@
             "type": "string",
             "const": "projects_per_workspace",
             "description": "The same for projects."
+          },
+          {
+            "type": "string",
+            "const": "invitations_per_workspace",
+            "description": "The workspace has 50 open invitation links. It refuses the next one until one is used, revoked or over,\nand stops no work."
           },
           {
             "type": "string",

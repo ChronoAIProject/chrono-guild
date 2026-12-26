@@ -52,6 +52,9 @@ pub enum StopReason {
 	DepartmentsPerWorkspace,
 	/// The same for projects.
 	ProjectsPerWorkspace,
+	/// The workspace has 50 open invitation links. It refuses the next one until one is used, revoked or over,
+	/// and stops no work.
+	InvitationsPerWorkspace,
 	/// The workspace started as many runs in 24 hours as the deployment allows any workspace. Nobody in the
 	/// workspace can raise it.
 	RunsPerDay,

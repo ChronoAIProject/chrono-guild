@@ -11,6 +11,7 @@ use crate::{
 	store::{Doc, Query},
 	teams::frozen,
 	vault::{random, sha256},
+	work::at_limit,
 };
 
 const LIVES_SECONDS: i64 = 7 * 86_400;
@@ -82,7 +83,7 @@ pub async fn create_invitation(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	frozen(cx.workspace().workspace.state, None, "workspace")?;
 	if open_links(cx, "workspace", cx.workspace_id().as_str()).await?.len() >= MOST_OPEN {
 		let why = format!("The workspace has {MOST_OPEN} open invitation links. Revoke one first.");
-		return Err(refuse(ErrorCode::InvalidState, why));
+		return Err(Fault::Refused(at_limit(&why, StopReason::InvitationsPerWorkspace)));
 	}
 	let invitation = Invitation {
 		id: cx.id(),
