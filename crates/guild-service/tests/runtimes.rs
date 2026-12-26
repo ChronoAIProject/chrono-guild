@@ -378,6 +378,74 @@ async fn a_runtime_keeps_its_agents_when_its_sign_in_and_delivery_change() -> Ou
 	guild.clean().await
 }
 
+/// A push that nobody accepted waits while the runtime reads the same events from a stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_acknowledged_on_a_stream_is_not_pushed_again() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let receiver = Receiver::start().await?;
+	receiver.accepts.store(false, Relaxed);
+	let office = Office::open(&guild, &receiver, 1, 9).await?;
+	let (id, runtime, alice) = (&office.workspace.id, &office.runtime_id, &office.person);
+	office.assign(0).await?;
+	until("a push is refused", LONG, async || Ok((!receiver.arrivals().is_empty()).then_some(()))).await?;
+	office.assign(0).await?;
+	let to = |delivery| UpdateRuntime { delivery: Some(delivery), ..Default::default() };
+	let old = alice.get_runtime(runtime).await?;
+	let old = alice.update_runtime(runtime, old.revision, &to(Delivery::Stream), &random()).await?.runtime;
+	let stream = office.runtime.stream_runtime_events(runtime).await?;
+	let newest = guild.all("workspaces").await?[0]["sequence"].as_u64().and_then(Sequence::new);
+	let position = Acknowledge {
+		stream_id: stream.stream_id().ok_or("a stream has an id")?.clone(),
+		workspace_id: id.clone(),
+		through: newest.ok_or("a workspace has events")?,
+	};
+	office.runtime.acknowledge_events(runtime, &position).await?;
+
+	let second = Receiver::start().await?;
+	let push = Delivery::Push { url: second.url.clone(), max_batch: None };
+	let changed = alice.update_runtime(runtime, old.revision, &to(push), &random()).await?;
+	let secret = changed.signing_secret.ok_or("a new push needs a secret")?.secret;
+	office.assign(0).await?;
+	let before = position.through.get();
+	let pushed = until("the new event is pushed", LONG, async || {
+		let pushed = delivered(&second.attempts(&secret)?);
+		Ok(pushed.iter().any(|(sequence, _)| *sequence > before).then_some(pushed))
+	})
+	.await?;
+	let again = pushed.iter().filter(|(sequence, _)| *sequence <= before).count();
+	assert_eq!(again, 0, "events that were acknowledged before, of {}", pushed.len());
+	guild.clean().await
+}
+
+/// The old address answers after the runtime has gone on with a stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_to_a_push_takes_no_acknowledgement_back() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let receiver = Receiver::start().await?;
+	let office = Office::open(&guild, &receiver, 1, 9).await?;
+	settled(&guild, &office).await?;
+	receiver.late_ms.store(4_000, Relaxed);
+	let before = receiver.arrivals().len();
+	office.assign(0).await?;
+	until("a push arrives", LONG, async || Ok((receiver.arrivals().len() > before).then_some(()))).await?;
+	office.assign(0).await?;
+	let (id, runtime, alice) = (&office.workspace.id, &office.runtime_id, &office.person);
+	let to = UpdateRuntime { delivery: Some(Delivery::Stream), ..Default::default() };
+	alice.update_runtime(runtime, alice.get_runtime(runtime).await?.revision, &to, &random()).await?;
+	let stream = office.runtime.stream_runtime_events(runtime).await?;
+	let newest = guild.all("workspaces").await?[0]["sequence"].as_u64().and_then(Sequence::new);
+	let position = Acknowledge {
+		stream_id: stream.stream_id().ok_or("a stream has an id")?.clone(),
+		workspace_id: id.clone(),
+		through: newest.ok_or("a workspace has events")?,
+	};
+	assert_eq!(office.runtime.acknowledge_events(runtime, &position).await?.acknowledged, position.through);
+	tokio::time::sleep(Duration::from_secs(6)).await;
+	let stored = guild.all("connections").await?[0]["connection"]["acknowledged"].take();
+	assert_eq!(stored, serde_json::to_value(position.through)?);
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_owner_finds_out_where_a_runtime_is_still_connected() -> Outcome {
 	let guild = Guild::start(1).await?;

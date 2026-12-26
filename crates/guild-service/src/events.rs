@@ -494,6 +494,8 @@ pub async fn acknowledge_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let through = cx.position("/through", wanted.through, workspace.map_or(0, |d| d.sequence))?;
 	if through > doc.connection.acknowledged {
 		doc.connection.acknowledged = through;
+		// A push from before a change of delivery began at the old position.
+		doc.batch = None;
 		doc.connection.last_acknowledged_at = Some(cx.time());
 		doc.connection.last_seen_at = Some(cx.time());
 		doc.closing = doc.closing.filter(|last| *last > through);
