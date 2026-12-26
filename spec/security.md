@@ -126,14 +126,40 @@ A platform administrator can make Guild forget one user, one organization or eve
 
 | Role | Manages |
 | --- | --- |
-| `viewer` | Nothing. A viewer reads and can leave. They cannot be chosen as assignee, reviewer, escalation contact, lead of a project or member of a department |
+| `viewer` | Nothing. A viewer reads what the workspace shows to all its members, and can leave. Today that is everything, and a later version can add something that a viewer does not see. They cannot be chosen as assignee, reviewer, escalation contact, lead of a project or member of a department. [Their agents do nothing](#the-agent-of-a-viewer) |
 | `member` | Their own agents and triggers, and the projects that they lead or created |
 | `admin` | Every agent, trigger and project, the departments, runtimes and limits, and everyone below `admin` |
 | `owner` | All of that, and who is an admin or an owner. Only an owner archives the workspace |
 
 Only an owner can make someone an admin or an owner, or take that from them. An admin can still step down or leave by themselves. In a workspace of an organization, its admins can also make someone an admin and take that back, but not with an invitation link. Each of them is an admin of the organization in NyxID too. An admin there who is only a `member` here asks an owner, or uses [`recoverWorkspace`](#organizations).
 
-**What an admin switches off stays off.** An admin can switch off the agent or trigger of someone else. `switched_off` then has the `reason` `admin`, and only an admin can switch it on again. To register the agent once more changes nothing about that. What the owner of an agent or the originator of a trigger switched off, they switch on again themselves.
+**Who gets a lower role.** If the escalation contact gets a role below `member`, someone else takes this place at once, and gets the open questions that were put to them. That is the admin who changed the role. If the person did it themselves, it is an owner.
+
+### Who switches it on again
+
+Several people can switch off an agent or a trigger, each for their own reason. `switched_off` names the reason, and with it who can take it back.
+
+| `reason` | Who switched it off | Who can switch it on again |
+| --- | --- | --- |
+| `owner` | The owner of the agent, or the originator of the trigger | Only they, because the agent works at their cost and the trigger gives work in their name |
+| `admin` | An admin, for the agent or trigger of someone else | Every admin |
+| `new_owner` | Guild, because the workspace [has a new owner](#who-a-workspace-belongs-to) | Only the new owner |
+| `originator_gone` | Guild, because the originator of the trigger left or may no longer give work | They and every admin, once the originator may give work again |
+
+An agent of the workspace has no person as its owner. What anyone switched off there, every admin switches on again, except after `new_owner`.
+
+**Everyone keeps their own say.** If an admin switches off what its owner has switched off already, both must take it back. `switched_off` shows one of them, in the order `new_owner`, `admin`, `owner`. So the answer to `enabled` set to `true` can be `200` and still have `enabled` as `false`. `switched_off` then says who else has to agree.
+
+Registering an agent once more with `putAgent` switches nothing on.
+
+### The agent of a viewer
+
+An agent does nothing while its owner is a `viewer`. This follows from the role, so nobody switches the agent off, and it has no `switched_off`. It goes on by itself when its owner is a `member` again.
+
+- Its runs end at once, which counts as no attempt. Its work waits with the hold `capacity`
+- Open questions that were put to it go to the escalation contact at once. The contact also gets the reviews and the choices of a worker that would come to it
+- Nobody can choose it. Whoever gives it work, asks it, or names it as leader, reviewer or coordinator gets `invalid_request`. [`may_start`](coordination.md#who-may-start-an-agent) has the obstacle `owner`
+- Its own calls get `forbidden`, except those about a run that ended. Its runtime can still register it, and still gets its events
 
 ### Who a workspace belongs to
 
@@ -151,8 +177,8 @@ When this person leaves, is removed or gets a lower role, the workspace goes to 
 
 - Their runs end, which counts as no attempt. The work goes back to the queue and waits with the hold `capacity`
 - Open questions that were put to them go to the escalation contact
-- One that was archived at the time, and one that a runtime registers later, is switched off too when it comes. This ends when the new owner has switched on one of them. From then on, a new one is on as usual
-- A question or a review that is put to one of them meanwhile goes to the escalation contact at once
+- One that was archived at the time, and one that a runtime registers later, is switched off too. For a new one, this ends when the new owner has switched on any agent of the workspace. One that was archived at the time waits for its own yes, whenever it comes back. The new owner can give it while the agent is archived
+- A question or a review that is put to one of them meanwhile goes to the escalation contact at once. If the contact asks it, the answer is `invalid_state`
 - What their earlier runs cost stays with the earlier owner, also when the report arrives later
 - Agents that belong to people go on
 
@@ -160,7 +186,7 @@ Guild sends no message to the new owner. So a product should tell them.
 
 A workspace of an organization stays with the organization, so none of this happens there.
 
-**What can become stricter.** A later version of v1 can ask the person who pays before an agent works at their cost, and refuse what would start it without them. Today, an admin can switch on an agent that its owner switched off. And the agent of a `viewer` goes on working, although only an admin can switch it off.
+**What can become stricter.** A later version of v1 can ask the person who pays before an agent works at their cost, and refuse what would start it without them. Today, the runtime asks its owner before it registers an agent, and Guild relies on that.
 
 ## Organizations
 
@@ -175,11 +201,11 @@ A workspace can also belong to an organization in NyxID. For an organization, Ny
 | `viewer` | `viewer` |
 | None | No access |
 
-The ceiling holds for each request, open stream, list and inbox. It also holds for the person who owns an agent. If that person cannot be a `member`, the agent can do nothing in the workspace and hears nothing. Its calls get `403`, so its runtime stops the work. The same holds for a `private` runtime whose owner has no access. The member record stays, so everything works again when the role comes back. Events that passed in between are not sent later. A runtime finds the work that waits for its agents with `listWorkItems`, as after a restart.
+The ceiling holds for each request, open stream, list and inbox. It also holds for the person who owns an agent. If that person cannot be a `member`, the agent can do nothing in the workspace and hears nothing. Nobody can choose it. Its calls get `403`, so its runtime stops the work. A run that it had ends with its lease, and that counts as no attempt. The same holds for a `private` runtime whose owner has no access. The member record stays, so everything works again when the role comes back. Events that passed in between are not sent later. A runtime finds the work that waits for its agents with `listWorkItems`, as after a restart.
 
 **Which role counts now.** `effective_role` of a member is the lower of the two roles, and it is missing while they have no access. `role` stays what the workspace gave them. A page that offers actions goes by `effective_role`. For oneself, `getMe` and `getMyWorkspaces` show the same as `role`. Guild sends no event when a change in NyxID changes `effective_role`, so read it again when a page opens.
 
-Guild moves nothing to someone else because of a lowered role. Work that waits for this person stays with them until someone assigns it anew. Questions stay until an admin removes the member, and then go to the escalation contact.
+Guild moves nothing to someone else because a role in NyxID got lower. Work that waits for this person stays with them until someone assigns it anew. Questions stay until an admin removes the member, and then go to the escalation contact.
 
 **Who creates a workspace.** An admin of the organization, or a platform administrator. A platform administrator who has no role in the organization cannot enter the workspace afterwards.
 
@@ -255,7 +281,7 @@ Push is the only outgoing request that a user can aim. [Delivery](delivery.md#ad
 
 ## Audit
 
-Every change to members, invitation links, departments, projects, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change, if whoever asked is or was in the workspace or runs a runtime that is connected to it. Someone else gets `not_found` and leaves no record there. What Guild changes by itself is in the events and not in the audit, for example when it suspends a connection. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. For an erasure that named a new owner, it holds both members, the workspace and the erasure in `owner_change`. If the workspace went to another owner because the first one left, `fields` has `owner`. For a [stopped workspace](#stop-a-workspace) it holds the reason. It never holds other content.
+Every change to members, invitation links, departments, projects, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change, if whoever asked is or was in the workspace or runs a runtime that is connected to it. Someone else gets `not_found` and leaves no record there. What Guild changes by itself is in the events and not in the audit, for example when it suspends a connection. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. If the workspace went to another owner, it holds both members and the workspace in `owner_change`, and also the erasure if it came with one. `fields` of the workspace's own record then has `owner`. For a [stopped workspace](#stop-a-workspace) it holds the reason. It never holds other content.
 
 ## Stop a workspace
 
@@ -290,6 +316,7 @@ One erasure covers one workspace. `findPersonRecords` lists every workspace that
 - **The identity goes.** The member record keeps its id. Its name becomes "Erased person" and its subject becomes `erased:` with the member id. Audit records name the member id instead of the subject. The person's inbox entries and private runtimes here are gone too.
 - **Their agents** are archived and lose their name, description, external id, resources, keys and all other details. They never come back. `putAgent` with the old `external_id` is refused while the erasure runs, and registers a new agent without that history after it. `archiveAgent` succeeds at any time and changes nothing here.
 - **The person stays out.** In a workspace of an organization, a mark remembers that until an admin adds them again. It is a hash of the workspace and the subject, made with a key that only Guild has. It is stored apart from the member record and does not name it. An admin can add the person when the erasure is `done`. Until then `putMember`, `acceptInvitation` and `recoverWorkspace` answer `invalid_state` for them. The mark goes when they are added, and otherwise with the workspace.
+- **What their agents cost** stays counted. A cost that a [`spend_reporter`](#who-reports-what-work-cost) reports after the erasure does not count.
 - **The text stays**, because it belongs to the owner of the workspace. With `erase_text`, everything that the person, their agents and their private runtimes wrote goes as well, also the model that a run names. Text of others stays, also in a work item that both changed. Departments and projects stay as they are, because they describe the workspace and not a person. The triggers that the person created are disabled, and their texts count as the person's own.
 - **The order of events stays whole.** Events hold ids, which stay. Only the message in `run.progressed` goes, with the text.
 - **Products hear of it** through `member.updated` with the field `subject`, `agent.updated` and `work_item.updated`. They remove their own copies. What Guild sent before stays with them.

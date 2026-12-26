@@ -8,7 +8,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 The final version, `1.0.0`, gets the contents of this draft. It has 115 operations, one more than draft.8.
 
-**You can go back** to `1.0.0-draft.5`, as from draft.8. The form of what Guild stores has not changed. An older version does not know who switched an agent or a trigger off, or who created a project, and drops that from what it changes. After you are on this version again, the owner can switch on such an agent, and only admins and the lead can change such a project.
+**You can go back** to `1.0.0-draft.5`, as from draft.8. The form of what Guild stores has not changed. An older version does not know who switched an agent or a trigger off, or who created a project, and drops that from what it changes. After you are on this version again, the owner and every admin can switch on such an agent, and only admins and the lead can change such a project. An older version also lets the agents of a `viewer` work.
 
 **What you must change**
 
@@ -24,15 +24,18 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 - **If a connection has neither `work_perform` nor `workspace_read`.** It reads the workspace and its own agents. For the lists of members, departments, projects and all agents, and for `getTeam`, `getDepartment` and `getProject`, give it one of these scopes
 - **If your product lets people leave or removes them.** When the person goes whom the workspace belongs to, it [goes to another owner](spec/security.md#who-a-workspace-belongs-to). If there are several, name one in the new `new_owner` of `removeMember`, and of `putMember` when it takes the role `owner` away. The workspace's own agents are then off until the new owner switches them on
 - **If your runtime brings agents that belong to the workspace.** When the workspace gets a new owner, their runs end at once, and they are switched off until this owner agrees. So is an agent that you register after that. You hear of it with [`agent.updated` and `work_item.moved`](spec/workers.md#when-the-owner-leaves)
-- **If your product shows a switch for agents or triggers.** Look at the new [`switched_off`](spec/security.md#who-manages-a-workspace), which says who can switch it on again. What an admin switched off for someone else waits for an admin
+- **If your product shows a switch for agents or triggers.** Whoever switched one off [has to switch it on again](spec/security.md#who-switches-it-on-again). The new `switched_off` says who that is. What the owner of an agent switched off waits for this owner, because they pay for it, and what an admin switched off for someone else waits for an admin. If both did it, the first `enabled` set to `true` gets `200` with `enabled` still `false`, so show what the answer says
+- **If people can become a `viewer` in your product.** Then [their agents do nothing](spec/security.md#the-agent-of-a-viewer) until they are a `member` again. Runs end without an attempt, the work waits, and whoever chooses such an agent gets `invalid_request`. `may_start` has the new obstacle `owner` for it. A run that such an agent has while you update goes on to its end
+- **If you make a title or a name from a longer text.** Take the first line of it. `name`, `title`, `display_name` and each label are now [one line with something to see in it](spec/http.md#formats), and everything else gets `invalid_request`. What is stored already stays as it is, and you can send it again unchanged. In Rust, `common::name_problem` says what is wrong with a name
+- **If you pause for a sign-in or an approval.** `url` must begin with `https://`, or with `http://` for `localhost`, `127.0.0.1` and `[::1]`. The addresses of artifacts, resources and skills can have any scheme except `javascript`, `data`, `vbscript` and `blob`
 - **If you read a runtime that is not yours.** `owner_subject` and `principal` can be missing there from 28 February 2027 on, which puts less in an answer that everyone can read. The owner and the runtime itself always get them. In Rust, both are an `Option`
-- **If you read the audit log.** `erasure_id` in `owner_change` can be missing in a later version, because an owner can also leave. Today it is always there. In Rust it is an `Option`
+- **If you read the audit log.** `owner_change` is also there when an owner leaves or steps down and the workspace goes to someone else. It then has no `erasure_id`. In Rust, `erasure_id` is an `Option`
 - **If you write out these types in Rust.** `PutMember` has the new field `new_owner`, and `PutMember::new` fills it. `Agent`, `Trigger`, `Project`, `MyWorkspaces` and `FoundWorkspaces` have a new field each
 - **If you read erasures.** `member_id` of an `Erasure` can be missing in a later version, for a workspace that is erased without a person. Today it is always there. In Rust it is an `Option`
 
 **New**
 
-- **`closed` in the work item of an event** is `true` when the work is over. With `closed_at` of a work item, a program knows the end of work without a list of states. [What is finished](spec/coordination.md#what-is-finished) has the rule. An event from before this draft never has `closed`
+- **`closed` in the work item of an event** is `true` when the work is over. With `closed_at` of a work item, a program knows the end of work without a list of states. [What is finished](spec/coordination.md#what-is-finished) has the rule
 - **A runtime can learn why its stream closed.** `conflict.status` of `confirmStream` and `acknowledgeEvents` is `replaced` when a newer stream of the runtime is open, and `closed` when none is. [Two processes of one runtime](spec/delivery.md#two-processes-of-one-runtime) says what to do
 - **`deleteTrigger`** removes a trigger for good, for its originator and admins. The work that it created stays. `trigger.updated` then has `deleted` set to `true`. Before, a workspace with 200 triggers could never get another one
 - **`recipient` of a message**, also in `guidance.sent` and `guidance.taken`, says who it is put to. Today it names the same agent as `to`. A later version can name a person there, and `to` is then missing. So [look at `recipient` first](spec/workers.md#messages-while-working)
@@ -52,12 +55,16 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 - **A program that forgot `Acting-As`** reads in the `detail` of the refusal what to do. The `code` is the same as before
 - **Changes to projects are in the audit log**
 - **A refusal leaves out a long value.** `detail` and `errors` name the field and the rule as before
+- **An escalation contact who gets a role below `member` is replaced**, by the admin who did it or else by an owner. Open questions that were put to them go along
+- **Whoever lowered their own role** and repeats the same `putMember` gets the same answer again
+- **A run that ends with its lease** is no attempt if NyxID says that the agent's owner may not work in the organization any more
+- **The audit log names `deleted` for a trigger** only if the request removed it
 - **A work item has room for 10,000 comments and 1,000 artifacts.** One more gets `limit_reached` with `comments_per_work_item` or `artifacts_per_work_item`
 
 **Clearer rules**
 
 - `organization_access` is always there for a workspace of an organization
-- `viewer` reads what the workspace shows to all its members. Today that is everything, and a later version can add something that a viewer does not see
+- `viewer` reads what the workspace shows to all its members. Today that is everything, and a later version can add something that a viewer does not see. The scope `workspace_read` reads the same
 - A runtime sees the work that it created itself, and gets its events
 - The lists of members, departments, projects and agents include whoever left and what is archived
 - [Which key to send with the next try](spec/http.md#repeat-a-request-safely). It is the same one also after `idempotency_in_flight`, after `401`, and after a refusal because the workspace is stopped
@@ -72,6 +79,9 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 - Every operation in a workspace names `limit_reached` if someone new can call it, because a first request makes them a member and the workspace can be full
 - An ask to an agent does not count in `max_concurrent_runs`
 - An owner can create only one workspace with the same `key_prefix`
+- Guild keeps [the log of a run](spec/workers.md#run-log) for at least one year after the run ended. Work items, runs, results, comments and messages stay as long as their workspace. An erasure can remove any of them earlier
+- A cost that a `spend_reporter` reports after [an erasure](spec/security.md#erase-a-person) does not count
+- Whoever gets a workspace because its owner left can have more than `workspaces_per_owner`
 - After an agent or a workspace changed its owner, the `payer` of a run that began before is [still the one from before](spec/security.md#who-reports-what-work-cost)
 - `open_asks` in `limit` also stands for questions to the coordinator
 - The [table of the steps](spec/reference/state-machine.md) names the agent that holds the parent

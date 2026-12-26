@@ -280,15 +280,42 @@ impl<'de> Deserialize<'de> for Actor {
 	}
 }
 
+/// What is wrong with a name, a title or a label. Guild refuses a new one with such a problem. None if it is fine.
+///
+/// It is one line, and has at least one character that people can see.
+pub fn name_problem(name: &str) -> Option<&'static str> {
+	if name.contains(breaks_a_line) {
+		return Some("must be one line without control characters");
+	}
+	name.chars().all(is_invisible).then_some("must have a character that people can see")
+}
+
+/// Whether a name must not have this character. A program that makes a name from a longer text can cut it there.
+pub fn breaks_a_line(c: char) -> bool {
+	c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// Blanks, and all that Unicode calls "default ignorable".
+fn is_invisible(c: char) -> bool {
+	c.is_whitespace()
+		|| matches!(c,
+			'\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+			| '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+			| '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+			| '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+			| '\u{e0000}'..='\u{e0fff}')
+}
+
 /// Something outside Guild, by reference. Guild never fetches it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ResourceRef {
 	/// What the reference is, for example `git_repository`, `document` or `url`.
 	#[schemars(regex(pattern = r"^[a-z][a-z0-9_.-]{0,63}$"))]
 	pub kind: String,
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 200))]
 	pub name: String,
-	/// Must not contain credentials.
+	/// Must not contain credentials, and its scheme must not be `javascript`, `data`, `vbscript` or `blob`.
 	#[schemars(length(min = 1, max = 2048), extend("format" = "uri"))]
 	pub uri: String,
 	/// A branch, tag, commit or version inside the resource.
@@ -301,9 +328,10 @@ pub struct ResourceRef {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewArtifact {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 200))]
 	pub name: String,
-	/// Must not contain credentials.
+	/// Must not contain credentials, and its scheme must not be `javascript`, `data`, `vbscript` or `blob`.
 	#[schemars(length(min = 1, max = 2048), extend("format" = "uri"))]
 	pub uri: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -520,13 +548,15 @@ pub struct PageQuery {
 	pub cursor: Option<String>,
 }
 
-/// Why an agent or a trigger is switched off, and so who can switch it on again.
+/// Why an agent or a trigger is switched off, and so who can switch it on again. There can be more than one reason,
+/// and then this is the one to take back first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OffReason {
-	/// The owner of the agent did it, or the originator of the trigger. They and every admin can switch it on.
+	/// The owner of the agent did it, or the originator of the trigger. Only they can switch it on. An agent of the
+	/// workspace has no such person, so every admin can.
 	Owner,
-	/// An admin did it, for an agent or a trigger that is not theirs. Only an admin can switch it on.
+	/// An admin did it, for an agent or a trigger that is not theirs. Every admin can switch it on, and nobody else.
 	Admin,
 	/// The agent belongs to the workspace, and the workspace went to a new owner. Only this owner can switch it
 	/// on, because they pay for it from then on.

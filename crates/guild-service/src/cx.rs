@@ -484,6 +484,11 @@ impl<'a> Cx<'a> {
 			self.acting(&agent.agent).await?;
 			return Err(refuse(ErrorCode::Forbidden, "The agent is archived. `putAgent` makes it active again."));
 		}
+		// The same with the runs of an agent whose owner got a lower role.
+		if self.call().operation.access != Access::Holder && !self.idle(&[&agent.agent]).await?.is_empty() {
+			self.acting(&agent.agent).await?;
+			return Err(refuse(ErrorCode::Forbidden, "The agent's owner may not work here, by their role."));
+		}
 		if !connection.scopes.contains(&Scope::WorkPerform) {
 			return Err(refuse(ErrorCode::Forbidden, "The connection has no `work_perform` scope."));
 		}
@@ -645,6 +650,48 @@ impl<'a> Cx<'a> {
 		Ok(self.standing(owner, owner_of(runtime)?)?.is_none_or(|held| highest(held).is_some()))
 	}
 
+	/// The people whose agents these are, with the role that Guild stores.
+	async fn owners_of(
+		&mut self,
+		workspace: &WorkspaceId,
+		agents: impl IntoIterator<Item = &Agent>,
+	) -> Result<BTreeMap<MemberId, Member>, Fault> {
+		let owners = agents.into_iter().filter_map(|agent| match &agent.owner {
+			AgentOwner::Member(id) => Some(id.as_str()),
+			AgentOwner::Workspace => None,
+		});
+		let owners: BTreeSet<&str> = owners.collect();
+		let query = match owners.first() {
+			None => return Ok(BTreeMap::new()),
+			Some(one) if owners.len() == 1 => Query::default().is("id", *one),
+			Some(_) => Query::default().one_of("id", owners),
+		};
+		let found: Vec<MemberDoc> = self.tx.find(query).await?;
+		let here = found.into_iter().filter(|doc| doc.workspace_id == *workspace);
+		Ok(here.map(|doc| (doc.member.id.clone(), doc.member)).collect())
+	}
+
+	/// Those of these agents that do nothing for now, because their owner may not work here. This goes by the role
+	/// that Guild stores and asks NyxID nothing.
+	pub async fn idle(&mut self, agents: &[&Agent]) -> Result<BTreeSet<AgentId>, Fault> {
+		let owners = self.owners_of(&self.workspace_id(), agents.iter().copied()).await?;
+		let idle = agents.iter().filter(|agent| match &agent.owner {
+			AgentOwner::Member(id) => !owners.get(id).is_some_and(|m| m.active && m.role >= Role::Member),
+			AgentOwner::Workspace => false,
+		});
+		Ok(idle.map(|agent| agent.id.clone()).collect())
+	}
+
+	/// Whoever gives work to an agent, or asks it, hears at once that its owner may not work here.
+	pub async fn can_be_chosen(&mut self, agent: &Agent, field: &str) -> Result<(), Fault> {
+		match &agent.owner {
+			AgentOwner::Member(owner) if !self.able(owner).await? => {
+				Err(Fault::field(field, "is an agent whose owner may not work here"))
+			}
+			_ => Ok(()),
+		}
+	}
+
 	/// The ids of those agents whose owner is not even a `member` by their role in the organization.
 	pub async fn without_access(&mut self, agents: &[AgentDoc]) -> Result<BTreeSet<String>, Fault> {
 		let Some(first) = agents.first() else { return Ok(BTreeSet::new()) };
@@ -652,22 +699,13 @@ impl<'a> Cx<'a> {
 		if self.standing(&owner, "").is_ok_and(|held| held.is_none()) {
 			return Ok(BTreeSet::new());
 		}
-		let mut owners: BTreeMap<&MemberId, Option<String>> = BTreeMap::new();
-		for doc in agents {
-			if let AgentOwner::Member(id) = &doc.agent.owner
-				&& !owners.contains_key(id)
-			{
-				let found: Vec<MemberDoc> = self.tx.find(Query::default().is("id", id.as_str())).await?;
-				let member = found.into_iter().find(|d| d.workspace_id == doc.workspace_id);
-				owners.insert(id, member.map(|d| d.member.subject));
-			}
-		}
-		self.need(owners.values().flatten().map(|subject| (&owner, subject.as_str())))?;
+		let owners = self.owners_of(&first.workspace_id, agents.iter().map(|doc| &doc.agent)).await?;
+		self.need(owners.values().map(|member| (&owner, member.subject.as_str())))?;
 		let mut without = BTreeSet::new();
 		for doc in agents {
 			if let AgentOwner::Member(id) = &doc.agent.owner
-				&& !match &owners[id] {
-					Some(subject) => self.standing(&owner, subject)?.is_none_or(can_work),
+				&& !match owners.get(id) {
+					Some(member) => self.standing(&owner, &member.subject)?.is_none_or(can_work),
 					None => false,
 				} {
 				without.insert(doc.agent.id.to_string());

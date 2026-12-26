@@ -196,11 +196,15 @@ fn heir(cx: &Cx<'_>, named: &str, person: &Member, others: &[MemberDoc]) -> Resu
 /// Makes someone else the owner and takes the person out. Returns the person's record as it is then.
 async fn hand_over(cx: &mut Cx<'_>, person: MemberDoc, mut to: MemberDoc) -> Result<MemberDoc, Fault> {
 	if to.member.role != Role::Owner {
+		let worked = to.member.role >= Role::Member;
 		to.member.role = Role::Owner;
 		to.member.revision = next(to.member.revision);
 		cx.tx.put(&to).await?;
 		member_changed(cx, &to.member, &["role"]).await?;
 		cx.recheck_teams_of(to.member.id.as_str()).await?;
+		if !worked {
+			cx.recheck_agents_of(&to.member.id).await?;
+		}
 	}
 	let id = cx.workspace_id();
 	// It can belong to someone who is not an owner any more, from before it went on when they left. Then it still
@@ -208,9 +212,9 @@ async fn hand_over(cx: &mut Cx<'_>, person: MemberDoc, mut to: MemberDoc) -> Res
 	let theirs = |owner: &str| owner == person.member.subject || owner.starts_with(ERASED);
 	let goes_on = matches!(&cx.workspace().workspace.owner, Owner::Person(owner) if theirs(owner));
 	let person_id = person.member.id.clone();
-	leave(cx, person, Some(to.member.id.clone())).await?;
+	leave(cx, person, to.member.id.clone()).await?;
 	if goes_on {
-		cx.pass_on(&to.member).await?;
+		cx.pass_on(person_id.clone(), &to.member).await?;
 	}
 	member(cx, &id, &person_id).await?.ok_or_else(not_found)
 }
@@ -986,13 +990,14 @@ async fn begin_again(cx: &mut Cx<'_>, erasure: &Erasure, there: bool) -> Result<
 			other.member.revision = next(other.member.revision);
 			cx.tx.put(&other).await?;
 			member_changed(cx, &other.member, &["role"]).await?;
+			cx.recheck_agents_of(&other.member.id).await?;
 			note = Some(format!("{} is now an owner of {}", other.member.id, erasure.workspace_id));
 		}
 		match successor {
-			Some(other) => leave(cx, doc, Some(other.member.id)).await?,
+			Some(other) => leave(cx, doc, other.member.id).await?,
 			None => {
 				note = Some(format!("{} has no active member", erasure.workspace_id));
-				leave(cx, doc.clone(), Some(doc.member.id)).await?;
+				leave(cx, doc.clone(), doc.member.id).await?;
 			}
 		}
 		doc = member(cx, &erasure.workspace_id, id).await?.ok_or_else(not_found)?;

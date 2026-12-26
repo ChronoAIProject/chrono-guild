@@ -131,7 +131,7 @@
         {
           "type": "string",
           "const": "workspace_read",
-          "description": "Read every work item and receive every event. Without it a runtime sees the directory of members,\ndepartments, projects and agents, and only the work items and asks that involve its own agents."
+          "description": "Read what the workspace shows to all its members, and receive the events about it. Today that is every work\nitem and every event, and a later version can add something that this scope does not show. Without it a\nruntime sees the directory of members, departments, projects and agents, and only the work items and asks\nthat involve its own agents."
         }
       ],
       "description": "What a workspace lets a runtime do. This list can grow in v1."

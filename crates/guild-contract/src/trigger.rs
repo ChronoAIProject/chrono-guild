@@ -57,6 +57,7 @@ pub enum TriggerSource {
 /// The work item that each firing creates.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkTemplate {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 200))]
 	pub title: String,
 	#[schemars(length(min = 1, max = 20000))]
@@ -70,6 +71,7 @@ pub struct WorkTemplate {
 	pub expected_values: Vec<ExpectedValue>,
 	#[serde(default)]
 	pub priority: Priority,
+	/// Each is one line with at least one character that people can see.
 	#[serde(default)]
 	#[schemars(length(max = 20), inner(length(min = 1, max = 50)))]
 	pub labels: Vec<String>,
@@ -111,6 +113,7 @@ pub struct Trigger {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateTrigger {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	pub name: String,
 	pub source: TriggerSource,
@@ -121,6 +124,7 @@ pub struct CreateTrigger {
 #[serde(default, deny_unknown_fields)]
 #[schemars(transform = only_null(""))]
 pub struct UpdateTrigger {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,

@@ -56,7 +56,8 @@ pub enum WaitFor {
 		/// Shown to a person. Must not contain credentials.
 		#[schemars(length(min = 1, max = 1000))]
 		reason: String,
-		/// Where the person can grant it.
+		/// Where the person can grant it. Begins with `https://`, or with `http://` for `localhost`, `127.0.0.1` and
+		/// `[::1]`. Must not contain credentials.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		#[schemars(length(max = 2048), extend("format" = "uri"))]
 		url: Option<String>,
@@ -176,6 +177,7 @@ pub struct WorkItem {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateWorkItem {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 200))]
 	pub title: String,
 	#[schemars(length(min = 1, max = 20000))]
@@ -190,6 +192,7 @@ pub struct CreateWorkItem {
 	pub expected_values: Vec<ExpectedValue>,
 	#[serde(default)]
 	pub priority: Priority,
+	/// Each is one line with at least one character that people can see.
 	#[serde(default)]
 	#[schemars(length(max = 20), inner(length(min = 1, max = 50)))]
 	pub labels: Vec<String>,
@@ -249,6 +252,7 @@ fn yes() -> bool {
 #[serde(default, deny_unknown_fields)]
 #[schemars(transform = only_null("project_id due_at not_before"))]
 pub struct UpdateWorkItem {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 200))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub title: Option<String>,
@@ -265,6 +269,7 @@ pub struct UpdateWorkItem {
 	pub expected_values: Option<Vec<ExpectedValue>>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub priority: Option<Priority>,
+	/// Each is one line with at least one character that people can see.
 	#[schemars(length(max = 20), inner(length(min = 1, max = 50)))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub labels: Option<Vec<String>>,

@@ -9,7 +9,7 @@ use guild_contract::{
 	event::Event,
 	identity::ClearIdentity,
 	ids::*,
-	inbox::{AuditRecord, InboxEntry},
+	inbox::{AuditRecord, InboxEntry, OwnerChange},
 	lifecycle::Status,
 	org::*,
 	runtime::*,
@@ -215,6 +215,9 @@ pub struct TriggerDoc {
 	/// The first time that came while the workspace was stopped. After that, `missed` says what becomes of it.
 	#[serde(default)]
 	pub held_fire: Option<Timestamp>,
+	/// What else keeps it off beside `switched_off`. See [`crate::switches`].
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub also_off: Vec<SwitchedOff>,
 }
 
 /// How long the id of a message to a webhook is remembered.
@@ -287,9 +290,13 @@ pub struct Batch {
 pub struct AgentDoc {
 	pub workspace_id: WorkspaceId,
 	pub agent: Agent,
-	/// None if it is not archived, or if an older version archived it.
+	/// None if it is not archived, or if an older version archived it. It moves to the time when the workspace went
+	/// to a new owner, as soon as the agent has `new_owner` for that.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub archived_at: Option<Timestamp>,
+	/// What else keeps it off beside `switched_off`. See [`crate::switches`].
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub also_off: Vec<SwitchedOff>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -615,9 +622,34 @@ pub struct About {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(from = "StoredAudit", into = "StoredAudit")]
 pub struct AuditDoc {
 	pub workspace_id: Option<WorkspaceId>,
 	pub record: AuditRecord,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredAudit {
+	workspace_id: Option<WorkspaceId>,
+	record: AuditRecord,
+	/// The `owner_change` of the record if no erasure caused it. Versions up to 1.0.0-draft.8 cannot read a record
+	/// with such a one in it, and so not the list that it is in.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	owner_change: Option<OwnerChange>,
+}
+
+impl From<StoredAudit> for AuditDoc {
+	fn from(StoredAudit { workspace_id, mut record, owner_change }: StoredAudit) -> Self {
+		record.owner_change = record.owner_change.or(owner_change);
+		Self { workspace_id, record }
+	}
+}
+
+impl From<AuditDoc> for StoredAudit {
+	fn from(AuditDoc { workspace_id, mut record }: AuditDoc) -> Self {
+		let owner_change = record.owner_change.take_if(|change| change.erasure_id.is_none());
+		Self { workspace_id, record, owner_change }
+	}
 }
 
 /// The first response to an `Idempotency-Key`. The body is encrypted, because some hold a secret.

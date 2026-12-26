@@ -87,6 +87,7 @@ impl Cx<'_> {
 		let all: Vec<&Agent> = agents.iter().collect();
 		let left_out = self.left_out(&all, &who.actor(), &work.originator).await?;
 		let offline = self.offline(connections).await?;
+		let idle = self.idle(&all).await?;
 		let workspace = &self.workspace().workspace;
 		let closed = workspace.state == Lifecycle::Archived || workspace.stopped.is_some();
 		let mut marks = Vec::with_capacity(agents.len());
@@ -101,6 +102,7 @@ impl Cx<'_> {
 				(out.giver || !work.may_give, StartObstacle::Giver),
 				(out.originator, StartObstacle::Originator),
 				(work.reviewers.contains(agent.id.as_str()), StartObstacle::Reviewer),
+				(idle.contains(&agent.id), StartObstacle::Owner),
 				(work.requires_values && !agent.returns_values(), StartObstacle::Values),
 				(!archived && (agent.state != AgentState::Active || !agent.enabled), StartObstacle::Paused),
 				(!may_work, StartObstacle::Disconnected),

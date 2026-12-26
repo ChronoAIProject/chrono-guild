@@ -65,6 +65,7 @@ pub struct Runtime {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRuntime {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	pub name: String,
 	/// Defaults to the caller.
@@ -82,6 +83,7 @@ pub struct CreateRuntime {
 #[serde(default, deny_unknown_fields)]
 #[schemars(transform = only_null(""))]
 pub struct UpdateRuntime {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
@@ -134,8 +136,10 @@ pub enum Scope {
 	WorkPerform,
 	/// Create root work items.
 	WorkCreate,
-	/// Read every work item and receive every event. Without it a runtime sees the directory of members,
-	/// departments, projects and agents, and only the work items and asks that involve its own agents.
+	/// Read what the workspace shows to all its members, and receive the events about it. Today that is every work
+	/// item and every event, and a later version can add something that this scope does not show. Without it a
+	/// runtime sees the directory of members, departments, projects and agents, and only the work items and asks
+	/// that involve its own agents.
 	WorkspaceRead,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]
@@ -281,9 +285,10 @@ pub enum NewAgentOwner {
 /// A reusable instruction package held elsewhere. Guild passes the reference to the runtime.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SkillRef {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	pub name: String,
-	/// Where the skill is. Leave it out to show only the name.
+	/// Where the skill is, with the same rules as the `uri` of a resource. Leave it out to show only the name.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(min = 1, max = 2048), extend("format" = "uri"))]
 	pub uri: Option<String>,
@@ -453,6 +458,9 @@ pub enum StartObstacle {
 	/// The work requires a value, and the agent has no `expected_values` in `supports`. A new part of the work has a
 	/// list of its own, so this says nothing about a part.
 	Values,
+	/// Its owner may not work here now, because their role is `viewer` or because they left. In a workspace of an
+	/// organization, Guild also refuses an agent for the owner's role in NyxID, and this does not say so.
+	Owner,
 	/// Its `state` is `paused`, or `enabled` is false.
 	Paused,
 	/// Its runtime is not connected, or the connection lacks the scope `work_perform`.
@@ -480,6 +488,7 @@ impl StartObstacle {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PutAgent {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	pub name: String,
 	#[serde(default)]

@@ -335,7 +335,9 @@ async fn with_several_owners_the_next_one_has_to_be_named() -> Outcome {
 	let steps_down = hands_to(Role::Member, next.as_str());
 	let now = alice.put_member(id, "alice", &steps_down).await?;
 	assert_eq!(now.role, Role::Member);
-	assert_eq!(cara.put_member(id, "alice", &steps_down).await?, now, "a repeat after a lost answer");
+	for who in [&alice, &cara] {
+		assert_eq!(who.put_member(id, "alice", &steps_down).await?, now, "a repeat after a lost answer");
+	}
 	setup.belongs_to("cara").await?;
 	assert_eq!(off(&setup.look(&house).await?).map(|off| off.0), Some(OffReason::NewOwner));
 	assert_eq!(setup.look(&hers).await?, hers);
@@ -368,7 +370,7 @@ async fn an_erasure_switches_the_agents_of_the_workspace_off_too() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn what_an_admin_switches_off_stays_off_until_an_admin_says_otherwise() -> Outcome {
+async fn whoever_switched_something_off_switches_it_on_again() -> Outcome {
 	let setup = Setup::new(&[("bob", Role::Member), ("cara", Role::Admin)]).await?;
 	let (id, alice, bob, cara) = (&setup.id, setup.person("alice"), setup.person("bob"), setup.person("cara"));
 	let (his, hers) = (setup.agent_of("bob").await?, setup.agent_of("cara").await?);
@@ -377,14 +379,29 @@ async fn what_an_admin_switches_off_stays_off_until_an_admin_says_otherwise() ->
 	assert_eq!(off(&setup.switch("bob", &his, false).await?), Some((OffReason::Owner, Some(&b))));
 	assert_eq!(off(&setup.switch("bob", &his, true).await?), None);
 	setup.switch("bob", &his, false).await?;
-	// It is off already, and from now on it is hers to say.
+	assert_eq!(code(setup.switch("alice", &his, true).await), Some(ErrorCode::Forbidden), "he would pay for it");
+	// It is off already, and from now on both of them have to say it.
 	assert_eq!(off(&setup.switch("cara", &his, false).await?), Some((OffReason::Admin, Some(&c))));
 	assert_eq!(code(setup.switch("bob", &his, true).await), Some(ErrorCode::Forbidden));
 	assert_eq!(off(&setup.switch("bob", &his, false).await?), Some((OffReason::Admin, Some(&c))));
 	setup.agent_of("bob").await?;
 	assert_eq!(off(&setup.look(&his).await?), Some((OffReason::Admin, Some(&c))), "registered again");
-	assert_eq!(off(&setup.switch("alice", &his, true).await?), None);
+	for _ in 0..2 {
+		assert_eq!(off(&setup.look(&his).await?), Some((OffReason::Admin, Some(&c))));
+		// An admin takes back what an admin said. What Bob said is still there.
+		assert_eq!(off(&setup.switch("alice", &his, true).await?), Some((OffReason::Owner, Some(&b))));
+		assert_eq!(code(setup.switch("alice", &his, true).await), Some(ErrorCode::Forbidden));
+		assert_eq!(off(&setup.switch("bob", &his, true).await?), None);
+		// The other way round it is the same.
+		assert_eq!(off(&setup.switch("cara", &his, false).await?), Some((OffReason::Admin, Some(&c))));
+		assert_eq!(off(&setup.switch("bob", &his, false).await?), Some((OffReason::Admin, Some(&c))));
+	}
 	assert_eq!(off(&setup.switch("cara", &hers, false).await?), Some((OffReason::Owner, Some(&c))), "her own");
+	assert_eq!(code(setup.switch("alice", &hers, true).await), Some(ErrorCode::Forbidden));
+	assert_eq!(off(&setup.switch("cara", &hers, true).await?), None);
+	let ours = setup.agent("house", NewAgentOwner::Workspace).await?;
+	assert_eq!(off(&setup.switch("cara", &ours, false).await?), Some((OffReason::Admin, Some(&c))));
+	assert_eq!(off(&setup.switch("alice", &ours, true).await?), None, "any admin can");
 
 	let wanted = json!({ "name": "Daily", "source": { "type": "webhook" }, "template": { "title": "T", "goal": "G" } });
 	let wanted: CreateTrigger = serde_json::from_value(wanted)?;
@@ -399,7 +416,12 @@ async fn what_an_admin_switches_off_stays_off_until_an_admin_says_otherwise() ->
 		why(trigger.switched_off.as_ref()).map(|(reason, by)| (reason, by.cloned()))
 	};
 	let (on, none) = (json!({ "enabled": true }), json!({ "enabled": false }));
-	assert_eq!(reason(&set(&bob, none.clone()).await?), Some((OffReason::Owner, Some(b))));
+	assert_eq!(reason(&set(&bob, none.clone()).await?), Some((OffReason::Owner, Some(b.clone()))));
+	assert_eq!(code(set(&cara, on.clone()).await), Some(ErrorCode::Forbidden), "it would act for him");
+	let renamed = set(&cara, json!({ "name": "Hourly" })).await?;
+	assert_eq!((renamed.name.as_str(), reason(&renamed)), ("Hourly", Some((OffReason::Owner, Some(b.clone())))));
+	assert_eq!(reason(&set(&cara, none.clone()).await?), Some((OffReason::Admin, Some(c.clone()))));
+	assert_eq!(reason(&set(&cara, on.clone()).await?), Some((OffReason::Owner, Some(b))));
 	assert_eq!(reason(&set(&bob, on.clone()).await?), None);
 	assert_eq!(reason(&set(&cara, none.clone()).await?), Some((OffReason::Admin, Some(c.clone()))));
 	assert_eq!(code(set(&bob, on.clone()).await), Some(ErrorCode::Forbidden));
@@ -414,6 +436,250 @@ async fn what_an_admin_switches_off_stays_off_until_an_admin_says_otherwise() ->
 	assert_eq!(code(set(&cara, on.clone()).await), Some(ErrorCode::InvalidState));
 	alice.put_member(id, "bob", &role(Role::Member)).await?;
 	assert_eq!(reason(&set(&cara, on.clone()).await?), None);
+	setup.done().await
+}
+
+/// What somebody said about an agent is not lost while it belongs to the workspace.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_admin_said_outlives_a_change_of_the_owner() -> Outcome {
+	let setup = Setup::new(&[("bob", Role::Owner), ("cara", Role::Admin), ("dan", Role::Member)]).await?;
+	let his = setup.agent_of("dan").await?;
+	setup.switch("cara", &his, false).await?;
+	let c = setup.member("bob", "cara").await?.id;
+	setup.person("alice").remove_member(&setup.id, "alice").await?;
+	let ours = setup.agent("dan", NewAgentOwner::Workspace).await?;
+	assert_eq!(off(&ours), Some((OffReason::NewOwner, None)));
+	let his = setup.agent_of("dan").await?;
+	assert_eq!(off(&his), Some((OffReason::Admin, Some(&c))));
+	assert_eq!(code(setup.switch("dan", &his, true).await), Some(ErrorCode::Forbidden));
+	assert_eq!(off(&setup.switch("cara", &his, true).await?), None);
+	setup.done().await
+}
+
+/// Nobody writes to an archived agent when the workspace changes hands, but it shows and does what follows.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archived_agent_waits_for_a_yes_of_its_own() -> Outcome {
+	let setup = Setup::new(&[("bob", Role::Owner), ("cara", Role::Admin)]).await?;
+	let (id, bob) = (&setup.id, setup.person("bob"));
+	let house = setup.agent("house", NewAgentOwner::Workspace).await?;
+	let (one, two) =
+		(setup.agent("one", NewAgentOwner::Workspace).await?, setup.agent("two", NewAgentOwner::Workspace).await?);
+	for name in ["one", "two"] {
+		setup.runtime.archive_agent(id, &setup.runtime_id, name).await?;
+	}
+	let before = setup.look(&one).await?;
+	assert_eq!((before.state, off(&before)), (AgentState::Archived, None));
+	setup.person("alice").remove_member(id, "alice").await?;
+
+	let waits = Some((OffReason::NewOwner, None));
+	let now = setup.look(&one).await?;
+	assert_eq!((now.state, off(&now)), (AgentState::Archived, waits));
+	assert!(now.revision > before.revision && now.updated_at > before.updated_at, "{now:?}");
+	let listed = bob.list_agents(id, &AgentQuery { limit: Some(200), ..Default::default() }).await?.items;
+	assert_eq!(listed.iter().find(|agent| agent.id == one.id), Some(&now));
+	assert_eq!(code(setup.switch("cara", &two, true).await), Some(ErrorCode::Forbidden));
+	let yes = setup.switch("bob", &two, true).await?;
+	assert_eq!((yes.state, off(&yes)), (AgentState::Archived, None));
+	assert_eq!(setup.look(&two).await?, yes);
+
+	assert_eq!(off(&setup.agent("two", NewAgentOwner::Workspace).await?), None, "he said yes to this one");
+	assert_eq!(off(&setup.agent("three", NewAgentOwner::Workspace).await?), None, "and so to every new one");
+	assert_eq!(off(&setup.agent("one", NewAgentOwner::Workspace).await?), waits, "but not to this one");
+	assert_eq!(off(&setup.switch("bob", &one, true).await?), None);
+	assert_eq!(off(&setup.switch("bob", &house, true).await?), None);
+	setup.done().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_steps_down_can_ask_again() -> Outcome {
+	let setup = Setup::new(&[("bob", Role::Owner), ("cara", Role::Admin), ("dan", Role::Admin)]).await?;
+	let id = &setup.id;
+	let steps = [("alice", hands_to(Role::Member, "bob")), ("cara", role(Role::Member)), ("dan", role(Role::Viewer))];
+	for (name, wanted) in steps {
+		let person = setup.person(name);
+		let now = person.put_member(id, name, &wanted).await?;
+		assert_eq!(now.role, wanted.role);
+		assert_eq!(person.put_member(id, name, &wanted).await?, now, "{name}");
+		// That is all they can do with it.
+		for other in [role(Role::Admin), PutMember::new("New", wanted.role)] {
+			assert_eq!(code(person.put_member(id, name, &other).await), Some(ErrorCode::Forbidden), "{name}");
+		}
+		let bob = PutMember { display_name: setup.member("bob", "bob").await?.display_name, ..role(Role::Owner) };
+		assert_eq!(code(person.put_member(id, "bob", &bob).await), Some(ErrorCode::Forbidden), "{name}");
+	}
+	setup.done().await
+}
+
+fn question(to: Party) -> CreateAsk {
+	CreateAsk { to, text: "Which way?".into(), choices: vec![], escalate_after_seconds: None }
+}
+
+/// The escalation contact has to be someone who can do something about it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_who_gets_a_lower_role_is_replaced() -> Outcome {
+	let people = [("bob", Role::Owner), ("cara", Role::Admin), ("dan", Role::Member), ("eve", Role::Member)];
+	let setup = Setup::new(&people).await?;
+	let id = &setup.id;
+	let [alice, bob, cara, dan] = ["alice", "bob", "cara", "dan"].map(|name| setup.person(name));
+	let ids = bob.list_members(id, &PageQuery::default()).await?.items;
+	let of = |name: &str| ids.iter().find(|member| member.subject == name).unwrap().id.clone();
+	let task = json!({ "title": "T", "goal": "G" });
+	let item = dan.create_work_item(id, &serde_json::from_value(task)?, &random()).await?.id;
+	let contact = async || Outcome::Ok(bob.get_workspace(id).await?.escalation_contact);
+	assert_eq!(contact().await?, of("alice"));
+	let asked = dan.create_ask(id, &item, &question(Party::Member(of("alice"))), &random()).await?;
+	let to_eve = dan.create_ask(id, &item, &question(Party::Member(of("eve"))), &random()).await?;
+
+	// As a member she can still answer. As a viewer she is out, and the workspace has a new owner.
+	alice.put_member(id, "alice", &hands_to(Role::Member, "bob")).await?;
+	assert_eq!((contact().await?, dan.get_ask(id, &asked.id).await?.to), (of("alice"), asked.to.clone()));
+	cara.put_member(id, "alice", &role(Role::Viewer)).await?;
+	assert_eq!(contact().await?, of("cara"), "she did it, and can answer");
+	let moved = dan.get_ask(id, &asked.id).await?;
+	assert_eq!((&moved.to, moved.state), (&Party::Member(of("cara")), AskState::Open));
+	assert_eq!(moved.escalated_from, Some(asked.to));
+
+	// Whoever does it alone leaves it to an owner.
+	cara.put_member(id, "cara", &role(Role::Viewer)).await?;
+	assert_eq!(contact().await?, of("bob"));
+	assert_eq!(dan.get_ask(id, &asked.id).await?.to, Party::Member(of("bob")));
+	assert_eq!(dan.get_ask(id, &to_eve.id).await?.to, to_eve.to, "nothing changed for her");
+	let answer: AnswerAsk = serde_json::from_value(json!({ "answer": { "kind": "question", "text": "left" } }))?;
+	assert_eq!(bob.answer_ask(id, &asked.id, &answer, &random()).await?.state, AskState::Answered);
+	setup.done().await
+}
+
+/// The workspace has a new owner. They are the escalation contact, so their own question would come back to them.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_answers_for_an_agent_that_the_asker_has_to_switch_on() -> Outcome {
+	let setup = Setup::new(&[("bob", Role::Owner), ("dan", Role::Member)]).await?;
+	let (id, bob, dan) = (&setup.id, setup.person("bob"), setup.person("dan"));
+	let house = setup.agent("house", NewAgentOwner::Workspace).await?;
+	let task = json!({ "title": "T", "goal": "G" });
+	let item = bob.create_work_item(id, &serde_json::from_value(task)?, &random()).await?.id;
+	setup.person("alice").remove_member(id, "alice").await?;
+	let b = setup.member("bob", "bob").await?.id;
+	let ask = question(Party::Agent(house.id.clone()));
+	assert_eq!(code(bob.create_ask(id, &item, &ask, &random()).await), Some(ErrorCode::InvalidState));
+	assert_eq!(dan.create_ask(id, &item, &ask, &random()).await?.to, Party::Member(b));
+	setup.switch("bob", &house, true).await?;
+	assert_eq!(bob.create_ask(id, &item, &ask, &random()).await?.to, ask.to);
+	setup.done().await
+}
+
+/// What the records say about an owner who goes, and about a trigger that is there no more.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_records_name_what_really_changed() -> Outcome {
+	let setup = Setup::new(&[("bob", Role::Owner), ("cara", Role::Admin)]).await?;
+	let id = &setup.id;
+	let [alice, bob, cara] = ["alice", "bob", "cara"].map(|name| setup.person(name));
+	let wanted = json!({ "name": "Daily", "source": { "type": "webhook" }, "template": { "title": "T", "goal": "G" } });
+	let trigger = cara.create_trigger(id, &serde_json::from_value(wanted)?, &random()).await?.trigger.id;
+	for _ in 0..2 {
+		bob.delete_trigger(id, &trigger).await?;
+	}
+	let ids = bob.list_members(id, &PageQuery::default()).await?.items;
+	let of = |name: &str| ids.iter().find(|member| member.subject == name).unwrap().id.clone();
+	alice.put_member(id, "alice", &hands_to(Role::Member, "bob")).await?;
+	bob.put_member(id, "alice", &role(Role::Owner)).await?;
+	bob.replace_owner(id, "bob", "alice").await?;
+
+	let audit = alice.list_audit(id, &PageQuery { limit: Some(200), cursor: None }).await?.items;
+	let deleted = audit.iter().filter(|record| record.operation == "deleteTrigger");
+	let mut deleted: Vec<_> = deleted.map(|record| record.fields.clone()).collect();
+	deleted.sort();
+	assert_eq!(deleted, [vec![], vec!["deleted".to_owned()]], "only one of them removed it");
+	let mut changes: Vec<_> = audit.iter().filter_map(|record| Some((record, record.owner_change.clone()?))).collect();
+	changes.sort_by_key(|(record, _)| record.at);
+	let expected = [("putMember", "alice", "bob"), ("removeMember", "bob", "alice")];
+	assert_eq!(changes.len(), expected.len(), "{changes:?}");
+	for ((record, change), (operation, from, to)) in changes.iter().zip(expected) {
+		let (from_member_id, to_member_id) = (of(from), of(to));
+		let expected = OwnerChange { workspace_id: id.clone(), erasure_id: None, from_member_id, to_member_id };
+		assert_eq!((record.operation.as_str(), change), (operation, &expected));
+		assert!(record.fields.iter().any(|field| field == "owner"), "{record:?}");
+	}
+	// An older version of Guild can read these records only if this has an erasure in it.
+	let stored = setup.guild.all("audit").await?;
+	assert!(stored.iter().any(|doc| doc["owner_change"].is_object()), "{stored:?}");
+	assert!(stored.iter().all(|doc| doc["record"]["owner_change"].is_null()), "{stored:?}");
+	setup.done().await
+}
+
+/// Dan may only read now, and so his agent stops. Nobody switched it off, so nobody has to switch it on.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_of_a_viewer_does_nothing_until_they_work_here_again() -> Outcome {
+	let setup = Setup::new(&[("bob", Role::Admin), ("dan", Role::Member)]).await?;
+	let (id, alice, bob) = (&setup.id, setup.person("alice"), setup.person("bob"));
+	let (his, other) = (setup.agent_of("dan").await?, setup.agent_of("bob").await?);
+	let to = |agent: &Agent| json!({ "type": "agent", "id": agent.id });
+	let make = async |more: Value| -> Result<WorkItem, Error> {
+		let mut task = json!({ "title": "T", "goal": "G", "start": true });
+		task.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+		bob.create_work_item(id, &serde_json::from_value(task).unwrap(), &random()).await
+	};
+	let department = async |name: &str, leads: &Agent| -> Result<Department, Error> {
+		let wanted = json!({ "name": name, "leader": to(leads), "members": [to(&his), to(&other)], "routing": "open" });
+		bob.create_department(id, &serde_json::from_value(wanted).unwrap(), &random()).await
+	};
+	let team = department("Research", &other).await?;
+	let mine = async |more: Value| make(more).await.map(|item| item.id);
+	let (first, second) = (mine(json!({ "assignee": to(&his) })).await?, mine(json!({ "assignee": to(&his) })).await?);
+	let worker = setup.runtime.as_agent(&his.id);
+	let run = Held::from(&worker.claim_work_item(id, &first, &claim(None), &random()).await?);
+	let asked = bob.create_ask(id, &first, &question(Party::Agent(his.id.clone())), &random()).await?;
+	let before = setup.look(&his).await?;
+
+	alice.put_member(id, "dan", &role(Role::Viewer)).await?;
+	assert_eq!(code(worker.heartbeat_run(&run, &Heartbeat::default()).await), Some(ErrorCode::StaleFence));
+	for item in [&first, &second] {
+		let now = bob.get_work_item(id, item.as_str()).await?;
+		assert_eq!((now.status, now.attempts), (Status::Queued, 0), "it was no attempt");
+		assert!(now.holds.contains(&Hold::Capacity), "{now:?}");
+		assert_eq!(now.assignee, Some(Assignee::Agent(his.id.clone())), "it waits for this agent");
+		let claimed = worker.claim_work_item(id, item, &claim(None), &random()).await;
+		assert_eq!(code(claimed), Some(ErrorCode::Forbidden));
+	}
+	let contact = Party::Member(bob.get_workspace(id).await?.escalation_contact);
+	assert_eq!(bob.get_ask(id, &asked.id).await?.to, contact);
+	let now = setup.look(&his).await?;
+	assert_eq!((now.enabled, now.switched_off, now.active_runs), (true, None, 0));
+
+	// Nobody can choose it, and everyone hears so before.
+	let about = AgentQuery { may_start_for: Some(StartFor::New), ..Default::default() };
+	let told = bob.get_agent(id, &his.id, &about).await?.may_start.ok_or("it says nothing")?;
+	assert_eq!((told.allowed, told.obstacles), (false, vec![StartObstacle::Owner]));
+	assert!(bob.get_agent(id, &other.id, &about).await?.may_start.ok_or("it says nothing")?.allowed);
+	assert_eq!(wrong(make(json!({ "assignee": to(&his) })).await), "/assignee/id");
+	let review = json!({ "review": { "type": "reviewer", "reviewer": to(&his) } });
+	assert_eq!(wrong(make(review).await), "/review/reviewer/id");
+	assert_eq!(wrong(bob.create_ask(id, &first, &question(asked.to.clone()), &random()).await), "/to/id");
+	assert_eq!(wrong(department("Design", &his).await), "/leader/id");
+	assert_eq!(wrong(department("Design", &other).await), "/members/0/id");
+	let coordinator = Some(Some(his.id.clone()));
+	let appoint = UpdateWorkspace { coordinator, coordinator_reads_all: true, ..Default::default() };
+	let revision = alice.get_workspace(id).await?.revision;
+	assert_eq!(wrong(alice.update_workspace(id, revision, &appoint, &random()).await), "/coordinator");
+	let open = mine(json!({ "assignee": { "type": "department", "id": team.id } })).await?;
+	let offered = async || {
+		let events = EventQuery { work_item_id: Some(open.clone()), limit: Some(200), ..Default::default() };
+		let events = bob.list_events(id, &events).await?.items.into_iter();
+		let offers = events.filter_map(|event| match event.body {
+			EventBody::WorkItemOffered(offer) => Some(offer.candidates),
+			_ => None,
+		});
+		Outcome::Ok(offers.collect::<Vec<_>>())
+	};
+	assert_eq!(offered().await?, [[Party::Agent(other.id.clone())]]);
+	// Its runtime keeps it up to date meanwhile.
+	assert!(setup.agent_of("dan").await?.enabled);
+
+	alice.put_member(id, "dan", &role(Role::Member)).await?;
+	assert!(offered().await?.last().ok_or("no offer")?.contains(&Party::Agent(his.id.clone())));
+	assert_eq!(bob.get_work_item(id, second.as_str()).await?.holds, []);
+	let run = Held::from(&worker.claim_work_item(id, &second, &claim(None), &random()).await?);
+	worker.heartbeat_run(&run, &Heartbeat::default()).await?;
+	assert_eq!(setup.look(&his).await?.revision, before.revision, "nothing changed about the agent itself");
 	setup.done().await
 }
 
@@ -536,6 +802,8 @@ async fn a_project_is_changed_by_those_who_answer_for_it() -> Outcome {
 	assert_eq!(code(change(&bob, json!({ "name": "Mine" })).await), Some(ErrorCode::Forbidden), "he only reads");
 
 	// What a program creates belongs to nobody but the admins and the lead.
+	let agent = setup.agent_of("dan").await?;
+	let worker = setup.runtime.as_agent(&agent.id);
 	let new = json!({ "name": "By an agent" });
 	let theirs = worker.create_project(id, &serde_json::from_value(new)?, &random()).await?;
 	assert_eq!(theirs.created_by, Some(Actor::Agent(agent.id.clone())));

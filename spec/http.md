@@ -44,7 +44,7 @@ A refusal such as `invalid_state` is also stored and returned. So which key you 
 | --- | --- |
 | Nothing, `429`, `500` or `503` | The same. The request may have been done, and with a new key it would be done twice |
 | `idempotency_in_flight` | The same, after `Retry-After` |
-| `401`, or `person_required` | The same, with the new sign-in |
+| `401`, or `person_required` | The same, with the new sign-in. A program that left out `Acting-As` sends the header |
 | A refusal with [`conflict.stopped`](#what-stands-in-the-way) | The same, after the stop |
 | Any other refusal | A new one. The old one returns the old refusal, even if the reason is gone |
 
@@ -98,6 +98,8 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 - Money is an integer number of millionths of the workspace's `spend_unit`.
 - A text comes back exactly as it was sent. So does an integer in `input`, `output` or `extensions` that fits into 64 bits. Any other number there is a 64-bit float, so send a longer one as text.
 - In an answer or event, a field that is null says the same as a field that is missing. Guild sends some one way and some the other.
+- A name is one line with something to see in it. This holds for `name`, `title`, `display_name` and each label. Line breaks, U+2028 and U+2029, and other control characters are refused, and so is a name of blanks or invisible characters only. Signs for the reading direction are allowed. A name from before this rule stays, and a request that sends it again unchanged is accepted.
+- An address is a complete URI without a user name or password. The `url` of a pause for `authorization` is `https`, because people click it. `http` works there only for `localhost`, `127.0.0.1` and `[::1]`. Every other address can have any scheme except `javascript`, `data`, `vbscript` and `blob`.
 - An unknown field in a request is refused, at any depth. An unknown field in a response or event must be ignored.
 
 ## Product data

@@ -46,9 +46,10 @@ impl Cx<'_> {
 		Ok(self.is_there(&agent).await? && self.may_do(&agent, doc).await?)
 	}
 
-	/// Whether the agent can hear of something now.
+	/// Whether the agent can do something now.
 	pub async fn is_there(&mut self, agent: &Agent) -> Result<bool, Fault> {
-		Ok(agent.enabled && agent.state == AgentState::Active && self.can_work(agent).await?)
+		let on = agent.enabled && agent.state == AgentState::Active;
+		Ok(on && self.has_runtime(agent).await? && self.idle(&[agent]).await?.is_empty())
 	}
 
 	/// Asks who should do the work. Settling calls this when nothing else holds it.

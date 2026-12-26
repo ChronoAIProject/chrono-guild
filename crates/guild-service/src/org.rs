@@ -8,7 +8,7 @@ use guild_contract::{
 	error::ErrorCode,
 	event::*,
 	ids::*,
-	inbox::{Me, Membership},
+	inbox::{Me, Membership, OwnerChange},
 	lifecycle::Cause,
 	org::*,
 	runtime::*,
@@ -28,8 +28,9 @@ use crate::{
 	runtimes::check_external_id,
 	starts::WorkToGive,
 	store::Query,
+	switches::Offs,
 	teams::{frozen, take},
-	work::clean_address,
+	texts::Clean,
 };
 
 /// More than any person looks through.
@@ -152,11 +153,18 @@ impl Cx<'_> {
 	}
 
 	/// Gives the workspace to this owner. They have not agreed yet to pay for its own agents, so those stop and
-	/// are switched off until they do. An archived one is switched off when it comes back, and a new one when it
-	/// is registered.
-	pub async fn pass_on(&mut self, to: &Member) -> Result<(), Fault> {
+	/// are switched off until they do. [`Cx::with_new_owner`] does it for one that is archived, and `putAgent` for
+	/// a new one.
+	pub async fn pass_on(&mut self, from: MemberId, to: &Member) -> Result<(), Fault> {
 		let id = self.workspace_id();
 		let now = self.time();
+		// An erasure has said it already, with its own id.
+		self.owner_change.get_or_insert(OwnerChange {
+			workspace_id: id.clone(),
+			erasure_id: None,
+			from_member_id: from,
+			to_member_id: to.id.clone(),
+		});
 		let doc = self.change_workspace();
 		doc.workspace.owner = Owner::Person(to.subject.clone());
 		(doc.owner_since, doc.owner_agreed) = (Some(now), false);
@@ -170,21 +178,37 @@ impl Cx<'_> {
 		agents.retain(|doc| doc.agent.owner == AgentOwner::Workspace);
 		let ids: Vec<String> = agents.iter().map(|doc| doc.agent.id.to_string()).collect();
 		for doc in agents {
-			self.switch(doc, Some(OffReason::NewOwner)).await?;
+			let mut offs = Offs::of(&doc);
+			offs.add(self.switched_off(OffReason::NewOwner));
+			self.switch(doc, offs).await?;
 		}
+		self.stop_agents(ids, "The workspace has a new owner.").await
+	}
+
+	/// These agents do nothing for now. Their runs end, which counts as no attempt, and a person answers for them.
+	async fn stop_agents(&mut self, ids: Vec<String>, why: &str) -> Result<(), Fault> {
 		for run in self.tx.find::<RunDoc>(Query::default().one_of("active_holder", ids.clone())).await? {
 			let item = self.item(&run.run.work_item_id).await?;
-			self.interrupt(item, "The workspace has a new owner.").await?;
+			self.interrupt(item, why).await?;
 		}
 		self.pass_on_asks_to(ids).await
 	}
 
-	/// Whether the agent waits until the new owner of the workspace agrees to pay for it.
-	pub fn waits_for_owner(&self, doc: &AgentDoc) -> bool {
-		let missed = doc.agent.state == AgentState::Archived
-			&& self.workspace().owner_since.is_some_and(|since| doc.archived_at.is_none_or(|at| at.0 < since.0));
-		let told = doc.agent.switched_off.as_ref().is_some_and(|off| off.reason == OffReason::NewOwner);
-		doc.agent.owner == AgentOwner::Workspace && (told || missed)
+	/// The agent as it is since the workspace went to a new owner. That step writes to no agent of the workspace
+	/// that is archived, because there can be any number of them.
+	pub fn with_new_owner(&self, mut doc: AgentDoc) -> AgentDoc {
+		let of_workspace = doc.agent.owner == AgentOwner::Workspace && doc.agent.state == AgentState::Archived;
+		let since = self.workspace().owner_since.filter(|_| of_workspace);
+		let missed = since.filter(|since| doc.archived_at.is_none_or(|at| at.0 < since.0));
+		if let Some(at) = missed {
+			doc.archived_at = Some(at);
+			let mut offs = Offs::of(&doc);
+			offs.add(SwitchedOff { reason: OffReason::NewOwner, by: None, at });
+			doc.agent.enabled = false;
+			(doc.agent.switched_off, doc.also_off) = offs.split();
+			(doc.agent.revision, doc.agent.updated_at) = (next(doc.agent.revision), at);
+		}
+		doc
 	}
 
 	/// Who switched something off now, and why.
@@ -192,18 +216,24 @@ impl Cx<'_> {
 		SwitchedOff { reason, by: Some(self.actor.clone()), at: self.time() }
 	}
 
-	/// Switches the agent off for this reason, or on without one.
-	pub async fn switch(&mut self, mut doc: AgentDoc, off: Option<OffReason>) -> Result<Agent, Fault> {
-		let was = (doc.agent.enabled, doc.agent.switched_off.as_ref().map(|off| off.reason));
-		if was == (off.is_none(), off) {
+	/// Leaves the agent off for these reasons, or on without one.
+	pub async fn switch(&mut self, mut doc: AgentDoc, offs: Offs) -> Result<Agent, Fault> {
+		let (on, (off, also_off)) = (offs.is_empty(), offs.split());
+		let mut fields = vec![];
+		if doc.agent.enabled != on {
+			fields.push("enabled".to_owned());
+		}
+		if doc.agent.switched_off != off {
+			fields.push("switched_off".into());
+		}
+		let known = std::mem::replace(&mut doc.also_off, also_off) == doc.also_off;
+		if fields.is_empty() {
+			if !known {
+				self.tx.put(&doc).await?;
+			}
 			return Ok(doc.agent);
 		}
-		let mut fields = vec!["switched_off".to_owned()];
-		if was.0 != off.is_none() {
-			fields.insert(0, "enabled".into());
-		}
-		doc.agent.enabled = off.is_none();
-		doc.agent.switched_off = off.map(|reason| self.switched_off(reason));
+		(doc.agent.enabled, doc.agent.switched_off) = (on, off);
 		doc.agent.revision = next(doc.agent.revision);
 		doc.agent.updated_at = self.time();
 		self.tx.put(&doc).await?;
@@ -300,9 +330,22 @@ impl Cx<'_> {
 	}
 
 	/// Whether the agent's runtime may still act for it here.
-	pub async fn can_work(&mut self, agent: &Agent) -> Result<bool, Fault> {
+	pub async fn has_runtime(&mut self, agent: &Agent) -> Result<bool, Fault> {
 		let doc: Option<ConnectionDoc> = self.tx.get(&within(&self.workspace_id(), &agent.runtime_id)).await?;
 		Ok(doc.is_some_and(|doc| doc.may_work()))
+	}
+
+	/// This person cannot work here any more. Whoever takes their place as the escalation contact gets what was
+	/// asked of them there, because nothing can be put to them now. Their agents do nothing until they can again.
+	async fn steps_back(&mut self, person: &Member, successor: MemberId) -> Result<(), Fault> {
+		if self.workspace().workspace.escalation_contact == person.id {
+			self.change_workspace().workspace.escalation_contact = successor;
+			workspace_changed(self, &["escalation_contact"]).await?;
+			self.pass_on_asks_to(vec![person.id.to_string()]).await?;
+		}
+		let agents: Vec<AgentDoc> = self.tx.find(Query::default().is("owner", person.id.as_str())).await?;
+		let ids = agents.into_iter().map(|doc| doc.agent.id.to_string()).collect();
+		self.stop_agents(ids, "The agent's owner may not work here any more.").await
 	}
 }
 
@@ -411,6 +454,7 @@ fn most_workspaces(cx: &Cx<'_>, owner: &Owner) -> u32 {
 
 pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: CreateWorkspace = cx.body()?;
+	Clean::default().name("/name", &wanted.name)?;
 	let subject = cx.call().caller.subject.clone();
 	match &wanted.owner {
 		Owner::Person(id) if *id == subject => {}
@@ -539,6 +583,8 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	cx.if_match(old.revision)?;
 	frozen(old.state, wanted.state, "workspace")?;
+	let clean = Clean::default().keeps([&old.name]);
+	wanted.name.iter().try_for_each(|name| clean.name("/name", name))?;
 	if let Some(contact) = &wanted.escalation_contact
 		&& !cx.able(contact).await?
 	{
@@ -550,9 +596,9 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			return Err(Fault::field("/coordinator_reads_all", why));
 		}
 		let found: Option<AgentDoc> = cx.tx.get(&within(&cx.workspace_id(), id)).await?;
-		if found.is_none_or(|doc| doc.agent.state != AgentState::Active) {
-			return Err(Fault::field("/coordinator", "is not an active agent of this workspace"));
-		}
+		let found = found.map(|doc| doc.agent).filter(|agent| agent.state == AgentState::Active);
+		let found = found.ok_or_else(|| Fault::field("/coordinator", "is not an active agent of this workspace"))?;
+		cx.can_be_chosen(&found, "/coordinator").await?;
 	}
 	access_of(&cx.workspace().workspace.owner, wanted.organization_access)?;
 	let had = cx.workspace().workspace.coordinator.clone();
@@ -625,14 +671,27 @@ pub async fn member_changed(cx: &mut Cx<'_>, member: &Member, fields: &[&str]) -
 }
 
 pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let caller = cx.enter_as(Role::Admin).await?;
-	let wanted: PutMember = cx.body()?;
 	let subject = cx.segment("subject").to_owned();
+	let caller = match cx.enter().await? {
+		Who::Member(member) if member.role >= Role::Admin || member.subject == subject => member,
+		_ => return Err(needs(Role::Admin)),
+	};
+	let wanted: PutMember = cx.body()?;
 	if subject.starts_with(ERASED) {
 		return Err(Fault::field("subject", "stands for a person who was erased"));
 	}
 	let key = within(&cx.workspace_id(), &subject);
 	let existing: Option<MemberDoc> = cx.tx.get(&key).await?;
+	let as_it_is = existing.as_ref().map(|doc| &doc.member).filter(|member| {
+		member.active
+			&& (member.role, &member.display_name) == (wanted.role, &wanted.display_name)
+			&& (wanted.role < Role::Owner || wanted.new_owner.is_none())
+	});
+	if caller.role < Role::Admin {
+		// Whoever stepped down may have lost the answer, and then gets the same one again.
+		let member = as_it_is.ok_or_else(|| needs(Role::Admin))?;
+		return Reply::json(200, &cx.with_effective_role(member.clone())?);
+	}
 	let held = existing.as_ref().filter(|d| d.member.active).map(|d| d.member.role);
 	if held.is_none_or(|held| wanted.role > held) {
 		cx.may_get(&subject, wanted.role)?;
@@ -648,12 +707,8 @@ pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if held == Some(Role::Owner) && wanted.role != Role::Owner && another_owner(cx, &subject).await?.is_none() {
 		return Err(refuse(ErrorCode::InvalidState, "The last owner must stay an owner."));
 	}
-	if let Some(doc) = &existing
-		&& doc.member.active
-		&& (doc.member.role, &doc.member.display_name) == (wanted.role, &wanted.display_name)
-		&& (wanted.role < Role::Owner || wanted.new_owner.is_none())
-	{
-		return Reply::json(200, &cx.with_effective_role(doc.member.clone())?);
+	if let Some(member) = as_it_is {
+		return Reply::json(200, &cx.with_effective_role(member.clone())?);
 	}
 	let loses =
 		existing.as_ref().map(|doc| &doc.member).filter(|_| held == Some(Role::Owner) && wanted.role < Role::Owner);
@@ -661,12 +716,36 @@ pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if held.is_none() {
 		cx.room_here::<MemberDoc>(StopReason::MembersPerWorkspace).await?;
 	}
+	let clean = Clean::default().keeps(existing.iter().map(|doc| &doc.member.display_name));
+	clean.name("/display_name", &wanted.display_name)?;
 	let member = seat(cx, existing, subject, wanted.role, Some(wanted.display_name)).await?;
+	if held.is_some_and(|held| held >= Role::Member) && member.role < Role::Member {
+		let successor = successor(cx, &caller, &member, heir.as_ref()).await?;
+		cx.steps_back(&member, successor).await?;
+	}
+	// After that, because the questions of its agents go to the escalation contact.
 	if let Some(heir) = heir {
-		cx.pass_on(&heir).await?;
+		cx.pass_on(member.id.clone(), &heir).await?;
 	}
 	end_beyond(cx, &member).await?;
 	Reply::json(200, &cx.with_effective_role(member)?)
+}
+
+/// Who becomes the escalation contact if this person was it: whoever sends them away, or else an owner.
+async fn successor(
+	cx: &mut Cx<'_>,
+	caller: &Member,
+	person: &Member,
+	heir: Option<&Member>,
+) -> Result<MemberId, Fault> {
+	if caller.id != person.id {
+		return Ok(caller.id.clone());
+	}
+	let owner = match heir {
+		Some(heir) => Some(heir.clone()),
+		None => another_owner(cx, &person.subject).await?,
+	};
+	owner.map(|owner| owner.id).ok_or_else(|| Fault::Internal("a workspace has no owner".into()))
 }
 
 /// Gives the person this role, also if they are new or were here before. `chosen` is the name that an admin gave
@@ -692,6 +771,7 @@ pub async fn seat(
 			cx.named().map(|named| doc.rename(named));
 		}
 	}
+	let worked = old.as_ref().is_some_and(|old| old.active && old.role >= Role::Member);
 	let fields: &[&str] = match old {
 		Some(old) => {
 			(doc.member.role, doc.member.active, doc.member.revision) = (role, true, next(old.revision));
@@ -711,6 +791,9 @@ pub async fn seat(
 	}
 	member_changed(cx, &member, fields).await?;
 	cx.recheck_teams_of(member.id.as_str()).await?;
+	if worked != (member.role >= Role::Member) {
+		cx.recheck_agents_of(&member.id).await?;
+	}
 	Ok(member)
 }
 
@@ -743,27 +826,23 @@ pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let owner = Some(&doc.member).filter(|member| member.role == Role::Owner);
 	let heir = cx.heir(owner, ("new_owner", new_owner.as_deref())).await?;
-	let successor = match &heir {
-		_ if caller.id != doc.member.id => Some(caller),
-		Some(heir) => Some(heir.clone()),
-		None => another_owner(cx, &subject).await?,
-	};
-	leave(cx, doc, successor.map(|member| member.id)).await?;
+	let successor = successor(cx, &caller, &doc.member, heir.as_ref()).await?;
+	let id = doc.member.id.clone();
+	leave(cx, doc, successor).await?;
 	// After that, because the questions of its agents go to the new escalation contact.
 	if let Some(heir) = heir {
-		cx.pass_on(&heir).await?;
+		cx.pass_on(id, &heir).await?;
 	}
 	Ok(Reply::empty())
 }
 
 /// Takes the person out. The successor becomes the escalation contact if this person was it.
-pub async fn leave(cx: &mut Cx<'_>, mut doc: MemberDoc, successor: Option<MemberId>) -> Result<(), Fault> {
+pub async fn leave(cx: &mut Cx<'_>, mut doc: MemberDoc, successor: MemberId) -> Result<(), Fault> {
 	doc.member.active = false;
 	cx.changed_fields.push("active".into());
 	doc.member.revision = next(doc.member.revision);
 	cx.tx.put(&doc).await?;
 	if cx.workspace().workspace.escalation_contact == doc.member.id {
-		let successor = successor.ok_or_else(|| Fault::Internal("a workspace has no owner".into()))?;
 		cx.change_workspace().workspace.escalation_contact = successor;
 		workspace_changed(cx, &["escalation_contact"]).await?;
 	}
@@ -842,6 +921,7 @@ pub async fn list_connections(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 
 pub async fn create_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: CreateRuntime = cx.body()?;
+	Clean::default().name("/name", &wanted.name)?;
 	let visibility = wanted.visibility.unwrap_or(RuntimeVisibility::Private);
 	if visibility == RuntimeVisibility::Public && !cx.call().caller.operator {
 		return Err(forbidden("Only a platform administrator can create a `public` runtime."));
@@ -1090,7 +1170,7 @@ async fn registered(cx: &mut Cx<'_>, runtime: &RuntimeId) -> Result<Option<Agent
 	let external_id = cx.segment("external_id");
 	let key = within(&cx.workspace_id(), format_args!("{runtime}/{external_id}"));
 	let found: Vec<AgentDoc> = cx.tx.find(Query::default().is("external", key)).await?;
-	Ok(found.into_iter().next())
+	Ok(found.into_iter().next().map(|doc| cx.with_new_owner(doc)))
 }
 
 /// The runtime may have forgotten everything about the agent but its id. So it hears nothing else here, not
@@ -1110,12 +1190,6 @@ pub async fn archive_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let runtime = agents_runtime(cx).await?;
 	let wanted: PutAgent = cx.body()?;
-	for (i, resource) in wanted.resources.iter().enumerate() {
-		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
-	}
-	for (i, skill) in wanted.skills.iter().enumerate() {
-		skill.uri.iter().try_for_each(|uri| clean_address(&format!("/skills/{i}/uri"), uri))?;
-	}
 	let private = runtime.visibility == RuntimeVisibility::Private;
 	let owner = match wanted.owner {
 		NewAgentOwner::Workspace if private => {
@@ -1147,6 +1221,17 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	// Whoever has another one from before this rule keeps it.
 	if old.is_none() {
 		check_external_id("external_id", &external_id)?;
+	}
+	let mut clean = Clean::default();
+	if let Some(Agent { name, skills, resources, .. }) = old.as_ref().map(|doc| &doc.agent) {
+		let of_skills = skills.iter().flat_map(|skill| std::iter::once(&skill.name).chain(&skill.uri));
+		clean = clean.keeps([name]).keeps(of_skills).keeps_resources(resources);
+	}
+	clean.name("/name", &wanted.name)?;
+	clean.resources(&wanted.resources)?;
+	for (i, skill) in wanted.skills.iter().enumerate() {
+		clean.name(&format!("/skills/{i}/name"), &skill.name)?;
+		skill.uri.iter().try_for_each(|uri| clean.address(&format!("/skills/{i}/uri"), uri))?;
 	}
 	// With another owner, the erasure would not find it any more.
 	if let Some(AgentOwner::Member(id)) = old.as_ref().map(|doc| &doc.agent.owner)
@@ -1184,19 +1269,27 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		last_seen_at: None,
 		may_start: None,
 	};
-	let of_workspace = old.as_ref().filter(|old| old.agent.owner == AgentOwner::Workspace);
-	let waits = agent.owner == AgentOwner::Workspace
-		&& match of_workspace {
-			Some(old) => cx.waits_for_owner(old),
-			None => cx.workspace().owner_since.is_some() && !cx.workspace().owner_agreed,
-		};
-	let told = agent.switched_off.as_ref().is_some_and(|off| off.reason == OffReason::NewOwner);
-	if waits != told {
+	let mut offs = old.as_ref().map(Offs::of).unwrap_or_default();
+	let of_workspace = old.as_ref().is_some_and(|old| old.agent.owner == AgentOwner::Workspace);
+	let waited = offs.has(OffReason::NewOwner);
+	let unasked = cx.workspace().owner_since.is_some() && !cx.workspace().owner_agreed;
+	let waits = agent.owner == AgentOwner::Workspace && if of_workspace { waited } else { unasked };
+	if waits != waited {
 		// Who has to agree changes here, and the runtime did not cause that.
-		let reason = if waits { OffReason::NewOwner } else { OffReason::Owner };
-		let off = SwitchedOff { by: None, ..cx.switched_off(reason) };
-		(agent.enabled, agent.switched_off) = (false, Some(off));
+		let by_nobody = |reason| SwitchedOff { by: None, ..cx.switched_off(reason) };
+		if waits {
+			offs.add(by_nobody(OffReason::NewOwner));
+		} else {
+			offs.remove(OffReason::NewOwner);
+			// What was before that counts again. Without anything, the person who pays now has to agree.
+			if offs.is_empty() {
+				offs.add(by_nobody(OffReason::Owner));
+			}
+		}
+		agent.enabled = false;
 	}
+	let also_off;
+	(agent.switched_off, also_off) = offs.split();
 	let workspace_id = cx.workspace_id();
 	// The record names the agent by the id that Guild gave it. The other one can name a person.
 	cx.target = Some(agent.id.to_string());
@@ -1209,7 +1302,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Some(old) if state == AgentState::Archived && old.agent.state != AgentState::Archived => {
 			// Archiving bumps the revision and tells everyone, after the other fields are stored.
 			agent.state = old.agent.state;
-			let doc = AgentDoc { workspace_id, agent, archived_at: None };
+			let doc = AgentDoc { workspace_id, agent, archived_at: None, also_off };
 			cx.tx.put(&doc).await?;
 			let id = doc.agent.id.clone();
 			cx.archive_agent(doc).await?;
@@ -1219,7 +1312,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			agent.revision = next(old.agent.revision);
 			agent.updated_at = cx.time();
 			let archived_at = old.archived_at.filter(|_| state == AgentState::Archived);
-			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone(), archived_at }).await?;
+			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone(), archived_at, also_off }).await?;
 			cx.agent_changed(&agent, differences(&old.agent, &agent)).await?;
 			let changed = agent.access != old.agent.access || agent.owner != old.agent.owner;
 			if changed && agent.access != AgentAccess::Workspace {
@@ -1228,7 +1321,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		None => {
 			let archived_at = (state == AgentState::Archived).then(|| cx.time());
-			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone(), archived_at }).await?;
+			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone(), archived_at, also_off }).await?;
 			cx.agent_changed(&agent, vec![]).await?;
 		}
 	}
@@ -1257,7 +1350,8 @@ pub async fn list_agents(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let all = Query::default().is("workspace", cx.workspace_id().as_str());
 	let mut pages = Pages::new(all, query.limit, query.cursor)?;
 	let mut agents = vec![];
-	while let Some(AgentDoc { agent, .. }) = pages.next(cx).await? {
+	while let Some(doc) = pages.next(cx).await? {
+		let agent = cx.with_new_owner(doc).agent;
 		if who.may_know(&agent) {
 			agents.push(agent);
 		}

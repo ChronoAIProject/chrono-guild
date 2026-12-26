@@ -10,7 +10,7 @@ use std::{
 
 use futures_util::{StreamExt, stream};
 use guild_contract::{
-	common::Sequence,
+	common::{Party, Sequence},
 	error::ErrorCode,
 	ids::{DeliveryId, Id, RunId, RuntimeId},
 	runtime::{Delivery, DeliveryState},
@@ -250,7 +250,7 @@ async fn work_due(
 	for (key, _) in found {
 		let done = match timed {
 			Timed::Lease if locked.contains_key(&key) => Err(Fault::Conflict),
-			Timed::Lease => in_time(end_lease(app, &key)).await,
+			Timed::Lease => end_lease(app, &key).await,
 			Timed::Wake => in_time(wake(app, &key)).await,
 			Timed::LateAsk => in_time(late_ask(app, &key)).await,
 			Timed::Overdue => in_time(overdue(app, &key)).await,
@@ -320,7 +320,20 @@ async fn is_locked(app: &Shared, key: &str) -> bool {
 	matches!(in_time(app.store.begin_holding(&held)).await, Err(Fault::Conflict))
 }
 
+/// A lost lease counts as an attempt, except if the agent's owner may not work here any more. For that, NyxID
+/// must have said so. Without its answer this is an ordinary end.
 async fn end_lease(app: &Shared, key: &str) -> Result<(), Fault> {
+	let mut rounds = Rounds::default();
+	let mut asks = app.identity.memberships().is_none_or(|memberships| memberships.silent_since().is_none());
+	loop {
+		match in_time(end_lease_once(app, key, asks)).await {
+			Err(Fault::Membership(checks)) if asks => asks = rounds.learn(app, None, &checks).await.is_ok(),
+			done => return done,
+		}
+	}
+}
+
+async fn end_lease_once(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
 	let _turn = app.turns.take(workspace_of(key)).await;
 	let mut cx = Cx::begin(app, None).await?;
 	cx.load_workspace(workspace_of(key)).await?;
@@ -339,7 +352,17 @@ async fn end_lease(app: &Shared, key: &str) -> Result<(), Fault> {
 		cx.tx.put(&run).await?;
 		return cx.commit().await;
 	}
-	cx.expire(&run).await?;
+	let agent: Option<AgentDoc> = match &run.run.holder {
+		Party::Agent(id) => cx.tx.get(&within(&cx.workspace_id(), id)).await?,
+		Party::Member(_) => None,
+	};
+	let refused = match cx.without_access(agent.as_slice()).await {
+		// NyxID does not say it.
+		Err(Fault::Membership(_)) if !asks => false,
+		Err(Fault::Refused(_)) => false,
+		refused => !refused?.is_empty(),
+	};
+	cx.expire(&run, !refused).await?;
 	cx.commit().await
 }
 

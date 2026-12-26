@@ -15,7 +15,9 @@ use crate::{
 	keys::Sealed,
 	org::{forbidden, next},
 	store::Query,
+	switches::Offs,
 	teams::{frozen, take},
+	texts::Clean,
 	work::at_limit,
 };
 
@@ -80,6 +82,8 @@ pub async fn update_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.if_match(doc.runtime.revision)?;
 	let wanted: UpdateRuntime = cx.body()?;
 	frozen(doc.runtime.state, wanted.state, "runtime")?;
+	let clean = Clean::default().keeps([&doc.runtime.name]);
+	wanted.name.iter().try_for_each(|name| clean.name("/name", name))?;
 	if let Some(delivery) = &wanted.delivery {
 		cx.app.push.check(delivery)?;
 	}
@@ -200,50 +204,35 @@ pub async fn update_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (doc, member, own) = cx.own_or_managed_agent().await?;
 	cx.if_match(doc.agent.revision)?;
 	let wanted: UpdateAgent = cx.body()?;
-	let waits_for_owner = cx.waits_for_owner(&doc);
-	let was = doc.agent.switched_off.as_ref().map(|off| off.reason);
-	let was = if waits_for_owner { Some(OffReason::NewOwner) } else { was };
+	let of_workspace = doc.agent.owner == AgentOwner::Workspace;
 	let pays = matches!(&cx.workspace().workspace.owner, Owner::Person(owner) if *owner == member.subject);
-	let off = match wanted.enabled {
-		true if waits_for_owner && !pays => {
-			return Err(forbidden("The workspace has a new owner, and only they can switch on its agents again."));
-		}
-		true => {
-			may_switch_on(was, &member)?;
-			None
-		}
-		false => stays_off(was, own),
-	};
+	let admin = member.role >= Role::Admin;
+	let before = Offs::of(&doc);
+	let mut offs = before.clone();
+	if wanted.enabled {
+		offs.lift(|reason| match reason {
+			OffReason::NewOwner => of_workspace && pays,
+			OffReason::Admin => admin,
+			OffReason::Owner => own || of_workspace && admin,
+			OffReason::OriginatorGone | OffReason::Unknown => true,
+		})?;
+	} else {
+		offs.add(cx.switched_off(if own { OffReason::Owner } else { OffReason::Admin }));
+	}
 	let asks = cx.workspace().owner_since.is_some() && !cx.workspace().owner_agreed;
-	if asks && pays && off.is_none() && doc.agent.owner == AgentOwner::Workspace {
+	if asks && pays && of_workspace && offs.is_empty() {
 		cx.change_workspace().owner_agreed = true;
 	}
-	let before = doc.agent.clone();
-	let agent = cx.switch(doc, off).await?;
-	if agent.enabled != before.enabled {
+	let was_enabled = doc.agent.enabled;
+	let changed = offs != before;
+	let agent = cx.switch(doc, offs).await?;
+	if agent.enabled != was_enabled {
 		cx.changed_fields.push("enabled".into());
 	}
-	if agent.switched_off != before.switched_off {
+	if changed {
 		cx.changed_fields.push("switched_off".into());
 	}
 	Reply::json(200, &agent)
-}
-
-pub fn may_switch_on(was: Option<OffReason>, member: &Member) -> Result<(), Fault> {
-	if was == Some(OffReason::Admin) && member.role < Role::Admin {
-		return Err(forbidden("An admin switched this off, so only an admin can switch it on again."));
-	}
-	Ok(())
-}
-
-/// The reason after someone switches it off, who may do it a second time. A word of an admin counts more than the
-/// one of the owner, and nobody takes away what a new owner of the workspace has to decide.
-pub fn stays_off(was: Option<OffReason>, own: bool) -> Option<OffReason> {
-	match was {
-		Some(OffReason::Admin | OffReason::NewOwner) => was,
-		_ if own => Some(OffReason::Owner),
-		_ => Some(OffReason::Admin),
-	}
 }
 
 /// Longer than any id of NyxID.

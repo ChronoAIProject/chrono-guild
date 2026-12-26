@@ -107,7 +107,7 @@ Until `1.0.0-draft.7`, the kinds of actor and of leader and the review policies 
 - A different meaning for an existing value
 - A new way to start an agent. `work_item.offered`, `ask.created` and the events of [a conversation](workers.md#continue-a-conversation) stay the only ones
 - A weaker delivery, ordering or fencing guarantee
-- Refusing someone what their role or scope allowed, unless a page here announces it. One is what [a `viewer` reads](security.md#who-manages-a-workspace), and one is [who pays for an agent](security.md#who-a-workspace-belongs-to)
+- Refusing someone what their role or scope allowed, unless a page here announces it. One is what [a `viewer`](security.md#who-manages-a-workspace) and [the scope `workspace_read`](workers.md#connect) read, and one is [who pays for an agent](security.md#who-a-workspace-belongs-to)
 
 If v2 comes, v1 keeps working for at least 6 months after v2 is available. Operations that will go away send `Deprecation` and `Sunset` headers.
 

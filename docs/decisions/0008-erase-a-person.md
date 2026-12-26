@@ -50,7 +50,8 @@ While the erasure runs, it still removes what it finds of the person. So nobody 
 | Events and deliveries | 1 year. `run.progressed` 30 days, since 1.0.0-draft.8 |
 | Audit records | 1 year |
 | Backups | As long as the database service keeps them |
-| Work items, with their history, runs, comments and messages | As long as the workspace exists |
+| Run logs | At least 1 year after the run ended, since 1.0.0-draft.9. Until now Guild deletes none |
+| Work items, with their history, runs, results, comments and messages | As long as the workspace exists |
 
 A background job deletes what is older. It never deletes an event that a connection still has to receive. Whoever asks for an older event gets the error `events_gone`, never an empty list. If a connection never comes back, an admin releases its events with `removeConnection`.
 

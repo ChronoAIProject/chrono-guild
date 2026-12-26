@@ -122,6 +122,7 @@ pub struct StoppedWorkspace {
 #[serde(deny_unknown_fields)]
 pub struct CreateWorkspace {
 	pub owner: Owner,
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	pub name: String,
 	#[schemars(regex(pattern = r"^[A-Z][A-Z0-9]{1,9}$"))]
@@ -188,6 +189,7 @@ pub struct PeriodLimit {
 #[serde(default, deny_unknown_fields)]
 #[schemars(transform = only_null("coordinator"))]
 pub struct UpdateWorkspace {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
@@ -234,6 +236,7 @@ pub struct Member {
 #[serde(deny_unknown_fields)]
 pub struct PutMember {
 	/// A name other than the present one stays from now on. The subject id gives the name back to NyxID.
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	pub display_name: String,
 	pub role: Role,
@@ -345,6 +348,7 @@ pub struct Department {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateDepartment {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	pub name: String,
 	#[serde(default)]
@@ -373,6 +377,7 @@ pub struct CreateDepartment {
 #[serde(default, deny_unknown_fields)]
 #[schemars(transform = only_null(""))]
 pub struct UpdateDepartment {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
@@ -423,6 +428,7 @@ pub struct Project {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateProject {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	pub name: String,
 	#[serde(default)]
@@ -441,6 +447,7 @@ pub struct CreateProject {
 #[serde(default, deny_unknown_fields)]
 #[schemars(transform = only_null("lead"))]
 pub struct UpdateProject {
+	/// One line with at least one character that people can see.
 	#[schemars(length(min = 1, max = 100))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,

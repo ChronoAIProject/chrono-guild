@@ -19,6 +19,7 @@ use crate::{
 	org::{forbidden, next},
 	stops::LOOK_AGAIN_MS,
 	store::Query,
+	switches::waits_for_owner,
 	totals::Counted,
 	work::at_limit,
 };
@@ -270,15 +271,12 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Party::Member(id) => Assignee::Member(id),
 	};
 	cx.check_party(&who, &originator, &to, "/to/id").await?;
-	let waits_for_owner = match &wanted.to {
-		Party::Agent(id) => {
-			let agent = cx.agent(id).await?;
-			cx.waits_for_owner(&agent)
-		}
+	let nobody_pays = match &wanted.to {
+		Party::Agent(id) => waits_for_owner(&cx.agent(id).await?.agent),
 		Party::Member(_) => false,
 	};
 	let escalates_at = match (&wanted.to, wanted.escalate_after_seconds) {
-		(Party::Agent(_), _) if waits_for_owner => None,
+		(Party::Agent(_), _) if nobody_pays => None,
 		(Party::Agent(_), seconds) => Some(cx.after(seconds.unwrap_or(DEFAULT_ESCALATION_SECONDS).into())),
 		(Party::Member(_), None) => None,
 		(Party::Member(_), Some(_)) => {
@@ -286,7 +284,11 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 	};
 	let contact = Party::Member(cx.workspace().workspace.escalation_contact.clone());
-	let (to, escalated_from) = if waits_for_owner { (contact, Some(wanted.to)) } else { (wanted.to, None) };
+	if nobody_pays && who.party().as_ref() == Some(&contact) {
+		let detail = "This agent answers nobody until the new owner of the workspace has switched it on.";
+		return Err(refuse(ErrorCode::InvalidState, detail));
+	}
+	let (to, escalated_from) = if nobody_pays { (contact, Some(wanted.to)) } else { (wanted.to, None) };
 	let starts_agent = matches!(to, Party::Agent(_));
 	if starts_agent && let Some(used) = cx.used_up(Some(&doc)).await? {
 		// People heard of it when the limit was reached.

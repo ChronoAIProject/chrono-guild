@@ -8,10 +8,10 @@ use std::{
 };
 
 use guild_client::{
-	Client,
+	Client, Held,
 	contract::{
-		ask::StopReason, common::*, erasure::*, error::ErrorCode, ids::*, inbox::InboxQuery, operation::StreamQuery,
-		org::*, runtime::*, work::*,
+		ask::StopReason, common::*, erasure::*, error::ErrorCode, ids::*, inbox::InboxQuery, lifecycle::Status,
+		operation::StreamQuery, org::*, runtime::*, work::*,
 	},
 };
 use mongodb::bson::{Document, doc};
@@ -364,6 +364,8 @@ async fn open_streams_follow_the_role() -> Outcome {
 	let mut watching = bob.stream_events(id, &StreamQuery::default()).await?;
 	let mut working = robot.stream_runtime_events(&runtime.id).await?;
 	let to_agent = task(Some(Assignee::Agent(agent.id.clone())));
+	let later = CreateWorkItem { start: false, ..to_agent.clone() };
+	let hidden = ann.create_work_item(id, &later, &random()).await?;
 	let seen = ann.create_work_item(id, &to_agent, &random()).await?;
 	for stream in [&mut watching, &mut working] {
 		while next(stream, 20).await?.ok_or("it ended")?.subject != seen.id.as_str() {}
@@ -373,7 +375,8 @@ async fn open_streams_follow_the_role() -> Outcome {
 	setup.has_role("bob", None).await?;
 	// A stream looks again after 4 seconds.
 	tokio::time::sleep(Duration::from_secs(5)).await;
-	let hidden = ann.create_work_item(id, &to_agent, &random()).await?;
+	assert_eq!(code(ann.create_work_item(id, &to_agent, &random()).await), Some(ErrorCode::InvalidRequest));
+	ann.start_work_item(id, &hidden.id, &random()).await?;
 	while let Some(event) = next(&mut watching, 40).await? {
 		assert_ne!(event.subject, hidden.id.as_str(), "someone who left still reads");
 	}
@@ -784,6 +787,77 @@ async fn an_agent_needs_an_owner_who_may_work() -> Outcome {
 	setup.nyxid.set_role(ORG, "bob", None);
 	robot.archive_agent(id, &runtime.id, "helper").await?;
 	assert_eq!(put("helper", withdrawn).await?.state, AgentState::Archived);
+	setup.clean().await
+}
+
+impl Setup {
+	/// The worker of this run is gone, and its time is over now.
+	async fn loses(&self, run: &Held) -> Outcome {
+		let past = jiff::Timestamp::now() - Duration::from_secs(1);
+		let key = format!("{}/{}", self.workspace.id, run.run_id);
+		let over = |doc: &mut serde_json::Value| doc["run"]["lease_expires_at"] = past.to_string().into();
+		self.guild.edit_due(("runs", "i.lease"), &key, past, over).await?;
+		until("the run has ended", 40, async || {
+			let runs = self.guild.all("runs").await?;
+			let stored = runs.into_iter().find(|doc| doc["run"]["id"] == run.run_id.as_str()).ok_or("no such run")?;
+			Ok((stored["run"]["state"] == "expired").then_some(()))
+		})
+		.await
+	}
+}
+
+/// A lost run is an attempt, except if NyxID says that the agent may not work here any more. Its silence says
+/// nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_ends_with_the_role_is_no_attempt() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let id = &setup.workspace.id;
+	let ann = setup.person("ann");
+	setup.person("bob").get_workspace(id).await?;
+	let (robot, _, agent) = setup.robot().await?;
+	let worker = robot.as_agent(&agent.id);
+	let to_agent = task(Some(Assignee::Agent(agent.id.clone())));
+	let start = async || {
+		let item = ann.create_work_item(id, &to_agent, &random()).await?.id;
+		let run = worker.claim_work_item(id, &item, &claim(None), &random()).await?;
+		Outcome::Ok((item, Held::from(&run)))
+	};
+	let (gone, slow, silent, back) = (start().await?, start().await?, start().await?, start().await?);
+	let attempts = async |item: &WorkItemId| {
+		until("NyxID answers again", 30, async || match ann.get_work_item(id, item.as_str()).await {
+			Ok(now) => Ok(Some((now.status, now.attempts))),
+			Err(error) if error.code() == Some(ErrorCode::IdentityUnavailable) => Ok(None),
+			Err(error) => Err(error.into()),
+		})
+		.await
+	};
+	setup.change("bob", Some("viewer")).await?;
+	setup.has_role("bob", Some(Role::Viewer)).await?;
+	assert_eq!(code(worker.heartbeat_run(&gone.1, &Heartbeat::default()).await), Some(ErrorCode::Forbidden));
+	setup.loses(&gone.1).await?;
+	assert_eq!(attempts(&gone.0).await?, (Status::Queued, 0));
+
+	// Guild does not hear it in time, and then not at all. A replica may keep the last answer for 2 seconds.
+	let forgets = async || -> Outcome {
+		setup.change("bob", Some("viewer")).await?;
+		tokio::time::sleep(Duration::from_secs(3)).await;
+		Ok(())
+	};
+	setup.nyxid.slow_organizations(Duration::from_secs(20));
+	forgets().await?;
+	setup.loses(&slow.1).await?;
+	setup.nyxid.slow_organizations(Duration::ZERO);
+	assert_eq!(attempts(&slow.0).await?, (Status::Queued, 1));
+	setup.nyxid.silence_organizations(true);
+	forgets().await?;
+	setup.loses(&silent.1).await?;
+	setup.nyxid.silence_organizations(false);
+	assert_eq!(attempts(&silent.0).await?, (Status::Queued, 1));
+
+	setup.change("bob", Some("member")).await?;
+	setup.has_role("bob", Some(Role::Member)).await?;
+	setup.loses(&back.1).await?;
+	assert_eq!(attempts(&back.0).await?, (Status::Queued, 1), "he works here again, so this is an ordinary loss");
 	setup.clean().await
 }
 

@@ -317,7 +317,7 @@ fn offered(task: &Task) -> Vec<Value> {
 				"give_work",
 				"Create a part of this work for somebody else. You hear when it ends. Use `wait` for `children` before you finish.",
 				json!({
-					"title": text("A short name"),
+					"title": text("A short name, in one line"),
 					"goal": text("What must be true at the end. The reader knows only this text and your work item's title"),
 					"acceptance_criteria": { "type": "array", "items": { "type": "string" } },
 					"expected_values": {
@@ -353,7 +353,7 @@ fn offered(task: &Task) -> Vec<Value> {
 			tool(
 				"add_artifact",
 				"Add the address of something that you made outside your folder, such as a page or a pull request.",
-				json!({ "name": text("What it is"), "uri": text("Its address, with no password in it") }),
+				json!({ "name": text("What it is, in one line"), "uri": text("Its address, with no password in it") }),
 				&["name", "uri"],
 			),
 		]),

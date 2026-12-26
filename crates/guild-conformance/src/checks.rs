@@ -119,6 +119,7 @@ checks! {
 	a_link_lets_a_person_join
 	a_new_owner_agrees_to_pay
 	an_admin_has_the_last_word
+	the_agent_of_a_viewer_does_nothing
 	labels_find_work
 	the_log_of_a_run
 	a_schedule_and_a_webhook
@@ -366,6 +367,14 @@ async fn requests_are_checked(kit: Arc<Kit>) -> Outcome {
 			(400, "invalid_request"),
 		),
 		("a missing field", json!({ "title": "t" }), true, (400, "invalid_request")),
+		("a title of two lines", json!({ "title": "a\nb", "goal": "g" }), true, (400, "invalid_request")),
+		("a title that nobody sees", json!({ "title": " \u{200b}", "goal": "g" }), true, (400, "invalid_request")),
+		(
+			"an address with a program in it",
+			json!({ "title": "t", "goal": "g", "resources": [{ "kind": "url", "name": "n", "uri": "javascript:1" }] }),
+			true,
+			(400, "invalid_request"),
+		),
 		("no `Idempotency-Key`", good, false, (428, "precondition_required")),
 	];
 	for (what, body, with_key, expected) in cases {
@@ -1536,6 +1545,9 @@ async fn pauses(kit: Arc<Kit>) -> Outcome {
 		anyhow::Ok(())
 	};
 
+	let url = Some("http://example.com/sign-in".into());
+	let open = WaitFor::Authorization { reason: "Sign in".into(), url };
+	refused("a sign-in without TLS", worker.pause_run(&held, &pause(open), &key()).await, E::InvalidRequest)?;
 	let paused = worker.pause_run(&held, &pause(sign_in()), &key()).await?;
 	ensure!(paused.status == Status::Waiting, "after a pause it is {:?}", paused.status);
 	ensure!(paused.waiting_for == Some(sign_in()), "it waits for {:?}", paused.waiting_for);
@@ -2384,6 +2396,7 @@ async fn an_admin_has_the_last_word(kit: Arc<Kit>) -> Outcome {
 	let reason = |off: &Option<SwitchedOff>| off.as_ref().map(|off| off.reason);
 	let now = set(&alice.1, false).await?;
 	ensure!(!now.enabled && reason(&now.switched_off) == Some(OffReason::Owner), "its owner did it, and it is {now:?}");
+	refused("an admin after its owner", set(&bob.1, true).await, E::Forbidden)?;
 	ensure!(set(&alice.1, true).await?.switched_off.is_none(), "its owner cannot switch it on again");
 	let now = set(&bob.1, false).await?;
 	ensure!(!now.enabled && reason(&now.switched_off) == Some(OffReason::Admin), "an admin did it, and it is {now:?}");
@@ -2391,6 +2404,16 @@ async fn an_admin_has_the_last_word(kit: Arc<Kit>) -> Outcome {
 	let again = desk.hire("worker", &alice.0).await?;
 	ensure!(!again.enabled && again.switched_off == now.switched_off, "registered again, it is {again:?}");
 	ensure!(set(&bob.1, true).await?.enabled, "an admin cannot switch it on");
+
+	// Both switch it off, and both have to take it back.
+	set(&alice.1, false).await?;
+	set(&bob.1, false).await?;
+	let now = set(&bob.1, true).await?;
+	ensure!(
+		!now.enabled && reason(&now.switched_off) == Some(OffReason::Owner),
+		"its owner is left, and it is {now:?}"
+	);
+	ensure!(set(&alice.1, true).await?.enabled, "it is on after both took it back");
 
 	let wanted = CreateTrigger {
 		name: "Trigger".into(),
@@ -2408,6 +2431,38 @@ async fn an_admin_has_the_last_word(kit: Arc<Kit>) -> Outcome {
 	bob.1.put_member(id, &alice.0.subject, &PutMember::new("First", Role::Admin)).await?;
 	let made = alice.1.put_member(id, &key(), &PutMember::new("Third", Role::Admin)).await;
 	refused("an admin who makes someone an admin", made, E::Forbidden)
+}
+
+async fn the_agent_of_a_viewer_does_nothing(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, agent, worker) = (&office.workspace.id, &office.agent.id, office.worker());
+	let (alice, bob) = (&kit.person, &kit.other_person);
+	let second = alice.1.put_member(id, &bob.0.subject, &PutMember::new("Second", Role::Owner)).await?;
+	let open = PutAgent { access: Some(AgentAccess::Workspace), ..agent_named("worker", &alice.0) };
+	office.desk.client.put_agent(id, &office.desk.runtime.id, "worker", &open).await?;
+	let (item, held) = office.start(&office.task()).await?;
+	let becomes = async |role| bob.1.put_member(id, &alice.0.subject, &PutMember::new("First", role)).await;
+	becomes(Role::Viewer).await?;
+
+	refused("a run from before", worker.heartbeat_run(&held, &Heartbeat::default()).await, E::StaleFence)?;
+	let waits = bob.1.get_work_item(id, item.id.as_str()).await?;
+	let counted = (waits.status, waits.attempts, waits.holds.contains(&Hold::Capacity));
+	ensure!(counted == (Status::Queued, 0, true), "its work is {waits:?}");
+	refused("a claim", worker.claim_work_item(id, &item.id, &claim(), &key()).await, E::Forbidden)?;
+	let new = AgentQuery { may_start_for: Some(StartFor::New), ..Default::default() };
+	let now = bob.1.get_agent(id, agent, &new).await?;
+	ensure!(now.enabled && now.switched_off.is_none(), "nobody switched it off, and it is {now:?}");
+	let may = now.may_start.context("`may_start` is missing")?;
+	ensure!(!may.allowed && may.obstacles == [StartObstacle::Owner], "in the way of it is {may:?}");
+	refused("work for it", bob.1.create_work_item(id, &office.task(), &key()).await, E::InvalidRequest)?;
+	let contact = bob.1.get_workspace(id).await?.escalation_contact;
+	ensure!(contact == second.id, "the escalation contact is {contact}");
+
+	becomes(Role::Member).await?;
+	office.desk.offer(&item, 2, NEXT_ATTEMPT).await?;
+	let run = Held::from(&worker.claim_work_item(id, &item.id, &claim(), &key()).await?);
+	worker.heartbeat_run(&run, &Heartbeat::default()).await?;
+	Ok(())
 }
 
 async fn labels_find_work(kit: Arc<Kit>) -> Outcome {

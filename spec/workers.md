@@ -43,7 +43,7 @@ Name the agent's owner by NyxID subject id. Use `workspace` for an agent that be
 | `agents_manage` | Register, change and archive its own agents |
 | `work_perform` | Act for its own agents, and read the directory |
 | `work_create` | Create root work items |
-| `workspace_read` | Read every work item and the directory, and receive every event |
+| `workspace_read` | Read what the workspace shows to all its members, and receive the events about it. Today that is every work item, the directory and every event. A later version can add something that this scope does not show |
 
 A call with `Acting-As` set to an agent sees what that agent may see, which is only the work that this agent is or was part of. `workspace_read` widens both. The [coordinator](coordination.md#the-coordinator) of the workspace sees everything with `Acting-As`.
 
@@ -97,7 +97,7 @@ A person can leave a workspace, with `removeMember` for themselves, and an admin
 | --- | --- | --- |
 | The person leaves or is removed | One `agent.updated` with the `state` `archived` for each of your agents that is theirs. If the agent had work, the events about that work too | `member.updated` with `active` as `false` |
 | The person comes back | Nothing | `member.updated` with `active` as `true` |
-| The workspace belonged to the person, and [goes to another owner](security.md#who-a-workspace-belongs-to) | One `agent.updated` with `enabled` and `switched_off` in `fields` for each of your agents that belongs to the workspace. If the agent had work, `work_item.moved` with a run that is `revoked`, and `ask.escalated` for its open asks | `workspace.updated` with `owner` in `fields` |
+| The workspace belonged to the person, and [goes to another owner](security.md#who-a-workspace-belongs-to) | One `agent.updated` with `enabled` and `switched_off` in `fields` for each of your agents that belongs to the workspace and is not archived. If the agent had work, `work_item.moved` with a run that is `revoked`, and `ask.escalated` for its open asks | `workspace.updated` with `owner` in `fields` |
 
 - **Do not wait for an event about the member** if you lack `workspace_read`. `agent.updated` is your only sign. While the person is away, `putAgent` for their agent is refused with `invalid_request` for `/owner/id`
 - **The ids stay.** A person who comes back has the same member id. Their agent stays archived until you call `putAgent` with the same `external_id`. It then has the same agent id and its history
@@ -203,7 +203,7 @@ A pause does not have to stop your agent's process. A runtime may keep a session
 
 **W14.** Between the pause and the next claim, a runtime must keep the agent from acting. It must stop a kept session when `work_item.moved` arrives for the work item with any cause other than its own pause, `resume` or its own claim, or when its next claim is refused. If you cannot hold the session still, do not pause. Keep the run with heartbeats, or end the session first.
 
-Use `authorization` when your product waits for an approval or a sign-in that it owns. Put a link in `url`. Call `resumeWorkItem` with the `run_id` that paused when the approval arrives. If someone else has the work item by then, Guild refuses the call and their wait is not touched. If the approval arrives before your pause does, Guild remembers it and the pause ends at once. Resume and claim before you start the agent again. An approval alone does not give the work back to you. Guild shows the wait and decides nothing.
+Use `authorization` when your product waits for an approval or a sign-in that it owns. Put a link in `url`, with [`https`](http.md#formats). Call `resumeWorkItem` with the `run_id` that paused when the approval arrives. If someone else has the work item by then, Guild refuses the call and their wait is not touched. If the approval arrives before your pause does, Guild remembers it and the pause ends at once. Resume and claim before you start the agent again. An approval alone does not give the work back to you. Guild shows the wait and decides nothing.
 
 When the pause ends, Guild offers the work again at once. Only from the third short pause in a row does the offer [wait 10 seconds](coordination.md#failures).
 
@@ -246,6 +246,7 @@ Guild ends no run because of its length. Each heartbeat starts the lease again. 
 | Someone who may do so closes, restarts or reassigns the work, or closes work above it | At once |
 | The agent is archived or moves to another runtime, its owner leaves the workspace, or a new owner or narrower `access` no longer allows the work | At once |
 | The agent belongs to the workspace, and the [workspace has a new owner](security.md#who-a-workspace-belongs-to) | At once |
+| The agent's owner becomes a [`viewer`](security.md#the-agent-of-a-viewer) | At once. If that is their role in the organization, with the lease. Neither counts as an attempt |
 | The runtime is disconnected, or its connection loses `work_perform` | At once |
 | A platform administrator [stops the workspace](#when-a-workspace-is-stopped) | At your next heartbeat, or with the lease |
 | `max_spend_micros_per_root` is reached | At your next heartbeat that carries `usage`, also if other work under the same root spent it. With a `spend_reporter`, also when that service next reports something new for this run |
@@ -398,6 +399,8 @@ At a limit, the call gets `409 limit_reached`. No work ends, and the originator 
 A log takes at most 10,000 entries and 10 MB of text for one run. After that you get `limit_reached` with `run_log` in `limit`. Stop sending then, and go on with the work.
 
 Everyone who may see the work item can read the log with `listRunLog`, or follow it with `streamRunLog`.
+
+Guild keeps the log of a run for at least one year after the run ended. Work items, runs, results, comments and messages stay as long as their workspace. An [erasure](security.md#erase-a-person) can remove any of them earlier.
 
 **W13.** A runtime must remove credentials and other secrets before it sends log entries, progress, results or failure messages.
 

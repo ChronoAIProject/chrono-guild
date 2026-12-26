@@ -8,7 +8,8 @@ use crate::{
 	fault::{Fault, refuse},
 	org::forbidden,
 	store::{Doc, Query},
-	work::{at_limit, clean_address},
+	texts::Clean,
+	work::at_limit,
 };
 
 /// On one work item. More than any work needs, and an end for an agent in a loop.
@@ -161,7 +162,8 @@ pub async fn create_artifact(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if doc.item.status.is_terminal() {
 		return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").is(doc.item.status));
 	}
-	clean_address("/uri", &wanted.uri)?;
+	Clean::default().name("/name", &wanted.name)?;
+	Clean::default().address("/uri", &wanted.uri)?;
 	let added = cx.add_artifacts(&doc, run_id, who.actor(), vec![wanted]).await?;
 	Reply::json(201, &added[0])
 }

@@ -1234,7 +1234,7 @@
           "Workspaces"
         ],
         "summary": "Add a person or change their role",
-        "description": "`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner` or `admin`. In a workspace of an organization, admins of the organization can also grant and remove `admin`. If the workspace belongs to this person and they stop being an owner, it goes to another owner, as in `removeMember`. While an erasure of this person runs here, the answer is `invalid_state`. Workspace admins and above. Must be signed in as a person.",
+        "description": "`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner` or `admin`. In a workspace of an organization, admins of the organization can also grant and remove `admin`. If the workspace belongs to this person and they stop being an owner, it goes to another owner, as in `removeMember`. The agents of a `viewer` do nothing: their runs end, which counts as no attempt, and their open asks go to the escalation contact. If the person was that contact and gets a role below `member`, you become it, or an owner if you are this person. While an erasure of this person runs here, the answer is `invalid_state`. Workspace admins and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -3902,7 +3902,7 @@
           "Agents"
         ],
         "summary": "Stop or allow new offers to an agent",
-        "description": "What an admin switched off for someone else, only an admin can switch on again. An agent of the workspace that was switched off because the workspace has a new owner waits for this owner. `switched_off` says which it is, and everyone else gets `forbidden`. The agent's owner, or a workspace admin. Must be signed in as a person.",
+        "description": "Whoever switched it off has to switch it on again: its owner, or an admin for the agent of someone else. An agent of the workspace waits for any admin, or for the new owner if the workspace has one. Everyone else gets `forbidden`. If others keep it off too, the answer is `200` with `enabled` still false, and `switched_off` has the next one. The agent's owner, or a workspace admin. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -9509,7 +9509,7 @@
           "Triggers"
         ],
         "summary": "Change, enable or disable a trigger",
-        "description": "Only the originator or an admin may call this. What an admin switched off for someone else, only an admin can switch on again. Workspace members and above. Must be signed in as a person.",
+        "description": "Only the originator or an admin may call this. Whoever switched it off has to switch it on again: the originator, or an admin. The other one gets `forbidden`. If both did it, both have to, and until then the answer is `200` with `enabled` still false. Workspace members and above. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -12678,6 +12678,7 @@
           },
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -12726,6 +12727,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -13700,6 +13702,11 @@
           },
           {
             "type": "string",
+            "const": "owner",
+            "description": "Its owner may not work here now, because their role is `viewer` or because they left. In a workspace of an\norganization, Guild also refuses an agent for the owner's role in NyxID, and this does not say so."
+          },
+          {
+            "type": "string",
             "const": "paused",
             "description": "Its `state` is `paused`, or `enabled` is false."
           },
@@ -13754,7 +13761,7 @@
         "properties": {
           "display_name": {
             "type": "string",
-            "description": "A name other than the present one stays from now on. The subject id gives the name back to NyxID.",
+            "description": "A name other than the present one stays from now on. The subject id gives the name back to NyxID.\nOne line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -14014,7 +14021,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only if a workspace went to a new owner. Today only `createErasure` has it."
+            "description": "Only if a workspace went to a new owner, because the earlier one left, got a lower role or was erased."
           },
           "reason": {
             "type": [
@@ -14167,7 +14174,7 @@
                 "type": "null"
               }
             ],
-            "description": "The erasure that it came with. Can be absent, because an owner can also leave."
+            "description": "The erasure that it came with. Absent if there was none."
           },
           "from_member_id": {
             "$ref": "#/components/schemas/MemberId"
@@ -14502,6 +14509,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -14562,6 +14570,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -14864,12 +14873,13 @@
           },
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 200
           },
           "uri": {
             "type": "string",
-            "description": "Must not contain credentials.",
+            "description": "Must not contain credentials, and its scheme must not be `javascript`, `data`, `vbscript` or `blob`.",
             "minLength": 1,
             "maxLength": 2048,
             "format": "uri"
@@ -14896,6 +14906,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -14937,6 +14948,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -15174,6 +15186,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -15213,6 +15226,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -15369,7 +15383,7 @@
           {
             "type": "string",
             "const": "workspace_read",
-            "description": "Read every work item and receive every event. Without it a runtime sees the directory of members,\ndepartments, projects and agents, and only the work items and asks that involve its own agents."
+            "description": "Read what the workspace shows to all its members, and receive the events about it. Today that is every work\nitem and every event, and a later version can add something that this scope does not show. Without it a\nruntime sees the directory of members, departments, projects and agents, and only the work items and asks\nthat involve its own agents."
           }
         ],
         "description": "What a workspace lets a runtime do. This list can grow in v1."
@@ -15702,12 +15716,12 @@
           {
             "type": "string",
             "const": "owner",
-            "description": "The owner of the agent did it, or the originator of the trigger. They and every admin can switch it on."
+            "description": "The owner of the agent did it, or the originator of the trigger. Only they can switch it on. An agent of the\nworkspace has no such person, so every admin can."
           },
           {
             "type": "string",
             "const": "admin",
-            "description": "An admin did it, for an agent or a trigger that is not theirs. Only an admin can switch it on."
+            "description": "An admin did it, for an agent or a trigger that is not theirs. Every admin can switch it on, and nobody else."
           },
           {
             "type": "string",
@@ -15720,13 +15734,14 @@
             "description": "The originator of the trigger left, or may no longer give work. They and every admin can switch it on once\nthe originator is a member again who may."
           }
         ],
-        "description": "Why an agent or a trigger is switched off, and so who can switch it on again. This list can grow in v1."
+        "description": "Why an agent or a trigger is switched off, and so who can switch it on again. There can be more than one reason,\nand then this is the one to take back first. This list can grow in v1."
       },
       "SkillRef": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -15735,7 +15750,7 @@
               "string",
               "null"
             ],
-            "description": "Where the skill is. Leave it out to show only the name.",
+            "description": "Where the skill is, with the same rules as the `uri` of a resource. Leave it out to show only the name.",
             "minLength": 1,
             "maxLength": 2048,
             "format": "uri"
@@ -15759,6 +15774,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -16431,7 +16447,7 @@
                   "string",
                   "null"
                 ],
-                "description": "Where the person can grant it.",
+                "description": "Where the person can grant it. Begins with `https://`, or with `http://` for `localhost`, `127.0.0.1` and\n`[::1]`. Must not contain credentials.",
                 "maxLength": 2048,
                 "format": "uri"
               }
@@ -16616,6 +16632,7 @@
         "properties": {
           "title": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 200
           },
@@ -16653,6 +16670,7 @@
               "minLength": 1,
               "maxLength": 50
             },
+            "description": "Each is one line with at least one character that people can see.",
             "maxItems": 20,
             "default": []
           },
@@ -17340,6 +17358,7 @@
         "properties": {
           "title": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 200
           },
@@ -17375,6 +17394,7 @@
               "minLength": 1,
               "maxLength": 50
             },
+            "description": "Each is one line with at least one character that people can see.",
             "maxItems": 20
           },
           "project_id": {
@@ -18457,12 +18477,13 @@
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 200
           },
           "uri": {
             "type": "string",
-            "description": "Must not contain credentials.",
+            "description": "Must not contain credentials, and its scheme must not be `javascript`, `data`, `vbscript` or `blob`.",
             "minLength": 1,
             "maxLength": 2048,
             "format": "uri"
@@ -19290,6 +19311,7 @@
         "properties": {
           "title": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 200
           },
@@ -19327,6 +19349,7 @@
               "minLength": 1,
               "maxLength": 50
             },
+            "description": "Each is one line with at least one character that people can see.",
             "maxItems": 20,
             "default": []
           },
@@ -19413,6 +19436,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },
@@ -19435,6 +19459,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "description": "One line with at least one character that people can see.",
             "minLength": 1,
             "maxLength": 100
           },

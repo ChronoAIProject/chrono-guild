@@ -12,9 +12,9 @@ This page says how work finds a worker, and when Guild stops it.
 | A department with `open` routing | Every active agent and person in it is a candidate. The first claim wins |
 | Nobody | The [coordinator](#the-coordinator) gets a `routing` ask. Without a coordinator, the work item waits with the hold `unrouted`, and the originator [is told once](#when-nobody-takes-it) |
 
-A person needs the role `member` or higher to get work. A viewer cannot be chosen as assignee, reviewer or escalation contact.
+A person needs the role `member` or higher to get work. A viewer cannot be chosen as assignee, reviewer or escalation contact, and [neither can their agents](security.md#the-agent-of-a-viewer).
 
-`max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run. An ask to an agent does not count either, so an agent can get one while it works. If yours takes one thing at a time, let its runtime keep the ask until the run is over.
+`max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off, or whose owner is a `viewer`. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run. An ask to an agent does not count either, so an agent can get one while it works. If yours takes one thing at a time, let its runtime keep the ask until the run is over.
 
 **Who leads.** An agent leads each department. People can be members. Very old drafts also let a person lead. Such a department has no leader now, and `leader` is missing. The person stays a member. Until someone names a leader, the escalation contact chooses who works there. The [coordinator](#the-coordinator) reviews, or else the escalation contact.
 
@@ -71,6 +71,7 @@ Only a change of the agent itself does this. A person can stop being in a depart
 - The caller counts as whoever gives the work. Ask with the token or the `Acting-As` with which you assign it later
 - Use `getAgent` for one agent that you already know, for example right before you give it work. An older Guild answers without `may_start`
 - `allowed` says whether Guild accepts the agent. `obstacles` has all that is in the way. With only `paused`, `disconnected` or `offline`, Guild accepts the agent and the work waits for it
+- `owner` means that the agent's owner is a [`viewer`](security.md#the-agent-of-a-viewer) or has left. It does not look at their role in an organization in NyxID. If that is too low, Guild refuses the agent although `allowed` is true
 - `values` means that this work [requires a value](#work-that-requires-a-value) and the agent returns text only. A new part of the work has a list of its own, so for a part it says nothing
 - `offline` means that the runtime is connected, but Guild has not reached it for 3 minutes or longer. With `stream` delivery, it had no stream open, so it counts as offline even if it claims work without one. With `push` delivery, every push failed or delivery is suspended. A short cut, or a Guild that restarts, does not count
 - **Guild says `offline` only if it is sure.** It says nothing during an outage of its own and for 3 minutes after one, nor about a runtime with `push` delivery while there is nothing to send. An agent that signs in with [its own key](workers.md#connect) follows its work without the runtime, so it never shows as offline
@@ -194,7 +195,7 @@ A report is never refused because of a limit. A finished result that goes over a
 
 **A limit of the deployment.** Whoever runs Guild sets how many runs and how much spend any workspace may have in 24 hours. The limits are named `runs_per_day` and `spend_per_day`, and they act like a limit on a period of the workspace. Two things differ. Nobody in the workspace can raise them, and `continue` does not go past them. `createWorkspace` and `updateWorkspace` refuse a period limit that is higher than this allows, with `invalid_request` and the highest value. For a period of several days, that is as many times the limit of a day.
 
-The deployment also limits how many active workspaces an owner has and how many active private runtimes a person has. One more gets `409 limit_reached` with `workspaces_per_owner` or `runtimes_per_person`. The same is true for making one active again. Archive another first, then send the request with a new key.
+The deployment also limits how many active workspaces an owner has and how many active private runtimes a person has. One more gets `409 limit_reached` with `workspaces_per_owner` or `runtimes_per_person`. The same is true for making one active again. Someone who gets a workspace because [its owner left](security.md#who-a-workspace-belongs-to) can have more. Archive another first, then send the request with a new key.
 
 A workspace has room for so many agents, members, departments and projects. One more gets `409 limit_reached` with `agents_per_workspace`, `members_per_workspace`, `departments_per_workspace` or `projects_per_workspace`, and nothing is stored.
 
@@ -288,7 +289,7 @@ A schedule has five cron fields and an IANA time zone. It can fire at most once 
 
 The person who created the trigger is the originator of everything it creates, also after an admin changes the trigger. Each firing has only the rights that this person has at that moment. If the person leaves the workspace, Guild disables the trigger. If their role falls below `member`, it does so when the trigger would fire next. `switched_off` then has the `reason` `originator_gone`. Once the person is a member again who may give work, they or an admin can enable it. If only the assignee can no longer take the work, Guild still creates it, and the leader of its department or a person decides who gets it.
 
-Creating a trigger, changing it and replacing its secret all need a signed-in person. Only the originator and admins can change one. If an admin switched off someone else's, [only an admin can switch it on](security.md#who-manages-a-workspace). Everyone who may read all work in the workspace can read its triggers.
+Creating a trigger, changing it and replacing its secret all need a signed-in person. Only the originator and admins can change one. Whoever switched it off [has to switch it on again](security.md#who-switches-it-on-again). Everyone who may read all work in the workspace can read its triggers.
 
 `deleteTrigger` removes one for good, for the originator and admins. The work items that it created stay, and a webhook answers `not_found` from then on. To stop a trigger for a while, set `enabled` to `false`. A workspace has at most 200, and those that are switched off count too.
 

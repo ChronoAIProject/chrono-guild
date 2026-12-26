@@ -14,7 +14,7 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	org::{forbidden, next},
 	store::Query,
-	work::clean_address,
+	texts::Clean,
 };
 
 const DEFAULT_CONCURRENT_RUNS: u32 = 10;
@@ -209,7 +209,7 @@ impl Cx<'_> {
 		if !teams.contains_key(id) {
 			let department = self.department(id).await?.department;
 			let full = self.active_runs_in(id).await? >= department.max_concurrent_runs as usize;
-			let (mut people, mut agents) = (vec![], vec![]);
+			let (mut people, mut found) = (vec![], vec![]);
 			for party in &department.members {
 				match party {
 					Party::Member(id) => {
@@ -217,12 +217,15 @@ impl Cx<'_> {
 							people.push(party.clone());
 						}
 					}
-					Party::Agent(id) => {
-						let agent = self.agent(id).await?.agent;
-						let works = agent.enabled && agent.state == AgentState::Active && self.can_work(&agent).await?;
-						agents.push(TeamAgent { agent, works });
-					}
+					Party::Agent(id) => found.push(self.agent(id).await?.agent),
 				}
+			}
+			let idle = self.idle(&found.iter().collect::<Vec<_>>()).await?;
+			let mut agents = vec![];
+			for agent in found {
+				let on = agent.enabled && agent.state == AgentState::Active && !idle.contains(&agent.id);
+				let works = on && self.has_runtime(&agent).await?;
+				agents.push(TeamAgent { agent, works });
 			}
 			teams.insert(id.clone(), Team { full, people, agents });
 		}
@@ -255,6 +258,15 @@ impl Cx<'_> {
 		Ok(Takers { candidates, busy })
 	}
 
+	/// Their owner may work here now, or no longer, and so may they.
+	pub async fn recheck_agents_of(&mut self, id: &MemberId) -> Result<(), Fault> {
+		for doc in self.tx.find::<AgentDoc>(Query::default().is("owner", id.as_str())).await? {
+			self.recheck_queue_of(doc.agent.id.as_str()).await?;
+			self.recheck_teams_of(doc.agent.id.as_str()).await?;
+		}
+		Ok(())
+	}
+
 	/// Looks again at whatever waits for one of the departments that this agent or person is in.
 	pub async fn recheck_teams_of(&mut self, party: &str) -> Result<(), Fault> {
 		for doc in self.tx.find::<DepartmentDoc>(Query::default().is("member", party)).await? {
@@ -269,7 +281,10 @@ impl Cx<'_> {
 			Party::Member(id) => self.active_member(id).await?.is_some_and(|m| m.role >= Role::Member),
 			Party::Agent(id) => {
 				let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
-				found.is_some_and(|d| d.agent.state != AgentState::Archived)
+				match found.map(|doc| doc.agent).filter(|agent| agent.state != AgentState::Archived) {
+					Some(agent) => self.idle(&[&agent]).await?.is_empty(),
+					None => false,
+				}
 			}
 		};
 		if here { Ok(()) } else { Err(Fault::field(field, "is not an active agent or member of this workspace")) }
@@ -395,6 +410,7 @@ pub async fn get_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn create_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.enter_as(Role::Admin).await?;
 	let wanted: CreateDepartment = cx.body()?;
+	Clean::default().name("/name", &wanted.name)?;
 	cx.open_workspace()?;
 	cx.free_name::<DepartmentDoc>(&wanted.name, "department").await?;
 	let members = cx.crew(Some(&wanted.leader), wanted.members).await?;
@@ -428,6 +444,7 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.if_match(old.revision)?;
 	frozen(old.state, wanted.state, "department")?;
 	if let Some(name) = wanted.name.as_ref().filter(|name| **name != old.name) {
+		Clean::default().name("/name", name)?;
 		cx.free_name::<DepartmentDoc>(name, "department").await?;
 	}
 	if wanted.leader.is_some() || wanted.members.is_some() {
@@ -483,22 +500,16 @@ pub async fn get_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Reply::json(200, &cx.project(&id).await?.project)
 }
 
-fn clean_resources(resources: &[ResourceRef]) -> Result<(), Fault> {
-	for (i, resource) in resources.iter().enumerate() {
-		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
-	}
-	Ok(())
-}
-
 pub async fn create_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter_as_worker().await?;
 	let wanted: CreateProject = cx.body()?;
+	Clean::default().name("/name", &wanted.name)?;
+	Clean::default().resources(&wanted.resources)?;
 	cx.open_workspace()?;
 	cx.free_name::<ProjectDoc>(&wanted.name, "project").await?;
 	if let Some(lead) = &wanted.lead {
 		cx.present(lead, "/lead/id").await?;
 	}
-	clean_resources(&wanted.resources)?;
 	cx.room_here::<ProjectDoc>(StopReason::ProjectsPerWorkspace).await?;
 	let project = Project {
 		id: cx.id(),
@@ -533,7 +544,9 @@ pub async fn update_project(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(Some(lead)) = &wanted.lead {
 		cx.present(lead, "/lead/id").await?;
 	}
-	clean_resources(wanted.resources.as_deref().unwrap_or_default())?;
+	let clean = Clean::default().keeps([&old.name]).keeps_resources(&old.resources);
+	wanted.name.iter().try_for_each(|name| clean.name("/name", name))?;
+	clean.resources(wanted.resources.as_deref().unwrap_or_default())?;
 	let fields = take!(wanted into old, name description lead resources state extensions);
 	fits(&old.extensions)?;
 	if fields.contains(&"state") && old.state == Lifecycle::Active {

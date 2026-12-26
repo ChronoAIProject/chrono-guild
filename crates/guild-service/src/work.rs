@@ -28,6 +28,7 @@ use crate::{
 	org::{forbidden, next},
 	store::Query,
 	teams::Teams,
+	texts::Clean,
 	values::check_list,
 	views::reads_all,
 };
@@ -66,7 +67,8 @@ impl Cx<'_> {
 	}
 
 	pub async fn agent(&mut self, id: &AgentId) -> Result<AgentDoc, Fault> {
-		self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)
+		let doc = self.tx.get(&within(&self.workspace_id(), id)).await?.ok_or_else(not_found)?;
+		Ok(self.with_new_owner(doc))
 	}
 
 	pub async fn run(&mut self, id: &RunId) -> Result<RunDoc, Fault> {
@@ -558,7 +560,7 @@ impl Cx<'_> {
 			Some(Assignee::Member(id)) => candidates.push(Party::Member(id.clone())),
 			Some(Assignee::Agent(id)) => {
 				let agent = self.agent(id).await?.agent;
-				switched_off = !agent.enabled || agent.state != AgentState::Active || !self.can_work(&agent).await?;
+				switched_off = !self.is_there(&agent).await?;
 				if !full && (switched_off || agent.active_runs >= agent.max_concurrent_runs) {
 					holds.push(Hold::Capacity);
 				}
@@ -867,7 +869,7 @@ impl Cx<'_> {
 	}
 
 	/// The department, the project and the texts of new work. Work for a department is also in it.
-	pub async fn check_parts(&mut self, wanted: &mut CreateWorkItem) -> Result<(), Fault> {
+	pub async fn check_parts(&mut self, wanted: &mut CreateWorkItem, clean: &Clean<'_>) -> Result<(), Fault> {
 		if let Some(id) = &wanted.department_id {
 			self.open_department(id, "/department_id").await?;
 		}
@@ -882,10 +884,9 @@ impl Cx<'_> {
 		}
 		small("input", wanted.input.as_ref())?;
 		check_list(&wanted.expected_values)?;
-		for (i, resource) in wanted.resources.iter().enumerate() {
-			clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
-		}
-		Ok(())
+		clean.name("/title", &wanted.title)?;
+		clean.labels(&wanted.labels)?;
+		clean.resources(&wanted.resources)
 	}
 
 	/// The person that work is for: that of its parent, whoever the caller stands for, or else the one it names.
@@ -1075,6 +1076,7 @@ impl Cx<'_> {
 		};
 		let doc: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
 		let agent = doc.map(|d| d.agent).filter(|a| a.state != AgentState::Archived).ok_or_else(missing)?;
+		self.can_be_chosen(&agent, field).await?;
 		if self.may_start(&agent, &who.actor(), originator).await? {
 			return Ok(());
 		}
@@ -1173,13 +1175,14 @@ impl Cx<'_> {
 	}
 
 	/// Called by the background worker when a lease has run out.
-	pub async fn expire(&mut self, run: &RunDoc) -> Result<(), Fault> {
+	/// `counts` is whether this was an attempt.
+	pub async fn expire(&mut self, run: &RunDoc, counts: bool) -> Result<(), Fault> {
 		let mut doc = self.item(&run.run.work_item_id).await?;
 		if self.is_stopped() {
 			return self.end_for_stop(&mut doc).await.map(drop);
 		}
 		self.end_run(&mut doc, RunState::Expired, |_| {}).await?;
-		self.again(&mut doc, Cause::LeaseExpired, true, None).await
+		self.again(&mut doc, Cause::LeaseExpired, counts, None).await
 	}
 }
 
@@ -1320,20 +1323,11 @@ pub fn small(field: &str, value: Option<&Value>) -> Result<(), Fault> {
 	}
 }
 
-/// An address that carries a password would hand it to everyone who can read the record.
-pub fn clean_address(field: &str, uri: &str) -> Result<(), Fault> {
-	match url::Url::parse(uri) {
-		Ok(url) if url.username().is_empty() && url.password().is_none() => Ok(()),
-		Ok(_) => Err(Fault::field(field, "must not contain credentials")),
-		Err(_) => Err(Fault::field(field, "is not a URI")),
-	}
-}
-
 pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let mut wanted: CreateWorkItem = cx.body()?;
 	cx.open_workspace()?;
-	cx.check_parts(&mut wanted).await?;
+	cx.check_parts(&mut wanted, &Clean::default()).await?;
 	let parent = match &wanted.parent_id {
 		Some(id) => Some(cx.seen(&who, id, "/parent_id").await?),
 		None => None,
@@ -2050,7 +2044,8 @@ pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	small("output", wanted.result.output.as_ref())?;
 	cx.check_values(&doc, &run.run.holder, &wanted.result).await?;
 	for (i, artifact) in wanted.artifacts.iter().enumerate() {
-		clean_address(&format!("/artifacts/{i}/uri"), &artifact.uri)?;
+		Clean::default().name(&format!("/artifacts/{i}/name"), &artifact.name)?;
+		Clean::default().address(&format!("/artifacts/{i}/uri"), &artifact.uri)?;
 	}
 	let children = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
 	if !cx.tx.find::<ItemDoc>(children.limit(1)).await?.is_empty() {

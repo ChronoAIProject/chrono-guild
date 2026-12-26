@@ -48,7 +48,10 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Work item that is full | Comment 10,001 and artifact 1,001 are refused by the name of their limit, also when the artifact comes with a result. The run goes on |
 | Very large results behind one work item | The briefing stays small and says which results are not whole. The worker reads those in full, and nothing else of that work |
 | Workspace that goes to another owner | Its own agents stop at once, and their work and questions go back. Only the new owner switches them on. Until then, one that comes later is off too, and a question or review for them goes to a person. Each cost stays with whom it belonged to when the run began |
-| What an admin switched off | Its owner cannot switch it on, also not by registering the agent again |
+| Agent or trigger that is switched off | Only whoever did it switches it on again: its owner, an admin or the new owner of the workspace. If two did it, both must. To register the agent again changes nothing |
+| Agent of a `viewer` | Its run ends without an attempt, its work waits, its questions go to a person and nobody can choose it. It goes on when its owner is a `member` again. If the role in the organization is too low, the run ends with the lease, also without an attempt. Silence of NyxID is never taken for such a role |
+| Escalation contact with a lower role | Someone else takes the place and gets the open questions |
+| Names and addresses | A name of two lines or without anything to see is refused, and so is an address that a browser would run. What is stored from before can be read, and be sent again unchanged |
 | Who appoints admins | An admin manages everyone below, can step down and leave, and cannot make or remove an admin |
 | Runtime that does no work | Without `work_perform` and `workspace_read`, it is refused the directory and sees only its own agents |
 | Claim that names no agent | A program is refused, also with the identity of a person |

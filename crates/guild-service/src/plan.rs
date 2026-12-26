@@ -11,7 +11,8 @@ use crate::{
 	org::forbidden,
 	store::Query,
 	teams::take,
-	work::{at_limit, clean_address, open_decision, passes, raises},
+	texts::Clean,
+	work::{at_limit, open_decision, passes, raises},
 };
 
 const MAX_BLOCKERS: usize = 50;
@@ -52,9 +53,11 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(Some(id)) = &wanted.project_id {
 		cx.open_project(id, "/project_id").await?;
 	}
-	for (i, resource) in wanted.resources.iter().flatten().enumerate() {
-		clean_address(&format!("/resources/{i}/uri"), &resource.uri)?;
-	}
+	let old = &doc.item;
+	let clean = Clean::default().keeps([&old.title]).keeps(&old.labels).keeps_resources(&old.resources);
+	wanted.title.iter().try_for_each(|title| clean.name("/title", title))?;
+	clean.labels(wanted.labels.as_deref().unwrap_or_default())?;
+	clean.resources(wanted.resources.as_deref().unwrap_or_default())?;
 	if let Some(expected) = &wanted.expected_values {
 		cx.check_new_list(&doc, expected).await?;
 	}

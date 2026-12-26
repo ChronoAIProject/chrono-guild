@@ -3,7 +3,11 @@
 use std::net::IpAddr;
 
 use axum::http::HeaderMap;
-use guild_contract::{error::ErrorCode, org::MyOrganization};
+use guild_contract::{
+	common::{breaks_a_line, name_problem},
+	error::ErrorCode,
+	org::MyOrganization,
+};
 #[cfg(feature = "mock")]
 use nyxid_client::IDENTITY_HEADER;
 use nyxid_client::{AgentKey, bearer};
@@ -84,10 +88,11 @@ pub struct Profile {
 	pub organizations: Option<Vec<MyOrganization>>,
 }
 
-/// What Guild keeps of a name that NyxID says. None if nothing is left of it.
+/// What Guild keeps of a name that NyxID says, as one line. None if nothing is left of it.
 pub fn display_name(said: &str) -> Option<String> {
-	let name: String = said.trim().chars().take(LONGEST_NAME).collect();
-	(!name.is_empty()).then_some(name)
+	let line = said.replace(breaks_a_line, " ");
+	let name: String = line.trim().chars().take(LONGEST_NAME).collect();
+	name_problem(&name).is_none().then_some(name)
 }
 
 pub enum Identity {

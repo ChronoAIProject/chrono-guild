@@ -492,7 +492,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Add a person or change their role",
 	)	.person()
 
-	.notes("`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner` or `admin`. In a workspace of an organization, admins of the organization can also grant and remove `admin`. If the workspace belongs to this person and they stop being an owner, it goes to another owner, as in `removeMember`. While an erasure of this person runs here, the answer is `invalid_state`.")
+	.notes("`subject` is the person's NyxID subject id. Only an owner may grant or remove `owner` or `admin`. In a workspace of an organization, admins of the organization can also grant and remove `admin`. If the workspace belongs to this person and they stop being an owner, it goes to another owner, as in `removeMember`. The agents of a `viewer` do nothing: their runs end, which counts as no attempt, and their open asks go to the escalation contact. If the person was that contact and gets a role below `member`, you become it, or an owner if you are this person. While an erasure of this person runs here, the answer is `invalid_state`.")
 	.body(of::<PutMember>)
 	.ok(of::<Member>)
 	.errors(&[E::LimitReached, E::InvalidState]),
@@ -773,7 +773,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Stop or allow new offers to an agent",
 	)
 	.person()
-	.notes("What an admin switched off for someone else, only an admin can switch on again. An agent of the workspace that was switched off because the workspace has a new owner waits for this owner. `switched_off` says which it is, and everyone else gets `forbidden`.")
+	.notes("Whoever switched it off has to switch it on again: its owner, or an admin for the agent of someone else. An agent of the workspace waits for any admin, or for the new owner if the workspace has one. Everyone else gets `forbidden`. If others keep it off too, the answer is `200` with `enabled` still false, and `switched_off` has the next one.")
 	.body(of::<UpdateAgent>)
 	.ok(of::<Agent>),
 	op(
@@ -1205,7 +1205,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Change, enable or disable a trigger",
 	)	.person()
 
-	.notes("Only the originator or an admin may call this. What an admin switched off for someone else, only an admin can switch on again.")
+	.notes("Only the originator or an admin may call this. Whoever switched it off has to switch it on again: the originator, or an admin. The other one gets `forbidden`. If both did it, both have to, and until then the answer is `200` with `enabled` still false.")
 	.body(of::<UpdateTrigger>)
 	.ok(of::<Trigger>)
 	.errors(&[E::InvalidState, E::NotIndependent]),

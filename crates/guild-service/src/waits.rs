@@ -15,7 +15,8 @@ use crate::{
 	fault::{Fault, refuse},
 	org::forbidden,
 	store::Query,
-	work::{RETURN_DELAY_SECONDS, clean_address, passes},
+	texts::sign_in_page,
+	work::{RETURN_DELAY_SECONDS, passes},
 };
 
 /// After a pause this long, the work is on offer at once.
@@ -93,10 +94,10 @@ pub async fn pause_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 				}
 			}
 		}
-		WaitFor::Authorization { url: Some(url), .. } => clean_address("/until/url", url)?,
+		WaitFor::Authorization { url: Some(url), .. } => sign_in_page("/until/url", url)?,
 		WaitFor::Children | WaitFor::Authorization { .. } | WaitFor::Time { .. } => {}
 		WaitFor::Decision { .. } | WaitFor::Unknown => {
-			return Err(Fault::field("/until/kind", "is not something that a pause can wait for"));
+			return Err(Fault::field("/until/type", "is not something that a pause can wait for"));
 		}
 	}
 	if let Some(continuation) = wanted.continuation {
