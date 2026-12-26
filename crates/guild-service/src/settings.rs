@@ -242,13 +242,20 @@ impl Erasures {
 	pub async fn run(self) -> Result<(), String> {
 		match self {
 			Self::Export { file, stored } => {
-				let list = erasure::list(&stored.app().await?).await?.write()?;
+				let app = stored.app().await?;
+				let list = erasure::list(&app).await?;
+				let text = list.write()?;
 				match file {
 					Some(file) => {
-						replace(&file, &list).map_err(|why| format!("cannot write {}: {why}", file.display()))?
+						replace(&file, &text).map_err(|why| format!("cannot write {}: {why}", file.display()))?
 					}
-					None => print!("{list}"),
+					None => {
+						let mut out = std::io::stdout().lock();
+						let written = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+						written.map_err(|why| format!("cannot print the list: {why}"))?;
+					}
 				}
+				erasure::note_list(&app, &list).await?;
 			}
 			Self::Apply { file, stored } => {
 				let list = match file {

@@ -744,6 +744,16 @@ impl SealingDoc {
 	pub const KEY: &str = "all";
 }
 
+/// When a whole list of the erasures was last written for a place outside the database.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ErasureListDoc {
+	pub written_ms: i64,
+}
+
+impl ErasureListDoc {
+	pub const KEY: &str = "latest";
+}
+
 /// Makes the hashes that stand for labels and for people. It is made once and never changes.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MarkKeyDoc {
@@ -1128,6 +1138,7 @@ docs! {
 		"expires" => d.done.then_some(Scalar::Time(d.received_ms + CLEAR_KEPT_MS)),
 		"user" => match &d.clear { ClearIdentity::User(user) => Some(user.0.as_str()), _ => None }
 	];
+	ErasureListDoc "erasure_lists" plain, |_d| Self::KEY.to_owned(), [];
 	ErasureDoc "erasures", |d| d.erasure.id.to_string(), [
 		"unfinished" => (d.erasure.state != ErasureState::Done).then_some(1),
 		"waits" => d.waits.then_some(1),

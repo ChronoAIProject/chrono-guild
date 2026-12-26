@@ -394,7 +394,7 @@ Go through these seven parts from top to bottom. Go through them again after a c
 | # | Do | Check |
 | --- | --- | --- |
 | 22 | [Seal the text](#seal-the-text-of-work), if the database is older than sealing | The log has no line `work, messages and names are stored as plain text` |
-| 23 | Store the output of `guild erasures export` every day, apart from the database | The newest stored list is less than a day old, and the number in its last line is the number of erasures in `listErasures` |
+| 23 | Store the output of `guild erasures export` every day, apart from the database | The newest stored list is less than a day old, and the number in its last line is the number of erasures in `listErasures`. `guild_erasure_list_age_seconds` is below 86400 |
 | 24 | [Test a restore](#test-a-restore) | Each of its steps gave the named result. What was lost and the time it took are written down and within the target |
 | 25 | Set up the [alerts](operations.md#alerts), also the one from outside | Each one has somebody who gets it. A test message reaches them |
 

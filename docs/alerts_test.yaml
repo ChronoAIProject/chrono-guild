@@ -50,6 +50,9 @@ tests:
         values: '0x400'
       - series: 'guild_erasures_open{job="guild", instance="b"}'
         values: '0x20 1x20 0x360'
+      # The daily list comes an hour late.
+      - series: 'guild_erasure_list_age_seconds{job="guild", instance="b"}'
+        values: '87600+30x80 10+30x320'
       - series: 'guild_connections_holding_events{job="guild", instance="b"}'
         values: '1x400'
     promql_expr_test:
@@ -155,6 +158,21 @@ tests:
           - { labels: '{alertname="GuildRefusesSignIns"}', value: 1 }
           - { labels: '{alertname="GuildSharesDoNotAddUp"}', value: 1 }
           - { labels: '{alertname="GuildWithoutValkey"}', value: 1 }
+
+  - name: nobody writes the list of erasures
+    interval: 5m
+    input_series:
+      - series: 'guild_shards_held{job="guild", instance="a"}'
+        values: '64x400'
+      - series: 'guild_erasure_list_age_seconds{job="guild", instance="a"}'
+        values: '0+300x320 10+300x79'
+    promql_expr_test:
+      - { expr: 'ALERTS{alertstate="firing"}', eval_time: 26h }
+      - expr: 'ALERTS{alertstate="firing"}'
+        eval_time: 26h20m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="GuildErasureListIsOld", alertstate="firing", severity="warning", job="guild"}', value: 1 }
+      - { expr: 'ALERTS{alertstate="firing"}', eval_time: 27h }
 
   - name: a runtime takes no events for a week
     interval: 5m

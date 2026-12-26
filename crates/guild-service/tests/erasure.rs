@@ -684,6 +684,42 @@ async fn a_restored_backup_gets_the_same_owner() -> Outcome {
 	guild.clean().await
 }
 
+/// Guild cannot see where the list is stored. It says how old the last one is that was written.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_watches_guild_sees_that_no_new_list_was_written() -> Outcome {
+	let nyxid = nyxid::NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.add().await?;
+	guild.add().await?;
+	let ages = async || -> Outcome<Vec<f64>> {
+		let mut ages = vec![];
+		for replica in &guild.replicas {
+			let metrics = reqwest::get(&replica.metrics).await?.text().await?;
+			let age = metrics.lines().find_map(|line| line.strip_prefix("guild_erasure_list_age_seconds "));
+			ages.extend(age.and_then(|age| age.parse::<f64>().ok()));
+		}
+		Ok(ages)
+	};
+	let all = async |what: &str, right: &dyn Fn(f64) -> bool| {
+		until(what, 30, async || {
+			Ok(Some(ages().await?).filter(|ages| ages.len() == 2 && ages.iter().all(|age| right(*age))))
+		})
+		.await
+	};
+	all("a new installation counts from its start", &|age| age < 60.0).await?;
+	let old = jiff::Timestamp::now().as_millisecond() - 27 * 3_600_000;
+	guild.edit("erasure_lists", "latest", |doc| doc["written_ms"] = json!(old)).await?;
+	all("the last list is 27 hours old", &|age| age > 26.0 * 3600.0).await?;
+
+	let mut unread = guild.stored_command(&["erasures", "export", "--file", "/no such folder/list"]);
+	assert!(!unread.output().await?.status.success());
+	let written = guild.all("erasure_lists").await?[0]["written_ms"].as_i64();
+	assert_eq!(written, Some(old), "a list that was not written counts");
+	assert!(guild.command(&["erasures", "export"]).await?.0);
+	all("there is a new list", &|age| age < 60.0).await?;
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_backup_forgets_them_again() -> Outcome {
 	use base64::Engine;

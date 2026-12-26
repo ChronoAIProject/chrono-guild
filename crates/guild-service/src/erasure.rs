@@ -373,6 +373,7 @@ async fn look_at_all(app: &Shared) -> Result<usize, Fault> {
 		in_time(async { app.store.look().await?.find::<ErasureDoc>(Query::default().is("unfinished", 1)).await });
 	let unfinished = unfinished.await?;
 	metrics::gauge!("guild_erasures_open").set(unfinished.len() as f64);
+	report("age of the list of erasures", in_time(tell_age_of_list(app)).await);
 	let mut outcome = Ok(unfinished.len());
 	for doc in unfinished {
 		let early = doc.waits || doc.looked && !is_settled(app, &doc.erasure);
@@ -899,6 +900,33 @@ pub async fn list(app: &App) -> Result<ErasureList, String> {
 	let read = async { app.store.begin().await?.find::<ErasureDoc>(Query::default()).await };
 	let docs = in_time(read).await.map_err(|fault| format!("the erasures cannot be read: {fault:?}"))?;
 	Ok(ErasureList { erasures: docs.into_iter().map(|doc| doc.erasure).collect(), written_at })
+}
+
+/// Notes that the list is written. Whoever watches the age then sees that the next one is due.
+pub async fn note_list(app: &App, list: &ErasureList) -> Result<(), String> {
+	let noted = note_time(app, list.written_at.0.as_millisecond());
+	in_time(noted).await.map_err(|fault| format!("the list is written, but Guild could not note that: {fault:?}"))
+}
+
+async fn note_time(app: &App, written_ms: i64) -> Result<(), Fault> {
+	let mut tx = app.store.begin().await?;
+	tx.put(&ErasureListDoc { written_ms }).await?;
+	tx.commit().await
+}
+
+/// Without any list, the age counts from the first look. So it also grows where nobody ever wrote one.
+async fn tell_age_of_list(app: &Shared) -> Result<(), Fault> {
+	let now = jiff::Timestamp::now().as_millisecond();
+	let known = app.store.look().await?.get::<ErasureListDoc>(ErasureListDoc::KEY).await?;
+	let written_ms = match known {
+		Some(doc) => doc.written_ms,
+		None => {
+			note_time(app, now).await?;
+			now
+		}
+	};
+	metrics::gauge!("guild_erasure_list_age_seconds").set((now - written_ms).max(0) as f64 / 1000.0);
+	Ok(())
 }
 
 /// Repeats every erasure on a restored database. Returns what a person has to look at.

@@ -94,6 +94,12 @@ groups:
         labels: { severity: warning }
         annotations: { summary: An erasure is not done after an hour }
 
+      - alert: GuildErasureListIsOld
+        expr: max by (job) (guild_erasure_list_age_seconds) > 26 * 3600
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: Nobody has written the list of erasures for more than 26 hours }
+
       - alert: GuildKeepsOldEvents
         # A replica that just started has not looked yet.
         expr: max_over_time(sum by (job) (guild_connections_holding_events)[10m:1m]) > 0

@@ -166,7 +166,7 @@ A runtime that is connected and does not take its events keeps them for ever. `g
 
 A backup is older than some erasures, so a restored database knows people again who were erased. Keep a list of the erasures outside the database, and apply it before the database serves.
 
-1. **Every day, and after each erasure**, run `guild erasures export --file <file>` and store the file apart from the database. The command replaces an older file only when the new list is whole. The list has one JSON object for each erasure, with ids and times. The last line has their number, a digest and the time. It has no names and no text, so it needs no protection beyond that of a log. Each list has every erasure that was ever made here, so you need only the newest.
+1. **Every day, and after each erasure**, run `guild erasures export --file <file>` and store the file apart from the database. The command replaces an older file only when the new list is whole. The list has one JSON object for each erasure, with ids and times. The last line has their number, a digest and the time. It has no names and no text, so it needs no protection beyond that of a log. Each list has every erasure that was ever made here, so you need only the newest. `guild_erasure_list_age_seconds` says how old it is. Guild knows only that the command wrote it, and not whether it is still where you store it.
 2. **Stop every replica that uses the database which you replace**, and start none before step 6. A replica that runs would go on writing into a database that changes under it. Then **restore the database**, together with access to the key that wraps its data keys. If others use the cluster too, restore into a separate one, because a restore in place also sets their data back.
 3. **Run `guild erasures apply --file <file>`** with the settings for the database and the keys. Without `--file`, it reads the list from the standard input. It refuses a list that was cut off or changed, that an older version of Guild wrote, or that is older than the backup, and then it has changed nothing. Otherwise it repeats each erasure and ends when all are done. If it stops halfway, run it again. Until each erasure has at least begun, no replica starts, and the message says how many are missing. Running it twice does no harm.
 
@@ -298,6 +298,7 @@ Without an id, ask for the time, the workspace and the [`code`](../spec/referenc
 | `guild_events_deleted_total` | Events that were deleted because of their age |
 | `guild_connections_holding_events` | Connected runtimes that keep events from being deleted, in this replica's share of the workspaces at its last look |
 | `guild_erasures_open` | Erasures that are not done, in all workspaces |
+| `guild_erasure_list_age_seconds` | How long ago `guild erasures export` last wrote [the whole list](#restore-a-backup). Before the first one, it counts from the first start |
 
 ### Alerts
 
@@ -323,4 +324,5 @@ Two things need alerts that no metric of Guild can give:
 | `GuildRefusesEventsOfNyxID` | An event did not have the right signature. Guild then hears of a change in NyxID up to 30 seconds late | Compare `GUILD_NYXID_EVENT_SECRET` with the secret in NyxID. A stranger who tries the address raises it too |
 | `GuildKeyServiceFails` | A call to the cloud key service failed. Running replicas go on, and a new one may not start | Look at the key, the permissions of Guild's identity and the state of the service |
 | `GuildErasureStaysOpen` | An erasure is not done after an hour | Find it with `listErasures`. If the person is a member again, the log says that it waits for that |
+| `GuildErasureListIsOld` | `guild erasures export` has not ended well for more than 26 hours. After a restore from a backup, people who were erased since the last list would come back | Look at what runs the command every day, and run it by hand. After a restore it is normal until the next list |
 | `GuildKeepsOldEvents` | A runtime has not taken its events for so long that they cannot be deleted after a year | The log names the runtime. Its owner repairs or disconnects it |
