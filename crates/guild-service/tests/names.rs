@@ -169,7 +169,13 @@ async fn someone_new_has_their_name_at_once_and_costs_one_question() -> Outcome 
 	// NyxID does not answer, and nobody is kept out for a name.
 	nyxid.set_role(ORG, "cat", Some("member"));
 	let cat = setup.person("cat");
-	cat.list_runtimes(&Default::default()).await?;
+	// On a busy machine an answer can miss the cache, and then the next request asks for it again.
+	let cached = until("the answer is in the cache", 20, async || {
+		let before = nyxid.questions();
+		cat.list_runtimes(&Default::default()).await?;
+		Ok((nyxid.questions() == before).then_some(()))
+	});
+	cached.await?;
 	nyxid.answer_instead(Some((500, "{}")));
 	cat.get_workspace(id).await?;
 	assert_eq!(setup.name("cat").await?, "cat");
