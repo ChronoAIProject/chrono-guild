@@ -7,6 +7,7 @@ use crate::{
 	common::*,
 	ids::*,
 	lifecycle::{Cause, Status},
+	operation::EventOrder,
 	org::Department,
 	runtime::SkillRef,
 	values::ExpectedValue,
@@ -315,6 +316,9 @@ pub struct WorkItemQuery {
 	/// Matches words in the title, and the exact key.
 	#[schemars(length(max = 200))]
 	pub q: Option<String>,
+	/// By the time at which the work items were created. Defaults to `oldest`. During an update of Guild, a replica
+	/// of the version before it can still refuse this with `invalid_request`.
+	pub order: Option<EventOrder>,
 	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
 	pub limit: Option<u32>,
 	#[schemars(length(max = 512))]

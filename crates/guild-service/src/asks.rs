@@ -404,7 +404,7 @@ pub async fn list_asks(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(Fault::field("work_item_id", "does not go with `to_coordinator`"));
 	}
 	let about = if query.to_coordinator { Some(workspace.clone()) } else { query.work_item_id.map(String::from) };
-	let mut find = Query::default().is("workspace", workspace);
+	let mut find = Query::default().is("workspace", workspace).in_order(query.order);
 	let filters = [("state", query.state.map(word)), ("item", about), ("to", query.to_id)];
 	for (field, value) in filters {
 		if let Some(value) = value {

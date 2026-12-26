@@ -4554,6 +4554,14 @@
             "description": "Matches words in the title, and the exact key."
           },
           {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/EventOrder"
+            },
+            "description": "By the time at which the work items were created. Defaults to `oldest`. During an update of Guild, a replica\nof the version before it can still refuse this with `invalid_request`."
+          },
+          {
             "name": "limit",
             "in": "query",
             "schema": {
@@ -8010,6 +8018,14 @@
               "type": "boolean"
             },
             "description": "True for the questions to the coordinator, which belong to no work item. They are left out otherwise."
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/EventOrder"
+            },
+            "description": "By the time at which the asks were created. Defaults to `oldest`. During an update of Guild, a replica of the\nversion before it can still refuse this with `invalid_request`."
           },
           {
             "name": "limit",
@@ -15947,6 +15963,14 @@
         ],
         "description": "Moves an agent to another runtime. It keeps its id, history and open work."
       },
+      "EventOrder": {
+        "type": "string",
+        "enum": [
+          "oldest",
+          "newest"
+        ],
+        "description": "This list can grow in v1."
+      },
       "Status": {
         "oneOf": [
           {
@@ -19524,14 +19548,6 @@
       },
       "HookPayload": {
         "description": "Becomes the work item's `input`. Any JSON value up to 64 KiB. Workers must treat it as untrusted."
-      },
-      "EventOrder": {
-        "type": "string",
-        "enum": [
-          "oldest",
-          "newest"
-        ],
-        "description": "This list can grow in v1."
       },
       "EventSlice": {
         "type": "object",

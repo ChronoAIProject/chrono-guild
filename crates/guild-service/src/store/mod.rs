@@ -10,6 +10,7 @@ use std::{
 	sync::Arc,
 };
 
+use guild_contract::operation::EventOrder;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{fault::Fault, ring::Ring};
@@ -132,8 +133,12 @@ impl Query {
 		self
 	}
 
-	pub fn newest_first(mut self) -> Self {
-		self.newest = true;
+	pub fn newest_first(self) -> Self {
+		self.in_order(Some(EventOrder::Newest))
+	}
+
+	pub fn in_order(mut self, wanted: Option<EventOrder>) -> Self {
+		self.newest = wanted == Some(EventOrder::Newest);
 		self
 	}
 

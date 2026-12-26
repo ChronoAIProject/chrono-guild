@@ -121,6 +121,7 @@ checks! {
 	an_admin_has_the_last_word
 	the_agent_of_a_viewer_does_nothing
 	labels_find_work
+	a_list_begins_at_either_end
 	the_log_of_a_run
 	a_schedule_and_a_webhook
 	a_stopped_workspace_stands_still
@@ -2480,6 +2481,48 @@ async fn labels_find_work(kit: Arc<Kit>) -> Outcome {
 	let query = WorkItemQuery { status: Some(Status::Completed), ..query };
 	let found = person.list_work_items(id, &query).await?.items;
 	ensure!(found.is_empty(), "the filters do not combine: {found:?}");
+	Ok(())
+}
+
+async fn a_list_begins_at_either_end(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let me = Party::Member(office.workspace.escalation_contact.clone());
+	let question = CreateAsk { to: me, text: "Which one?".into(), choices: vec![], escalate_after_seconds: None };
+	let (mut made, mut asked) = (vec![], vec![]);
+	for _ in 0..3 {
+		let item = office.assign(&office.task()).await?;
+		asked.push(person.create_ask(id, &item.id, &question, &key()).await?.id);
+		made.push(item.id);
+	}
+	let status = Some(Status::Queued);
+	for (order, forward) in [(None, true), (Some(EventOrder::Oldest), true), (Some(EventOrder::Newest), false)] {
+		let mut expected = (made.clone(), asked.clone());
+		if !forward {
+			expected.0.reverse();
+			expected.1.reverse();
+		}
+		let mut found = (vec![], vec![]);
+		let mut query = WorkItemQuery { status, order, limit: Some(2), ..Default::default() };
+		loop {
+			let page = person.list_work_items(id, &query).await?;
+			found.0.extend(page.items.into_iter().map(|item| item.id));
+			query.cursor = page.next_cursor;
+			if query.cursor.is_none() {
+				break;
+			}
+		}
+		let mut query = AskQuery { state: Some(AskState::Open), order, limit: Some(2), ..Default::default() };
+		loop {
+			let page = person.list_asks(id, &query).await?;
+			found.1.extend(page.items.into_iter().map(|ask| ask.id));
+			query.cursor = page.next_cursor;
+			if query.cursor.is_none() {
+				break;
+			}
+		}
+		ensure!(found == expected, "with `order` as {order:?}, the lists are {found:?} and not {expected:?}");
+	}
 	Ok(())
 }
 

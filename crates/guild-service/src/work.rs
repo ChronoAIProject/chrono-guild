@@ -1483,7 +1483,7 @@ pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let query: WorkItemQuery = cx.query()?;
-	let mut find = Query::default().is("workspace", cx.workspace_id().as_str());
+	let mut find = Query::default().is("workspace", cx.workspace_id().as_str()).in_order(query.order);
 	let filters = [
 		("status", query.status.map(word)),
 		("department", query.department_id.map(String::from)),

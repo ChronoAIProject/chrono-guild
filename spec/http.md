@@ -75,18 +75,20 @@ Where `extensions` are not in a `PATCH`, they are stored as they are sent, and a
 
 ## Lists
 
-Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They return `items` and, if there is more, `next_cursor`. A cursor is opaque, and counts only for the same list with the same filters. Guild can refuse any other. One call looks at a bounded number of records and leaves out those that you may not see. So a page can have fewer items than `limit`, or none, and still have a `next_cursor`. Only a page without `next_cursor` is the last one. `as_of` is the workspace position from just before the page was read. Events and log entries use `after` and `through` instead, as [Delivery](delivery.md#streams) explains.
+Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They return `items` and, if there is more, `next_cursor`. A cursor is opaque, and counts only for the same list with the same filters and the same `order`. Guild can refuse any other. One call looks at a bounded number of records and leaves out those that you may not see. So a page can have fewer items than `limit`, or none, and still have a `next_cursor`. Only a page without `next_cursor` is the last one. `as_of` is the workspace position from just before the page was read. Events and log entries use `after` and `through` instead, as [Delivery](delivery.md#streams) explains.
 
 **The order.** A list is in the order of creation, with the oldest first. It also has what is archived or has left, so look at `state`, or at `active` of a member. These orders are different:
 
 | Operation | Order |
 | --- | --- |
 | `listInbox`, `listAudit`, `listOperatorAudit`, `listErasures` | The newest first |
-| `listEvents` | As `order` says |
+| `listEvents`, `listWorkItems`, `listAsks` | As `order` says, with `oldest` as the default and `newest` |
 | `listConnections` | When the runtimes were created, not when they were connected |
 | `listRuntimeConnections`, `listStoppedWorkspaces`, `findPersonRecords` | When the workspaces were created |
 | `getTeam` | All departments, then all agents, each in the order of creation |
 | `listMembers`, `getMyWorkspaces`, `findWorkspaces` | None that means something. Sort them yourself |
+
+`order=newest` puts the work or the ask first that was created last, and not the one that changed or ended last. What is created while you read the pages is on none of the later ones, so read the first page again to see it. For what happened last, call `listEvents` with `order=newest`.
 
 `getMyWorkspaces`, `findWorkspaces` and `getMe` have no pages. The first two look at 1,000 of the workspaces that belong to the person's organizations, and `getMe` at 1,000 memberships and 1,000 runtimes of the caller. `partial` is `true` if there can be more.
 

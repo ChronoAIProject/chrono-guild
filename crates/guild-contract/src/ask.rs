@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{common::*, ids::*};
+use crate::{common::*, ids::*, operation::EventOrder};
 
 /// The limit that stopped work or refused a request. Guild puts work that it stopped to a person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -309,6 +309,9 @@ pub struct AskQuery {
 	/// True for the questions to the coordinator, which belong to no work item. They are left out otherwise.
 	#[serde(skip_serializing_if = "std::ops::Not::not")]
 	pub to_coordinator: bool,
+	/// By the time at which the asks were created. Defaults to `oldest`. During an update of Guild, a replica of the
+	/// version before it can still refuse this with `invalid_request`.
+	pub order: Option<EventOrder>,
 	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
 	pub limit: Option<u32>,
 	#[schemars(length(max = 512))]

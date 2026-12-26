@@ -87,7 +87,7 @@ A runtime cannot take an agent from another runtime. Only a person can move one,
 
 **Continue after a crash.** Send `continuation` with a heartbeat whenever your agent reaches a point it can return to. If the worker dies, the next briefing gives the last one back to the same agent, with the earlier runs and `agent_resources`. Another agent that takes the work gets the results and notes, and not the continuation.
 
-**Read your own past.** `listWorkItems` with `involves_id` set to the agent's own id lists all its work, open and closed. `listRuns`, `listArtifacts` and `listAsks` give the rest. Use the agent's id in `Acting-As`.
+**Read your own past.** `listWorkItems` with `involves_id` set to the agent's own id lists all its work, open and closed, and `order=newest` begins with what was created last. `listRuns`, `listArtifacts` and `listAsks` give the rest. Use the agent's id in `Acting-As`.
 
 ### When the owner leaves
 

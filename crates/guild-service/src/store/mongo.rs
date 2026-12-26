@@ -94,6 +94,14 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("erasures", &["unfinished", "of"]),
 ];
 
+/// For lists with two filters, of which each alone can leave everything that was ever closed.
+const PAIRS: &[(&str, [&str; 2])] = &[
+	("work_items", ["workspace", "status"]),
+	("work_items", ["involved", "status"]),
+	("asks", ["workspace", "state"]),
+	("asks", ["to", "state"]),
+];
+
 impl Mongo {
 	pub async fn connect(url: &str, database: Option<&str>, ring: Arc<Ring>) -> Result<Self, String> {
 		// The driver's own message can repeat parts of the address, and the address holds a password.
@@ -123,6 +131,12 @@ impl Mongo {
 				IndexModel::builder().keys(doc! { format!("i.{field}"): 1, "_id": 1 }).options(options).build()
 			});
 			self.data.collection::<Document>(name).create_indexes(indexes).await?;
+		}
+		for (name, [first, second]) in PAIRS {
+			let options = IndexOptions::builder().sparse(true).build();
+			let keys = doc! { format!("i.{first}"): 1, format!("i.{second}"): 1, "_id": 1 };
+			let index = IndexModel::builder().keys(keys).options(options).build();
+			self.data.collection::<Document>(name).create_index(index).await?;
 		}
 		let unique = IndexOptions::builder().unique(true).build();
 		let prefix = IndexModel::builder().keys(doc! { "i.prefix": 1 }).options(unique).build();
