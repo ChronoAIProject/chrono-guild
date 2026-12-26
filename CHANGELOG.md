@@ -50,6 +50,7 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 - **A claim of work that a limit holds** always names the limit, and says when there is room again if Guild can tell. Only the first such claim did
 - **A program that forgot `Acting-As`** reads in the `detail` of the refusal what to do. The `code` is the same as before
 - **Changes to projects are in the audit log**
+- **A refusal leaves out a long value.** `detail` and `errors` name the field and the rule as before
 - **A work item has room for 10,000 comments and 1,000 artifacts.** One more gets `limit_reached` with `comments_per_work_item` or `artifacts_per_work_item`
 
 **Clearer rules**

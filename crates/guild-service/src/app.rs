@@ -18,7 +18,7 @@ use crate::{
 	auth::Identity,
 	board::Board,
 	due::Due,
-	fault::{Fault, refuse},
+	fault::{Fault, MOST_SAID, refuse},
 	feeds::Feeds,
 	gate::Gate,
 	keys::{Keys, Sealed},
@@ -285,7 +285,10 @@ fn small_extensions(value: &Value) -> Result<(), Fault> {
 
 fn check(validator: Option<&Validator>, value: &Value) -> Result<(), Fault> {
 	let Some(error) = validator.and_then(|v| v.iter_errors(value).next()) else { return Ok(()) };
-	Err(Fault::field(error.instance_path().to_string(), error.to_string()))
+	let said = error.to_string();
+	// Without the value it still names the rule. The caller knows what they sent.
+	let said = if said.len() > MOST_SAID { error.masked().to_string() } else { said };
+	Err(Fault::field(error.instance_path().to_string(), said))
 }
 
 pub type Shared = Arc<App>;

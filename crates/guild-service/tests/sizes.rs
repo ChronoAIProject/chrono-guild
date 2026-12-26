@@ -7,7 +7,14 @@ use std::time::Duration;
 use guild_client::{
 	Error, Held,
 	contract::{
-		ask::StopReason, common::*, error::ErrorCode, lifecycle::Status, operation::*, org::*, runtime::*, work::*,
+		ask::StopReason,
+		common::*,
+		error::{ErrorCode, Problem},
+		lifecycle::Status,
+		operation::*,
+		org::*,
+		runtime::*,
+		work::*,
 	},
 };
 use mongodb::bson::{Document, doc};
@@ -105,6 +112,38 @@ async fn a_change_has_the_limits_of_a_new_one() -> Outcome {
 	}
 	let blocker = office.assign(0).await?;
 	full(person.put_blocker(id, &item.id, &blocker.id).await, StopReason::BlockersPerWorkItem);
+	guild.clean().await
+}
+
+/// Whoever sent it has it already, and a log of refusals stays small.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_does_not_repeat_a_long_text() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 9).await?;
+	let path = format!("{}/v1/workspaces/{}/work-items", guild.url, office.workspace.id);
+	let refused = async |body: Value| -> Outcome<(usize, Problem)> {
+		let sent =
+			reqwest::Client::new().post(&path).bearer_auth("dev-person-alice").header("idempotency-key", random());
+		let answer = sent.header("content-type", "application/json").body(body.to_string()).send().await?;
+		assert_eq!(answer.status(), 400);
+		let answer = answer.bytes().await?;
+		Ok((answer.len(), serde_json::from_slice(&answer)?))
+	};
+	for (what, field, rule) in [
+		(json!({ "title": "T", "goal": "x".repeat(20_001) }), "/goal", "is longer than 20000 characters"),
+		(json!({ "title": "T", "goal": "G", "labels": ["y".repeat(5_000)] }), "/labels/0", "is longer than 50"),
+		(json!({ "title": "T", "goal": { "x": "y".repeat(5_000) } }), "/goal", "is not of type \"string\""),
+		(json!({ "title": "T", "goal": "G", "ü".repeat(5_000): 1 }), "/üü", "is not a field of this request"),
+		(json!({ "title": "T", "goal": "G", "limits": { "z".repeat(5_000): 1 } }), "/limits/zz", "is not a field"),
+	] {
+		let (length, problem) = refused(what).await?;
+		assert!(length < 1_500, "{field}: {length} bytes");
+		let said = &problem.errors[0];
+		assert!(said.field.starts_with(field) && said.message.contains(rule), "{said:?}");
+		assert_eq!(problem.detail, format!("{}: {}", said.field, said.message));
+	}
+	let (_, problem) = refused(json!({ "title": "T", "goal": "G", "priority": "soon" })).await?;
+	assert!(problem.detail.contains("\"soon\""), "a short value stays: {}", problem.detail);
 	guild.clean().await
 }
 

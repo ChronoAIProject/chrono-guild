@@ -9,6 +9,17 @@ use crate::docs::word;
 
 const DOCS: &str = "https://spec.chrono-ai.fun/coordination/v1/errors";
 
+/// In bytes, and more than any text of ours. What the caller sent can be in it, and the answer has it twice.
+pub const MOST_SAID: usize = 300;
+
+fn short(mut text: String) -> String {
+	if text.len() > MOST_SAID {
+		text.truncate(text.floor_char_boundary(MOST_SAID));
+		text.push('…');
+	}
+	text
+}
+
 #[derive(Debug)]
 pub enum Fault {
 	Refused(Box<Refusal>),
@@ -76,8 +87,8 @@ impl Fault {
 	}
 
 	pub fn field(field: impl Into<String>, message: impl Into<String>) -> Self {
-		let message = message.into();
-		let error = FieldError { field: field.into(), message: message.clone() };
+		let (field, message) = (short(field.into()), short(message.into()));
+		let error = FieldError { field, message: message.clone() };
 		Self::Refused(Box::new(Refusal {
 			code: ErrorCode::InvalidRequest,
 			detail: format!("{}: {message}", error.field),
