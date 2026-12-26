@@ -459,7 +459,7 @@ pub enum StartObstacle {
 	/// list of its own, so this says nothing about a part.
 	Values,
 	/// Its owner may not work here now, because their role is `viewer` or because they left. In a workspace of an
-	/// organization, Guild also refuses an agent for the owner's role in NyxID, and this does not say so.
+	/// organization, Guild also refuses an agent for the owner's role in NyxID. Today this does not say so.
 	Owner,
 	/// Its `state` is `paused`, or `enabled` is false.
 	Paused,

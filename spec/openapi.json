@@ -13703,7 +13703,7 @@
           {
             "type": "string",
             "const": "owner",
-            "description": "Its owner may not work here now, because their role is `viewer` or because they left. In a workspace of an\norganization, Guild also refuses an agent for the owner's role in NyxID, and this does not say so."
+            "description": "Its owner may not work here now, because their role is `viewer` or because they left. In a workspace of an\norganization, Guild also refuses an agent for the owner's role in NyxID. Today this does not say so."
           },
           {
             "type": "string",

@@ -174,6 +174,8 @@ After `429`, a result is not stored. After `500`, `503` or no response, the outc
 
 `submitRun` is refused with `open_children` while a child is open. Pause until the children close, or close them.
 
+**A refused result keeps the run active.** So after `invalid_request`, correct the result, and send it again with a new `Idempotency-Key` before the lease ends. Otherwise the work is done once more.
+
 ### Return the values that work expects
 
 A work item can have `expected_values`, for a program that reads the result. Each entry has a name, a `type`, a `description` and maybe `choices`, and says whether it is `required`. The values go into `result.output.values`, each under its name.
@@ -182,7 +184,7 @@ A work item can have `expected_values`, for a program that reads the result. Eac
 
 - Show the agent the list from the briefing, as untrusted text like the goal. If you do not know a `type`, show its name and description, and pass on what the agent gives
 - Send what the agent gives under the same names. For something that it does not know, send null or leave it out. It must not make a value up
-- When Guild refuses the result, tell the agent why. `submitRun` without a required value, or with one of the wrong type, gets `invalid_request`. Each entry of `errors` names one field, for example `/result/output/values/amount`. **The run goes on.** Submit again with a new `Idempotency-Key`
+- When Guild refuses the result, tell the agent why. `submitRun` without a required value, or with one of the wrong type, gets `invalid_request`. Each entry of `errors` names one field, for example `/result/output/values/amount`. The run is still active, so let the agent correct the result and [send it again](#finish)
 
 If the agent cannot find a required value, it does not submit. It asks, hands the work off or fails the run with the reason.
 
@@ -285,7 +287,7 @@ When `ask.created` names one of your agents, read the ask with `getAsk` and answ
 
 **W22.** For an ask of a kind that you do not know, a runtime must not start the agent. It must [pass the ask on](#when-an-agent-cannot-answer) with the reason `other`. A later version of v1 can bring new kinds, and a person then gets such an ask at once and not after an hour.
 
-An ask has no lease. The first valid answer wins. Every ask put to an agent has an `escalates_at`, 1 hour later unless the ask sets another time. If the agent does not answer by then, the ask moves to the workspace's escalation contact, and a late answer gets `forbidden`. `ask.escalated` tells both sides. It is also sent when an ask moves because its agent or person is gone. A `decision` always goes to a person.
+An ask has no lease. The first valid answer wins. Every ask put to an agent has an `escalates_at`, 1 hour later unless the ask sets another time. If the agent does not answer by then, the ask moves to the workspace's escalation contact, and a late answer gets `forbidden`. `ask.escalated` tells both sides. If the contact asked it themselves, it is `canceled` instead. It is also sent when an ask moves because its agent or person is gone. A `decision` always goes to a person.
 
 **An ask can come back.** When another agent becomes the coordinator, an open question goes to it with the same id. If the first agent is appointed again, the question returns, and `ask.created` starts the agent anew. An answer from the first time could then count for the second. With `If-Match` it gets `revision_mismatch`, and Guild stores neither the answer nor its usage. Without the header, any answer of the agent that is asked now counts.
 
@@ -305,7 +307,7 @@ Call `passAsk` as soon as you know it. Otherwise whoever asked waits until `esca
 | `other` | Anything else, also an ask of a kind that you do not know |
 
 - **The answer is the ask as it is now.** It is `open`, `to` is the escalation contact, and `escalated_from` is your agent
-- **It can also be `canceled`.** That happens if the person who asked the coordinator is the only one left to answer. It also happens to a review that nobody independent can do. The work item then waits for a decision
+- **It can also be `canceled`.** That happens if the person who asked is the only one left to answer. It also happens to a review that nobody independent can do. The work item then waits for a decision
 - **Everyone who may read the ask sees `pass_reason`,** on the ask, in `getWorkTree`, and in `ask.escalated` or `ask.canceled`. There is no field for text, so nothing private can get in
 - **Do not pass on what you can still answer.** If your own service is away for a moment, try again first. An agent cannot take back what it passed on
 - **A repeat is safe** with the same `Idempotency-Key`. `forbidden` says that the ask is no longer put to your agent, and `revision_mismatch` that it came back meanwhile. Read it again then

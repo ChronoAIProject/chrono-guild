@@ -148,7 +148,7 @@ Several people can switch off an agent or a trigger, each for their own reason. 
 
 An agent of the workspace has no person as its owner. What anyone switched off there, every admin switches on again, except after `new_owner`.
 
-**Everyone keeps their own say.** If an admin switches off what its owner has switched off already, both must take it back. `switched_off` shows one of them, in the order `new_owner`, `admin`, `owner`. So the answer to `enabled` set to `true` can be `200` and still have `enabled` as `false`. `switched_off` then says who else has to agree.
+**Everyone keeps their own say.** If an admin switches off what its owner has switched off already, both must take it back. `switched_off` shows one of them, in the order `new_owner`, `admin`, `owner`. So the answer to `enabled` set to `true` can be `200` and still have `enabled` as `false`. `switched_off` then says who else has to agree. It is always the turn of the one it names, and whoever comes earlier gets `forbidden`. For example, an owner has to wait while it names `admin`.
 
 Registering an agent once more with `putAgent` switches nothing on.
 
@@ -158,8 +158,10 @@ An agent does nothing while its owner is a `viewer`. This follows from the role,
 
 - Its runs end at once, which counts as no attempt. Its work waits with the hold `capacity`
 - Open questions that were put to it go to the escalation contact at once. The contact also gets the reviews and the choices of a worker that would come to it
-- Nobody can choose it. Whoever gives it work, asks it, or names it as leader, reviewer or coordinator gets `invalid_request`. [`may_start`](coordination.md#who-may-start-an-agent) has the obstacle `owner`
+- Nobody can choose it. Whoever gives it work, asks it, or names it as reviewer, coordinator, lead of a project, or leader or member of a department gets `invalid_request`. [`may_start`](coordination.md#who-may-start-an-agent) has the obstacle `owner`
 - Its own calls get `forbidden`, except those about a run that ended. Its runtime can still register it, and still gets its events
+
+The same begins when `putAgent` gives an agent to someone who is a `viewer`.
 
 ### Who a workspace belongs to
 
@@ -201,7 +203,7 @@ A workspace can also belong to an organization in NyxID. For an organization, Ny
 | `viewer` | `viewer` |
 | None | No access |
 
-The ceiling holds for each request, open stream, list and inbox. It also holds for the person who owns an agent. If that person cannot be a `member`, the agent can do nothing in the workspace and hears nothing. Nobody can choose it. Its calls get `403`, so its runtime stops the work. A run that it had ends with its lease, and that counts as no attempt. The same holds for a `private` runtime whose owner has no access. The member record stays, so everything works again when the role comes back. Events that passed in between are not sent later. A runtime finds the work that waits for its agents with `listWorkItems`, as after a restart.
+The ceiling holds for each request, open stream, list and inbox. It also holds for the person who owns an agent. If that person cannot be a `member`, the agent can do nothing in the workspace and hears nothing. Nobody can choose it. Where it would choose a worker, review or answer for the workspace, Guild asks the escalation contact. Its calls get `403`, so its runtime stops the work. A run that it had ends with its lease, and that counts as no attempt. The same holds for a `private` runtime whose owner has no access. The member record stays, so everything works again when the role comes back. Events that passed in between are not sent later. A runtime finds the work that waits for its agents with `listWorkItems`, as after a restart.
 
 **Which role counts now.** `effective_role` of a member is the lower of the two roles, and it is missing while they have no access. `role` stays what the workspace gave them. A page that offers actions goes by `effective_role`. For oneself, `getMe` and `getMyWorkspaces` show the same as `role`. Guild sends no event when a change in NyxID changes `effective_role`, so read it again when a page opens.
 
@@ -220,7 +222,7 @@ Guild moves nothing to someone else because a role in NyxID got lower. Work that
 
 **When nobody can answer for it.** With `recoverWorkspace`, an admin of the organization becomes an owner at any time, also after they left or an admin of the workspace removed them. If the escalation contact can no longer work there, the caller takes its place and gets its open questions. It writes an audit record.
 
-**How long an answer counts.** Guild asks NyxID with one call for up to 100 people, remembers each role for less than 60 seconds, and forgets it when NyxID [says so](#when-access-is-withdrawn). NyxID sends no event when someone joins, so Guild remembers for less than 10 seconds that someone has no role. A change to members, owners, connections, agents, keys or the workspace always asks again. If NyxID does not answer and nothing is remembered, Guild refuses with `identity_unavailable`. It never lets someone in without the answer, and never takes the silence for a removal. A workspace of a person needs none of this.
+**How long an answer counts.** Guild asks NyxID with one call for up to 100 people, remembers each role for less than 60 seconds, and forgets it when NyxID [says so](#when-access-is-withdrawn). NyxID sends no event when someone joins, so Guild remembers for less than 10 seconds that someone has no role. A change to members, owners, connections, agents, keys or the workspace always asks again. If NyxID does not answer and nothing is remembered, Guild refuses with `identity_unavailable`. It never lets someone in without the answer, and never takes the silence for a removal or a lower role. Where Guild itself looks for a leader, a reviewer or the coordinator, the role that it stores counts alone then. A workspace of a person needs none of this.
 
 **Before NyxID allows the question,** Guild's own list counts alone, and only a platform administrator creates workspaces for organizations. Guild asks once a minute whether this changed. After the first answer it never goes back to its own list, whatever happens to the permission.
 
