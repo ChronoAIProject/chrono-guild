@@ -16,7 +16,9 @@ One document in MongoDB holds the time at which any replica last reached it, and
 
 So the proof of an outage is in MongoDB and not in the memory of a replica. It is still there if every replica was restarted meanwhile. A time in which no replica ran at all counts too, because no worker could send a heartbeat then.
 
-NyxID's outage goes into the same document. A replica whose checks have failed for 10 seconds opens it, unless another replica had a success in that time. The first success on any replica closes it. While it is open, every replica asks NyxID once a second, so it also closes if the one that opened it is gone.
+NyxID's outage goes into the same document. A replica whose checks have failed for 10 seconds opens it, unless another replica had a success in that time. For that, the document also holds the last success on any replica. When it is 2 seconds old, whichever replica had a later one stores it.
+
+A replica that gets no answer says so in the document within a second or two. While one says so, and while an outage is open, every replica asks NyxID once a second, also one that nobody calls. So a replica that alone does not reach NyxID makes no outage for the others. The first success on any replica closes an outage, also if the replica that opened it is gone.
 
 ### When replicas write at the same time or crash
 
@@ -117,6 +119,7 @@ All tests run real replicas. Each replica reaches MongoDB and Valkey through a l
 | No acknowledged result is lost | Workers finish during the outage, one result is stored but its answer is lost, and one kit process is killed and started again | Each result is stored exactly once. No call got a success before its commit |
 | Streams are complete | Two replicas write to one workspace at once, in turn with and without Valkey on one of them. One replica is killed and a new one starts | Each stream gets every event once and in order, and the events are those in MongoDB |
 | No useless reads | One replica writes and streams | It reads no event back |
+| One replica alone makes no outage | Three replicas do not reach NyxID, and the fourth one does. First nobody calls it | No outage is recorded, and the run of a dead worker ends in its time |
 | Readiness | One replica cut off, then all | `503` for each replica that does not reach MongoDB |
 
 Not covered by tests on one machine: a failover of a managed Valkey service.

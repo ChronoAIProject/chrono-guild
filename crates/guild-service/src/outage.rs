@@ -42,6 +42,9 @@ pub struct Outages {
 	/// When the last of them ended. None if there was none, or if an older version recorded it.
 	#[serde(default)]
 	earlier_to_ms: Option<i64>,
+	/// When some replica last said that NyxID is silent. The others ask NyxID then too, also those that nobody calls.
+	#[serde(default)]
+	silent_ms: Option<i64>,
 }
 
 impl Outages {
@@ -55,12 +58,26 @@ impl Outages {
 		}
 	}
 
-	fn open(&self) -> bool {
-		leases::open(self.record().latest)
+	/// Whether every replica should ask NyxID now.
+	fn in_doubt(&self, now: i64) -> bool {
+		leases::open(self.record().latest) || within(leases::GAP_MS, self.silent_ms, now)
+	}
+
+	/// Whether this record is worth storing in place of the old one. Each of its times is stored again when the
+	/// old one has a certain age, by whichever replica knows a later one.
+	fn replaces(&self, old: &Self, now: i64) -> bool {
+		let later = |old, new| new > old && !within(RENEW_MS, old, now);
+		self.latest != old.latest
+			|| !within(RENEW_MS, old.reached_ms, now)
+			|| later(old.nyxid_ms, self.nyxid_ms)
+			|| later(old.silent_ms, self.silent_ms)
 	}
 
 	/// Adds what one replica knows. It has just reached MongoDB.
 	fn learn(&mut self, now: i64, nyxid: Option<Contact>) {
+		if let Some(Contact::Silent(_)) = nyxid {
+			self.silent_ms = Some(now);
+		}
 		let ago = |time| milliseconds(time).min(now);
 		let heard = nyxid.map(|contact| match contact {
 			Contact::Answered(time) => leases::Contact::Answered { ago_ms: ago(time) },
@@ -80,6 +97,11 @@ impl Outages {
 
 fn milliseconds(time: Duration) -> i64 {
 	time.as_millis().try_into().unwrap_or(i64::MAX)
+}
+
+/// Whether it was less than this long ago. A time that is still to come does not count.
+fn within(length: i64, time: Option<i64>, now: i64) -> bool {
+	time.is_some_and(|time| (0..length).contains(&(now - time)))
 }
 
 /// The record as one transaction sees it.
@@ -164,10 +186,9 @@ async fn renew(app: &Shared) -> Result<(), Fault> {
 	let mut new = old.clone();
 	new.learn(now, nyxid.and_then(|n| n.contact()));
 	if let Some(nyxid) = nyxid {
-		nyxid.keep_asking(new.open());
+		nyxid.keep_asking(new.in_doubt(now));
 	}
-	let fresh = old.reached_ms.is_some_and(|last| (0..RENEW_MS).contains(&(now - last)));
-	if fresh && new.latest == old.latest {
+	if !new.replaces(&old, now) {
 		return Ok(());
 	}
 	cx.tx.put(&OutageDoc { outages: new.clone() }).await?;
@@ -180,8 +201,8 @@ async fn renew(app: &Shared) -> Result<(), Fault> {
 	Ok(())
 }
 
-/// Asks NyxID once a second while it is silent here, or while the record says that it is away. So the
-/// outage also ends when nobody calls.
+/// Asks NyxID once a second while it is silent here, or while the record says that it is silent for another
+/// replica. So one replica alone makes no outage, and an outage also ends when nobody calls.
 pub async fn ask_nyxid(app: Shared) {
 	let mut draining = app.draining.subscribe();
 	let mut tick = interval(LOOK);
@@ -196,7 +217,7 @@ pub async fn ask_nyxid(app: Shared) {
 
 #[cfg(test)]
 mod tests {
-	use std::collections::BTreeSet;
+	use std::{collections::BTreeSet, ops::Range};
 
 	use super::*;
 
@@ -359,10 +380,98 @@ mod tests {
 		assert!(late > 200, "only {late} late reports");
 	}
 
+	/// One of a few replicas. It looks at the record once a second, and asks NyxID when `ask_if_silent` would.
+	#[derive(Default)]
+	struct Replica {
+		/// When it does not reach NyxID.
+		cut_off: Range<i64>,
+		/// Before how many of 10 looks somebody calls.
+		calls: i64,
+		answered: Option<i64>,
+		silent: Option<i64>,
+		in_doubt: bool,
+	}
+
+	impl Replica {
+		fn looks(&mut self, stored: &mut Outages, now: i64, called: bool) {
+			if called || self.in_doubt || self.silent.is_some() {
+				if self.cut_off.contains(&now) {
+					self.silent.get_or_insert(now);
+				} else {
+					(self.answered, self.silent) = (Some(now), None);
+				}
+			}
+			let ago = |time: i64| Duration::from_millis((now - time) as u64);
+			let silent = self.silent.map(|time| Contact::Silent(ago(time)));
+			let mut new = stored.clone();
+			new.learn(now, silent.or(self.answered.map(|time| Contact::Answered(ago(time)))));
+			self.in_doubt = new.in_doubt(now);
+			if new.replaces(stored, now) {
+				*stored = new;
+			}
+		}
+
+		fn reaches_nyxid(&self, since: i64, now: i64) -> bool {
+			self.cut_off.end <= since || now < self.cut_off.start
+		}
+
+		fn is_cut_off(&self, since: i64, now: i64) -> bool {
+			self.cut_off.start <= since && now < self.cut_off.end
+		}
+	}
+
+	#[test]
+	fn nyxid_is_away_only_if_no_replica_reaches_it() {
+		let mut state = 1_u64;
+		let mut below = |end: i64| {
+			state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+			(state >> 33) as i64 % end
+		};
+		let (mut outages, mut spared) = (0, 0);
+		for _ in 0..2_000 {
+			let mut stored = Outages::default();
+			let mut replicas: Vec<_> = (0..2 + below(3))
+				.map(|_| {
+					let from = (20 + below(20)) * S;
+					let calls = [0, 0, 1, 5][below(4) as usize];
+					Replica { cut_off: from..from + below(60) * S, calls, ..Replica::default() }
+				})
+				.collect();
+			if below(2) == 0 {
+				replicas[0].cut_off = 0..0;
+			}
+			for look in 0..120 * replicas.len() as i64 {
+				let (second, at) = (look / replicas.len() as i64, look as usize % replicas.len());
+				let now = (1 + second) * S + at as i64 * 200 + below(100);
+				let called = second == 0 || below(10) < replicas[at].calls;
+				let open = |stored: &Outages| leases::open(stored.record().latest);
+				let before = open(&stored);
+				replicas[at].looks(&mut stored, now, called);
+				let since = |seconds: i64| now - seconds * S;
+				if open(&stored) {
+					let one_does = replicas.iter().any(|replica| replica.reaches_nyxid(since(3), now));
+					assert!(!one_does, "a replica reaches NyxID at {now}: {stored:?}");
+				}
+				if open(&stored) && !before {
+					let none_did = replicas.iter().all(|replica| replica.is_cut_off(since(6), since(1)));
+					assert!(none_did, "a replica reached NyxID shortly before {now}: {stored:?}");
+					outages += 1;
+				}
+				if replicas.iter().any(|replica| replica.silent.is_some_and(|silent| silent < since(12))) {
+					let none_did = replicas.iter().all(|replica| replica.is_cut_off(since(12), now));
+					assert!(open(&stored) || !none_did, "NyxID is away at {now}: {stored:?}");
+					spared += i32::from(!open(&stored));
+				}
+			}
+		}
+		assert!(outages > 200 && spared > 200, "{outages} outages, and {spared} looks at one replica that is cut off");
+	}
+
 	#[test]
 	fn a_record_of_an_older_version_goes_on_without_counting_twice() {
 		let mut stored = serde_json::to_value(two_outages_of_mongodb()).unwrap();
 		assert_eq!(stored.as_object_mut().unwrap().remove("earlier_to_ms"), Some((120 * S).into()));
+		assert!(stored.as_object_mut().unwrap().remove("silent_ms").is_some());
 		let mut outages: Outages = serde_json::from_value(stored).unwrap();
 		outages.learn(201 * S, silent(106));
 		assert_eq!((latest(&outages), total(&outages, 201 * S)), ((161, None), 20 + 40));

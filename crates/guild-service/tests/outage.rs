@@ -337,3 +337,34 @@ async fn a_new_replica_with_a_wrong_client_secret_holds_up_no_other() -> Outcome
 	assert_eq!(new.readiness().await?.0, 503);
 	guild.clean().await
 }
+
+/// NyxID answers all the time, and most replicas do not reach it.
+#[tokio::test(flavor = "multi_thread")]
+async fn replicas_that_do_not_reach_nyxid_make_no_outage_for_the_others() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let port = nyxid.url.rsplit(':').next().and_then(|port| port.parse().ok()).ok_or("a port")?;
+	let line = Line::to(port).await?;
+	let (mut guild, _office, dead) = with_nyxid(&nyxid, 1).await?;
+	guild.settings.push(("GUILD_NYXID_URL", format!("http://127.0.0.1:{}", line.port)));
+	let cut_off = [guild.launch().await?, guild.launch().await?, guild.launch().await?];
+	line.hold(Stall::Everything);
+	for replica in &cut_off {
+		let asked = client(&replica.url, &nyxid.person("someone")).get_me().await;
+		assert_eq!(asked.err().and_then(|error| error.code()), Some(ErrorCode::IdentityUnavailable));
+	}
+	let recorded = async || Ok::<_, Box<dyn std::error::Error + Send + Sync>>(outages(&guild).await?["latest"].take());
+	// Nobody calls the replica that reaches NyxID, and then somebody does.
+	for person in 0..80 {
+		assert_eq!(recorded().await?, Value::Null, "after {person} times 250 ms");
+		if person >= 60 {
+			client(&guild.url, &nyxid.person(&format!("person-{person}"))).get_me().await?;
+		}
+		tokio::time::sleep(Duration::from_millis(250)).await;
+	}
+	until("the run ends", u64::from(LEASE) + 15, async || {
+		Ok((stored(&guild, &dead).await?["run"]["state"] == "expired").then_some(()))
+	})
+	.await?;
+	assert_eq!(recorded().await?, Value::Null);
+	guild.clean().await
+}
