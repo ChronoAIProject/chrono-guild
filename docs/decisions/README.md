@@ -1,6 +1,8 @@
 # Decision records
 
-Each record says what was decided, why, and what would change it. All are accepted. Number 12 is not built yet. Part 4 of number 10 was decided against.
+Each record says what was decided, why, and what would change it. All are accepted and built, except two parts of number 10. Part 2 was built and taken out again, and part 4 was decided against.
+
+A record describes the time of the decision. Words such as "today" mean that time. The [specification](../../spec/README.md) says how Guild works now.
 
 1. [Generate the contract from Rust types with schemars](0001-contract-source.md)
 2. [Keep claims and leases in Guild's own database](0002-own-claims.md)

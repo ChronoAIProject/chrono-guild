@@ -2,7 +2,7 @@
 
 **Status.** Accepted and built.
 
-**The problem.** Guild keeps every event and has no deletion. A person can still have the right to have their data removed. The history of the others must stay whole.
+**The problem.** Guild kept every event, and it had no way to delete anything. But a person can have the right to have their data removed. The history of the others must stay whole.
 
 **Finding the person.** An erasure covers one workspace. `findPersonRecords` lists every workspace that still holds the person's member record.
 

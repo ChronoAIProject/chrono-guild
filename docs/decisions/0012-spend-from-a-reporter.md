@@ -4,7 +4,7 @@
 
 **Decision.** A workspace can say that the spend of a runtime's agents comes from a named service and not from the agents' own reports. That service tells Guild the total spend of a run, and it can do nothing else with the run. Limits then work on its numbers.
 
-## What happens today
+## Without a reporter
 
 The worker that holds a run reports its own spend with each heartbeat and with the result. Guild adds it up and compares it with the limits. So a spend limit depends on a worker that counts correctly and tells the truth. A worker often does not know its cost at all, because the service that calls the model for it has the price.
 

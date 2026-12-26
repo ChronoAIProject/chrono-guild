@@ -1,12 +1,12 @@
 # 11. Seal the text of work
 
-**State.** Accepted and built. Everything stored before must be sealed before the first production use.
+**State.** Accepted and built, with a few differences that [As built](#as-built) lists. Everything stored before must be sealed before the first production use.
 
-**Decision.** Guild seals the whole JSON body of every document that can hold text from people or agents. It uses the data keys that [already seal secrets](../operations.md#encryption-at-rest). The search fields stay readable. Titles can still be searched, by keyed hashes of their words.
+**Decision.** Guild seals the whole JSON body of every document that can hold text from people or agents. It uses the data keys that [already seal secrets](../operations.md#encryption-at-rest). The search fields stay readable. Titles are not among them, and `q` still finds their words.
 
 ## What it protects
 
-The database's own disk encryption protects a stolen disk. It does not protect a backup that was read out, a leaked connection string or a look by someone who runs the database. In all of these, the reader sees goals, inputs, results, messages and comments in plain text today. With this decision they see ids, states, times and who works with whom.
+The database's own disk encryption protects a stolen disk. It does not protect a backup that was read out, a leaked connection string or a look by someone who runs the database. In all of these, the reader would see goals, inputs, results, messages and comments in plain text. With this decision they see ids, states, times and who works with whom.
 
 It does not help against someone who controls a running replica, or who may use the outside key. It is also no protection between workspaces. The checks in the service do that.
 

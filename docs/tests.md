@@ -1,17 +1,6 @@
-# Plan for the service
+# What the tests prove
 
-Deliverable B lands as small pull requests. Each one leaves `main` working. The order puts the [core set](../spec/reference/core.md) first.
-
-1. **Foundation.** Settings, health, readiness, logs, metrics and graceful drain. Docker Compose with a MongoDB replica set and Valkey, on ports 28200 to 28299. The `guild-valkey` module with the rate limit script.
-2. **Sign-in.** Token checks with NyxID, the cache with generations, NyxID events, clears after a commit and by an operator. A stand-in for NyxID in tests.
-3. **Core records.** Workspaces, members, runtimes, connections, agents and work items, with idempotency, tenant checks and the event log.
-4. **Core runs.** Claim, lease, fence, heartbeat, submit, release, fail and expiry.
-5. **Core delivery.** Signed push, wake-ups between replicas, retries and suspension.
-6. **Core proof.** An example worker takes work through two replicas while the tests below break things.
-7. **The rest.** Streams first, then guidance and asks, then comments, pauses, hand-offs, reviews, departments and projects, limits, decisions, run logs, triggers, inbox, history and audit.
-8. **For others.** The [kit](kit.md) came first, with the Rust client, the mock and the checks for core. Each later step adds its operations to it.
-
-## What the tests must prove
+Each row is a promise of the service with the condition under which its test passes. If you change how one of them works, extend its test. [AGENTS.md](../AGENTS.md#choose-a-test) says how to choose one.
 
 `tests/replicas.rs` and `tests/failover.rs` in the service prove the rows about claims, crashes, repeated delivery and the write rate, on real processes. `tests/valkey.rs` proves those about the shared limit, the lost replica and Valkey stopping. The conformance checks also run there, with every request going to the other replica than the one before.
 
@@ -90,4 +79,4 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Time from commit to send * | The target in [Event delivery](../spec/delivery.md#how-fast) is measured |
 | Write rate of one workspace * | The number is measured and written into [decision 4](decisions/0004-workspace-order.md) |
 
-`tests/streams.rs` proves the rows about replay, events between replicas and withdrawn permission for open streams. `tests/creators.rs` proves those about `creator_ref`, `follows_id` and work that an agent gave away. No operation moves an agent yet, so that test changes the record itself. `tests/messages.rs` proves those about messages. `tests/asks.rs` proves those about asks, and `tests/pauses.rs` those about pauses and work that goes in circles. `tests/products.rs` proves that an example product continues a conversation once for each event, also when all events come again, for work that waits and completes.
+`tests/streams.rs` proves the rows about replay, events between replicas and withdrawn permission for open streams. `tests/runtimes.rs` proves those about an agent that moves. `tests/creators.rs` proves those about `creator_ref`, `follows_id` and work that an agent gave away. `tests/messages.rs` proves those about messages. `tests/asks.rs` proves those about asks, and `tests/pauses.rs` those about pauses and work that goes in circles. `tests/products.rs` proves that an example product continues a conversation once for each event, also when all events come again, for work that waits and completes.

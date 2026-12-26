@@ -80,7 +80,7 @@ We chose the first. "Received" sounds like a promise, and Valkey cannot keep it.
 
 A result that arrives after the outage finds its run still active, because of the extra lease. If the run ended for another reason, the worker gets `stale_fence` as usual.
 
-**On the web board.** A comment stays in the browser as "not sent" until Guild has stored it.
+**On a page for people.** A product shows a comment as "not sent" until Guild has stored it.
 
 ## Part 4. No event feed in Valkey
 

@@ -165,25 +165,21 @@ NyxID has its own limits on hand-offs, event turns and turns at once. Keep them 
 
 ## Open questions
 
-### To be built
-
-**Q3.** How NyxID starts a turn for Guild work without a person present. The answer is a separate turn origin, as [How a turn starts](#how-a-turn-starts) describes. Until it exists, work offered to a NyxID agent stays `queued`, and a person can reassign or close it. An example runtime stands in for NyxID in our tests.
-
-### Blocks the first integration
+These wait for the team. Nothing in the integration depends on them.
 
 | | Question | If nobody answers |
 | --- | --- | --- |
-| **Q1** | Answered. The assertion and introspection carry the principal kind, the key, its owner, the organization and a lasting agent id. See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself) | Nothing is open |
-| **Q8** | Which client ids do the web board and the runner get, and which id and assertion audience does Guild's service have? The web board's client must allow the authorization code flow only, because its tokens prove that a person is there. Its access tokens must be short-lived, and introspection decides whether one still counts | Guild accepts a token only if its `client_id` is on the deployment's list, and an assertion only if its `nyx_service_id` is Guild's own. It reads the issuer, the audiences and these ids from its settings and refuses every other token. Without them nobody can create a workspace or connect a runtime outside development |
-| **Q2, events** | When can NyxID send the events for withdrawn access, and who owns the shared secret? | This does not stop development. Guild relies on its time limits, and an operator can clear by hand. Set the events up before production use |
-
-### Can wait
-
-| | Question | If nobody answers |
-| --- | --- | --- |
-| **Q2, membership** | Answered. NyxID builds the check and the setting that [Organization membership](#organization-membership) describes | Until the setting is on, Guild uses its own list alone, and only a platform administrator can create a workspace for an organization. Someone who leaves the organization must also be removed in Guild |
 | **Q4** | Should the Guild tools be built into the assistant, or come from Guild's OpenAPI document through a NyxID service? We prefer built in, because NyxID must add the headers that name the agent and the run | Guild publishes the document and builds no tools. Agents use core only |
 | **Q5** | Do assistant schedules stay in NyxID or move to Guild? We prefer personal reminders to stay and team work to move | Both exist. Guild imports nothing and never fires a NyxID schedule |
 | **Q6** | Will work items replace `GroupTask` in groups that use Guild? The same task must never run in both. We prefer one switch for each group | Guild does not read or copy group tasks. A task exists where it was created |
 | **Q7** | Is `credit` the right unit, and who pays when someone gives work to another person's agent? | Guild accepts the totals it is sent and records the originator and the agent's owner. It charges nobody. New agents accept work only for their owner |
 | **Q9** | Which privacy and billing lane does a personal NyxBot use for a department's work? | Agents keep `access` set to `owner`, so a NyxBot works only for its own person |
+
+### Answered
+
+| | Question | Answer |
+| --- | --- | --- |
+| **Q1** | Which claims say that an agent called, and which one? | The assertion and introspection carry the kind of caller, the key, its owner, the organization and a lasting agent id. See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself) |
+| **Q2** | How does Guild learn that access is withdrawn, and who is in an organization? | NyxID sends the [events](#events-for-withdrawn-access), signed with [a secret that both have](../../docs/deployment.md#the-secret-of-nyxids-events). It answers [the check](#organization-membership) once the setting on Guild's client is on. Until then, Guild uses its own list alone, and only a platform administrator can create a workspace for an organization |
+| **Q3** | How does NyxID start a turn for Guild work without a person present? | With a kind of turn of its own, as [How a turn starts](#how-a-turn-starts) describes |
+| **Q8** | Which client ids do the web board and the runner have, and which id and audience does Guild's service have? | Each installation has its own, and Guild reads them [from its settings](../../docs/deployment.md#settings). It accepts a token only from a client on its list, and an assertion only for its own service. The client of the web board must allow the authorization code flow only, because its tokens prove that a person is there |

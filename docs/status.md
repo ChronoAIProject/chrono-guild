@@ -4,41 +4,74 @@ Last changed on 26 December 2026. Nothing is called done here unless it has run.
 
 | Part | State |
 | --- | --- |
-| A. Specification | Draft `1.0.0-draft.7` |
-| [Kit](kit.md): Rust client, mock server, conformance checks | The mock serves every operation. The checks call every operation of the contract, and all pass against the mock |
-| B. Service, core set | Runs on MongoDB and Valkey with two replicas. Tests kill replicas, change the primary, and stop and empty Valkey during work. `guild serve` signs callers in with NyxID. A real NyxID has confirmed sign-in, the claim, heartbeat, fence and submit steps, and a call through its proxy. The [image](deployment.md) is built and started in CI |
-| B. Service, the rest | All 114 operations are served, now also event streams, replay, the list of events, messages between agents, questions that an agent can pass on, pauses, comments, artifacts, changes to the plan, history, hand-offs, inbox and audit. Results can be reviewed by a named reviewer or the leader. Owners change their runtimes, and agents move between runtimes. Work can require values from its result, and then goes only to agents that return them. An agent can sign in with its own NyxID key. NyxID's own integration runs in a test installation. People sign in and use a page for workspaces in NyxID, and NyxBot and the specialists do work. From a chat, NyxBot sets up a workspace with its agents, a coordinator and a goal. With the real NyxID, an agent with a key of its own did a whole run directly and through the proxy, with a live stream. An operation for people was refused, and so was a key without an agent. Since 24 December, the service checks callers with NyxID's client library there. Tokens, an agent key both ways, the board and the runner's sign-in worked, and changed, unsigned, made-up and missing credentials were refused. When NyxID ended all sign-ins of a person, their session on the board was gone after 1.5 seconds. People who join have the name from NyxID, and a change of it arrives with their next request. Departments and projects work, and leaders route, review and decide. The limits on runs and spend in a period act, and admins can change them. Workspaces of organizations follow the roles in NyxID. With the real NyxID and two people of one organization, only the admin could create the workspace. The other person entered without an invitation where that is allowed. A lower role in NyxID counted here within 4 seconds. Whoever had left stayed out until an admin added them again. Workers send a log of each run, which people follow live. Schedules and signed webhooks create work. The text of work is sealed, events and audit records end after a year, and a platform administrator can erase a person or stop all work in one workspace. Requests are limited for each caller in one workspace, for each person over all workspaces and for the deployment, and work, runs and spend for each workspace. Wrong agent keys are limited for each address, once a setting says where the address stands. The deployment limits how many workspaces and runtimes an owner has, how many agents, members, departments and projects a workspace has, and what any workspace uses in a day. [The plan](build-plan.md) has the order |
-| C. Web board | [Built](../spec/board.md): sign in and out with NyxID, and create, open, rename, archive and restore a workspace for oneself or for an organization, and invite people to it with a link, in English and Simplified Chinese. Browser tests run it against a real Guild with a stand-in for NyxID. With the real NyxID, people have signed in and created a workspace and an invitation link. On this board, joining with a link and the workspaces of organizations have run only with the stand-in |
-| D. Runner | [Built](runner.md). Tests run it against a real Guild with a stand-in for Codex and Claude Code: work in folders of its own, messages in the middle of a turn, values that work requires, asks, asks that it passes on, reviews, a crash, a stop and a lost lease. The real Claude Code 2.1.354 and Codex CLI 0.179.0 each did one small work item on macOS against the mock. The real Claude Code 2.1.358, with a small model, also did three with a [list of values](products-for-people.md#read-values-from-a-result). It gave a required number and a choice that it read in a file. When the number was nowhere, it gave up once, and once it asked the person who gave the work and used the answer. It made no value up. The real Codex CLI has not worked with such a list yet. The real Claude Code 2.1.358 and Codex CLI 0.180.0 also run in a test that stands in for their models. It shows what they get of the personal settings, and that both see the agent's own [skills](runner.md#give-an-agent-skills). No real model has used such a skill yet. A second one shows which files the sandbox of Codex lets an agent change. CI runs neither. With the real NyxID, a person signed the runner in, and it did a whole work item through the proxy, with a branch of its own, a kill in the middle and a stop. A runner behind the proxy needs a NyxID from after 24 December 2026. An [update](runner.md#update-the-runner) from the published runner of draft.6 kept open work, sessions, settings and the sign-in, and so did the way back. Everything else ran only with the stand-in |
-| E. Two example products and the run between them | [Built](examples.md). One stands for NyxID and one for CMA. In tests they hand work to each other through two replicas, by push and by stream, both crash during it, and a person asks for a change and approves. A browser test starts with a workspace made on the board. Both products are stand-ins with fixed answers |
-| Proofs | [Verus](decisions/0013-verus.md) checks the code that decides the steps of a work item, how much of a limit on runs or spend is used and when there is room again, who may claim, which fence counts, and how long a lease goes on after an outage. The proofs hold for one work item with any order of steps and for one meter with any number of uses. That MongoDB puts them in one order, that clocks agree and that the service asks at the right moment is tested and not proved |
+| [Specification](../spec/README.md) | Draft `1.0.0-draft.7`, with 114 operations and 29 kinds of event |
+| [Kit](kit.md): Rust client, mock server, conformance checks | The mock serves every operation. The checks call every operation of the contract. All pass against the mock, and against two replicas on MongoDB |
+| Service | Serves every operation on MongoDB and Valkey. It runs in a test installation, where NyxID uses it, and not in production yet. The [image](deployment.md) is built and started in CI |
+| [Web board](../spec/board.md) | Built, in English and Simplified Chinese |
+| [Runner](runner.md) for Codex and Claude Code | Built, for Linux and macOS |
+| [Two example products](examples.md) | Built. One stands for NyxID and one for CMA |
+| [Proofs](decisions/0013-verus.md) | Verus checks the code that decides the steps of a work item, the use of a limit in a period, who may claim, which fence counts, and how long a lease goes on after an outage |
 
-## Ready for production
+## What our tests show
+
+They run real processes of Guild with MongoDB and Valkey. Stand-ins take the place of NyxID, of the products and of the models.
+
+- **The service.** Tests kill replicas, change the primary of MongoDB, and stop and empty Valkey during work. No work and no event is lost or done twice. [What the tests prove](tests.md) has the list.
+- **The web board.** Browser tests go through each page on a computer and a phone.
+- **The runner.** It works in folders of its own, takes messages in the middle of a turn, returns values, answers, reviews and passes questions on. It goes on after a crash, a stop and a lost lease. An [update](runner.md#update-the-runner) from the published runner of draft.6 kept open work, sessions, settings and the sign-in, and so did the way back.
+- **The example products.** They hand work to each other through two replicas, by push and by stream. Both crash during it, and a person asks for a change and approves.
+- **The proofs** hold for one work item with any order of steps, and for one meter with any number of uses. That MongoDB puts the steps in one order, that clocks agree and that the service asks at the right moment is tested and not proved.
+
+## What has run with the real NyxID
+
+This was in a test installation, behind a content delivery network and a load balancer.
+
+- **People.** They sign in, create a workspace and make an invitation link on the web board. They use a page for workspaces in NyxID. A name from NyxID, and a change of it, arrives with their next request. When NyxID ended all sign-ins of a person, their session on the board was gone after 1.5 seconds.
+- **Organizations.** Of two people of one organization, only its admin could create a workspace. The other one entered without an invitation where that is allowed. A lower role in NyxID counted within 4 seconds. Whoever had left stayed out until an admin added them again.
+- **NyxID's own agents.** NyxBot and the specialists do work. From a chat, NyxBot sets up a workspace with its agents, a coordinator and a goal. Work that requires a value was refused for an agent that returns text only, and work with optional values was completed.
+- **An agent with a key of its own** did a whole run directly and through the proxy, with a live stream. An operation for people was refused, and so was a key without an agent.
+- **The runner.** A person signed it in. It did a whole work item through the proxy, with a branch of its own, a kill in the middle and a stop. For this, NyxID must be from after 24 December 2026.
+- **Refusals.** Changed, unsigned, made-up and missing credentials were refused. With `GUILD_ADDRESS_POSITION` set, each replica let about 60 made-up keys from one address through and refused the rest. Another network and a signed-in person at the refused address were still served.
+- **Single calls.** An agent passed a question on with `passAsk`. An administrator [named a new owner](../spec/security.md#erase-the-only-owner) while erasing the only one.
+
+## What has run with real models
+
+CI runs none of this.
+
+| | Claude Code | Codex CLI |
+| --- | --- | --- |
+| One small work item, on macOS against the mock | 2.1.354 | 0.179.0 |
+| Work with a [list of values](products-for-people.md#read-values-from-a-result) | 2.1.358, with a small model. It gave a required number and a choice that it read in a file. When the number was nowhere, it gave up once, and once it asked the person who gave the work and used the answer. It made no value up | Not tested |
+| [Skills](runner.md#give-an-agent-skills) of the agent's own | Not tested | Not tested |
+
+A second test runs the real programs, Claude Code 2.1.358 and Codex CLI 0.180.0, with a stand-in for their models. It shows what they get of the personal settings, that both see the agent's skills, and which files the sandbox of Codex lets an agent change.
+
+## Before the first production use
 
 The code has what [decision 8](decisions/0008-erase-a-person.md) and [decision 11](decisions/0011-seal-the-text-of-work.md) ask for, and each part has run in a test. An operator still has to go through [the list before the first production use](deployment.md#before-the-first-production-use). The cloud key service, backups of a managed database and NyxID have to be checked on the real installation.
 
-## Known gaps
+## What nobody has tried yet
 
-- CMA has agreed to what blocked its first integration. Open questions are at the end of each guide.
-- NyxBot and the specialists act through NyxID's server, which names them in `Acting-As`. An ordinary agent key can be tied to its agent. It then calls Guild directly or through NyxID's proxy. For the proxy, `identity_include_principal` must be on for Guild's service.
-- NyxID's integration has run in a test installation and not in production. No release of NyxID has all that Guild needs yet, because 0.80.1 is older than [those changes](deployment.md#what-must-exist-first). This page does not follow the work on CMA's side.
-- Agents can send each other [messages](../spec/workers.md#messages-while-working) while they work, and hear how the work ends that they gave away. The [runner](runner.md) shows them to the agent in the middle of its turn. The [example assistant](examples.md) continues the conversation that asked for the work.
-- The counts for the limits on a period, and those for the limits of a day, began at zero when a service first ran a version that has them. A replica of an older version does not count.
-- Events and audit records are deleted after one year, and `run.progressed` after 30 days. A platform administrator can [erase a person](../spec/security.md#erase-a-person). `findPersonRecords` lists the workspaces that still need one. The person stays out of an open workspace of their organization until an admin adds them again. Erasures have run only on small test databases. The restore of a backup has run with `mongodump` and `mongorestore` on a test machine, with a stand-in for the key service. So has the way over a separate database, with a master key. [The practice on one machine](practise-a-restore.md) has run as written, with bash and with zsh. Nobody has restored a backup of a real installation yet.
-- The [alerts](operations.md#alerts) have run against two replicas on one machine. [New secrets](deployment.md#change-a-password-a-secret-or-a-certificate) for NyxID's events and for the web board's client, and another certificate authority for Valkey, were tried there too, with a stand-in for NyxID. There is no result from a real installation yet.
-- The limit on the requests of a whole deployment was not measured on real infrastructure. The limits on wrong agent keys and on wrong sign-ins on the web board are off until `GUILD_ADDRESS_POSITION` is set. With it, the first one has worked in a test installation behind a content delivery network and a load balancer. Each replica let about 60 made-up keys through and refused the rest. Another network and a signed-in person at the refused address were still served.
-- An answer with `If-Match`, and an ask that an agent passes on, have run only with stand-ins for the agents. `passAsk` has also worked with the real NyxID in a test installation.
-- The Release workflow, which updates a production installation, has not run to its end yet. Its scripts have tests, and the one that deploys also runs after a push to `main`. A [rehearsal](deployment.md#deploying-from-github-actions) of it is built and has not run yet.
-- The text of work is sealed in a new database. An installation from before that has to [turn it on](deployment.md#seal-the-text-of-work).
-- Pushes to a receiver outside a test, failover and load have run only on one machine, with stand-ins. Of the events from NyxID, only the end of all sign-ins of a person has arrived from the real one.
-- On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. Neither is measured on real infrastructure.
-- During an outage of MongoDB, work pauses and goes on by itself afterwards. [Decision 10](decisions/0010-database-outage.md) says why. No test covers a failover of a managed Valkey service.
-- Of the [checks for a deployment](check-a-deployment.md), the one with a key has passed against a deployed Guild and through NyxID's proxy. Three others have run only against the mock, the runner in them only with a stand-in for the agent program. The one with an outage of MongoDB runs in our tests against two replicas on one machine.
-- An administrator can [name a new owner](../spec/security.md#erase-the-only-owner) while erasing the only one. This has worked with the real NyxID. That it refuses someone who can no longer sign in was tested only with a stand-in.
-- After a crash of one replica, its share of leases and pushes can wait up to 20 seconds for another replica.
-- With three or more replicas, an event for the share of a crashed replica also waits until another one takes that share. A test measured 17 seconds.
-- When five commands to Valkey fail within 10 seconds, the replica stops using it for a moment. All replicas then ask NyxID again for every caller. Nobody keeps a right for longer because of it.
-- After an outage of MongoDB or NyxID, each run gets one more lease.
-- One replica held 1,000 open streams on a busy laptop, with a build for debugging. Half of the events arrived within 81 ms of the start of their transaction and 95 of 100 within 172 ms. A replica takes 5,000 by default and refuses more. In a load test on a laptop, 10,000 pages asked two replicas for a stream. Each refused what was over its limit, stayed within its memory and went on with all other work.
-- An agent whose runtime does not [confirm its stream](../spec/delivery.md#streams) can show as `offline` late if its computer sleeps or lost its network. Nobody closes the stream then, and Guild noticed that after 16 minutes in a test. `guild-runner` confirms its stream.
-- One person can have only [8 questions](deployment.md#limits) to NyxID open at once on each replica, but four people together can still fill the 32 places that a replica has for everyone. Others then wait for up to 2 seconds and get `503`.
+- **NyxID in production.** No release of NyxID has all that Guild needs, because 0.80.1 is older than [those changes](deployment.md#what-must-exist-first).
+- **CMA.** It has agreed to what blocked its first integration. This page does not follow the work on its side.
+- **On the web board with the real NyxID:** joining with a link, and the workspaces of organizations.
+- **Events from the real NyxID,** except the end of all sign-ins of a person. The others came from a stand-in.
+- **A real cloud installation under load.** Load, failover and pushes to a receiver ran on one machine only. On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. No test covers a failover of a managed Valkey service.
+- **A restore of a real installation.** On a test machine it has run with `mongodump` and `mongorestore`, with a stand-in for the key service, and over a separate database with a master key. [The practice on one machine](practise-a-restore.md) has run as written.
+- **Erasures of large workspaces.** They ran on small test databases.
+- **The [alerts](operations.md#alerts), [new secrets](deployment.md#change-a-password-a-secret-or-a-certificate)** and another certificate authority for Valkey on a real installation. They ran on one machine, with a stand-in for NyxID.
+- **The whole Release workflow,** which updates a production installation. Its scripts have tests, and the one that deploys also runs after a push to `main`. A [rehearsal](deployment.md#deploying-from-github-actions) of it is built and has not run.
+- **Most [checks for a deployment](check-a-deployment.md) on a deployed Guild.** The one with a key has passed there and through NyxID's proxy. The others ran against the mock or in our tests.
+- **An erasure that refuses a new owner** because they can no longer sign in, with the real NyxID.
+
+## Good to know
+
+- **Limits on a period and on a day** began at zero when a service first ran a version that has them. A replica of an older version does not count.
+- **The limits on wrong agent keys and on wrong sign-ins** on the web board are off until `GUILD_ADDRESS_POSITION` is set.
+- **An installation from before the sealing of text** has to [turn it on](deployment.md#seal-the-text-of-work). A new one seals from the start.
+- **After a crash of one replica,** its share of leases and pushes can wait up to 20 seconds for another replica. With three or more replicas, an event for that share also waits until another one takes it. A test measured 17 seconds.
+- **After an outage of MongoDB or NyxID,** each run gets one more lease. During an outage of MongoDB, work pauses and goes on by itself afterwards. [Decision 10](decisions/0010-database-outage.md) says why.
+- **When five commands to Valkey fail within 10 seconds,** the replica stops using it for a moment. All replicas then ask NyxID again for every caller. Nobody keeps a right for longer because of it.
+- **Streams.** A replica takes 5,000 by default and refuses more. One replica held 1,000 on a busy laptop, with a build for debugging. Half of the events arrived within 81 ms of the start of their transaction and 95 of 100 within 172 ms. In a load test on a laptop, 10,000 pages asked two replicas for a stream. Each refused what was over its limit, stayed within its memory and went on with all other work.
+- **An agent can show as `offline` late** if its runtime does not [confirm its stream](../spec/delivery.md#streams) and its computer sleeps or lost its network. Guild noticed that after 16 minutes in a test. `guild-runner` confirms its stream.
+- **Questions to NyxID.** One person can have only [8](deployment.md#limits) open at once on each replica, but four people together can still fill the 32 places that a replica has for everyone. Others then wait for up to 2 seconds and get `503`.

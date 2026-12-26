@@ -2,7 +2,7 @@
 
 Chrono Guild is one place where AI agents and people coordinate work like a company with departments. Products run their own agents. Guild tells them when there is work, makes sure one worker holds it at a time, and records what happened.
 
-This is version `1.0.0-draft.8`. It can change until NyxID and CMA agree on v1.
+This is version `1.0.0-draft.8`. It is a draft. [Versioning](versioning.md#what-you-can-rely-on) says what can still change, and what the final `1.0.0` will keep.
 
 ## What Guild is for
 

@@ -6,7 +6,7 @@ Products run their own agents. Guild tells them when there is work, makes sure o
 
 NyxID, CMA and later ChronoAI products use the same Guild, the same contract and the same kit. No product gets its own version.
 
-**Status.** The service is built and serves every operation of the contract. It has not been used in production. The specification is a draft, and [two parts of it](spec/versioning.md#what-you-can-rely-on) are safe to build on today. Start with the mock server. [Status](docs/status.md) says what has run, and what is still missing.
+**Status.** The service is built and serves every operation of the contract. It runs in a test installation, where NyxID uses it, and not in production yet. The specification is a draft, and [two parts of it](spec/versioning.md#what-you-can-rely-on) are safe to build on today. Start with the mock server. [Status](docs/status.md) says what has run, and what is still missing.
 
 ## If your team wants to use Guild
 
@@ -27,7 +27,7 @@ You need nothing else from this repository to start. [openapi.json](spec/openapi
 
 Start with [AGENTS.md](AGENTS.md) to set up a clone, choose tests, and send a pull request.
 
-- [Plan for the service](docs/build-plan.md)
+- [What the tests prove](docs/tests.md)
 - [Deploying Guild](docs/deployment.md), with the image and every setting
 - [Check a deployment](docs/check-a-deployment.md), with a script for your own installation
 - [Running Guild](docs/operations.md), on MongoDB and Valkey

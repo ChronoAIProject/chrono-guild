@@ -20,7 +20,6 @@ use guild_client::{
 		work::{Assign, CreateWorkItem, Submission, Submit, WorkItem, WorkItemQuery},
 	},
 };
-use mongodb::bson::doc;
 use support::*;
 
 const PLACE: &str = "chat-7f3a";
@@ -146,10 +145,8 @@ async fn only_the_runtime_that_named_a_place_gets_it() -> Outcome {
 	assert!(!serde_json::to_string(&heard)?.contains(PLACE));
 
 	// The agent moves to the other runtime. From then on nobody gets it.
-	let key = format!("{id}/{}", office.agents[0].id);
-	guild.edit("agents", &key, |agent| agent["agent"]["runtime_id"] = other_id.as_str().into()).await?;
-	let field = doc! { "$set": { "i.runtime": [format!("{id}/{other_id}")] } };
-	guild.data().await?.collection::<mongodb::bson::Document>("agents").update_one(doc! { "_id": key }, field).await?;
+	let place = MoveAgent { runtime_id: other_id.clone(), external_id: "moved".into() };
+	office.person.move_agent(id, &office.agents[0].id, &place, &random()).await?;
 	let moved = other.as_agent(&office.agents[0].id);
 	for reader in [&moved, &neighbour] {
 		assert_eq!(reader.get_work_item(id, made.id.as_str()).await?.creator_ref, None);

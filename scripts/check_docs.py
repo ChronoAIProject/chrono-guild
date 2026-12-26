@@ -47,7 +47,7 @@ def problems(page: Path):
         yield "contains an unresolved merge"
 
 
-pages = [p for folder in ("spec", "docs") for p in sorted((ROOT / folder).rglob("*.md"))] + [ROOT / "README.md", ROOT / "CHANGELOG.md"]
+pages = [p for folder in ("spec", "docs") for p in sorted((ROOT / folder).rglob("*.md"))] + [ROOT / name for name in ("README.md", "CHANGELOG.md", "AGENTS.md")]
 failures = [f"{page.relative_to(ROOT)}: {problem}" for page in pages for problem in problems(page)]
 RULES = (ROOT / "docs/alerts.yaml").read_text()
 for name in sorted(set(re.findall(r"\bguild_\w+", RULES))):

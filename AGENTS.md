@@ -98,8 +98,8 @@ Look for the crate under `crates/`. File names refer to its `src/` directory.
 
 1. In `guild-contract`, add the types and an entry in `operation.rs`. Set access, repeat rules, responses, and errors.
 2. In `guild-service`, write the handler beside related calls and register it in `http.rs`.
-3. For a client operation, add the call in `guild-client/src/lib.rs`. Test success, refused access, and repeats.
-   For a rule any server must meet, add a check in `guild-conformance/src/checks.rs`.
+3. Add the call in `guild-client/src/lib.rs`, and a check in `guild-conformance/src/checks.rs` for the rules that any server must meet.
+   A test in each of the two crates fails until both are there. Test success, refused access, and repeats.
 
 ### Add a stored field
 
@@ -133,7 +133,7 @@ Look for the crate under `crates/`. File names refer to its `src/` directory.
 ## Choose a test
 
 - Test a pure rule beside the code. Test the wire format in `crates/guild-contract/tests/contract.rs`.
-- For the service, see [what the tests must prove](docs/build-plan.md#what-the-tests-must-prove).
+- For the service, see [what the tests prove](docs/tests.md).
   Extend the closest suite in [guild-service/tests](crates/guild-service/tests/).
   Follow `replicas.rs` and use `Guild::start(2)` to start two processes on one database. The proxy alternates requests.
   Race claims through both and check the stored result.
@@ -150,7 +150,7 @@ Look for the crate under `crates/`. File names refer to its `src/` directory.
 1. For contract changes, run `scripts/check.sh --write lint`. This formats the code, regenerates the contract, and checks it.
    Review and commit the changes to [OpenAPI](spec/openapi.json), [events](spec/events/),
    [reference](spec/reference/), and [signing vectors](spec/signing/vectors.json) with the Rust source.
-2. Describe changes callers or operators need to know in [Unreleased](CHANGELOG.md#unreleased).
+2. Describe changes callers or operators need to know in the newest part of the [changelog](CHANGELOG.md).
    If an older version cannot read what this one stores, for example because a field can now be absent,
    say so in the line **You can go back**.
    For a breaking change, follow [versioning](spec/versioning.md) and give migration steps.

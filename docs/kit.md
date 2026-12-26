@@ -1,6 +1,6 @@
-# Build against Guild before it exists
+# Build and test against Guild
 
-The kit lets your team write and test an integration now. NyxID, CMA and later products use the same one.
+With the kit, your team writes and tests an integration on one machine. It needs no installation of Guild, no account and no network. NyxID, CMA and later products use the same one.
 
 | Part | What it is |
 | --- | --- |

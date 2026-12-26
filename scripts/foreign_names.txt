@@ -37,6 +37,7 @@ service_account
 service_id
 show_model
 sign_in_arguments
+skip_serializing_if
 snake_case
 stream_events
 token_command
