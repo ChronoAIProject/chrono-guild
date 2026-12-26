@@ -114,13 +114,13 @@ class Comparison:
 		if old.get("security") == [] != new.get("security"):
 			self.found(name, name, "needs a token now")
 
-		# Those in the path are part of the address.
-		before, after = (
-			{(p["in"], p["name"]): p for p in o.get("parameters", []) if p["in"] != "path"} for o in (old, new)
-		)
+		before, after = ({(p["in"], p["name"]): p for p in o.get("parameters", [])} for o in (old, new))
 		for key in {**before, **after}:
 			place, needed = "%s, %s `%s`" % (name, *key), after.get(key, {}).get("required")
-			if key not in after:
+			# Whether one in the path is there is part of the address.
+			if key[0] == "path":
+				pass
+			elif key not in after:
 				self.found(place, key[1], "is gone")
 			elif needed and not before.get(key, {}).get("required"):
 				self.found(place, key[1], "is required now")

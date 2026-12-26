@@ -204,6 +204,24 @@
 			"says": ["listParcels: is not in the core set any more", "getHealth: needs a token now"]
 		},
 		{
+			"name": "an address takes fewer ids",
+			"change": {
+				"spec/openapi.json": {
+					"paths": {
+						"/v1/parcels/{id}": {
+							"get": {
+								"parameters": [
+									{ "in": "path", "name": "id", "required": true, "schema": { "type": "string", "maxLength": 100, "pattern": "^[a-z]+$" } },
+									{ "in": "query", "name": "at", "required": true, "schema": { "type": "string", "enum": ["now"] } }
+								]
+							}
+						}
+					}
+				}
+			},
+			"says": ["getParcel, path `id`: has a lower `maxLength` now, 100", "getParcel, path `id`: has another `pattern` now"]
+		},
+		{
 			"name": "an operation has another address, answer and type of body",
 			"change": {
 				"spec/openapi.json": {
