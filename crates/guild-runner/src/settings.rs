@@ -39,13 +39,47 @@ pub struct Settings {
 	pub path: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "Written")]
 pub struct Nyxid {
 	/// The address of NyxID, which its tokens name as their issuer.
 	pub issuer: String,
+	/// More names of the same NyxID in its tokens. A sign-in on the disk counts whatever they are.
+	#[serde(skip)]
+	pub aliases: Vec<String>,
 	/// The id of the runner's client there.
 	pub client: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+	issuer: Issuer,
+	client: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, expecting = "`issuer` is the address of NyxID, or a list of its names that begins with it")]
+enum Issuer {
+	One(String),
+	Several(Vec<String>),
+}
+
+impl TryFrom<Written> for Nyxid {
+	type Error = &'static str;
+
+	fn try_from(Written { issuer, client }: Written) -> Result<Self, Self::Error> {
+		let mut names = match issuer {
+			Issuer::One(name) => vec![name],
+			Issuer::Several(names) => names,
+		};
+		if names.is_empty() {
+			return Err("`issuer` needs the address of NyxID");
+		}
+		let issuer = names.remove(0);
+		let aliases = names.iter().map(|name| name.trim_end_matches('/').to_owned()).collect();
+		Ok(Self { issuer, aliases, client })
+	}
 }
 
 #[derive(Clone, Debug, Deserialize)]

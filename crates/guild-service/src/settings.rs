@@ -25,7 +25,7 @@ use guild_service::{
 	vault::{self, Vault},
 };
 use guild_valkey::{Rate, Valkey};
-use nyxid_client::{Accepted, Client, Service};
+use nyxid_client::{Accepted, Aliases, Client, Service};
 use zeroize::Zeroizing;
 
 /// Longer than a load balancer usually needs to notice that a replica stops.
@@ -358,12 +358,13 @@ pub struct Serve {
 	/// Where NyxID answers.
 	#[arg(long, env = "GUILD_NYXID_URL")]
 	nyxid_url: String,
-	/// `iss` of NyxID's tokens. The address of NyxID if not set.
-	#[arg(long, env = "GUILD_NYXID_ISSUER")]
-	nyxid_issuer: Option<String>,
-	/// `aud` of NyxID's access tokens. The issuer if not set.
-	#[arg(long, env = "GUILD_NYXID_AUDIENCE")]
-	nyxid_audience: Option<String>,
+	/// `iss` of NyxID's tokens. The address of NyxID if not set. If one NyxID has several names, separate them
+	/// with commas.
+	#[arg(long, env = "GUILD_NYXID_ISSUER", value_delimiter = ',')]
+	nyxid_issuer: Vec<String>,
+	/// `aud` of NyxID's access tokens, also separated by commas. The issuers if not set.
+	#[arg(long, env = "GUILD_NYXID_AUDIENCE", value_delimiter = ',')]
+	nyxid_audience: Vec<String>,
 	/// The id of Guild's own service in NyxID.
 	#[arg(long, env = "GUILD_NYXID_SERVICE_ID")]
 	nyxid_service_id: String,
@@ -470,15 +471,23 @@ impl Serve {
 			let value = value.trim().to_owned();
 			if value.is_empty() { Err(format!("{name} is empty")) } else { Ok(value) }
 		};
-		let list = |values: Vec<String>| -> BTreeSet<String> {
+		let values = |values: Vec<String>| -> Vec<String> {
 			values.into_iter().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()).collect()
 		};
+		let list = |all: Vec<String>| -> BTreeSet<String> { values(all).into_iter().collect() };
 		let some = |value: Option<String>| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
 		let url = filled("GUILD_NYXID_URL", self.nyxid_url)?.trim_end_matches('/').to_owned();
 		if !is_safe(&url) {
 			return Err("GUILD_NYXID_URL must be an HTTPS address without a user name, a query or a fragment".into());
 		}
-		let issuer = some(self.nyxid_issuer).unwrap_or_else(|| url.clone());
+		let mut issuers = values(self.nyxid_issuer);
+		if issuers.is_empty() {
+			issuers.push(url.clone());
+		}
+		let mut audiences = values(self.nyxid_audience);
+		if audiences.is_empty() {
+			audiences.clone_from(&issuers);
+		}
 		let (clients, people_clients) = (list(self.nyxid_clients), list(self.nyxid_people_clients));
 		if !people_clients.is_subset(&clients) {
 			return Err("GUILD_NYXID_PEOPLE_CLIENTS names a client that GUILD_NYXID_CLIENTS does not".into());
@@ -506,11 +515,8 @@ impl Serve {
 			return Err("GUILD_NYXID_ASSERTION_AUDIENCE must differ from GUILD_NYXID_SERVICE_ID".into());
 		}
 		let nyxid = nyxid::Settings {
-			nyxid: nyxid_client::Settings {
-				audience: some(self.nyxid_audience).unwrap_or_else(|| issuer.clone()),
-				url,
-				issuer,
-			},
+			nyxid: nyxid_client::Settings { url, issuer: issuers.remove(0), audience: audiences.remove(0) },
+			aliases: Aliases { issuers, audiences },
 			service: Service { id: service_id, audience: assertion_audience },
 			client: Client::confidential(
 				filled("GUILD_NYXID_CLIENT_ID", self.nyxid_client_id)?,

@@ -317,6 +317,35 @@ async fn a_key_acts_as_its_agent_through_the_proxy_too() -> Outcome {
 	setup.guild.clean().await
 }
 
+/// The proxy names NyxID as each service wants it, so the name can change while a key is in use.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_is_the_same_agent_under_each_name_of_nyxid() -> Outcome {
+	const NEW: &str = "https://new.nyxid.test";
+	let mut setup = Setup::new(1).await?;
+	setup.guild.settings.push(("GUILD_NYXID_ISSUER", format!("{},{NEW}", support::nyxid::ISSUER)));
+	setup.guild.add().await?;
+	let (id, agent, both) = (&setup.workspace.id, &setup.agent.id, &setup.guild.replicas[1].url);
+	let (key, key_id) = setup.nyxid.agent_key("alice");
+	setup.alice.put_agent_key(id, agent, &key_id).await?;
+	let through_proxy = |name: Option<&str>| {
+		let mut claims = NyxId::key_claims(&key_id, "alice");
+		if let Some(name) = name {
+			claims["iss"] = name.into();
+		}
+		let assertion = Credential::Assertion(setup.nyxid.sign(&claims));
+		Client::new(reqwest::Client::new(), both, Some(assertion))
+	};
+	let item = setup.assign().await?;
+	let briefing = through_proxy(None).claim_work_item(id, &item.id, &claim(None), &random()).await?;
+	assert_eq!(briefing.run.holder, Party::Agent(agent.clone()));
+	for caller in [through_proxy(Some(NEW)), client(both, &key)] {
+		caller.heartbeat_run(&guild_client::Held::from(&briefing), &Heartbeat::default()).await?;
+	}
+	let refused = through_proxy(Some("https://other.test")).get_workspace(id).await;
+	assert_eq!(code(refused), Some(ErrorCode::Unauthenticated));
+	setup.guild.clean().await
+}
+
 /// The run of a person has no lease. A program that forgot the header would hold the work for ever.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_claims_only_for_an_agent_that_it_names() -> Outcome {

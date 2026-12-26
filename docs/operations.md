@@ -259,7 +259,7 @@ Without an id, ask for the time, the workspace and the [`code`](../spec/referenc
 
 | What people say | What it can be | Where to look |
 | --- | --- | --- |
-| "Everybody is signed out" | NyxID refuses the tokens, for example because the issuer, the audience or the list of clients does not fit any more | `guild_identity_checks_total` with `refused` rises. Compare the settings of both sides with [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) |
+| "Everybody is signed out" | NyxID refuses the tokens, for example because the [name of NyxID](deployment.md#the-name-of-nyxid-in-its-tokens), the audience or the list of clients does not fit any more | `guild_identity_checks_total` with `refused` rises. Compare the settings of both sides with [the NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) |
 | "I am signed out", and others are not | Their session in NyxID ended, someone disabled them there, or they took back their consent | NyxID. Guild asks it again after 30 seconds at the latest |
 | "It says try again", with `identity_unavailable` | NyxID does not answer, or no longer knows Guild's client. No run ends meanwhile | `/readyz` says `degraded`, and the log says which of the two it is. If `/readyz` says `ready`, look at `guild_limited_total` with `questions_to_nyxid` |
 | "It says try again", with `unavailable` | Guild does not reach MongoDB, or has too much to do | `/readyz` answers 503 without MongoDB. If it does not, `guild_queue_seconds` shows how long callers [wait for a place](deployment.md#connections-to-mongodb) |

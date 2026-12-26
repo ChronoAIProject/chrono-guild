@@ -57,8 +57,18 @@ fn settings_are_checked_before_anything_starts() {
 	let signed_in = GOOD
 		.replace("token_command = [\"echo\", \"a-token-for-the-test\"]\n", "")
 		.replace("[[agents]]", &format!("{NYXID}[[agents]]"));
-	let (works, said) = check("nobody", &signed_in);
-	assert!(!works && said.contains("nobody is signed in. Run `guild-runner sign-in --settings "), "{said}");
+	let nobody = "nobody is signed in. Run `guild-runner sign-in --settings ";
+	for (name, issuer, why) in [
+		("one name", "\"http://127.0.0.1:1\"", nobody),
+		("two names", "[\"http://127.0.0.1:1\", \"https://new.nyxid.test\"]", nobody),
+		("no name", "[]", "`issuer` needs the address of NyxID"),
+		("an empty name", "[\"http://127.0.0.1:1\", \"\"]", "must not be empty"),
+		("a number", "7", "`issuer` is the address of NyxID, or a list"),
+	] {
+		let (works, said) =
+			check(name, &signed_in.replace("\"http://127.0.0.1:1\"\nclient", &format!("{issuer}\nclient")));
+		assert!(!works && said.contains(why), "{name}: {said}");
+	}
 }
 
 #[test]

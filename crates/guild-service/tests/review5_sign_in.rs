@@ -287,8 +287,7 @@ async fn claims_of_unexpected_types_are_refused() -> Outcome {
 			person(),
 		),
 		("audience as a list without Guild's", board(json!({ "aud": ["https://other.test"] })), refused()),
-		// Harmless. Only NyxID can sign it, and the list holds the right issuer.
-		("issuer as a list with NyxID in it", board(json!({ "iss": [nyxid::ISSUER] })), person()),
+		("issuer as a list with NyxID in it", board(json!({ "iss": [nyxid::ISSUER] })), refused()),
 		("issuer as a list without NyxID", board(json!({ "iss": ["https://other.test"] })), refused()),
 		("token type `Access`", board(json!({ "token_type": "Access" })), refused()),
 		("no token type", board(json!({ "token_type": "<absent>" })), refused()),

@@ -176,10 +176,17 @@ impl Setup {
 
 	/// The test is the browser. Returns the page at the end, and what the terminal says.
 	async fn sign_in(&self, nyxid: &NyxId, subject: &str) -> Outcome<(String, String)> {
+		let (works, page, said) = self.try_to_sign_in(nyxid, subject).await?;
+		assert!(works, "{said}");
+		Ok((page, said))
+	}
+
+	async fn try_to_sign_in(&self, nyxid: &NyxId, subject: &str) -> Outcome<(bool, String, String)> {
 		let mut command = Command::new(&self.program);
 		command.arg("sign-in").arg("--settings").arg(self.folder.join("guild-runner.toml")).kill_on_drop(true);
 		// Without a screen it opens no real browser.
-		let mut runner = command.env("SSH_CONNECTION", "somewhere").stdout(Stdio::piped()).spawn()?;
+		command.env("SSH_CONNECTION", "somewhere").stdout(Stdio::piped()).stderr(Stdio::piped());
+		let mut runner = command.spawn()?;
 		let mut lines = BufReader::new(runner.stdout.take().unwrap()).lines();
 		let mut said = String::new();
 		let mut page = None;
@@ -189,8 +196,9 @@ impl Setup {
 				page = Some(tokio::spawn(browse(nyxid.clone(), line.parse()?, subject.to_owned())));
 			}
 		}
-		assert!(runner.wait().await?.success(), "{said}");
-		Ok((page.ok_or("it shows no address")?.await??, said))
+		let ended = runner.wait_with_output().await?;
+		said += &String::from_utf8(ended.stderr)?;
+		Ok((ended.status.success(), page.ok_or("it shows no address")?.await??, said))
 	}
 
 	fn log(&self) -> Outcome<String> {
@@ -2436,6 +2444,39 @@ async fn a_person_signs_in_once_and_the_runner_stays_signed_in() -> Outcome {
 	let item = setup.give(0, json!([finish()])).await?;
 	seconds(8).await;
 	assert!(setup.runs(&item.id).await?.is_empty(), "it works although nobody is signed in");
+	setup.clean().await
+}
+
+/// The runner's own app has the new name of NyxID, and the settings name the old address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_signs_in_at_a_nyxid_with_two_names() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	nyxid.access_lives(10);
+	let new = "https://new.nyxid.test";
+	nyxid.move_to(new);
+	let mut setup = Setup::personal(&nyxid).await?;
+	let (works, page, said) = setup.try_to_sign_in(&nyxid, "alice").await?;
+	assert!(!works && page.contains("The terminal says why"), "{page}");
+	assert!(said.contains("has another name in its tokens. Add that name to `issuer`"), "{said}");
+
+	let (one, both) = (format!("issuer = \"{}\"", nyxid.url), format!("issuer = [\"{}\", \"{new}\"]", nyxid.url));
+	setup.again(|settings| settings.replace(&one, &both)).await?;
+	setup.sign_in(&nyxid, "alice").await?;
+	let item = setup.give(0, json!([finish()])).await?;
+	setup.reach(&item.id, Status::Completed, 60).await?;
+
+	let moved = format!("issuer = [\"{new}\", \"{}\"]", nyxid.url);
+	let (works, said) = setup.check(|settings| settings.replace(&both, &moved)).await?;
+	assert!(!works && said.contains("nobody is signed in"), "the first name is the address: {said}");
+
+	// A runner that does not know the second name can read the sign-in, and goes on with it.
+	let kept: Value = serde_json::from_slice(&fs::read(setup.folder.join("state/sign-in.json"))?)?;
+	assert_eq!(kept["at"], json!({ "issuer": nyxid.url, "client": "runner" }));
+	setup.again(|settings| settings.replace(&both, &one)).await?;
+	let renewals = nyxid.renewals();
+	let item = setup.give(1, json!([finish()])).await?;
+	setup.reach(&item.id, Status::Completed, 60).await?;
+	assert!(nyxid.renewals() > renewals);
 	setup.clean().await
 }
 

@@ -203,6 +203,34 @@ async fn a_person_signs_in_works_and_signs_out() -> Outcome {
 	setup.done().await
 }
 
+/// The board's own app moves to the new name of NyxID, and the other apps are still at the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn people_sign_in_under_each_name_of_nyxid() -> Outcome {
+	let mut setup = Setup::new(1).await?;
+	let before = setup.sign_in("alice").await?;
+	assert_eq!(before.send(Method::POST, "/v1/workspaces", &[("origin", ORIGIN)]).await?.0, StatusCode::CREATED);
+	let cookie = before.cookie.clone();
+
+	// Guild has to know the new name before the app moves.
+	let new = "https://new.nyxid.test";
+	setup.nyxid.move_to(new);
+	let (address, waits) = setup.leave("/w/one").await?;
+	let code = setup.nyxid.approve(&address, "alice");
+	let refused = setup.come_back(&waits, &[("code", &code), ("state", &state(&address))]).await?;
+	assert!(cookies(&refused).iter().all(|(name, _)| name != "__Host-guild_session"), "{refused:?}");
+
+	setup.guild.settings.push(("GUILD_NYXID_ISSUER", format!("{},{new}", support::nyxid::ISSUER)));
+	setup.guild.settings.push(("GUILD_NYXID_AUDIENCE", String::new()));
+	setup.guild.add().await?;
+	setup.guild.url = setup.guild.replicas[1].url.clone();
+	let after = setup.sign_in("alice").await?;
+	let me = after.me().await?.1;
+	assert_eq!((&me["subject"], me["memberships"].as_array().unwrap().len()), (&json!("alice"), 1));
+	// The session from before goes on.
+	assert_eq!(Browser { setup: &setup, cookie }.me().await?.1, me);
+	setup.done().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_counts_only_in_the_browser_that_began_it() -> Outcome {
 	let setup = Setup::new(1).await?;

@@ -102,8 +102,8 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_KEY_TAKE_OVER` | For one step of a change | `true` lets the current key take over |
 | `GUILD_KMS_ENDPOINT` | No | Another address of the key service |
 | `GUILD_NYXID_URL` | Yes | Where NyxID answers, over HTTPS |
-| `GUILD_NYXID_ISSUER` | No | `iss` of NyxID's tokens. The default is `GUILD_NYXID_URL` |
-| `GUILD_NYXID_AUDIENCE` | No | `aud` of NyxID's access tokens. The default is the issuer |
+| `GUILD_NYXID_ISSUER` | No | `iss` of NyxID's tokens. The default is `GUILD_NYXID_URL`. If your NyxID has [several names](#the-name-of-nyxid-in-its-tokens), separate them by commas |
+| `GUILD_NYXID_AUDIENCE` | No | `aud` of NyxID's access tokens, also separated by commas. The default is every issuer |
 | `GUILD_NYXID_SERVICE_ID` | Yes | The id of Guild's service in NyxID |
 | `GUILD_NYXID_ASSERTION_AUDIENCE` | Yes | `aud` of the assertion that NyxID's proxy adds, as set for Guild's service. It must differ from `GUILD_NYXID_SERVICE_ID` |
 | `GUILD_NYXID_CLIENT_ID` | Yes | The id of the confidential client |
@@ -257,6 +257,7 @@ Guild reads its settings when it starts. So each change needs a restart, one rep
 | The secret of [the web board's client](#the-secret-of-the-web-boards-client) in NyxID | No | For a short time, nobody can sign in on the board, and some people get `401` |
 | The secret of [NyxID's events](#the-secret-of-nyxids-events) | No | For a short time, access that someone withdraws in NyxID ends later |
 | The [certificate authority of Valkey](#the-certificate-authority-of-valkey) | Yes, if Guild knows both | Nothing |
+| The [name of NyxID](#the-name-of-nyxid-in-its-tokens) in its tokens | Yes, if Guild knows both | Nothing |
 
 ### A password of MongoDB or Valkey
 
@@ -299,6 +300,18 @@ NyxID makes a new secret each time someone sets the address for its events, also
 3. Disable a test person in NyxID. Their next request gets `401` within 5 seconds, and not only after 30.
 
 Until step 2 is done, access that someone withdraws in NyxID ends at the [time limits](../spec/security.md#when-access-is-withdrawn) for a lost event. An event that one replica accepts counts for all of them. NyxID repeats a refused event for 24 hours, so Guild gets those of the time between. NyxID drops the events that still waited when you set the address, and the time limits hold for them too. The alert `GuildRefusesEventsOfNyxID` can arrive meanwhile.
+
+### The name of NyxID in its tokens
+
+Each token names the NyxID that signed it. When a NyxID moves to another address, some of its clients can get tokens with the new name while others still get the old one. Guild accepts both.
+
+1. Put both names into `GUILD_NYXID_ISSUER`, separated by a comma. If you set `GUILD_NYXID_AUDIENCE`, add the new name there too. Restart one replica at a time.
+2. Only then let clients get the new name in NyxID. A Guild that does not know it answers their tokens with `401`.
+3. Take the old name out when no client, service or service account gets it any more and their last tokens have ended.
+
+People and agents stay who they are, and nobody signs in again. The names are for one NyxID only. Guild takes the public keys from `GUILD_NYXID_URL` alone, so a token of another NyxID never counts.
+
+**Before you go back to a version before `1.0.0`,** leave one name in each setting. Such a version takes the whole list for one name and refuses every token.
 
 ### The certificate authority of Valkey
 
@@ -476,4 +489,4 @@ Whoever destroys the key destroys the text of all work, also in every backup.
 
 1. `/readyz` answers `{"status":"ready"}`. `degraded` means that Valkey or NyxID does not answer.
 2. A person signs in through a client from `GUILD_NYXID_PEOPLE_CLIENTS` and creates a workspace.
-3. If `/readyz` stays at 503 and the log says that NyxID refuses Guild's own client, check the id and secret of the confidential client. If Guild is ready and refuses every token with `unauthenticated`, check the issuer and the audience.
+3. If `/readyz` stays at 503 and the log says that NyxID refuses Guild's own client, check the id and secret of the confidential client. If Guild is ready and refuses every token with `unauthenticated`, check the issuer and the audience. The log says `wrong issuer` or `wrong audience`, and then a [name of NyxID](#the-name-of-nyxid-in-its-tokens) is missing.

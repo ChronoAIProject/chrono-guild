@@ -13,7 +13,10 @@ use guild_client::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{nyxid::NyxId, *};
+use support::{
+	nyxid::{ISSUER, NyxId},
+	*,
+};
 
 fn wanted() -> CreateWorkspace {
 	CreateWorkspace {
@@ -195,6 +198,59 @@ async fn only_tokens_meant_for_guild_count() -> Outcome {
 		assert_eq!(answer, (StatusCode::FORBIDDEN, "person_required".into()), "{what}");
 	}
 	assert_eq!(setup.send(true, &[bearer(nyxid.person("alice"))]).await?.0, StatusCode::CREATED);
+	setup.guild.clean().await
+}
+
+/// While NyxID moves to another address, some apps get tokens with its new name and others with the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_nyxid_can_have_two_names() -> Outcome {
+	const NEW: &str = "https://new.nyxid.test";
+	let mut setup = Setup::new().await?;
+	setup.guild.settings.retain(|(name, _)| *name != "GUILD_NYXID_AUDIENCE");
+	setup.guild.settings.push(("GUILD_NYXID_ISSUER", format!("{ISSUER}, {NEW},")));
+	setup.guild.add().await?;
+	let [one, both] = [0, 2].map(|n| &setup.guild.replicas[n].url);
+	let person = |client: &str, changes: Value| {
+		let mut claims = NyxId::claims(Some(client), "alice");
+		claims.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+		bearer(setup.nyxid.sign(&claims))
+	};
+	let assertion = |changes: Value| {
+		let mut claims = NyxId::assertion_claims("alice");
+		claims.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+		asserted(setup.nyxid.sign(&claims))
+	};
+	let other = "https://other.test";
+	let (yes, no) = (StatusCode::OK, StatusCode::UNAUTHORIZED);
+	for (what, sent, with_one, with_both) in [
+		("the first name", person("board", json!({})), yes, yes),
+		("the second name", person("board", json!({ "iss": NEW, "aud": NEW })), no, yes),
+		("the second issuer for the first audience", person("board", json!({ "iss": NEW })), no, yes),
+		("the first issuer for the second audience", person("board", json!({ "aud": NEW })), no, yes),
+		("a third issuer", person("board", json!({ "iss": other, "aud": NEW })), no, no),
+		("a third audience", person("board", json!({ "iss": NEW, "aud": other })), no, no),
+		("both names as one", person("board", json!({ "iss": format!("{ISSUER}, {NEW}") })), no, no),
+		("another app", person("shop", json!({ "iss": NEW, "aud": NEW })), no, no),
+		("an assertion with the first name", assertion(json!({})), yes, yes),
+		("an assertion with the second name", assertion(json!({ "iss": NEW })), no, yes),
+		("an assertion with a third name", assertion(json!({ "iss": other })), no, no),
+		("an assertion for NyxID", assertion(json!({ "iss": NEW, "aud": NEW })), no, no),
+	] {
+		for (url, expected) in [(one, with_one), (both, with_both)] {
+			let request = reqwest::Client::new().get(format!("{url}/v1/workspaces/{}", setup.workspace));
+			assert_eq!(request.header(sent.0, &sent.1).send().await?.status(), expected, "{what}");
+		}
+	}
+
+	// It is the same person, and a sign-in with the second name proves as much.
+	let [old, new] = [json!({}), json!({ "iss": NEW, "aud": NEW })].map(|changes| {
+		let (_, token) = person("board", changes);
+		client(both, token.strip_prefix("Bearer ").unwrap())
+	});
+	let theirs = new.create_workspace(&wanted(), &random()).await?;
+	assert_eq!(theirs.owner, Owner::Person("alice".into()));
+	let (old, new) = (old.get_me().await?, new.get_me().await?);
+	assert_eq!((&old, old.memberships.len(), old.person_present), (&new, 2, true));
 	setup.guild.clean().await
 }
 

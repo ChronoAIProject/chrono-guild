@@ -16,7 +16,7 @@ use axum::http::HeaderMap;
 use guild_contract::{ask::StopReason, error::ErrorCode, org::MyOrganization};
 use guild_valkey::{Answers, Everything, Place, Valkey};
 use nyxid_client::{
-	Accepted, AccessToken, Agent, AgentKey, Client, Error, Holder, Refusal, Service, bearer, identity_token,
+	Accepted, AccessToken, Agent, AgentKey, Aliases, Client, Error, Holder, Refusal, Service, bearer, identity_token,
 	is_agent_key,
 };
 use tokio::sync::{Notify, OnceCell, OwnedSemaphorePermit, Semaphore, watch};
@@ -42,6 +42,8 @@ pub(crate) const PLACES: usize = 8;
 
 pub struct Settings {
 	pub nyxid: nyxid_client::Settings,
+	/// More names of the same NyxID in its tokens.
+	pub aliases: Aliases,
 	/// Guild's own service in NyxID, with the audience that is set there for the assertion.
 	pub service: Service,
 	/// The confidential client with which Guild asks.
@@ -176,7 +178,8 @@ fn not_counted(why: Refusal) -> Fault {
 
 impl NyxId {
 	pub fn new(settings: Settings, valkey: Option<Valkey>) -> Result<Self, String> {
-		let library = nyxid_client::NyxId::new(settings.nyxid.clone()).map_err(|error| error.to_string())?;
+		let library = nyxid_client::NyxId::with_aliases(settings.nyxid.clone(), settings.aliases.clone())
+			.map_err(|error| error.to_string())?;
 		let shared = valkey.clone().map(Answers::new);
 		Ok(Self {
 			memberships: Memberships::new(library.clone(), settings.client.clone(), shared),

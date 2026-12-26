@@ -13,7 +13,7 @@ use axum::{
 	extract::{Query, State},
 	routing,
 };
-use nyxid_client::{Callback, Client, Error, NyxId, Refusal, Secret, SignInRequest, SignedIn};
+use nyxid_client::{Aliases, Callback, Client, Error, NyxId, Refusal, Secret, SignInRequest, SignedIn};
 use serde::{Deserialize, Serialize};
 use tokio::{
 	net::TcpListener,
@@ -66,13 +66,24 @@ impl Kept {
 
 impl Nyxid {
 	fn reach(&self) -> Result<(NyxId, Client), Failure> {
-		Ok((NyxId::new(nyxid_client::Settings::at(&self.issuer))?, Client::public(&self.client)))
+		let aliases = Aliases { issuers: self.aliases.clone(), ..Aliases::default() };
+		let nyxid = NyxId::with_aliases(nyxid_client::Settings::at(&self.issuer), aliases)?;
+		Ok((nyxid, Client::public(&self.client)))
+	}
+
+	/// Whether a sign-in at the one counts at the other.
+	fn is(&self, other: &Self) -> bool {
+		(&self.issuer, &self.client) == (&other.issuer, &other.client)
 	}
 
 	fn explain(&self, error: Error) -> Failure {
 		match error {
 			Error::Unavailable => format!("{} does not answer", self.issuer).into(),
 			Error::Misconfigured => format!("{} does not accept the client `{}`", self.issuer, self.client).into(),
+			Error::Refused(Refusal::Issuer) => {
+				format!("{} has another name in its tokens. Add that name to `issuer` in the settings", self.issuer)
+					.into()
+			}
 			Error::Busy | Error::Refused(_) => error.into(),
 		}
 	}
@@ -119,7 +130,7 @@ impl SignIn {
 
 	async fn renew(&self) -> Result<String, Failure> {
 		let _alone = self.alone().await?;
-		let kept = self.kept()?.filter(|kept| kept.at == self.0.at);
+		let kept = self.kept()?.filter(|kept| kept.at.is(&self.0.at));
 		let kept = kept.ok_or_else(|| format!("nobody is signed in. Run `{}`", self.0.command))?;
 		if *self.0.subject.get_or_init(|| kept.subject.clone()) != kept.subject {
 			return Err("somebody else signed in. Start the runner again to let it work for them".into());

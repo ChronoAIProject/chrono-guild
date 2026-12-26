@@ -76,6 +76,19 @@ Every command reads `guild-runner.toml` in the current folder. `--settings` name
 
 If the browser is on another computer than the runner, the command also shows the `ssh` line that connects the two.
 
+### If NyxID has two names
+
+`issuer` is the address where you sign in. NyxID also writes its own name into the sign-in, and usually that is the same address, so one is enough. If it is another one, `guild-runner sign-in` says so. Then list both, with the address first:
+
+```toml
+issuer = ["https://nyxid.example.com", "https://id.example.com"]
+```
+
+- **You are signed in, and NyxID changes the name.** Do nothing. The runner goes on, because the name counts only when you sign in
+- **You add or remove a name.** You stay signed in
+- **You change the address,** which is the first one. Then sign in again
+- **A runner from before `1.0.0`** takes one address only. Give it the one that NyxID uses as its name
+
 ## Run it with a service account
 
 Use this for a machine that belongs to nobody in particular. A person creates and connects the runtime as above, and its `principal` is the subject of the service account. In place of `[nyxid]`, the settings then have a command that prints an access token for it:
@@ -110,7 +123,7 @@ Keep the settings and the folder where only the runner's user can write. The run
 | --- | --- | --- |
 | `url` | The address of Guild, or of its service at NyxID's proxy. The proxy needs a NyxID from after 24 December 2026 | Required |
 | `folder` | Where the runner keeps what must survive a restart, and the folders of the agents | Required |
-| `nyxid`, `token_command` | How it signs in | One of them is required |
+| `nyxid`, `token_command` | How it signs in. `nyxid.issuer` can be [a list](#if-nyxid-has-two-names) | One of them is required |
 | `runtime` | The id of the runtime | The only active one whose `principal` the runner signs in as |
 | `lease_seconds` | How long Guild waits before it gives the work of a lost machine to someone else, from 30 to 900 | 120 |
 | `programs.claude`, `programs.codex` | Where the programs are | From `PATH` |

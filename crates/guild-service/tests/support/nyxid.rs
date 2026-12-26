@@ -83,6 +83,8 @@ struct Known {
 	/// Whether it tells who can still sign in, and the questions about that.
 	knows_people: bool,
 	people: Vec<Vec<String>>,
+	/// Apps that have moved get tokens with this name of NyxID.
+	second_name: Option<String>,
 }
 
 impl Known {
@@ -177,6 +179,7 @@ impl NyxId {
 			people: vec![],
 			checks: vec![],
 			names: BTreeMap::new(),
+			second_name: None,
 		};
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
 		let url = format!("http://{}", listener.local_addr()?);
@@ -193,12 +196,20 @@ impl NyxId {
 		Ok(nyxid)
 	}
 
+	/// From now on, it uses this name in the tokens of people who sign in. A Guild that starts later is told
+	/// both names.
+	pub fn move_to(&self, name: &str) {
+		self.state.lock().unwrap().second_name = Some(name.into());
+	}
+
 	pub fn settings(&self) -> Vec<(&'static str, String)> {
+		let second = self.state.lock().unwrap().second_name.clone();
+		let both = |first: &str| second.iter().fold(first.to_owned(), |all, name| format!("{all}, {name}"));
 		let master = base64::engine::general_purpose::STANDARD.encode([7; 32]);
 		vec![
 			("GUILD_NYXID_URL", self.url.clone()),
-			("GUILD_NYXID_ISSUER", ISSUER.into()),
-			("GUILD_NYXID_AUDIENCE", AUDIENCE.into()),
+			("GUILD_NYXID_ISSUER", both(ISSUER)),
+			("GUILD_NYXID_AUDIENCE", both(AUDIENCE)),
 			("GUILD_NYXID_SERVICE_ID", SERVICE.into()),
 			("GUILD_NYXID_ASSERTION_AUDIENCE", ASSERTED.into()),
 			("GUILD_NYXID_CLIENT_ID", "guild".into()),
@@ -642,6 +653,10 @@ async fn token(
 		claims["name"] = "Someone in a token".into();
 		claims["scope"] = "openid profile".into();
 		claims["exp"] = (now + known.lifetime).into();
+		if let Some(name) = &known.second_name {
+			claims["iss"] = name.clone().into();
+			claims["aud"] = name.clone().into();
+		}
 		let access = known.keys[0].sign(&claims);
 		known.access.push(access.clone());
 		(subject, nonce, refresh, access, known.lifetime, known.slow + known.late)
@@ -651,8 +666,11 @@ async fn token(
 	});
 	if let Some(nonce) = nonce {
 		// The runner is told one address for NyxID, which is then the issuer too.
-		let issuer = if client == "runner" { &*nyxid.url } else { ISSUER };
-		let name = nyxid.state.lock().unwrap().name(&subject);
+		let first = if client == "runner" { &*nyxid.url } else { ISSUER };
+		let (name, issuer) = {
+			let known = nyxid.state.lock().unwrap();
+			(known.name(&subject), known.second_name.clone().unwrap_or_else(|| first.to_owned()))
+		};
 		let claims = json!({
 			"iss": issuer, "aud": client, "sub": subject, "nonce": nonce, "name": name, "iat": now, "exp": now + 300,
 		});

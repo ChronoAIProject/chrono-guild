@@ -19,7 +19,7 @@ A workspace is the tenant. A caller who is not a member, or not a connected runt
 
 ### Which tokens count
 
-Guild checks each token's signature against NyxID's published keys, and its issuer, audience, start and expiry. It accepts RS256 only. A request with the same sign-in header twice is refused. A token must also have been issued for use with Guild, so each kind of credential has a further condition.
+Guild checks each token's signature against NyxID's published keys, and its issuer, audience, start and expiry. One NyxID can have several names, and then a token can have any of those that the deployment lists. It accepts RS256 only. A request with the same sign-in header twice is refused. A token must also have been issued for use with Guild, so each kind of credential has a further condition.
 
 | Credential | Also required |
 | --- | --- |
