@@ -9,7 +9,7 @@ use guild_client::{
 		ids::{RuntimeId, WorkspaceId},
 		inbox::Me,
 		org::Lifecycle,
-		runtime::{NewAgentOwner, PutAgent, Runtime, RuntimeVisibility},
+		runtime::{AgentQuery, AgentState, NewAgentOwner, PutAgent, Runtime, RuntimeVisibility},
 	},
 };
 
@@ -58,6 +58,39 @@ impl Place {
 			place.agents.push(Registration { workspace, agent: agent.registration(&owner) });
 		}
 		Ok(place)
+	}
+
+	/// Agents of this runtime that no settings name, and that share their name with one in the settings. The `id`
+	/// there is most likely not the one that somebody registered the agent with, so Guild holds it for a new one.
+	/// It is only a hint, so it asks once.
+	pub async fn same_names(&self, guild: &Guild, settings: &Settings) -> Result<Vec<String>, Failure> {
+		let mine: Vec<_> = settings.agents.iter().zip(&self.agents).map(|(agent, at)| (&at.workspace, agent)).collect();
+		let mut said = vec![];
+		for workspace in mine.iter().map(|(workspace, _)| *workspace).collect::<BTreeSet<_>>() {
+			let mut query = AgentQuery { limit: Some(200), ..Default::default() };
+			loop {
+				let (runtime, asked) = (&self.runtime, &query);
+				let read = |c: Client| async move { c.as_runtime(runtime).list_agents(workspace, asked).await };
+				let page = guild.settle(Duration::ZERO, read).await?;
+				for known in page.items.iter().filter(|known| known.state != AgentState::Archived) {
+					let here = || mine.iter().filter(|(at, _)| *at == workspace).map(|(_, agent)| agent);
+					if known.runtime_id != self.runtime || here().any(|agent| agent.id == known.external_id) {
+						continue;
+					}
+					said.extend(here().filter(|agent| agent.name == known.name).map(|agent| {
+						format!(
+							"`{}` is not the agent {} in {workspace}, which has the same name and the id `{}`. If you mean that one, write its id in the settings",
+							agent.id, known.id, known.external_id
+						)
+					}));
+				}
+				query.cursor = page.next_cursor;
+				if query.cursor.is_none() {
+					break;
+				}
+			}
+		}
+		Ok(said)
 	}
 }
 

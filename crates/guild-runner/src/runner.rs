@@ -190,6 +190,14 @@ impl Runner {
 			tokio::time::sleep(Duration::from_secs(10)).await;
 			known = self.register().await;
 		}
+		let runner = self.clone();
+		self.spawn(async move {
+			let Machine { place, guild, settings, .. } = &runner.machine;
+			match place.same_names(guild, settings).await {
+				Ok(said) => said.iter().for_each(|said| tracing::warn!("{said}")),
+				Err(error) => tracing::debug!(%error, "nobody knows whether another agent has the same name"),
+			}
+		});
 		// An outcome from before must be there before anybody looks whether its run is still active.
 		while !matches!(self.machine.results.once().await, Ok(None)) {
 			tokio::time::sleep(Duration::from_secs(2)).await;

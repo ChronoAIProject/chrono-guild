@@ -34,6 +34,7 @@ fn settings_are_checked_before_anything_starts() {
 	let (works, said) = check("good", GOOD);
 	// Nothing listens at the address, and it need not, because the settings leave nothing out.
 	assert!(works && said.contains("`one` works in wsp_01kd0000000000000000000000"), "{said}");
+	assert!(said.contains("Whether another agent has the same name is not known"), "{said}");
 	let twice = "[[agents]]\nworkspace = \"wsp_01kd0000000000000000000000\"\nid = \"one\"\nname = \"Two\"\nowner = \"alice\"\nprogram = \"claude\"\n[[agents]]";
 	for (name, from, to, why) in [
 		("unknown", "folder =", "foldr =", "foldr"),

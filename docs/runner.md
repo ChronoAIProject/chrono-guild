@@ -64,6 +64,8 @@ guild-runner
 
 `--check` says in which runtime and workspace the agents will work, and which of them get [your personal settings](#what-an-agent-brings-along). Without it, the runner registers the agents and waits for work. It asks Guild for the ids of the runtime and the workspace. Write them down if there is more than one, because the runner then ends at its start and names them. It also says in which workspaces each runtime works, because all of them can have the same name.
 
+**If the agent is in Guild already,** for example because a product registered it, write its `external_id` as `id`. With any other `id`, Guild gets a second agent, and the work of the first one stays with the first. If the runtime has another agent with the same name, `--check` names it, and so does the log at the start.
+
 Every command reads `guild-runner.toml` in the current folder. `--settings` names another file.
 
 ### Your sign-in
@@ -128,7 +130,7 @@ Keep the settings and the folder where only the runner's user can write. The run
 | `lease_seconds` | How long Guild waits before it gives the work of a lost machine to someone else, from 30 to 900 | 120 |
 | `programs.claude`, `programs.codex` | Where the programs are | From `PATH` |
 | `workspace` | The id of the workspace that the agent works in | The only one that the runtime is connected to |
-| `id` | Your lasting name for the agent. Change everything else as you like, but never this | Required |
+| `id` | Your lasting name for the agent. Guild knows it as `external_id`. Change everything else as you like, but never this | Required |
 | `description`, `instructions` | Who the agent is, and what it is told in addition to its work | Empty |
 | `owner` | The NyxID subject of the agent's owner. A `private` runtime takes only agents of its own owner | The owner of a `private` runtime. Otherwise the workspace |
 | `offered_by` | Who may give it work, as in `putAgent` | As in `putAgent` |

@@ -586,6 +586,32 @@ async fn guild_says_what_the_settings_leave_out() -> Outcome {
 	setup.clean().await
 }
 
+/// Somebody else registered the agent first. Under another id it is a second one, which nobody wants by accident.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_id_that_makes_a_second_agent_of_the_same_name_is_pointed_out() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (workspace, runtime) = (setup.office.workspace.id.clone(), setup.office.runtime_id.clone());
+	let renamed = |settings: String| settings.replace("id = \"w0\"", "id = \"first\"");
+	let points = format!("`first` is not the agent {} in {workspace}", setup.office.agents[0].id);
+	let (fine, said) = setup.check(|settings| settings).await?;
+	assert!(fine && !said.contains("the same name"), "{said}");
+	let (fine, said) = setup.check(renamed).await?;
+	assert!(fine && said.contains(&points) && said.contains("the id `w0`"), "{said}");
+	let agents = async || setup.office.person.list_agents(&workspace, &Default::default()).await;
+	assert_eq!(agents().await?.items.len(), 2, "a check registers nothing");
+
+	// Two with one name are fine if the settings name both.
+	let (fine, said) = setup.check(|settings| settings.replace("worker 1", "worker 0")).await?;
+	assert!(fine && !said.contains("the same name"), "{said}");
+
+	setup.again(renamed).await?;
+	setup.says(&points).await?;
+	setup.office.runtime.archive_agent(&workspace, &runtime, "w0").await?;
+	let (fine, said) = setup.check(|settings| settings).await?;
+	assert!(fine && !said.contains("the same name"), "{said}");
+	setup.clean().await
+}
+
 /// A product reads them, so they arrive as the agent gave them, or the agent hears why not.
 #[tokio::test(flavor = "multi_thread")]
 async fn values_arrive_beside_the_branch_or_go_back_to_the_agent() -> Outcome {

@@ -85,11 +85,16 @@ async fn start(args: Args) -> Result<(), Failure> {
 		guild.client().await?;
 		let place = place::Place::find(&guild, &settings).await?;
 		println!("The settings are fine. The runtime is {}.", place.runtime);
+		let same_names = place.same_names(&guild, &settings).await;
 		for (agent, at) in settings.agents.iter().zip(place.agents) {
 			println!("`{}` works in {}.", agent.id, at.workspace);
 			for note in program::notes(agent)? {
 				println!("  {note}.");
 			}
+		}
+		match same_names {
+			Ok(said) => said.iter().for_each(|said| println!("Look at this: {said}.")),
+			Err(error) => println!("Whether another agent has the same name is not known: {error}."),
 		}
 		return Ok(());
 	}
