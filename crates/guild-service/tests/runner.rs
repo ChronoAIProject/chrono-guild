@@ -1850,6 +1850,33 @@ async fn an_agent_that_cannot_answer_passes_the_question_on() -> Outcome {
 	setup.clean().await
 }
 
+/// A later version can ask in a new way. Rule W22.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kind_of_question_that_the_runner_does_not_know_goes_to_a_person_at_once() -> Outcome {
+	let mut setup = Setup::new().await?;
+	setup.runner.take().unwrap().kill().await?;
+	let (me, person) = (setup.office.workspace.id.clone(), setup.office.person.clone());
+	let begun = setup.folder.join("begun");
+	let steps = json!([["write", begun.to_str().unwrap(), "x"], ["tool", "answer", { "text": "Yes" }]]);
+	let to = Party::Agent(setup.office.agents[0].id.clone());
+	let item = setup.give(1, json!([["sleep", 600]])).await?;
+	let ask = CreateAsk { to: to.clone(), text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+	let ask = person.create_ask(&me, &item.id, &ask, &random()).await?;
+	setup.guild.edit("asks", &format!("{me}/{}", ask.id), |doc| doc["ask"]["body"]["kind"] = "estimate".into()).await?;
+	setup.run()?;
+	let contact = Party::Member(setup.office.workspace.escalation_contact.clone());
+	let moved = until("a person has the question", 30, async || {
+		Ok(Some(person.get_ask(&me, &ask.id).await?).filter(|ask| ask.to == contact))
+	});
+	let moved = moved.await?;
+	assert_eq!((moved.escalated_from, moved.pass_reason), (Some(to), Some(PassReason::Other)));
+	assert_eq!((moved.body, moved.state), (AskBody::Unknown, AskState::Open));
+	assert!(!begun.exists(), "an agent started for it");
+	let close = Close { outcome: CloseAs::Canceled, reason: "Done".into() };
+	person.close_work_item(&me, &item.id, &close, &random()).await?;
+	setup.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_that_moves_while_an_agent_answers_is_answered_anew() -> Outcome {
 	let setup = Setup::new().await?;

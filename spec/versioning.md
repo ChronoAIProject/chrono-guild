@@ -60,7 +60,7 @@ Also not fixed are the words of `title` and `detail` in an error, the order of f
 ## Changes that keep v1
 
 - A new operation, event type, optional request field, response field or header
-- A new value in a list that can grow
+- A new value in a list that can grow. That includes a new kind of ask, also one that an agent should answer, because a runtime that does not know it [passes it on](workers.md#ask-answer-and-review)
 - A new error code for a case that already failed
 - A higher size or rate limit
 - Another default. The changelog names it. If you need one fixed value, send it and do not rely on the default
@@ -79,6 +79,7 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | Kind of actor | Show that something else did it. It can come with an id or without |
 | Kind of leader | Show that the department has a leader of another kind. Never treat it as a department without one |
 | Type of an expected value | Show its name and description. Pass on what the agent gives |
+| Kind of ask | If it is put to your agent, [pass it on](workers.md#ask-answer-and-review) and do not start the agent. On a page, show that a question is open, and offer no answer |
 | Review policy | Show that another kind of review applies. Never treat it as `none`, and do not offer a step that depends on it |
 
 Whether a list can grow is in its description in `openapi.json`. These are complete in v1, and have `x-complete` set to true there: workspace roles, priorities, and the kinds of owner, agent owner, party and assignee.
@@ -92,7 +93,7 @@ Until `1.0.0-draft.7`, the kinds of actor and of leader and the review policies 
 - Leaving out a field of an answer that was always there
 - A narrower type, or a narrower range or size of something that a caller sends
 - A different meaning for an existing value
-- A new way to start an agent
+- A new way to start an agent. `work_item.offered`, `ask.created` and the events of [a conversation](workers.md#continue-a-conversation) stay the only ones
 - A weaker delivery, ordering or fencing guarantee
 
 If v2 comes, v1 keeps working for at least 6 months after v2 is available. Operations that will go away send `Deprecation` and `Sunset` headers.

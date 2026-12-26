@@ -39,7 +39,10 @@ pub async fn answer(
 		AskBody::Question { .. } => AskKind::Question,
 		AskBody::Review { .. } => AskKind::Review,
 		AskBody::Routing { .. } => AskKind::Routing,
-		_ => return Ok(()),
+		_ => {
+			tracing::warn!(agent = %id, %ask, "this runner does not know this kind of question. Update it");
+			return pass_on(machine, workspace, id, &asked, PassReason::Other).await;
+		}
 	};
 	let item = match &asked.work_item_id {
 		Some(on) => {
@@ -104,21 +107,29 @@ pub async fn answer(
 			Err(PassReason::Other)
 		}
 	};
-	let (revision, key) = (asked.revision, &random());
 	match decided {
 		Ok(answer) => {
-			let body = &AnswerAsk { answer, usage: None };
+			let (revision, key, body) = (asked.revision, &random(), &AnswerAsk { answer, usage: None });
 			let send =
 				|c: Client| async move { c.as_agent(id).answer_ask_at(workspace, ask, revision, body, key).await };
 			machine.guild.settle(LONGEST, send).await?;
+			Ok(())
 		}
-		Err(reason) => {
-			let body = &PassAsk { reason, usage: None };
-			let send = |c: Client| async move { c.as_agent(id).pass_ask(workspace, ask, revision, body, key).await };
-			machine.guild.settle(LONGEST, send).await?;
-			tracing::info!(agent = %id, %ask, ?reason, "a person has the question now");
-		}
+		Err(reason) => pass_on(machine, workspace, id, &asked, reason).await,
 	}
+}
+
+async fn pass_on(
+	machine: &Machine,
+	workspace: &WorkspaceId,
+	id: &AgentId,
+	asked: &Ask,
+	reason: PassReason,
+) -> Result<(), Failure> {
+	let (ask, key, body) = (&asked.id, &random(), &PassAsk { reason, usage: None });
+	let send = |c: Client| async move { c.as_agent(id).pass_ask(workspace, ask, asked.revision, body, key).await };
+	machine.guild.settle(LONGEST, send).await?;
+	tracing::info!(agent = %id, %ask, ?reason, "a person has the question now");
 	Ok(())
 }
 

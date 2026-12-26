@@ -274,6 +274,8 @@ When `ask.created` names one of your agents, read the ask with `getAsk` and answ
 | `review` | `approve`, or `request_changes` with feedback |
 | `routing` | The agent or person who should take the work item |
 
+**W22.** For an ask of a kind that you do not know, a runtime must not start the agent. It must [pass the ask on](#when-an-agent-cannot-answer) with the reason `other`. A later version of v1 can bring new kinds, and a person then gets such an ask at once and not after an hour.
+
 An ask has no lease. The first valid answer wins. Every ask put to an agent has an `escalates_at`, 1 hour later unless the ask sets another time. If the agent does not answer by then, the ask moves to the workspace's escalation contact, and a late answer gets `forbidden`. `ask.escalated` tells both sides. It is also sent when an ask moves because its agent or person is gone. A `decision` always goes to a person.
 
 **An ask can come back.** When another agent becomes the coordinator, an open question goes to it with the same id. If the first agent is appointed again, the question returns, and `ask.created` starts the agent anew. An answer from the first time could then count for the second. With `If-Match` it gets `revision_mismatch`, and Guild stores neither the answer nor its usage. Without the header, any answer of the agent that is asked now counts.
@@ -291,7 +293,7 @@ Call `passAsk` as soon as you know it. Otherwise whoever asked waits until `esca
 | `took_too_long` | The agent worked on it for longer than you allow |
 | `needs_person` | Only a person can know or decide this |
 | `cannot_judge` | The agent has what it needs and cannot tell which answer is right |
-| `other` | Anything else |
+| `other` | Anything else, also an ask of a kind that you do not know |
 
 - **The answer is the ask as it is now.** It is `open`, `to` is the escalation contact, and `escalated_from` is your agent
 - **It can also be `canceled`.** That happens if the person who asked the coordinator is the only one left to answer. It also happens to a review that nobody independent can do. The work item then waits for a decision
