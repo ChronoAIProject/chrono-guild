@@ -204,7 +204,8 @@ async fn a_full_deployment_still_hears_its_workers() -> Outcome {
 	// About 400. A slow Valkey lets this replica give its own 200 as well.
 	assert!(refused.len() >= 150, "only {} were refused", refused.len());
 	assert!(refused.iter().all(|limit| *limit == StopReason::RequestsPerDeployment), "{refused:?}");
-	assert_eq!(refused_by(&office.person.get_me().await.unwrap_err()), Some(StopReason::RequestsPerDeployment));
+	let last = until_refused(async || office.person.get_me().await).await?;
+	assert_eq!(last.1, Some(StopReason::RequestsPerDeployment));
 	let name = stream_id.clone();
 	let stored = Acknowledge { stream_id, workspace_id: follower.workspace.id.clone(), through };
 	for _ in 0..20 {
@@ -228,21 +229,11 @@ async fn confirmations_of_a_stream_have_a_limit_of_their_own() -> Outcome {
 	let office = Office::open_as(callers, Delivery::Stream, 1, 1).await?;
 	let (runtime, id) = (&office.runtime, &office.runtime_id);
 	let stream = runtime.stream_runtime_events(id).await?;
-	let refused = async |calls: usize, confirm: bool| -> Outcome<Vec<Option<StopReason>>> {
-		let mut refused = vec![];
-		for _ in 0..calls {
-			let done = if confirm {
-				runtime.confirm_stream(id, stream.stream_id().unwrap()).await
-			} else {
-				runtime.list_runtime_connections(id, &Default::default()).await.map(drop)
-			};
-			refused.extend(done.err().map(|error| refused_by(&error)));
-		}
-		Ok(refused)
-	};
-	let full = refused(100, false).await?;
-	assert!(full.len() > 20, "only {} were refused", full.len());
-	assert_eq!(refused(100, true).await?, []);
+	let full = until_refused(async || runtime.list_runtime_connections(id, &Default::default()).await).await?;
+	assert_eq!(full.1, Some(StopReason::RequestsPerCaller));
+	for _ in 0..100 {
+		runtime.confirm_stream(id, stream.stream_id().unwrap()).await?;
+	}
 	guild.clean().await
 }
 

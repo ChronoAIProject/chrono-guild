@@ -1163,6 +1163,27 @@ pub fn full<T>(outcome: Result<T, guild_client::Error>, limit: StopReason) {
 	assert!(!refusal.problem.run_ended);
 }
 
+/// Sends until a limit refuses. Returns how many had room, and which limit it was. The limits give one back each
+/// second, so on a slow machine a single request after a refusal can have room again.
+pub async fn until_refused<T>(
+	mut send: impl AsyncFnMut() -> Result<T, guild_client::Error>,
+) -> Outcome<(usize, Option<StopReason>)> {
+	let sent = async {
+		let mut had_room = 0;
+		loop {
+			match send().await {
+				Err(guild_client::Error::Refused(refusal)) if refusal.problem.code == ErrorCode::RateLimited => {
+					assert!(refusal.retry_after.is_some_and(|wait| wait >= Duration::from_secs(1)), "{refusal:?}");
+					return Ok((had_room, refusal.problem.limit));
+				}
+				done => drop(done?),
+			}
+			had_room += 1;
+		}
+	};
+	tokio::time::timeout(Duration::from_secs(60), sent).await.map_err(|_| "no limit refused anything in 60 s")?
+}
+
 pub async fn until<T>(what: &str, seconds: u64, mut look: impl AsyncFnMut() -> Outcome<Option<T>>) -> Outcome<T> {
 	let wait = async {
 		loop {

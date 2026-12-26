@@ -474,29 +474,22 @@ async fn a_product_has_more_room_than_a_person() -> Outcome {
 	];
 	guild.settings.extend(rates.map(|(name, value)| (name, value.to_owned())));
 	guild.add().await?;
-	let limited = async |client: &Client, count| {
-		let mut limits = vec![];
-		for _ in 0..count {
-			match client.get_me().await {
-				Ok(_) => {}
-				Err(guild_client::Error::Refused(refusal)) if refusal.problem.code == ErrorCode::RateLimited => {
-					assert!(refusal.retry_after.is_some());
-					limits.push(refusal.problem.limit);
-				}
-				Err(error) => return Err(error.into()),
-			}
-		}
-		Outcome::Ok(limits)
-	};
 	let account = nyxid.service("robot");
 	let asserted = nyxid.sign(&NyxId::assertion_claims("robot"));
 	let proxied = Client::new(reqwest::Client::new(), &guild.url, Some(Credential::Assertion(asserted)));
-	assert_eq!(limited(&client(&guild.url, &account), 60).await?, []);
-	assert_eq!(limited(&proxied, 60).await?, []);
-	let refused = limited(&client(&guild.url, &nyxid.person("alice")), 60).await?;
-	assert!(refused.len() > 20, "only {} were refused", refused.len());
-	assert!(refused.iter().all(|limit| *limit == Some(StopReason::RequestsPerCaller)), "{refused:?}");
-	assert_eq!(limited(&client(&guild.url, &nyxid.person("bob")), 5).await?, []);
+	for product in [client(&guild.url, &account), proxied] {
+		for _ in 0..60 {
+			product.get_me().await?;
+		}
+	}
+	let (alice, started) = (client(&guild.url, &nyxid.person("alice")), Instant::now());
+	let (had_room, limit) = until_refused(async || alice.get_me().await).await?;
+	assert_eq!(limit, Some(StopReason::RequestsPerCaller));
+	assert!(guild.room(0, 10, started).await?.contains(&had_room), "{had_room} had room");
+	let bob = client(&guild.url, &nyxid.person("bob"));
+	for _ in 0..5 {
+		bob.get_me().await?;
+	}
 	guild.clean().await
 }
 

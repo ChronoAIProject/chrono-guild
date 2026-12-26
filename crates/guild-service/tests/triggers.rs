@@ -271,6 +271,7 @@ async fn a_secret_can_be_replaced_while_messages_arrive() -> Outcome {
 		let wanted = RotateSecret { overlap_seconds: Some(overlap) };
 		Outcome::Ok(alice.rotate_trigger_secret(id, trigger, &wanted, &random()).await?.secret)
 	};
+	let started = std::time::Instant::now();
 	let works = async |secret: &str| Outcome::Ok(send(&guild, message(trigger, secret, &random())).await?.is_ok());
 	let second = rotate(3600).await?;
 	assert!(works(&first).await? && works(&second).await?);
@@ -285,11 +286,13 @@ async fn a_secret_can_be_replaced_while_messages_arrive() -> Outcome {
 	let mut sent = 4;
 	let last = loop {
 		match send(&guild, message(trigger, &fourth, &random())).await? {
-			Ok(_) if sent < 100 => sent += 1,
+			Ok(_) if sent < 200 => sent += 1,
 			last => break last,
 		}
 	};
-	assert!((60..=85).contains(&sent), "{sent} messages were taken");
+	// If Valkey is slow, the replica adds up to 20 of its own.
+	let most = 81 + started.elapsed().as_secs();
+	assert!((60..=most).contains(&sent), "{sent} messages were taken, and at most {most} have room");
 	assert_eq!(last, Err((429, Some(ErrorCode::RateLimited))));
 
 	let plain = schedule(&office, "0 0 * * *", Missed::Skip, Overlap::Skip);
