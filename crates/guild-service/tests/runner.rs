@@ -2571,7 +2571,9 @@ async fn an_update_keeps_the_sign_in() -> Outcome {
 	setup.run()?;
 	let item = setup.give(1, json!([["write", "a.txt", "new"], finish()])).await?;
 	setup.reach(&item.id, Status::Completed, 40).await?;
-	assert_eq!(nyxid.refresh_tokens(), [setup.signed_in()?]);
+	// A renewal can be on its way to the disk at this moment.
+	let same = async || Ok((nyxid.refresh_tokens() == [setup.signed_in()?]).then_some(()));
+	until("the disk has the token that counts", 10, same).await?;
 	assert!(!setup.log()?.contains("ended the sign-in"));
 	setup.clean().await
 }

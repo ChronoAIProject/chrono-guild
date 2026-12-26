@@ -20,6 +20,8 @@ pub const AUDIENCE: &str = "https://nyxid.test";
 pub const SERVICE: &str = "svc-guild";
 pub const ASSERTED: &str = "https://guild.test";
 pub const EVENT_SECRET: &str = "stand-in-event-secret";
+/// Guild asks about this one only to see whether NyxID answers.
+const NOBODY: &str = "00000000-0000-0000-0000-000000000000";
 
 #[derive(Clone)]
 pub struct NyxId {
@@ -135,6 +137,11 @@ impl Key {
 		let public_pem = openssl("rsa -pubout", pem.clone()).await?;
 		Ok(Self { id, private: EncodingKey::from_rsa_pem(&pem)?, public, public_pem })
 	}
+
+	fn sign(&self, claims: &Value) -> String {
+		let header = Header { kid: Some(self.id.clone()), ..Header::new(Algorithm::RS256) };
+		jsonwebtoken::encode(&header, claims, &self.private).unwrap()
+	}
 }
 
 impl NyxId {
@@ -237,8 +244,7 @@ impl NyxId {
 
 	pub fn sign(&self, claims: &Value) -> String {
 		let key = self.state.lock().unwrap().keys[0].clone();
-		let header = Header { kid: Some(key.id), ..Header::new(Algorithm::RS256) };
-		jsonwebtoken::encode(&header, claims, &key.private).unwrap()
+		key.sign(claims)
 	}
 
 	/// The id of the key that signs now.
@@ -300,7 +306,7 @@ impl NyxId {
 		self.state.lock().unwrap().late = by;
 	}
 
-	/// How often it was asked for new tokens.
+	/// How often it was asked for new tokens. The lists of tokens have the new ones once they are counted here.
 	pub fn renewals(&self) -> usize {
 		self.state.lock().unwrap().renewals
 	}
@@ -412,7 +418,8 @@ impl NyxId {
 		}
 	}
 
-	/// How many checks each question about organizations had.
+	/// How many checks each question about organizations had. Questions about nobody are left out. While NyxID is
+	/// silent, each replica asks one every second.
 	pub fn checks(&self) -> Vec<usize> {
 		self.state.lock().unwrap().checks.clone()
 	}
@@ -593,7 +600,8 @@ async fn token(
 	let field = |name: &str| asked.get(name).cloned().unwrap_or_default();
 	let client = field("client_id");
 	let refresh = format!("refresh-{}", random());
-	let (subject, nonce, refresh, lifetime, slow) = {
+	let now = jiff::Timestamp::now().as_second();
+	let (subject, nonce, refresh, access, lifetime, slow) = {
 		let mut known = nyxid.state.lock().unwrap();
 		if known.silent {
 			return Err((StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)));
@@ -630,15 +638,14 @@ async fn token(
 			}
 		};
 		known.refresh.insert(refresh.clone(), (client.clone(), subject.clone()));
-		(subject, nonce, refresh, known.lifetime, known.slow + known.late)
+		let mut claims = NyxId::claims(Some(&client), &subject);
+		claims["name"] = "Someone in a token".into();
+		claims["scope"] = "openid profile".into();
+		claims["exp"] = (now + known.lifetime).into();
+		let access = known.keys[0].sign(&claims);
+		known.access.push(access.clone());
+		(subject, nonce, refresh, access, known.lifetime, known.slow + known.late)
 	};
-	let mut claims = NyxId::claims(Some(&client), &subject);
-	claims["name"] = "Someone in a token".into();
-	claims["scope"] = "openid profile".into();
-	let now = jiff::Timestamp::now().as_second();
-	claims["exp"] = (now + lifetime).into();
-	let access = nyxid.sign(&claims);
-	nyxid.state.lock().unwrap().access.push(access.clone());
 	let mut answer = json!({
 		"access_token": access, "refresh_token": refresh, "expires_in": lifetime, "token_type": "Bearer",
 	});
@@ -697,7 +704,9 @@ fn roles(nyxid: &NyxId, headers: &axum::http::HeaderMap, asked: &Value) -> axum:
 		return StatusCode::BAD_REQUEST.into_response();
 	}
 	if people.is_empty() {
-		known.checks.push(checks.len());
+		if checks.iter().any(|check| check["subject"] != NOBODY) {
+			known.checks.push(checks.len());
+		}
 	} else {
 		known.people.push(people.clone());
 	}
