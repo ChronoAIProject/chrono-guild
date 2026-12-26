@@ -250,13 +250,11 @@ If Valkey is empty after a restart, caches fill again, shards are taken again an
 
 `/healthz` says that the process runs. `/readyz` answers `200` with `ready` or `degraded`, or `503`.
 
-- MongoDB does not answer, or the replica is draining: `503`. The one exception is the case below in which no replica reaches MongoDB.
+- MongoDB does not answer, or the replica is stopping: `503`.
 - The data keys are not loaded: `503`. This happens only at the start. The log has one plain reason, such as `the sign-in to the key service failed`. It never has the name of a key or the words of the provider. The replica tries again every second.
-- The replica is not yet on the list of those that run: `503`. This takes a moment at the start. Until then it could not end a run.
 - NyxID refuses Guild's own client from the start, for example because of a wrong secret: `503`. The log has one error that names the two settings. The replica asks again every 5 seconds and becomes ready when they are right. Until then it does not count as a replica that runs, so if there is no other one, no run ends.
 - NyxID refuses the client later: `200` with `degraded`, as when NyxID does not answer.
 - NyxID does not answer: `200` with `degraded`, also at the start.
-- No replica reaches MongoDB, and all agree on that: `200` with `degraded`, because `503` everywhere would also stop the heartbeats.
 - Many callers wait for the replica: `200`. A replica that has much to do still works, and the others could not take its callers as well.
 - Valkey does not answer: `200` with `degraded`. Every replica loses Valkey at the same moment, so `503` would turn a slow service into none.
 - At start, a replica waits up to 30 seconds for Valkey and then becomes ready as `degraded`. Wrong settings, such as a missing address, stop it at once.

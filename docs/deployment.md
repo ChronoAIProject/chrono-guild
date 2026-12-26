@@ -208,7 +208,7 @@ A replica opens at most 24 connections for its work, and two more that watch the
 | 8080 | `/v1/…` | The API. Put TLS in front of it |
 | 8080 | `/`, `/auth/…` | The web board, if it is on. Everything that is no other path here is a page of it |
 | 8080 | `/healthz` | Liveness. It answers `204` while the program runs |
-| 8080 | `/readyz` | Readiness. It answers `503` when MongoDB does not answer, and at the start until the data keys are loaded, NyxID was asked about Guild's client and the replica is on the list of those that run. It stays at `503` if NyxID refuses that client |
+| 8080 | `/readyz` | Readiness. It answers `503` when MongoDB does not answer, when the replica is stopping, and at the start until the data keys are loaded and NyxID was asked about Guild's client. It stays at `503` if NyxID refuses that client |
 | 9090 | `/metrics` | Prometheus. Keep it off the public network |
 
 An event stream is one long response. Many load balancers end every response after some time, often a few minutes. The runtime then opens its stream again and misses nothing. Let responses take an hour if you can, so that this is rare.
