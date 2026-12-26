@@ -56,7 +56,28 @@ for name in sorted(set(re.findall(r"\bguild_\w+", RULES))):
 ALERTS = set(re.findall(r"- alert: (\w+)", RULES))
 for name in sorted(ALERTS ^ set(re.findall(r"^\| `(Guild\w+)` \|", (ROOT / "docs/operations.md").read_text(), re.M))):
     failures.append(f"{name} is in only one of docs/alerts.yaml and docs/operations.md")
-for part in (ROOT / "CHANGELOG.md").read_text().split("\n## ")[1:]:
+# The page and how it names a version. From the day that the changelog gives a version, these pages have to name it.
+NEWEST = [
+    ("docs/kit.md", r"^tag=v(.+)$"),
+    ("docs/kit.md", r'^guild-client = .* tag = "v([^"]+)"'),
+    ("docs/runner.md", r"^tag=v(.+)$"),
+    ("docs/status.md", r"^\| \[Specification\].*?`([^`]+)`"),
+    ("spec/README.md", r"^This is version `([^`]+)`"),
+    ("spec/versioning.md", r"^The API version .* now `([^`]+)`"),
+    ("spec/versioning.md", r"^\| .*?`([^`]+)`[^`]*\| [^|]*\|$"),
+]
+changes = (ROOT / "CHANGELOG.md").read_text().split("\n## ")[1:]
+version, _, entry = changes[0].partition("\n")
+if version != API["info"]["version"]:
+    failures.append(f"CHANGELOG.md: the newest part is {version}, and the contract is {API['info']['version']}")
+if re.match(r"\nThis (draft|version) is of \d{1,2} [A-Z][a-z]+ \d{4}\b", entry):
+    for page, pattern in NEWEST:
+        if version not in re.findall(pattern, (ROOT / page).read_text(), re.M):
+            failures.append(f"{page}: does not name {version}, which has a day in the changelog")
+    for page in () if "-draft." in version else ("README.md", "spec/README.md", "docs/status.md"):
+        if re.search(r"\bdraft\b(?!\.\d)", (ROOT / page).read_text(), re.I):
+            failures.append(f"{page}: speaks of a draft, and {version} is final")
+for part in changes:
     head = part.split("\n")[0]
     if head != "1.0.0-draft.2" and "\n**You can go back** " not in part and "\n**You cannot go back" not in part:
         failures.append(f"CHANGELOG.md: {head} does not say how far one can go back")

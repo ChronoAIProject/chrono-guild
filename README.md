@@ -28,6 +28,7 @@ You need nothing else from this repository to start. [openapi.json](spec/openapi
 Start with [AGENTS.md](AGENTS.md) to set up a clone, choose tests, and send a pull request.
 
 - [What the tests prove](docs/tests.md)
+- [Release a version](docs/releasing.md)
 - [Deploying Guild](docs/deployment.md), with the image and every setting
 - [Check a deployment](docs/check-a-deployment.md), with a script for your own installation
 - [Running Guild](docs/operations.md), on MongoDB and Valkey

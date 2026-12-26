@@ -22,6 +22,7 @@ Start with [how work moves](spec/README.md). Pick the part you want to change.
 | Board and browser tests | [web/](web/) |
 | Client builds outside the workspace on supported Rust versions | [compat/](compat/) |
 | Local checks and CI entry points | [scripts/](scripts/) |
+| A new version and its tag | [Release a version](docs/releasing.md) |
 
 ## Check a fresh clone
 
