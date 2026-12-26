@@ -385,8 +385,9 @@ async fn work_with_very_much_behind_it_can_still_be_claimed() -> Outcome {
 		}
 	}
 	let finish = async |item: &WorkItem| -> Outcome {
-		let held = Held::from(&worker.claim_work_item(id, &item.id, &claim(None), &random()).await?);
-		worker.submit_run(&held, &result, &random()).await?;
+		let (taken, done) = (random(), random());
+		let run = patiently(async || worker.claim_work_item(id, &item.id, &claim(None), &taken).await).await?;
+		patiently(async || worker.submit_run(&Held::from(&run), &result, &done).await).await?;
 		Ok(())
 	};
 	for some in items.chunks(4) {

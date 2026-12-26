@@ -1225,6 +1225,19 @@ pub async fn until<T>(what: &str, seconds: u64, mut look: impl AsyncFnMut() -> O
 	tokio::time::timeout(Duration::from_secs(seconds), wait).await.map_err(|_| format!("{what}: not in {seconds} s"))?
 }
 
+/// Sends a call again as often as Guild says that it has too much to do and how long to wait, as a product does.
+/// The call must have the same key each time. Every other refusal counts at once.
+pub async fn patiently<T>(send: impl AsyncFn() -> Result<T, guild_client::Error>) -> Outcome<T> {
+	until("Guild does what it had no time for", 60, async || match send().await {
+		Err(guild_client::Error::Refused(refusal)) if refusal.problem.code == ErrorCode::Unavailable => {
+			tokio::time::sleep(refusal.retry_after.ok_or("it does not say how long to wait")?).await;
+			Ok(None)
+		}
+		done => Ok(Some(done?)),
+	})
+	.await
+}
+
 /// Sequence and subject of every event that was accepted, without repeats.
 pub fn delivered(attempts: &[(guild_client::Push, axum::body::Bytes, bool)]) -> Vec<(u64, String)> {
 	let mut seen = std::collections::HashSet::new();
