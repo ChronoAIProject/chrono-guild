@@ -1247,10 +1247,29 @@ pub async fn settled(guild: &Guild, office: &Office) -> Outcome {
 	.await
 }
 
+/// Why the work item of this record is on offer to nobody.
+fn holds(doc: &Value) -> Vec<&str> {
+	doc["item"]["holds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+}
+
+/// When this work item may start, in milliseconds since 1970.
+fn starts(doc: &Value) -> i64 {
+	doc["item"]["not_before"].as_str().map_or(0, millisecond).max(doc["ready_ms"].as_i64().unwrap())
+}
+
 /// The rules that join several records. Each write keeps them, so they hold at every moment.
 pub async fn check_records(guild: &Guild) -> Outcome {
-	// The last deferred start and its wake-up are over by then.
+	// The last deferred start is over by then.
 	tokio::time::sleep(Duration::from_secs(2)).await;
+	// The service looks for due starts every 250 ms and does one step after the other. A step takes seconds while the
+	// database has a lot to do for other tests, so the last start can come late.
+	until("no work item waits for a time that is over", 30, async || {
+		let now = jiff::Timestamp::now().as_millisecond();
+		let queued = |doc: &Value| doc["item"]["status"] == "queued";
+		let late = |doc: &Value| queued(doc) && holds(doc).contains(&"not_before") && starts(doc) <= now;
+		Ok((!guild.all("work_items").await?.iter().any(late)).then_some(()))
+	})
+	.await?;
 	let [workspaces, members, agents, items, runs, events, totals] =
 		guild.snapshot(["workspaces", "members", "agents", "work_items", "runs", "events", "totals"]).await?;
 	let now = jiff::Timestamp::now().as_millisecond();
@@ -1298,10 +1317,10 @@ pub async fn check_records(guild: &Guild) -> Outcome {
 		let blocked = item["blocked_by"].as_array().into_iter().flatten();
 		let blocked =
 			blocked.map(|b| &by_item[b.as_str().unwrap()]["item"]["status"]).any(|status| status != "completed");
-		let mut holds: Vec<&str> = item["holds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+		let mut holds = holds(doc);
 		holds.sort_by_key(|h| ["blocked", "not_before", "capacity"].iter().position(|name| name == h));
-		let starts = item["not_before"].as_str().map_or(0, millisecond).max(doc["ready_ms"].as_i64().unwrap());
-		// The service looks for due starts every 250 ms, so one that is due now may still be held.
+		let starts = starts(doc);
+		// One that became due since then may still be held.
 		let due = (now - 1000..=now).contains(&starts);
 		let early = starts > now || (due && holds.contains(&"not_before"));
 		// Only an agent has a capacity.
