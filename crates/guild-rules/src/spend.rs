@@ -18,8 +18,8 @@ pub fn raise(old: u64, reported: u64) -> (u64, u64) {
 /// person last let them go on. An older version stored only how often that was.
 #[cfg_attr(verus_only, verus_spec(is_spent =>
 	ensures
-		yes matches Some(before) ==> (before <= spent < u64::MAX ==> is_spent == (spent - before >= most)),
-		yes is None ==> (spent < u64::MAX ==> is_spent == (spent >= most * (1 + passes))),
+		yes matches Some(before) ==> (before <= spent < u64::MAX ==> is_spent == stops(spent as int, before as int, most as int)),
+		yes is None ==> (spent < u64::MAX ==> is_spent == stops(spent as int, 0, most * (1 + passes))),
 ))]
 pub fn root_is_spent(spent: u64, most: u64, yes: Option<u64>, passes: u32) -> bool {
 	let most = match yes {
@@ -128,6 +128,11 @@ pub open spec fn lets_on(parts: Seq<Part>, at: int, before: int, most: u64, now:
 	now < at + period && most > 0 && capped(since(parts, at)) < before + most
 }
 
+/// Whether a root may spend no more. `before` is what it had spent at the last yes, or nothing.
+pub open spec fn stops(spent: int, before: int, most: int) -> bool {
+	spent - before >= most
+}
+
 /// All that was spent.
 pub open spec fn spent(uses: Seq<Use>) -> int
 	decreases uses.len(),
@@ -160,7 +165,7 @@ proof fn a_yes_is_worth_the_whole_limit(
 	never_negative(uses);
 }
 
-proof fn nothing_is_missing(states: Seq<Seq<Part>>, uses: Seq<Use>, at: int, period: int)
+pub proof fn nothing_is_missing(states: Seq<Seq<Part>>, uses: Seq<Use>, at: int, period: int)
 	requires
 		states.len() == uses.len() + 1,
 		forall|i: int| 0 <= i < uses.len() ==> #[trigger] added(states[i], states[i + 1], uses[i], period),
@@ -187,7 +192,7 @@ proof fn nothing_is_missing(states: Seq<Seq<Part>>, uses: Seq<Use>, at: int, per
 	}
 }
 
-proof fn never_negative(uses: Seq<Use>)
+pub proof fn never_negative(uses: Seq<Use>)
 	ensures spent(uses) >= 0,
 	decreases uses.len(),
 {
@@ -197,9 +202,9 @@ proof fn never_negative(uses: Seq<Use>)
 }
 
 /// What ends after a moment is what still counts one period later.
-proof fn a_period_later(parts: Seq<Part>, at: int, period: int, from: int)
+pub proof fn a_period_later(parts: Seq<Part>, at: int, period: int, from: int)
 	requires 0 <= from <= parts.len(),
-	ensures counted(parts, Kind::Spend, at + period, period, from) == counted(parts, Kind::Spend, at, 0, from),
+	ensures counted(parts, Kind::Spend, at + period, period, from) == counted(parts, Kind::Spend, at, 0, from) >= 0,
 	decreases parts.len() - from,
 {
 	if from < parts.len() {

@@ -275,7 +275,7 @@ pub open spec fn counted_all(states: Seq<Seq<Part>>, uses: Seq<Use>, period: int
 ///
 /// The clocks of replicas differ a little. This holds for the period that ends at the latest time on any of them,
 /// also for a caller whose clock is behind.
-proof fn never_counts_too_little(
+pub proof fn never_counts_too_little(
 	states: Seq<Seq<Part>>,
 	uses: Seq<Use>,
 	period: int,

@@ -3,6 +3,7 @@
 use guild_rules::{
 	Cause, Kind, Part, Status, Work, accepts_outcome, accepts_run, add,
 	leases::{Contact, Due, Earlier, Extra, Lease, Outage, Record, due, learn, total_ms},
+	limits::used_up,
 	may_claim,
 	members::{Answer, By, change, may_offer},
 	next_room_at,
@@ -269,4 +270,27 @@ fn a_yes_lasts_one_period() {
 	assert!(!goes_on(&more(100, last), at, before, 100, last, period));
 	assert!(!goes_on(&parts, at, before, 100, last + 1, period), "the next period has begun");
 	assert!(!goes_on(&parts, at, before, 0, at, period), "a limit of nothing");
+}
+
+#[test]
+fn work_stops_at_the_limit_and_once_more_after_each_yes() {
+	let period = 60_000;
+	let at = |parts: &[Part], yes, passes, now| used_up(parts, Kind::Spend, 100, yes, passes, now, period);
+	let one = add(&[], 1, 99, 0, period);
+	assert_eq!(at(&one, None, 0, 0), None);
+	let full = add(&one, 0, 1, 10, period);
+	assert_eq!(at(&full, None, 0, 10), Some(100));
+	assert_eq!(at(&full, None, 1, 10), None, "an older version stored one yes");
+	assert_eq!(at(&add(&full, 0, 100, 10, period), None, 1, 10), Some(200));
+
+	let yes = Some((20, spent_since(&full, 20)));
+	assert_eq!(at(&full, yes, 0, 20), None);
+	let more = add(&full, 0, 100, 30, period);
+	assert_eq!(at(&more, yes, 0, 30), Some(100), "not twice the limit");
+	let again = Some((40, spent_since(&more, 40)));
+	assert_eq!(at(&add(&more, 0, 99, 50, period), again, 0, 50), None);
+	assert_eq!(at(&add(&more, 0, 100, 50, period), again, 0, 50), Some(100));
+
+	assert_eq!(used_up(&full, Kind::Runs, 2, None, 0, 10, period), None);
+	assert_eq!(used_up(&[], Kind::Spend, 0, None, 0, 10, period), Some(0), "a limit of nothing");
 }

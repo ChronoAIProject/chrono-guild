@@ -4,6 +4,7 @@
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
 pub mod leases;
+pub mod limits;
 pub mod members;
 mod meters;
 pub mod roles;

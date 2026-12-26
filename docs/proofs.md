@@ -48,6 +48,10 @@ Verus rejected each of these changes separately.
 | Spend | Let a yes never end, or end a millisecond late | A yes lasts exactly one period |
 | Spend | Leave out the part that is open at the yes, or count one that is over | What was spent since a moment |
 | Spend | Add, multiply or subtract without a check | Overflow |
+| Limits | Let a yes go on for good, ignore it, or allow twice the limit after it | Work goes on exactly while there is room or a yes lets it |
+| Limits | Allow one more than the limit, compare it with the runs, or never stop | The same |
+| Limits | Name another limit than the one that stops the work, or forget what an older version stored | The limit that stops the work |
+| Limits | Multiply without a check | Overflow |
 | Switches | Let an owner take back what an admin did, or an admin what the owner did | Everyone keeps their own say |
 | Switches | Let every admin switch on an agent that waits for the new owner | No agent works before the new owner agrees |
 | Switches | Register an agent for the workspace again without the wait, or end the wait by registering it once more | The same |

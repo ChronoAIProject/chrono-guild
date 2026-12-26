@@ -15,7 +15,7 @@ use guild_contract::{
 	runtime::Scope as AgentScope,
 	work::*,
 };
-use guild_rules::{Kind, Part, spend};
+use guild_rules::{Kind, Part, limits, spend};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
@@ -99,10 +99,6 @@ impl MeterDoc {
 		Yes { at_ms, used: spend::spent_since(&self.parts, at_ms) }
 	}
 
-	fn goes_on(&self, yes: Yes, most: u64, now: i64, period: i64) -> bool {
-		spend::goes_on(&self.parts, yes.at_ms, yes.used, most, now, period)
-	}
-
 	fn add(&mut self, runs: u64, spend: u64, now: i64, period: i64) {
 		self.parts = guild_rules::add(&self.parts, runs, spend, now, period);
 	}
@@ -144,18 +140,16 @@ impl Scope {
 	/// The limit, if it is used up now for this work item. After a yes, the work can use the whole limit once more
 	/// within one period.
 	fn used_up(&self, kind: Kind, doc: Option<&ItemDoc>, meter: &MeterDoc, now: i64) -> Option<u64> {
-		let mut most = self.most(kind)?;
-		let mut goes_on = false;
+		let most = self.most(kind)?;
+		let (mut yes, mut older) = (None, 0);
 		if let Some(doc) = doc.filter(|_| !self.daily) {
 			let reason = reason(kind, false);
 			match doc.yes.get(&word(reason)) {
-				Some(yes) => {
-					goes_on = yes.get(&self.key).is_some_and(|yes| meter.goes_on(*yes, most, now, self.period_ms));
-				}
-				None => most = most.saturating_mul(1 + u64::from(passes(doc, reason))),
+				Some(all) => yes = all.get(&self.key).map(|yes| (yes.at_ms, yes.used)),
+				None => older = passes(doc, reason),
 			}
 		}
-		(!goes_on && meter.used(kind, now, self.period_ms) >= most).then_some(most)
+		limits::used_up(&meter.parts, kind, most, yes, older, now, self.period_ms)
 	}
 }
 
