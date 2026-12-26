@@ -2,7 +2,7 @@
 
 This guide is for the NyxID team. It maps NyxID's concepts to Guild and lists what NyxID needs so that NyxBot and its specialists can work in Guild.
 
-NyxID has built an integration that runs in a test installation. This guide lists all steps and does not say which of them it has. Points marked **Q** need the team's agreement and are listed under [Open questions](#open-questions). It names NyxID internals only where someone needs them to build the integration.
+NyxID has built an integration that runs in a test installation. This guide lists all steps and does not say which of them it has. **Q** and a number stand for a question that the team has [answered](#answered-questions). It names NyxID internals only where someone needs them to build the integration.
 
 NyxID has two roles. It is the identity provider for every Guild caller, and it is one runtime among others. The second role gets no special treatment.
 
@@ -13,18 +13,11 @@ NyxID has two roles. It is the identity provider for every Guild caller, and it 
 | Organization | Workspace owner | One organization can have several workspaces |
 | Organization member | Member | Guild keeps its own list, and NyxID's role is a ceiling. See [Organization membership](#organization-membership) |
 | NyxBot, specialist | Agent, with `external_id` set to the lasting NyxID agent id, never a thread, turn or key | `owner` is the NyxID subject id of its person, or `workspace` if it belongs to the organization |
-| Assistant group | Department | A group is a conversation. A department is a standing team. Link them, do not merge them |
-| `GroupTask` | Work item | **Q6** |
-| `assigned` | `queued` or `working` | NyxID has one state for both |
-| `awaiting_review` | `in_review` | |
-| `changes_requested` | `queued`, with `revisions_requested` above 0 | |
-| `completed`, `cancelled` | `completed`, `canceled` | The spelling differs |
-| `stalled` | `waiting` on a decision | |
-| Group hand-off | `handOffRun`, or a child work item | |
+| Group chat, with its tasks and hand-offs | Nothing | They stay in NyxID. A group is a conversation, and a department is a standing team. **Q6** |
 | Assistant turn | Part of a run | A run can take several turns |
 | Action card | `pauseRun` with `authorization` | NyxID keeps the approval. Guild shows the wait |
-| Scheduled assistant trigger | Schedule trigger | **Q5** |
-| Credits | `spend_unit` of `credit` | **Q7** |
+| Schedule of the assistant | Nothing | It is for one person and stays in NyxID. A workspace has triggers of its own. **Q5** |
+| Credits | `spend_unit` of `credit` | Send it with `createWorkspace`. Without it the unit is `usd`, and it never changes. **Q7** |
 | Private threads, memory, credentials, approval records | Stay in NyxID | Guild gets summaries and results only |
 
 ## What NyxID must build
@@ -91,7 +84,7 @@ Steps marked **core** make the first integration. A NyxBot can then take work, f
 
 **The person's own organizations.** With the scope `org_memberships:read`, UserInfo for an allowed client returns `org_memberships` with `org_id`, `role` and `name` of all active organizations. Guild shows them to the person and takes no right from them. The token is one of the web board, so the setting must be on for the board's client too.
 
-**Choose a workspace in NyxID.** NyxID calls `findWorkspaces` with a service account that the deployment lists for it. It sends the person's subject id and up to 100 organization ids. It gets the workspaces that the person can work in, and the organizations for which they can create one. NyxID adds the names of the organizations. A person creates a workspace themselves on Guild's web board, so the dialog in NyxID links there.
+**Choose a workspace in NyxID.** NyxID calls `findWorkspaces` with a service account that the deployment lists for it. It sends the person's subject id and up to 100 organization ids. It gets the workspaces that the person can work in, and the organizations for which they can create one. NyxID adds the names of the organizations. To create one, a person must be there. NyxID calls `createWorkspace` with the person's own access token, or links to Guild's web board.
 
 ### How a turn starts
 
@@ -163,23 +156,18 @@ Guild needs no other NyxID change. NyxID keeps working when Guild is down, excep
 
 NyxID has its own limits on hand-offs, event turns and turns at once. Keep them for conversations. If they also apply to Guild work, an agent can stop in the middle of a work item for a reason that Guild cannot see. Set `max_concurrent_runs` on each agent to what NyxID will really run at once.
 
-## Open questions
+## Answered questions
 
-These wait for the team. Nothing in the integration depends on them.
-
-| | Question | If nobody answers |
-| --- | --- | --- |
-| **Q4** | Should the Guild tools be built into the assistant, or come from Guild's OpenAPI document through a NyxID service? We prefer built in, because NyxID must add the headers that name the agent and the run | Guild publishes the document and builds no tools. Agents use core only |
-| **Q5** | Do assistant schedules stay in NyxID or move to Guild? We prefer personal reminders to stay and team work to move | Both exist. Guild imports nothing and never fires a NyxID schedule |
-| **Q6** | Will work items replace `GroupTask` in groups that use Guild? The same task must never run in both. We prefer one switch for each group | Guild does not read or copy group tasks. A task exists where it was created |
-| **Q7** | Is `credit` the right unit, and who pays when someone gives work to another person's agent? | Guild accepts the totals it is sent and records the originator and the agent's owner. It charges nobody. New agents accept work only for their owner |
-| **Q9** | Which privacy and billing lane does a personal NyxBot use for a department's work? | Agents keep `access` set to `owner`, so a NyxBot works only for its own person |
-
-### Answered
+These are settled. The marks above and older issues name them by their number.
 
 | | Question | Answer |
 | --- | --- | --- |
 | **Q1** | Which claims say that an agent called, and which one? | The assertion and introspection carry the kind of caller, the key, its owner, the organization and a lasting agent id. See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself) |
 | **Q2** | How does Guild learn that access is withdrawn, and who is in an organization? | NyxID sends the [events](#events-for-withdrawn-access), signed with [a secret that both have](../../docs/deployment.md#the-secret-of-nyxids-events). It answers [the check](#organization-membership) once the setting on Guild's client is on. Until then, Guild uses its own list alone, and only a platform administrator can create a workspace for an organization |
 | **Q3** | How does NyxID start a turn for Guild work without a person present? | With a kind of turn of its own, as [How a turn starts](#how-a-turn-starts) describes |
+| **Q4** | Are the Guild tools built into the assistant? | Yes. NyxID's assistant has its own tools for workspaces, and sends the headers that name the agent and the run. Another product can build its tools from [openapi.json](../openapi.json) |
+| **Q5** | Do schedules stay in NyxID or move to Guild? | Both stay. A schedule of NyxID's assistant is for one person and stays in NyxID. Work of a workspace uses [triggers](../coordination.md#schedules) in Guild. Nothing is imported in either direction |
+| **Q6** | Do work items replace the tasks of a group chat? | No, they stay apart. A group chat in NyxID is not connected to a workspace, so a task exists only where it was created |
+| **Q7** | What is the unit, and who pays when someone gives work to another person's agent? | The unit is `credit`. The owner of the agent pays, whoever gave the work. An organization pays for an agent that it owns. If there are no credits, the work waits and says so, and nobody else pays. NyxID charges. Guild charges nobody, and records the originator and the owner |
 | **Q8** | Which client ids do the web board and the runner have, and which id and audience does Guild's service have? | Each installation has its own, and Guild reads them [from its settings](../../docs/deployment.md#settings). It accepts a token only from a client on its list, and an assertion only for its own service. The client of the web board must allow the authorization code flow only, because its tokens prove that a person is there |
+| **Q9** | Who can give work to a personal NyxBot in a department, and who pays? | Only its own person, unless that person opens it to the workspace with [`access`](../coordination.md#who-may-start-an-agent). If they do, they pay for that work too. It never uses the account of the person who gave the work |

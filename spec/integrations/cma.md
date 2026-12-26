@@ -2,7 +2,7 @@
 
 This guide is for the CMA team. It maps CMA's concepts to Guild and lists what CMA must build so that its agents can take work from Guild.
 
-The CMA team has read it and agreed to the points under [Agreed](#agreed). Everything else is still a proposal. Points marked **Q** need the team's agreement and are listed under [Open questions](#open-questions).
+The CMA team has read it and agreed to the points under [Agreed](#agreed). The rest says how the parts of CMA fit Guild's contract. How CMA builds them is its own choice, and nothing here waits for an answer. [What CMA decides](#what-cma-decides) names the choices that a user of Guild can notice.
 
 ## Agreed
 
@@ -32,9 +32,9 @@ Two words mean different things. A CMA workspace is a folder in a sandbox. A Gui
 | Response `failed` | `failRun` | Set `retryable` by the error |
 | Response `incomplete`, `interrupted` | `releaseRun`, or nothing if Guild ended the run | For `conversation_output_gap`, find out what the turn did first. Releasing would repeat its work |
 | `waiting_approval` | `working`, as long as the turn waits | CMA keeps the approval. See step 8 |
-| A question in the assistant's text | `createAsk` | CMA has no question object. **Q5** |
+| A question in the assistant's text | `createAsk` | CMA has no question object. See [What CMA decides](#what-cma-decides) |
 | `steer` | Guidance | |
-| Deliverable, document, agent artifact | Artifact reference | **Q4** |
+| Deliverable, document, agent artifact | Artifact reference | Guild holds the address and gives no access |
 | Agent events | Run log | A selection, not a copy |
 | Event Gateway | Not needed for this | See [Why not the Event Gateway](#why-not-the-event-gateway) |
 
@@ -92,7 +92,7 @@ Any limit on the wait fits Guild, as long as heartbeats go on until the turn has
 
 ## Long approvals
 
-This is a proposal for later. The first version does not need it. The approval belongs to the stored call, not to the turn.
+This is a way to wait longer than a turn can stay open. The first version does not need it. The approval belongs to the stored call, not to the turn.
 
 1. When the wait gets long, store the exact call, with the tool and its arguments, beside the approval. Interrupt the turn and pause the run.
 2. When the person approves, call `resumeWorkItem` and claim again. The claim proves that the work is still yours. If Guild refuses it, the call never runs.
@@ -108,11 +108,11 @@ The service must know which run a model call belongs to. So CMA would name the w
 
 ## Before others can start an agent
 
-`access` can also be `department` or `workspace`. Then a coworker directs an agent that runs with its owner's credentials and connections. CMA will not offer this until three points are settled. We propose the first two.
+`access` can also be `department` or `workspace`. Then a coworker directs an agent that runs with its owner's credentials and connections. CMA does not offer this in its first version. Whoever offers it needs three rules. The first two are our advice, and the third one is fixed.
 
 - **Consent.** The owner agrees for each agent, and sees which connections others would direct. Sharing an agent does not open it to others by itself.
 - **Approvals.** The owner of the credentials approves a sensitive action, never the coworker who gave the work. The owner is told who asked.
-- **Cost.** Who pays when a coworker starts the agent is not decided. Do not build on an assumption.
+- **Cost.** The owner of the agent pays, whoever gave the work. An organization pays for an agent that it owns. NyxID charges, and Guild charges nobody. If there are no credits, the work waits and says so, and nobody else pays. Tell the owner this before they open the agent to others.
 
 If the owner later narrows `access`, Guild takes away the work that the new value does not allow, in the same transaction. Active runs end with `restart`.
 
@@ -132,16 +132,16 @@ The gateway accepts signed CloudEvents and could start an agent. It does not fit
 - Every target needs its own channel and agent key.
 - It cannot claim, send heartbeats or stop a turn. CMA would still need steps 4 to 6.
 
-It remains a good way to turn chat messages and GitHub events into Guild webhooks. **Q7**
+It remains a good way to turn chat messages and GitHub events into Guild webhooks.
 
-## Open questions
+## What CMA decides
 
-Nothing here blocks the first integration.
+These are choices of CMA, and it can make or change each of them at any time. Guild needs no answer, because its side stays the same.
 
-| | Question | If nobody answers |
-| --- | --- | --- |
-| **Q2** | Organization agents need a live membership check. Whose membership counts for work that starts without a person? | Register personal agents only |
-| **Q4** | Can a worker from another product read a deliverable or a document? | Guild passes the address and no access. The reader opens it with their own NyxID identity, or cannot |
-| **Q5** | May the runtime MCP server get an "ask a person" tool? | A question ends the turn and arrives as the result. A reviewer can send it back with the answer |
-| **Q6** | Do the two headers under [Cost](#cost) fit CMA's model calls? | No cost reaches CMA runs, so spend limits do not act on them. Limits on runs do |
-| **Q7** | Is there interest in a gateway output that signs a Guild inbound webhook? | Nothing. A sender must sign for Guild itself |
+| CMA's choice | What holds in Guild |
+| --- | --- |
+| Whether it offers agents that an organization owns | Guild takes such an agent with `owner` set to `workspace`. The first version has only agents of a person |
+| Who can open a deliverable or a document | Guild passes the address on and gives no access. The reader opens it with their own NyxID identity, or cannot |
+| Whether its agents get a tool that asks somebody | `createAsk` is there for it. Without the tool, a question ends the turn and arrives as the result. A reviewer can send it back with the answer |
+| Whether it sends the two headers under [Cost](#cost) | Without them, no cost reaches CMA's runs and spend limits do not act on them. Limits on runs do |
+| Whether its Event Gateway signs [inbound webhooks](../coordination.md#inbound-webhooks) of Guild | Guild accepts a webhook from every sender that signs as the trigger asks |

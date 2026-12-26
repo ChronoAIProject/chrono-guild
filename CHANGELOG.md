@@ -6,6 +6,8 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.0.0-draft.8
 
+This draft is of 26 December 2026. It has the same 114 operations as draft.7, and it is meant to be the last draft before `1.0.0`.
+
 **You can go back** to `1.0.0-draft.5`, as from draft.7. The form of what Guild stores has not changed. An older version tells a stream that is more than 30 days behind to [read again](spec/delivery.md#deleted-events), where old progress is gone. If a department has no leader because a person led it, name an agent before you go back. An older version does not know `expected_values` and `supports`. It drops the list of a work item that it changes and accepts every result. Use both only once every replica is updated, because an older one refuses them with `invalid_request`.
 
 **What you must change**
@@ -42,10 +44,12 @@ Each version is a git tag, for the contract, the service and the programs togeth
 - **A runtime passes on an ask of a kind that it does not know.** This is the new rule [W22](spec/workers.md#ask-answer-and-review). Do not start an agent for it, and call `passAsk` with the reason `other`. There is no such kind today. With the rule, a later version of v1 can bring one and nobody waits an hour. `guild-runner` does it, and before it did nothing with such an ask
 - **A refused `review` of a work item without a department names the right field**, `/review/type`. It named one that does not exist
 - **`run.progressed` is kept for at least 30 days and no longer for a year.** Every other event still is. If you need to know later how a run went on, store it when it arrives. [Deleted events](spec/delivery.md#deleted-events) has the rule
+- **The web board creates a workspace with the unit `credit`.** It was `usd`. NyxID counts in credits, so its agents work only in a workspace with this unit, and the unit of a workspace never changes. If they should work in one that the board created before, create a new one. `createWorkspace` without `spend_unit` still means `usd`
 - **All drafts are served until 28 February 2027.** Before, draft.4 had 31 January, and the later ones had no day. A client changes the tag that it depends on, and does what an entry says under "What you must change"
 
 **Written down for the first time**
 
+- [Who pays for the work of an agent](spec/integrations/nyxid.md#answered-questions). It is the owner of the agent, whoever gave the work, and NyxID charges them. The same place says what NyxID keeps apart from Guild, such as its group chats and its own schedules.
 - [When the owner leaves](spec/workers.md#when-the-owner-leaves) says what a product hears when the owner of an agent leaves or is removed, with and without `workspace_read`. A product should ask the owner again before it brings the agent back
 - [What v1 fixes](spec/versioning.md#what-v1-fixes), and what it does not. For example, a default can change in a minor version, and the changelog then names it. A rule that is itself a security fault can change at once
 - `dataschema` and the `type` of an error are [names and not links](spec/versioning.md#events). The schemas are in `spec/events`

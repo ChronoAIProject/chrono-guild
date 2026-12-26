@@ -9,7 +9,7 @@ It runs on macOS and Linux. It needs Git, the programs that your agents use, and
 From `v1.0.0-draft.5` on, each version has the runner as a program to download.
 
 ```sh
-tag=v1.0.0-draft.7
+tag=v1.0.0-draft.8
 name=guild-runner-$tag-linux-x86_64
 from=https://github.com/ChronoAIProject/chrono-guild/releases/download/$tag
 curl -fsSL --remote-name-all "$from/$name.tar.gz" "$from/SHA256SUMS"
@@ -240,6 +240,8 @@ Whoever has this file can call Guild as you until you sign out. They cannot do w
 ### What an agent is asked
 
 An agent also gets questions, reviews and choices of a worker that others put to it. It answers in a session of its own and has 50 minutes. Whoever may ask it decides what the question says, so the program gets no more than `access = "read"` there. It does not get `arguments` either, because they can allow more. Tools from there are missing then. The agent's own [`skills`](#give-an-agent-skills) are there. If you set `personal_settings`, your own permission rules and hooks count here too. **If it cannot answer, a person gets the ask at once.** The agent says so with its `pass_on` tool, when only a person can know the answer or it cannot tell what is right. The runner says it for the agent when the program ends without an answer or takes too long. [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) then shows which of these it was. This needs a Guild that serves `1.0.0-draft.5`. With an older one, the ask stays with the agent until its time runs out.
+
+A newer Guild can bring a kind of ask that your runner does not know. The runner then starts no program for it and passes it on at once.
 
 ### Get values that a program can read
 

@@ -15,7 +15,7 @@ After `1.0.0`, the rules below hold for everything that [v1 fixes](#what-v1-fixe
 
 **Everything else.** It can change in any draft. The changelog lists each change.
 
-Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.7`. Depend on a tag and never on a branch.
+Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.8`. Depend on a tag and never on a branch.
 
 ### Which drafts are served
 
@@ -23,7 +23,7 @@ A Guild service of the newest draft serves every draft in this list. The 30 days
 
 | Draft | Until when |
 | --- | --- |
-| `1.0.0-draft.4` to `1.0.0-draft.7`, and every later draft | 28 February 2027 |
+| `1.0.0-draft.4` to `1.0.0-draft.8`, and every later draft | 28 February 2027 |
 
 A client of a draft that wants to move to the final version changes the tag that it depends on. The changelog says for each draft whether there is more to do.
 
