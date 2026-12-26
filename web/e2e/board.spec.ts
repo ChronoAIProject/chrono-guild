@@ -19,6 +19,8 @@ test('a new person signs in, creates a workspace and signs out', async ({ page, 
 	await expect(page.getByRole('listitem').filter({ hasText: `${ada.name} (you)` })).toContainText('Owner')
 	await expect(page).toHaveTitle('Website launch · Chrono Guild')
 	await expectGoodPage(page)
+	const created = new URL(page.url()).pathname.split('/')[2]
+	expect(await ada.call('GET', `/v1/workspaces/${created}`)).toMatchObject({ spend_unit: 'credit' })
 	await page.getByRole('link', { name: 'All workspaces' }).click()
 	await expect(page.getByRole('link', { name: /Website launch/ })).toContainText('Owner')
 

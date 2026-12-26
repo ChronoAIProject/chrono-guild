@@ -74,7 +74,8 @@ function CreateForm({ subject, organizations }: Props) {
 			form.current?.querySelectorAll('input')[nameProblem ? 0 : 1]?.focus()
 			return
 		}
-		const body = { name: clean, key_prefix: code }
+		// It never changes, and NyxID's agents work only where the unit is this one.
+		const body = { name: clean, key_prefix: code, spend_unit: 'credit' }
 		if (organization) {
 			const whose = { type: 'organization', id: organization.id } as const
 			create.mutate({ ...body, owner: whose, organization_access: access })
