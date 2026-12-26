@@ -395,10 +395,13 @@ impl Cx<'_> {
 	/// day of the deployment.
 	pub async fn yes_for_period(&mut self, doc: &ItemDoc) -> Result<BTreeMap<String, Yes>, Fault> {
 		let at_ms = self.now_ms();
+		let scopes = self.scopes(Some(&doc.item)).await?.into_iter().filter(|scope| !scope.daily);
 		let mut found = BTreeMap::new();
-		for scope in self.scopes(Some(&doc.item)).await?.into_iter().filter(|scope| !scope.daily) {
+		// An older version stored one yes for all limits. It ends now, so each limit that is used up gets its own.
+		let doc = Some(doc).filter(|doc| doc.yes.contains_key(&word(StopReason::SpendPerPeriod)));
+		for scope in scopes {
 			let meter = self.meter(&scope.key).await?;
-			if scope.used_up(Kind::Spend, Some(doc), meter, at_ms).is_some() {
+			if scope.used_up(Kind::Spend, doc, meter, at_ms).is_some() {
 				found.insert(scope.key, Yes { at_ms, used: meter.spend_from(at_ms) });
 			}
 		}

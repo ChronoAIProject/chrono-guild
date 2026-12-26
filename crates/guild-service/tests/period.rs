@@ -725,3 +725,22 @@ async fn go_on(office: &Office, item: &WorkItem) -> Outcome {
 	office.person.answer_ask(&office.workspace.id, &ask, &yes(), &random()).await?;
 	Ok(())
 }
+
+/// A yes for one limit takes nothing away from the yes for another, also if an older version stored that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_yes_keeps_what_an_older_version_stored() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1, most(None, Some(100)), None).await?;
+	let item = create(&office, |task| task.limits = most(None, Some(60))).await?;
+	let first = Held::from(&take(&office, &item).await?);
+	assert_eq!(spends(&office, &first, 110).await?.state, RunState::Revoked);
+	go_on(&office, &item).await?;
+	let key = format!("{}/{}", office.workspace.id, item.id);
+	guild.edit("work_items", &key, |doc| drop(doc.as_object_mut().unwrap().remove("yes"))).await?;
+	let second = Held::from(&take(&office, &item).await?);
+	assert_eq!(spends(&office, &second, 15).await?.state, RunState::Revoked);
+	go_on(&office, &item).await?;
+	assert_eq!(holds(&office, &item).await?, []);
+	take(&office, &item).await?;
+	guild.clean().await
+}
