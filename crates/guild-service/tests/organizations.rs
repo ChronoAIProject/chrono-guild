@@ -1093,32 +1093,38 @@ async fn a_slow_nyxid_holds_up_no_lease_that_does_not_need_it() -> Outcome {
 	for (n, (key, _)) in theirs.iter().chain([&own]).enumerate() {
 		ends(key, past + Duration::from_secs(n as u64)).await?;
 	}
-	let started = Instant::now();
+	// A replica sees a lease that was edited with its next look, and that can be 5 seconds away. So the time counts
+	// from the question.
+	let mut question = None;
 	let mut ended = BTreeMap::new();
 	let mut look = async |wanted: usize, seconds: u64| {
 		until("the runs have ended", seconds, async || {
+			if setup.nyxid.checks().len() > asked {
+				question.get_or_insert_with(Instant::now);
+			}
 			for doc in setup.guild.all("runs").await? {
 				if doc["run"]["state"] == "expired" {
 					let run = doc["run"]["id"].as_str().ok_or("it has an id")?.to_owned();
-					ended.entry(run).or_insert(started.elapsed());
+					ended.entry(run).or_insert_with(Instant::now);
 				}
 			}
-			Ok((ended.len() >= wanted).then(|| ended.clone()))
+			Ok(question.filter(|_| ended.len() >= wanted).map(|question| (question, ended.clone())))
 		})
 		.await
 	};
-	let first = look(1, 30).await?;
+	let (question, first) = look(1, 30).await?;
 	assert_eq!(first.keys().collect::<Vec<_>>(), [&own.1], "it waited for NyxID");
-	assert!(first[&own.1] < answer, "it took {:?}", first[&own.1]);
+	let took = first[&own.1].saturating_duration_since(question);
+	assert!(took < answer, "it took {took:?}");
 	// NyxID still has not answered, and another one is over.
 	let since = Instant::now();
 	ends(&later.0, past).await?;
-	let second = look(2, 30).await?;
+	let (_, second) = look(2, 30).await?;
 	assert!(second.contains_key(&later.1), "it waited for NyxID: {second:?}");
 	assert!(since.elapsed() < answer, "it took {:?}", since.elapsed());
-	let all = look(7, 60).await?;
-	let last = all.values().max().ok_or("none ended")?;
-	assert!(*last < answer * 3, "one after the other: {all:?}");
+	let (_, all) = look(7, 60).await?;
+	let last = all.values().max().ok_or("none ended")?.saturating_duration_since(question);
+	assert!(last < answer * 3, "one after the other: {all:?}");
 	assert_eq!(setup.nyxid.checks()[asked..], [5], "one question for the five owners");
 	setup.nyxid.slow_organizations(Duration::ZERO);
 	setup.clean().await
