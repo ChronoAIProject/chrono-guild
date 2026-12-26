@@ -96,6 +96,8 @@ pub struct Working<'a> {
 	worktree: Worktree,
 	/// By the process that runs now.
 	used: Usage,
+	/// Whether the workspace counts money in the unit in which a program names it.
+	in_dollars: bool,
 	lines: VecDeque<LogEntry>,
 	log_is_full: bool,
 	lease: Lease,
@@ -146,7 +148,8 @@ pub async fn work(
 		let (opened, base) = (worktree.clone(), agent.base.clone());
 		// Git goes on to its end, also if this run does not.
 		tokio::spawn(async move { opened.open(&base).await }).await??;
-		Ok::<_, Failure>((item, alone))
+		let in_dollars = machine.halted.in_dollars(&machine.guild, &machine.place.runtime, &id).await;
+		Ok::<_, Failure>((item, alone, in_dollars))
 	};
 	let mut stopping = machine.stopping.clone();
 	let begun = tokio::select! {
@@ -160,7 +163,7 @@ pub async fn work(
 		}
 		begun = begin => begun,
 	};
-	let (item, _alone) = match begun {
+	let (item, _alone, in_dollars) = match begun {
 		Ok(begun) => begun,
 		Err(error) => {
 			let fail = Fail { failure: failure("no_worktree", &error.to_string()), retryable: true, usage: None };
@@ -178,6 +181,7 @@ pub async fn work(
 		desk,
 		worktree,
 		used: Usage::default(),
+		in_dollars,
 		lines: VecDeque::new(),
 		log_is_full: false,
 		lease,
@@ -620,10 +624,13 @@ impl Working<'_> {
 	fn usage(&self) -> Usage {
 		// Then a service tells Guild what the run cost, and spend from here is refused.
 		let reported = self.run.briefing.as_ref().is_some_and(|briefing| briefing.run.spend_reporter.is_some());
+		let spend =
+			if self.in_dollars && !reported { plus(self.run.used.spend_micros, self.used.spend_micros) } else { 0 };
 		Usage {
 			input_tokens: plus(self.run.used.input_tokens, self.used.input_tokens),
 			output_tokens: plus(self.run.used.output_tokens, self.used.output_tokens),
-			spend_micros: if reported { 0 } else { plus(self.run.used.spend_micros, self.used.spend_micros) },
+			// 0 stands for an unknown cost.
+			spend_micros: spend,
 		}
 	}
 

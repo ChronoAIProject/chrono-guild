@@ -46,6 +46,7 @@ The final version, `1.0.0`, gets the contents of this draft. It has 115 operatio
 **What acts differently**
 
 - **A refusal because of the sign-in is not kept for a repeat.** After `person_required` or `unauthenticated`, sign in and send the same request with the same key
+- **`guild-runner` reports money only in a workspace that counts in `usd`.** Claude Code names the cost in US dollars, and in a workspace with another unit [the cost now stays unknown](docs/runner.md#what-the-runner-sends). Tokens and runs count as before. A spending limit does not stop such an agent there, so limit its runs
 - **The results in a briefing have a limit.** `related` has up to 1 MiB of them. If they are more, Guild leaves out the `output` of the oldest first, and sets `result_left_out` there. `getWorkItem` has it
 - **A claim of work that a limit holds** always names the limit, and says when there is room again if Guild can tell. Only the first such claim did
 - **A program that forgot `Acting-As`** reads in the `detail` of the refusal what to do. The `code` is the same as before

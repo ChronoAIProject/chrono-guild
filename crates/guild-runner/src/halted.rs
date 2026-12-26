@@ -1,7 +1,9 @@
-//! The workspaces that a platform administrator stopped. Nothing starts there, and no model is asked.
+//! What the runner has to know about each workspace. In one that a platform administrator stopped, nothing starts
+//! and no model is asked.
 
 use std::{
 	collections::{BTreeMap, btree_map::Entry},
+	sync::Mutex,
 	time::Duration,
 };
 
@@ -21,6 +23,8 @@ use crate::{guild::Guild, settings::Failure};
 pub struct Halted {
 	/// The newest answer about each workspace, and whether it is stopped.
 	known: watch::Sender<BTreeMap<WorkspaceId, (Revision, bool)>>,
+	/// Whether money there is US dollars. The unit of a workspace never changes, so one answer is enough.
+	in_dollars: Mutex<BTreeMap<WorkspaceId, bool>>,
 }
 
 impl Halted {
@@ -34,11 +38,24 @@ impl Halted {
 	) -> Result<Option<Workspace>, Failure> {
 		let read = |c: Client| async move { c.as_runtime(runtime).get_workspace(workspace).await };
 		let answer = guild.settle(Duration::from_secs(60), read).await?;
+		self.in_dollars.lock().expect("no holder panics").insert(workspace.clone(), answer.spend_unit == "usd");
 		if self.learn(workspace, answer.revision, answer.stopped.is_some()) {
 			tracing::warn!(%workspace, "a platform administrator stopped the workspace or ended that");
 		}
 		let halted = self.known.borrow().get(workspace).is_some_and(|(_, halted)| *halted);
 		Ok((!halted).then_some(answer))
+	}
+
+	/// Whether money in this workspace is US dollars. If Guild does not say it, the answer is no.
+	pub async fn in_dollars(&self, guild: &Guild, runtime: &RuntimeId, workspace: &WorkspaceId) -> bool {
+		let known = || self.in_dollars.lock().expect("no holder panics").get(workspace).copied();
+		if let Some(known) = known() {
+			return known;
+		}
+		if let Err(error) = self.ask(guild, runtime, workspace).await {
+			tracing::warn!(%workspace, %error, "the unit of money could not be read, so the runner reports only tokens");
+		}
+		known().unwrap_or(false)
 	}
 
 	/// Several tasks ask at the same time, and an older answer can arrive later. Returns whether it changed.

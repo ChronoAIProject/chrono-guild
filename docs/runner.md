@@ -263,7 +263,18 @@ Nobody checks values that were asked for in words, so an agent can forget one. *
 
 The run's log gets what the agent says and does. The runner removes its tokens and values that look like secrets from everything that it sends. It cannot know every secret, so do not give an agent one that it does not need.
 
-The runner reports the tokens that a program used. Claude Code also names the cost, and Codex does not. So a spending limit in Guild does not stop an agent that uses Codex. For such an agent, limit the runs in a period instead. If the connection names a `spend_reporter`, the runner sends no cost, and that service does.
+The runner reports the tokens that a program used. Money depends on the program and on the workspace.
+
+| | The workspace counts in `usd` | It counts in `credit` or another unit |
+| --- | --- | --- |
+| Claude Code, which names the cost in US dollars | The runner reports the cost | The cost stays unknown |
+| Codex, which names no cost | The cost stays unknown | The cost stays unknown |
+
+The `spend_unit` of a workspace is `credit` unless whoever created it named another one, and it never changes. Guild converts no money, and neither does the runner. The program works at the cost of whoever signed it in.
+
+**A spending limit in Guild does not stop an agent whose cost is unknown.** Limit the runs in a period instead, with [`max_runs_per_period`](../spec/reference/limits.md). [`getUsage`](../spec/coordination.md#what-was-used) counts such runs in `runs_of_unknown_cost`.
+
+If the connection names a `spend_reporter`, the runner sends no cost, and that service does.
 
 ## When something goes wrong
 

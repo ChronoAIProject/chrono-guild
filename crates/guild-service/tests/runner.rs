@@ -437,6 +437,49 @@ async fn others_see_a_model_only_if_the_settings_show_it() -> Outcome {
 	setup.clean().await
 }
 
+/// Claude Code names the cost in dollars, and Guild converts no money. One runner works in both workspaces.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cost_in_dollars_is_reported_only_where_guild_counts_in_dollars() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (person, runtime) = (setup.office.person.clone(), setup.office.runtime_id.clone());
+	assert_eq!(setup.office.workspace.spend_unit, "credit");
+	let dollars = json!({
+		"owner": { "type": "person", "id": "alice" },
+		"name": "Dollars",
+		"key_prefix": format!("T{}", &random().to_uppercase()[..8]),
+		"spend_unit": "usd",
+	});
+	let dollars = person.create_workspace(&serde_json::from_value(dollars)?, &random()).await?.id;
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
+	person.put_connection(&dollars, &runtime, &scopes).await?;
+	let more = format!(
+		"[[agents]]\nworkspace = \"{dollars}\"\nid = \"there\"\nname = \"there\"\nowner = \"alice\"\nprogram = \"claude\"\n\
+		repository = \"repository\"\n"
+	);
+	setup.again(|settings| settings + &more).await?;
+	let there = until("the agent is there", 30, async || {
+		Ok(person.list_agents(&dollars, &Default::default()).await?.items.pop())
+	})
+	.await?;
+
+	let goal = json!([["tool", "finish", { "summary": "Done" }]]);
+	let here = setup.give(0, goal.clone()).await?.id;
+	let task =
+		CreateWorkItem { goal: goal.to_string(), assignee: Some(Assignee::Agent(there.id)), ..setup.office.task(0) };
+	let far = person.create_work_item(&dollars, &task, &random()).await?.id;
+	setup.reach(&here, Status::Completed, 40).await?;
+	until("the work in the other workspace is done", 40, async || {
+		Ok((person.get_work_item(&dollars, far.as_str()).await?.status == Status::Completed).then_some(()))
+	})
+	.await?;
+	let here = setup.runs(&here).await?.pop().ok_or("no run")?;
+	let far = person.list_runs(&dollars, &far, &Default::default()).await?.items.pop().ok_or("no run")?;
+	let used = |spend_micros| Used { input_tokens: 100, output_tokens: 10, spend_micros: Some(spend_micros) };
+	assert_eq!((here.usage, here.spend_source), (used(0), SpendSource::Unknown));
+	assert_eq!((far.usage, far.spend_source), (used(250_000), SpendSource::Holder));
+	setup.clean().await
+}
+
 /// Settings without the lines that have these names.
 fn without(settings: &str, names: &[&str]) -> String {
 	let named = |line: &str| names.iter().any(|name| line.starts_with(&format!("{name} =")));
