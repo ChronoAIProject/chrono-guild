@@ -157,7 +157,8 @@ def follow(steps):
 			results["heard"] = json.dumps(told(hear()))
 		elif what == "beat":
 			beat = "import os,sys,time\nos.setsid()\nwhile True:\n\topen(sys.argv[1],'a').write('x'); time.sleep(0.1)"
-			subprocess.Popen([sys.executable, "-c", beat, rest[0]])
+			# The guard of the test finds it by the name of the folder.
+			subprocess.Popen([sys.executable, "-c", beat, os.path.abspath(rest[0])])
 		elif what == "end":
 			end(last)
 			hear()

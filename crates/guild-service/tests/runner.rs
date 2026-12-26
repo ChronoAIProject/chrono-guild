@@ -48,6 +48,7 @@ struct Setup {
 	office: Office,
 	line: Line,
 	folder: PathBuf,
+	_guard: Child,
 	/// More variables for the runner.
 	environment: Vec<(&'static str, String)>,
 	/// The one that starts next.
@@ -104,7 +105,12 @@ impl Setup {
 		fs::write(repository.join("README.md"), "Hello\n")?;
 		git(&repository, &["add", "."]);
 		git(&repository, &["commit", "--quiet", "--message", "Begin"]);
-		let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/agent.sh");
+		// The guard finds the agents by the folder in their command lines.
+		let guard = guard(folder.file_name().unwrap().to_str().unwrap())?;
+		for name in ["agent.sh", "agent.py"] {
+			symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support").join(name), folder.join(name))?;
+		}
+		let program = folder.join("agent.sh");
 		let agent = |n: usize| {
 			let name = ["claude", "codex"][n % 2];
 			format!(
@@ -126,7 +132,7 @@ impl Setup {
 		fs::create_dir_all(folder.join("home/.codex"))?;
 		let environment = vec![("CODEX_HOME", folder.join("home/.codex").display().to_string())];
 		let program = runner("GUILD_TEST_RUNNER_FIRST");
-		let mut setup = Self { guild, office, line, folder, environment, program, runner: None };
+		let mut setup = Self { guild, office, line, folder, _guard: guard, environment, program, runner: None };
 		setup.run()?;
 		Ok(setup)
 	}

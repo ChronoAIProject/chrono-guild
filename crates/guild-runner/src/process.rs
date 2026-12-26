@@ -207,8 +207,8 @@ mod tests {
 		let folder = std::env::temp_dir().join(format!("guild-runner-{}", crate::guild::random()));
 		std::fs::create_dir(&folder).unwrap();
 		let beat = folder.join("beat");
-		// The grandchild has a session of its own.
-		let script = r#"perl -MPOSIX -e 'fork and wait, exit; POSIX::setsid(); while(1){open F,">>","beat";print F "x";close F;select undef,undef,undef,0.05}' & wait"#;
+		// The grandchild has a session of its own. It ends by itself after two minutes, also if this test is killed.
+		let script = r#"perl -MPOSIX -e 'fork and wait, exit; POSIX::setsid(); for(1..2000){open F,">>","beat";print F "x";close F;select undef,undef,undef,0.05}' & wait"#;
 		let start = |script: &str| {
 			let mut command = Command::new("sh");
 			command.args(["-c", script]).current_dir(&folder).env(TAG, "a-word").env("BEAT", &beat).spawn().unwrap()
@@ -246,7 +246,7 @@ mod tests {
 		let away = r#"cd /; python3 -c 'import os,time
 if os.fork(): os._exit(0)
 os.setsid()
-while True: open(os.environ["BEAT"],"a").write("x"); time.sleep(0.05)'; sleep 60"#;
+for _ in range(2000): open(os.environ["BEAT"],"a").write("x"); time.sleep(0.05)'; sleep 60"#;
 		let mut child = start(away);
 		let third = mark(&child).await;
 		tokio::time::sleep(Duration::from_secs(1)).await;

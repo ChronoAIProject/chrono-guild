@@ -520,6 +520,15 @@ impl Drop for OwnValkey {
 	}
 }
 
+/// Ends every process that has this word in its command line, as soon as nobody keeps the guard any more. This holds
+/// also for one that is frozen or has a session of its own, and when somebody kills the test. The word must be random.
+pub fn guard(word: &str) -> Outcome<Child> {
+	let mut command = Command::new("sh");
+	command.args(["-c", "cat; exec pkill -KILL -f -- \"$0\"", word]).stdin(Stdio::piped());
+	// What stops the test, such as Ctrl-C, must not stop the guard.
+	Ok(command.stdout(Stdio::null()).process_group(0).spawn()?)
+}
+
 async fn docker(arguments: &[&str]) -> Outcome<String> {
 	let output = Command::new("docker").args(arguments).output().await?;
 	if !output.status.success() {
@@ -535,6 +544,7 @@ pub struct Guild {
 	/// Every request to this address goes to the next replica that is ready.
 	pub url: String,
 	addresses: Addresses,
+	_guard: Child,
 	pub settings: Vec<(&'static str, String)>,
 	command: &'static str,
 	/// Another build to run instead of this one.
@@ -554,8 +564,10 @@ impl Guild {
 	pub async fn with(replicas: usize, settings: Vec<(&'static str, String)>) -> Outcome<Self> {
 		let addresses = Arc::new(Mutex::new(vec![]));
 		let url = proxy(addresses.clone()).await?;
+		let database = format!("test_{}", random());
 		let mut guild = Self {
-			database: format!("test_{}", random()),
+			_guard: guard(&database)?,
+			database,
 			replicas: vec![],
 			url,
 			addresses,
