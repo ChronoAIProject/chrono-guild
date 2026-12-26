@@ -91,7 +91,7 @@ fn core() -> String {
 
 fn people() -> String {
 	let mut text = format!(
-		"{NOTICE}\n\n# Set for people\n\nWhat a product needs that shows Guild to people, beyond the [core set](core.md). It has {} operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.\n\n| Operation | Does | Rules and who may call |\n| --- | --- | --- |\n",
+		"{NOTICE}\n\n# Set for people\n\nWhat a product needs that shows Guild to people, beyond the [core set](core.md). It has {} operations. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.\n\n| Operation | Does | Rules and who may call |\n| --- | --- | --- |\n",
 		PEOPLE_OPERATIONS.len(),
 	);
 	for operation in OPERATIONS.iter().filter(|o| PEOPLE_OPERATIONS.contains(&o.id)) {

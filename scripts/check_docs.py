@@ -64,8 +64,6 @@ NEWEST = [
     ("docs/status.md", r"^\| \[Specification\].*?`([^`]+)`"),
     ("spec/README.md", r"^This is version `([^`]+)`"),
     ("spec/versioning.md", r"^The API version .* now `([^`]+)`"),
-    ("spec/versioning.md", r"^Each draft is a git tag, .* to `v([^`]+)`"),
-    ("spec/versioning.md", r"^\| .*?`([^`]+)`[^`]*\| [^|]*\|$"),
 ]
 changes = (ROOT / "CHANGELOG.md").read_text().split("\n## ")[1:]
 version, _, entry = changes[0].partition("\n")

@@ -1,8 +1,21 @@
 # Changelog
 
-Each version is a git tag, for the contract, the service and the programs together. [Versioning](spec/versioning.md) says what we promise about changes. For a breaking change to the core set or the set for people, the entry says what you must change on your side, and until which day the draft before it is served. Such a change comes in two steps, first the new form beside the old one.
+Each version is a git tag, for the contract, the service and the programs together. [Versioning](spec/versioning.md) says what stays as it is. The versions before `1.0.0` were drafts, and the part of each one says what you must change on your side.
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
+
+## 1.0.0
+
+This version is of 31 December 2026 and the first final one. Its contract is the one of draft.9, with the same 115 operations, 29 kinds of event, fields and values. From now on, a later version of v1 [only adds to it](spec/versioning.md#what-you-can-rely-on).
+
+**You can go back** to `1.0.0-draft.5`, as from draft.9. The form of what Guild stores has not changed.
+
+**What you must change**
+
+- **If you come from draft.9.** Change the tag that you depend on, and nothing else
+- **If you come from an older draft.** Change the tag, and do what this page says for each draft in between
+- **If you stay on a draft for now.** Guild serves draft.4 to draft.9 [until 28 February 2027](spec/versioning.md#which-drafts-are-served)
+- **If you run Guild.** It needs [NyxID 0.81.0 or later](docs/deployment.md#what-must-exist-first)
 
 ## 1.0.0-draft.9
 

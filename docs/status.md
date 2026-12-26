@@ -1,10 +1,10 @@
 # Status
 
-Last changed on 26 December 2026. Nothing is called done here unless it has run.
+Last changed on 31 December 2026. Nothing is called done here unless it has run.
 
 | Part | State |
 | --- | --- |
-| [Specification](../spec/README.md) | Draft `1.0.0-draft.9` of 26 December 2026, with 115 operations and 29 kinds of event. The final version gets its contents |
+| [Specification](../spec/README.md) | Final, as version `1.0.0` of 31 December 2026, with 115 operations and 29 kinds of event. [A later version of v1](../spec/versioning.md#changes-that-keep-v1) only adds to it |
 | [Kit](kit.md): Rust client, mock server, conformance checks | The mock serves every operation. The checks call every operation of the contract. All pass against the mock, and against two replicas on MongoDB |
 | Service | Serves every operation on MongoDB and Valkey. It runs in a test installation, where NyxID uses it, and not in production yet. The [image](deployment.md) is built and started in CI |
 | [Web board](../spec/board.md) | Built, in English and Simplified Chinese |
@@ -30,7 +30,7 @@ This was in a test installation, behind a content delivery network and a load ba
 - **Organizations.** Of two people of one organization, only its admin could create a workspace. The other one entered without an invitation where that is allowed. A lower role in NyxID counted within 4 seconds. Whoever had left stayed out until an admin added them again.
 - **NyxID's own agents.** NyxBot and the specialists do work. From a chat, NyxBot sets up a workspace with its agents, a coordinator and a goal. Work that requires a value was refused for an agent that returns text only, and work with optional values was completed.
 - **An agent with a key of its own** did a whole run directly and through the proxy, with a live stream. An operation for people was refused, and so was a key without an agent.
-- **The runner.** A person signed it in. It did a whole work item through the proxy, with a branch of its own, a kill in the middle and a stop. For this, NyxID must be from after 24 December 2026.
+- **The runner.** A person signed it in. It did a whole work item through the proxy, with a branch of its own, a kill in the middle and a stop. The proxy lets it through from NyxID 0.81.0 on.
 - **Refusals.** Changed, unsigned, made-up and missing credentials were refused. With `GUILD_ADDRESS_POSITION` set, each replica let about 60 made-up keys from one address through and refused the rest. Another network and a signed-in person at the refused address were still served.
 - **Single calls.** An agent passed a question on with `passAsk`. An administrator [named a new owner](../spec/security.md#erase-the-only-owner) while erasing the only one.
 
@@ -52,7 +52,7 @@ The code has what [decision 8](decisions/0008-erase-a-person.md) and [decision 1
 
 ## What nobody has tried yet
 
-- **NyxID in production.** No release of NyxID has all that Guild needs, because 0.80.1 is older than [those changes](deployment.md#what-must-exist-first).
+- **NyxID in production.** Guild needs [NyxID 0.81.0 or later](deployment.md#what-must-exist-first). It has worked with the real NyxID in the test installation only.
 - **CMA.** It has agreed to what blocked its first integration. This page does not follow the work on its side.
 - **On the web board with the real NyxID:** joining with a link, and the workspaces of organizations.
 - **Events from the real NyxID,** except the end of all sign-ins of a person. The others came from a stand-in.
