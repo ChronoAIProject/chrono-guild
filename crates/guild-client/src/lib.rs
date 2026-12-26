@@ -1101,6 +1101,19 @@ mod tests {
 		}
 	}
 
+	/// The address of a server that gives this answer once. `head` is the status, and headers after it.
+	fn refuses(head: &str, body: &str) -> String {
+		let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let url = format!("http://{}", listener.local_addr().unwrap());
+		let answer = format!("HTTP/1.1 {head}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+		std::thread::spawn(move || {
+			let (mut stream, _) = listener.accept().unwrap();
+			assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+			stream.write_all(answer.as_bytes()).unwrap();
+		});
+		url
+	}
+
 	#[tokio::test]
 	async fn only_the_declared_success_counts() {
 		for (operation, path, declared) in
@@ -1145,20 +1158,28 @@ mod tests {
 			(problem("stale_fence", r#","run_ended":true"#), true),
 			("no JSON".to_owned(), false),
 		] {
-			let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-			let url = format!("http://{}", listener.local_addr().unwrap());
-			let answer = body.clone();
-			let server = std::thread::spawn(move || {
-				let (mut stream, _) = listener.accept().unwrap();
-				assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
-				let length = answer.len();
-				write!(stream, "HTTP/1.1 409 X\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{answer}")
-					.unwrap();
-			});
-			let client = Client::new(reqwest::Client::new(), &url, None);
+			let client = Client::new(reqwest::Client::new(), &refuses("409 X", &body), None);
 			let error = client.call("createWorkItem", &["w"]).empty().await.unwrap_err();
-			server.join().unwrap();
 			assert_eq!(error.ends_run(), ended, "{body}");
+		}
+	}
+
+	/// A stream ends when its replica cannot check the reader any more, and the next try can still reach that replica.
+	#[tokio::test]
+	async fn a_replica_that_cannot_check_the_reader_is_tried_again_after_the_usual_wait() {
+		let body =
+			r#"{"type":"x","title":"x","status":503,"detail":"x","code":"identity_unavailable","request_id":"r"}"#;
+		let runtime = RuntimeId::try_from("rtm_01jgfjjz00xq5s8k2n7v4m3d9b".to_owned()).unwrap();
+		let mut reconnect = Reconnect::default();
+		assert_eq!(reconnect.ended(Duration::from_secs(60)), Duration::ZERO, "the first try comes at once");
+		for wait in [1, 2, 4] {
+			let url = refuses("503 X\r\nretry-after: 1", body);
+			let error =
+				Client::new(reqwest::Client::new(), &url, None).stream_runtime_events(&runtime).await.unwrap_err();
+			assert_eq!(error.code(), Some(ErrorCode::IdentityUnavailable));
+			assert!(!error.replaced(), "no other process took the stream");
+			assert_eq!(error.repeat(), Some(Duration::from_secs(1)));
+			assert_eq!(reconnect.failed(error.repeat()), Duration::from_secs(wait));
 		}
 	}
 

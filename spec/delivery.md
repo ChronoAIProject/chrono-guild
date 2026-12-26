@@ -165,11 +165,11 @@ Keep the stream of a runtime open for as long as its agents can work. After 3 mi
 
 ### When a stream ends
 
-Every stream ends at some time, and that is no error. Guild closes it when the caller's token expires or their access ends, and when it restarts. An assertion from the NyxID proxy expires soon, so a stream that came through the proxy can end every minute, again and again.
+Every stream ends at some time, and that is no error. Guild closes it when the caller's token expires or their access ends, and when it restarts. It also closes a stream when the part of Guild that serves it can no longer check who reads it, and another part can. An assertion from the NyxID proxy expires soon, so a stream that came through the proxy can end every minute, again and again.
 
 - **Open the next one at once,** also if the last one was short. Open at most one in a second
 - **Nothing is missed if you say where to go on.** With `streamEvents`, send the `sequence` of the last event that you got, as `Last-Event-ID` or as `after`. If no event came, send the same position as before. Without one, the stream starts now, and what happened in between is not in it. The stream of a runtime goes on after your last acknowledgement by itself
-- **Wait only after a try that brought no stream.** Begin with one second, and wait twice as long after each further one, up to 30 seconds. Never wait less than `Retry-After` says. Do the same if you cannot store what a stream brings, because the next one brings it again at once
+- **Wait only after a try that brought no stream.** Begin with one second, and wait twice as long after each further one, up to 30 seconds. Never wait less than `Retry-After` says. `identity_unavailable` is such a try too. It reached a part of Guild that cannot check you now, and a later one can reach another part. Do the same if you cannot store what a stream brings, because the next one brings it again at once
 - **After a stream that was open, begin with one second again.** If you do not, the wait only grows, and in the end you hear of everything half a minute late
 - **For the stream of a runtime, first ask why it ended.** The next section says how
 

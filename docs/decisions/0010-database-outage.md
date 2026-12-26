@@ -61,6 +61,7 @@ One that does not reach NyxID does the same, but only while others do. It reads 
 
 - **An outage of NyxID takes nobody away.** Then no answer in the record is new enough.
 - **One replica always stays,** also when several decide at the same moment. The one that heard from NyxID last would have to be silent for 30 seconds and to have an answer from the last 10. The 20 seconds between them are more than any delay or clock costs here.
+- **Its streams end,** as soon as it cannot check who reads them. They would bring nothing, and on another replica they do. While the others cannot take the calls either, a stream stays open and goes on after the outage.
 - **Nothing new is stored.** While NyxID is silent for one replica, each one asks it once a second and writes down the answers. A note in Valkey would need a rule of its own for late writes. If Valkey is away, the replica keeps its calls, because the others then have more to do.
 
 ## Whose rights count during the outage

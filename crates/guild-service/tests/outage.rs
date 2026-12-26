@@ -576,3 +576,39 @@ async fn nobody_leaves_calls_to_a_replica_that_takes_none() -> Outcome {
 		.await?;
 	guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_moves_to_a_replica_that_can_check_its_reader() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let one = async |all: bool| {
+		let (guild, lines) = with_lines(&nyxid, 2).await?;
+		let token = nyxid.access_for("runner", "svc");
+		let callers = [client(&guild.url, &nyxid.person("alice")), client(&guild.url, &token)];
+		let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
+		let mut stream = client(&guild.replicas[0].url, &token).stream_runtime_events(&office.runtime_id).await?;
+		lines[0].set(false);
+		assert!(!a_stranger_calls(&guild.replicas[0], &nyxid).await);
+		if all {
+			// Another replica could do no more for it.
+			lines[1].set(false);
+			assert!(!a_stranger_calls(&guild.replicas[1], &nyxid).await);
+			seconds(65).await;
+			lines.iter().for_each(|line| line.set(true));
+		} else {
+			while next(&mut stream, 75).await?.is_some() {}
+			assert_eq!(ready(&guild).await?, [OUT, WELL]);
+			stream = until("a stream opens elsewhere", 10, async || {
+				Ok(office.runtime.stream_runtime_events(&office.runtime_id).await.ok())
+			})
+			.await?;
+		}
+		let item = until("work is assigned", 10, async || Ok(office.assign(0).await.ok())).await?;
+		while let Some(event) = next(&mut stream, 15).await? {
+			if serde_json::to_string(&event)?.contains(item.id.as_str()) {
+				return guild.clean().await;
+			}
+		}
+		Err("the stream ended".into())
+	};
+	futures_util::try_join!(one(false), one(true)).map(drop)
+}

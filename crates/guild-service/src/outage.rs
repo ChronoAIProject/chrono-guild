@@ -13,7 +13,7 @@ use crate::{
 	cx::Cx,
 	docs::{OutageDoc, RunDoc},
 	fault::Fault,
-	nyxid::Contact,
+	nyxid::{Contact, NyxId},
 	store::Tx,
 	vault::random,
 };
@@ -167,6 +167,13 @@ pub async fn read(cx: &mut Cx<'_>) -> Result<Seen, Fault> {
 
 pub async fn seen(tx: &mut Tx) -> Result<Seen, Fault> {
 	Ok(find(tx).await?.unwrap_or(Seen { outages: Outages::default(), now: 0 }))
+}
+
+/// Whether the other replicas take the calls of this one now.
+pub async fn others_take_over(app: &Shared) -> bool {
+	let read = async { read(&mut Cx::begin(app, None).await?).await };
+	app.valkey.as_ref().is_none_or(guild_valkey::Valkey::is_up)
+		&& in_time(read).await.is_ok_and(|seen| seen.others_take_over(app.identity.nyxid().and_then(NyxId::contact)))
 }
 
 /// Keeps the record until the replica drains.

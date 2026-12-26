@@ -846,6 +846,8 @@ struct Busy {
 	reads: Arc<Mutex<Vec<String>>>,
 	/// Set for a Guild that is older. How often it was asked to confirm a stream, which it does not know.
 	unknown: Arc<Mutex<Option<usize>>>,
+	/// Whether it cannot check who confirms a stream, and how many more tries to open one it refuses for that.
+	unchecked: Arc<Mutex<(bool, usize)>>,
 	/// What the runner says that its agents support, each time that it registers one.
 	supports: Arc<Mutex<Vec<Vec<String>>>>,
 	trouble: Arc<Mutex<Trouble>>,
@@ -897,6 +899,18 @@ impl Busy {
 					if seen.full.load(Ordering::Relaxed) {
 						return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "5")]).into_response();
 					}
+				}
+				if seen.cannot_check(parts.uri.path()) {
+					let problem = json!({
+						"type": "https://spec.chrono-ai.fun/coordination/v1/errors#identity_unavailable",
+						"title": "NyxID did not answer",
+						"status": 503,
+						"detail": "NyxID does not answer.",
+						"code": "identity_unavailable",
+						"request_id": "test",
+					});
+					let wait = [("retry-after", "1")];
+					return (StatusCode::SERVICE_UNAVAILABLE, wait, axum::Json(problem)).into_response();
 				}
 				let stream = parts.uri.path().ends_with("/events/stream");
 				let short = seen.short.lock().unwrap().filter(|_| stream);
@@ -972,6 +986,16 @@ impl Busy {
 		let port = listener.local_addr()?.port().to_string();
 		tokio::spawn(async move { axum::serve(listener, Router::new().fallback(pass)).await });
 		Ok((busy, port))
+	}
+
+	fn cannot_check(&self, path: &str) -> bool {
+		let (confirms, tries) = &mut *self.unchecked.lock().unwrap();
+		if path.ends_with("/events/confirm") {
+			return *confirms;
+		}
+		let refused = path.ends_with("/events/stream") && *tries > 0;
+		*tries -= usize::from(refused);
+		refused
 	}
 
 	fn trouble(&self) -> std::sync::MutexGuard<'_, Trouble> {
@@ -1122,6 +1146,32 @@ async fn a_runner_whose_streams_all_end_soon_opens_the_next_one_at_once() -> Out
 		setup.ends_in_one_run(&item.id, "Done").await?;
 	}
 	opened(15).await?;
+	setup.has_every_event().await?;
+	setup.clean().await
+}
+
+/// A replica that cannot check the reader ends the stream. The runner cannot hear from it why. The next try comes at
+/// once, and only if it still reaches that replica, the runner waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_leaves_a_replica_that_cannot_check_who_it_is() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	*busy.short.lock().unwrap() = Some(Duration::from_secs(1));
+	busy.unchecked.lock().unwrap().0 = true;
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	// With a wait that grows, eight would take more than a minute.
+	until("one stream after the other", 40, async || Ok((busy.streams().len() >= 8).then_some(()))).await?;
+	busy.unchecked.lock().unwrap().1 = 3;
+	until("a stream is refused", 10, async || Ok((busy.unchecked.lock().unwrap().1 < 3).then_some(()))).await?;
+	*busy.short.lock().unwrap() = None;
+	let item = setup.give(0, json!({ "first": [["tool", "finish", { "summary": "Done" }]] })).await?;
+	setup.ends_in_one_run(&item.id, "Done").await?;
+	let streams = busy.streams();
+	for (n, pair) in streams[streams.len() - 4..].windows(2).enumerate() {
+		assert!(pair[1] - pair[0] >= Duration::from_secs(1 << n), "{streams:?}");
+	}
 	setup.has_every_event().await?;
 	setup.clean().await
 }

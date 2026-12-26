@@ -268,6 +268,9 @@ impl Stream {
 		loop {
 			tokio::select! {
 				_ = look.tick() => match self.still_open().await {
+					// Nothing can come here any more, and on another replica it does.
+					Err(Fault::Refused(refusal)) if refusal.code == ErrorCode::IdentityUnavailable
+						&& crate::outage::others_take_over(&self.app).await => return Err(Fault::Refused(refusal)),
 					Err(fault) if passes(&fault) => self.bell.add(self.opening.name()),
 					checked => checked?,
 				},
