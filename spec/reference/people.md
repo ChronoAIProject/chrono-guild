@@ -2,7 +2,7 @@
 
 # Set for people
 
-What a product needs that shows Guild to people, beyond the [core set](core.md). It has 33 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
+What a product needs that shows Guild to people, beyond the [core set](core.md). It has 33 operations. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
 
 | Operation | Does | Rules and who may call |
 | --- | --- | --- |

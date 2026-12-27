@@ -1,31 +1,24 @@
 # Versioning
 
-The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.9`, is in `openapi.json`.
+The API version is in the path, as `/v1`. The document version, now `1.0.0`, is in `openapi.json`.
 
 ## What you can rely on
 
-After `1.0.0`, the rules below hold for everything that [v1 fixes](#what-v1-fixes). Until then there are two promises.
+Everything that [v1 fixes](#what-v1-fixes) stays as it is, for every operation, event and field. A later version of v1 only adds to it. [Changes that keep v1](#changes-that-keep-v1) says what that can be, and what your client does with it. Something that breaks gets a new path, `/v2`.
 
-**The core set and the set for people.** You can build against them now. The [core set](reference/core.md) is for products that run agents. The [set for people](reference/people.md) is for products that show Guild to people, who also use parts of core. For the operations, events, fields, errors and rules of both:
+Each version is a git tag. Depend on a tag and never on a branch. A tag is never moved or removed, and its contract, client, mock server and conformance checks keep working together. So you can stay on it until you want something newer.
 
-- A breaking change always raises the draft number, for example from `1.0.0-draft.8` to `1.0.0-draft.9`. The list under [Changes that need v2](#changes-that-need-v2) says what is breaking.
-- It is listed in the [changelog](../CHANGELOG.md) with what to change on your side. It comes in two steps. First the new form works beside the old one, and only a later draft removes the old one.
-- When a new draft breaks something in these two sets, a Guild service still serves the draft before it for at least 30 days from the day of the new tag, and the changelog names the day on which that ends. The only exception is a security fix.
-- The previous tag is never moved or removed. Its contract, client, mock server and conformance checks keep working together, so you can stay on it until you are ready. The [kit](../docs/kit.md) is part of each tag.
-
-**Everything else.** It can change in any draft. The changelog lists each change.
-
-Each draft is a git tag, from `v1.0.0-draft.2`, the first one, to `v1.0.0-draft.9`. Depend on a tag and never on a branch.
+Two lists say where to begin. The [core set](reference/core.md) is the least that a product needs to run agents. The [set for people](reference/people.md) is for products that show Guild to people. The promise for them is the same as for the rest.
 
 ### Which drafts are served
 
-A Guild service of the newest draft serves every draft in this list. The 30 days for a draft begin with the tag of the first later draft that breaks something for its clients. A draft that breaks nothing begins no such time.
+The versions before `1.0.0` were drafts. Every Guild from `1.0.0` on serves these until the day in the table.
 
 | Draft | Until when |
 | --- | --- |
-| `1.0.0-draft.4` to `1.0.0-draft.9`, and every later draft | 28 February 2027 |
+| `1.0.0-draft.4` to `1.0.0-draft.9` | 28 February 2027 |
 
-A client of a draft that wants to move to the final version changes the tag that it depends on. The changelog says for each draft whether there is more to do.
+A client moves to the final version by changing the tag that it depends on. The [changelog](../CHANGELOG.md) says for each draft whether there is more to do.
 
 ## One version number
 
@@ -123,11 +116,10 @@ A change that keeps v1 changes the schema under the same name. A change that bre
 
 The types live in `crates/guild-contract`. `scripts/check.sh` generates the files again and fails if one differs. CI runs it on every pull request.
 
-CI also compares the contract with the newest tag, with [`scripts/check_contract.py`](../scripts/check_contract.py). It reads `openapi.json`, the event schemas and the signing vectors, for all operations and not only for the two sets.
+CI also compares the contract with the newest tag, with [`scripts/check_contract.py`](../scripts/check_contract.py). It reads `openapi.json`, the event schemas and the signing vectors.
 
 - Additions pass. What is gone, renamed, narrower or newly required fails. So does an answer that can now be null or leave out a field that was always there, and a new value in a list that is complete.
-- Until `1.0.0`, such a change passes only in a draft with a higher number, and only if the changelog names it for that draft under "What you must change".
-- From `1.0.0` on, it fails in every case. That also holds for what a later version adds. What `1.1.0` brings stays in `1.2.0`.
-- From `1.0.0` on, something new passes only with a higher middle number.
+- Nothing can allow such a change, also not for what a later version adds. What `1.1.0` brings stays in `1.2.0`.
+- Something new passes only with a higher middle number.
 
-The program does not see whether a text promises something else, for example another default or another order. Before each new draft, we also run the last draft's conformance checks against the new Guild.
+The program does not see whether a text promises something else, for example another default or another order. Before each new version, we also run the conformance checks of the last one against the new Guild.

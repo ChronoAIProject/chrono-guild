@@ -54,8 +54,9 @@ gh workflow run release.yml --ref <tag>
 **If production is approved much later:**
 
 - The approval takes the image of the tag, even if `main` has moved on. It refuses if production already runs a newer commit.
-- A job waits for at most 30 days, and a run can be started again only in the first 30 days. After that, release the next version, such as `v1.0.1`. The old tag stays as it is.
-- The same holds for a tag from before you turned production on.
+- A job waits for at most 30 days, and a run can be started again only in the first 30 days. After that, release the next version, such as `v1.0.1`, or install this one by hand as below. The old tag stays as it is.
+
+**If the tag is older than your production,** you need no other tag. Set the image of that version by hand as [the first one](#deploying-from-github-actions), with the digest of `ghcr.io/chronoaiproject/chrono-guild:1.0.0` for `v1.0.0`. Then start the Release workflow by hand on the tag and approve it. It is a rehearsal, so it changes nothing, but it finds this image there and makes the same checks as after a release. Turn production on for the next version. Its tag then brings the image.
 
 Staging and production wait in groups of their own, so a release that waits for approval does not hold up staging. It does hold up later releases. Reject it if you no longer want it. An environment without any of the three secrets does nothing.
 
@@ -65,7 +66,7 @@ To roll back by hand, first look in the [changelog](../CHANGELOG.md) how far you
 
 - **MongoDB 8.0 or later** as a replica set, with a user that has `readWrite` on Guild's own database. Guild makes its collections and indexes at the start. Guild works with the default of 60 for `transactionLifetimeLimitSeconds`. After a crash of a replica, MongoDB keeps what that replica was writing locked for up to one and a half times this long. Changes in the same workspace then get `503` and work when they are repeated. Other workspaces go on. A lower limit makes this wait shorter. It holds for the whole cluster, so leave it alone if other services use the cluster.
 - **Valkey 8.0** with TLS, a user name and password, one shard and cluster mode off. The memory policy is `volatile-lru`. It needs no disk.
-- **A NyxID with its changes of 24 December 2026.** Its release 0.80.1 is too old. It does not know the scope `org_memberships:read`, so nobody could sign in on the web board. It also cannot tell Guild which agent calls, or who belongs to an organization.
+- **NyxID 0.81.0 or later.** An older one does not know the scope `org_memberships:read`, so nobody could sign in on the web board. It also cannot tell Guild which agent calls, or who belongs to an organization.
 - **In NyxID**, a service for Guild, and a confidential client with which Guild asks about tokens. Each program that signs people in, such as a web board, needs a client of its own. For [agents that sign in with their own key](../spec/integrations/nyxid.md#claims-that-keep-an-agent-itself), list Guild's confidential client in the service's `introspection_client_ids`, and the clients that sign people in in its `developer_app_ids`. [The NyxID guide](../spec/integrations/nyxid.md#as-the-identity-provider) has the steps.
 - **For the web board**, a NyxID client of its own. It allows the authorization code flow only, the scopes `openid`, `profile` and `org_memberships:read`, and the redirect address `https://<board>/auth/callback`. It can be a public client, because Guild uses PKCE.
   - **Add `org_memberships:read` to an existing client before you deploy a version that asks for it.** NyxID refuses a sign-in that asks for a scope which the client may not have, so without it nobody can sign in on the board.
@@ -311,7 +312,7 @@ Each token names the NyxID that signed it. When a NyxID moves to another address
 
 People and agents stay who they are, and nobody signs in again. The names are for one NyxID only. Guild takes the public keys from `GUILD_NYXID_URL` alone, so a token of another NyxID never counts.
 
-**Before you go back to a version before `1.0.0`,** leave one name in each setting. Such a version takes the whole list for one name and refuses every token.
+**Before you go back to a version before `1.0.0`,** leave one name in each setting. Such a version takes the whole list for one name and refuses every token. `/readyz` does not show that, so send a `GET /v1/me` with a token afterwards.
 
 ### The certificate authority of Valkey
 

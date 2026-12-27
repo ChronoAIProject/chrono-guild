@@ -1,8 +1,56 @@
 # Changelog
 
-Each version is a git tag, for the contract, the service and the programs together. [Versioning](spec/versioning.md) says what we promise about changes. For a breaking change to the core set or the set for people, the entry says what you must change on your side, and until which day the draft before it is served. Such a change comes in two steps, first the new form beside the old one.
+Each version is a git tag, for the contract, the service and the programs together. [Versioning](spec/versioning.md) says what stays as it is. The versions before `1.0.0` were drafts, and the part of each one says what you must change on your side.
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
+
+## 1.0.0
+
+This version is of 31 December 2026 and the first final one. Its contract is the one of draft.9 with one addition, `order` in two lists. The 115 operations, the 29 kinds of event and all fields and values are the same. From now on, a later version of v1 [only adds to it](spec/versioning.md#what-you-can-rely-on).
+
+**You can go back** to `1.0.0-draft.5`, as from draft.9. Guild stores five things more. An older version does not look at the first, which is when the list of erasures was last written, and does without the second, which is when the last outage but one ended. The third is how much was used when a person let work go on past a limit on spend. An older version drops it and counts only how often that happened, so it can hold work again that had gone far past the limit, until there is room or somebody raises the limit. The fourth is when a replica last heard nothing from NyxID. An older version drops it, and then one replica that alone does not reach NyxID can begin an outage. The fifth is when something last came with the key of an agent, and an older version does not look at it. If `GUILD_NYXID_ISSUER` or `GUILD_NYXID_AUDIENCE` has several values, [leave one in each](docs/deployment.md#the-name-of-nyxid-in-its-tokens) before you go back, because an older version takes them for one long name.
+
+**What you must change**
+
+- **If you come from draft.9.** Change the tag that you depend on, and look at the next point
+- **If your client keeps a stream open.** [Open the next one at once](spec/delivery.md#when-a-stream-ends) when one ends, also if that happens every minute, and begin with the shortest wait again after a stream that was open. Draft.9 said to wait longer each time, and then a client hears of its work late. Only a try that brought no stream makes the wait longer. For the stream of a runtime, ask first whether [another process took it](spec/delivery.md#two-processes-of-one-runtime). In Rust, the new `Reconnect` and `Error::replaced` have this rule
+- **If you come from an older draft.** Change the tag, and do what this page says for each draft in between
+- **If you stay on a draft for now.** Guild serves draft.4 to draft.9 [until 28 February 2027](spec/versioning.md#which-drafts-are-served)
+- **If you run Guild.** It needs [NyxID 0.81.0 or later](docs/deployment.md#what-must-exist-first)
+- **If you write out these types in Rust.** `WorkItemQuery` and `AskQuery` have the new field `order`
+
+**New**
+
+- **`listWorkItems` and `listAsks` can begin with the newest.** Send `order=newest`, as for `listEvents`. The [order](spec/http.md#lists) is the one in which the work items and asks were created. Without `order`, the oldest come first as before. During an update of Guild, a replica of an older version still answers `invalid_request` to it, so use it once every replica is updated
+- **`guild-runner` names a second agent of the same name.** The `id` in its settings is what Guild calls `external_id`. With another one, Guild gets a second agent, and nothing said so. Now `--check` and the log at the start [name the other one](docs/runner.md#run-it-as-yourself)
+- **`guild-runner` says why it does not reach NyxID,** for example `its name has no address` or `no connection`
+- **`guild-runner` says after how many seconds a stream was cut off.** If it is always the same number, [something in front of Guild](docs/runner.md#when-something-goes-wrong) ends long responses
+- **An agent can open a pull request.** The guide of `guild-runner` has [an example](docs/runner.md#let-an-agent-open-a-pull-request) with a small script and only the rights that it needs
+
+**What acts differently**
+
+- **An agent with a key of its own can be `offline` too.** It is when its runtime is, and [nothing came with its key](spec/coordination.md#who-may-start-an-agent) for 3 minutes. Before, it looked available, and work that it got waited without a word. An agent that listens with its key stays available. `last_seen_at` counts the key too
+- **`guild-runner` opens its next stream at once,** however short the last one was. Before, it waited up to 30 seconds after several short ones
+- **Agents of `guild-runner` hear more at the start.** Claude Code gets the list of what `arguments` allow, so it tries less that is refused. An agent that checks something hears that the faults it found are its result, so it calls `finish` and not `fail`
+- **Events are not sent again after a change of delivery.** A runtime that went from pushes to a stream could get some events a second time, although it had acknowledged them. Now only `seekConnection` [moves a position back](spec/delivery.md#streams)
+- **An outage counts once.** Offers and questions get [more time](docs/decisions/0010-database-outage.md) for the time in which nobody could work. If the database and NyxID were away one after the other, a part of it could count twice, and a person was asked later by as much
+- **One replica that alone does not reach NyxID begins no outage.** It is one only when no replica gets an answer. All of them ask before that, also those that nobody calls
+- **A stream ends when its replica alone can no longer check who reads it.** The next one comes from another replica and misses nothing. Before, such a stream stayed open and brought nothing. A client that [opens the next stream at once](spec/delivery.md#when-a-stream-ends) needs no change
+- **A sign-in on the board or of `guild-runner` belongs to one person.** It ends when NyxID says that it is over, or when NyxID sends new tokens of another person. After any other trouble, Guild and the runner try the renewal again
+- **A list with a filter for the state is fast in a workspace with a long past.** `listWorkItems` with `status` and `listAsks` with `state` read everything that was ever closed if little or nothing had that state. New indexes in MongoDB end this. Guild creates them at its first start, which took under a second for 100,000 work items on a laptop
+- **Large work trees stay fast.** To create a part, to report spend and to let the next part begin, Guild read every work item of the tree with its result. Now it reads only what it needs. In a tree with 456 of the largest results, creating a part took 0.7 seconds on a laptop, and now it takes 0.01
+- **`continue` always gives one more full allowance** when a [limit on spend](spec/coordination.md#limits) stopped the work, even if the work had gone far past the limit. For a limit on a period, this lasts one period
+- **`guild-conformance` runs at most 16 checks at a time.** So a Guild on a slow machine refuses none of them with `503`. It takes as long as before
+
+**New for those who run Guild**
+
+- **After a restore, event numbers do not repeat.** `guild erasures apply` gives every workspace [new event numbers](docs/operations.md#event-numbers-after-a-restore), above all that it ever gave out. The numbers of offers go on with them, so no receiver passes over work that is on offer. So run it after every restore, also if nobody was ever erased. A receiver goes on with the next event
+- **You can see how old the list of erasures is.** `guild_erasure_list_age_seconds` says how long ago `guild erasures export` last wrote the whole list, and the alert `GuildErasureListIsOld` comes after 26 hours. [Restore a backup](docs/operations.md#restore-a-backup) says what the list is for
+- **A replica that alone does not reach NyxID leaves its calls to the others.** Its `/readyz` answers `503` when NyxID has not answered it for 30 seconds and still answers another one. The log says when this begins and when it ends. Until then, its answers have `Connection: close`, so callers that keep a connection come to another replica. An outage of NyxID [takes no replica away](docs/operations.md#readiness)
+- **A new replica waits for NyxID while others reach it.** Until NyxID answers it, `/readyz` says `503`, so an update stops there and the old replicas go on. If no replica gets an answer, a new one takes calls after 10 to 15 seconds [and says `degraded`](docs/operations.md#readiness)
+- **The log says why NyxID does not answer.** The line `NyxID does not answer` has the new field `why`, for example `no secure connection` or `too slow`. [When someone reports a problem](docs/operations.md#when-someone-reports-a-problem) names them all
+- **The end of a replica is no fault in the log.** A commit that its end cuts off is a `WARN` now, and was an `ERROR`
+- **Your NyxID can move to another address.** `GUILD_NYXID_ISSUER` takes [every name](docs/deployment.md#the-name-of-nyxid-in-its-tokens) that this one NyxID has in its tokens, and people and agents stay who they are. `issuer` in the settings of `guild-runner` [can be a list too](docs/runner.md#if-nyxid-has-two-names)
 
 ## 1.0.0-draft.9
 
