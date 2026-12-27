@@ -8,9 +8,10 @@ use guild_contract::{
 	error::ErrorCode,
 	event::*,
 	ids::*,
+	lifecycle::{Cause, Status},
 	org::*,
 	runtime::{IssuedSecret, RotateSecret, Scope},
-	signing::{self, ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER},
+	signing::{self, GITHUB_HEADER, ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER},
 	trigger::*,
 	work::*,
 };
@@ -23,6 +24,7 @@ use crate::{
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
+	github::{self, Wish},
 	org::{forbidden, next},
 	runtimes::rotate,
 	schedule::Schedule,
@@ -30,6 +32,7 @@ use crate::{
 	switches::Offs,
 	teams::take,
 	texts::Clean,
+	vault::sha256,
 	work::{at_limit, small},
 };
 
@@ -38,11 +41,14 @@ const MOST: usize = 200;
 /// A firing that is no later than this counts as on time. The next one cannot be due before.
 const ON_TIME_MS: i64 = 300_000;
 const LONGEST_HOOK_ID: usize = 255;
+/// Issues of one trigger that nobody has begun with.
+const MOST_WAITING: u64 = 100;
 
 fn schedule_of(source: &TriggerSource, now: Moment) -> Result<Option<Schedule>, Fault> {
 	match source {
 		TriggerSource::Schedule { cron, time_zone, .. } => Schedule::parse(cron, time_zone, now).map(Some),
 		TriggerSource::Webhook => Ok(None),
+		TriggerSource::Github(source) => github::check(source).map(|()| None),
 		TriggerSource::Unknown => Err(Fault::field("/source/type", "is not a kind of trigger")),
 	}
 }
@@ -57,6 +63,11 @@ fn refused(checked: Result<(), Fault>) -> Result<bool, Fault> {
 		Err(Fault::Refused(refusal)) if refusal.code.status() < 429 => Ok(true),
 		checked => checked.map(|()| false),
 	}
+}
+
+/// How the work of a trigger for an issue is found again. `involves_id` takes it too.
+fn about(trigger: &TriggerId, number: u64) -> String {
+	format!("{trigger}/{number}")
 }
 
 /// The same work as if someone had asked for it.
@@ -171,26 +182,32 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	/// Creates the work item, with the rights that the originator has now. If they have none any more, it
-	/// disables the trigger and returns nothing.
-	async fn fire(
-		&mut self,
-		doc: &mut TriggerDoc,
-		input: Option<Value>,
-		fired_for: Timestamp,
-	) -> Result<Option<Firing>, Fault> {
-		let originator = doc.trigger.originator.clone();
+	/// The originator with the rights that they have now. If they may give no work any more, it disables the trigger
+	/// and returns nothing.
+	async fn acts_for(&mut self, doc: &mut TriggerDoc) -> Result<Option<Member>, Fault> {
 		let owner = self.workspace().workspace.owner.clone();
-		let member = match self.member(&originator).await? {
+		let member = match self.member(&doc.trigger.originator).await? {
 			Some(member) => self.here(&owner, member)?,
 			None => None,
 		};
-		let Some(member) = member.filter(|member| member.role >= Role::Member) else {
+		let member = member.filter(|member| member.role >= Role::Member);
+		if member.is_none() {
 			self.disable(doc).await?;
-			return Ok(None);
-		};
+		}
+		Ok(member)
+	}
+
+	/// Creates the work item, unless the originator may not any more. `issue` is the number of the one that it is about.
+	async fn fire(
+		&mut self,
+		doc: &mut TriggerDoc,
+		mut wanted: CreateWorkItem,
+		issue: Option<u64>,
+		fired_for: Timestamp,
+	) -> Result<Option<Firing>, Fault> {
+		let Some(member) = self.acts_for(doc).await? else { return Ok(None) };
+		let originator = member.id.clone();
 		self.actor = Actor::Trigger(doc.trigger.id.clone());
-		let mut wanted = work(doc.trigger.template.clone(), input);
 		if let Some(Assignee::Department(id)) = &wanted.assignee {
 			wanted.department_id = Some(id.clone());
 		}
@@ -206,7 +223,11 @@ impl Cx<'_> {
 			let works = wanted.assignee == Some(Assignee::Member(contact.clone()));
 			*reviewer = Party::Member(if works { originator.clone() } else { contact });
 		}
-		let item = self.create(wanted, originator, None, None, None).await?;
+		let mut item = self.create(wanted, originator, None, None, None).await?;
+		if let Some(number) = issue {
+			item.involved.extend([doc.trigger.id.to_string(), about(&doc.trigger.id, number)]);
+			self.tx.put(&item).await?;
+		}
 		let id = item.item.id.clone();
 		if gone {
 			// As if it had been given before the assignee went away. A leader or a person hears of it.
@@ -227,7 +248,7 @@ impl Cx<'_> {
 		self.actor = Actor::Trigger(id.clone());
 		let body = TriggerFired { id: id.clone(), outcome, work_item_id: work_item_id.clone(), fired_for };
 		self.emit(id.as_str(), Default::default(), EventBody::TriggerFiredEvent(body)).await?;
-		Ok(Firing { trigger_id: id.clone(), outcome, work_item_id, fired_for })
+		Ok(Firing { trigger_id: id.clone(), outcome, work_item_id, fired_for, reason: None })
 	}
 
 	/// The stop is over. Each schedule whose time came meanwhile is due now, and its `missed` decides.
@@ -277,7 +298,8 @@ impl Cx<'_> {
 			self.fired(&id, FiringOutcome::SkippedOverlap, Some(open.item.id.clone()), latest).await?;
 			return self.tx.put(&doc).await;
 		}
-		if self.fire(&mut doc, None, latest).await?.is_some() {
+		let wanted = work(doc.trigger.template.clone(), None);
+		if self.fire(&mut doc, wanted, None, latest).await?.is_some() {
 			self.tx.put(&doc).await?;
 		}
 		Ok(())
@@ -337,7 +359,7 @@ pub async fn create_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		held_fire: None,
 	};
 	let mut signing_secret = None;
-	if trigger.source == TriggerSource::Webhook {
+	if is_hook(&trigger.source) {
 		let secret = cx.app.new_signing_secret();
 		doc.secrets
 			.push(SealedSecret { sealed: cx.app.keys.seal::<TriggerDoc>(&doc.key(), &secret)?, expires_ms: None });
@@ -422,8 +444,8 @@ pub async fn delete_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn rotate_trigger_secret(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (_, mut doc) = cx.own_trigger().await?;
 	let wanted: RotateSecret = cx.body()?;
-	if doc.trigger.source != TriggerSource::Webhook {
-		return Err(refuse(ErrorCode::InvalidState, "Only a webhook has a secret."));
+	if !is_hook(&doc.trigger.source) {
+		return Err(refuse(ErrorCode::InvalidState, "Only `webhook` and `github` have a secret."));
 	}
 	let record = doc.key();
 	let issued = rotate::<TriggerDoc>(cx, &record, &mut doc.secrets, wanted.overlap_seconds)?;
@@ -432,43 +454,186 @@ pub async fn rotate_trigger_secret(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 pub async fn receive_hook(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let refused = || refuse(ErrorCode::SignatureInvalid, "The signature or timestamp did not verify.");
 	let id: TriggerId = cx.path_id("trigger_id")?;
 	let found: Vec<TriggerDoc> = cx.tx.find(Query::default().is("hook", id.as_str())).await?;
-	let mut doc = found.into_iter().next().ok_or_else(not_found)?;
-	let header = |name: &str| cx.header(name).ok_or_else(refused);
-	let (message, sent, signatures) = (header(ID_HEADER)?, header(TIMESTAMP_HEADER)?, header(SIGNATURE_HEADER)?);
-	if message.is_empty() || message.len() > LONGEST_HOOK_ID {
-		return Err(Fault::field(ID_HEADER, "is 1 to 255 characters"));
+	let doc = found.into_iter().next().ok_or_else(not_found)?;
+	match doc.trigger.source.clone() {
+		TriggerSource::Github(source) => cx.receive_issue(doc, &source).await,
+		_ => cx.receive_message(doc).await,
 	}
-	let mut secrets = vec![];
-	for secret in doc.secrets.iter().filter(|secret| secret.expires_ms.is_none_or(|at| at > cx.now_ms())) {
-		secrets.push(cx.app.secret::<TriggerDoc>(&doc.key(), &secret.sealed).await?);
+}
+
+fn unsigned() -> Fault {
+	refuse(ErrorCode::SignatureInvalid, "The signature or timestamp did not verify.")
+}
+
+impl Cx<'_> {
+	async fn receive_message(&mut self, mut doc: TriggerDoc) -> Result<Reply, Fault> {
+		let header = |name: &str| self.header(name).ok_or_else(unsigned);
+		let (message, sent, signatures) = (header(ID_HEADER)?, header(TIMESTAMP_HEADER)?, header(SIGNATURE_HEADER)?);
+		if message.is_empty() || message.len() > LONGEST_HOOK_ID {
+			return Err(Fault::field(ID_HEADER, "is 1 to 255 characters"));
+		}
+		let mut secrets = vec![];
+		for secret in doc.secrets_at(self.now_ms()) {
+			secrets.push(self.app.secret::<TriggerDoc>(&doc.key(), secret).await?);
+		}
+		let (body, now) = (&self.call().body, self.now.as_second());
+		signing::verify(&secrets, message, sent, signatures, body, now).map_err(|_| unsigned())?;
+		self.count_message(&doc).await?;
+		let key = FiringDoc::key_of(&doc.workspace_id, &doc.trigger.id, message);
+		if let Some(first) = self.tx.get::<FiringDoc>(&key).await? {
+			return Reply::json(200, &first.firing);
+		}
+		self.enter_for(&doc).await?;
+		self.may_go_on()?;
+		let HookPayload(input) = self.body()?;
+		small("input", Some(&input))?;
+		let wanted = work(doc.trigger.template.clone(), Some(input));
+		let Some(firing) = self.fire(&mut doc, wanted, None, self.time()).await? else { return self.disabled() };
+		self.tx.put(&doc).await?;
+		self.tx.put(&FiringDoc { key, firing: firing.clone(), received_ms: self.now_ms() }).await?;
+		Reply::json(200, &firing)
 	}
-	signing::verify(&secrets, message, sent, signatures, &cx.call().body, cx.now.as_second()).map_err(|_| refused())?;
-	// Only a sender with the secret uses up the limit, and a transaction that runs again counts once.
-	if !cx.call().counted.swap(true, Ordering::Relaxed) {
-		cx.app.count_message(id.as_str()).await?;
+
+	/// GitHub signs the body and nothing else. So the body is also what tells a repeat, and not the id beside it.
+	async fn receive_issue(&mut self, mut doc: TriggerDoc, source: &GithubIssues) -> Result<Reply, Fault> {
+		let signature = self.header(GITHUB_HEADER).ok_or_else(unsigned)?;
+		let mut secrets = vec![];
+		for secret in doc.secrets_at(self.now_ms()) {
+			secrets.push(self.app.secret_text::<TriggerDoc>(&doc.key(), secret).await?);
+		}
+		let call = self.call();
+		if !signing::is_from_github(&secrets, signature, &call.body) {
+			return Err(unsigned());
+		}
+		let key = FiringDoc::key_of(&doc.workspace_id, &doc.trigger.id, &sha256(&[&call.body]));
+		let first = self.tx.get::<FiringDoc>(&key).await?.map(|first| first.firing);
+		let firing = match first {
+			Some(first) => first,
+			None => {
+				self.enter_for(&doc).await?;
+				let event = self.header("x-github-event").unwrap_or_default();
+				let wish = match github::read(source, event, &call.body, self.now_ms())? {
+					Ok(wish) => self.grant(&mut doc, wish).await?,
+					Err(reason) => Granted::Nothing(reason),
+				};
+				match wish {
+					Granted::Disabled => return self.disabled(),
+					Granted::Nothing(reason) => Firing {
+						trigger_id: doc.trigger.id.clone(),
+						outcome: FiringOutcome::LeftOut,
+						work_item_id: None,
+						fired_for: self.time(),
+						reason: Some(reason),
+					},
+					Granted::Firing(firing) => {
+						self.tx.put(&FiringDoc { key, firing: firing.clone(), received_ms: self.now_ms() }).await?;
+						firing
+					}
+				}
+			}
+		};
+		Reply::json(200, &firing)
 	}
-	let key = FiringDoc::key_of(&doc.workspace_id, &id, message);
-	if let Some(first) = cx.tx.get::<FiringDoc>(&key).await? {
-		return Reply::json(200, &first.firing);
+
+	/// What becomes of an issue. It has at most one work item of this trigger that is not closed, whatever comes and in
+	/// whatever order. The workspace takes one change after the other, so two messages never both create one.
+	async fn grant(&mut self, doc: &mut TriggerDoc, wish: Wish) -> Result<Granted, Fault> {
+		self.count_message(doc).await?;
+		self.may_go_on()?;
+		let (repository, number) = match &wish {
+			Wish::Work { issue, .. } => (&issue.repository, issue.number),
+			Wish::Closed { repository, number } => (repository, *number),
+		};
+		let id = doc.trigger.id.clone();
+		let open = Query::default().is("workspace", self.workspace_id().as_str()).is("open", 1);
+		let open: Vec<ItemDoc> = self.tx.find(open.is("involved", about(&id, number))).await?;
+		// The trigger can have been for another repository before.
+		let of = |item: &ItemDoc| Some(item.item.input.as_ref()?.get("repository")?.as_str()?.to_owned());
+		let open = open.into_iter().find(|item| of(item).is_some_and(|name| name.eq_ignore_ascii_case(repository)));
+		let now = self.time();
+		let fired = match (wish, open) {
+			(Wish::Work { issue, asked: true, .. }, Some(mut item)) if item.item.status == Status::Backlog => {
+				if self.acts_for(doc).await?.is_none() {
+					return Ok(Granted::Disabled);
+				}
+				self.actor = Actor::Trigger(id.clone());
+				// Its author can have changed it since. The person who asks for it now has seen it as it is now.
+				let input = Some(serde_json::to_value(&issue).map_err(Fault::internal)?);
+				if item.item.input != input {
+					item.item.input = input;
+					self.edited(&mut item, &["input"]).await?;
+				}
+				self.go(&mut item, Cause::Start, None).await?;
+				doc.trigger.last_fired_at = Some(now);
+				self.tx.put(doc).await?;
+				self.fired(&id, FiringOutcome::Started, Some(item.item.id.clone()), now).await?
+			}
+			(Wish::Work { .. }, Some(item)) => Firing {
+				trigger_id: id,
+				outcome: FiringOutcome::AlreadyOpen,
+				work_item_id: Some(item.item.id.clone()),
+				fired_for: now,
+				reason: None,
+			},
+			(Wish::Work { issue, starts, .. }, None) => {
+				let waiting = Query::default().is("involved", id.as_str()).is("status", word(Status::Backlog));
+				if !starts && self.tx.count::<ItemDoc>(waiting).await? >= MOST_WAITING {
+					return Ok(Granted::Nothing(LeftOut::TooMany));
+				}
+				let input = serde_json::to_value(&issue).map_err(Fault::internal)?;
+				small("input", Some(&input))?;
+				let mut wanted = work(doc.trigger.template.clone(), Some(input));
+				wanted.title = github::title(&wanted.title, number);
+				wanted.resources.push(github::link(&issue));
+				wanted.start = starts;
+				let Some(firing) = self.fire(doc, wanted, Some(number), now).await? else {
+					return Ok(Granted::Disabled);
+				};
+				self.tx.put(doc).await?;
+				firing
+			}
+			(Wish::Closed { .. }, Some(item)) if item.item.status == Status::Backlog && item.item.fence.is_none() => {
+				self.actor = Actor::Trigger(id.clone());
+				let item_id = item.item.id.clone();
+				self.close(item, Cause::Cancel, Some("The issue was closed at GitHub.".into())).await?;
+				self.fired(&id, FiringOutcome::Withdrawn, Some(item_id), now).await?
+			}
+			(Wish::Closed { .. }, _) => return Ok(Granted::Nothing(LeftOut::Event)),
+		};
+		Ok(Granted::Firing(fired))
 	}
-	cx.load_workspace(doc.workspace_id.as_str()).await?;
-	if !doc.trigger.enabled || cx.open_workspace().is_err() {
-		return Err(not_found());
+
+	/// Only a sender with the secret uses up the limit, and a transaction that runs again counts once.
+	async fn count_message(&self, doc: &TriggerDoc) -> Result<(), Fault> {
+		if !self.call().counted.swap(true, Ordering::Relaxed) {
+			self.app.count_message(doc.trigger.id.as_str()).await?;
+		}
+		Ok(())
 	}
-	cx.may_go_on()?;
-	let HookPayload(input) = cx.body()?;
-	small("input", Some(&input))?;
-	let Some(firing) = cx.fire(&mut doc, Some(input), cx.time()).await? else {
-		// It is disabled now, and that must be stored.
+
+	/// Whoever sends to a trigger that is off learns only that it is not there.
+	async fn enter_for(&mut self, doc: &TriggerDoc) -> Result<(), Fault> {
+		self.load_workspace(doc.workspace_id.as_str()).await?;
+		if !doc.trigger.enabled || self.open_workspace().is_err() {
+			return Err(not_found());
+		}
+		Ok(())
+	}
+
+	/// The trigger has just been disabled, and that must be stored.
+	fn disabled(&self) -> Result<Reply, Fault> {
 		let Fault::Refused(refusal) = not_found() else { return Err(not_found()) };
-		return Reply::json(404, &refusal.problem(&cx.call().request_id));
-	};
-	cx.tx.put(&doc).await?;
-	cx.tx.put(&FiringDoc { key, firing: firing.clone(), received_ms: cx.now_ms() }).await?;
-	Reply::json(200, &firing)
+		Reply::json(404, &refusal.problem(&self.call().request_id))
+	}
+}
+
+enum Granted {
+	Firing(Firing),
+	Nothing(LeftOut),
+	/// The originator may give no work any more.
+	Disabled,
 }
 
 /// Fires a schedule that is due.

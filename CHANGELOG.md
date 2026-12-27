@@ -8,18 +8,20 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 This version is not out yet. It adds to v1 and takes nothing away. The operations and the kinds of event are the same.
 
-**You can go back** to `1.0.0`. An older version refuses an `external_id` for a workspace, a runtime or a department, and drops it from each one that it changes. After you are on this version again, a product no longer finds these by their id and can make a second one, so do not stay on the older version while products set something up. It also drops the `pass_note` of an ask that it changes.
+**You can go back** to `1.0.0`. An older version refuses an `external_id` for a workspace, a runtime or a department, and drops it from each one that it changes. After you are on this version again, a product no longer finds these by their id and can make a second one, so do not stay on the older version while products set something up. It also drops the `pass_note` of an ask that it changes. It does not know a trigger for issues at GitHub. GitHub's messages get an error from it, so send them again afterwards. If it changes such a trigger, the trigger loses its source and you have to create it again.
 
 **What you must change**
 
 - **Nothing,** if you use the API
-- **If you write out these types in Rust.** `CreateWorkspace`, `CreateRuntime`, `CreateDepartment` and `UpdateRuntime` have the new field `external_id`, and `PassAsk` has the new field `note`. `Client::list_runtimes` and `Client::list_departments` take an `ExternalIdQuery`
+- **If you write out these types in Rust.** `CreateWorkspace`, `CreateRuntime`, `CreateDepartment` and `UpdateRuntime` have the new field `external_id`, and `PassAsk` has the new field `note`. `Firing` has the new field `reason`. `TriggerSource` has the new value `Github`, so a `match` that names every value needs one more arm. `Client::list_runtimes` and `Client::list_departments` take an `ExternalIdQuery`
 
 **New**
 
 - **A product finds the workspace, the runtime and the department that it made.** Give each an `external_id` when you create it. A second one with the same id is refused with `already_exists`, and [the lists find it again](spec/http.md#find-what-you-made). Before, a product had to read whole lists after an answer that did not arrive. During an update of Guild, a replica of an older version still answers `invalid_request` to it, so use it once every replica is updated
 - **A work item that waits names the run that paused.** `paused_run_id` is what `resumeWorkItem` takes as `run_id`, so a product that did not keep it can still [end the pause](spec/workers.md#wait). It is there for each pause, also for one from before the update, and not while the work item waits for a decision
 - **An agent says why it passes a question on.** `passAsk` takes a `note`, one line of up to 500 characters, and the ask shows it as [`pass_note`](spec/workers.md#when-an-agent-cannot-answer). Before, the person who got the question read only a word such as `needs_person`. The agents of `guild-runner` always write one. With an older Guild, the runner passes the question on without it
+- **Issues at GitHub become work at once.** A trigger can have the source [`github`](spec/coordination.md#issues-at-github). GitHub tells it of new, reopened and labeled issues, and Guild checks GitHub's own signature, so nothing has to stand in between. Each issue has at most one open work item. The issue of a stranger waits in the backlog until a person puts a label on it or starts it. [The guide](docs/github-issues.md) says where to click. During an update of Guild, a replica of an older version refuses such a trigger, so create it once every replica is updated
+- **An agent of `guild-runner` can look for work while it works.** Its tool `list_work` was only there for questions to the coordinator. With `about`, it finds the work of an agent, a person, a trigger or [an issue](docs/github-issues.md#when-a-message-does-not-arrive)
 
 ## 1.0.0
 

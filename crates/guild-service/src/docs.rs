@@ -224,8 +224,20 @@ pub struct TriggerDoc {
 	pub also_off: Vec<SwitchedOff>,
 }
 
+impl TriggerDoc {
+	/// The sealed ones that count then.
+	pub fn secrets_at(&self, now_ms: i64) -> impl Iterator<Item = &str> {
+		self.secrets.iter().filter(move |secret| secret.expires_ms.is_none_or(|at| at > now_ms)).map(|s| &*s.sealed)
+	}
+}
+
+/// Whether others send to it, and so have a secret.
+pub fn is_hook(source: &TriggerSource) -> bool {
+	matches!(source, TriggerSource::Webhook | TriggerSource::Github(_))
+}
+
 /// How long the id of a message to a webhook is remembered.
-const FIRING_MS: i64 = 7 * 24 * 3_600_000;
+pub const FIRING_MS: i64 = 7 * 24 * 3_600_000;
 
 /// Every transaction that adds something of which an owner may have only so many writes this. So two of
 /// them never both succeed on the same old count. It names nobody and ends soon after.
@@ -251,7 +263,7 @@ pub struct FiringDoc {
 }
 
 impl FiringDoc {
-	/// The sender chooses the id, so it is stored only as a digest.
+	/// The sender chooses the id, so it is stored only as a digest. A message of GitHub has the digest of its body.
 	pub fn key_of(workspace: &WorkspaceId, trigger: &TriggerId, message: &str) -> String {
 		within(workspace, format_args!("{trigger}/{}", sha256(&[message.as_bytes()])))
 	}
@@ -1115,7 +1127,7 @@ docs! {
 	TriggerDoc "triggers" together, |d| within(&d.workspace_id, &d.trigger.id), [
 		"workspace" => [d.workspace_id.as_str()],
 		"originator" => [d.trigger.originator.as_str()],
-		"hook" => (d.trigger.source == TriggerSource::Webhook).then(|| d.trigger.id.as_str()),
+		"hook" => is_hook(&d.trigger.source).then(|| d.trigger.id.as_str()),
 		"fire" => d.trigger.next_fire_at.map(|at| at.0.as_millisecond()),
 		"sealed" => used_keys(&d.secrets),
 		"shard" => [shard(&d.workspace_id)]

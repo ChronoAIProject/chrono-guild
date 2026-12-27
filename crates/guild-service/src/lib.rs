@@ -18,6 +18,7 @@ mod events;
 mod fault;
 mod feeds;
 mod gate;
+mod github;
 pub mod http;
 mod identity;
 mod inbox;

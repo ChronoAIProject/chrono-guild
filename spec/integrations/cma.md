@@ -132,7 +132,7 @@ The gateway accepts signed CloudEvents and could start an agent. It does not fit
 - Every target needs its own channel and agent key.
 - It cannot claim, send heartbeats or stop a turn. CMA would still need steps 4 to 6.
 
-It remains a good way to turn chat messages and GitHub events into Guild webhooks.
+It remains a good way to turn chat messages into Guild webhooks, and events of GitHub other than [issues](../coordination.md#issues-at-github).
 
 ## What CMA decides
 

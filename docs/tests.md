@@ -59,6 +59,10 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Claim that names no agent | A program is refused, also with the identity of a person |
 | Change to a project | Only admins, its lead and the person who created it can make one. An agent that leads it changes the description only. Each is on record |
 | Deleted trigger | It fires no more, its webhook is unknown, and its work stays. A workspace that had 200 can add one |
+| Issue at GitHub, told of eight times at once * | One work item, through both replicas. Each repeat gets the first answer, also 3 days later. After 7 days it is too old |
+| Issue of a stranger | It waits in the backlog, and nobody is asked. It starts once another person puts the label on it, and not for a label from its author or a program. The hundred and first is left out |
+| Issue that is closed at GitHub | Its work item is canceled if nobody ever had it. Otherwise the work goes on |
+| Message with another signature, or about something else | It is refused, or left out with the reason. Guild keeps nothing of it, and no log has its text |
 | Several changes to one work item at once | One with the newest revision wins, through both replicas, and each field is on record |
 | Agent that raises a limit it was given | Refused. Only a signed-in person raises or removes a limit |
 | Blockers in a loop, also through a parent and its children, and two halves at once * | Refused |

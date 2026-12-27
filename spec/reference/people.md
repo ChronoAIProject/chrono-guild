@@ -33,7 +33,7 @@ What a product needs that shows Guild to people, beyond the [core set](core.md).
 | `listComments` | List comments, oldest first | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `createComment` | Add a comment | An agent may comment on work that it holds, that its department received while it leads it, or that has an ask for it. Workspace members and above, and connected runtimes for an agent or for themselves. |
 | `listTriggers` | List triggers | Workspace viewers and above. A connected runtime sees what its scopes allow. |
-| `createTrigger` | Create a schedule or webhook | The caller becomes the originator of every work item it creates. Workspace members and above. Must be signed in as a person. |
+| `createTrigger` | Create a schedule, a webhook or a source of issues at GitHub | The caller becomes the originator of every work item it creates. Workspace members and above. Must be signed in as a person. |
 | `getTrigger` | Read a trigger | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `updateTrigger` | Change, enable or disable a trigger | Only the originator or an admin may call this. Whoever switched it off has to switch it on again: the originator, or an admin. The other one gets `forbidden`. If both did it, both have to, and until then the answer is `200` with `enabled` still false. Workspace members and above. Must be signed in as a person. |
 | `deleteTrigger` | Delete a trigger | Only the originator or an admin may call this. It cannot be undone. The work items that it created stay. The answer is also `204` if there is no such trigger, so you can send it again. It also works while the workspace is stopped. Workspace members and above. Must be signed in as a person. |

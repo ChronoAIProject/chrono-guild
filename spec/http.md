@@ -54,7 +54,7 @@ The answer to a repeat differs from the first one in three cases.
 - A very large briefing is not stored. A repeated claim reads it again, so newer comments can be in it
 - `createInvitation` returns the same invitation with a new token, because Guild keeps no token. The link from the first answer then no longer works
 
-Operations without the header are safe. The request names the end state, or carries its own identity, such as log entry numbers or a `webhook-id`.
+Operations without the header are safe. The request names the end state, or carries its own identity, such as log entry numbers, a `webhook-id`, or the body of a message from GitHub.
 
 `createRuntime`, `createTrigger` and the two rotate operations return a secret. So does `updateRuntime` when it starts `push` delivery. A repeat with the same key returns it again, also after a later rotation replaced it. Nothing else ever shows it.
 
@@ -143,7 +143,7 @@ Over a limit you get `429 rate_limited`. `limit` names the limit, and `Retry-Aft
 | `requests_per_workspace` | Requests of one caller in one workspace |
 | `requests_per_caller` | Requests of one person over all workspaces, together with their agent keys. A product's service account has a higher limit of its own. `confirmStream` is counted alone |
 | `requests_per_deployment` | Requests of everyone together, without the reports about a run, `streamRuntimeEvents`, `acknowledgeEvents` and `confirmStream` |
-| `requests_per_trigger` | Messages to one webhook. 60 a minute, and 60 at once |
+| `requests_per_trigger` | Messages to one webhook. 60 a minute, and 60 at once. Of GitHub's messages, only those count that can be work |
 | `open_streams` | Open streams of one person, together with their agent keys. 100 on each replica. Each agent key of a product's service account has 100 of its own |
 
 The deployment sets the first three. [Limits](../docs/deployment.md#limits) has the defaults. All replicas share one count. While the shared count is unavailable, limits stay in force and are less exact. If all replicas lost it, the limit is lower. If only some did, a caller who reaches both kinds can get more, but never more than twice the limit. A single slow answer of the shared count has the same effect for that request.

@@ -252,6 +252,22 @@ fn answer() -> Value {
 	tool("answer", "Answer the question.", json!({ "text": text("The answer") }), &["text"])
 }
 
+fn list_work() -> Value {
+	tool(
+		"list_work",
+		"List the work items of the workspace with their status, the oldest first. If you may not read the whole workspace, it lists only work that you have or had a part in.",
+		json!({
+			"status": {
+				"enum": ["backlog", "queued", "working", "waiting", "in_review", "completed", "failed", "canceled"],
+				"description": "Leave it out for all",
+			},
+			"about": text("Only the work of an agent, a person or a trigger: an id that begins with `agt_`, `mem_` or `trg_`. If the trigger is for the issues of a repository, `trg_…/7` finds the work of issue 7. Leave it out for all"),
+			"next": text("`next` of the last call, if there was one"),
+		}),
+		&[],
+	)
+}
+
 fn offered(task: &Task) -> Vec<Value> {
 	let who = "An id that begins with `agt_`, `mem_` or `dep_`. `directory` lists them";
 	let mut tools = vec![
@@ -265,6 +281,7 @@ fn offered(task: &Task) -> Vec<Value> {
 	];
 	match task {
 		Task::Work(_) => tools.extend([
+			list_work(),
 			tool(
 				"finish",
 				"Say that the acceptance criteria are met. If you had to check something, the faults that you found are your result, so use this and not `fail`.",
@@ -366,18 +383,7 @@ fn offered(task: &Task) -> Vec<Value> {
 				json!({ "next": text("`next_cursor` of the last call, if there was one") }),
 				&[],
 			),
-			tool(
-				"list_work",
-				"List the work items of the workspace with their status.",
-				json!({
-					"status": {
-						"enum": ["backlog", "queued", "working", "waiting", "in_review", "completed", "failed", "canceled"],
-						"description": "Leave it out for all",
-					},
-					"next": text("`next` of the last call, if there was one"),
-				}),
-				&[],
-			),
+			list_work(),
 		]),
 		Task::Answer(AskKind::Review) => tools.push(tool(
 			"review",
@@ -443,6 +449,7 @@ struct Fields {
 	feedback: Option<String>,
 	why: Option<PassReason>,
 	status: Option<Status>,
+	about: Option<String>,
 	next: Option<String>,
 }
 
@@ -689,7 +696,13 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			))
 		}
 		"list_work" => {
-			let query = &WorkItemQuery { status: f.status, cursor: f.next, limit: Some(50), ..Default::default() };
+			let query = &WorkItemQuery {
+				status: f.status,
+				involves_id: f.about,
+				cursor: f.next,
+				limit: Some(50),
+				..Default::default()
+			};
 			let found = guild
 				.settle(patience, |c: Client| async move { desk.client(c).list_work_items(id, query).await })
 				.await?;

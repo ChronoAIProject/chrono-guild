@@ -149,8 +149,12 @@ impl App {
 	}
 
 	pub async fn secret<D: Sealed>(&self, record: &str, sealed: &str) -> Result<Secret, Fault> {
-		let text = Zeroizing::new(self.keys.open::<D>(&self.store, record, sealed).await?);
-		Secret::parse(&text).map_err(Fault::internal)
+		Secret::parse(&self.secret_text::<D>(record, sealed).await?).map_err(Fault::internal)
+	}
+
+	/// As the other side got it.
+	pub async fn secret_text<D: Sealed>(&self, record: &str, sealed: &str) -> Result<Zeroizing<String>, Fault> {
+		Ok(Zeroizing::new(self.keys.open::<D>(&self.store, record, sealed).await?))
 	}
 }
 
