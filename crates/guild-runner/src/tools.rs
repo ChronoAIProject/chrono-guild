@@ -696,11 +696,12 @@ async fn directory(guild: &Guild, desk: &Desk) -> Result<Value, Failure> {
 	let (id, query) = (&desk.workspace, &PageQuery { limit: Some(100), cursor: None });
 	let patience = Duration::from_secs(60);
 	let all = &AgentQuery { limit: Some(100), ..Default::default() };
+	let every = &ExternalIdQuery { limit: Some(100), ..Default::default() };
 	let agents = guild.settle(patience, |c: Client| async move { desk.client(c).list_agents(id, all).await }).await?;
 	let members =
 		guild.settle(patience, |c: Client| async move { desk.client(c).list_members(id, query).await }).await?;
 	let departments =
-		guild.settle(patience, |c: Client| async move { desk.client(c).list_departments(id, query).await }).await?;
+		guild.settle(patience, |c: Client| async move { desk.client(c).list_departments(id, every).await }).await?;
 	let more = [&agents.next_cursor, &members.next_cursor, &departments.next_cursor].iter().any(|next| next.is_some());
 	let agents: Vec<_> = agents
 		.items

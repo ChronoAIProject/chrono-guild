@@ -47,6 +47,10 @@ pub enum RuntimeVisibility {
 pub struct Runtime {
 	pub id: RuntimeId,
 	pub revision: Revision,
+	/// The lasting id that a product of its owner gave it. Unique among the runtimes of the owner, archived ones
+	/// too, and it never changes. Absent if it has none, and for a caller who is neither the owner nor `principal`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub external_id: Option<String>,
 	pub name: String,
 	/// The NyxID subject that created it and may change it. Can be absent for a caller who is neither this nor
 	/// `principal`.
@@ -77,6 +81,10 @@ pub struct CreateRuntime {
 	#[schemars(extend("default" = "private"))]
 	pub visibility: Option<RuntimeVisibility>,
 	pub delivery: Delivery,
+	/// Your own lasting id for it. `listRuntimes` finds it by this, and a second one with the same id is refused.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 200))]
+	pub external_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -96,6 +104,10 @@ pub struct UpdateRuntime {
 	pub delivery: Option<Delivery>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub state: Option<Lifecycle>,
+	/// Only for a runtime that has none yet.
+	#[schemars(length(min = 1, max = 200))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub external_id: Option<String>,
 }
 
 /// A signing secret. Only the request that created it can read it, by repeating the same

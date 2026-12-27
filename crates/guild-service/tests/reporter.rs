@@ -327,6 +327,7 @@ async fn whoever_owned_the_agent_at_the_claim_pays_also_after_it_got_another_own
 		principal: Some("svc".into()),
 		visibility: Some(RuntimeVisibility::Public),
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	desk.office.runtime_id = alice.create_runtime(&product, &random()).await?.runtime.id;
 	desk.name(Some("costs")).await?;

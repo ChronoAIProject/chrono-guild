@@ -150,6 +150,7 @@ A key that is tied to no agent in the workspace is refused. It never counts as i
 The [set for people](../spec/reference/people.md) and the [core set](../spec/reference/core.md) are where to begin. Use any other operation that helps you, because v1 makes [the same promise](../spec/versioning.md#what-you-can-rely-on) for all of them.
 
 - **Find your own work.** Put a label such as `example.com/campaign-7` on it and call `listWorkItems` with `label`. A label works on work from schedules and webhooks too. It must match exactly, and it combines with the other filters. With `order=newest`, the work that was created last comes first. `extensions` cannot be searched
+- **Find your own workspace or department.** Give it an [`external_id`](../spec/http.md#find-what-you-made) when you create it. A second one with the same id is refused, so a setup that was cut off can begin again
 - **Show how much room is left.** `getPeriodUse` says how much of each limit on runs and spend is used, and when there is room again. Only owners and admins see how much was spent
 - **Show what was used.** `getUsage` adds up runs, tokens and spend by department, root or agent, for up to 92 days. Show an absent `spend_micros` as "not visible to you" and never as 0. If `runs_of_unknown_cost` is above 0, say that the cost is incomplete. [Coordination](../spec/coordination.md#what-was-used) says what counts
 

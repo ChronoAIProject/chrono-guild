@@ -27,6 +27,7 @@ fn home(owner: Owner, prefix: &str) -> CreateWorkspace {
 		key_prefix: prefix.into(),
 		spend_unit: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	}
 }

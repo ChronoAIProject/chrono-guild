@@ -44,6 +44,7 @@ fn team(name: &str, members: Vec<Party>) -> CreateDepartment {
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	}
 }
@@ -183,7 +184,7 @@ async fn admins_run_departments_and_members_run_projects() -> Outcome {
 	assert_eq!((research.max_concurrent_runs, research.state), (10, Lifecycle::Active));
 	assert_eq!(bob.get_department(id, &research.id).await?, research);
 	assert_eq!(
-		office.worker(0).list_departments(id, &PageQuery::default()).await?.items,
+		office.worker(0).list_departments(id, &Default::default()).await?.items,
 		std::slice::from_ref(&research)
 	);
 
@@ -406,6 +407,7 @@ async fn a_department_offers_work_only_to_those_who_may_do_it() -> Outcome {
 		principal: Some("svc".into()),
 		visibility: None,
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let runtime = bob.create_runtime(&wanted, &random()).await?.runtime;
 	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);

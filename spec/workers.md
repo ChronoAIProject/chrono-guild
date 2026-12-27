@@ -14,7 +14,7 @@ A core-only agent needs no Guild tools. When it finishes, its product submits th
 
 ## Connect
 
-1. Create a runtime with `createRuntime`. Choose `push` if you have a public HTTPS address. Choose `stream` if you do not. For `push`, store the signing secret.
+1. Create a runtime with `createRuntime`. Choose `push` if you have a public HTTPS address. Choose `stream` if you do not. For `push`, store the signing secret. With an [`external_id`](http.md#find-what-you-made), your next start finds the runtime again and never makes a second one.
 2. Set `principal` to the NyxID subject your software signs in as. For a service, use its service account.
 3. A workspace admin connects the runtime with `putConnection` and chooses its scopes.
 4. Call `listRuntimeConnections` to see which workspaces connect you and with which scopes. `connection.updated` tells you about later changes.

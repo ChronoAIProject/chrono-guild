@@ -447,8 +447,11 @@ pub(crate) use take;
 
 pub async fn list_departments(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.look_around().await?;
-	let query: PageQuery = cx.query()?;
-	let all = Query::default().is("workspace", cx.workspace_id().as_str());
+	let query: ExternalIdQuery = cx.query()?;
+	let all = match &query.external_id {
+		Some(id) => Query::default().is("external", external_key(cx.workspace_id(), id)),
+		None => Query::default().is("workspace", cx.workspace_id().as_str()),
+	};
 	cx.page(all, query.limit, query.cursor, |doc: DepartmentDoc| Some(doc.department)).await
 }
 
@@ -464,11 +467,13 @@ pub async fn create_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Clean::default().name("/name", &wanted.name)?;
 	cx.open_workspace()?;
 	cx.free_name::<DepartmentDoc>(&wanted.name, "department").await?;
+	cx.free_external_id::<DepartmentDoc>(cx.workspace_id(), wanted.external_id.as_deref(), "department here").await?;
 	let members = cx.crew(Some(&wanted.leader), wanted.members, None).await?;
 	cx.room_here::<DepartmentDoc>(StopReason::DepartmentsPerWorkspace).await?;
 	let department = Department {
 		id: cx.id(),
 		revision: Revision(1),
+		external_id: wanted.external_id,
 		name: wanted.name,
 		description: wanted.description,
 		instructions: wanted.instructions,

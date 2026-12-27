@@ -548,6 +548,20 @@ pub struct PageQuery {
 	pub cursor: Option<String>,
 }
 
+/// For a list of things that a product can name by an `external_id` of its own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExternalIdQuery {
+	/// Only the one with this `external_id`. The list is empty if there is none.
+	#[schemars(length(min = 1, max = 200))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub external_id: Option<String>,
+	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
+	pub limit: Option<u32>,
+	#[schemars(length(max = 512))]
+	pub cursor: Option<String>,
+}
+
 /// Why an agent or a trigger is switched off, and so who can switch it on again. There can be more than one reason,
 /// and then this is the one to take back first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

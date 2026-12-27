@@ -246,6 +246,7 @@ async fn an_open_stream_follows_every_change_of_rights() -> Outcome {
 		key_prefix: format!("S{}", &random().to_uppercase()[..8]),
 		spend_unit: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let second = office.person.create_workspace(&wanted, &random()).await?;
@@ -531,6 +532,7 @@ async fn an_event_does_not_wait_for_the_signals_of_others() -> Outcome {
 			key_prefix: "OTHER".into(),
 			spend_unit: None,
 			limits: WorkspaceLimits::default(),
+			external_id: None,
 			extensions: Default::default(),
 		};
 		person.create_workspace(&wanted, &random()).await.map(|made| (person, made.id))
@@ -896,6 +898,7 @@ async fn a_confirmation_counts_for_its_own_stream_and_writes_once_a_minute() -> 
 		principal: Some("svc".into()),
 		visibility: None,
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let other = office.person.create_runtime(&wanted, &random()).await?.runtime.id;
 	let name = new.stream_id().unwrap();

@@ -4,6 +4,21 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
+## 1.1.0
+
+This version is not out yet. It adds to v1 and takes nothing away. The operations and the kinds of event are the same.
+
+**You can go back** to `1.0.0`. An older version refuses an `external_id` for a workspace, a runtime or a department, and drops it from each one that it changes. After you are on this version again, a product no longer finds these by their id and can make a second one, so do not stay on the older version while products set something up.
+
+**What you must change**
+
+- **Nothing,** if you use the API
+- **If you write out these types in Rust.** `CreateWorkspace`, `CreateRuntime`, `CreateDepartment` and `UpdateRuntime` have the new field `external_id`. `Client::list_runtimes` and `Client::list_departments` take an `ExternalIdQuery`
+
+**New**
+
+- **A product finds the workspace, the runtime and the department that it made.** Give each an `external_id` when you create it. A second one with the same id is refused with `already_exists`, and [the lists find it again](spec/http.md#find-what-you-made). Before, a product had to read whole lists after an answer that did not arrive. During an update of Guild, a replica of an older version still answers `invalid_request` to it, so use it once every replica is updated
+
 ## 1.0.0
 
 This version is of 31 December 2026 and the first final one. Its contract is the one of draft.9 with one addition, `order` in two lists. The 115 operations, the 29 kinds of event and all fields and values are the same. From now on, a later version of v1 [only adds to it](spec/versioning.md#what-you-can-rely-on).

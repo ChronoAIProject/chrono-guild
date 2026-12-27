@@ -34,6 +34,7 @@ impl Shared {
 			principal: Some("svc".into()),
 			visibility: Some(RuntimeVisibility::Public),
 			delivery: Delivery::Stream,
+			external_id: None,
 		};
 		office.runtime_id = office.person.create_runtime(&product, &random()).await?.runtime.id;
 		let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
@@ -101,6 +102,7 @@ impl Shared {
 			routing: Routing::Open,
 			max_concurrent_runs: None,
 			limits: Limits::default(),
+			external_id: None,
 			extensions: Default::default(),
 		};
 		Ok(self.office.person.create_department(&self.office.workspace.id, &wanted, &random()).await?)

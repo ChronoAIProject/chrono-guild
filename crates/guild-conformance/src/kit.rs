@@ -149,6 +149,7 @@ impl Kit {
 			key_prefix: format!("C{}", &key().to_uppercase()[..8]),
 			spend_unit: None,
 			limits: Default::default(),
+			external_id: None,
 			extensions: Default::default(),
 		}
 	}
@@ -186,6 +187,7 @@ impl Kit {
 			principal: Some(login.0.subject.clone()),
 			visibility,
 			delivery: Delivery::Push { url: format!("{}/{inbox}", self.push_url), max_batch: None },
+			external_id: None,
 		};
 		let made = maker.create_runtime(&wanted, &key()).await?;
 		let secret = made.signing_secret.context("`push` delivery came without a signing secret")?.secret;

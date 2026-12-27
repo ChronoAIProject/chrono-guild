@@ -73,6 +73,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 		key_prefix: "ZZ".into(),
 		spend_unit: Some("usd".into()),
 		limits,
+		external_id: None,
 		extensions: bag.clone(),
 	};
 	alice.create_workspace(&wanted, &random()).await?;
@@ -118,6 +119,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
+		external_id: None,
 		extensions: bag.clone(),
 	};
 	let department = alice.create_department(id, &department, &random()).await?;
@@ -389,6 +391,7 @@ async fn support_can_open_one_document_and_leaves_a_record() -> Outcome {
 		key_prefix: "ZZ".into(),
 		spend_unit: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let workspace = alice.create_workspace(&wanted, &random()).await?;

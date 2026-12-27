@@ -51,6 +51,7 @@ impl Product {
 			principal: Some(account.clone()),
 			visibility: Some(RuntimeVisibility::Public),
 			delivery,
+			external_id: None,
 		};
 		let alice = client(&guild.url, "dev-person-alice");
 		let made = alice.create_runtime(&new, &random()).await?;
@@ -181,6 +182,7 @@ impl Setup {
 			key_prefix: format!("T{}", &random().to_uppercase()[..8]),
 			spend_unit: None,
 			limits: WorkspaceLimits::default(),
+			external_id: None,
 			extensions: Default::default(),
 		};
 		let workspace = alice.create_workspace(&new, &random()).await?.id;

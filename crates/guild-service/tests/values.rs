@@ -304,6 +304,7 @@ fn department(office: &Office, name: &str, leader: usize, routing: Routing) -> C
 		routing,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	}
 }

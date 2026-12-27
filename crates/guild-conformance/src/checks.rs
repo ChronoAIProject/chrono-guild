@@ -71,6 +71,7 @@ checks! {
 	a_runtime_archives_an_agent_by_its_id
 	an_agent_moves_to_another_runtime
 	an_owner_changes_a_runtime
+	a_product_finds_what_it_made
 	work_from_offer_to_result
 	w3_a_failed_push_comes_again
 	w4_one_claim_wins
@@ -438,7 +439,7 @@ async fn runtimes_are_seen_by_those_who_may(office: &Office) -> Outcome {
 
 /// Whether any page of the caller's runtimes has this one.
 async fn lists(client: &Client, runtime: &RuntimeId) -> anyhow::Result<bool> {
-	let mut query = first_page();
+	let mut query = ExternalIdQuery::default();
 	loop {
 		let page = client.list_runtimes(&query).await?;
 		if page.items.iter().any(|r| r.id == *runtime) {
@@ -623,6 +624,66 @@ async fn an_owner_changes_a_runtime(kit: Arc<Kit>) -> Outcome {
 	desk.only_trust(&rotated.secret)?;
 	let item = office.assign(&office.task()).await?;
 	desk.offer(&item, 1, 15).await
+}
+
+/// A product that does not know whether its request arrived looks for its own id, and sends it again if it is not there.
+async fn a_product_finds_what_it_made(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (alice, bob, id) = (office.person(), &kit.other_person.1, &office.workspace.id);
+	let own = format!("conformance:{}", key());
+	let external_id = Some(own.clone());
+	let look = ExternalIdQuery { external_id: external_id.clone(), ..Default::default() };
+
+	let wanted = CreateWorkspace { external_id: external_id.clone(), ..kit.new_workspace() };
+	let workspace = alice.create_workspace(&wanted, &key()).await?;
+	ensure!(workspace.external_id == external_id, "the workspace has the id {:?}", workspace.external_id);
+	let second = CreateWorkspace { external_id: external_id.clone(), ..kit.new_workspace() };
+	refused("a second workspace with the id", alice.create_workspace(&second, &key()).await, E::AlreadyExists)?;
+	let mine = alice.get_my_workspaces().await?.workspaces;
+	let found: Vec<_> = mine.iter().filter(|place| place.external_id == external_id).map(|place| &place.id).collect();
+	ensure!(found == [&workspace.id], "`getMyWorkspaces` shows the id at {found:?}");
+
+	let wanted = CreateRuntime {
+		name: "Conformance check".into(),
+		principal: Some(kit.runtime.0.subject.clone()),
+		visibility: None,
+		delivery: Delivery::Stream,
+		external_id: external_id.clone(),
+	};
+	ensure!(alice.list_runtimes(&look).await?.items.is_empty(), "a runtime has the id before it is made");
+	let runtime = alice.create_runtime(&wanted, &key()).await?.runtime;
+	refused("a second runtime with the id", alice.create_runtime(&wanted, &key()).await, E::AlreadyExists)?;
+	ensure!(alice.list_runtimes(&look).await?.items == [runtime.clone()], "`listRuntimes` does not find it");
+	ensure!(bob.list_runtimes(&look).await?.items.is_empty(), "someone else finds it by its id");
+	let named = |id: &str| UpdateRuntime { external_id: Some(id.to_owned()), ..Default::default() };
+	let renamed = alice.update_runtime(&runtime.id, runtime.revision, &named("other"), &key()).await;
+	refused("another id for it", renamed, E::InvalidState)?;
+	let without = &office.desk.runtime;
+	let taken = alice.update_runtime(&without.id, without.revision, &named(&own), &key()).await;
+	refused("an id that another runtime has", taken, E::AlreadyExists)?;
+	let own = format!("conformance:{}", key());
+	let named = alice.update_runtime(&without.id, without.revision, &named(&own), &key()).await?.runtime;
+	ensure!(named.external_id == Some(own), "a runtime without an id does not get one: {named:?}");
+
+	let wanted = CreateDepartment {
+		name: "Research".into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: Leader::Agent(office.agent.id.clone()),
+		members: vec![],
+		routing: Routing::Open,
+		max_concurrent_runs: None,
+		limits: Limits::default(),
+		external_id,
+		extensions: Default::default(),
+	};
+	let department = alice.create_department(id, &wanted, &key()).await?;
+	let second = CreateDepartment { name: "Another".into(), ..wanted };
+	refused("a second department with the id", alice.create_department(id, &second, &key()).await, E::AlreadyExists)?;
+	let other = CreateDepartment { external_id: None, ..second };
+	alice.create_department(id, &other, &key()).await?;
+	ensure!(alice.list_departments(id, &look).await?.items == [department], "`listDepartments` does not find it");
+	Ok(())
 }
 
 async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
@@ -1179,6 +1240,7 @@ async fn events_over_a_stream(kit: Arc<Kit>) -> Outcome {
 		principal: Some(kit.runtime.0.subject.clone()),
 		visibility: None,
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let made = person.create_runtime(&wanted, &key()).await?;
 	ensure!(made.signing_secret.is_none(), "`stream` delivery came with a signing secret");
@@ -1234,6 +1296,7 @@ async fn an_agent_is_seen_once_its_runtime_listens(kit: Arc<Kit>) -> Outcome {
 		principal: Some(kit.runtime.0.subject.clone()),
 		visibility: None,
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let runtime = &person.create_runtime(&wanted, &key()).await?.runtime.id;
 	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform];
@@ -1773,6 +1836,7 @@ async fn who_returns_text_only_gets_no_such_work(kit: Arc<Kit>) -> Outcome {
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let department = Some(Assignee::Department(person.create_department(id, &wanted, &key()).await?.id));
@@ -1899,6 +1963,7 @@ async fn a_leader_routes(kit: Arc<Kit>) -> Outcome {
 		routing: Routing::Leader,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let by_other = CreateDepartment { leader: Leader::Unknown, ..wanted.clone() };
@@ -1972,6 +2037,7 @@ async fn a_coordinator_routes_and_reads(kit: Arc<Kit>) -> Outcome {
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let department = person.create_department(id, &wanted, &key()).await?;
@@ -2085,6 +2151,7 @@ async fn a_map_can_be_drawn(kit: Arc<Kit>) -> Outcome {
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let department = person.create_department(id, &wanted, &key()).await?;
@@ -2269,6 +2336,7 @@ async fn departments_and_projects(kit: Arc<Kit>) -> Outcome {
 		routing: Routing::Open,
 		max_concurrent_runs: Some(1),
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let by_agent = office.worker().create_department(id, &wanted, &key()).await;
@@ -2276,7 +2344,7 @@ async fn departments_and_projects(kit: Arc<Kit>) -> Outcome {
 	let department = person.create_department(id, &wanted, &key()).await?;
 	ensure!(department.members.len() == 2, "the leader is not a member: {department:?}");
 	ensure!(person.get_department(id, &department.id).await? == department, "it reads differently");
-	let all = person.list_departments(id, &first_page()).await?.items;
+	let all = person.list_departments(id, &ExternalIdQuery::default()).await?.items;
 	ensure!(all == [department.clone()], "the departments are {all:?}");
 	let task = CreateWorkItem {
 		assignee: Some(Assignee::Department(department.id.clone())),

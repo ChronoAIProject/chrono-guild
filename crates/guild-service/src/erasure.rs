@@ -545,6 +545,9 @@ impl Job<'_> {
 			cx.told.insert(doc.runtime.id.to_string());
 			change(cx, doc, |doc| {
 				let runtime = &mut doc.runtime;
+				if runtime.owner_subject.as_deref() == Some(subject) {
+					runtime.external_id = None;
+				}
 				if runtime.visibility == RuntimeVisibility::Private && runtime.owner_subject.as_deref() == Some(subject)
 				{
 					runtime.name = "Erased runtime".into();

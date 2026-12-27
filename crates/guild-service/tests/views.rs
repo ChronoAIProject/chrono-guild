@@ -36,6 +36,7 @@ async fn founded(office: &Office, name: &str, leader: Party, members: Vec<Party>
 		routing: Routing::Leader,
 		max_concurrent_runs: Some(3),
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	Ok(office.person.create_department(&office.workspace.id, &wanted, &random()).await?)
@@ -244,7 +245,7 @@ async fn a_tree_shows_each_caller_what_they_may_read() -> Outcome {
 	let (id, person) = (&office.workspace.id, &office.person);
 	let runtime = async |name: &str, scopes: Vec<Scope>| {
 		let (principal, delivery) = (Some(name.to_owned()), Delivery::Stream);
-		let wanted = CreateRuntime { name: name.into(), principal, visibility: None, delivery };
+		let wanted = CreateRuntime { name: name.into(), principal, visibility: None, delivery, external_id: None };
 		let runtime = person.create_runtime(&wanted, &random()).await?.runtime.id;
 		person.put_connection(id, &runtime, &PutConnection::new(scopes)).await?;
 		let caller = client(&guild.url, &format!("dev-service-{name}"));

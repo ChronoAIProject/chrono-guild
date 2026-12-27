@@ -31,6 +31,7 @@ fn wanted(owner: Owner) -> CreateWorkspace {
 		key_prefix: "GARDEN".into(),
 		spend_unit: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	}
 }

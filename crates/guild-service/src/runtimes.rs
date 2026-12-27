@@ -1,6 +1,6 @@
 //! Changing runtimes, and moving agents between them.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt::Display};
 
 use guild_contract::{
 	ask::StopReason, common::*, error::ErrorCode, event::*, ids::*, inbox::AgentMove, org::*, runtime::*, work::*,
@@ -16,7 +16,7 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	keys::Sealed,
 	org::{forbidden, next},
-	store::Query,
+	store::{Doc, Query},
 	switches::{Offs, agent_of},
 	teams::{frozen, take},
 	texts::Clean,
@@ -96,6 +96,16 @@ pub async fn update_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let old = doc.runtime.clone();
 	let runtime = &mut doc.runtime;
 	let mut fields = take!(wanted into runtime, name visibility delivery state);
+	if wanted.external_id.is_some() && wanted.external_id != runtime.external_id {
+		if runtime.external_id.is_some() {
+			return Err(refuse(ErrorCode::InvalidState, "The runtime has an `external_id`, and it never changes."));
+		}
+		let owner = owner_of(runtime)?;
+		cx.one_at_a_time::<RuntimeDoc>(owner).await?;
+		cx.free_external_id::<RuntimeDoc>(owner, wanted.external_id.as_deref(), "runtime of yours").await?;
+		runtime.external_id = wanted.external_id;
+		fields.push("external_id");
+	}
 	if wanted.principal.is_some() && wanted.principal != runtime.principal {
 		runtime.principal = wanted.principal;
 		fields.push("principal");
@@ -273,6 +283,25 @@ pub fn check_external_id(field: &str, id: &str) -> Result<(), Fault> {
 		return Err(Fault::field(field, "must not be `.` or `..`, or contain `/`, `\\` or control characters"));
 	}
 	Ok(())
+}
+
+impl Cx<'_> {
+	/// Refuses an `external_id` that the owner or the workspace in `of` has given already. Whoever stores the new
+	/// one must also write what two of them at once would conflict on.
+	pub async fn free_external_id<D: Doc>(
+		&mut self,
+		of: impl Display,
+		id: Option<&str>,
+		what: &str,
+	) -> Result<(), Fault> {
+		let Some(id) = id else { return Ok(()) };
+		check_external_id("/external_id", id)?;
+		let taken: Vec<D> = self.tx.find(Query::default().is("external", external_key(of, id)).limit(1)).await?;
+		if taken.is_empty() {
+			return Ok(());
+		}
+		Err(refuse(ErrorCode::AlreadyExists, format!("There is already a {what} with this `external_id`.")))
+	}
 }
 
 /// The agent stays who it is. Only a person may do this, because the new runtime then acts with the agent's

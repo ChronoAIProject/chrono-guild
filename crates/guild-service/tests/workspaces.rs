@@ -265,6 +265,7 @@ fn owned_by(owner: Owner) -> CreateWorkspace {
 		key_prefix: format!("T{}", &random().to_uppercase()[..8]),
 		spend_unit: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	}
 }
@@ -306,6 +307,7 @@ async fn a_person_has_only_so_many_active_private_runtimes() -> Outcome {
 			principal: Some("svc".into()),
 			visibility: Some(visibility),
 			delivery: Delivery::Stream,
+			external_id: None,
 		};
 		person.create_runtime(&wanted, &random()).await.map(|made| made.runtime)
 	};
@@ -425,7 +427,8 @@ async fn leaving_does_the_same_as_a_removal() -> Outcome {
 	let (id, alice, bob) = (&office.workspace.id, &office.person, client(&guild.url, "dev-person-bob"));
 	let connect = async |name: &str, visibility, scopes| {
 		let (principal, delivery) = (Some(format!("svc-{name}")), Delivery::Stream);
-		let wanted = CreateRuntime { name: name.into(), principal, visibility: Some(visibility), delivery };
+		let wanted =
+			CreateRuntime { name: name.into(), principal, visibility: Some(visibility), delivery, external_id: None };
 		let maker = if name == "laptop" { &bob } else { alice };
 		let runtime = maker.create_runtime(&wanted, &random()).await?.runtime.id;
 		alice.put_connection(id, &runtime, &PutConnection::new(scopes)).await?;

@@ -284,7 +284,7 @@ async fn a_replica_has_so_many_streams_open() -> Outcome {
 	let mut listening = vec![];
 	for n in 0..3 {
 		let (name, principal) = (format!("Runner {n}"), Some("svc".into()));
-		let wanted = CreateRuntime { name, principal, visibility: None, delivery: Delivery::Stream };
+		let wanted = CreateRuntime { name, principal, visibility: None, delivery: Delivery::Stream, external_id: None };
 		let runtime = person.create_runtime(&wanted, &random()).await?.runtime;
 		let opened = office.runtime.stream_runtime_events(&runtime.id).await;
 		assert_eq!(opened.as_ref().err().and_then(Error::code), (n == 2).then_some(ErrorCode::Unavailable));

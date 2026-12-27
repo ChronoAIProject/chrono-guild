@@ -52,7 +52,13 @@ async fn pushes_share_a_connection_whatever_the_receiver_answers() -> Outcome {
 async fn connect(guild: &Guild, receiver: &Receiver, workspaces: usize) -> Outcome<(RuntimeId, Vec<Workspace>)> {
 	let alice = client(&guild.url, "dev-person-alice");
 	let delivery = Delivery::Push { url: receiver.url.clone(), max_batch: None };
-	let wanted = CreateRuntime { name: "Test".into(), principal: Some("svc".into()), visibility: None, delivery };
+	let wanted = CreateRuntime {
+		name: "Test".into(),
+		principal: Some("svc".into()),
+		visibility: None,
+		delivery,
+		external_id: None,
+	};
 	let runtime = alice.create_runtime(&wanted, &random()).await?.runtime.id;
 	let made = (0..workspaces).map(async |n| {
 		let wanted = CreateWorkspace {
@@ -62,6 +68,7 @@ async fn connect(guild: &Guild, receiver: &Receiver, workspaces: usize) -> Outco
 			key_prefix: format!("T{n}{}", &random().to_uppercase()[..5]),
 			spend_unit: None,
 			limits: Default::default(),
+			external_id: None,
 			extensions: Default::default(),
 		};
 		let workspace = alice.create_workspace(&wanted, &random()).await?;

@@ -327,7 +327,7 @@ One erasure covers one workspace. `findPersonRecords` lists every workspace that
 
 If nobody else is active in the workspace, it can only go as a whole. The administrator must say so with `erase_workspace`. Then all its work, text, events, agents, connections, audit records and stored answers are deleted, and every call to it gets `not_found`. Its runtimes hear nothing more.
 
-Some records belong to no workspace. These are the person's runtimes, their sign-ins to Guild's page and the audit records of what they did outside a workspace. They stop naming the person when the person is active in no other workspace, and the runtimes also lose their address. [Operations](../docs/operations.md#erase-someone-who-is-in-no-workspace) says how to erase someone who never was in a workspace. Someone who is added again later is a new member with a new id.
+Some records belong to no workspace. These are the person's runtimes, their sign-ins to Guild's page and the audit records of what they did outside a workspace. They stop naming the person when the person is active in no other workspace, and the runtimes also lose their address and their `external_id`. [Operations](../docs/operations.md#erase-someone-who-is-in-no-workspace) says how to erase someone who never was in a workspace. Someone who is added again later is a new member with a new id.
 
 ### Erase the only owner
 

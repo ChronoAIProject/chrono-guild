@@ -58,6 +58,7 @@ fn workspace(key: &str) -> CreateWorkspace {
 		key_prefix: format!("T{}", &key.to_uppercase()[..8]),
 		spend_unit: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	}
 }
@@ -69,7 +70,7 @@ async fn create(person: &Client, key: &str) -> Outcome<String> {
 
 async fn create_runtime(person: &Client) -> Outcome<(String, String)> {
 	let delivery = Delivery::Push { url: "https://receiver.invalid/events".into(), max_batch: None };
-	let wanted = CreateRuntime { name: "Test".into(), principal: None, visibility: None, delivery };
+	let wanted = CreateRuntime { name: "Test".into(), principal: None, visibility: None, delivery, external_id: None };
 	let made = person.create_runtime(&wanted, &random()).await?;
 	Ok((made.runtime.id.to_string(), made.signing_secret.ok_or("no secret")?.secret))
 }
@@ -517,7 +518,8 @@ async fn logs_and_metrics_hold_no_secret_and_no_text() -> Outcome {
 	let (_, hook_secret) = create_hook(&person, &id).await?;
 	// The push fails, and its address has a secret in its path.
 	let delivery = Delivery::Push { url: "https://receiver.invalid/hidden-path".into(), max_batch: None };
-	let runtime = CreateRuntime { name: "hidden-name".into(), principal: None, visibility: None, delivery };
+	let runtime =
+		CreateRuntime { name: "hidden-name".into(), principal: None, visibility: None, delivery, external_id: None };
 	let runtime = person.create_runtime(&runtime, &random()).await?;
 	let scopes = PutConnection::new(vec![Scope::WorkspaceRead]);
 	person.put_connection(&workspace, &runtime.runtime.id, &scopes).await?;

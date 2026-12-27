@@ -1,6 +1,9 @@
 //! What the store holds. Each document wraps a contract type and adds what only the service needs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	fmt::Display,
+};
 
 use guild_contract::{
 	ask::{Ask, AskBody, AskState, StopReason},
@@ -923,6 +926,10 @@ impl RuntimeDoc {
 		[&self.runtime.owner_subject, &self.runtime.principal].into_iter().flatten().any(|known| known == subject)
 	}
 
+	fn external_key(&self) -> Option<String> {
+		Some(external_key(self.runtime.owner_subject.as_ref()?, self.runtime.external_id.as_ref()?))
+	}
+
 	/// A runtime without a secret still says so, because a missing field stands for the older format.
 	fn data_keys(&self) -> BTreeSet<&str> {
 		used_keys(&self.secrets)
@@ -1025,9 +1032,16 @@ pub fn prefix_key(doc: &WorkspaceDoc) -> String {
 	if doc.same_prefix { format!("{key}/{id}") } else { key }
 }
 
+/// How something with an `external_id` is found. `of` is what it is unique in.
+pub fn external_key(of: impl Display, id: &str) -> String {
+	format!("{of}/{id}")
+}
+
 docs! {
 	WorkspaceDoc "workspaces", |d| d.workspace.id.to_string(), [
 		"prefix" => [prefix_key(d)],
+		// No older document of these three kinds can have one, so it needs no new version.
+		"external" => d.workspace.external_id.as_ref().map(|id| external_key(owner_key(&d.workspace.owner), id)),
 		"organization" => match &d.workspace.owner { Owner::Organization(id) => Some(id.as_str()), _ => None },
 		"owner" => (d.workspace.state == Lifecycle::Active).then(|| owner_key(&d.workspace.owner)),
 		// No older document can have it, so this needs no new version.
@@ -1051,6 +1065,7 @@ docs! {
 		"for" => d.listed_for(),
 		"sealed" => d.data_keys(),
 		"owner" => d.runtime.owner_subject.as_deref().filter(|_| is_counted(&d.runtime)),
+		"external" => d.external_key(),
 		"v" => [RUNTIMES_VERSION]
 	];
 	ConnectionDoc "connections", |d| within(&d.connection.workspace_id, &d.connection.runtime_id), [
@@ -1073,6 +1088,7 @@ docs! {
 	];
 	DepartmentDoc "departments" together, |d| within(&d.workspace_id, &d.department.id), [
 		"workspace" => [d.workspace_id.as_str()],
+		"external" => d.department.external_id.as_ref().map(|id| external_key(&d.workspace_id, id)),
 		"member" => d.department.members.iter().map(party_id).collect::<Vec<_>>(),
 		"active" => (d.department.state == Lifecycle::Active).then_some(d.workspace_id.as_str()),
 		"v" => [DEPARTMENTS_VERSION]

@@ -58,6 +58,24 @@ Operations without the header are safe. The request names the end state, or carr
 
 `createRuntime`, `createTrigger` and the two rotate operations return a secret. So does `updateRuntime` when it starts `push` delivery. A repeat with the same key returns it again, also after a later rotation replaced it. Nothing else ever shows it.
 
+### Find what you made
+
+A key counts for 7 days. If your product may ask later than that whether it made something, give it an id of your own. `createWorkspace`, `createRuntime` and `createDepartment` take an `external_id`, for example the id of a setup in your product.
+
+| What | Its `external_id` is unique among | How you find it |
+| --- | --- | --- |
+| A workspace | The workspaces of its owner | `getMyWorkspaces` shows the `external_id` of each |
+| A runtime | The runtimes of its owner | `listRuntimes` with `external_id` finds only one that you own |
+| A department | The departments of its workspace | `listDepartments` with `external_id` |
+
+- **There is never a second one.** Guild refuses it with `already_exists`, also if two of your programs ask at the same moment, and also if the first one is archived.
+- **Look at what you find before you go on with it.** A person may have changed or archived it since.
+- **Begin with the name of your product,** for example `example.com:setup-17`. The owner can use other products too. The characters that the [`external_id` of an agent](workers.md#stay-the-same-agent) cannot have are refused here too.
+- **It never changes.** A runtime that has none can get one with `updateRuntime`, once. A workspace that gets another owner loses it.
+- **Put no secret and no name of a person in it.** Everyone in the workspace can read the one of the workspace and of a department. The one of a runtime is only for its owner and its `principal`.
+
+A version before `1.1.0` refuses the field with `invalid_request`. Work items have [labels](#product-data) for this.
+
 ## Change without overwriting
 
 Each resource has a `revision`. A `PATCH` with an old one is refused with `revision_mismatch`. Read, decide again and repeat with a new `Idempotency-Key`. A `revision` rises with every change, also with one that Guild makes itself. A [stop](security.md#stop-a-workspace) of a workspace and its end each raise the workspace's.
@@ -108,7 +126,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 ## Product data
 
-`extensions` holds data that belongs to one product. Keys look like `example.com/name`. Guild stores it, returns it and never acts on it. Everyone who can read the resource can read it, so it must not hold secrets. It cannot be searched. To find work again, give it a label and call `listWorkItems` with `label`.
+`extensions` holds data that belongs to one product. Keys look like `example.com/name`. Guild stores it, returns it and never acts on it. Everyone who can read the resource can read it, so it must not hold secrets. It cannot be searched. To find work again, give it a label and call `listWorkItems` with `label`. To find a workspace, a runtime or a department again, [give it an `external_id`](#find-what-you-made).
 
 ## Sizes and rates
 

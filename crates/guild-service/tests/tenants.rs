@@ -209,7 +209,10 @@ async fn full(guild: &Guild, person: &str, service: &str) -> Outcome<Ids> {
 	post(Method::PATCH, here.clone(), None, appoint).await?;
 	let project = json!({ "name": WORD });
 	ids.insert("project_id", id(&post(Method::POST, format!("{here}/projects"), None, project).await?));
-	let department = json!({ "name": WORD, "routing": "open", "leader": { "type": "agent", "id": agent_id } });
+	let own_id = format!("team-of-{service}");
+	let leader = json!({ "type": "agent", "id": agent_id });
+	let department = json!({ "name": WORD, "external_id": own_id, "routing": "open", "leader": leader });
+	ids.insert("department_external_id", own_id);
 	ids.insert("department_id", id(&post(Method::POST, format!("{here}/departments"), None, department).await?));
 	let task = json!({
 		"title": WORD, "goal": WORD, "labels": [WORD], "department_id": ids["department_id"],
@@ -352,6 +355,7 @@ async fn a_filter_finds_nothing_of_another_workspace() -> Outcome {
 					"agent_id" => &["agent_id"],
 					"department_id" => &["department_id"],
 					"project_id" => &["project_id"],
+					"external_id" => &["department_external_id"],
 					other => return Err(format!("{}: say what `{other}` names", operation.id).into()),
 				};
 				for (kind, caller) in kinds.iter().flat_map(|kind| callers.iter().map(move |caller| (kind, caller))) {

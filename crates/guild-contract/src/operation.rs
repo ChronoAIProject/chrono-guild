@@ -397,7 +397,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.body(of::<UpdateInboxEntry>)
 		.ok(of::<InboxEntry>),
 	op("createWorkspace", Post, "/v1/workspaces", WORKSPACES, A::Subject, R::Key, "Create a workspace")
-		.notes("A person creates one for themselves. For an organization, the caller must be an admin of it in NyxID, or a platform administrator. An owner can have only one workspace with the same `key_prefix`, and archived ones count.")
+		.notes("A person creates one for themselves. For an organization, the caller must be an admin of it in NyxID, or a platform administrator. An owner can have only one workspace with the same `key_prefix`, and archived ones count. The same holds for `external_id`.")
 		.person()
 		.body(of::<CreateWorkspace>)
 		.created(of::<Workspace>)
@@ -581,7 +581,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<Page<AuditRecord>>),
 	op("listDepartments", Get, "/v1/workspaces/{workspace_id}/departments", DEPARTMENTS, A::Directory, R::Safe, "List departments")
 		.notes("Archived ones are there too.")
-		.query(of::<PageQuery>)
+		.query(of::<ExternalIdQuery>)
 		.ok(of::<Page<Department>>),
 	op("createDepartment", Post, "/v1/workspaces/{workspace_id}/departments", DEPARTMENTS, A::Admin, R::Key, "Create a department")
 		.person()
@@ -636,15 +636,15 @@ pub const OPERATIONS: &[Operation] = &[
 	.ok(of::<Project>)
 	.errors(&[E::LimitReached, E::AlreadyExists, E::InvalidState]),
 	op("listRuntimes", Get, "/v1/runtimes", RUNTIMES, A::Subject, R::Safe, "List runtimes the caller owns or may connect")
-		.notes("These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id.")
-		.query(of::<PageQuery>)
+		.notes("These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id. With `external_id`, it lists only one that the caller owns.")
+		.query(of::<ExternalIdQuery>)
 		.ok(of::<Page<Runtime>>),
 	op("createRuntime", Post, "/v1/runtimes", RUNTIMES, A::Subject, R::Key, "Register a runtime")
 		.person()
 		.notes("For `push`, the response holds the signing secret. It is not shown again. Only a platform administrator can create a `public` runtime.")
 		.body(of::<CreateRuntime>)
 		.created(of::<RuntimeAndSecret>)
-		.errors(&[E::LimitReached]),
+		.errors(&[E::LimitReached, E::AlreadyExists]),
 	op("getRuntime", Get, "/v1/runtimes/{runtime_id}", RUNTIMES, A::Subject, R::Safe, "Read a runtime")
 		.notes("A runtime that the caller may not see looks like one that does not exist.")
 		.ok(of::<Runtime>),
@@ -653,7 +653,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.notes("Changing from `stream` to `push` creates a signing secret, and the response holds it. A runtime can be archived or made `private` only when no workspace connects it. For a `private` one, the refusal names those that do. An admin of each can end the connection with `removeConnection`.")
 		.body(of::<UpdateRuntime>)
 		.ok(of::<RuntimeAndSecret>)
-		.errors(&[E::LimitReached, E::InvalidState]),
+		.errors(&[E::LimitReached, E::AlreadyExists, E::InvalidState]),
 	op(
 		"rotateRuntimeSecret",
 		Post,

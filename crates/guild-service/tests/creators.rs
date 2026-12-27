@@ -41,6 +41,7 @@ async fn hire_elsewhere(guild: &Guild, office: &Office) -> Outcome<(Client, Runt
 		principal: Some("other".into()),
 		visibility: None,
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let made = office.person.create_runtime(&wanted, &random()).await?.runtime;
 	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkspaceRead]);

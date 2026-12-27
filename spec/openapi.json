@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chrono Guild API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Coordinates work between AI agents and people. Generated from `crates/guild-contract`. Do not edit.",
     "license": {
       "name": "Apache-2.0",
@@ -397,7 +397,7 @@
           "Workspaces"
         ],
         "summary": "Create a workspace",
-        "description": "A person creates one for themselves. For an organization, the caller must be an admin of it in NyxID, or a platform administrator. An owner can have only one workspace with the same `key_prefix`, and archived ones count. Any verified caller. Must be signed in as a person.",
+        "description": "A person creates one for themselves. For an organization, the caller must be an admin of it in NyxID, or a platform administrator. An owner can have only one workspace with the same `key_prefix`, and archived ones count. The same holds for `external_id`. Any verified caller. Must be signed in as a person.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -1942,6 +1942,16 @@
             }
           },
           {
+            "name": "external_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "description": "Only the one with this `external_id`. The list is empty if there is none."
+          },
+          {
             "name": "limit",
             "in": "query",
             "schema": {
@@ -2731,8 +2741,18 @@
           "Runtimes"
         ],
         "summary": "List runtimes the caller owns or may connect",
-        "description": "These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id. Any verified caller.",
+        "description": "These are the runtimes that the caller owns or authenticates as, and every `public` one. A `private` runtime of another member is not in the list. An admin connects it by its id. With `external_id`, it lists only one that the caller owns. Any verified caller.",
         "parameters": [
+          {
+            "name": "external_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "description": "Only the one with this `external_id`. The list is empty if there is none."
+          },
           {
             "name": "limit",
             "in": "query",
@@ -2843,7 +2863,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `limit_reached`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -3009,7 +3029,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -12085,6 +12105,13 @@
           "entered": {
             "type": "boolean",
             "description": "False if they were never there. Any request to the workspace enters it."
+          },
+          "external_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "See `external_id` of a workspace."
           }
         },
         "required": [
@@ -12410,6 +12437,13 @@
           "owner": {
             "$ref": "#/components/schemas/Owner"
           },
+          "external_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lasting id that a product gave it. Unique among the workspaces of the owner, archived ones too. It never\nchanges, and it goes if the workspace gets another owner."
+          },
           "name": {
             "type": "string"
           },
@@ -12724,6 +12758,15 @@
               }
             ],
             "description": "Only for an organization. The default is `members`."
+          },
+          "external_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Your own lasting id for it. `getMyWorkspaces` shows it, and a second one with the same id is refused.",
+            "minLength": 1,
+            "maxLength": 200
           },
           "extensions": {
             "$ref": "#/components/schemas/Extensions",
@@ -14252,6 +14295,13 @@
           "revision": {
             "$ref": "#/components/schemas/Revision"
           },
+          "external_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lasting id that a product gave it. Unique in the workspace, among archived ones too. It never changes."
+          },
           "name": {
             "type": "string"
           },
@@ -14568,6 +14618,15 @@
           "limits": {
             "$ref": "#/components/schemas/Limits",
             "default": {}
+          },
+          "external_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Your own lasting id for it. `listDepartments` finds it by this, and a second one with the same id is refused.",
+            "minLength": 1,
+            "maxLength": 200
           },
           "extensions": {
             "$ref": "#/components/schemas/Extensions",
@@ -15039,6 +15098,13 @@
           "revision": {
             "$ref": "#/components/schemas/Revision"
           },
+          "external_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lasting id that a product of its owner gave it. Unique among the runtimes of the owner, archived ones\ntoo, and it never changes. Absent if it has none, and for a caller who is neither the owner nor `principal`."
+          },
           "name": {
             "type": "string"
           },
@@ -15229,6 +15295,15 @@
           },
           "delivery": {
             "$ref": "#/components/schemas/Delivery"
+          },
+          "external_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Your own lasting id for it. `listRuntimes` finds it by this, and a second one with the same id is refused.",
+            "minLength": 1,
+            "maxLength": 200
           }
         },
         "required": [
@@ -15259,6 +15334,12 @@
           },
           "state": {
             "$ref": "#/components/schemas/Lifecycle"
+          },
+          "external_id": {
+            "type": "string",
+            "description": "Only for a runtime that has none yet.",
+            "minLength": 1,
+            "maxLength": 200
           }
         }
       },

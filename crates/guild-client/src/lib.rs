@@ -13,7 +13,7 @@ use std::time::Duration;
 pub use guild_contract as contract;
 use guild_contract::{
 	ask::{AnswerAsk, Ask, AskQuery, CreateAsk, PassAsk},
-	common::{Fence, NewArtifact, Page, PageQuery, Revision},
+	common::{ExternalIdQuery, Fence, NewArtifact, Page, PageQuery, Revision},
 	erasure::{CreateErasure, Erasure, FindPersonRecords, PersonRecord},
 	error::{ErrorCode, Problem},
 	event::{EventSlice, EventsGone},
@@ -455,7 +455,7 @@ impl Client {
 		self.call("acceptInvitation", &[id.as_str(), invitation.as_str()]).body(body).key(key).json().await
 	}
 
-	pub async fn list_departments(&self, id: &WorkspaceId, query: &PageQuery) -> Reply<Page<Department>> {
+	pub async fn list_departments(&self, id: &WorkspaceId, query: &ExternalIdQuery) -> Reply<Page<Department>> {
 		self.call("listDepartments", &[id.as_str()]).query(query).json().await
 	}
 
@@ -510,7 +510,7 @@ impl Client {
 		self.call("createRuntime", &[]).body(body).key(key).json().await
 	}
 
-	pub async fn list_runtimes(&self, query: &PageQuery) -> Reply<Page<Runtime>> {
+	pub async fn list_runtimes(&self, query: &ExternalIdQuery) -> Reply<Page<Runtime>> {
 		self.call("listRuntimes", &[]).query(query).json().await
 	}
 
