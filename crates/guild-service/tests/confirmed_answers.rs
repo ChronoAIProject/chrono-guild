@@ -82,7 +82,13 @@ impl Chat {
 	async fn question(&self, to: &Party) -> Outcome<Ask> {
 		let (item, worker) = (self.office.assign(0).await?, self.office.worker(0));
 		let run = Held::from(&worker.claim_work_item(self.id(), &item.id, &claim(None), &random()).await?);
-		let wanted = CreateAsk { to: to.clone(), text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
+		let wanted = CreateAsk {
+			to: to.clone(),
+			text: "Which?".into(),
+			choices: vec![],
+			escalate_after_seconds: None,
+			extensions: Default::default(),
+		};
 		Ok(worker.during(&run).create_ask(self.id(), &item.id, &wanted, &random()).await?)
 	}
 

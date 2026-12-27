@@ -153,6 +153,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 		text: text("question"),
 		choices: vec![text("choice")],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	let ask = holding.create_ask(id, &item.id, &question, &random()).await?;
 	let answer = AnswerAsk { answer: Answer::Question { text: text("answer") }, usage: None };

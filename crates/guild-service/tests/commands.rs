@@ -119,7 +119,13 @@ async fn a_list_of_many_questions_asks_the_database_no_more_often() -> Outcome {
 	let office = Office::open_as(callers, Delivery::Stream, 2, 60).await?;
 	let (id, person) = (&office.workspace.id, &office.person);
 	let to = Party::Member(person.get_me().await?.memberships[0].member_id.clone());
-	let wanted = CreateAsk { to, text: "Which colour?".into(), choices: vec![], escalate_after_seconds: None };
+	let wanted = CreateAsk {
+		to,
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let (holder, other) = (office.worker(0), office.worker(1));
 	let part = async || -> Outcome {
 		let whole = office.assign(0).await?.id;

@@ -297,7 +297,13 @@ async fn it_reports_answers_too() -> Outcome {
 	let (item, held) = desk.start(Limits::default()).await?;
 	desk.report(&held, 1).await?;
 	let to = Party::Agent(desk.office.agents[1].id.clone());
-	let question = CreateAsk { to, text: "Why?".into(), choices: vec![], escalate_after_seconds: None };
+	let question = CreateAsk {
+		to,
+		text: "Why?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let ask = alice.create_ask(id, &item.id, &question, &random()).await?;
 	assert_eq!(ask.spend_reporter.as_deref(), Some("costs"));
 	let answer = |usage| AnswerAsk { answer: Answer::Question { text: "So".into() }, usage };
@@ -322,7 +328,13 @@ async fn it_reports_answers_too() -> Outcome {
 		..Default::default()
 	};
 	alice.update_workspace(id, alice.get_workspace(id).await?.revision, &appoint, &random()).await?;
-	let asked = alice.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &random()).await?;
+	let asked = alice
+		.ask_coordinator(
+			id,
+			&AskCoordinator { text: "How is it going?".into(), extensions: Default::default() },
+			&random(),
+		)
+		.await?;
 	desk.costs.report_spend(id, &bill(SpendOn::Ask(asked.id), "alice", 20)).await?;
 	assert_eq!(desk.costs(&item, &held.run_id).await?, ([Some(1), Some(7), Some(27)], 0));
 	desk.guild.clean().await

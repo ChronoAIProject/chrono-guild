@@ -635,6 +635,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 				text: given(f.text, "text")?,
 				choices: clean(f.choices),
 				escalate_after_seconds: None,
+				extensions: Default::default(),
 			};
 			let item = own()?;
 			let ask = guild

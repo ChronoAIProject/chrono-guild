@@ -538,8 +538,10 @@ async fn an_agent_that_is_asked_again_knows_what_was_said() -> Outcome {
 	let contact = setup.office.other_contact().await?;
 	let quiet = CreateWorkItem { start: false, ..setup.office.task(0) };
 	let item = person.create_work_item(me, &quiet, &random()).await?.id;
+	// It is for the product that asks.
+	let marked: Extensions = serde_json::from_value(json!({ "example.com/question": "only for the product" }))?;
 	let ask = async |to: Party, text: String| {
-		let ask = CreateAsk { to, text, choices: vec![], escalate_after_seconds: None };
+		let ask = CreateAsk { to, text, choices: vec![], escalate_after_seconds: None, extensions: marked.clone() };
 		Outcome::Ok(person.create_ask(me, &item, &ask, &random()).await?)
 	};
 	let answered = async |n: usize, steps: Value| {
@@ -563,6 +565,7 @@ async fn an_agent_that_is_asked_again_knows_what_was_said() -> Outcome {
 		answered(n, steps).await?;
 		let read = |path: &Path| Outcome::Ok(serde_json::from_str::<Value>(&fs::read_to_string(path)?)?);
 		let (told, look) = (read(&told)?, read(&look)?);
+		assert!(![&told, &look].iter().any(|text| text.to_string().contains("only for the product")), "{told}");
 		for field in ["earlier_questions", "earlier_questions_note"] {
 			assert_eq!(told[field], look[field]);
 		}
@@ -781,7 +784,13 @@ async fn what_an_answer_used_counts_for_the_agent_that_was_asked() -> Outcome {
 		let quiet = CreateWorkItem { start: false, assignee: None, ..setup.office.task(0) };
 		let item = person.create_work_item(workspace, &quiet, &random()).await?.id;
 		let to = Party::Agent(agent.clone());
-		let ask = CreateAsk { to: to.clone(), text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+		let ask = CreateAsk {
+			to: to.clone(),
+			text: steps.to_string(),
+			choices: vec![],
+			escalate_after_seconds: None,
+			extensions: Default::default(),
+		};
 		let ask = person.create_ask(workspace, &item, &ask, &random()).await?.id;
 		let done = until("the agent is done with it", 30, async || {
 			Ok(Some(person.get_ask(workspace, &ask).await?).filter(|ask| ask.state != AskState::Open || ask.to != to))
@@ -1647,7 +1656,13 @@ async fn a_look_for_what_waits_asks_little_and_finds_everything() -> Outcome {
 	setup.runner.take().unwrap().kill().await?;
 	fs::write(&path, fs::read_to_string(&path)?.replace(&direct, &port))?;
 	let text = json!([["tool", "answer", { "text": "Yes" }]]).to_string();
-	let put = |to: Party| CreateAsk { to, text: text.clone(), choices: vec![], escalate_after_seconds: None };
+	let put = |to: Party| CreateAsk {
+		to,
+		text: text.clone(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	// The second time, a page of questions to an agent that the runner does not know comes before the others.
 	let other = PutAgent {
 		name: "other".into(),
@@ -1670,7 +1685,11 @@ async fn a_look_for_what_waits_asks_little_and_finds_everything() -> Outcome {
 		for _ in 0..others {
 			person.create_ask(me, &item.id, &put(other.clone()), &random()).await?;
 		}
-		let mut asks = vec![person.ask_coordinator(me, &AskCoordinator { text: text.clone() }, &random()).await?];
+		let mut asks = vec![
+			person
+				.ask_coordinator(me, &AskCoordinator { text: text.clone(), extensions: Default::default() }, &random())
+				.await?,
+		];
 		for agent in &setup.office.agents {
 			asks.push(person.create_ask(me, &item.id, &put(Party::Agent(agent.id.clone())), &random()).await?);
 		}
@@ -1702,7 +1721,8 @@ async fn more_questions_than_a_page_has_all_get_their_answer() -> Outcome {
 	setup.runner.take().unwrap().kill().await?;
 	let text = json!([["tool", "answer", { "text": "Yes" }]]).to_string();
 	let to = Party::Agent(setup.office.agents[1].id.clone());
-	let question = CreateAsk { to, text, choices: vec![], escalate_after_seconds: None };
+	let question =
+		CreateAsk { to, text, choices: vec![], escalate_after_seconds: None, extensions: Default::default() };
 	// One work item has no room for so many.
 	for questions in [20, 20, 12] {
 		let quiet = CreateWorkItem { start: false, ..setup.office.task(0) };
@@ -2198,7 +2218,13 @@ async fn a_stopped_workspace_starts_no_program_and_goes_on_after_it() -> Outcome
 		["tool", "answer", { "text": "All is well" }],
 	]);
 	let to = Party::Agent(setup.office.agents[0].id.clone());
-	let ask = CreateAsk { to: to.clone(), text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+	let ask = CreateAsk {
+		to: to.clone(),
+		text: steps.to_string(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	// About work that stays open.
 	let about = CreateWorkItem { assignee: None, ..setup.office.task(0) };
 	let about = person.create_work_item(&id, &about, &random()).await?;
@@ -2445,7 +2471,9 @@ async fn the_coordinator_reads_the_team_and_all_work_before_it_answers() -> Outc
 	person.update_workspace(me, setup.office.workspace.revision, &appointed, &random()).await?;
 	let ask = async |tool: &str| -> Outcome<Value> {
 		let steps = json!([["tool", tool, {}], ["tool", "answer", { "text": format!("${tool}") }]]);
-		let ask = person.ask_coordinator(me, &AskCoordinator { text: steps.to_string() }, &random()).await?;
+		let ask = person
+			.ask_coordinator(me, &AskCoordinator { text: steps.to_string(), extensions: Default::default() }, &random())
+			.await?;
 		let done = until("the coordinator answers", 30, async || {
 			Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.state == AskState::Answered))
 		});
@@ -2494,7 +2522,13 @@ async fn an_agent_that_cannot_answer_passes_the_question_on() -> Outcome {
 		(0, json!([["die"]]), PassReason::Other, None),
 	] {
 		let to = Party::Agent(setup.office.agents[n].id.clone());
-		let ask = CreateAsk { to: to.clone(), text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+		let ask = CreateAsk {
+			to: to.clone(),
+			text: steps.to_string(),
+			choices: vec![],
+			escalate_after_seconds: None,
+			extensions: Default::default(),
+		};
 		let ask = person.create_ask(me, &item.id, &ask, &random()).await?;
 		let moved = until("a person has the question", 30, async || {
 			Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.to == contact))
@@ -2524,7 +2558,13 @@ async fn a_guild_that_knows_no_note_gets_the_question_passed_on_without_it() -> 
 	let contact = setup.office.other_contact().await?;
 	let steps = json!([["tool", "pass_on", { "why": "cannot_judge", "note": "Both fit" }]]);
 	let to = Party::Agent(setup.office.agents[0].id.clone());
-	let ask = CreateAsk { to: to.clone(), text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+	let ask = CreateAsk {
+		to: to.clone(),
+		text: steps.to_string(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let ask = person.create_ask(me, &item.id, &ask, &random()).await?;
 	let moved = until("a person has the question", 30, async || {
 		Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.to == contact))
@@ -2548,7 +2588,13 @@ async fn a_kind_of_question_that_the_runner_does_not_know_goes_to_a_person_at_on
 	let steps = json!([["write", begun.to_str().unwrap(), "x"], ["tool", "answer", { "text": "Yes" }]]);
 	let to = Party::Agent(setup.office.agents[0].id.clone());
 	let item = setup.give(1, json!([["sleep", 600]])).await?;
-	let ask = CreateAsk { to: to.clone(), text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+	let ask = CreateAsk {
+		to: to.clone(),
+		text: steps.to_string(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let ask = person.create_ask(&me, &item.id, &ask, &random()).await?;
 	setup.guild.edit("asks", &format!("{me}/{}", ask.id), |doc| doc["ask"]["body"]["kind"] = "estimate".into()).await?;
 	setup.run()?;
@@ -2581,7 +2627,13 @@ async fn an_agent_that_is_off_finishes_an_answer_and_begins_none() -> Outcome {
 			["tool", "answer", { "text": "Yes" }],
 		]);
 		let to = Party::Agent(agents[n % 2].id.clone());
-		let ask = CreateAsk { to, text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+		let ask = CreateAsk {
+			to,
+			text: steps.to_string(),
+			choices: vec![],
+			escalate_after_seconds: None,
+			extensions: Default::default(),
+		};
 		person.create_ask(me, &item.id, &ask, &random()).await
 	};
 	// The runner answers two at once, so the others wait for their turn.
@@ -2640,7 +2692,9 @@ async fn a_question_that_moves_while_an_agent_answers_is_answered_anew() -> Outc
 			["wait_for_file", go.to_str().unwrap()],
 			["tool", "answer", { "text": "All is well" }],
 		]);
-		let ask = person.ask_coordinator(me, &AskCoordinator { text: steps.to_string() }, &random()).await?;
+		let ask = person
+			.ask_coordinator(me, &AskCoordinator { text: steps.to_string(), extensions: Default::default() }, &random())
+			.await?;
 		until("the first one works on it", 30, async || Ok(begun.exists().then_some(()))).await?;
 		for next in &path[1..] {
 			appoint(*next).await?;
@@ -2680,6 +2734,7 @@ async fn a_runner_that_dies_while_it_answers_leaves_nothing_behind() -> Outcome 
 		text: json!([["beat", mark.to_str().unwrap()], ["sleep", 600]]).to_string(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	let ask = setup.office.person.create_ask(me, &item.id, &ask, &random()).await?;
 	until("the agent looks at it", 20, async || Ok(mark.exists().then_some(()))).await?;
@@ -2737,7 +2792,13 @@ impl Started {
 		let file = setup.folder.join(format!("asked-{}", random()));
 		let steps = json!([["environment", file], ["tool", "answer", { "text": "Yes" }]]);
 		let to = Party::Agent(setup.office.agents[agent].id.clone());
-		let ask = CreateAsk { to, text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+		let ask = CreateAsk {
+			to,
+			text: steps.to_string(),
+			choices: vec![],
+			escalate_after_seconds: None,
+			extensions: Default::default(),
+		};
 		let ask = person.create_ask(me, &item.id, &ask, &random()).await?;
 		until("it answers", 30, async || {
 			Ok((person.get_ask(me, &ask.id).await?.state == AskState::Answered).then_some(()))

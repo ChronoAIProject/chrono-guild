@@ -39,6 +39,8 @@ Send the same `Idempotency-Key` with the same request and you get the first resp
 
 Inside a workspace, a repeat needs the access that the request needed. Whoever has lost their access or their role since then gets `not_found`, `forbidden` or `unauthenticated` instead of the first response.
 
+**A question or a work item can carry an id of yours.** Then you can find out what a lost answer said, also if you did not keep the bytes. Put the id into `extensions` before you send `createAsk`, `askCoordinator` or `createWorkItem`. Afterwards look for it with `listAsks` and `work_item_id`, with `listAsks` and `to_coordinator`, or with `listWorkItems`. `Client::find_ask` and `Client::find_work_item` in Rust do that. If it is not there, the request can still be on its way. So a repeat with the same key is the only way that never does it twice.
+
 A refusal such as `invalid_state` is also stored and returned. So which key you send with the next try depends on what came back.
 
 | What came back | The key for the next try |
@@ -127,7 +129,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 ## Product data
 
-`extensions` holds data that belongs to one product. Keys look like `example.com/name`. Guild stores it, returns it and never acts on it. Everyone who can read the resource can read it, so it must not hold secrets. It cannot be searched. To find work again, give it a label and call `listWorkItems` with `label`. To find a workspace, a runtime or a department again, [give it an `external_id`](#find-what-you-made).
+`extensions` holds data that belongs to one product. Keys look like `example.com/name`. Guild stores it, returns it and never acts on it. Everyone who can read the resource can read it, so it must not hold secrets. A question has it too, and its events do not. It cannot be searched. To find a question again, [read the list and compare](#repeat-a-request-safely). To find work again, give it a label and call `listWorkItems` with `label`. To find a workspace, a runtime or a department again, [give it an `external_id`](#find-what-you-made).
 
 ## Sizes and rates
 

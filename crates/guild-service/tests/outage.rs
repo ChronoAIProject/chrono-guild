@@ -159,6 +159,7 @@ async fn offers_and_asks_wait_longer_by_the_length_of_the_outage() -> Outcome {
 		text: "Why?".into(),
 		choices: vec![],
 		escalate_after_seconds: Some(60),
+		extensions: Default::default(),
 	};
 	let other = office.assign(0).await?;
 	let ask = office.person.create_ask(&office.workspace.id, &other.id, &wanted, &random()).await?;

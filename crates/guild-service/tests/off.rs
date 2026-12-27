@@ -180,7 +180,13 @@ impl Place {
 }
 
 fn question(to: Party) -> CreateAsk {
-	CreateAsk { to, text: "Which colour?".into(), choices: vec![], escalate_after_seconds: None }
+	CreateAsk {
+		to,
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	}
 }
 
 fn text(text: &str) -> AnswerAsk {
@@ -354,7 +360,13 @@ async fn an_answer_that_had_begun_still_counts() -> Outcome {
 		let routed = alice.create_work_item(id, &task, &random()).await?;
 		let route = place.open_asks(&routed).await?.remove(0);
 		place.appoint(Some(1)).await?;
-		let of_all = alice.ask_coordinator(id, &AskCoordinator { text: "How is it?".into() }, &random()).await?;
+		let of_all = alice
+			.ask_coordinator(
+				id,
+				&AskCoordinator { text: "How is it?".into(), extensions: Default::default() },
+				&random(),
+			)
+			.await?;
 		assert_eq!([&review.to, &route.to, &of_all.to], [&place.agent(1); 3]);
 		place.turn(1, how, false).await?;
 
@@ -428,7 +440,7 @@ async fn an_answer_that_had_begun_needs_the_same_rights() -> Outcome {
 		let (ask, answer) = match case {
 			"coordinator" => {
 				place.appoint(Some(1)).await?;
-				let asked = AskCoordinator { text: "How is it?".into() };
+				let asked = AskCoordinator { text: "How is it?".into(), extensions: Default::default() };
 				(alice.ask_coordinator(id, &asked, &random()).await?, text("Well"))
 			}
 			"choice" => {

@@ -18397,6 +18397,11 @@
             ],
             "description": "The service that reports what the answer costs. If it is there, send `spend_micros` as 0 with the answer."
           },
+          "extensions": {
+            "$ref": "#/components/schemas/Extensions",
+            "description": "What the caller that asked put there. Guild puts nothing there itself.",
+            "default": {}
+          },
           "created_at": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -19336,6 +19341,10 @@
             "description": "For agents only.",
             "maximum": 604800,
             "default": 3600
+          },
+          "extensions": {
+            "$ref": "#/components/schemas/Extensions",
+            "description": "Put an id of your own here, and you find the question again if no answer to this call arrives. During an update\nof Guild, a replica of the version before it can still refuse this with `invalid_request`."
           }
         },
         "required": [
@@ -19352,6 +19361,10 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 20000
+          },
+          "extensions": {
+            "$ref": "#/components/schemas/Extensions",
+            "description": "As in `createAsk`."
           }
         },
         "required": [

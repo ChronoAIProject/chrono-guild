@@ -282,7 +282,13 @@ async fn a_question_to_an_agent_counts_like_a_run() -> Outcome {
 	let office = open(&guild, 2, most(Some(2), Some(100)), None).await?;
 	let id = &office.workspace.id;
 	let me = office.person.get_me().await?.memberships[0].member_id.clone();
-	let ask = |to: Party| CreateAsk { to, text: "Why?".into(), choices: vec![], escalate_after_seconds: None };
+	let ask = |to: Party| CreateAsk {
+		to,
+		text: "Why?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let expert = Party::Agent(office.agents[1].id.clone());
 	let item = office.assign(0).await?;
 	let run = Held::from(&take(&office, &item).await?);
@@ -432,6 +438,7 @@ async fn nobody_in_a_workspace_gets_past_the_day_of_the_deployment() -> Outcome 
 		text: "Ready?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	let Err(Error::Refused(refusal)) = office.person.create_ask(id, &won[0].0.id, &question, &random()).await else {
 		return Err("an agent started".into());

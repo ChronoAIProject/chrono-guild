@@ -46,7 +46,13 @@ async fn asks(who: &Client, id: &WorkspaceId, mut query: AskQuery) -> Outcome<Ve
 }
 
 fn question(to: Party) -> CreateAsk {
-	CreateAsk { to, text: "Which one?".into(), choices: vec![], escalate_after_seconds: None }
+	CreateAsk {
+		to,
+		text: "Which one?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	}
 }
 
 #[tokio::test(flavor = "multi_thread")]

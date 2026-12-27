@@ -81,7 +81,13 @@ async fn people_and_workers_comment() -> Outcome {
 
 	// Whoever is asked can comment until the ask is closed.
 	let to = Party::Agent(office.agents[1].id.clone());
-	let wanted = CreateAsk { to, text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
+	let wanted = CreateAsk {
+		to,
+		text: "Which?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let ask = worker.create_ask(id, &item.id, &wanted, &random()).await?;
 	let fourth = say(&office.worker(1), &comment("I need a day")).await?;
 	worker.cancel_ask(id, &ask.id, &random()).await?;

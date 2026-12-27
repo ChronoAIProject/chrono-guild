@@ -347,6 +347,7 @@ async fn an_ask_that_is_refused_names_the_limit_too() -> Outcome {
 		text: "Ready?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	let Err(Error::Refused(refusal)) =
 		office.person.create_ask(&office.workspace.id, &item.id, &question, &random()).await

@@ -49,6 +49,7 @@ async fn documents_of_an_older_version_are_found_after_an_upgrade() -> Outcome {
 		text: "Why?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	let ask = person.create_ask(&office.workspace.id, &item.id, &wanted, &random()).await?;
 	let query = guild_client::contract::work::WorkItemQuery { involves_id: Some(creator), ..Default::default() };

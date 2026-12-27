@@ -93,8 +93,13 @@ async fn nobody_can_choose_it() -> Outcome {
 	let review = UpdateWorkItem { review: Some(reviewer), ..Default::default() };
 	let refused = alice.update_work_item(id, &item.id, item.revision, &review, &random()).await;
 	assert_eq!(wrong(refused), "/review/reviewer/id");
-	let question =
-		CreateAsk { to: party(&office, 1), text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
+	let question = CreateAsk {
+		to: party(&office, 1),
+		text: "Which?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	assert_eq!(wrong(alice.create_ask(id, &item.id, &question, &random()).await), "/to/id");
 
 	let (held, holder) = hold(&office, 0, &item).await?;
@@ -273,7 +278,9 @@ async fn it_does_everything_else() -> Outcome {
 	let appoint = UpdateWorkspace { coordinator, coordinator_reads_all: true, ..Default::default() };
 	let now = office.person.get_workspace(id).await?.revision;
 	office.person.update_workspace(id, now, &appoint, &random()).await?;
-	let asked = giver.ask_coordinator(id, &AskCoordinator { text: "How is it?".into() }, &random()).await?;
+	let asked = giver
+		.ask_coordinator(id, &AskCoordinator { text: "How is it?".into(), extensions: Default::default() }, &random())
+		.await?;
 	assert_eq!(asked.from, Actor::Agent(office.agents[1].id.clone()));
 	check_records(&guild).await?;
 	guild.clean().await

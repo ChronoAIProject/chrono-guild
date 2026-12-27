@@ -1513,16 +1513,19 @@ async fn questions(kit: Arc<Kit>) -> Outcome {
 	let (item, held) = office.start(&office.task()).await?;
 	let (worker, helper) = (office.worker(), office.desk.client.as_agent(&expert.id));
 	let holding = worker.during(&held);
+	let mine = Extensions([("example.com/question".to_owned(), json!(key()))].into());
 	let mut wanted = CreateAsk {
 		to: Party::Agent(expert.id.clone()),
 		text: "Which colour?".into(),
 		choices: vec![],
 		escalate_after_seconds: Some(600),
+		extensions: mine.clone(),
 	};
 	let bare = worker.create_ask(id, &item.id, &wanted, &key()).await;
 	refused("a question without `Acting-Run`", bare, E::PreconditionRequired)?;
 	let ask = holding.create_ask(id, &item.id, &wanted, &key()).await?;
 	ensure!(ask.escalates_at.is_some(), "a question to an agent has no `escalates_at`");
+	ensure!(ask.extensions == mine, "the question has the `extensions` {:?}", ask.extensions);
 	let about = |wanted: AskId, state: AskState| {
 		move |body: &EventBody| match body {
 			EventBody::AskCreated(ask) | EventBody::AskAnswered(ask) if ask.id == wanted && ask.state == state => {
@@ -1571,6 +1574,7 @@ async fn questions_end(kit: Arc<Kit>) -> Outcome {
 		text: "Which colour?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	let mut last = None;
 	for _ in 0..20 {
@@ -1617,7 +1621,13 @@ async fn a_person_answers_elsewhere(kit: Arc<Kit>) -> Outcome {
 	let id = &office.workspace.id;
 	let (item, held) = office.start(&office.task()).await?;
 	let to = Party::Member(office.workspace.escalation_contact.clone());
-	let wanted = CreateAsk { to, text: "Which colour?".into(), choices: vec![], escalate_after_seconds: None };
+	let wanted = CreateAsk {
+		to,
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let ask = office.worker().during(&held).create_ask(id, &item.id, &wanted, &key()).await?;
 
 	let answer = AnswerToConfirm::new(id, &ask, Answer::Question { text: "Blue".into() });
@@ -1948,6 +1958,7 @@ async fn who_only_gives_work_cannot_be_chosen(kit: Arc<Kit>) -> Outcome {
 		text: "Which one?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	refused("a question to it", person.create_ask(id, &item.id, &question, &key()).await, E::InvalidRequest)?;
 	let worker = office.worker();
@@ -1980,8 +1991,13 @@ async fn inbox_and_audit(kit: Arc<Kit>) -> Outcome {
 	};
 	let me = person.get_me().await?.memberships.into_iter().find(|there| there.workspace_id == *id);
 	let me = me.context("the person is not a member")?.member_id;
-	let wanted =
-		CreateAsk { to: Party::Member(me), text: "Red or blue?".into(), choices: vec![], escalate_after_seconds: None };
+	let wanted = CreateAsk {
+		to: Party::Member(me),
+		text: "Red or blue?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let ask = worker.during(&held).create_ask(id, &item.id, &wanted, &key()).await?;
 	let [entry] = &entries().await?[..] else { bail!("the question is not once in the inbox") };
 	ensure!(
@@ -2148,8 +2164,12 @@ async fn a_coordinator_routes_and_reads(kit: Arc<Kit>) -> Outcome {
 	ensure!(item.department_id == Some(department.id), "the work is in {:?}", item.department_id);
 	office.desk.client.as_agent(&second.id).claim_work_item(id, &item.id, &claim(), &key()).await?;
 
-	let ask = person.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &key()).await?;
+	let mine = Extensions([("example.com/question".to_owned(), json!(key()))].into());
+	let ask = person
+		.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into(), extensions: mine.clone() }, &key())
+		.await?;
 	ensure!(ask.to == Party::Agent(office.agent.id.clone()), "someone else was asked: {ask:?}");
+	ensure!(ask.extensions == mine, "the question has the `extensions` {:?}", ask.extensions);
 	ensure!(ask.work_item_id.is_none(), "a question about everything names a work item: {ask:?}");
 	let old = AskQuery { state: Some(AskState::Open), ..Default::default() };
 	let listed = person.list_asks(id, &old).await?.items;
@@ -2176,6 +2196,7 @@ async fn an_agent_passes_an_ask_on(kit: Arc<Kit>) -> Outcome {
 		text: "Which colour?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	let ask = worker.during(&held).create_ask(id, &item.id, &wanted, &key()).await?;
 	let usage = Usage { input_tokens: 5, ..Default::default() };
@@ -2221,6 +2242,7 @@ async fn an_agent_that_is_off_is_asked_nothing(kit: Arc<Kit>) -> Outcome {
 		text: "Which colour?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	let ask = holding.create_ask(id, &item.id, &wanted, &key()).await?;
 	let unread = holding.create_ask(id, &item.id, &wanted, &key()).await?;
@@ -2282,7 +2304,13 @@ async fn an_old_answer_does_not_count(kit: Arc<Kit>) -> Outcome {
 		person.update_workspace(id, revision, &wanted, &key()).await
 	};
 	appoint(&office.agent).await?;
-	let ask = person.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &key()).await?;
+	let ask = person
+		.ask_coordinator(
+			id,
+			&AskCoordinator { text: "How is it going?".into(), extensions: Default::default() },
+			&key(),
+		)
+		.await?;
 	appoint(&second).await?;
 	appoint(&office.agent).await?;
 	let now = first.get_ask(id, &ask.id).await?;
@@ -2718,7 +2746,13 @@ async fn a_list_begins_at_either_end(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let (id, person) = (&office.workspace.id, office.person());
 	let me = Party::Member(office.workspace.escalation_contact.clone());
-	let question = CreateAsk { to: me, text: "Which one?".into(), choices: vec![], escalate_after_seconds: None };
+	let question = CreateAsk {
+		to: me,
+		text: "Which one?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let (mut made, mut asked) = (vec![], vec![]);
 	for _ in 0..3 {
 		let item = office.assign(&office.task()).await?;
@@ -2790,6 +2824,7 @@ async fn a_limit_on_a_period(kit: Arc<Kit>) -> Outcome {
 		text: "Why?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	refused("an agent to ask", person.create_ask(id, &parts[0].id, &question, &key()).await, E::LimitReached)?;
 	let events = person.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;

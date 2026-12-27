@@ -169,7 +169,13 @@ async fn a_tree_shows_who_does_what_and_what_holds_it_up() -> Outcome {
 	person.put_blocker(id, &second.id, &blocker.id).await?;
 	let below = take(&office, 1, &first).await?;
 	let text = "Which colour?".to_owned();
-	let ask = CreateAsk { to: agent(&office, 2), text, choices: vec![], escalate_after_seconds: None };
+	let ask = CreateAsk {
+		to: agent(&office, 2),
+		text,
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let ask = office.worker(1).during(&below).create_ask(id, &first.id, &ask, &random()).await?;
 
 	let tree = person.get_work_tree(id, second.id.as_str(), &PageQuery::default()).await?;

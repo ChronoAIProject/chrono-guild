@@ -103,7 +103,13 @@ async fn a_pause_ends_with_the_last_answer() -> Outcome {
 	let worker = office.worker(0);
 	let asker = worker.during(&held);
 	let ask = async |to: Party| {
-		let wanted = CreateAsk { to, text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
+		let wanted = CreateAsk {
+			to,
+			text: "Which?".into(),
+			choices: vec![],
+			escalate_after_seconds: None,
+			extensions: Default::default(),
+		};
 		asker.create_ask(id, &item.id, &wanted, &random()).await
 	};
 	let expert = Party::Agent(office.agents[1].id.clone());
@@ -136,7 +142,13 @@ async fn a_pause_ends_with_the_last_answer() -> Outcome {
 
 	// An agent ends it, so it counts, and the work is on offer at once. A withdrawn ask ends a pause too.
 	let asker = office.worker(0).during(&held);
-	let wanted = CreateAsk { to: expert, text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
+	let wanted = CreateAsk {
+		to: expert,
+		text: "Which?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let third = asker.create_ask(id, &item.id, &wanted, &random()).await?;
 	let fourth = asker.create_ask(id, &item.id, &wanted, &random()).await?;
 	let ids = vec![third.id.clone(), fourth.id.clone()];
@@ -293,7 +305,13 @@ async fn a_product_ends_its_own_authorization() -> Outcome {
 	// Only the last answer ends a wait for answers.
 	let (_, fifth) = take(&office, 0, &item).await?;
 	let to = Party::Member(office.workspace.escalation_contact.clone());
-	let wanted = CreateAsk { to, text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
+	let wanted = CreateAsk {
+		to,
+		text: "Which?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let ask = worker.during(&fifth).create_ask(id, &item.id, &wanted, &random()).await?;
 	worker.pause_run(&fifth, &pause(WaitFor::Asks { ask_ids: vec![ask.id] }), &random()).await?;
 	for refused in [resumed(&office.person, None).await, resumed(&runtime, Some(&fifth)).await] {
@@ -313,7 +331,13 @@ async fn a_pause_outlives_its_replica() -> Outcome {
 	let (_, asking) = take(&office, 0, &other).await?;
 	let worker = office.worker(0);
 	let to = Party::Member(office.workspace.escalation_contact.clone());
-	let wanted = CreateAsk { to, text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
+	let wanted = CreateAsk {
+		to,
+		text: "Which?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let ask = worker.during(&asking).create_ask(id, &other.id, &wanted, &random()).await?;
 	worker.pause_run(&asking, &pause(WaitFor::Asks { ask_ids: vec![ask.id.clone()] }), &random()).await?;
 	let paused = worker.pause_run(&held, &pause(after(3)), &random()).await?;

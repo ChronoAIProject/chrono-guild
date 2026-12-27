@@ -166,7 +166,13 @@ async fn narrower_access_takes_away_what_it_no_longer_allows() -> Outcome {
 	let queued = shared.give(bob, shared.itself(), true).await?;
 	let shelved = shared.give(bob, shared.itself(), false).await?;
 	let to_agent = Party::Agent(shared.agent.id.clone());
-	let ask = CreateAsk { to: to_agent.clone(), text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
+	let ask = CreateAsk {
+		to: to_agent.clone(),
+		text: "Which?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let from_her = alice.create_ask(id, &hers.id, &ask, &random()).await?;
 	let from_him = bob.create_ask(id, &hers.id, &ask, &random()).await?;
 
@@ -295,15 +301,26 @@ async fn a_person_is_in_a_department_through_their_agent() -> Outcome {
 	let item = carol.create_work_item(id, &hers_to_do, &random()).await?;
 	let helping = office.runtime.as_agent(&helper.id);
 	let held = Held::from(&helping.claim_work_item(id, &item.id, &claim(None), &random()).await?);
-	let question =
-		|text: &str| CreateAsk { to: one.clone(), text: text.into(), choices: vec![], escalate_after_seconds: None };
+	let question = |text: &str| CreateAsk {
+		to: one.clone(),
+		text: text.into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let ask = helping.during(&held).create_ask(id, &item.id, &question("Where is it?"), &random()).await?;
 	assert_eq!(ask.to, one);
 	let now = alice.get_workspace(id).await?.revision;
 	let coordinator = Some(Some(shared.agent.id.clone()));
 	let appoint = UpdateWorkspace { coordinator, coordinator_reads_all: true, ..Default::default() };
 	alice.update_workspace(id, now, &appoint, &random()).await?;
-	let ask = carol.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &random()).await?;
+	let ask = carol
+		.ask_coordinator(
+			id,
+			&AskCoordinator { text: "How is it going?".into(), extensions: Default::default() },
+			&random(),
+		)
+		.await?;
 	assert_eq!(ask.to, one, "the coordinator hears her");
 
 	// A pause changes nothing. The archive does, until the agent is back.

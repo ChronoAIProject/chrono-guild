@@ -55,6 +55,7 @@ impl Cx<'_> {
 			pass_reason: None,
 			pass_note: None,
 			spend_reporter: None,
+			extensions: Extensions::default(),
 			created_at: self.time(),
 			answered_at: None,
 		};
@@ -385,6 +386,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		pass_reason: None,
 		pass_note: None,
 		spend_reporter: None,
+		extensions: wanted.extensions,
 		created_at: cx.time(),
 		answered_at: None,
 	};

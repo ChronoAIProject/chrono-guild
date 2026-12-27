@@ -92,6 +92,7 @@ async fn people_find_what_waits_for_them() -> Outcome {
 		text: "Which?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	let first = worker.create_ask(id, &item.id, &ask(&alice_id), &random()).await?;
 	let second = worker.create_ask(id, &item.id, &ask(&alice_id), &random()).await?;
@@ -162,6 +163,7 @@ async fn late_work_and_used_up_limits_reach_the_originator_once() -> Outcome {
 		text: "Which?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	for _ in 0..2 {
 		let refused = worker.create_ask(id, &item.id, &wanted, &random()).await;
@@ -274,7 +276,13 @@ async fn work_and_questions_that_move_reach_the_next_person() -> Outcome {
 	task.limits = Limits { max_asks: Some(1), ..Default::default() };
 	let his = bob.create_work_item(id, &task, &random()).await?;
 	let (_, worker) = hold(&office, 0, &his).await?;
-	let ask = |to: Party| CreateAsk { to, text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
+	let ask = |to: Party| CreateAsk {
+		to,
+		text: "Which?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let open = worker.create_ask(id, &his.id, &ask(Party::Member(bob_id)), &random()).await?;
 	assert_eq!(inbox(&bob).await?[2].reason, Ask);
 	alice.remove_member(id, "bob").await?;

@@ -7,18 +7,19 @@ use guild_client::{
 	Client, Error, Events, Held,
 	contract::{
 		ask::*,
-		common::{Limits, Party, Revision, Usage, Used},
+		common::{Extensions, Limits, Party, Revision, Usage, Used},
 		error::ErrorCode,
 		event::{AskChanged, AskKind, EventBody},
 		ids::WorkItemId,
 		lifecycle::Status,
-		operation::EventQuery,
-		org::{PutMember, Role},
+		operation::{EventQuery, StreamQuery},
+		org::{PutMember, Role, UpdateWorkspace},
 		runtime::*,
 		work::*,
 	},
 };
 use mongodb::bson::doc;
+use serde_json::{Value, json};
 use support::*;
 
 async fn open(guild: &Guild, agents: usize) -> Outcome<Office> {
@@ -27,7 +28,13 @@ async fn open(guild: &Guild, agents: usize) -> Outcome<Office> {
 }
 
 fn question(to: Party) -> CreateAsk {
-	CreateAsk { to, text: "Which colour?".into(), choices: vec!["red".into()], escalate_after_seconds: None }
+	CreateAsk {
+		to,
+		text: "Which colour?".into(),
+		choices: vec!["red".into()],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	}
 }
 
 fn text(text: &str) -> AnswerAsk {
@@ -61,6 +68,92 @@ async fn make_late(guild: &Guild, office: &Office, ask: &Ask) -> Outcome {
 	let key = format!("{}/{}", office.workspace.id, ask.id);
 	let past = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
 	guild.edit_due(("asks", "i.late"), &key, past, |doc| doc["ask"]["escalates_at"] = past.to_string().into()).await
+}
+
+/// Issue #268. The answer to a call can get lost, and then only something of the caller's own tells its question from
+/// another one like it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_is_found_by_what_its_caller_put_there() -> Outcome {
+	const KEY: &str = "example.com/question";
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let (briefing, worker) = hold(&office, 0).await?;
+	let item = &briefing.work_item.id;
+	let mut stream = person.stream_events(id, &StreamQuery::default()).await?;
+	let mine = |value: Value| Extensions([(KEY.to_owned(), value)].into());
+	let to = Party::Agent(office.agents[1].id.clone());
+	let asks = |n: usize| CreateAsk { extensions: mine(json!(n)), ..question(to.clone()) };
+	let mut made = vec![];
+	for (n, caller) in [person, &worker, person, &worker, person].into_iter().enumerate() {
+		let ask = caller.create_ask(id, item, &asks(n), &random()).await?;
+		assert_eq!(ask.extensions, mine(json!(n)));
+		made.push(ask);
+	}
+	// It is in no event. Whoever wants it reads the question.
+	heard(&mut stream, |body| if let EventBody::AskCreated(ask) = body { Some(ask) } else { None }).await?;
+	let events = guild.all("events").await?;
+	assert!(!events.iter().any(|event| event.to_string().contains(KEY)), "{events:?}");
+
+	let here = AskQuery { work_item_id: Some(item.clone()), limit: Some(2), ..Default::default() };
+	for (n, ask) in made.iter().enumerate() {
+		for caller in [person, &worker] {
+			assert_eq!(caller.find_ask(id, &here, KEY, &json!(n)).await?.as_ref(), Some(ask));
+			assert_eq!(caller.get_ask(id, &ask.id).await?, *ask);
+		}
+	}
+	assert_eq!(person.find_ask(id, &here, KEY, &json!(5)).await?, None);
+	assert_eq!(person.find_ask(id, &here, "example.com/other", &json!(1)).await?, None);
+
+	// It stays there when the question moves, is answered or is withdrawn.
+	let helper = office.worker(1);
+	let pass = PassAsk { reason: PassReason::Other, note: None, usage: None };
+	helper.pass_ask(id, &made[1].id, made[1].revision, &pass, &random()).await?;
+	helper.answer_ask(id, &made[2].id, &text("Blue"), &random()).await?;
+	person.cancel_ask(id, &made[4].id, &random()).await?;
+	for (n, state) in [(1, AskState::Open), (2, AskState::Answered), (4, AskState::Canceled)] {
+		let ask = person.get_ask(id, &made[n].id).await?;
+		assert_eq!((ask.state, ask.extensions), (state, mine(json!(n))));
+	}
+
+	// The question to the coordinator has it too.
+	let coordinator = UpdateWorkspace {
+		coordinator: Some(Some(office.agents[2].id.clone())),
+		coordinator_reads_all: true,
+		..Default::default()
+	};
+	person.update_workspace(id, person.get_workspace(id).await?.revision, &coordinator, &random()).await?;
+	let how = AskCoordinator { text: "How is it?".into(), extensions: mine(json!("how")) };
+	let asked = person.ask_coordinator(id, &how, &random()).await?;
+	let there = AskQuery { to_coordinator: true, ..Default::default() };
+	assert_eq!(person.find_ask(id, &there, KEY, &json!("how")).await?, Some(asked));
+
+	// The rules are those of all other `extensions`. What Guild asks by itself has none.
+	let with = |extensions: Value| CreateAsk { extensions: serde_json::from_value(extensions).unwrap(), ..asks(0) };
+	let refused = person.create_ask(id, item, &with(json!({ "mine": 1 })), &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::InvalidRequest));
+	let large = with(json!({ KEY: "x".repeat(16_384) }));
+	assert_eq!(code(person.create_ask(id, item, &large, &random()).await), Some(ErrorCode::PayloadTooLarge));
+	let how = AskCoordinator { text: "How is it?".into(), extensions: large.extensions };
+	assert_eq!(code(person.ask_coordinator(id, &how, &random()).await), Some(ErrorCode::PayloadTooLarge));
+	let declined = office.assign(2).await?;
+	office.worker(2).decline_work_item(id, &declined.id, &Decline { reason: "No".into() }, &random()).await?;
+	let about = AskQuery { work_item_id: Some(declined.id), ..Default::default() };
+	assert_eq!(person.list_asks(id, &about).await?.items[0].extensions, Extensions::default());
+
+	// A question from before has none either.
+	let key = format!("{id}/{}", made[3].id);
+	guild.edit("asks", &key, |doc| drop(doc["ask"].as_object_mut().unwrap().remove("extensions"))).await?;
+	assert_eq!(person.get_ask(id, &made[3].id).await?, Ask { extensions: Extensions::default(), ..made[3].clone() });
+
+	// Work is found in the same way.
+	let task = CreateWorkItem { extensions: mine(json!("work")), ..office.task(0) };
+	let item = person.create_work_item(id, &task, &random()).await?;
+	let all = WorkItemQuery { limit: Some(1), ..Default::default() };
+	assert_eq!(person.find_work_item(id, &all, KEY, &json!("work")).await?.map(|found| found.id), Some(item.id));
+	assert_eq!(person.find_work_item(id, &all, KEY, &json!("none")).await?, None);
+	check_records(&guild).await?;
+	guild.clean().await
 }
 
 #[tokio::test(flavor = "multi_thread")]

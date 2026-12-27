@@ -197,6 +197,7 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 			text: said(THEIRS, "question"),
 			choices: vec![said(THEIRS, "choice")],
 			escalate_after_seconds: None,
+			extensions: bag(THEIRS),
 		};
 		let ask = holding.create_ask(id, &item.id, &question, &random()).await?;
 		let answer = AnswerAsk { answer: Answer::Question { text: said(OTHERS, "answer") }, usage: None };
@@ -313,7 +314,13 @@ async fn answer(office: &Office, (agent, his): &(AgentId, Client)) -> Outcome {
 	let item = alice.create_work_item(id, &office.task(0), &random()).await?;
 	let run = Held::from(&hers.claim_work_item(id, &item.id, &claim(None), &random()).await?);
 	let to = Party::Member(office.workspace.escalation_contact.clone());
-	let question = CreateAsk { to, text: said(THEIRS, "which"), choices: vec![], escalate_after_seconds: None };
+	let question = CreateAsk {
+		to,
+		text: said(THEIRS, "which"),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let ask = hers.during(&run).create_ask(id, &item.id, &question, &random()).await?;
 	answer(alice, &ask, Answer::Question { text: said(THEIRS, "this one") }).await?;
 	let url = Some(format!("https://example.com/{THEIRS}/grant"));
@@ -348,7 +355,7 @@ async fn pass_on(office: &Office, bob: &Client, (agent, his): &(AgentId, Client)
 		appoint(office, coordinator).await?;
 		// What an agent passes on goes to Alice. So her own question ends, and it is still put to the agent.
 		for (caller, asks, state) in [(bob, OTHERS, AskState::Open), (alice, THEIRS, AskState::Canceled)] {
-			let question = AskCoordinator { text: said(asks, "how is it") };
+			let question = AskCoordinator { text: said(asks, "how is it"), extensions: bag(asks) };
 			let ask = caller.ask_coordinator(id, &question, &random()).await?;
 			let pass = PassAsk { reason: PassReason::Other, note: Some(said(whose, "I cannot say")), usage: None };
 			let passed = passes.pass_ask(id, &ask.id, ask.revision, &pass, &random()).await?;
@@ -478,6 +485,7 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 		text: "Which?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	let ask = office.worker(0).during(&run).create_ask(id, &task, &question, &random()).await?;
 	let answer = AnswerToConfirm::new(id, &ask, Answer::Question { text: "This one".into() });

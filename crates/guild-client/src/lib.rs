@@ -48,6 +48,7 @@ use guild_contract::{
 pub use push::{Push, PushError, receive};
 use reqwest::{RequestBuilder, Response, StatusCode, header::HeaderValue};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 pub use stream::{Events, Heard, LogEntries, Reconnect};
 
 /// Guild said no.
@@ -687,6 +688,26 @@ impl Client {
 		self.call("listWorkItems", &[id.as_str()]).query(query).json().await
 	}
 
+	/// Finds a work item as [`Client::find_ask`] finds a question. Where the list is long, a label of your own and
+	/// `label` in the query find it with one call.
+	pub async fn find_work_item(
+		&self,
+		id: &WorkspaceId,
+		query: &WorkItemQuery,
+		key: &str,
+		value: &Value,
+	) -> Reply<Option<WorkItem>> {
+		let mut query = query.clone();
+		loop {
+			let page = self.list_work_items(id, &query).await?;
+			let found = page.items.into_iter().find(|item| item.extensions.0.get(key) == Some(value));
+			query.cursor = page.next_cursor;
+			if found.is_some() || query.cursor.is_none() {
+				return Ok(found);
+			}
+		}
+	}
+
 	pub async fn assign_work_item(
 		&self,
 		id: &WorkspaceId,
@@ -919,6 +940,22 @@ impl Client {
 
 	pub async fn list_asks(&self, id: &WorkspaceId, query: &AskQuery) -> Reply<Page<Ask>> {
 		self.call("listAsks", &[id.as_str()]).query(query).json().await
+	}
+
+	/// Finds a question by the value that your product put under this key of its `extensions`, for example after an
+	/// answer that did not arrive. It reads what `query` asks for to its end, so name the work item there, or set
+	/// `to_coordinator`. None does not say that your request is lost, because it can still be on its way. Send it again
+	/// with the same `Idempotency-Key` then.
+	pub async fn find_ask(&self, id: &WorkspaceId, query: &AskQuery, key: &str, value: &Value) -> Reply<Option<Ask>> {
+		let mut query = query.clone();
+		loop {
+			let page = self.list_asks(id, &query).await?;
+			let found = page.items.into_iter().find(|ask| ask.extensions.0.get(key) == Some(value));
+			query.cursor = page.next_cursor;
+			if found.is_some() || query.cursor.is_none() {
+				return Ok(found);
+			}
+		}
 	}
 
 	/// The agent that asked needs [`Client::during`].

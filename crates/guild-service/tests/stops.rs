@@ -90,7 +90,13 @@ async fn asks(office: &Office, item: &WorkItem) -> Outcome<Vec<Ask>> {
 }
 
 fn question(to: Party, seconds: Option<u32>) -> CreateAsk {
-	CreateAsk { to, text: "Which colour?".into(), choices: vec![], escalate_after_seconds: seconds }
+	CreateAsk {
+		to,
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: seconds,
+		extensions: Default::default(),
+	}
 }
 
 fn text(text: &str) -> AnswerAsk {

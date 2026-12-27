@@ -258,7 +258,13 @@ async fn a_work_item_says_how_many_of_its_runs_have_an_unknown_cost() -> Outcome
 	assert_eq!(counts().await?, [0, 1, 1]);
 
 	// An ask to an agent counts until it is answered with a spend. One to a person never does.
-	let about = |to: Party| CreateAsk { to, text: "Why?".into(), choices: vec![], escalate_after_seconds: None };
+	let about = |to: Party| CreateAsk {
+		to,
+		text: "Why?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let answer = |spend| AnswerAsk { answer: Answer::Question { text: "So".into() }, usage: used(1, 1, spend) };
 	let first = Party::Agent(office.agents[0].id.clone());
 	let asks = [
@@ -469,9 +475,21 @@ async fn answers_count_too_and_a_question_to_the_coordinator_is_in_no_root() -> 
 	alice.update_workspace(id, revision, &appoint, &random()).await?;
 	let before = rows(alice, id, by(UsageBy::Root)).await?;
 	let mine = Party::Agent(coordinator.clone());
-	let about_root = CreateAsk { to: mine, text: "Why?".into(), choices: vec![], escalate_after_seconds: None };
+	let about_root = CreateAsk {
+		to: mine,
+		text: "Why?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let asks = [
-		alice.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &random()).await?,
+		alice
+			.ask_coordinator(
+				id,
+				&AskCoordinator { text: "How is it going?".into(), extensions: Default::default() },
+				&random(),
+			)
+			.await?,
 		alice.create_ask(id, &root.id, &about_root, &random()).await?,
 	];
 	let row = rows(alice, id, by(UsageBy::Agent)).await?[coordinator.as_str()];
@@ -502,6 +520,7 @@ async fn no_number_grows_beyond_what_every_reader_can_hold() -> Outcome {
 		text: "Why?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
+		extensions: Default::default(),
 	};
 	let answered = async || {
 		let ask = alice.create_ask(id, &root.id, &asked, &random()).await?.id;

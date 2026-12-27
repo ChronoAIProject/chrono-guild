@@ -256,6 +256,9 @@ pub struct Ask {
 	/// The service that reports what the answer costs. If it is there, send `spend_micros` as 0 with the answer.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub spend_reporter: Option<String>,
+	/// What the caller that asked put there. Guild puts nothing there itself.
+	#[serde(default)]
+	pub extensions: Extensions,
 	pub created_at: Timestamp,
 	pub answered_at: Option<Timestamp>,
 }
@@ -275,6 +278,10 @@ pub struct CreateAsk {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 60, max = 604_800), extend("default" = 3_600))]
 	pub escalate_after_seconds: Option<u32>,
+	/// Put an id of your own here, and you find the question again if no answer to this call arrives. During an update
+	/// of Guild, a replica of the version before it can still refuse this with `invalid_request`.
+	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
+	pub extensions: Extensions,
 }
 
 /// A question to the coordinator about the workspace as a whole, for example how things are.
@@ -283,6 +290,9 @@ pub struct CreateAsk {
 pub struct AskCoordinator {
 	#[schemars(length(min = 1, max = 20000))]
 	pub text: String,
+	/// As in `createAsk`.
+	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
+	pub extensions: Extensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

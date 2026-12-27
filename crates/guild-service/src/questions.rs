@@ -200,6 +200,7 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		pass_reason: None,
 		pass_note: None,
 		spend_reporter: None,
+		extensions: wanted.extensions,
 		created_at: cx.time(),
 		answered_at: None,
 	};

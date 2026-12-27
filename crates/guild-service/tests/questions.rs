@@ -61,7 +61,12 @@ async fn appoint(office: &Office, n: Option<usize>) -> Result<Workspace, Error> 
 }
 
 async fn ask(office: &Office, who: &Client) -> Result<Ask, Error> {
-	who.ask_coordinator(&office.workspace.id, &AskCoordinator { text: "How is it going?".into() }, &random()).await
+	who.ask_coordinator(
+		&office.workspace.id,
+		&AskCoordinator { text: "How is it going?".into(), extensions: Default::default() },
+		&random(),
+	)
+	.await
 }
 
 async fn answer(office: &Office, who: &Client, ask: &Ask) -> Result<Ask, Error> {

@@ -606,8 +606,13 @@ async fn whoever_leaves_while_nyxid_is_silent_leaves_nothing_open() -> Outcome {
 	let work = ann.create_work_item(id, &task(Some(Assignee::Agent(agent.id.clone()))), &random()).await?.id;
 	let run = helpers.claim_work_item(id, &work, &claim(None), &random()).await?;
 	let his = ann.create_work_item(id, &task(Some(Assignee::Member(b.clone()))), &random()).await?.id;
-	let question =
-		|to: Party| CreateAsk { to, text: "Which way?".into(), choices: vec![], escalate_after_seconds: None };
+	let question = |to: Party| CreateAsk {
+		to,
+		text: "Which way?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
 	let asked = ann.create_ask(id, &work, &question(Party::Member(b.clone())), &random()).await?;
 	let to_agent = ann.create_ask(id, &his, &question(Party::Agent(agent.id.clone())), &random()).await?;
 	let daily = json!({ "name": "Daily", "source": { "type": "webhook" }, "template": { "title": "T", "goal": "G" } });
@@ -1411,7 +1416,7 @@ async fn nobody_chooses_the_agent_of_a_viewer_in_the_organization() -> Outcome {
 		let item = ann.create_work_item(id, &led(), &random()).await?.id;
 		Ok(asked(&item).await?.ok_or("nobody is asked")?.to)
 	};
-	let question = AskCoordinator { text: "How is it going?".into() };
+	let question = AskCoordinator { text: "How is it going?".into(), extensions: Default::default() };
 	let answers = async |asks: &str| -> Outcome<Party> {
 		setup.nyxid.set_role(ORG, asks, Some("member"));
 		Ok(setup.person(asks).ask_coordinator(id, &question, &random()).await?.to)

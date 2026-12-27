@@ -696,7 +696,13 @@ async fn a_list_of_questions_shows_what_each_caller_may_read() -> Outcome {
 		Ok(person.create_work_item(id, &task, &random()).await?.id)
 	};
 	let ask = async |item: &WorkItemId, to: &Party| -> Outcome<Ask> {
-		let wanted = CreateAsk { to: to.clone(), text: "Which?".into(), choices: vec![], escalate_after_seconds: None };
+		let wanted = CreateAsk {
+			to: to.clone(),
+			text: "Which?".into(),
+			choices: vec![],
+			escalate_after_seconds: None,
+			extensions: Default::default(),
+		};
 		Ok(person.create_ask(id, item, &wanted, &random()).await?)
 	};
 	let (first, second) = (office.worker(0), office.worker(1));
@@ -723,7 +729,15 @@ async fn a_list_of_questions_shows_what_each_caller_may_read() -> Outcome {
 	}
 	// Whoever is asked can see the work from then on, with every question about it.
 	asks.push(ask(&part_of_part, &Party::Agent(office.agents[1].id.clone())).await?);
-	asks.push(person.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &random()).await?);
+	asks.push(
+		person
+			.ask_coordinator(
+				id,
+				&AskCoordinator { text: "How is it going?".into(), extensions: Default::default() },
+				&random(),
+			)
+			.await?,
+	);
 	let answer = AnswerAsk { answer: Answer::Question { text: "This one".into() }, usage: None };
 	person.answer_ask(id, &asks[1].id, &answer, &random()).await?;
 	let release = Release { reason: "Not mine".into(), counts: true, continuation: None, usage: None };

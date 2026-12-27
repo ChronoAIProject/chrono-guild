@@ -739,6 +739,9 @@ impl Own {
 		let passed = passed_by.is_some_and(|by| self.has(party_id(by)));
 		change(cx, ask, |doc| {
 			doc.ask.pass_note.take_if(|_| passed);
+			if asked {
+				doc.ask.extensions = Extensions::default();
+			}
 			match &mut doc.ask.body {
 				AskBody::Question { text, choices } if asked => {
 					*text = GONE.into();

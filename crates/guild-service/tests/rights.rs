@@ -200,7 +200,13 @@ async fn what_the_agents_of_the_workspace_do_ends_with_its_owner() -> Outcome {
 	let (first, second) =
 		(bob.create_work_item(id, &task, &random()).await?, bob.create_work_item(id, &task, &random()).await?);
 	let run = Held::from(&worker.claim_work_item(id, &first.id, &claim(None), &random()).await?);
-	let question = dan.ask_coordinator(id, &AskCoordinator { text: "How is it going?".into() }, &random()).await?;
+	let question = dan
+		.ask_coordinator(
+			id,
+			&AskCoordinator { text: "How is it going?".into(), extensions: Default::default() },
+			&random(),
+		)
+		.await?;
 	assert_eq!(question.to, Party::Agent(house.id.clone()));
 
 	alice.remove_member(id, "alice").await?;
@@ -269,6 +275,7 @@ async fn what_comes_after_the_change_waits_for_the_new_owner_too() -> Outcome {
 		text: "Which way?".into(),
 		choices: vec![],
 		escalate_after_seconds: Some(60),
+		extensions: Default::default(),
 	};
 	assert_eq!(code(dan.create_ask(id, &item, &to_house, &random()).await), Some(ErrorCode::InvalidState));
 	let run = Held::from(&dan.claim_work_item(id, &item, &claim(None), &random()).await?);
@@ -511,7 +518,13 @@ async fn whoever_steps_down_can_ask_again() -> Outcome {
 }
 
 fn question(to: Party) -> CreateAsk {
-	CreateAsk { to, text: "Which way?".into(), choices: vec![], escalate_after_seconds: None }
+	CreateAsk {
+		to,
+		text: "Which way?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	}
 }
 
 /// The escalation contact has to be someone who can do something about it.

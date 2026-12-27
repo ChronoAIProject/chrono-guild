@@ -86,6 +86,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 - It takes your own `reqwest` 0.12 client. You choose its TLS features and its timeout.
 - It contains no server code. It turns on no feature that changes another crate in your build.
 - It follows event streams. Put `Events::next` into a timeout of 45 seconds, and open a new stream when that ends or the stream closes. [Every stream ends at some time](../spec/delivery.md#when-a-stream-ends), and `Reconnect` says how long to wait before the next one. The timeout of your own client does not apply to streams. If `acknowledgeEvents` is refused and `Error::repeat` says to send it again, keep the stream. A runtime whose computer can sleep or lose its network also calls `Client::confirm_stream` [once a minute](../spec/delivery.md#streams).
+- It finds a question or a work item by [an id of yours in its `extensions`](../spec/http.md#repeat-a-request-safely), with `Client::find_ask` and `Client::find_work_item`.
 - It never retries, sleeps or starts a task. `Error::repeat` says when the same call may be sent again.
 
 Receive events first. Use the bytes as they arrived.
