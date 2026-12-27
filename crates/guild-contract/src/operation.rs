@@ -71,6 +71,7 @@ pub enum Access {
 
 impl Access {
 	/// Whether a runtime calls it too, for itself or for an agent, and so says in `Acting-As` which it is.
+	#[cfg(feature = "spec")]
 	pub(crate) const fn names_the_caller(self) -> bool {
 		use Access::*;
 		match self {
