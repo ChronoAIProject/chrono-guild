@@ -17,6 +17,7 @@ use axum::{
 };
 use guild_contract::{
 	common::{Actor, Timestamp},
+	confirmation::ConfirmedAnswer,
 	error::ErrorCode,
 	ids::{RunId, WorkspaceId},
 	inbox::{AuditOutcome, AuditRecord, Readiness, ReadinessStatus},
@@ -32,6 +33,7 @@ use crate::{
 	auth::{Called, Caller},
 	bills, board,
 	boxed::boxed,
+	confirmed,
 	cx::{Call, Cx, Reply, Who},
 	docs::*,
 	erasure, events,
@@ -420,6 +422,7 @@ async fn run(
 			product: false,
 			expires: None,
 			agent_key: None,
+			confirmed: None,
 		},
 		_ => {
 			// `getMe` says whether a person is signed in, and only a fresh answer from NyxID shows that.
@@ -517,6 +520,12 @@ async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 		let refusal = refuse(ErrorCode::PersonRequired, "Sign in as a person to do this.");
 		boxed(|| record_denial(app, call, ErrorCode::PersonRequired)).await?;
 		return Err(refusal);
+	}
+	if let Err((code, why)) = confirmed::fits(call) {
+		if denies_access(call, code) {
+			boxed(|| record_denial(app, call, code)).await?;
+		}
+		return Err(refuse(code, why));
 	}
 	if call.caller.agent_key.is_some() && !call.path.contains_key("workspace_id") {
 		return Err(refuse(ErrorCode::Forbidden, "An agent key works only inside a workspace."));
@@ -868,6 +877,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		moved: cx.moved.clone(),
 		owner_change: cx.owner_change.clone(),
 		reason: cx.reason.clone(),
+		confirmation: call.caller.confirmed.as_ref().map(ConfirmedAnswer::confirmation),
 	};
 	if !by_operator {
 		return cx.tx.put(&AuditDoc { workspace_id, record }).await;
@@ -911,8 +921,10 @@ async fn has_a_place(cx: &mut Cx<'_>) -> Result<bool, Fault> {
 async fn record_denial(app: &Shared, call: &Call, code: ErrorCode) -> Result<(), Fault> {
 	let mut cx = Cx::begin(app, Some(call)).await?;
 	// A stranger learns nothing about the workspace, and writes nothing into it. Only `forbidden` says that
-	// Guild knows the caller here. Every other refusal can come before Guild looks at who asks.
-	if code != ErrorCode::Forbidden && !has_a_place(&mut cx).await? {
+	// Guild knows the caller here. Every other refusal can come before Guild looks at who asks, and so can any
+	// refusal of a token for one answer.
+	let known = code == ErrorCode::Forbidden && call.caller.confirmed.is_none();
+	if !known && !has_a_place(&mut cx).await? {
 		return Ok(());
 	}
 	record(&mut cx, AuditOutcome::Denied).await?;

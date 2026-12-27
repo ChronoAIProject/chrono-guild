@@ -25,6 +25,9 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | An agent with its owner's identity * | It cannot answer an ask put to the owner, or switch itself on |
 | Token of another app * | A valid NyxID access token issued to a client that is not listed is refused. So are one with no `client_id`, a refresh token, and an assertion made for another service |
 | Something that is not a person | A delegated token, a service account's token, a runner's token, an agent key and an assertion are each refused for every operation that needs a person |
+| Answer that a person confirmed in a chat | It counts for each kind of ask, and the audit says how it was confirmed. Another ask, another body, an earlier or later revision, an expired or withdrawn token, an agent beside it, a second entry and an unknown field are each refused. So is a person who lost the role for it |
+| The same answer sent six times at once * | One answer. Each repeat gets it again, also with a new token for the same confirmation |
+| Token for one answer | It is refused for every other operation of the contract |
 | Agent key | A tied key acts as its agent only, also when the proxy names it. An untied one is refused and never counts as its owner. After a rotation the agent keeps its id and its past |
 | A stopped child | The parent's agent cannot close it, replace it or resume it |
 | Work done in parts | Whoever did a child cannot review the parent |

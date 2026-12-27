@@ -385,6 +385,9 @@ pub struct Serve {
 	/// Those of the clients that only a person in a browser can use.
 	#[arg(long, env = "GUILD_NYXID_PEOPLE_CLIENTS", value_delimiter = ',')]
 	nyxid_people_clients: Vec<String>,
+	/// Those of the clients that may show that a person confirmed an answer elsewhere, such as in a private chat.
+	#[arg(long, env = "GUILD_NYXID_CONFIRMING_CLIENTS", value_delimiter = ',')]
+	nyxid_confirming_clients: Vec<String>,
 	/// Service accounts whose tokens count, separated by commas.
 	#[arg(long, env = "GUILD_NYXID_SERVICE_ACCOUNTS", value_delimiter = ',')]
 	nyxid_service_accounts: Vec<String>,
@@ -498,6 +501,10 @@ impl Serve {
 		if !people_clients.is_subset(&clients) {
 			return Err("GUILD_NYXID_PEOPLE_CLIENTS names a client that GUILD_NYXID_CLIENTS does not".into());
 		}
+		let confirming_clients = list(self.nyxid_confirming_clients);
+		if !confirming_clients.is_subset(&clients) {
+			return Err("GUILD_NYXID_CONFIRMING_CLIENTS names a client that GUILD_NYXID_CLIENTS does not".into());
+		}
 		if clients.is_empty() {
 			tracing::warn!("GUILD_NYXID_CLIENTS is empty, so no person can sign in");
 		}
@@ -520,6 +527,7 @@ impl Serve {
 		if assertion_audience == service_id {
 			return Err("GUILD_NYXID_ASSERTION_AUDIENCE must differ from GUILD_NYXID_SERVICE_ID".into());
 		}
+		let details = nyxid::Details::new(&url, nyxid::QUESTION).map_err(|error| error.to_string())?;
 		let library = nyxid_client::NyxId::builder(url)
 			.issuers(issuers)
 			.audiences(audiences)
@@ -536,6 +544,8 @@ impl Serve {
 			),
 			accepted,
 			people_clients,
+			confirming_clients,
+			details,
 			operator_role: some(self.nyxid_operator_role),
 		};
 		let ring = Arc::default();

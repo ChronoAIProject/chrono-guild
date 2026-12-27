@@ -4,12 +4,14 @@
 //! [`Error::repeat`] says when the same call may be sent again. [`outbox`] keeps the calls that must not be
 //! lost.
 
+mod confirm;
 pub mod outbox;
 mod push;
 mod stream;
 
 use std::time::Duration;
 
+pub use confirm::AnswerToConfirm;
 pub use guild_contract as contract;
 use guild_contract::{
 	ask::{AnswerAsk, Ask, AskQuery, CreateAsk, PassAsk},
@@ -976,6 +978,16 @@ impl Client {
 		self.call("answerAsk", &[id.as_str(), ask.as_str()]).revision(revision).body(body).key(key).json().await
 	}
 
+	/// Sends an answer that the person confirmed outside Guild. The token of this client is the one that NyxID made
+	/// for it, with [`AnswerToConfirm::confirmed`] in its `authorization_details`. It can do nothing else.
+	///
+	/// Take the id of the confirmation as `key`. After a lost answer, a new token for the same confirmation then gets
+	/// the first answer again.
+	pub async fn send_confirmed(&self, answer: &AnswerToConfirm, key: &str) -> Reply<Ask> {
+		let call = self.call("answerAsk", &[answer.workspace_id.as_str(), answer.ask_id.as_str()]);
+		call.bytes(answer.body.clone().into_bytes()).key(key).json().await
+	}
+
 	/// For an agent that cannot answer. A person gets the ask at once.
 	pub async fn pass_ask(
 		&self,
@@ -999,9 +1011,14 @@ struct Call {
 impl Call {
 	fn body(mut self, body: &impl Serialize) -> Self {
 		match serde_json::to_vec(body) {
-			Ok(bytes) => self.request = self.request.header("content-type", "application/json").body(bytes),
+			Ok(bytes) => return self.bytes(bytes),
 			Err(error) => self.bad = Some(Error::Request(error.to_string())),
 		}
+		self
+	}
+
+	fn bytes(mut self, body: Vec<u8>) -> Self {
+		self.request = self.request.header("content-type", "application/json").body(body);
 		self
 	}
 

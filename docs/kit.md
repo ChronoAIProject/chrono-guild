@@ -30,6 +30,7 @@ These tokens work, for any name you like.
 | --- | --- |
 | `Authorization: Bearer dev-person-<name>` | A person who is signed in |
 | `Authorization: Bearer dev-person-<name>~<display name>` | The same person, with the name that NyxID would say. Others see it [as the rules say](../spec/security.md#what-a-person-is-called) |
+| `Authorization: Bearer dev-answer-<entry>.<name>` | The same person, who [confirmed one answer elsewhere](../spec/security.md#an-answer-confirmed-elsewhere). `<entry>` is the entry of `authorization_details` as JSON, in Base64 for URLs without padding |
 | `Authorization: Bearer dev-service-<name>` | A service account |
 | `X-NyxID-Identity-Token: dev-<name>` | Someone who came through the NyxID proxy, with no proof that a person is there |
 | `Authorization: Bearer dev-agent-key-<key id>.<name>` | An agent key of that person. `putAgentKey` ties its id to an agent |

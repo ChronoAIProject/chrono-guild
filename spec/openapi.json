@@ -8447,7 +8447,7 @@
           "Asks"
         ],
         "summary": "Answer an ask",
-        "description": "An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header. With it, an agent that is paused or switched off can still finish an answer that it has begun. The agent the ask is put to, or the person, signed in.",
+        "description": "An ask put to a person needs that person signed in, or a token for this one answer, which they confirmed elsewhere. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header. With it, an agent that is paused or switched off can still finish an answer that it has begun. The agent the ask is put to, or the person, signed in.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -12093,6 +12093,71 @@
         ],
         "description": "This list can grow in v1."
       },
+      "ConfirmedAnswer": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "guild_answer"
+            ]
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          },
+          "ask_id": {
+            "$ref": "#/components/schemas/AskId"
+          },
+          "ask_revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "The `revision` of the ask when the person saw it."
+          },
+          "body_sha256": {
+            "type": "string",
+            "description": "SHA-256 of the exact bytes of the request body, as 64 hexadecimal digits in lower case.",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "confirmed_by": {
+            "$ref": "#/components/schemas/ConfirmedBy"
+          },
+          "confirmation_id": {
+            "type": "string",
+            "description": "Leads to the confirmation at the product that asked for it. Guild shows it in the audit list and does not\nread anything from it. It has 1 to 128 visible ASCII characters.",
+            "pattern": "^[!-~]{1,128}$"
+          }
+        },
+        "required": [
+          "type",
+          "workspace_id",
+          "ask_id",
+          "ask_revision",
+          "body_sha256",
+          "confirmed_by",
+          "confirmation_id"
+        ],
+        "description": "The one answer that a person confirmed. It is the only entry in the `authorization_details` of the token.\n\nGuild refuses a token with a field here that it does not know, because the field could be a further condition."
+      },
+      "WorkspaceId": {
+        "type": "string",
+        "description": "Identifies a workspace.",
+        "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "AskId": {
+        "type": "string",
+        "description": "Identifies something put to one agent or person that needs one answer.",
+        "pattern": "^ask_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "ConfirmedBy": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "private_chat",
+            "description": "By a message of their own in a private chat that NyxID ties to them. They wrote the answer there, or they\nconfirmed one that they were shown."
+          }
+        ],
+        "description": "How a person confirmed an answer. This list can grow in v1."
+      },
       "Me": {
         "type": "object",
         "properties": {
@@ -12153,11 +12218,6 @@
           "member_id",
           "role"
         ]
-      },
-      "WorkspaceId": {
-        "type": "string",
-        "description": "Identifies a workspace.",
-        "pattern": "^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "Role": {
         "oneOf": [
@@ -12587,11 +12647,6 @@
           }
         ],
         "description": "This list can grow in v1."
-      },
-      "AskId": {
-        "type": "string",
-        "description": "Identifies something put to one agent or person that needs one answer.",
-        "pattern": "^ask_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "UpdateInboxEntry": {
         "type": "object",
@@ -14268,6 +14323,17 @@
               "null"
             ],
             "description": "Why the workspace was stopped. Only for a `stopWorkspace` that changed something."
+          },
+          "confirmation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Confirmation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only if the person was not signed in at a page, and a product showed that they confirmed this answer."
           }
         },
         "required": [
@@ -14433,6 +14499,23 @@
         "type": "string",
         "description": "Identifies one erasure of a person or a workspace.",
         "pattern": "^ers_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "Confirmation": {
+        "type": "object",
+        "properties": {
+          "by": {
+            "$ref": "#/components/schemas/ConfirmedBy"
+          },
+          "id": {
+            "type": "string",
+            "description": "The product that asked for the confirmation finds it by this."
+          }
+        },
+        "required": [
+          "by",
+          "id"
+        ],
+        "description": "How a person confirmed an answer, and where to find that."
       },
       "DepartmentPage": {
         "type": "object",

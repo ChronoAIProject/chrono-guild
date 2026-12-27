@@ -4,6 +4,7 @@ use serde_json::{Map, Value, json};
 use crate::{
 	CONTRACT_VERSION, PRODUCT_NAME,
 	common::HIGHEST,
+	confirmation::ConfirmedAnswer,
 	error::{ErrorCode, Problem},
 	ids::StreamId,
 	operation::*,
@@ -18,6 +19,8 @@ pub fn document() -> Value {
 	let problem = generator.subschema_for::<Problem>();
 	// No operation has it as its own body. It stands in `input`, which can be any JSON.
 	generator.subschema_for::<GithubIssue>();
+	// The same. It stands in a token.
+	generator.subschema_for::<ConfirmedAnswer>();
 
 	let mut paths = json!({});
 	for operation in OPERATIONS {

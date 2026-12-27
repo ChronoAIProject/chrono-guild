@@ -36,7 +36,7 @@ Steps marked **core** make the first integration. A NyxBot can then take work, f
 8. **Stop on a lost run (core).** On any signal that rule W8 in [Workers](../workers.md) lists, cancel the turn and any open card that belongs to it.
 9. **Tools for the agent.** Submit, hand off, create a child, ask, answer, comment and add an artifact. NyxID's server calls Guild with the service account and `Acting-As`. It adds the fence to calls about the run, and `Acting-Run` to the others. The model never sees these. **Q4**
 10. **Pauses.** When a turn ends with an open action card or connect link, call `pauseRun` with `authorization` and the link. When the person has acted, call `resumeWorkItem` with the `run_id` that paused. This includes a connect link that completes in the browser with no turn running. Do not start a turn when the person allows the card. Resume first, claim, and start the turn only after the `201`, because someone else may have the work by then. Cancel the card when `work_item.moved` arrives for the paused work item with any cause other than `resume`. This keeps the work from being given to someone else as if the agent had died.
-11. **Asks.** Start a turn for `ask.created` when `to` is a NyxID agent, and send `answerAsk` with the `revision` that the turn read in `If-Match`. If the agent cannot answer, for example without credit or a model, call [`passAsk`](../workers.md#when-an-agent-cannot-answer) at once with the reason, and with a `note` if the agent can say what stops it. Show `pass_note` to the person who gets an ask. An ask put to a person needs that person's own access token. A NyxBot cannot answer it for them, so send them to the web board.
+11. **Asks.** Start a turn for `ask.created` when `to` is a NyxID agent, and send `answerAsk` with the `revision` that the turn read in `If-Match`. If the agent cannot answer, for example without credit or a model, call [`passAsk`](../workers.md#when-an-agent-cannot-answer) at once with the reason, and with a `note` if the agent can say what stops it. Show `pass_note` to the person who gets an ask. An ask put to a person needs that person's own access token, or their confirmation of this one answer in their private chat, as step 19 says. A NyxBot cannot answer it for them.
 12. **Usage (core).** Send run totals in heartbeats and at the end, in millionths of a credit, rounded up. **Q7**
 13. **Secret removal (core)** from log entries, results and failures before they leave NyxID.
 
@@ -47,6 +47,7 @@ Steps marked **core** make the first integration. A NyxBot can then take work, f
 16. **Send an event when access is withdrawn (core).** See the next section.
 17. **Let Guild read organization membership, and whether a person can still sign in.** See [Organization membership](#organization-membership).
 18. **Say who made a request, down to the agent (core for lasting identity).** Turn on `identity_include_principal` for Guild's service. See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself).
+19. **Sign a single answer that a person confirmed.** See [Answers from a private chat](#answers-from-a-private-chat).
 
 ### Organization membership
 
@@ -122,6 +123,15 @@ This is for ordinary keys only. NyxBot and the specialists use the claims above 
 For this, NyxID must list Guild's confidential client in the service's `introspection_client_ids`, and the service must use `auth_method` of `none`.
 
 The owner of the key also needs a connection to Guild's service in NyxID, and the key must be allowed to use that service. NyxID makes the connection by itself for everyone who signs in to Guild, if a NyxID administrator lists the clients that sign people in to Guild in the service's `developer_app_ids`. The service must be private for that. Without the connection, NyxID says that the key is not active, and Guild answers `401`.
+
+### Answers from a private chat
+
+A person can answer an ask in their private chat. NyxID's server sees the confirmation itself and then makes a token for this one answer. [Security](../security.md#an-answer-confirmed-elsewhere) has the entry and what Guild checks, and [the guide for products](../../docs/products-for-people.md#a-person-answers-in-a-chat) has the steps.
+
+- It is an access token of the person like any other, with `token_type` of `access` and the `client_id` of a client that Guild lists in `GUILD_NYXID_CONFIRMING_CLIENTS`. It also has `delegated` set to `true`, so that every service that does not know the entry takes it for less than the person
+- `authorization_details` has exactly one entry. It says who confirmed what, so NyxID builds it from what it stored when it showed the ask, and never from what a model or an agent sends
+- It lives for a minute at most. For a repeat, NyxID makes a new one for the same confirmation
+- `POST /oauth/introspect` answers with the same `authorization_details`. Guild asks each time, reads the entry from there, and takes no answer without it
 
 ### Events for withdrawn access
 

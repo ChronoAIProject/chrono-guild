@@ -109,6 +109,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_NYXID_CLIENT_ID` | Yes | The id of the confidential client |
 | `GUILD_NYXID_CLIENTS` | To let people sign in | Ids of the clients whose access tokens count, separated by commas. The [client of the runner](#let-people-run-agents-on-their-own-machines) belongs here only |
 | `GUILD_NYXID_PEOPLE_CLIENTS` | To let people make changes | Those of them that sign people in to a product with pages. They must allow the authorization code flow only, and the product keeps to [the rules for a person's token](../spec/security.md#what-proves-that-a-person-is-there) |
+| `GUILD_NYXID_CONFIRMING_CLIENTS` | No | Those of the clients for which NyxID signs [a single answer that a person confirmed elsewhere](../spec/security.md#an-answer-confirmed-elsewhere), such as in a private chat. Without it, no such answer counts. List a client only if NyxID itself sees the confirmation |
 | `GUILD_NYXID_SERVICE_ACCOUNTS` | For products | Ids of the service accounts whose tokens count, separated by commas |
 | `GUILD_NYXID_DIRECTORY_ACCOUNTS` | No | Those of the service accounts that may ask in which workspaces a named person can work, such as the one of NyxID. [Security](../spec/security.md#find-a-persons-workspaces) has the rules |
 | `GUILD_NYXID_SPEND_REPORTERS` | No | Those of the service accounts that may report what the runs of others cost. Each works only for connections that name it. [Security](../spec/security.md#who-reports-what-work-cost) has the rules |

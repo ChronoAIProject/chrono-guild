@@ -22,7 +22,7 @@ use crate::{
 	bills::no_spend_from_holder,
 	boxed::boxed,
 	costs::Costly,
-	cx::{Cx, Pages, Reply, Who},
+	cx::{Cx, Pages, Reply, Who, same_revision},
 	docs::*,
 	fault::{Fault, Refusal, not_found, refuse, unavailable},
 	labels::{mark_labels, sought},
@@ -1793,8 +1793,11 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: AnswerAsk = cx.body()?;
 	let (ask, read) = cx.ask_to_answer(&who).await?;
+	let confirmed = cx.call().caller.confirmed.as_ref();
 	if matches!(who, Who::Member(_)) {
-		cx.need_person()?;
+		if confirmed.is_none() {
+			cx.need_person()?;
+		}
 		if wanted.usage.is_some() {
 			return Err(Fault::field("/usage", "is for agents only"));
 		}
@@ -1803,6 +1806,9 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	// The ask can have moved away and come back, and then the caller answers what it was asked before that.
 	if cx.call().headers.contains_key("if-match") {
 		cx.if_match(read)?;
+	}
+	if let Some(confirmed) = confirmed {
+		same_revision(confirmed.ask_revision, ask.ask.revision)?;
 	}
 	let Some(on) = &ask.ask.work_item_id else {
 		let ask = cx.answer_for_all(ask, wanted.answer, wanted.usage).await?;

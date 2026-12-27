@@ -513,6 +513,7 @@ impl Job<'_> {
 		change(cx, doc, |doc| {
 			if doc.record.subject == subject {
 				doc.record.subject = id.to_owned();
+				doc.record.confirmation = None;
 			}
 			if doc.record.target == subject {
 				doc.record.target = id.to_owned();

@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{common::*, ids::*, org::*};
+use crate::{common::*, confirmation::Confirmation, ids::*, org::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -132,6 +132,9 @@ pub struct AuditRecord {
 	/// Why the workspace was stopped. Only for a `stopWorkspace` that changed something.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reason: Option<String>,
+	/// Only if the person was not signed in at a page, and a product showed that they confirmed this answer.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub confirmation: Option<Confirmation>,
 }
 
 /// Who the workspace belonged to, and who took their place.

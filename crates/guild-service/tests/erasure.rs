@@ -10,12 +10,16 @@ use std::{
 };
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{
+	Engine,
+	engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use guild_client::{
-	Client, Credential, Heard, Held,
+	AnswerToConfirm, Client, Credential, Heard, Held,
 	contract::{
 		ask::*,
 		common::*,
+		confirmation::ConfirmedBy,
 		erasure::*,
 		error::ErrorCode,
 		event::*,
@@ -465,6 +469,22 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 		.create_comment(id, &item, &CreateComment { text: "Hi".into(), reply_to: None, mentions: vec![] }, "key")
 		.await?;
 
+	// What leads to her message in a chat goes with her too.
+	let task = alice.create_work_item(id, &office.task(0), &random()).await?.id;
+	let run = Held::from(&office.worker(0).claim_work_item(id, &task, &claim(None), &random()).await?);
+	let question = CreateAsk {
+		to: Party::Member(member.clone()),
+		text: "Which?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+	};
+	let ask = office.worker(0).during(&run).create_ask(id, &task, &question, &random()).await?;
+	let answer = AnswerToConfirm::new(id, &ask, Answer::Question { text: "This one".into() });
+	let entry = serde_json::to_vec(&answer.confirmed(ConfirmedBy::PrivateChat, "chat-7f3a"))?;
+	let token = format!("dev-answer-{}.alice", URL_SAFE_NO_PAD.encode(entry));
+	client(&guild.url, &token).send_confirmed(&answer, &random()).await?;
+	assert_eq!(holding(&guild, "chat-7f3a").await?, ["audit"]);
+
 	let service = &office.runtime;
 	assert_eq!(
 		code(service.create_erasure(&erase(&office, "alice"), &random()).await),
@@ -516,7 +536,7 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	let ended = done(&root, &begun.id).await?;
 	assert!(ended.completed_at.is_some());
 	assert_eq!(code(named.get_workspace(id).await), Some(ErrorCode::NotFound));
-	for text in ["alice", "Alice", "Liddell"] {
+	for text in ["alice", "Alice", "Liddell", "chat-7f3a"] {
 		assert_eq!(holding(&guild, text).await?, Vec::<String>::new(), "{text}");
 	}
 	assert_eq!(answers().await?, 0);

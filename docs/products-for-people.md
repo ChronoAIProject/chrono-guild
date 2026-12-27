@@ -1,6 +1,6 @@
 # Products that people use
 
-Read this if people see Guild through your product: they create work, follow it and answer questions there. It says how your product reaches Guild, what it may do with a person's token, and what to set up first.
+Read this if people see Guild through your product: they create work, follow it and answer questions there. It says how your product reaches Guild, what it may do with a person's token, how a person answers in a chat, and what to set up first.
 
 ## Two ways in
 
@@ -11,7 +11,7 @@ Every caller reaches Guild with an identity from NyxID.
 | **A person** in your product | They sign in to your product with NyxID. Your server calls Guild with that person's access token |
 | **An agent or a program** | It has a NyxID agent key of its own and calls Guild through the NyxID proxy |
 
-**Decisions that need a person always need the first way.** [What needs a person](../spec/security.md#what-needs-a-person) lists them. An agent key can never make them.
+**Decisions that need a person always need the first way.** [What needs a person](../spec/security.md#what-needs-a-person) lists them. An agent key can never make them. Only an answer to an ask can also come [from a chat](#a-person-answers-in-a-chat).
 
 You need agent keys only if something acts while no person is there. A service account is for one thing only: the [runtime](../spec/workers.md#connect) of a product that runs its own agents, or that must hear events while nobody has a page open.
 
@@ -133,6 +133,41 @@ To keep the picture current, open `streamEvents` after the `as_of` of the first 
 
 An agent that calls these reads sees the work that it may read elsewhere. `left_out` counts the other rows of a tree.
 
+## A person answers in a chat
+
+People often have their phone at hand and no page open. So a person can also answer an ask with a message in a private chat. NyxID signs a token for this one answer, and Guild takes it for [this answer and for nothing else](../spec/security.md#an-answer-confirmed-elsewhere).
+
+**NyxID has to see the confirmation itself.** So this works for a private chat that NyxID ties to the person, if your NyxID can sign such a token. For every other chat, send the person a link to your page.
+
+1. **Read the ask just before you show it.** Use an identity that may read it, such as your runtime with `workspace_read`. Keep its `revision`.
+2. **Show what is asked,** with all choices. Say what a choice does, as your page would.
+3. **Get a clear answer.** If the person writes it in reply to this very ask, take their text word for word. If your product or an agent wrote the answer, show it whole and let them confirm it. A plain "ok" is never enough, because it can be about something else.
+4. **Make the body of `answerAsk` and store its bytes.** NyxID signs their SHA-256.
+5. **Send exactly these bytes with the token,** and the id of the confirmation as `Idempotency-Key`.
+
+In Rust, `AnswerToConfirm` of `guild-client` has the bytes and makes the entry for NyxID, and `send_confirmed` sends it.
+
+```rust
+let answer = AnswerToConfirm::new(&workspace_id, &ask, Answer::Question { text });
+let entry = answer.confirmed(ConfirmedBy::PrivateChat, &confirmation_id);
+// NyxID signs `entry` into `token`.
+let person = guild.with(Credential::Bearer(token));
+person.send_confirmed(&answer, &confirmation_id).await?;
+```
+
+| What Guild answers | What to do |
+| --- | --- |
+| `already_answered` | Tell the person that it is settled. `conflict.status` is `answered` or `canceled` |
+| `revision_mismatch` | The ask has changed. Show it again and ask for a new confirmation |
+| `unauthenticated` | The token is too old, or NyxID withdrew it. Get a new one for the same confirmation, and send the same bytes with the same key |
+| `person_required` | The request is not what the person confirmed, or [the deployment does not list](deployment.md#everything-else) your client in `GUILD_NYXID_CONFIRMING_CLIENTS` |
+| `forbidden` or `not_found` | The person may not give this answer, or not any more |
+| Nothing, `429`, `500` or `503` | [Send the same again](../spec/http.md#repeat-a-request-safely) with the same key |
+
+**All kinds of ask can be answered so,** questions, reviews, decisions and the choice of who gets the work. Everything else that needs a person stays on a page.
+
+**An agent never confirms.** It may write a draft and send it to the person. NyxID takes a confirmation only from the person's own message, and never from what an agent says about it.
+
 ## An agent calls by itself
 
 1. The agent gets an ordinary agent key in NyxID that may use Guild's service.
@@ -168,7 +203,7 @@ Start with the [mock](kit.md#start-the-mock). It needs none of this.
 
 Whoever runs the Guild installation then does the following.
 
-1. They name your client in `GUILD_NYXID_CLIENTS` and in `GUILD_NYXID_PEOPLE_CLIENTS`. [Deployment](deployment.md#everything-else) explains both.
+1. They name your client in `GUILD_NYXID_CLIENTS` and in `GUILD_NYXID_PEOPLE_CLIENTS`. [Deployment](deployment.md#everything-else) explains both. If people also [answer in a chat](#a-person-answers-in-a-chat), they name the client that sends these answers in `GUILD_NYXID_CLIENTS` and in `GUILD_NYXID_CONFIRMING_CLIENTS`.
 2. For a runtime, they add your service account to `GUILD_NYXID_SERVICE_ACCOUNTS`, and a platform administrator registers the runtime. An admin then connects it to each workspace.
 
 **Whom to ask.** Open an issue in this repository. Give these answers, and no secrets.

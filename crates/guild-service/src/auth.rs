@@ -3,8 +3,11 @@
 use std::net::IpAddr;
 
 use axum::http::HeaderMap;
+#[cfg(feature = "mock")]
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use guild_contract::{
 	common::{breaks_a_line, name_problem},
+	confirmation::ConfirmedAnswer,
 	error::ErrorCode,
 	org::MyOrganization,
 };
@@ -35,6 +38,8 @@ pub struct Caller {
 	pub expires: Option<i64>,
 	/// The caller is an agent with a key of its own.
 	pub agent_key: Option<AgentKey>,
+	/// The token is for this one answer and for nothing else. The person is not there, so `person_present` is false.
+	pub confirmed: Option<ConfirmedAnswer>,
 }
 
 impl Caller {
@@ -49,6 +54,7 @@ impl Caller {
 			product: false,
 			expires,
 			agent_key: Some(key),
+			confirmed: None,
 		}
 	}
 
@@ -107,6 +113,8 @@ pub enum Identity {
 	/// `Authorization: Bearer dev-agent-key-<key id>.<subject>` is an agent key of that person, and
 	/// `X-NyxID-Identity-Token: dev-<subject>` is what the NyxID proxy would add. After `dev-agent-key-` it
 	/// names an agent key in the same way.
+	/// `Authorization: Bearer dev-answer-<entry>.<subject>` is a token for one answer that this person confirmed.
+	/// The entry of its `authorization_details` is there as base64url of the JSON.
 	#[cfg(feature = "mock")]
 	Development(Box<Memberships>),
 }
@@ -221,6 +229,7 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 			product: false,
 			expires: None,
 			agent_key: None,
+			confirmed: None,
 		});
 	};
 	let token = authorization.strip_prefix("Bearer ").unwrap_or_default();
@@ -231,10 +240,19 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	if let Some(key) = key {
 		return Ok(Caller::with_key(key, None));
 	}
+	let confirmed = token.strip_prefix("dev-answer-").map(|text| {
+		let read = || {
+			let (entry, subject) = text.split_once('.')?;
+			let details = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(entry).ok()?).ok()?;
+			Some((subject, ConfirmedAnswer::read(vec![details]).ok()??))
+		};
+		read().ok_or_else(|| unauthenticated("The token is not `dev-answer-<entry>.<subject>` with a known entry."))
+	});
+	let confirmed = confirmed.transpose()?;
 	let (subject, person_present) = match (token.strip_prefix("dev-person-"), token.strip_prefix("dev-service-")) {
 		(Some(subject), _) => (subject, true),
 		(_, Some(subject)) => (subject, false),
-		_ => ("", false),
+		_ => (confirmed.as_ref().map_or("", |(subject, _)| subject), false),
 	};
 	let (subject, name) = match subject.split_once('~').filter(|_| person_present) {
 		Some((subject, name)) => (subject, display_name(name)),
@@ -251,8 +269,9 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 		name: Called::by(name, jiff::Timestamp::now().as_millisecond()),
 		person_present,
 		operator: person_present,
-		product: !person_present,
+		product: !person_present && confirmed.is_none(),
 		expires: None,
 		agent_key: None,
+		confirmed: confirmed.map(|(_, answer)| answer),
 	})
 }

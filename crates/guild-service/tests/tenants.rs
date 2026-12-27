@@ -5,7 +5,13 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use guild_client::contract::operation::{Access, Method, OPERATIONS, Operation, Output, Repeat};
+use guild_client::contract::{
+	common::PageQuery,
+	confirmation::body_digest,
+	error::ErrorCode,
+	inbox::AuditOutcome,
+	operation::{Access, Method, OPERATIONS, Operation, Output, Repeat},
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{nyxid::NyxId, *};
@@ -68,7 +74,7 @@ fn body(operation: &str) -> Option<Value> {
 		"sendGuidance" => json!({ "text": "Taken" }),
 		"createAsk" => json!({ "to": { "type": "agent", "id": "{agent_id}" }, "text": "Taken" }),
 		"askCoordinator" | "createComment" => json!({ "text": "Taken" }),
-		"answerAsk" => json!({ "answer": { "type": "question", "text": "Taken" } }),
+		"answerAsk" => json!({ "answer": { "kind": "question", "text": "Taken" } }),
 		"passAsk" => json!({ "reason": "other" }),
 		"createArtifact" => json!({ "name": "Taken", "uri": "https://example.com/taken" }),
 		"createTrigger" => json!({ "name": "Taken", "source": { "type": "webhook" }, "template": task }),
@@ -477,30 +483,8 @@ async fn what_needs_a_person_is_refused_to_everything_else() -> Outcome {
 	let nyxid = NyxId::start().await?;
 	let mut guild = Guild::serve(&nyxid).await?;
 	guild.add().await?;
-	nyxid.make_operator("alice");
-	let alice = client(&guild.url, &nyxid.person("alice"));
-	let wanted = json!({ "owner": { "type": "person", "id": "alice" }, "name": "Hers", "key_prefix": "HERS" });
-	let workspace = alice.create_workspace(&serde_json::from_value(wanted)?, &random()).await?;
-	let wanted = json!({ "name": "Robot", "principal": "robot", "delivery": { "type": "stream" } });
-	let runtime = alice.create_runtime(&serde_json::from_value(wanted)?, &random()).await?.runtime;
-	let scopes = json!({ "scopes": ["workspace_read", "agents_manage", "work_perform", "work_create"] });
-	alice.put_connection(&workspace.id, &runtime.id, &serde_json::from_value(scopes)?).await?;
-	let robot = client(&guild.url, &nyxid.service("robot"));
-	let wanted = json!({ "name": "Hers", "owner": { "type": "person", "id": "alice" } });
-	let agent = robot.put_agent(&workspace.id, &runtime.id, "office-one", &serde_json::from_value(wanted)?).await?;
-	let (key, key_id) = nyxid.agent_key("alice");
-	alice.put_agent_key(&workspace.id, &agent.id, &key_id).await?;
-
-	let mut ids: Ids =
-		named_anywhere().map(|(name, prefix)| (name, format!("{prefix}_01jgfj0000e8g9q8q8q8q8q8q8"))).collect();
-	ids.extend([
-		("workspace_id", workspace.id.to_string()),
-		("runtime_id", runtime.id.to_string()),
-		("agent_id", agent.id.to_string()),
-		("subject", "alice".into()),
-		("external_id", "office-one".into()),
-		("key_id", key_id.clone()),
-	]);
+	let ids = with_nyxid(&nyxid, &guild).await?;
+	let (agent, runtime, key, key_id) = (&ids["agent_id"], &ids["runtime_id"], &ids["key"], &ids["key_id"]);
 	let marked = |more: Value| {
 		let mut claims = NyxId::claims(Some("board"), "alice");
 		claims.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -514,11 +498,11 @@ async fn what_needs_a_person_is_refused_to_everything_else() -> Outcome {
 		("a delegated token", bearer(marked(json!({ "delegated": true })))),
 		("someone who acts for her", bearer(marked(json!({ "act": { "sub": "robot" } })))),
 		("an assertion", asserted(NyxId::assertion_claims("alice"))),
-		("an agent key", bearer(key)),
-		("an agent key through the proxy", asserted(NyxId::key_claims(&key_id, "alice"))),
+		("an agent key", bearer(key.clone())),
+		("an agent key through the proxy", asserted(NyxId::key_claims(key_id, "alice"))),
 		("a service account", bearer(nyxid.service("robot"))),
-		("an agent", acting(agent.id.as_str())),
-		("a runtime", acting(runtime.id.as_str())),
+		("an agent", acting(agent)),
+		("a runtime", acting(runtime)),
 	];
 	let http = reqwest::Client::new();
 	let ask = async |operation: &Operation, headers: &[(&str, String)]| {
@@ -553,6 +537,95 @@ async fn what_needs_a_person_is_refused_to_everything_else() -> Outcome {
 	}
 	assert_eq!(guild.all("workspaces").await?[0]["workspace"]["name"], "Hers");
 	guild.clean().await
+}
+
+/// She confirmed one answer in a chat. Whoever has the token for it can do nothing else with it, not even read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_for_one_answer_is_refused_everywhere_else() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.settings.push(("GUILD_NYXID_CLIENTS", "board, runner, chat".into()));
+	guild.settings.push(("GUILD_NYXID_CONFIRMING_CLIENTS", "chat".into()));
+	guild.add().await?;
+	let mut ids = with_nyxid(&nyxid, &guild).await?;
+	ids.insert("ask_id", "ask_01jgfj0000e8g9q8q8q8q8q8q8".into());
+	let confirmed = |subject: &str| {
+		let answer = fill(&body("answerAsk").unwrap().to_string(), &ids);
+		let entry = json!({
+			"type": "guild_answer", "workspace_id": ids["workspace_id"], "ask_id": ids["ask_id"], "ask_revision": 1,
+			"body_sha256": body_digest(answer.as_bytes()), "confirmed_by": "private_chat", "confirmation_id": "msg-1",
+		});
+		Caller::new("", &nyxid.sign(&NyxId::confirmed_claims(subject, json!([entry]))), None)
+	};
+	let ordinary = Caller::new("", &nyxid.sign(&NyxId::confirmed_claims("alice", json!([]))), None);
+	let (hers, theirs) = (confirmed("alice"), confirmed("mallory"));
+	let said = async |caller: &Caller, operation: &Operation| {
+		let (status, text) = call(&guild.url, caller, operation, &ids, "").await?;
+		let said: Value = serde_json::from_str(&text).unwrap_or_default();
+		Outcome::Ok((status, said["code"].as_str().unwrap_or_default().to_owned()))
+	};
+	let (mut wrong, mut read) = (vec![], 0);
+	for operation in OPERATIONS.iter().filter(|one| !matches!(one.access, Access::Public | Access::Signed)) {
+		let expected = match operation.id {
+			// Guild goes on to look for the ask, and this one is made up.
+			"answerAsk" => ErrorCode::NotFound,
+			_ if operation.person => ErrorCode::PersonRequired,
+			_ => ErrorCode::Forbidden,
+		};
+		assert!(operation.all_errors().contains(&expected), "the contract lets {} not say {expected:?}", operation.id);
+		// The second time, an answer of NyxID could be remembered.
+		for (whose, caller) in [("her", &hers), ("her", &hers), ("the other", &theirs)] {
+			let (_, code) = said(caller, operation).await?;
+			if code != expected.as_str() {
+				wrong.push(format!("{} with {whose} token: {code}", operation.id));
+			}
+		}
+		if operation.method == Method::Get {
+			read += usize::from(said(&ordinary, operation).await?.0.is_success());
+		}
+	}
+	assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+	assert!(read > 15, "a delegated token without details reads only {read} of them");
+
+	// A try of hers to change who may do what is on record. The other person has no place here and leaves nothing.
+	let alice = client(&guild.url, &nyxid.person("alice"));
+	let id = serde_json::from_value(json!(ids["workspace_id"]))?;
+	let denied = alice.list_audit(&id, &PageQuery { limit: Some(200), cursor: None }).await?.items;
+	let denied: Vec<_> = denied.into_iter().filter(|one| one.outcome == AuditOutcome::Denied).collect();
+	let named = denied.iter().filter(|one| one.confirmation.as_ref().is_some_and(|one| one.id == "msg-1"));
+	assert!(named.clone().any(|one| one.operation == "createProject"), "{denied:?}");
+	assert_eq!((named.count(), denied.iter().all(|one| one.subject == "alice")), (denied.len(), true), "{denied:?}");
+	guild.clean().await
+}
+
+/// The workspace of Alice, who signs in with NyxID. The id of everything else that a path can name belongs to nothing.
+async fn with_nyxid(nyxid: &NyxId, guild: &Guild) -> Outcome<Ids> {
+	nyxid.make_operator("alice");
+	let alice = client(&guild.url, &nyxid.person("alice"));
+	let wanted = json!({ "owner": { "type": "person", "id": "alice" }, "name": "Hers", "key_prefix": "HERS" });
+	let workspace = alice.create_workspace(&serde_json::from_value(wanted)?, &random()).await?;
+	let wanted = json!({ "name": "Robot", "principal": "robot", "delivery": { "type": "stream" } });
+	let runtime = alice.create_runtime(&serde_json::from_value(wanted)?, &random()).await?.runtime;
+	let scopes = json!({ "scopes": ["workspace_read", "agents_manage", "work_perform", "work_create"] });
+	alice.put_connection(&workspace.id, &runtime.id, &serde_json::from_value(scopes)?).await?;
+	let robot = client(&guild.url, &nyxid.service("robot"));
+	let wanted = json!({ "name": "Hers", "owner": { "type": "person", "id": "alice" } });
+	let agent = robot.put_agent(&workspace.id, &runtime.id, "office-one", &serde_json::from_value(wanted)?).await?;
+	let (key, key_id) = nyxid.agent_key("alice");
+	alice.put_agent_key(&workspace.id, &agent.id, &key_id).await?;
+
+	let mut ids: Ids =
+		named_anywhere().map(|(name, prefix)| (name, format!("{prefix}_01jgfj0000e8g9q8q8q8q8q8q8"))).collect();
+	ids.extend([
+		("workspace_id", workspace.id.to_string()),
+		("runtime_id", runtime.id.to_string()),
+		("agent_id", agent.id.to_string()),
+		("subject", "alice".into()),
+		("external_id", "office-one".into()),
+		("key_id", key_id),
+		("key", key),
+	]);
+	Ok(ids)
 }
 
 /// The ids that a path can hold, and how each begins.
