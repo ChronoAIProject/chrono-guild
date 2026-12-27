@@ -166,6 +166,15 @@ fn refused(why: &str) -> Fault {
 	refuse(ErrorCode::Unauthenticated, why)
 }
 
+/// What went wrong on the way to NyxID, for the log. It names a kind and no more, so it holds no address, no token
+/// and nothing of an answer.
+pub fn reason(error: &Error) -> String {
+	match error {
+		Error::Unavailable(why) => why.to_string(),
+		_ => error.to_string(),
+	}
+}
+
 impl NoAnswer {
 	fn crowded() -> Self {
 		metrics::counter!("guild_limited_total", "limit" => "questions_to_nyxid").increment(1);
@@ -242,7 +251,7 @@ impl NyxId {
 		let refused = said == Err(Error::Misconfigured) || said.is_err() && before;
 		self.client.last.send_replace(Some(Look { asked, ended: Instant::now(), refused }));
 		if refused {
-			self.heard(About::Token, false);
+			self.heard(About::Token, Some(&Error::Misconfigured));
 			self.refusals.forget();
 		}
 		match (before, refused) {
@@ -335,7 +344,7 @@ impl NyxId {
 		if said.as_ref().err() == Some(&Error::Busy) {
 			return Err(NoAnswer::crowded().into());
 		}
-		self.heard(About::Keys, !matches!(said, Err(Error::Unavailable(_))));
+		self.heard_keys(&said);
 		said.map_err(|error| match error {
 			Error::Refused(why) => not_counted(why),
 			_ => NoAnswer::Silent.into(),
@@ -491,22 +500,22 @@ impl NyxId {
 	async fn counted<T>(&self, asked: Instant, said: Result<T, Error>) -> Result<Result<T, Refusal>, NoAnswer> {
 		let said = match said {
 			Ok(yes) => Ok(Ok(yes)),
-			Err(Error::Refused(Refusal::Inactive)) if !self.means_the_token(asked).await => Err(NoAnswer::Silent),
+			Err(Error::Refused(Refusal::Inactive)) if !self.means_the_token(asked).await => Err(Error::Misconfigured),
 			Err(Error::Refused(why)) => Ok(Err(why)),
 			Err(Error::Busy) => return Err(NoAnswer::crowded()),
-			Err(Error::Unavailable(_) | Error::Store | Error::Misconfigured) => {
+			Err(error @ (Error::Unavailable(_) | Error::Store | Error::Misconfigured)) => {
 				self.client.doubt.notify_one();
-				Err(NoAnswer::Silent)
+				Err(error)
 			}
 		};
-		self.heard(About::Token, said.is_ok());
+		self.heard(About::Token, said.as_ref().err());
 		let result = match &said {
 			Ok(Ok(_)) => "active",
 			Ok(Err(_)) => "refused",
 			Err(_) => "silent",
 		};
 		metrics::counter!("guild_identity_checks_total", "result" => result).increment(1);
-		said
+		said.map_err(|_| NoAnswer::Silent)
 	}
 
 	/// What the person calls themselves, if NyxID says it now.
@@ -620,30 +629,36 @@ impl NyxId {
 		known.insert(hash, (key.clone(), expires));
 	}
 
-	fn heard(&self, about: About, answered: bool) {
+	/// Notes that NyxID answered such a question, or what went wrong. The log gets one line when an outage begins
+	/// and one when it ends, and none for each question.
+	fn heard(&self, about: About, wrong: Option<&Error>) {
 		let mut heard = self.heard.lock().expect("no holder panics");
 		let before = heard.silent.iter().all(Option::is_none);
 		let silent = &mut heard.silent[about as usize];
-		match (answered, about) {
-			(true, About::Token) => {
+		match (wrong, about) {
+			(None, About::Token) => {
 				*silent = None;
 				heard.answered = Some(Instant::now());
 			}
 			// Perhaps with keys from an earlier answer, so it is not one from now.
-			(true, About::Keys) => *silent = None,
-			(false, _) => drop(silent.get_or_insert_with(Instant::now)),
+			(None, About::Keys) => *silent = None,
+			(Some(_), _) => drop(silent.get_or_insert_with(Instant::now)),
 		}
-		match (before, heard.silent.iter().all(Option::is_none)) {
-			(false, true) => tracing::info!("NyxID answers again"),
-			(true, false) => tracing::warn!("NyxID does not answer"),
+		match (before, wrong) {
+			(true, Some(error)) => tracing::warn!(why = reason(error), "NyxID does not answer"),
+			(false, None) if heard.silent.iter().all(Option::is_none) => tracing::info!("NyxID answers again"),
 			_ => {}
 		}
 	}
 
+	/// The same for its public keys. A token that does not count says nothing about them.
+	fn heard_keys<T>(&self, said: &Result<T, Error>) {
+		self.heard(About::Keys, said.as_ref().err().filter(|error| matches!(error, Error::Unavailable(_))));
+	}
+
 	/// Whether NyxID gives its public keys. The library asks for them only to check a token.
 	async fn ask_keys(&self) {
-		let said = self.library.check_keys().await;
-		self.heard(About::Keys, !matches!(said, Err(Error::Unavailable(_))));
+		self.heard_keys(&self.library.check_keys().await);
 	}
 
 	/// What only this replica remembers of NyxID, and what a clear has to end.

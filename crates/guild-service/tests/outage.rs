@@ -3,10 +3,12 @@
 mod support;
 
 use std::{
+	collections::BTreeSet,
 	path::Path,
 	time::{Duration, Instant},
 };
 
+use futures_util::future::join_all;
 use guild_client::{
 	Held,
 	contract::{
@@ -215,6 +217,68 @@ async fn a_silent_nyxid_costs_no_live_worker_its_run() -> Outcome {
 	guild.clean().await
 }
 
+/// Each replica has its own trouble on the way to NyxID, and its log says which. Nobody has to read more than one
+/// line for it, however many calls fail.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_says_once_why_nyxid_does_not_answer() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	nyxid.silence(true);
+	let [closed, mute, rude] = [(); 3].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+	let [no_one, never, never_long] =
+		[&closed, &mute, &rude].map(|one| format!("http://{}", one.local_addr().unwrap()));
+	drop(closed);
+	std::thread::spawn(move || rude.incoming().for_each(drop));
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.settings.push(("GUILD_LOG", "info".into()));
+	let troubles = [
+		(nyxid.url.clone(), "an answer of no use with the status 503 Service Unavailable"),
+		("https://nobody.invalid".into(), "its name has no address"),
+		(no_one, "no connection"),
+		(nyxid.url.replace("http:", "https:"), "no secure connection"),
+		(never_long, "the connection was lost"),
+		(never, "too slow"),
+	];
+	for (url, _) in &troubles {
+		guild.settings.push(("GUILD_NYXID_URL", url.clone()));
+		guild.add().await?;
+	}
+	let token = nyxid.person("alice");
+	let call = async |replica: &Replica| -> Outcome<u16> {
+		let asked = reqwest::Client::new().get(format!("{}/v1/me", replica.url)).bearer_auth(&token);
+		Ok(asked.send().await?.status().as_u16())
+	};
+	let said = |replica: &Replica, message: &str| -> Vec<Value> {
+		let lines = replica.log.lock().unwrap().clone();
+		let lines = lines.iter().map(|line| serde_json::from_str::<Value>(line).unwrap());
+		lines.filter(|line| line["message"] == message).collect()
+	};
+	for _ in 0..2 {
+		for answers in join_all(guild.replicas.iter().map(|replica| join_all((0..5).map(|_| call(replica))))).await {
+			assert_eq!(answers.into_iter().collect::<Outcome<Vec<_>>>()?, [503; 5]);
+		}
+	}
+	for (replica, (url, why)) in guild.replicas.iter().zip(&troubles) {
+		for message in ["NyxID does not answer", "NyxID does not say who belongs to an organization"] {
+			let lines = said(replica, message);
+			assert!(lines.len() == 1 && lines[0]["why"] == *why, "{url}: {lines:?}");
+			let words: BTreeSet<_> = lines[0].as_object().unwrap().keys().map(String::as_str).collect();
+			assert_eq!(words, BTreeSet::from(["level", "message", "target", "timestamp", "why"]));
+		}
+	}
+
+	// It is one line for each outage.
+	let first = &guild.replicas[0];
+	nyxid.silence(false);
+	until("NyxID answers again", 10, async || Ok((!said(first, "NyxID answers again").is_empty()).then_some(())))
+		.await?;
+	assert_eq!(call(first).await?, 200);
+	nyxid.silence(true);
+	nyxid.tell(&first.url, "signing_keys.changed", json!({})).await?;
+	assert_eq!([call(first).await?, call(first).await?], [503; 2]);
+	assert_eq!(said(first, "NyxID does not answer").len(), 2);
+	guild.clean().await
+}
+
 /// What an operator runs before the first production use. Here a file tells the line to MongoDB when to stop.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_check_for_operators_shows_that_work_goes_on() -> Outcome {
@@ -292,6 +356,7 @@ async fn a_client_that_nyxid_no_longer_knows(names_it: bool) -> Outcome {
 		assert!(silent.is_some_and(|count| count != "0"), "{metrics}");
 	}
 	assert_eq!(guild.logged("Check GUILD_NYXID_CLIENT_ID and GUILD_NYXID_CLIENT_SECRET"), 2, "once on each replica");
+	assert_eq!(guild.logged(r#""why":"NyxID refuses this server's own client""#), 2, "once on each replica");
 	nyxid.silence_organizations(false);
 	nyxid.expect_secret("guild-secret");
 	assert_eq!(beat(&office, 0, &live).await?.state, RunState::Active);

@@ -28,6 +28,7 @@ use crate::{
 	cx::{Call, Cx},
 	docs::DirectoryDoc,
 	fault::{Fault, refuse},
+	nyxid::reason,
 };
 
 const QUESTION: Duration = Duration::from_secs(5);
@@ -436,6 +437,8 @@ impl Asker {
 			};
 			let checks: Vec<&Check> = batch.keys().collect();
 			let said = self.question(&checks).await;
+			let wrong = said.as_ref().err().copied();
+			let said = said.map_err(Missing::from);
 			let result = match &said {
 				Ok(_) => "answered",
 				Err(Missing::Silent) => "silent",
@@ -443,7 +446,7 @@ impl Asker {
 				Err(Missing::Crowded) => "not_asked",
 			};
 			if result != "not_asked" {
-				self.heard(result == "silent");
+				self.heard(wrong.filter(|_| result == "silent"));
 			}
 			metrics::counter!("guild_membership_questions_total", "result" => result).increment(1);
 			{
@@ -465,14 +468,15 @@ impl Asker {
 		}
 	}
 
-	fn heard(&self, nothing: bool) {
+	/// Notes that NyxID answered such a question, or what went wrong.
+	fn heard(&self, wrong: Option<Error>) {
 		let mut silent = self.silent.lock().expect("no holder panics");
-		match (nothing, silent.is_some()) {
-			(true, false) => {
-				tracing::warn!("NyxID does not say who belongs to an organization");
+		match (wrong, silent.is_some()) {
+			(Some(error), false) => {
+				tracing::warn!(why = reason(&error), "NyxID does not say who belongs to an organization");
 				*silent = Some(Instant::now());
 			}
-			(false, true) => {
+			(None, true) => {
 				tracing::info!("NyxID says again who belongs to an organization");
 				*silent = None;
 			}
@@ -481,7 +485,7 @@ impl Asker {
 	}
 
 	/// The answers are in the order of the checks.
-	async fn question(&self, checks: &[&Check]) -> Result<Vec<Held>, Missing> {
+	async fn question(&self, checks: &[&Check]) -> Result<Vec<Held>, Error> {
 		match &self.way {
 			Way::NyxId(nyxid, client) => {
 				let ask = |check: &&Check| nyxid_client::Check {
