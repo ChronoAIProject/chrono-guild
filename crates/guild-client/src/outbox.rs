@@ -41,10 +41,13 @@ pub enum Call {
 #[non_exhaustive]
 pub enum State {
 	Waiting,
-	/// Guild will not do it. `code` is missing if the answer was not one that this crate can read.
+	/// Guild will not do it. `code` is missing if this crate does not know it, or if the answer was not from Guild.
 	Refused {
 		code: Option<ErrorCode>,
 		detail: String,
+		/// The agent of this run must stop, as [`Error::ends_run`] says. Rule W8.
+		#[serde(default)]
+		ends_run: bool,
 	},
 	/// The key is too old to send it again. It may have been done.
 	GaveUp,
@@ -198,12 +201,12 @@ impl<S: Store> Outbox<S> {
 				Ok(item) => Some(item),
 				Err(Error::Unreadable { .. }) => None,
 				Err(error) => {
-					// A sign-in that ran out says nothing about the call.
-					let signed_out = error.code() == Some(ErrorCode::Unauthenticated);
-					if let Some(wait) = error.repeat().or(signed_out.then_some(Duration::ZERO)) {
+					if let Some(wait) = error.repeat().or(error.signed_out().then_some(Duration::ZERO)) {
 						return Ok((done, Some(wait)));
 					}
-					entry.state = State::Refused { code: error.code(), detail: error.to_string() };
+					// An earlier version of this crate that opens the store cannot read `Unknown`.
+					let code = error.code().filter(|code| *code != ErrorCode::Unknown);
+					entry.state = State::Refused { code, detail: error.to_string(), ends_run: error.ends_run() };
 					self.change(entry).await?;
 					break;
 				}
@@ -387,6 +390,37 @@ mod tests {
 
 	fn nobody() -> Client {
 		Client::new(reqwest::Client::new(), "http://127.0.0.1:1", None)
+	}
+
+	/// The status says that it is about the sign-in. A later version can have another code for it, and a proxy has none.
+	#[tokio::test]
+	async fn a_call_waits_for_a_new_sign_in_whatever_the_refusal_is_called() {
+		let path = folder("sign-in");
+		let agent: AgentId = serde_json::from_value("agt_01k6z0000000000000000000aa".into()).unwrap();
+		let outbox = Outbox::open(Folder::open(&path).unwrap()).await.unwrap();
+		outbox.keep(&agent, &held(), release(), "a").await.unwrap();
+		let problem = |code: &str| {
+			format!(r#"{{"type":"x","title":"x","status":401,"detail":"x","code":"{code}","request_id":"r"}}"#)
+		};
+		for body in [problem("unauthenticated"), problem("a_new_code"), "no JSON".into()] {
+			let url = crate::tests::refuses("401 X", &body);
+			let sent = outbox.send(&Client::new(reqwest::Client::new(), &url, None)).await.unwrap();
+			assert!(sent.failed.is_empty() && sent.again.is_some(), "{body}: {sent:?}");
+		}
+		// `run_ended` counts whatever the code is.
+		let ended =
+			problem("a_new_code").replace("401", "409").replace("\"x\",\"code", "\"x\",\"run_ended\":true,\"code");
+		let url = crate::tests::refuses("409 X", &ended);
+		let sent = outbox.send(&Client::new(reqwest::Client::new(), &url, None)).await.unwrap();
+		let [Entry { state: State::Refused { code: None, ends_run: true, detail }, .. }] = &sent.failed[..] else {
+			panic!("{sent:?}");
+		};
+		assert!(detail.contains("409"), "{detail}");
+		// An entry of an earlier version of this crate has no `ends_run`.
+		let before = serde_json::json!({ "type": "refused", "code": null, "detail": "x" });
+		let read: State = serde_json::from_value(before).unwrap();
+		assert_eq!(read, State::Refused { code: None, detail: "x".into(), ends_run: false });
+		fs::remove_dir_all(path).unwrap();
 	}
 
 	#[tokio::test]

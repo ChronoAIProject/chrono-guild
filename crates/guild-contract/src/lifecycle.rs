@@ -58,6 +58,8 @@ as_in_the_rules!(Cause: 24, Start Shelve Claim Submit SubmitForReview Approve Re
 	AssigneeGone NoReviewer Restart Cancel Reject);
 
 impl Status {
+	/// False for a status that this build does not know, although the work can be over. `is_over` of the work item, or of
+	/// the one in an event, knows it.
 	pub fn is_terminal(self) -> bool {
 		matches!(self, Self::Completed | Self::Failed | Self::Canceled | Self::Rejected)
 	}

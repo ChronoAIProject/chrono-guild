@@ -61,11 +61,11 @@ pub struct Refusal {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-	/// Branch on `problem.code`.
+	/// Branch on `problem.code`. For one that is newer than this crate it is `Unknown`. Then go by `problem.status`.
 	#[error("{} ({}): {}", .0.problem.code.as_str(), .0.problem.status, .0.problem.detail)]
 	Refused(Box<Refusal>),
-	/// Not from Guild, a code that is newer than this crate, or a success other than the one that the
-	/// contract declares for the call. Even with a 2xx status, do not treat the call as done.
+	/// Not from Guild, or a success other than the one that the contract declares for the call. Even with a 2xx status,
+	/// do not treat the call as done.
 	#[error("answered {status}, request {}", .request_id.as_deref().unwrap_or("unknown"))]
 	Status { status: StatusCode, retry_after: Option<Duration>, request_id: Option<String>, run_ended: bool },
 	/// No answer. The call may have worked.
@@ -84,6 +84,21 @@ impl Error {
 			Self::Refused(refusal) => Some(refusal.problem.code),
 			_ => None,
 		}
+	}
+
+	/// The HTTP status. None if no answer came, or none that this crate can read.
+	pub fn status(&self) -> Option<StatusCode> {
+		match self {
+			Self::Refused(refusal) => StatusCode::from_u16(refusal.problem.status).ok(),
+			Self::Status { status, .. } => Some(*status),
+			Self::NoAnswer(_) | Self::Unreadable { .. } | Self::Request(_) => None,
+		}
+	}
+
+	/// Whether it is about who calls, and says nothing about the call. Send it again with a new token. A proxy between
+	/// you and Guild can say so too.
+	pub fn signed_out(&self) -> bool {
+		self.status() == Some(StatusCode::UNAUTHORIZED)
 	}
 
 	/// Set when events after the position in the call are gone, because of their age or after a restore of Guild's
@@ -1176,7 +1191,7 @@ mod tests {
 	}
 
 	/// The address of a server that gives this answer once. `head` is the status, and headers after it.
-	fn refuses(head: &str, body: &str) -> String {
+	pub(crate) fn refuses(head: &str, body: &str) -> String {
 		let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
 		let url = format!("http://{}", listener.local_addr().unwrap());
 		let answer = format!("HTTP/1.1 {head}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
@@ -1236,6 +1251,16 @@ mod tests {
 			let error = client.call("createWorkItem", &["w"]).empty().await.unwrap_err();
 			assert_eq!(error.ends_run(), ended, "{body}");
 		}
+	}
+
+	/// A person or an agent has to read why, also if the code is newer than this crate.
+	#[tokio::test]
+	async fn a_refusal_with_a_new_code_keeps_what_it_says() {
+		let body = r#"{"type":"x","title":"x","status":409,"detail":"The moon is full.","code":"a_new_code","request_id":"r"}"#;
+		let client = Client::new(reqwest::Client::new(), &refuses("409 X", body), None);
+		let error = client.call("createWorkItem", &["w"]).empty().await.unwrap_err();
+		assert!(error.to_string().contains("The moon is full."), "{error}");
+		assert_eq!((error.request_id(), error.repeat()), (Some("r"), None));
 	}
 
 	/// A stream ends when its replica cannot check the reader any more, and the next try can still reach that replica.

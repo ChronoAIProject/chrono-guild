@@ -6,10 +6,7 @@ use std::{
 	time::Duration,
 };
 
-use guild_client::{
-	contract::error::ErrorCode,
-	outbox::{Call, Folder, Outbox, State},
-};
+use guild_client::outbox::{Call, Folder, Outbox, State};
 use tokio::sync::{Notify, oneshot};
 
 use crate::{
@@ -21,7 +18,7 @@ use crate::{
 #[derive(Debug)]
 pub enum Answered {
 	Done,
-	Refused { code: Option<ErrorCode>, detail: String },
+	Refused { detail: String, ends_run: bool },
 }
 
 pub struct Results {
@@ -80,8 +77,8 @@ impl Results {
 			tracing::warn!(run = %entry.run.run_id, state = ?entry.state, "Guild did not take a result");
 			self.outbox.forget(&entry.key).await?;
 			let answer = match entry.state {
-				State::Refused { code, detail } => Answered::Refused { code, detail },
-				_ => Answered::Refused { code: None, detail: "it is too old".into() },
+				State::Refused { detail, ends_run, .. } => Answered::Refused { detail, ends_run },
+				_ => Answered::Refused { detail: "it is too old".into(), ends_run: false },
 			};
 			self.tell(&entry.key, answer);
 		}

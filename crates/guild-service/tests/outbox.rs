@@ -138,7 +138,10 @@ async fn a_refused_result_stays_until_the_worker_knows() -> Outcome {
 	let outbox = open(&path).await?;
 	let sent = outbox.send(&office.runtime).await?;
 	let [failed] = &sent.failed[..] else { return Err(format!("{sent:?}").into()) };
-	assert!(matches!(&failed.state, State::Refused { code: Some(ErrorCode::StaleFence), .. }), "{failed:?}");
+	assert!(
+		matches!(&failed.state, State::Refused { code: Some(ErrorCode::StaleFence), ends_run: true, .. }),
+		"{failed:?}"
+	);
 	assert_eq!(failed.call, result("too late"));
 	outbox.forget("stale").await?;
 	assert!(outbox.send(&office.runtime).await?.failed.is_empty());
@@ -175,7 +178,10 @@ async fn a_failed_call_holds_back_the_later_ones_of_its_run() -> Outcome {
 		let sent = deliver(&outbox, &office.runtime).await?;
 		assert_eq!(sent.done.len(), done, "the other run did not go on alone: {sent:?}");
 		let [failed] = &sent.failed[..] else { return Err(format!("{sent:?}").into()) };
-		assert!(matches!(&failed.state, State::Refused { code: Some(ErrorCode::DependencyCycle), .. }), "{failed:?}");
+		assert!(
+			matches!(&failed.state, State::Refused { code: Some(ErrorCode::DependencyCycle), ends_run: false, .. }),
+			"{failed:?}"
+		);
 		let held = sent.held.iter().map(|held| (&*held.entry.key, &*held.by)).collect::<Vec<_>>();
 		assert_eq!(held, [("claims a child", "child")]);
 		assert_eq!(status().await?, Status::Working);

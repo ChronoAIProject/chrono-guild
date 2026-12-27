@@ -17,12 +17,12 @@ use std::{
 
 use axum::{
 	Router,
-	body::to_bytes,
+	body::{Body, to_bytes},
 	extract::Request,
 	http::{Method, StatusCode},
 	response::IntoResponse,
 };
-
+use futures_util::TryStreamExt;
 use guild_client::contract::{
 	ask::*,
 	common::*,
@@ -1192,6 +1192,37 @@ async fn an_agent_hears_only_the_messages_that_are_for_it() -> Outcome {
 	setup.clean().await
 }
 
+/// The runner goes by `closed` and `closed_at`, so it needs no list of the states that end work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_word_for_the_end_of_work_changes_nothing() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	busy.later.store(true, Ordering::Relaxed);
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	let second = setup.office.agents[1].id.to_string();
+	let part = json!([["write", "made.txt", "x"], ["tool", "finish", { "summary": "Painted" }]]);
+	let item = setup.give(
+		0,
+		json!([
+			["tool", "give_work", { "title": "Paint", "goal": part.to_string(), "to": second }],
+			["hear"],
+			["write", "news.txt", "$heard"],
+			["tool", "finish", { "summary": "All painted" }],
+		]),
+	);
+	let done = setup.reach(&item.await?.id, Status::Completed, 40).await?;
+	let news: Value = serde_json::from_str(&setup.committed(&done, "news.txt"))?;
+	assert_eq!((&news["status"], &news["result"]["summary"]), (&json!("unknown"), &json!("Painted")));
+	let query = WorkItemQuery { parent_id: Some(done.id.clone()), ..Default::default() };
+	let part = setup.office.person.list_work_items(&setup.office.workspace.id, &query).await?.items.remove(0);
+	for item in [&part, &done] {
+		until("the folder is gone", 20, async || Ok((!setup.file(&item.id, "").exists()).then_some(()))).await?;
+	}
+	setup.clean().await
+}
+
 /// An agent that looks through a repository once a day sees which of its issues have work.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_that_works_finds_the_work_of_an_issue() -> Outcome {
@@ -1257,6 +1288,8 @@ struct Busy {
 	/// What the runner says that its agents support, each time that it registers one.
 	supports: Arc<Mutex<Vec<Vec<String>>>>,
 	trouble: Arc<Mutex<Trouble>>,
+	/// Whether it answers as a later version of v1 can.
+	later: Arc<AtomicBool>,
 }
 
 /// Some changes that go wrong on their way.
@@ -1380,6 +1413,7 @@ impl Busy {
 				}
 				let sent = http.request(parts.method, format!("{guild}{}", parts.uri)).headers(parts.headers);
 				match sent.body(body).send().await {
+					Ok(answer) if seen.later.load(Ordering::Relaxed) => from_a_later_version(answer).await,
 					Ok(answer) if !lost => match short {
 						Some(lasts) => hand_on_for(answer, lasts),
 						None => hand_on(answer),
@@ -1415,6 +1449,24 @@ impl Busy {
 	fn streams(&self) -> Vec<Instant> {
 		self.streams.lock().unwrap().clone()
 	}
+}
+
+/// With a new word for work that is done, a new field in most places and new events.
+async fn from_a_later_version(answer: reqwest::Response) -> axum::response::Response {
+	fn later(text: &[u8]) -> Vec<u8> {
+		let text = String::from_utf8_lossy(text).replace(r#""status":"completed""#, r#""status":"done_in_v1_9""#);
+		let text = text.replace(r#"{"id":"#, r#"{"new_in_v1_9":[1],"id":"#);
+		text.replace("event: ", "event: new\ndata: {\"type\":\"new.in_v1_9\"}\n\nevent: ").into()
+	}
+	let endless = answer.headers().get("content-type").is_some_and(|kind| kind == "text/event-stream");
+	let (mut parts, body) = hand_on(answer).into_parts();
+	parts.headers.remove("content-length");
+	let body = if endless {
+		Body::from_stream(body.into_data_stream().map_ok(|piece| later(&piece)))
+	} else {
+		later(&to_bytes(body, usize::MAX).await.unwrap()).into()
+	};
+	axum::response::Response::from_parts(parts, body)
 }
 
 /// What an older Guild says to a field that it does not know.

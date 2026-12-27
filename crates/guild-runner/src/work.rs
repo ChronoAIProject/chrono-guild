@@ -8,7 +8,7 @@ use std::{
 
 use guild_client::{
 	Client, Held,
-	contract::{common::*, error::ErrorCode, ids::*, work::*},
+	contract::{common::*, ids::*, work::*},
 	outbox::Call,
 };
 use serde::{Deserialize, Serialize};
@@ -583,10 +583,7 @@ impl Working<'_> {
 		self.kept = false;
 		Ok(match answer {
 			Answered::Done => Sent::Done,
-			Answered::Refused {
-				code: Some(ErrorCode::StaleFence | ErrorCode::Forbidden | ErrorCode::NotFound),
-				..
-			} => Sent::Over,
+			Answered::Refused { ends_run: true, .. } => Sent::Over,
 			Answered::Refused { detail, .. } => Sent::Refused(detail),
 		})
 	}

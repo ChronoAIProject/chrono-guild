@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use crate::{common::Sequence, event::Event, ids::WorkspaceId};
+
 #[derive(Debug, thiserror::Error)]
 pub enum BadBody {
 	#[error("{0}")]
@@ -71,4 +73,17 @@ fn is_empty(value: &Value) -> bool {
 pub enum Received<T> {
 	Known(Box<T>),
 	Unknown(Value),
+}
+
+impl Received<Event> {
+	/// What to acknowledge once you have dealt with it. An unknown event has a position too. None if it names none.
+	pub fn position(&self) -> Option<(WorkspaceId, Sequence)> {
+		match self {
+			Self::Known(event) => Some((event.workspaceid.clone(), event.sequence)),
+			Self::Unknown(event) => {
+				let text = |name: &str| event[name].as_str().map(str::to_owned);
+				Some((text("workspaceid")?.try_into().ok()?, text("sequence")?.try_into().ok()?))
+			}
+		}
+	}
 }

@@ -91,6 +91,14 @@ pub struct WorkState {
 	pub closed: bool,
 }
 
+impl WorkState {
+	/// Whether the work is over, also with a `status` that this build does not know.
+	pub fn is_over(&self) -> bool {
+		// A Guild before `1.0.0-draft.9` sends no `closed`.
+		self.closed || self.status.is_terminal()
+	}
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkItemNotice {
 	pub work_item: WorkState,

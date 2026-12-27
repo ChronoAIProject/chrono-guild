@@ -5,6 +5,7 @@ use guild_contract::{
 	common::{Actor, Leader, OffReason, Participant, UpdateLimits, UpdateWorkspaceLimits},
 	confirmation::ConfirmedBy,
 	erasure::{ErasureNeed, ErasureState},
+	error::ErrorCode,
 	event::{ActorType, AskKind, CORE_EVENTS, EVENT_TYPES, Event, EventSlice, WaitKind},
 	identity::*,
 	inbox::*,
@@ -208,6 +209,8 @@ fn a_client_can_read_what_a_newer_server_sends() {
 	unknown["type"] = json!("work_item.invented");
 	let batch: Vec<Received<Event>> = serde_json::from_value(json!([known, unknown])).unwrap();
 	assert!(matches!(batch.as_slice(), [Received::Known(_), Received::Unknown(_)]), "{batch:?}");
+	assert!(batch[0].position().is_some() && batch[0].position() == batch[1].position(), "{batch:?}");
+	assert_eq!(Received::<Event>::Unknown(json!({ "type": "x", "sequence": 7 })).position(), None);
 	for id in [None, Some("adm_1")] {
 		let mut by_new_kind = known.clone();
 		by_new_kind["actortype"] = json!("administrator");
@@ -440,11 +443,11 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
 		Recipient OrganizationRole ValueType OffReason GithubEvent GithubAuthor GithubOthers LeftOut ConfirmedBy
-		KeyState KeyRefusal;
+		KeyState KeyRefusal ErrorCode;
 		WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor Leader Participant
 	};
-	// A client reads the status beside an error code, and an unknown event through `Received`.
-	let otherwise = HashSet::from(["ErrorCode", "Event"]);
+	// A client reads an unknown event through `Received`.
+	let otherwise = HashSet::from(["Event"]);
 	for (name, schema) in answers() {
 		let says = |text: &str| schema["description"].as_str().is_some_and(|about| about.ends_with(text));
 		if schema["x-complete"] == true {

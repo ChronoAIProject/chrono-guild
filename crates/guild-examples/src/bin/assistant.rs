@@ -247,7 +247,7 @@ impl Acts for Assistant {
 				write(&product.guild.as_agent(writer), &event, &offer.work_item.id).await
 			}
 			EventBody::WorkItemMoved(moved) => {
-				let ended = moved.work_item.status.is_terminal() || moved.work_item.status == Status::Waiting;
+				let ended = moved.work_item.is_over() || moved.work_item.status == Status::Waiting;
 				match &moved.work_item.creator_ref {
 					Some(conversation) if ended => tell(&product, &event, moved, conversation).await,
 					_ => Ok(()),
@@ -298,7 +298,9 @@ async fn tell(product: &Product<Assistant>, event: &Event, moved: &WorkMoved, co
 			format!("{} is ready.\n\n{result}", item.key)
 		}
 		Status::Failed => format!("{} failed. You can start it again.", item.key),
-		_ => format!("{} was stopped.", item.key),
+		Status::Canceled | Status::Rejected => format!("{} was stopped.", item.key),
+		// A later version can end work in another way.
+		_ => format!("{} is over.", item.key),
 	};
 	// The person sees what happened also while the assistant is switched off. Then it is not the assistant who says it.
 	let from = if on { "assistant" } else { "workspace" };

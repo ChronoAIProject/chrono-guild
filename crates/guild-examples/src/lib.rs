@@ -84,7 +84,7 @@ impl IntoResponse for Refused {
 impl From<Error> for Refused {
 	fn from(error: Error) -> Self {
 		let status = match &error {
-			Error::Refused(refusal) => StatusCode::from_u16(refusal.problem.status).ok(),
+			Error::Refused(_) => error.status(),
 			_ => None,
 		};
 		Self(status.unwrap_or(StatusCode::BAD_GATEWAY), error.to_string())
@@ -209,8 +209,8 @@ async fn follow<T: Acts>(product: &Arc<Product<T>>, guild: &Client, mut events: 
 			Ok(Err(error)) => return Err(error.into()),
 		};
 		let Heard::Event(event) = heard else { continue };
-		let Received::Known(known) = &event else { continue };
-		let (workspace_id, through) = (known.workspaceid.clone(), known.sequence);
+		// An event of a later version has one too, and nothing else happens with it here.
+		let Some((workspace_id, through)) = event.position() else { continue };
 		take(product, event)?;
 		let body = Acknowledge { stream_id: stream_id.clone(), workspace_id, through };
 		// A busy Guild gets it again on the same stream, because a new stream costs it far more.

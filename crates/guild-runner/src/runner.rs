@@ -424,13 +424,9 @@ impl Runner {
 					self.machine.folder.done_event(&event.id)?;
 					let _ = through.send((event.workspaceid.clone(), event.sequence));
 				}
-				Heard::Event(Received::Unknown(event)) => {
-					let position = (
-						event["workspaceid"].as_str().and_then(|id| id.to_owned().try_into().ok()),
-						event["sequence"].as_str().and_then(|sequence| sequence.to_owned().try_into().ok()),
-					);
-					if let (Some(workspace), Some(sequence)) = position {
-						let _ = through.send((workspace, sequence));
+				Heard::Event(unknown) => {
+					if let Some(position) = unknown.position() {
+						let _ = through.send(position);
 					}
 				}
 			}
@@ -475,13 +471,13 @@ impl Runner {
 				{
 					active.over.send_replace(true);
 				}
-				if item.status.is_terminal() || item.status == Status::Waiting {
+				if item.is_over() || item.status == Status::Waiting {
 					self.tell(
 						|active| item.parent_id.as_ref() == Some(&active.work_item),
 						News::Moved(item.id.clone()),
 					);
 				}
-				if item.status.is_terminal() {
+				if item.is_over() {
 					self.spawn({
 						let (runner, item, key) = (self.clone(), item.id.clone(), item.key.clone());
 						async move { runner.close(&item, &key).await }
@@ -760,7 +756,7 @@ impl Runner {
 				let (agent, item) = (&agent, &item);
 				let read = |c: Client| async move { c.as_agent(agent).get_work_item(workspace, item.as_str()).await };
 				if let Ok(found) = self.machine.guild.settle(Duration::from_secs(5), read).await
-					&& found.status.is_terminal()
+					&& found.is_over()
 				{
 					self.close(item, &found.key).await;
 				}

@@ -218,6 +218,13 @@ pub struct WorkItem {
 	pub closed_at: Option<Timestamp>,
 }
 
+impl WorkItem {
+	/// Whether the work is over, also with a `status` that this build does not know.
+	pub fn is_over(&self) -> bool {
+		self.closed_at.is_some()
+	}
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateWorkItem {

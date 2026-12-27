@@ -555,7 +555,8 @@ pub enum StartObstacle {
 }
 
 impl StartObstacle {
-	/// Whether Guild refuses the agent for it. With the others, the work waits.
+	/// Whether Guild refuses the agent for it. With the others, the work waits. For one that this build does not know, go by
+	/// `allowed`.
 	pub fn refuses(self) -> bool {
 		!matches!(self, Self::Paused | Self::Disconnected | Self::Offline)
 	}

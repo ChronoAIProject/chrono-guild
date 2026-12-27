@@ -16,25 +16,28 @@ macro_rules! errors {
 		#[serde(rename_all = "snake_case")]
 		pub enum ErrorCode {
 			$($variant,)*
+			/// Reads a code that is newer than this build. Go by the HTTP status. Guild never sends it.
+			#[serde(other)]
+			Unknown,
 		}
 
 		impl ErrorCode {
 			pub const ALL: &[Self] = &[$(Self::$variant,)*];
 
 			pub fn as_str(self) -> &'static str {
-				match self { $(Self::$variant => $code,)* }
+				match self { $(Self::$variant => $code,)* Self::Unknown => "unknown" }
 			}
 
 			pub fn status(self) -> u16 {
-				match self { $(Self::$variant => $status,)* }
+				match self { $(Self::$variant => $status,)* Self::Unknown => 500 }
 			}
 
 			pub fn retry(self) -> &'static str {
-				match self { $(Self::$variant => $retry,)* }
+				match self { $(Self::$variant => $retry,)* Self::Unknown => "As its HTTP status says" }
 			}
 
 			pub fn meaning(self) -> &'static str {
-				match self { $(Self::$variant => $meaning,)* }
+				match self { $(Self::$variant => $meaning,)* Self::Unknown => "This build does not know the code." }
 			}
 		}
 	};

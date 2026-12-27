@@ -87,7 +87,7 @@ impl Guild {
 
 	/// The wait before another try. None if a repeat cannot help.
 	pub async fn again(&self, error: &Error) -> Option<Duration> {
-		if error.code() == Some(ErrorCode::Unauthenticated) {
+		if error.signed_out() {
 			// It may have been withdrawn before its end. The next call asks for another one.
 			self.token.lock().await.take();
 			return Some(Duration::from_secs(5));

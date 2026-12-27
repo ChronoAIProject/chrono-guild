@@ -150,7 +150,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 A request body is at most 1 MiB and has to arrive within 30 seconds. `input` and `output` are at most 64 KiB each. `extensions` is at most 16 KiB. One event is at most 1 MiB.
 
-**Sizes hold for what you send.** The schemas name a highest length, count or number also for fields of answers and events. A later version can raise it. So do not check it when you read, and do not refuse an answer because something in it is longer than you expected.
+**Sizes hold for what you send.** The schemas name a highest length, count or number also for fields of answers and events. A later version can raise it. So do not check it when you read, and do not refuse an answer because something in it is longer than you expected. Three highest numbers stay as they are, so that a small type can hold such a number. These are 255, 65,535 and 4,294,967,295.
 
 What is too large gets `payload_too_large` if it is the body, `extensions`, `input` or `output`. A text with too many characters, a list with too many entries and a number that is too high get `invalid_request`, and `errors` names the field.
 
