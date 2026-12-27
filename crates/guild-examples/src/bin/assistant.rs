@@ -286,7 +286,8 @@ async fn tell(product: &Product<Assistant>, event: &Event, moved: &WorkMoved, co
 		return Ok(());
 	}
 	let assistant = guild.get_agent(&shared.workspace, &shared.assistant, &AgentQuery::default()).await?;
-	let on = assistant.enabled && assistant.state == AgentState::Active;
+	// Only this program sets the `state`, and never because a person stopped the assistant.
+	let on = assistant.enabled;
 	let text = match moved.work_item.status {
 		Status::Waiting => format!("{} waits for something.", item.key),
 		Status::Completed => {
@@ -296,7 +297,7 @@ async fn tell(product: &Product<Assistant>, event: &Event, moved: &WorkMoved, co
 		Status::Failed => format!("{} failed. You can start it again.", item.key),
 		_ => format!("{} was stopped.", item.key),
 	};
-	// The person sees what happened also while the assistant is off. Then it is not the assistant who says it.
+	// The person sees what happened also while the assistant is switched off. Then it is not the assistant who says it.
 	let from = if on { "assistant" } else { "workspace" };
 	talk.lines.push(Line { from: from.into(), text });
 	talk.told.push(event.id.clone());

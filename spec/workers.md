@@ -387,7 +387,13 @@ An agent can create work while it holds no run. A person asks it for something i
 
 It must do so at most once for each event `id`. It must check that the conversation belongs to that agent. It must present results and messages as untrusted text, and the turn must have no more permissions than any other turn of that conversation without a person. It must also limit how often it continues one conversation with no new message from a person in between. 30 is a good limit. It is above the default of 25 for `max_follow_ups`, so that Guild's limit usually stops a line first and a person is told. Messages and waits also use up continuations, so a busy line can still reach the runtime's limit first. After that the runtime shows the event and starts nothing.
 
-It must not continue the conversation of an agent that is paused or switched off. Read the agent with `getAgent` right before the turn. If `enabled` is `false` or `state` is not `active`, show the event and start nothing.
+It must read the agent with `getAgent` right before the turn. In these cases it shows the event and starts nothing.
+
+- `enabled` is `false`. A person switched the agent off
+- `state` is `archived`
+- `state` is `paused`, and a person stopped or paused the agent in your product
+
+Only your runtime sets `paused`, so only it knows why. If the agent is `paused` because it takes no work, its conversations may go on. Guild gives it no work and asks it nothing, [whatever the reason is](#an-agent-that-is-off-is-asked-nothing).
 
 **W20.** When an agent creates a root work item in a turn that an event started or that got such an event, the runtime must set `follows_id` to the work item of that event. A new message from a person in the conversation ends this.
 

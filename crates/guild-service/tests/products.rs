@@ -228,6 +228,27 @@ impl Setup {
 		let lines = talk["lines"].as_array().unwrap().iter().filter(|line| line["from"] == "assistant");
 		Ok(lines.map(|line| line["text"].as_str().unwrap().to_owned()).collect())
 	}
+
+	/// Alice asked for a page, and it waits for her approval. Also the agent that is her assistant.
+	async fn until_the_approval(&self) -> Outcome<(Agent, Value)> {
+		self.share().await?;
+		let say = json!({ "text": "A page for the launch" });
+		self.assistant.ask("alice", "/conversations/launch", Some(say)).await?;
+		let approval = self.approval().await?;
+		let agents = self.alice.list_agents(&self.workspace, &AgentQuery::default()).await?.items;
+		Ok((agents.into_iter().find(|agent| agent.name == "Assistant").ok_or("no assistant")?, approval))
+	}
+
+	/// Alice approves. Then the conversation shows that the page is ready.
+	async fn who_says_the_end(&self, approval: &Value) -> Outcome<Value> {
+		self.decide(approval, true, "").await?;
+		until("Alice sees the end", 30, async || {
+			let talk = self.assistant.ask("alice", "/conversations/launch", None).await?;
+			let last = talk["lines"].as_array().unwrap().last().cloned();
+			Ok(last.filter(|line| line["text"].as_str().unwrap().contains("is ready")).map(|line| line["from"].clone()))
+		})
+		.await
+	}
 }
 
 /// The whole way. Alice asks her assistant. It gives the work to a builder in the other product. The builder
@@ -315,29 +336,42 @@ async fn a_piece_of_work_crosses_both_products(hears: Hears) -> Outcome {
 
 /// Rule W19. The person sees the end of the work, and the assistant does not go on with the conversation.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_assistant_that_is_off_continues_no_conversation() -> Outcome {
+async fn an_assistant_that_a_person_switched_off_continues_no_conversation() -> Outcome {
 	let setup = Setup::new(Hears::Push, Hears::Push).await?;
-	setup.share().await?;
-	let say = json!({ "text": "A page for the launch" });
-	setup.assistant.ask("alice", "/conversations/launch", Some(say)).await?;
-	let approval = setup.approval().await?;
+	let (assistant, approval) = setup.until_the_approval().await?;
 	let before = setup.heard().await?;
-	let agents = setup.alice.list_agents(&setup.workspace, &AgentQuery::default()).await?.items;
-	let assistant = agents.into_iter().find(|agent| agent.name == "Assistant").ok_or("no assistant")?;
 	let off = UpdateAgent { enabled: false };
 	setup.alice.update_agent(&setup.workspace, &assistant.id, assistant.revision, &off, &random()).await?;
-	setup.decide(&approval, true, "").await?;
-	let ready = until("Alice sees the end", 30, async || {
-		let talk = setup.assistant.ask("alice", "/conversations/launch", None).await?;
-		Ok(talk["lines"]
-			.as_array()
-			.unwrap()
-			.last()
-			.cloned()
-			.filter(|line| line["text"].as_str().unwrap().contains("is ready")))
-	});
-	assert_eq!(ready.await?["from"], "workspace");
+	assert_eq!(setup.who_says_the_end(&approval).await?, "workspace");
 	assert_eq!(setup.heard().await?, before);
+	setup.guild.clean().await
+}
+
+/// Rule W19. Its runtime says that it takes no work, and nobody stopped it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_assistant_that_takes_no_work_goes_on_with_its_conversations() -> Outcome {
+	let setup = Setup::new(Hears::Push, Hears::Push).await?;
+	let (assistant, approval) = setup.until_the_approval().await?;
+	let before = setup.heard().await?;
+	let runtime = client(&setup.guild.url, "dev-service-svc-assistant");
+	let paused = PutAgent {
+		name: "Assistant".into(),
+		description: String::new(),
+		model: None,
+		owner: NewAgentOwner::Person("alice".into()),
+		access: None,
+		state: Some(AgentState::Paused),
+		max_concurrent_runs: None,
+		capabilities: vec![],
+		supports: vec![],
+		skills: vec![],
+		resources: vec![],
+		extensions: Default::default(),
+	};
+	let paused = runtime.put_agent(&setup.workspace, &assistant.runtime_id, &assistant.external_id, &paused).await?;
+	assert_eq!((paused.id, paused.state), (assistant.id, AgentState::Paused));
+	assert_eq!(setup.who_says_the_end(&approval).await?, "assistant");
+	assert_eq!(setup.heard().await?.len(), before.len() + 1);
 	setup.guild.clean().await
 }
 

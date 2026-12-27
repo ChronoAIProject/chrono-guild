@@ -33,7 +33,7 @@ It starts a [mock](kit.md) and both programs, and prints a page to open with a t
 | A lease is kept, and the agent stops when it is lost | `hold` in `src/lib.rs` | W7 to W9 |
 | A person shares an agent, and it keeps its id | `share` in both programs | W15, W16 |
 | The owner chooses whether the workspace sees the model | `show_model` in `hosted.rs` | W16 |
-| A conversation continues when its work ends, and not while the assistant is off | `tell` in `assistant.rs` | W19 |
+| A conversation continues when its work ends, and not after a person switched the assistant off | `tell` in `assistant.rs` | W19 |
 | A person decides with their own token | `decide` in `assistant.rs` | |
 
 They leave out what a real product needs. A real one gets a new service token from NyxID before the old one ends, has its own sign-in, keeps its data in a database, and runs more than one replica.

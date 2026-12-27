@@ -154,7 +154,7 @@ An agent of the workspace has no person as its owner. What anyone switched off t
 
 Registering an agent once more with `putAgent` switches nothing on.
 
-**Nothing starts an agent that is switched off.** Its work waits, and [it is asked nothing](workers.md#an-agent-that-is-off-is-asked-nothing). The same holds while its runtime has it as `paused`. What the agent has begun goes on, so to end a run at once, close the work, give it to someone else or archive the agent.
+**Nothing starts an agent that is switched off.** Its work waits, and [it is asked nothing](workers.md#an-agent-that-is-off-is-asked-nothing). While its runtime has it as `paused`, it gets no work and no question either. What the agent has begun goes on, so to end a run at once, close the work, give it to someone else or archive the agent.
 
 ### The agent of a viewer
 
