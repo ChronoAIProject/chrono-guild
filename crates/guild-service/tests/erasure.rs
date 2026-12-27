@@ -585,6 +585,11 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let [first, second] = write(&office, &bob).await?;
 	answer(&office, &bob).await?;
 	let news = fire(&guild, &office).await?;
+	let team = json!({
+		"name": "Site", "leader": { "type": "agent", "id": office.agents[0].id }, "routing": "open",
+		"external_id": "example.com:site",
+	});
+	let team = office.person.create_department(id, &serde_json::from_value(team)?, &random()).await?;
 	// No text of a person: names that Guild or a service gave, and words that have to be of a certain form.
 	let none = [
 		"artifacts/sha256",
@@ -647,6 +652,8 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let news = bob.get_work_item(id, news.as_str()).await?;
 	assert_eq!((news.title.as_str(), news.goal.as_str()), ("Erased", "Erased"));
 	assert_eq!(news.input, Some(json!({ "news": said(OTHERS, "news") })), "whoever sent the message wrote this");
+	let named = ExternalIdQuery { external_id: team.external_id, ..Default::default() };
+	assert_eq!(bob.list_departments(id, &named).await?.items.len(), 1, "a product does not find what it made");
 	let events = bob.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
 	let update =
 		|event: &Event| matches!(&event.body, EventBody::WorkItemUpdated(u) if u.fields.contains(&"goal".into()));
