@@ -612,3 +612,92 @@ async fn nothing_that_acts_for_a_person_can_take_them_out() -> Outcome {
 	assert_eq!(code(bob.as_agent(&agent).remove_member(id, "bob").await), Some(ErrorCode::NotFound));
 	setup.guild.clean().await
 }
+
+/// Both agents have a key and the same runtime, and nobody opens the stream of the runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_is_offline_if_nothing_comes_with_its_key_either() -> Outcome {
+	let mut setup = Setup::new(1).await?;
+	// Each replica stores once that it has started. That has to be over before this test changes the time.
+	let mut since = jiff::Timestamp::UNIX_EPOCH;
+	loop {
+		let started = async || {
+			let found = setup.guild.all("key_uses").await?;
+			let at = found.iter().find(|doc| doc["of"] == "everyone").and_then(|doc| doc["at"].as_str());
+			Ok(at.is_some_and(|at| at.parse::<jiff::Timestamp>().unwrap() > since).then_some(()))
+		};
+		until("a replica has stored its start", 20, started).await?;
+		if setup.guild.replicas.len() == 2 {
+			break;
+		}
+		since = jiff::Timestamp::now();
+		setup.guild.add().await?;
+	}
+	let (guild, id) = (&setup.guild, &setup.workspace.id);
+	let silent = setup.robot.put_agent(id, &setup.runtime.id, "second", &agent_of("alice")).await?;
+	let ((key, key_id), (_, unused)) = (setup.nyxid.agent_key("alice"), setup.nyxid.agent_key("alice"));
+	setup.alice.put_agent_key(id, &setup.agent.id, &key_id).await?;
+	setup.alice.put_agent_key(id, &silent.id, &unused).await?;
+	let before = |seconds| jiff::Timestamp::now() - Duration::from_secs(seconds);
+	let set = async |kind: &str, of: &str, seconds| {
+		let at = before(seconds).to_string();
+		let field = if kind == "connections" { "/connection/created_at" } else { "/at" };
+		guild.edit(kind, of, |doc| *doc.pointer_mut(field).unwrap() = at.into()).await
+	};
+	set("connections", &format!("{id}/{}", setup.runtime.id), 400).await?;
+	set("key_uses", "everyone", 400).await?;
+
+	// What each replica says about the two, and when the first one was last seen.
+	let everywhere = setup.with(&setup.nyxid.person("alice"));
+	let told = AgentQuery { may_start_for: Some(StartFor::New), limit: Some(50), ..Default::default() };
+	let look = async || -> Outcome<Vec<([bool; 2], Option<Timestamp>)>> {
+		let mut said = vec![];
+		for alice in &everywhere {
+			let agents = alice.list_agents(id, &told).await?.items;
+			let both = [&setup.agent, &silent].map(|agent| agents.iter().find(|found| found.id == agent.id).unwrap());
+			let offline = both.map(|agent| {
+				let may = agent.may_start.as_ref().unwrap();
+				assert!(may.allowed, "the work would wait: {may:?}");
+				may.obstacles == [StartObstacle::Offline]
+			});
+			said.push((offline, both[0].last_seen_at));
+		}
+		Ok(said)
+	};
+	let says = async |offline: [bool; 2]| {
+		let said = look().await?;
+		assert!(said.iter().all(|(one, _)| *one == offline), "{said:?}");
+		Outcome::Ok(())
+	};
+	// The replicas are asked one after the other, so a time that was stored in between can reach only the last.
+	let becomes = async |offline: [bool; 2], seconds| {
+		let recent = |at: Option<Timestamp>| at.is_some_and(|at| at.0 > before(30));
+		let there = async || Ok(look().await?.iter().all(|(one, at)| *one == offline && recent(*at)).then_some(()));
+		until("every replica knows who is there", seconds, there).await
+	};
+	says([true, true]).await?;
+
+	let own = setup.with(&key);
+	let of = format!("{id}/{}", setup.agent.id);
+	let stream = own[0].stream_events(id, &StreamQuery::default()).await?;
+	becomes([false, true], 20).await?;
+	// While the stream is open, its time is stored about once a minute.
+	set("key_uses", &of, 200).await?;
+	says([true, true]).await?;
+	becomes([false, true], 90).await?;
+	drop(stream);
+
+	// A stream that has just closed may only be on its way to another replica.
+	set("key_uses", &of, 150).await?;
+	says([false, true]).await?;
+	set("key_uses", &of, 200).await?;
+	says([true, true]).await?;
+	// A call says it too, also one that is refused.
+	assert_eq!(code(own[1].get_work_item(id, "none").await), Some(ErrorCode::NotFound));
+	becomes([false, true], 20).await?;
+
+	// The stream of the runtime speaks for both, whether they use their keys or not.
+	set("key_uses", &of, 200).await?;
+	let _stream = setup.robot.stream_runtime_events(&setup.runtime.id).await?;
+	becomes([false, false], 20).await?;
+	setup.guild.clean().await
+}

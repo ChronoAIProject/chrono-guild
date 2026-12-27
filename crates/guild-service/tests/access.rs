@@ -535,12 +535,19 @@ async fn an_agent_is_offline_when_nobody_opens_the_stream_of_its_runtime() -> Ou
 	outage(200).await?;
 	assert_eq!(heard_of(&office).await?.0, OFFLINE);
 
-	// An agent with its own key follows its work without the runtime.
+	// A key that nothing comes with changes nothing. An older version, which could run until a replica started, noted
+	// no such calls.
 	let agent = format!("{}/{}", office.workspace.id, office.agents[0].id);
+	let started =
+		async |seconds| guild.edit("key_uses", "everyone", |doc| doc["at"] = before(seconds).to_string().into()).await;
 	let keys = async |ids: &[&str]| guild.edit("agents", &agent, |doc| doc["agent"]["key_ids"] = ids.into()).await;
 	keys(&["key"]).await?;
+	started(150).await?;
 	assert_eq!(heard_of(&office).await?.0, []);
+	started(200).await?;
+	assert_eq!(heard_of(&office).await?.0, OFFLINE);
 	keys(&[]).await?;
+	started(0).await?;
 	assert_eq!(heard_of(&office).await?.0, OFFLINE);
 
 	office.person.remove_connection(&office.workspace.id, &office.runtime_id).await?;

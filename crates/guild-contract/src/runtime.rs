@@ -342,9 +342,10 @@ pub struct Agent {
 	pub extensions: Extensions,
 	pub created_at: Timestamp,
 	pub updated_at: Timestamp,
-	/// When a stream of its runtime was last seen open, or a push to it last succeeded. Only in `listAgents`, and
-	/// in `getAgent` with `may_start_for`. Absent if the runtime is not connected or was never reached. A runtime
-	/// with `push` delivery gets nothing while nothing happens, so an old time alone does not mean that it is away.
+	/// When a stream of its runtime was last seen open, or a push to it last succeeded, or when it last came with a
+	/// key of its own. Only in `listAgents`, and in `getAgent` with `may_start_for`. Absent if the runtime is not
+	/// connected or none of this ever happened. A runtime with `push` delivery gets nothing while nothing happens, so
+	/// an old time alone does not mean that it is away.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub last_seen_at: Option<Timestamp>,
 	/// Only in `listAgents` and `getAgent` with `may_start_for`.
@@ -466,9 +467,9 @@ pub enum StartObstacle {
 	/// Its runtime is not connected, or the connection lacks the scope `work_perform`.
 	Disconnected,
 	/// Its runtime is connected, but Guild has not reached it for 3 minutes or longer. No stream of it was open,
-	/// or every push to it failed. Guild says so only if it is sure. So it does not say it soon after an outage
-	/// of its own, nor of a runtime with `push` delivery that there was nothing to send to, nor of an agent that
-	/// signs in with a key of its own.
+	/// or every push to it failed. If the agent has a key of its own, nothing came with that key either. Guild says
+	/// so only if it is sure. So it does not say it soon after an outage of its own, nor of a runtime with `push`
+	/// delivery that there was nothing to send to.
 	Offline,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]

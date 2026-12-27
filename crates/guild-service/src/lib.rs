@@ -23,6 +23,7 @@ mod identity;
 mod inbox;
 mod invitations;
 mod kept_out;
+mod key_uses;
 pub mod keys;
 pub mod kms;
 mod labels;

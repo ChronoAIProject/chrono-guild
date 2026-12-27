@@ -156,7 +156,7 @@ A user interface should list first and stream second. Every list has `as_of`. St
 
 Guild sends a comment line as soon as a stream is open, and then every 15 seconds to keep proxies from closing an idle one. If 45 seconds pass without a byte, the stream is broken. Close it and [open the next one](#when-a-stream-ends).
 
-Keep the stream of a runtime open for as long as its agents can work. After 3 minutes without one, they show as [`offline`](coordination.md#who-may-start-an-agent) to whoever chooses an agent.
+Keep the stream of a runtime open for as long as its agents can work. After 3 minutes without one, they show as [`offline`](coordination.md#who-may-start-an-agent) to whoever chooses an agent. Only an agent that comes with a key of its own does not.
 
 **Say that the stream arrives.** A computer that falls asleep or loses its network does not close its stream, and Guild can take it for open for a long time. A runtime that can go away like this calls `confirmStream` with the `Stream-Id`, right after it opened the stream and then once a minute.
 

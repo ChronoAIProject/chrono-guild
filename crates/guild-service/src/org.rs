@@ -1397,11 +1397,11 @@ impl Cx<'_> {
 		agents: Vec<Agent>,
 		work: Option<&WorkToGive>,
 	) -> Result<Vec<Agent>, Fault> {
-		let connections = self.connections_of(&agents).await?;
-		let marks = self.may_start_each(who, &agents, &connections, work).await?;
+		let reached = self.reached(&agents).await?;
+		let marks = self.may_start_each(who, &agents, &reached, work).await?;
 		let agents = agents.into_iter().zip(marks).map(|(mut agent, may_start)| {
+			let last_seen_at = reached.last(&agent);
 			hide_resources(who, &mut agent);
-			let last_seen_at = connections.get(&agent.runtime_id).and_then(|doc| doc.connection.last_seen_at);
 			Agent { last_seen_at, may_start, ..agent }
 		});
 		Ok(agents.collect())

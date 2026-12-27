@@ -21,6 +21,7 @@ use crate::{
 	fault::{Fault, MOST_SAID, refuse},
 	feeds::Feeds,
 	gate::Gate,
+	key_uses::KeyUses,
 	keys::{Keys, Sealed},
 	limits::{self, Limits},
 	store::Store,
@@ -57,6 +58,7 @@ pub struct App {
 	pub due: Due,
 	pub feeds: Feeds,
 	pub places: Places,
+	pub key_uses: KeyUses,
 	/// Set at the signal to stop. Every request has its answer by then. Until `draining`, new ones are welcome,
 	/// but callers hear that they should go elsewhere.
 	pub answers_by: watch::Sender<Option<Instant>>,
@@ -126,6 +128,7 @@ impl App {
 			due: Due::default(),
 			feeds: Feeds::default(),
 			places: Places::default(),
+			key_uses: KeyUses::default(),
 			answers_by: watch::Sender::new(None),
 			draining: watch::Sender::new(false),
 			left_to_others: AtomicBool::new(false),

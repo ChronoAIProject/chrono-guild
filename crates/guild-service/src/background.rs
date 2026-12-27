@@ -95,6 +95,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	tokio::spawn(crate::outage::ask_nyxid(app.clone()));
 	tokio::spawn(crate::memberships::watch(app.clone()));
 	tokio::spawn(crate::keys::watch(app.clone()));
+	tokio::spawn(crate::key_uses::watch(app.clone()));
 	tokio::spawn(crate::reindex::watch_old_documents(app.clone()));
 	tokio::spawn(crate::retention::watch(app.clone()));
 	tokio::spawn(crate::erasure::watch(app.clone()));

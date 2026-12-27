@@ -758,6 +758,20 @@ impl StreamDoc {
 	}
 }
 
+/// When an agent last came with a key of its own. It is not in the agent, because a change there waits for every other
+/// change in the workspace.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct KeyUseDoc {
+	/// The key of the agent's own document.
+	pub of: String,
+	pub at: Timestamp,
+}
+
+impl KeyUseDoc {
+	/// In place of an agent. No agent counts as away for some time after this.
+	pub const EVERYONE: &str = "everyone";
+}
+
 /// A key that seals values, wrapped by a key provider. The ids sort by age.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DataKeyDoc {
@@ -1185,6 +1199,7 @@ docs! {
 	OutageDoc "outages" plain, |_d| Self::KEY.to_owned(), [];
 	KeptDoc "kept" plain, |d| d.workspace_id.to_string(), [];
 	StreamDoc "streams", |d| d.runtime_id.to_string(), [];
+	KeyUseDoc "key_uses" plain, |d| d.of.clone(), [];
 	DataKeyDoc "data_keys" plain, |d| d.id.clone(), [];
 	SealingDoc "sealing" plain, |_d| Self::KEY.to_owned(), [];
 	// It was for labels only at first.

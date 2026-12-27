@@ -10,6 +10,7 @@ use crate::{
 	cx::{Cx, PAGE, Reply, Who, open_cursor, seal_cursor},
 	docs::*,
 	fault::Fault,
+	starts::Reached,
 	store::{Doc, Query},
 	work::ask_changed,
 };
@@ -95,9 +96,9 @@ pub async fn get_team(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut partial = false;
 	let agents = agents.into_iter().map(|doc| doc.agent).filter(|agent| agent.state != AgentState::Archived);
 	let agents: Vec<Agent> = agents.collect();
-	let connections = cx.connections_of(&agents).await?;
-	let marks = cx.may_start_each(&who, &agents, &connections, work.as_ref()).await?;
-	let mut agents = cx.team_agents(&who, agents, &connections, &mut partial).await?;
+	let reached = cx.reached(&agents).await?;
+	let marks = cx.may_start_each(&who, &agents, &reached, work.as_ref()).await?;
+	let mut agents = cx.team_agents(&who, agents, &reached, &mut partial).await?;
 	agents.iter_mut().zip(marks).for_each(|(agent, may_start)| agent.may_start = may_start);
 	let departments = departments.into_iter().map(|doc| doc.department).filter(|d| d.state == Lifecycle::Active);
 	let team = Team {
@@ -130,7 +131,7 @@ impl Cx<'_> {
 		&mut self,
 		who: &Who,
 		agents: Vec<Agent>,
-		connections: &BTreeMap<RuntimeId, ConnectionDoc>,
+		reached: &Reached,
 		partial: &mut bool,
 	) -> Result<Vec<TeamAgent>, Fault> {
 		if agents.is_empty() {
@@ -193,14 +194,13 @@ impl Cx<'_> {
 				})
 			};
 			let may = shown(id);
-			let connection = connections.get(&agent.runtime_id);
 			TeamAgent {
 				department_ids,
 				department_count,
 				works_on: may.then(|| runs.remove(id).unwrap_or_default().into_iter().filter_map(work).collect()),
 				asks: may.then(|| asks.remove(id).unwrap_or_default()),
-				connected: connection.is_some(),
-				last_seen_at: connection.and_then(|doc| doc.connection.last_seen_at),
+				connected: reached.connection(&agent).is_some(),
+				last_seen_at: reached.last(&agent),
 				runtime_name: names.get(&agent.runtime_id).cloned().unwrap_or_default(),
 				id: agent.id,
 				revision: agent.revision,

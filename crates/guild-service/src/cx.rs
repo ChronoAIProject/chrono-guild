@@ -475,6 +475,8 @@ impl<'a> Cx<'a> {
 		let runtime: Option<RuntimeDoc> = self.tx.get(agent.agent.runtime_id.as_str()).await?;
 		let runtime = runtime.map(|doc| doc.runtime).filter(|runtime| runtime.state == Lifecycle::Active);
 		let connection = self.connection_of(&runtime.ok_or_else(unknown)?).await?;
+		// Each open stream comes by here too, every few seconds.
+		self.app.key_uses.note(within(&self.workspace_id(), &agent.agent.id), self.now_ms());
 		self.may_act(agent, connection).await
 	}
 
