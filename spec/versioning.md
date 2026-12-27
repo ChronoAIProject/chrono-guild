@@ -1,6 +1,6 @@
 # Versioning
 
-The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.9`, is in `openapi.json`.
+The API version is in the path, as `/v1`. The document version, now `1.0.0-draft.10`, is in `openapi.json`.
 
 ## What you can rely on
 

@@ -4,11 +4,11 @@
 set -eu
 cd "$(dirname "$0")/.."
 # Any published version will do. The newest one is what people update from, so change it after a release.
-tag=v1.0.0-draft.8
+tag=v1.0.0-draft.9
 case "$(uname -s)-$(uname -m)" in
-Linux-x86_64) name=linux-x86_64 sum=32bf51b9c3b839f320e395a9215f5471232092da28707b6b063efb8ba3c78df4 ;;
-Linux-aarch64) name=linux-arm64 sum=799c9b34a08d6f0a5d9be5e607a58e40914ed1056a42dac407ab734d52cb0b68 ;;
-Darwin-arm64) name=macos-arm64 sum=f8565d45e45369a5c60fb2b4160c02921316c1a3861ab06a48af1c1a56b8731c ;;
+Linux-x86_64) name=linux-x86_64 sum=fd237b3db1e756a3c29f34eb7455756d2bc1cf09823cb5a0482dfa43a47733f7 ;;
+Linux-aarch64) name=linux-arm64 sum=9703e7e97a673dc416a39bf1a9f3a6d5dea5247155dc13a899dd79dae3bc35bb ;;
+Darwin-arm64) name=macos-arm64 sum=f07426ec0ca83dfd16591082a18a9ec8ca399ffb2ba244e300b9e521243d458f ;;
 *) echo "there is no published runner for this machine in this script" >&2 && exit 1 ;;
 esac
 folder=$(mktemp -d)

@@ -292,6 +292,14 @@ class DeploymentTests(unittest.TestCase):
             self.run_step("production")
         self.assertEqual(self.requests[:len(release_reads) + 1], [*release_reads, ("PATCH", APP + QUERY)])
 
+    def test_rehearsal_checks_a_version_that_was_installed_by_hand(self):
+        self.pin = AFTER
+        self.env.update(GITHUB_REF="refs/tags/v1.1", GITHUB_EVENT_NAME="workflow_dispatch")
+        with patch("deploy.promoted", return_value=SECOND):
+            self.run_step("production", "--rehearse")
+        self.assertEqual((self.writes, self.now), ([], 20))
+        self.assertEqual(self.requests[-1], ("GET", TARGET["public_url"] + "/v1/me"))
+
     def test_rehearsal_cannot_write_at_all(self):
         rollout = deploy.Rollout(TARGET, True, self.send)
         rollout.verified.add(AFTER)

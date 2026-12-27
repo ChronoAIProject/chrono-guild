@@ -89,7 +89,7 @@ issuer = ["https://nyxid.example.com", "https://id.example.com"]
 - **You are signed in, and NyxID changes the name.** Do nothing. The runner goes on, because the name counts only when you sign in
 - **You add or remove a name.** You stay signed in
 - **You change the address,** which is the first one. Then sign in again
-- **A runner from before `1.0.0`** takes one address only. Give it the one that NyxID uses as its name
+- **A runner from before `1.0.0-draft.10`** takes one address only. Give it the one that NyxID uses as its name
 
 ## Run it with a service account
 
@@ -123,7 +123,7 @@ Keep the settings and the folder where only the runner's user can write. The run
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
-| `url` | The address of Guild, or of its service at NyxID's proxy. The proxy needs a NyxID from after 24 December 2026 | Required |
+| `url` | The address of Guild, or of its service at NyxID's proxy. The proxy needs NyxID 0.81.0 or later | Required |
 | `folder` | Where the runner keeps what must survive a restart, and the folders of the agents | Required |
 | `nyxid`, `token_command` | How it signs in. `nyxid.issuer` can be [a list](#if-nyxid-has-two-names) | One of them is required |
 | `runtime` | The id of the runtime | The only active one whose `principal` the runner signs in as |
