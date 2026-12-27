@@ -1608,6 +1608,7 @@ async fn pauses(kit: Arc<Kit>) -> Outcome {
 	let sign_in = || WaitFor::Authorization { reason: "Sign in".into(), url: None };
 	let on_offer = |what: &str, item: WorkItem| {
 		ensure!(item.status == Status::Queued && item.holds.is_empty(), "{what}, it is {item:?}");
+		ensure!(item.paused_run_id.is_none(), "{what}, it names the paused run {:?}", item.paused_run_id);
 		anyhow::Ok(())
 	};
 
@@ -1617,6 +1618,8 @@ async fn pauses(kit: Arc<Kit>) -> Outcome {
 	let paused = worker.pause_run(&held, &pause(sign_in()), &key()).await?;
 	ensure!(paused.status == Status::Waiting, "after a pause it is {:?}", paused.status);
 	ensure!(paused.waiting_for == Some(sign_in()), "it waits for {:?}", paused.waiting_for);
+	let named = runtime.get_work_item(id, item.id.as_str()).await?.paused_run_id;
+	ensure!(named.as_ref() == Some(&held.run_id), "it names the paused run {named:?}");
 	refused("a heartbeat after the pause", worker.heartbeat_run(&held, &Heartbeat::default()).await, E::StaleFence)?;
 	let nameless = runtime.resume_work_item(id, &item.id, &resume(None), &key()).await;
 	refused("a runtime that names no run", nameless, E::InvalidRequest)?;

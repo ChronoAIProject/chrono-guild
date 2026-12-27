@@ -11,6 +11,7 @@ use guild_client::{
 		common::{Limits, Party, Timestamp, Usage},
 		error::ErrorCode,
 		event::{EventBody, WorkMoved},
+		ids::RunId,
 		lifecycle::{Cause, Status},
 		operation::EventQuery,
 		org::{PutMember, Role},
@@ -63,6 +64,15 @@ async fn read(office: &Office, item: &WorkItem) -> Outcome<WorkItem> {
 	Ok(office.person.get_work_item(&office.workspace.id, item.id.as_str()).await?)
 }
 
+/// The paused run that the work item names, which is the same one in a list.
+async fn paused_run(office: &Office, item: &WorkItem) -> Outcome<Option<RunId>> {
+	let listed = office.person.list_work_items(&office.workspace.id, &WorkItemQuery::default()).await?.items;
+	let listed = listed.into_iter().find(|listed| listed.id == item.id).ok_or("it is not in the list")?;
+	let named = read(office, item).await?.paused_run_id;
+	assert_eq!(listed.paused_run_id, named);
+	Ok(named)
+}
+
 /// Every resume of this work item that its runtime was told of.
 async fn resumes(office: &Office, item: &WorkItem) -> Outcome<Vec<WorkMoved>> {
 	let query = EventQuery { limit: Some(200), ..Default::default() };
@@ -103,6 +113,8 @@ async fn a_pause_ends_with_the_last_answer() -> Outcome {
 	let wanted = Pause { continuation: Some("session 7".into()), ..pause(both.clone()) };
 	let paused = worker.pause_run(&held, &wanted, &random()).await?;
 	assert_eq!((paused.status, paused.waiting_for), (Status::Waiting, Some(both)));
+	assert_eq!((paused.run_id, paused.paused_run_id.as_ref()), (None, Some(&held.run_id)));
+	assert_eq!(paused_run(&office, &item).await?.as_ref(), Some(&held.run_id));
 	assert_eq!(office.person.get_run(id, &held.run_id).await?.state, RunState::Paused);
 	// The run is over. It gives its place to other work, and its fence is worth nothing.
 	assert_eq!(read(&office, &next).await?.holds, []);
@@ -117,6 +129,7 @@ async fn a_pause_ends_with_the_last_answer() -> Outcome {
 	office.person.answer_ask(id, &second.id, &text("red"), &random()).await?;
 	let back = read(&office, &item).await?;
 	assert_eq!((back.status, back.returns, back.holds, back.waiting_for), (Status::Queued, 0, vec![], None));
+	assert_eq!(paused_run(&office, &item).await?, None);
 	let (run, held) = take(&office, 0, &item).await?;
 	assert_eq!(run.continuation.as_deref(), Some("session 7"));
 	assert_eq!((run.asks.len(), run.run.fence.0), (2, 2));
@@ -168,6 +181,7 @@ async fn a_pause_ends_when_the_last_child_closes() -> Outcome {
 		children.push((take(&office, 0, &child).await?.1, child));
 	}
 	worker.pause_run(&held, &pause(WaitFor::Children), &random()).await?;
+	assert_eq!(paused_run(&office, &item).await?.as_ref(), Some(&held.run_id));
 
 	// They all end at once, through both replicas, in three ways. The parent comes back once.
 	let done = |held: &Held| {
@@ -246,7 +260,9 @@ async fn a_product_ends_its_own_authorization() -> Outcome {
 	assert_eq!(code(resumed(&bob, None).await), Some(ErrorCode::Forbidden));
 	assert_eq!(code(resumed(&runtime, Some(&elsewhere)).await), Some(ErrorCode::Forbidden));
 	assert_eq!(read(&office, &item).await?.status, Status::Waiting);
+	assert_eq!(runtime.get_work_item(id, item.id.as_str()).await?.paused_run_id.as_ref(), Some(&first.run_id));
 	let back = resumed(&runtime, Some(&first)).await?;
+	assert_eq!(back.paused_run_id, None);
 	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 1, vec![]));
 	assert_eq!(code(resumed(&runtime, Some(&first)).await), Some(ErrorCode::StaleFence));
 	assert_eq!(code(resumed(&office.person, None).await), Some(ErrorCode::InvalidState));
@@ -254,12 +270,14 @@ async fn a_product_ends_its_own_authorization() -> Outcome {
 	// A person's word does not count and needs no run. An old run cannot end the wait of a later one.
 	let (_, second) = until("the next offer", 15, async || Ok(take(&office, 0, &item).await.ok())).await?;
 	worker.pause_run(&second, &pause(sign_in()), &random()).await?;
+	assert_eq!(paused_run(&office, &item).await?.as_ref(), Some(&second.run_id));
 	assert_eq!(code(resumed(&runtime, Some(&first)).await), Some(ErrorCode::StaleFence));
 	let back = resumed(&office.person, None).await?;
 	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 1, vec![]));
 
 	// The approval comes first. The pause that follows ends at once, and the one after it does not.
 	let (_, third) = take(&office, 0, &item).await?;
+	assert_eq!(paused_run(&office, &item).await?, None);
 	let back = resumed(&office.person, Some(&third)).await?;
 	assert_eq!((back.status, back.run_id.as_ref()), (Status::Working, Some(&third.run_id)));
 	let back = worker.pause_run(&third, &pause(sign_in()), &random()).await?;
@@ -351,6 +369,7 @@ async fn work_that_goes_in_circles_stops() -> Outcome {
 	let stopped = worker.pause_run(&held, &pause(after(-1)), &random()).await?;
 	assert_eq!((stopped.status, stopped.returns), (Status::Waiting, 5));
 	let Some(WaitFor::Decision { ask_id }) = stopped.waiting_for else { return Err("nobody was asked".into()) };
+	assert_eq!((stopped.paused_run_id, paused_run(&office, &item).await?), (None, None));
 	for (who, run) in [(&worker, &held), (&office.person, &held), (&worker, &oldest)] {
 		let refused = who.resume_work_item(id, &item.id, &resume(Some(run)), &random()).await;
 		assert_eq!(code(refused), Some(ErrorCode::InvalidState));
