@@ -27,6 +27,9 @@ use crate::{
 };
 
 const DAY_MS: i64 = 86_400_000;
+/// Nothing in the database tells that whoever runs Guild raised a limit for a day, so work that it holds is looked at
+/// again after this long.
+const LOOK_AT_DAY_MS: i64 = 600_000;
 
 /// The parts as they are stored.
 mod stored {
@@ -180,6 +183,13 @@ impl UsedUp {
 	/// The last one to have room decides. None is never.
 	fn lasts_longer_than(&self, other: &Self) -> bool {
 		other.until_ms.is_some() && self.until_ms.is_none_or(|at| Some(at) > other.until_ms)
+	}
+
+	/// When the background worker looks at the work again by itself. Every other limit that changes makes it look at once.
+	pub fn look_again_at(&self, now: i64) -> Option<i64> {
+		let daily = matches!(self.limit.reason, StopReason::RunsPerDay | StopReason::SpendPerDay);
+		let soon = daily.then_some(now + LOOK_AT_DAY_MS);
+		self.until_ms.into_iter().chain(soon).min()
 	}
 
 	/// As this caller may read it.

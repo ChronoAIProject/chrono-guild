@@ -179,7 +179,7 @@ The next limits are on what people keep and use. A refusal is `409 limit_reached
 - **What is there already stays.** Whoever has more than the limit keeps everything and only cannot add more. Archiving one, or removing a member, makes room for another.
 - **An organization with more people than `GUILD_MAX_MEMBERS_PER_WORKSPACE`** can fill a workspace that is open to all of them. Raise the limit, or set such a workspace to `invite_only`.
 - **The two limits for a day stand above the workspace's own.** Nobody in the workspace can raise them or go on past them. [Coordination](../spec/coordination.md#limits) says what happens when one is used up.
-- **After you raise a limit for a day**, work that is held goes on when its first hold ends, which can be up to 24 hours later. A change to the limits of the workspace makes Guild look at once.
+- **After you raise a limit for a day**, work that is held goes on within 10 minutes. A change to the limits of the workspace makes Guild look at once.
 - **`guild mock` has none of the limits per person, organization or workspace** unless you set one, because one test person often stands for many.
 
 ## Connections to MongoDB

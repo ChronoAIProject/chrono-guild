@@ -371,3 +371,32 @@ async fn nothing_is_named_when_there_is_room() -> Outcome {
 	assert_eq!(seen_by(&office.person, &office, &item).await?, (vec![Hold::Limit], None));
 	guild.clean().await
 }
+
+/// The deployment has its limit from its settings, so nothing in the database says that it is higher now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_higher_limit_of_the_deployment_lets_work_go_on() -> Outcome {
+	let mut guild = Guild::with(1, vec![("GUILD_MAX_RUNS_PER_DAY", "1".into())]).await?;
+	let office = open(&guild, Limits::default()).await?;
+	take(&office, &office.assign(0).await?).await?;
+	let next = office.assign(0).await?;
+	let limit = limit_of(&office, &next).await?;
+	let day = limit.resets_at.ok_or("no time")?.0.duration_since(jiff::Timestamp::now()).as_secs();
+	assert!((86_000..=87_900).contains(&day), "{day}");
+	assert_eq!(said(limit), (of(StopReason::RunsPerDay, 1, 1), true));
+
+	let stored = async || {
+		let items = guild.all("work_items").await?;
+		let mine = items.into_iter().find(|doc| doc["item"]["id"] == next.id.as_str()).ok_or("it is gone")?;
+		Outcome::Ok(mine["wake_ms"].as_i64().ok_or("nobody looks at it again")?)
+	};
+	let wait = stored().await? - jiff::Timestamp::now().as_millisecond();
+	assert!((0..=600_000).contains(&wait), "the next look is in {} seconds", wait / 1000);
+	guild.settings = vec![("GUILD_MAX_RUNS_PER_DAY", "2".into())];
+	guild.replicas[0].stop().await?;
+	guild.add().await?;
+	let key = format!("{}/{}", office.workspace.id, next.id);
+	let now = jiff::Timestamp::now() - Duration::from_secs(1);
+	guild.edit_due(("work_items", "i.wake"), &key, now, |doc| doc["wake_ms"] = now.as_millisecond().into()).await?;
+	goes_on(&office, &next).await?;
+	guild.clean().await
+}
