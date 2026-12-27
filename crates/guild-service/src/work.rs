@@ -22,10 +22,11 @@ use crate::{
 	bills::no_spend_from_holder,
 	boxed::boxed,
 	costs::Costly,
-	cx::{Cx, Reply, Who, same_revision},
+	cx::{Cx, Pages, Reply, Who, same_revision},
 	docs::*,
 	fault::{Fault, Refusal, not_found, refuse, unavailable},
 	labels::{mark_labels, sought},
+	meters::UsedUp,
 	org::{forbidden, next},
 	store::Query,
 	teams::Teams,
@@ -60,6 +61,13 @@ struct Round {
 	spent: BTreeMap<WorkItemId, u64>,
 	/// How long all outages and stops were so far.
 	away_ms: Option<i64>,
+}
+
+/// Who has a limit that holds for a work item.
+pub enum LimitOf {
+	Workspace,
+	Department(DepartmentId),
+	WorkItem(WorkItemId),
 }
 
 impl Cx<'_> {
@@ -178,8 +186,9 @@ impl Cx<'_> {
 	async fn shown(&mut self, who: &Who, doc: ItemDoc) -> Result<WorkItem, Fault> {
 		let sees = self.purse(who).await?.sees_all(doc.spenders.as_ref());
 		let paused = doc.paused_on().cloned();
+		let used_up_limit = self.used_up_limits(who, [&doc]).await?.remove(&doc.item.id);
 		let mut item = doc.item.shown(sees);
-		item.paused_run_id = paused;
+		(item.paused_run_id, item.used_up_limit) = (paused, used_up_limit);
 		if let (Some(place), Some(connection)) = (&doc.place, who.connection()) {
 			item.creator_ref = place.for_runtime(&connection.runtime_id, &self.own_ids(who).await?);
 		}
@@ -465,16 +474,7 @@ impl Cx<'_> {
 			}
 			docs.sort_by_key(|d| (std::cmp::Reverse(d.item.priority), d.item.id.clone()));
 			let queued = docs.iter().filter(|d| d.item.status == Status::Queued);
-			let mut roots: BTreeSet<WorkItemId> = queued.map(|d| d.item.root_id.clone()).collect();
-			round.spent = self.counted_spend(&roots).await?;
-			roots.retain(|root| !round.spent.contains_key(root));
-			if !roots.is_empty() {
-				let others = Query::default().one_of("root", roots.iter().map(WorkItemId::as_str));
-				for ItemDoc { item, .. } in self.tx.find(others).await? {
-					let spent = round.spent.entry(item.root_id.clone()).or_default();
-					*spent = spent.saturating_add(item.spend);
-				}
-			}
+			round.spent = self.spend_of_trees(queued.map(|d| d.item.root_id.clone()).collect()).await?;
 			for mut doc in docs {
 				match doc.item.status {
 					Status::Queued => boxed(|| self.settle(&mut doc, &mut round)).await?,
@@ -527,7 +527,7 @@ impl Cx<'_> {
 		}
 		let used_up = self.used_up(Some(doc)).await?;
 		let spent = round.spent.get(&doc.item.root_id).copied().unwrap_or_default();
-		if used_up.is_some() || self.is_spent(doc, spent).await? {
+		if used_up.is_some() || self.root_used_up(doc, spent).await?.is_some() {
 			holds.push(Hold::Limit);
 		}
 		let (mut switched_off, mut busy) = (false, false);
@@ -773,13 +773,23 @@ impl Cx<'_> {
 	/// The lowest ceiling among the workspace, every ancestor, the first root of the line, and the
 	/// departments of all these.
 	pub async fn limits(&mut self, item: &WorkItem) -> Result<Limits, Fault> {
+		let mut limits = Limits::default();
+		for (_, own) in self.all_limits(item).await? {
+			lower(&mut limits, &own);
+		}
+		Ok(limits)
+	}
+
+	/// Each of these, and who has it. The one of the workspace is the first.
+	pub async fn all_limits(&mut self, item: &WorkItem) -> Result<Vec<(LimitOf, Limits)>, Fault> {
 		let mut limits = self.workspace().workspace.limits.ceilings.clone();
 		fill(&mut limits, &WorkspaceLimits::DEFAULTS.ceilings);
+		let mut all = vec![(LimitOf::Workspace, limits)];
 		let mut at = Some(item.clone());
 		while let Some(item) = at {
-			lower(&mut limits, &item.limits);
+			all.push((LimitOf::WorkItem(item.id.clone()), item.limits.clone()));
 			if let Some(id) = &item.department_id {
-				lower(&mut limits, &self.department(id).await?.department.limits);
+				all.push((LimitOf::Department(id.clone()), self.department(id).await?.department.limits));
 			}
 			at = match (&item.parent_id, &item.follows_id) {
 				(Some(parent), _) => Some(self.item(parent).await?.item.bare()),
@@ -790,7 +800,7 @@ impl Cx<'_> {
 				(None, None) => None,
 			};
 		}
-		Ok(limits)
+		Ok(all)
 	}
 
 	/// Refuses `blocker` if it cannot complete before `waiting` does. A work item waits for its blockers and
@@ -993,6 +1003,7 @@ impl Cx<'_> {
 			expected_values: wanted.expected_values,
 			status: if wanted.start { Status::Queued } else { Status::Backlog },
 			holds: vec![],
+			used_up_limit: None,
 			claimable_by: vec![],
 			waiting_for: None,
 			paused_run_id: None,
@@ -1173,7 +1184,24 @@ impl Cx<'_> {
 
 	pub async fn spent(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
 		let spent = self.spend_of_tree(doc).await?;
-		self.is_spent(doc, spent).await
+		Ok(self.root_used_up(doc, spent).await?.is_some())
+	}
+
+	/// What was spent under each of these roots, also under one that began before the counts.
+	pub async fn spend_of_trees(
+		&mut self,
+		mut roots: BTreeSet<WorkItemId>,
+	) -> Result<BTreeMap<WorkItemId, u64>, Fault> {
+		let mut all = self.counted_spend(&roots).await?;
+		roots.retain(|root| !all.contains_key(root));
+		if !roots.is_empty() {
+			let others = Query::default().one_of("root", roots.iter().map(WorkItemId::as_str));
+			for ItemDoc { item, .. } in self.tx.find(others).await? {
+				let spent = all.entry(item.root_id.clone()).or_default();
+				*spent = spent.saturating_add(item.spend);
+			}
+		}
+		Ok(all)
 	}
 
 	async fn spend_of_tree(&mut self, doc: &ItemDoc) -> Result<u64, Fault> {
@@ -1184,15 +1212,6 @@ impl Cx<'_> {
 		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", root.as_str())).await?;
 		let others = tree.iter().filter(|d| d.item.id != doc.item.id).map(|d| d.item.spend);
 		Ok(others.fold(doc.item.spend, u64::saturating_add))
-	}
-
-	/// Whether this is as much as the whole tree of the work item may spend.
-	async fn is_spent(&mut self, doc: &ItemDoc, spent: u64) -> Result<bool, Fault> {
-		let Some(most) = self.limits(&doc.item).await?.max_spend_micros_per_root else { return Ok(false) };
-		let root = self.other_root(doc).await?;
-		let root = root.as_ref().unwrap_or(doc);
-		let yes = root.yes.get(&word(StopReason::SpendPerRoot)).and_then(|yes| yes.get(root.item.id.as_str()));
-		Ok(spend::root_is_spent(spent, most, yes.map(|yes| yes.used), passes(root, StopReason::SpendPerRoot)))
 	}
 
 	/// Queues the next attempt, or stops when there were enough.
@@ -1544,11 +1563,15 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let purse = cx.purse(&who).await?;
 	let words: Vec<String> = query.q.iter().flat_map(|q| q.split_whitespace()).map(str::to_lowercase).collect();
-	let keep = |mut doc: ItemDoc| {
+	let fits = |doc: &ItemDoc| {
 		let child_of_held = doc.item.parent_id.as_ref().is_some_and(|id| held.contains(id.as_str()));
 		let seen = all || child_of_held || doc.concerns(&own);
 		let title = doc.item.title.to_lowercase();
 		let found = words.iter().all(|w| title.contains(w)) || query.q.as_deref() == Some(doc.item.key.as_str());
+		seen && found
+	};
+	let show = |mut doc: ItemDoc, used_up_limit| {
+		doc.item.used_up_limit = used_up_limit;
 		doc.item.creator_ref =
 			doc.place.take().zip(runtime.as_ref()).and_then(|(place, runtime)| place.for_runtime(runtime, &own));
 		doc.item.paused_run_id = doc.paused_on().cloned();
@@ -1562,9 +1585,24 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 				})
 				.collect();
 		}
-		(seen && found).then(|| doc.item.shown(purse.sees_all(doc.spenders.as_ref())))
+		doc.item.shown(purse.sees_all(doc.spenders.as_ref()))
 	};
-	cx.page(find, query.limit, query.cursor, keep).await
+	let mut pages = Pages::new(find, query.limit, query.cursor)?;
+	let (mut together, mut limits) = (0, BTreeMap::new());
+	while let Some(doc) = pages.next(cx).await? {
+		// What `next` read at once has its limits looked up at once.
+		if together == 0 {
+			let batch = || std::iter::once(&doc).chain(pages.ahead());
+			together = batch().count();
+			limits = cx.used_up_limits(&who, batch().filter(|doc| fits(doc))).await?;
+		}
+		together -= 1;
+		if fits(&doc) {
+			let limit = limits.remove(&doc.item.id);
+			pages.add(show(doc, limit));
+		}
+	}
+	pages.reply(cx)
 }
 
 pub async fn close_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -1669,7 +1707,7 @@ impl Cx<'_> {
 			StopReason::SpendPerRoot => {
 				let used = self.spend_of_tree(doc).await?;
 				// Several work items can stop at one crossing. Only the first answer gives the root more.
-				if self.is_spent(doc, used).await? {
+				if self.root_used_up(doc, used).await?.is_some() {
 					let yes = Yes { at_ms: self.now_ms(), used };
 					let yes = BTreeMap::from([(doc.item.root_id.to_string(), yes)]);
 					match self.other_root(doc).await? {
@@ -1819,7 +1857,7 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Reply::json(200, &answered)
 }
 
-fn not_claimable(detail: &str, item: &WorkItem, used: Option<&crate::meters::UsedUp>) -> Refusal {
+fn not_claimable(detail: &str, item: &WorkItem, used: Option<&UsedUp>, who: &Who) -> Refusal {
 	Refusal {
 		code: ErrorCode::NotClaimable,
 		detail: detail.into(),
@@ -1827,10 +1865,11 @@ fn not_claimable(detail: &str, item: &WorkItem, used: Option<&crate::meters::Use
 		conflict: Some(Conflict {
 			status: Some(word(item.status)),
 			holds: item.holds.clone(),
-			resets_at: used.and_then(|used| used.resets_at()),
+			resets_at: used.and_then(|used| used.limit.resets_at),
+			used_up_limit: used.and_then(|used| used.shown(who)),
 			..Default::default()
 		}),
-		limit: used.map(|used| used.reason),
+		limit: used.map(|used| used.limit.reason),
 		run_ended: false,
 	}
 }
@@ -1857,8 +1896,8 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		doc = cx.item(&doc.item.id).await?;
 	}
 	if !guild_rules::may_claim(doc.item.status == Status::Queued, doc.candidates.contains(&party)) {
-		let used = if doc.item.holds.contains(&Hold::Limit) { cx.used_up(Some(&doc)).await? } else { None };
-		let refusal = not_claimable("This work item is not on offer to you.", &doc.item, used.as_ref());
+		let used = cx.holding(&[&doc]).await?.remove(&doc.item.id);
+		let refusal = not_claimable("This work item is not on offer to you.", &doc.item, used.as_ref(), &who);
 		return Err(Fault::Refused(Box::new(refusal)));
 	}
 	if let Some(used) = cx.used_up(Some(&doc)).await? {
@@ -1866,7 +1905,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.recheck.insert(crate::store::Doc::key(&doc));
 		boxed(|| cx.settle_all()).await?;
 		let item = cx.item(&doc.item.id).await?.item;
-		let refusal = not_claimable("No more runs can start in this period.", &item, Some(&used));
+		let refusal = not_claimable("No more runs can start in this period.", &item, Some(&used), &who);
 		return Reply::json(409, &refusal.problem(&cx.call().request_id));
 	}
 	let next_work = next_step(&doc.item, Cause::Claim)?;

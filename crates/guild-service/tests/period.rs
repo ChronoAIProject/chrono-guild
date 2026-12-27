@@ -598,6 +598,31 @@ async fn a_yes_counts_also_far_past_the_limit() -> Outcome {
 	guild.clean().await
 }
 
+/// Other work can use what a person allowed on top. Then the work waits again, and names the limit as it was set. A yes
+/// that an older version stored counts as more of the limit, which nobody has set.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_waits_again_after_a_yes_names_the_limit_that_was_set() -> Outcome {
+	let guild = Guild::start(2).await?;
+	for older in [false, true] {
+		let office = open(&guild, 1, most(None, Some(100)), None).await?;
+		let (one, two) = (office.assign(0).await?, office.assign(0).await?);
+		let (first, second) = (Held::from(&take(&office, &one).await?), Held::from(&take(&office, &two).await?));
+		assert_eq!(spends(&office, &first, 150).await?.state, RunState::Revoked);
+		go_on(&office, &one).await?;
+		if older {
+			let key = format!("{}/{}", office.workspace.id, one.id);
+			guild.edit("work_items", &key, |doc| drop(doc.as_object_mut().unwrap().remove("yes"))).await?;
+		}
+		assert_eq!(read(&office, &one).await?.used_up_limit, None);
+		assert_eq!(spends(&office, &second, 100).await?.state, RunState::Revoked);
+		// Guild looked through the queue when the first report reached the limit, so now the claim brings the hold.
+		take(&office, &one).await.expect_err("the other run used what the yes had allowed");
+		let limit = read(&office, &one).await?.used_up_limit.ok_or("nobody says which limit it is")?;
+		assert_eq!((limit.reason, limit.limit, limit.used), (StopReason::SpendPerPeriod, 100, Some(250)));
+	}
+	guild.clean().await
+}
+
 /// What one work item was allowed on top does not count against the yes for another one.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_yes_lets_its_own_work_go_on() -> Outcome {

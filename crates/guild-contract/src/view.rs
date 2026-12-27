@@ -10,7 +10,7 @@ use crate::{
 	ids::*,
 	lifecycle::*,
 	runtime::{AgentState, MayStart},
-	work::{Hold, RunState},
+	work::{Hold, RunState, UsedUpLimit},
 };
 
 /// One page of the departments and agents of a workspace. All departments come before the first agent.
@@ -137,6 +137,9 @@ pub struct TreeItem {
 	pub status: Status,
 	/// Reasons a queued work item is not on offer.
 	pub holds: Vec<Hold>,
+	/// The limit behind `limit` in `holds`, as in the work item.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub used_up_limit: Option<UsedUpLimit>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub parent_id: Option<WorkItemId>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]

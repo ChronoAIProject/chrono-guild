@@ -20,6 +20,7 @@ mod fault;
 mod feeds;
 mod gate;
 mod github;
+mod holding;
 pub mod http;
 mod identity;
 mod inbox;

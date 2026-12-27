@@ -12,7 +12,6 @@ use guild_contract::{
 	event::*,
 	ids::*,
 	org::{PeriodLimit, PeriodUse, PeriodUseQuery, Role},
-	runtime::Scope as AgentScope,
 	work::*,
 };
 use guild_rules::{Kind, Part, limits, spend};
@@ -23,6 +22,7 @@ use crate::{
 	docs::*,
 	fault::Fault,
 	org::forbidden,
+	views::reads_all,
 	work::{at_limit, passes},
 };
 
@@ -151,11 +151,28 @@ impl Scope {
 		}
 		limits::used_up(&meter.parts, kind, most, yes, older, now, self.period_ms)
 	}
+
+	/// There is room again when less than `most` is used. After a yes, that is more than the limit itself.
+	fn stop(&self, kind: Kind, most: u64, meter: &MeterDoc, now: i64) -> UsedUp {
+		let until_ms = meter.room_at(kind, most, now, self.period_ms);
+		UsedUp {
+			until_ms,
+			limit: UsedUpLimit {
+				reason: reason(kind, self.daily),
+				department_id: self.department_id.clone(),
+				work_item_id: self.item.as_ref().map(|item| item.id.clone()),
+				limit: self.most(kind).unwrap_or(most),
+				used: Some(meter.used(kind, now, self.period_ms).min(HIGHEST)),
+				resets_at: until_ms.and_then(moment),
+			},
+		}
+	}
 }
 
-/// The limit that stops new runs of a work item, and when there is room again.
+/// A limit that stops new runs of a work item, with everything that Guild knows of it.
 pub struct UsedUp {
-	pub reason: StopReason,
+	pub limit: UsedUpLimit,
+	/// None if waiting alone never makes room.
 	pub until_ms: Option<i64>,
 }
 
@@ -165,15 +182,28 @@ impl UsedUp {
 		other.until_ms.is_some() && self.until_ms.is_none_or(|at| Some(at) > other.until_ms)
 	}
 
-	/// Missing if waiting alone never makes room.
-	pub fn resets_at(&self) -> Option<Timestamp> {
-		self.until_ms.and_then(moment)
+	/// As this caller may read it.
+	pub fn shown(&self, who: &Who) -> Option<UsedUpLimit> {
+		let runs = matches!(self.limit.reason, StopReason::RunsPerPeriod | StopReason::RunsPerDay);
+		let used = self.limit.used.filter(|_| runs || sees_spend(who));
+		reads_all(who).then(|| UsedUpLimit { used, ..self.limit.clone() })
 	}
 
-	pub fn refusal(&self, detail: &str) -> Fault {
-		let conflict = Conflict { resets_at: self.resets_at(), ..Default::default() };
-		Fault::Refused(at_limit(detail, self.reason)).conflict(conflict)
+	pub fn refusal(&self, detail: &str, who: &Who) -> Fault {
+		let (resets_at, used_up_limit) = (self.limit.resets_at, self.shown(who));
+		let conflict = Conflict { resets_at, used_up_limit, ..Default::default() };
+		Fault::Refused(at_limit(detail, self.limit.reason)).conflict(conflict)
 	}
+}
+
+/// Whether the caller reads how much of a limit on spend is used.
+fn sees_spend(who: &Who) -> bool {
+	matches!(who, Who::Member(member) if member.role >= Role::Admin)
+}
+
+/// Whether what the work item and all below it use of a period is counted on its own.
+pub fn has_period_limit(item: &WorkItem) -> bool {
+	item.limits.max_runs_per_period.is_some() || item.limits.max_spend_micros_per_period.is_some()
 }
 
 fn moment(at_ms: i64) -> Option<Timestamp> {
@@ -182,10 +212,9 @@ fn moment(at_ms: i64) -> Option<Timestamp> {
 
 pub async fn get_period_use(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
-	if who.connection().is_some_and(|connection| !connection.scopes.contains(&AgentScope::WorkspaceRead)) {
+	if !reads_all(&who) {
 		return Err(forbidden("The connection has no `workspace_read` scope."));
 	}
-	let sees_spend = matches!(&who, Who::Member(member) if member.role >= Role::Admin);
 	let query: PeriodUseQuery = cx.query()?;
 	let mut scopes = cx.common_scopes();
 	if let Some(id) = &query.department_id {
@@ -199,17 +228,17 @@ pub async fn get_period_use(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let period = scope.period_ms;
 		for kind in KINDS {
 			let Some(most) = scope.most(kind) else { continue };
-			let (reason, used) = (reason(kind, scope.daily), meter.used(kind, now, period));
-			let stop = (used >= most).then(|| UsedUp { reason, until_ms: meter.room_at(kind, most, now, period) });
+			let used = meter.used(kind, now, period);
+			let stop = (used >= most).then(|| scope.stop(kind, most, meter, now));
 			limits.push(PeriodLimit {
-				reason,
+				reason: reason(kind, scope.daily),
 				department_id: scope.department_id.clone(),
 				period_seconds: u32::try_from(period / 1000).unwrap_or(u32::MAX),
 				limit: most,
-				used: (sees_spend || matches!(kind, Kind::Runs)).then_some(used.min(HIGHEST)),
+				used: (matches!(kind, Kind::Runs) || sees_spend(&who)).then_some(used.min(HIGHEST)),
 				used_up: stop.is_some(),
 				next_room_at: meter.next_room_at(kind, now, period).and_then(moment),
-				resets_at: stop.as_ref().and_then(UsedUp::resets_at),
+				resets_at: stop.as_ref().and_then(|stop| stop.limit.resets_at),
 			});
 			if let Some(stop) = stop
 				&& longest.as_ref().is_none_or(|old| stop.lasts_longer_than(old))
@@ -218,7 +247,7 @@ pub async fn get_period_use(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			}
 		}
 	}
-	let resets_at = longest.as_ref().and_then(UsedUp::resets_at);
+	let resets_at = longest.as_ref().and_then(|stop| stop.limit.resets_at);
 	Reply::json(200, &PeriodUse { limits, used_up: longest.is_some(), resets_at })
 }
 
@@ -265,7 +294,7 @@ impl Cx<'_> {
 			}
 			let scope = Scope::new(item.id.as_str(), &item.limits, period);
 			let parent = item.parent_id.clone();
-			if scope.runs.is_some() || scope.spend.is_some() {
+			if has_period_limit(&item) {
 				scopes.push(Scope { item: Some(item), ..scope });
 			}
 			at = match &parent {
@@ -275,6 +304,14 @@ impl Cx<'_> {
 		}
 		self.load_meters(&scopes).await?;
 		Ok(scopes)
+	}
+
+	/// Reads at once what `used_up` looks at for each of these work items, the keys of which are already loaded with
+	/// everything above them.
+	pub async fn load_meters_of(&mut self, own: impl IntoIterator<Item = String>) -> Result<(), Fault> {
+		let workspace = self.workspace_id();
+		let common = self.common_scopes().into_iter().map(|scope| scope.key);
+		self.tx.load::<MeterDoc>(common.chain(own).map(|key| within(&workspace, &key))).await
 	}
 
 	/// Reads them all at once, for `meter`.
@@ -364,8 +401,7 @@ impl Cx<'_> {
 			let meter = self.meter(&scope.key).await?;
 			for kind in KINDS {
 				let Some(most) = scope.used_up(kind, doc, meter, now) else { continue };
-				let until_ms = meter.room_at(kind, most, now, scope.period_ms);
-				let new = UsedUp { reason: reason(kind, scope.daily), until_ms };
+				let new = scope.stop(kind, most, meter, now);
 				if found.as_ref().is_none_or(|old| new.lasts_longer_than(old)) {
 					found = Some(new);
 				}

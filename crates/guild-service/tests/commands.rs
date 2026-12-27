@@ -9,8 +9,9 @@ use guild_client::{
 	Client, Held,
 	contract::{
 		ask::*,
-		common::{Assignee, PageQuery, Party},
+		common::{Assignee, Limits, PageQuery, Party},
 		ids::WorkItemId,
+		lifecycle::Status,
 		org::{PutMember, Role},
 		runtime::*,
 		work::*,
@@ -143,6 +144,58 @@ async fn a_list_of_many_questions_asks_the_database_no_more_often() -> Outcome {
 	let [hidden, held, _] = &costs[1];
 	println!("{hidden:?}");
 	assert_eq!(hidden, held);
+	guild.clean().await
+}
+
+/// Each of these is held by a limit, and to say which one, Guild looks at everything above it. Each has a parent, a root
+/// and a department of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_much_held_work_asks_the_database_no_more_often() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 100).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let one = Limits { max_runs_per_period: Some(1), ..Default::default() };
+	let part = async |n: usize| -> Outcome {
+		let wanted = json!({ "name": format!("Team {n}"), "leader": Party::Agent(office.agents[0].id.clone()), "routing": "open" });
+		let department = person.create_department(id, &serde_json::from_value(wanted)?, &random()).await?.id;
+		let root = CreateWorkItem { department_id: Some(department), limits: one.clone(), ..office.task(0) };
+		let root = person.create_work_item(id, &root, &random()).await?.id;
+		office.worker(0).claim_work_item(id, &root, &claim(None), &random()).await?;
+		let whole = CreateWorkItem { parent_id: Some(root), limits: one.clone(), start: false, ..office.task(0) };
+		let whole = person.create_work_item(id, &whole, &random()).await?.id;
+		let part = CreateWorkItem { parent_id: Some(whole), ..office.task(0) };
+		person.create_work_item(id, &part, &random()).await?;
+		Ok(())
+	};
+	let query = WorkItemQuery { status: Some(Status::Queued), limit: Some(100), ..Default::default() };
+	let list = async |held: usize| -> Outcome<Vec<String>> {
+		line.heard();
+		let items = person.list_work_items(id, &query).await?.items;
+		assert_eq!(items.iter().filter(|item| item.used_up_limit.is_some()).count(), held);
+		let mut transactions = BTreeMap::<_, Vec<String>>::new();
+		for asked in line.heard() {
+			transactions.entry(asked.transaction).or_default().push(asked.what);
+		}
+		// The background worker holds the work meanwhile, and begins with something else.
+		let mut own = transactions.into_iter().filter(|(own, asked)| own.is_some() && asked[0] == "find workspaces");
+		let own = own.find(|(_, asked)| asked.iter().any(|what| what == "find departments"));
+		let mut asked = own.ok_or("no such request")?.1;
+		// MongoDB sends the first 101 documents, and then all others at once.
+		let whole = asked.len();
+		asked.retain(|what| what != "getMore");
+		assert!(whole - asked.len() <= 1, "more than one second part");
+		Ok(asked)
+	};
+	let mut costs = vec![];
+	for (more, all) in [(1, 1), (59, 60)] {
+		few_at_a_time((0..more).map(|n| part(all + n))).await?;
+		costs.push(list(all).await?);
+	}
+	println!("{:#?}", costs[1]);
+	assert_eq!(costs[0], costs[1]);
 	guild.clean().await
 }
 

@@ -183,7 +183,7 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	let starts_agent = matches!(to, Party::Agent(_));
 	if starts_agent && let Some(used) = cx.used_up(None).await? {
-		return Err(used.refusal("No more agents can start in this period."));
+		return Err(used.refusal("No more agents can start in this period.", &who));
 	}
 	let ask = Ask {
 		id: cx.id(),

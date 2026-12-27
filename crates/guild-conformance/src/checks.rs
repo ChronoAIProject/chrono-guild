@@ -2659,9 +2659,23 @@ async fn a_limit_on_a_period(kit: Arc<Kit>) -> Outcome {
 		let run = Held::from(&worker.claim_work_item(id, &item.id, &claim(), &key()).await?);
 		worker.release_run(&run, &release(None), &key()).await?;
 	}
-	refused("one run too many", worker.claim_work_item(id, &parts[1].id, &claim(), &key()).await, E::NotClaimable)?;
+	let over = worker.claim_work_item(id, &parts[1].id, &claim(), &key()).await;
+	let over = conflict("one run too many", over, E::NotClaimable)?;
 	let held = person.get_work_item(id, parts[1].id.as_str()).await?;
 	ensure!(held.holds == [Hold::Limit], "the holds are {:?}", held.holds);
+	let limit = held.used_up_limit.context("nobody says which limit holds the work")?;
+	let whose = (limit.reason, limit.department_id.as_ref(), limit.work_item_id.as_ref());
+	ensure!(whose == (StopReason::RunsPerPeriod, None, Some(&whole.id)), "the limit is {limit:?}");
+	ensure!((limit.limit, limit.used) == (2, Some(2)), "the numbers of the limit are {limit:?}");
+	ensure!(limit.resets_at.is_some() && limit.resets_at == over.resets_at, "it has room at another time: {limit:?}");
+	let query = WorkItemQuery { parent_id: Some(whole.id.clone()), ..Default::default() };
+	let listed = person.list_work_items(id, &query).await?.items.into_iter().find(|item| item.id == parts[1].id);
+	let listed = listed.context("the list misses it")?.used_up_limit;
+	ensure!(listed.as_ref() == Some(&limit), "in a list, the limit is {listed:?}");
+	// This runtime may not read the workspace.
+	let seen = worker.get_work_item(id, parts[1].id.as_str()).await?;
+	ensure!(seen.holds == [Hold::Limit], "its agent reads the holds {:?}", seen.holds);
+	ensure!(seen.used_up_limit.is_none() && over.used_up_limit.is_none(), "its agent reads {:?}", seen.used_up_limit);
 	let question = CreateAsk {
 		to: Party::Agent(office.agent.id.clone()),
 		text: "Why?".into(),

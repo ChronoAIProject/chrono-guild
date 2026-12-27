@@ -13,7 +13,7 @@ This version is not out yet. It adds to v1 and takes nothing away. The operation
 **What you must change**
 
 - **Nothing,** if you use the API
-- **If you write out these types in Rust.** `CreateWorkspace`, `CreateRuntime`, `CreateDepartment` and `UpdateRuntime` have the new field `external_id`, and `PassAsk` has the new field `note`. `Firing` has the new field `reason`, and `AuditRecord` has the new field `confirmation`. `TriggerSource` has the new value `Github`, so a `match` that names every value needs one more arm. `Client::list_runtimes` and `Client::list_departments` take an `ExternalIdQuery`
+- **If you write out these types in Rust.** `CreateWorkspace`, `CreateRuntime`, `CreateDepartment` and `UpdateRuntime` have the new field `external_id`, and `PassAsk` has the new field `note`. `Firing` has the new field `reason`, and `AuditRecord` has the new field `confirmation`. `WorkItem`, `TreeItem` and `Conflict` have the new field `used_up_limit`. `TriggerSource` has the new value `Github`, so a `match` that names every value needs one more arm. `Client::list_runtimes` and `Client::list_departments` take an `ExternalIdQuery`
 
 **New**
 
@@ -23,6 +23,11 @@ This version is not out yet. It adds to v1 and takes nothing away. The operation
 - **Issues at GitHub become work at once.** A trigger can have the source [`github`](spec/coordination.md#issues-at-github). GitHub tells it of new, reopened and labeled issues, and Guild checks GitHub's own signature, so nothing has to stand in between. Each issue has at most one open work item. The issue of a stranger waits in the backlog until a person puts a label on it or starts it. [The guide](docs/github-issues.md) says where to click. During an update of Guild, a replica of an older version refuses such a trigger, so create it once every replica is updated
 - **A person can answer in a private chat.** NyxID signs a token for the one answer that they confirmed, and `answerAsk` takes it as [the person's own](spec/security.md#an-answer-confirmed-elsewhere). The audit shows how it was confirmed. This is off until a deployment names a client in [`GUILD_NYXID_CONFIRMING_CLIENTS`](docs/deployment.md#everything-else). [The guide for products](docs/products-for-people.md#a-person-answers-in-a-chat) has the steps, and `guild-client` has `AnswerToConfirm`. NyxID has to be able to sign such a token
 - **An agent of `guild-runner` can look for work while it works.** Its tool `list_work` was only there for questions to the coordinator. With `about`, it finds the work of an agent, a person, a trigger or [an issue](docs/github-issues.md#when-a-message-does-not-arrive)
+- **Work that waits because of a limit says which one.** [`used_up_limit`](spec/coordination.md#limits) names the limit, whose it is, its numbers and when there is room again. Before, a work item had only `limit` in `holds`. A refused claim and a refused question have the same object. During an update of Guild, the field is missing in answers from a replica of an older version
+
+**What acts differently**
+
+- **A claim that the spend of a root stops names that limit.** Its `limit` is `spend_per_root`, and before it had none. If a limit on a period is used up too, the refusal has no `resets_at` any more, because the end of the period alone does not let the work go on
 
 ## 1.0.0
 
