@@ -1708,8 +1708,15 @@ async fn comments_and_artifacts(kit: Arc<Kit>) -> Outcome {
 	let bare = worker.create_comment(id, &item.id, &say("Done", None), &key()).await;
 	refused("an agent's comment without `Acting-Run`", bare, E::PreconditionRequired)?;
 	let reply = holding.create_comment(id, &item.id, &say("Done", Some(first.id.clone())), &key()).await?;
-	let listed = person.list_comments(id, &item.id, &first_page()).await?.items;
-	ensure!(listed == [first, reply], "the list of comments is {listed:?}");
+	let listed = person.list_comments(id, &item.id, &CommentQuery::default()).await?.items;
+	ensure!(listed == [first.clone(), reply.clone()], "the list of comments is {listed:?}");
+	let mut back = CommentQuery { order: Some(EventOrder::Newest), limit: Some(1), cursor: None };
+	for expected in [reply, first] {
+		let page = person.list_comments(id, &item.id, &back).await?;
+		ensure!(page.items == [expected], "from the newest on, a page has {:?}", page.items);
+		back.cursor = page.next_cursor;
+	}
+	ensure!(back.cursor.is_none(), "there is one more page after all comments");
 
 	let artifact = |uri: &str| NewArtifact {
 		name: "Report".into(),

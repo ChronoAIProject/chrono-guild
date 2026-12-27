@@ -194,7 +194,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 		assert_eq!((read.title, read.goal), (text("better title"), text("goal")));
 		let query = WorkItemQuery { q: Some("Better Zanzibar".into()), ..Default::default() };
 		assert_eq!(alice.list_work_items(id, &query).await?.items.len(), 1);
-		assert_eq!(alice.list_comments(id, &item.id, &PageQuery::default()).await?.items[0].text, text("comment"));
+		assert_eq!(alice.list_comments(id, &item.id, &CommentQuery::default()).await?.items[0].text, text("comment"));
 	}
 	Ok(())
 }

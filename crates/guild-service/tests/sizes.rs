@@ -348,7 +348,7 @@ async fn a_briefing_shows_every_summary_before_any_output() -> Outcome {
 	assert!(read.result.is_some_and(|result| result.output.is_some()));
 	worker.list_artifacts(id, &blockers[0], &PageQuery::default()).await?;
 	// Nothing else about it, nobody else, and not for longer than the run.
-	let about = worker.list_comments(id, &blockers[0], &PageQuery::default()).await;
+	let about = worker.list_comments(id, &blockers[0], &CommentQuery::default()).await;
 	assert_eq!(code(about), Some(ErrorCode::NotFound));
 	let held = Held::from(&briefing);
 	let away = Release { reason: "Later".into(), continuation: None, usage: None, counts: false };

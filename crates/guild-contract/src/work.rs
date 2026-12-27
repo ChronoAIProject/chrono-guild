@@ -877,6 +877,18 @@ pub struct Comment {
 	pub created_at: Timestamp,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct CommentQuery {
+	/// By the time at which the comments were written. Defaults to `oldest`. During an update of Guild, a replica of the
+	/// version before it can still refuse this with `invalid_request`.
+	pub order: Option<EventOrder>,
+	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
+	pub limit: Option<u32>,
+	#[schemars(length(max = 512))]
+	pub cursor: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateComment {

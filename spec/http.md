@@ -101,13 +101,13 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 | Operation | Order |
 | --- | --- |
 | `listInbox`, `listAudit`, `listOperatorAudit`, `listErasures` | The newest first |
-| `listEvents`, `listWorkItems`, `listAsks` | As `order` says, with `oldest` as the default and `newest` |
+| `listEvents`, `listWorkItems`, `listAsks`, `listComments` | As `order` says, with `oldest` as the default and `newest` |
 | `listConnections` | When the runtimes were created, not when they were connected |
 | `listRuntimeConnections`, `listStoppedWorkspaces`, `findPersonRecords` | When the workspaces were created |
 | `getTeam` | All departments, then all agents, each in the order of creation |
 | `listMembers`, `getMyWorkspaces`, `findWorkspaces` | None that means something. Sort them yourself |
 
-`order=newest` puts the work or the ask first that was created last, and not the one that changed or ended last. What is created while you read the pages is on none of the later ones, so read the first page again to see it. For what happened last, call `listEvents` with `order=newest`.
+`order=newest` puts the work, the ask or the comment first that was created last, and not the one that changed or ended last. What is created while you read the pages is on none of the later ones, so read the first page again to see it. For what happened last, call `listEvents` with `order=newest`.
 
 `getMyWorkspaces`, `findWorkspaces` and `getMe` have no pages. The first two look at 1,000 of the workspaces that belong to the person's organizations, and `getMe` at 1,000 memberships and 1,000 runtimes of the caller. `partial` is `true` if there can be more.
 

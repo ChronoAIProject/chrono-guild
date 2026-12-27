@@ -40,9 +40,9 @@ use guild_contract::{
 	usage::{ReportSpend, SpendReported, UsageQuery, UsageReport},
 	view::{Team, WorkTree},
 	work::{
-		AppendLog, Artifact, Assign, Briefing, Claim, Close, Comment, CreateComment, CreateWorkItem, Decline, Fail,
-		Guidance, GuidanceQuery, HandOff, Heartbeat, HistoryEntry, LogPosition, LogQuery, LogSlice, Pause, Release,
-		Resume, Run, SendGuidance, Submit, UpdateWorkItem, WorkItem, WorkItemQuery,
+		AppendLog, Artifact, Assign, Briefing, Claim, Close, Comment, CommentQuery, CreateComment, CreateWorkItem,
+		Decline, Fail, Guidance, GuidanceQuery, HandOff, Heartbeat, HistoryEntry, LogPosition, LogQuery, LogSlice,
+		Pause, Release, Resume, Run, SendGuidance, Submit, UpdateWorkItem, WorkItem, WorkItemQuery,
 	},
 };
 pub use push::{Push, PushError, receive};
@@ -783,7 +783,12 @@ impl Client {
 		self.call("createComment", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
 	}
 
-	pub async fn list_comments(&self, id: &WorkspaceId, item: &WorkItemId, query: &PageQuery) -> Reply<Page<Comment>> {
+	pub async fn list_comments(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		query: &CommentQuery,
+	) -> Reply<Page<Comment>> {
 		self.call("listComments", &[id.as_str(), item.as_str()]).query(query).json().await
 	}
 

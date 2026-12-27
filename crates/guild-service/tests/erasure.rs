@@ -554,7 +554,7 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	assert_eq!(bob.list_connections(id, &PageQuery::default()).await?.items, []);
 	let runtime = &guild.all("runtimes").await?[0]["runtime"];
 	assert_eq!((&runtime["state"], &runtime["name"]), (&json!("archived"), &json!("Erased runtime")));
-	assert_eq!(bob.list_comments(id, &item, &PageQuery::default()).await?.items[0].text, said(THEIRS, "comment"));
+	assert_eq!(bob.list_comments(id, &item, &CommentQuery::default()).await?.items[0].text, said(THEIRS, "comment"));
 	assert_eq!(bob.get_work_item(id, item.as_str()).await?.goal, said(THEIRS, "better goal"));
 	let events = bob.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
 	let told = events.iter().any(|event| match &event.body {

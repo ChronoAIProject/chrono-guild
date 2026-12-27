@@ -67,27 +67,23 @@ impl Place {
 		let mine: Vec<_> = settings.agents.iter().zip(&self.agents).map(|(agent, at)| (&at.workspace, agent)).collect();
 		let mut said = vec![];
 		for workspace in mine.iter().map(|(workspace, _)| *workspace).collect::<BTreeSet<_>>() {
-			let mut query = AgentQuery { limit: Some(200), ..Default::default() };
-			loop {
-				let (runtime, asked) = (&self.runtime, &query);
-				let read = |c: Client| async move { c.as_runtime(runtime).list_agents(workspace, asked).await };
-				let page = guild.settle(Duration::ZERO, read).await?;
-				for known in page.items.iter().filter(|known| known.state != AgentState::Archived) {
-					let here = || mine.iter().filter(|(at, _)| *at == workspace).map(|(_, agent)| agent);
-					if known.runtime_id != self.runtime || here().any(|agent| agent.id == known.external_id) {
-						continue;
-					}
-					said.extend(here().filter(|agent| agent.name == known.name).map(|agent| {
-						format!(
-							"`{}` is not the agent {} in {workspace}, which has the same name and the id `{}`. If you mean that one, write its id in the settings",
-							agent.id, known.id, known.external_id
-						)
-					}));
+			let runtime = &self.runtime;
+			let read = |c: Client, cursor| async move {
+				let query = AgentQuery { limit: Some(200), cursor, ..Default::default() };
+				c.as_runtime(runtime).list_agents(workspace, &query).await
+			};
+			let known = guild.every(Duration::ZERO, read).await?;
+			for known in known.iter().filter(|known| known.state != AgentState::Archived) {
+				let here = || mine.iter().filter(|(at, _)| *at == workspace).map(|(_, agent)| agent);
+				if known.runtime_id != self.runtime || here().any(|agent| agent.id == known.external_id) {
+					continue;
 				}
-				query.cursor = page.next_cursor;
-				if query.cursor.is_none() {
-					break;
-				}
+				said.extend(here().filter(|agent| agent.name == known.name).map(|agent| {
+					format!(
+						"`{}` is not the agent {} in {workspace}, which has the same name and the id `{}`. If you mean that one, write its id in the settings",
+						agent.id, known.id, known.external_id
+					)
+				}));
 			}
 		}
 		Ok(said)
@@ -140,9 +136,10 @@ async fn me(guild: &Guild) -> Result<Me, Failure> {
 }
 
 async fn connected(guild: &Guild, runtime: &RuntimeId) -> Result<Vec<WorkspaceId>, Failure> {
-	let query = &PageQuery { limit: Some(200), cursor: None };
-	let read = |c: Client| async move { c.list_runtime_connections(runtime, query).await };
-	Ok(guild.settle(PATIENCE, read).await?.items.into_iter().map(|connection| connection.workspace_id).collect())
+	let read = |c: Client, cursor| async move {
+		c.list_runtime_connections(runtime, &PageQuery { limit: Some(200), cursor }).await
+	};
+	Ok(guild.every(PATIENCE, read).await?.into_iter().map(|connection| connection.workspace_id).collect())
 }
 
 /// Guild tells the name only if the runner signs in as a member.

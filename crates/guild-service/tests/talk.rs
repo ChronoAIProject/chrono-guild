@@ -10,7 +10,7 @@ use guild_client::{
 		error::ErrorCode,
 		event::EventBody,
 		lifecycle::Status,
-		operation::EventQuery,
+		operation::{EventOrder, EventQuery},
 		org::{PutMember, Role},
 		runtime::{Delivery, PutConnection, Scope},
 		work::*,
@@ -102,19 +102,26 @@ async fn people_and_workers_comment() -> Outcome {
 	let release = Release { reason: String::new(), counts: false, continuation: None, usage: None };
 	office.worker(0).release_run(&Held::from(&briefing), &release, &random()).await?;
 	assert_eq!(code(say(&worker, &comment("Late")).await), Some(ErrorCode::StaleFence));
-	let mut listed = vec![];
-	let mut page = PageQuery { limit: Some(3), cursor: None };
-	loop {
-		let found = office.person.list_comments(id, &item.id, &page).await?;
-		listed.extend(found.items);
-		page.cursor = found.next_cursor;
-		if page.cursor.is_none() {
-			break;
+	let listed = async |order| {
+		let mut listed = vec![];
+		let mut page = CommentQuery { order, limit: Some(3), cursor: None };
+		loop {
+			let found = office.person.list_comments(id, &item.id, &page).await?;
+			listed.extend(found.items);
+			page.cursor = found.next_cursor;
+			if page.cursor.is_none() {
+				return Outcome::Ok(listed);
+			}
 		}
-	}
-	let all = [first, reply, third, fourth];
-	assert_eq!(listed, all);
-	assert_eq!(code(office.worker(2).list_comments(id, &item.id, &page).await), Some(ErrorCode::NotFound));
+	};
+	let mut all = [first, reply, third, fourth];
+	all.reverse();
+	assert_eq!(listed(Some(EventOrder::Newest)).await?, all);
+	all.reverse();
+	assert_eq!(listed(Some(EventOrder::Oldest)).await?, all);
+	assert_eq!(listed(None).await?, all);
+	let refused = office.worker(2).list_comments(id, &item.id, &CommentQuery::default()).await;
+	assert_eq!(code(refused), Some(ErrorCode::NotFound));
 
 	// The worker hears of each one once. No comment gave anyone an offer.
 	let heard = bodies(&office.worker(0), &office).await?;

@@ -1142,9 +1142,9 @@ pub const OPERATIONS: &[Operation] = &[
 		TALK,
 		A::Viewer,
 		R::Safe,
-		"List comments, oldest first",
+		"List comments",
 	)
-	.query(of::<PageQuery>)
+	.query(of::<CommentQuery>)
 	.ok(of::<Page<Comment>>),
 	op(
 		"createComment",

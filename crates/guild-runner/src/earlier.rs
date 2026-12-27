@@ -30,27 +30,24 @@ pub async fn add(
 	item: &WorkItemId,
 	agent: &AgentId,
 ) -> Result<(), Failure> {
-	let read = async |order| {
+	let patience = Duration::from_secs(60);
+	let list = |c: Client, order, cursor| {
+		let c = client(c);
 		let (work_item_id, state) = (Some(item.clone()), Some(AskState::Answered));
-		let query = &AskQuery { work_item_id, state, order, limit: Some(200), ..Default::default() };
-		let list = |c: Client| {
-			let c = client(c);
-			async move { c.list_asks(workspace, query).await }
-		};
-		guild.settle(Duration::from_secs(60), list).await
+		let query = AskQuery { work_item_id, state, order, limit: Some(200), cursor, ..Default::default() };
+		async move { c.list_asks(workspace, &query).await }
 	};
-	let page = match read(Some(EventOrder::Newest)).await {
+	let (asks, mut complete) = match guild.settle(patience, |c| list(c, Some(EventOrder::Newest), None)).await {
 		// A Guild before 1.0.0 always begins with the oldest.
 		Err(error) if is_refused(&error) => {
-			let mut page = read(None).await?;
-			page.items.reverse();
-			page
+			let mut all = guild.every(patience, |c, cursor| list(c, None, cursor)).await?;
+			all.reverse();
+			(all, true)
 		}
-		page => page?,
+		page => page.map(|page| (page.items, page.next_cursor.is_none()))?,
 	};
 	let (mut found, mut room) = (vec![], MOST);
-	let mut complete = page.next_cursor.is_none();
-	for ask in page.items {
+	for ask in asks {
 		let by_you = ask.answered_by == Some(Party::Agent(agent.clone()));
 		let mut one = json!({
 			"from": ask.from, "question": ask.body, "answered_by": ask.answered_by, "by_you": by_you,

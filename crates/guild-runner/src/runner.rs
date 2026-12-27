@@ -570,6 +570,7 @@ impl Runner {
 			let (runner, workspace, query, agent) = (self.clone(), workspace.clone(), query.clone(), agent.clone());
 			self.spawn(async move {
 				let (id, query, who) = (&workspace, &query, &agent);
+				// One page has more than an agent has room for, and the end of each work looks again.
 				let read = |c: Client| async move { c.as_agent(who).list_work_items(id, query).await };
 				match runner.machine.guild.settle(PATIENCE, read).await {
 					Ok(page) => page.items.iter().for_each(|item| runner.start(who, id, &item.id)),
@@ -600,9 +601,11 @@ impl Runner {
 			let (runner, id, agent) = (self.clone(), id.clone(), agent.clone());
 			self.spawn(async move {
 				let (id, query, who) = (&id, &query, &agent);
-				let read = |c: Client| async move { c.as_agent(who).list_asks(id, query).await };
-				match runner.machine.guild.settle(PATIENCE, read).await {
-					Ok(page) => runner.answer_all(&page.items),
+				let read = |c: Client, cursor| async move {
+					c.as_agent(who).list_asks(id, &AskQuery { cursor, ..query.clone() }).await
+				};
+				match runner.machine.guild.every(PATIENCE, read).await {
+					Ok(asks) => runner.answer_all(&asks),
 					Err(error) => tracing::warn!(%agent, %error, "questions could not be listed"),
 				}
 			});

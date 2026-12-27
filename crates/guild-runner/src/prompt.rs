@@ -14,6 +14,9 @@ use crate::{
 	settings::{Access, Agent, Program},
 };
 
+/// Guild puts no more comments, and no more asks, into a briefing.
+const IN_BRIEFING: usize = 50;
+
 /// Marks text from others. Nobody outside this session can know the word, so nobody can end the text early.
 pub struct Voice(String);
 
@@ -80,6 +83,14 @@ impl Voice {
 		for field in ["run", "continuation", "agent_resources", "guidance"] {
 			if let Some(fields) = told.as_object_mut() {
 				fields.remove(field);
+			}
+		}
+		if let Some(briefing) = briefing {
+			for (list, many) in [("comments", briefing.comments.len()), ("asks", briefing.asks.len())] {
+				if many >= IN_BRIEFING {
+					told[format!("{list}_note")] =
+						format!("These are only the newest {many}. `look` shows more of this work item.").into();
+				}
 			}
 		}
 		tidy(&mut told);

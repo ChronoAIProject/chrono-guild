@@ -456,11 +456,13 @@ impl Working<'_> {
 		let (guild, patience) = (&self.machine.guild, Duration::from_secs(10));
 		let texts = match &news {
 			News::Message(item) => {
-				let query = &GuidanceQuery { state: Some(GuidanceState::Pending), limit: Some(50), cursor: None };
-				let read =
-					|c: Client| async move { c.as_agent(agent).during(held).list_guidance(id, item, query).await };
-				guild.settle(patience, read).await.map(|page| {
-					let new = page.items.into_iter().filter(|message| self.shown.insert(message.id.clone()));
+				// Those that the agent has not taken yet are still in the list, before the new ones.
+				let read = |c: Client, cursor| async move {
+					let query = GuidanceQuery { state: Some(GuidanceState::Pending), limit: Some(200), cursor };
+					c.as_agent(agent).during(held).list_guidance(id, item, &query).await
+				};
+				guild.every(patience, read).await.map(|messages| {
+					let new = messages.into_iter().filter(|message| self.shown.insert(message.id.clone()));
 					let told =
 						new.map(|message| (self.voice.message(&message), Some((message.work_item_id, message.id))));
 					told.collect()

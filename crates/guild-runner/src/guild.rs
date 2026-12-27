@@ -6,7 +6,10 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use guild_client::{Client, Credential, Error, contract::error::ErrorCode};
+use guild_client::{
+	Client, Credential, Error,
+	contract::{common::Page, error::ErrorCode},
+};
 use tokio::{process::Command, sync::Mutex};
 
 use crate::{
@@ -118,6 +121,28 @@ impl Guild {
 			}
 			tokio::time::sleep(wait).await;
 			wait = (wait * 2).min(Duration::from_secs(20));
+		}
+	}
+}
+
+impl Guild {
+	/// Reads a list to its end. The call gets the cursor of each page.
+	pub async fn every<T, F>(
+		&self,
+		patience: Duration,
+		call: impl Fn(Client, Option<String>) -> F,
+	) -> Result<Vec<T>, Failure>
+	where
+		F: Future<Output = Result<Page<T>, Error>>,
+	{
+		let (mut all, mut cursor) = (vec![], None);
+		loop {
+			let page = self.settle(patience, |client| call(client, cursor.clone())).await?;
+			all.extend(page.items);
+			cursor = page.next_cursor;
+			if cursor.is_none() {
+				return Ok(all);
+			}
 		}
 	}
 }

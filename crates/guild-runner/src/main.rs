@@ -1,6 +1,7 @@
 //! Connects a machine to Guild and runs Codex and Claude Code on assigned work.
 
 mod answer;
+mod comments;
 mod earlier;
 mod guild;
 mod halted;

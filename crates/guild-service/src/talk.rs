@@ -142,9 +142,9 @@ pub async fn create_comment(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 
 pub async fn list_comments(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
-	let query: PageQuery = cx.query()?;
+	let query: CommentQuery = cx.query()?;
 	let doc = cx.visible_item(&who).await?;
-	let comments = Query::default().is("item", doc.item.id.as_str());
+	let comments = Query::default().is("item", doc.item.id.as_str()).in_order(query.order);
 	cx.page(comments, query.limit, query.cursor, |doc: CommentDoc| Some(doc.comment)).await
 }
 

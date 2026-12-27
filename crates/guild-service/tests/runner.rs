@@ -232,6 +232,20 @@ impl Setup {
 		.await
 	}
 
+	/// An earlier process had all events until now and did nothing about them.
+	async fn skip_events(&self) -> Outcome {
+		let (runtime, id) = (&self.office.runtime, &self.office.runtime_id);
+		let stream = runtime.stream_runtime_events(id).await?;
+		let newest = self.guild.all("workspaces").await?[0]["sequence"].as_u64().and_then(Sequence::new).unwrap();
+		let heard = Acknowledge {
+			stream_id: stream.stream_id().unwrap().clone(),
+			workspace_id: self.office.workspace.id.clone(),
+			through: newest,
+		};
+		runtime.acknowledge_events(id, &heard).await?;
+		Ok(())
+	}
+
 	/// The refresh token on the disk.
 	fn signed_in(&self) -> Outcome<String> {
 		let kept: Value = serde_json::from_slice(&fs::read(self.folder.join("state/sign-in.json"))?)?;
@@ -580,6 +594,147 @@ async fn an_agent_that_is_asked_again_knows_what_was_said() -> Outcome {
 	assert_eq!(earlier.iter().map(begins).collect::<Vec<_>>(), ["question 3", "question 4"]);
 	assert!(note.as_str().unwrap().contains("the oldest ones are left out"), "{note}");
 	assert!(earlier.iter().all(|one| one["answer"]["text"].as_str().unwrap().chars().count() == 8_001));
+	setup.clean().await
+}
+
+/// Work for the first agent on which 55 short comments and then 3 long ones stand before it begins.
+async fn much_talk(setup: &Setup, steps: Value) -> Outcome<WorkItem> {
+	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
+	let quiet = CreateWorkItem { start: false, goal: steps.to_string(), ..setup.office.task(0) };
+	let item = person.create_work_item(me, &quiet, &random()).await?.id;
+	let short = (0..55).map(|n| format!("short {n}"));
+	let long = (0..3).map(|n| format!("long {n} {}", "x".repeat(15_000)));
+	for text in short.chain(long) {
+		let comment = CreateComment { text, reply_to: None, mentions: vec![] };
+		person.create_comment(me, &item, &comment, &random()).await?;
+	}
+	person.start_work_item(me, &item, &random()).await?;
+	setup.reach(&item, Status::Completed, 60).await
+}
+
+/// The first two words of each comment in what an agent was told.
+fn comments(told: &Value) -> Vec<String> {
+	let words = |one: &Value| one["text"].as_str().unwrap().split(' ').take(2).collect::<Vec<_>>().join(" ");
+	told["comments"].as_array().into_iter().flatten().map(words).collect()
+}
+
+/// Issue #267.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_sees_the_newest_comments_and_can_ask_for_those_before_them() -> Outcome {
+	let setup = Setup::new().await?;
+	let steps = json!([
+		["write", "told.json", "$told"],
+		["tool", "look", {}],
+		["write", "newest.json", "$look"],
+		["tool", "look", { "comments_before": "$look.comments_before" }],
+		["write", "before.json", "$look"],
+		["tool", "finish", { "summary": "Read" }],
+	]);
+	let done = much_talk(&setup, steps).await?;
+	let read = |name: &str| serde_json::from_str::<Value>(&setup.committed(&done, name));
+	let (told, newest, before) = (read("told.json")?, read("newest.json")?, read("before.json")?);
+	assert_eq!(comments(&newest), ["long 1", "long 2"]);
+	assert_eq!(newest["comments_note"], "There are older comments. Call `look` with `comments_before` for them.");
+	assert_eq!(newest["work_item"]["id"], json!(done.id));
+	let rest = (0..55).map(|n| format!("short {n}")).chain(["long 0".into()]).collect::<Vec<_>>();
+	assert_eq!(comments(&before), rest);
+	assert_eq!(before.as_object().unwrap().keys().collect::<Vec<_>>(), ["comments"]);
+	// The text at the beginning has less room and says so.
+	let shown = comments(&told);
+	assert_eq!((shown.len(), shown.last().unwrap().as_str()), (50, "long 2"));
+	assert_eq!(told["comments_note"], "These are only the newest 50. `look` shows more of this work item.");
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guild_that_always_begins_with_the_oldest_comment_is_read_to_its_end() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	*busy.unknown.lock().unwrap() = Some(0);
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	let steps =
+		json!([["tool", "look", {}], ["write", "look.json", "$look"], ["tool", "finish", { "summary": "Read" }]]);
+	let done = much_talk(&setup, steps).await?;
+	let look: Value = serde_json::from_str(&setup.committed(&done, "look.json"))?;
+	assert_eq!(comments(&look), ["long 1", "long 2"]);
+	assert_eq!(look["comments_note"], "There are older comments. They are left out.");
+	assert_eq!(look["comments_before"], Value::Null);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_can_read_the_whole_directory() -> Outcome {
+	let setup = Setup::new().await?;
+	let me = &setup.office.workspace.id;
+	for n in 0..101 {
+		let other = PutAgent {
+			name: format!("other {n}"),
+			description: String::new(),
+			model: None,
+			owner: NewAgentOwner::Person("alice".into()),
+			access: None,
+			state: None,
+			takes_work: None,
+			max_concurrent_runs: None,
+			capabilities: vec![],
+			supports: vec![],
+			skills: vec![],
+			resources: vec![],
+			extensions: Default::default(),
+		};
+		let runtime = &setup.office.runtime_id;
+		setup.office.runtime.put_agent(me, runtime, &format!("other-{n}"), &other).await?;
+	}
+	let steps = json!([
+		["tool", "directory", {}],
+		["write", "first.json", "$directory"],
+		["tool", "directory", { "next": "$directory.next" }],
+		["write", "rest.json", "$directory"],
+		["tool", "directory", { "next": "elsewhere" }],
+		["write", "wrong.txt", "$directory"],
+		["tool", "finish", { "summary": "Read" }],
+	]);
+	let done = setup.reach(&setup.give(0, steps).await?.id, Status::Completed, 40).await?;
+	let [first, rest] = ["first.json", "rest.json"].map(|name| setup.committed(&done, name));
+	let (first, rest): (Value, Value) = (serde_json::from_str(&first)?, serde_json::from_str(&rest)?);
+	let many = |told: &Value| ["agents", "people", "departments"].map(|list| told[list].as_array().unwrap().len());
+	assert_eq!((many(&first), many(&rest)), ([100, 1, 0], [3, 0, 0]));
+	assert_eq!(rest["next"], Value::Null);
+	let ids =
+		[first, rest].map(|told| told["agents"].as_array().unwrap().iter().map(|one| one["id"].to_string()).collect());
+	let [first, rest]: [BTreeSet<_>; 2] = ids;
+	assert_eq!(first.union(&rest).count(), 103);
+	let wrong = setup.committed(&done, "wrong.txt");
+	assert_eq!(wrong, "refused: `next` must be the one from the last `directory`");
+	setup.clean().await
+}
+
+/// More than one page of messages can wait while an agent is busy with something long.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_hears_every_message_of_many() -> Outcome {
+	let setup = Setup::new().await?;
+	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
+	let mut steps = vec![json!(["say", "Begun"]), json!(["wait_for_file", "go"])];
+	for _ in 0..55 {
+		steps.extend([
+			json!(["hear"]),
+			json!(["write", "heard.txt", "$heard.text"]),
+			json!(["write", "heard.txt", " "]),
+		]);
+	}
+	steps.push(json!(["tool", "finish", { "summary": "Heard" }]));
+	let item = setup.give(0, steps.into()).await?;
+	setup.begins(&item.id).await?;
+	for n in 0..55 {
+		let message = SendGuidance { text: n.to_string(), to: Default::default(), restart: false };
+		person.send_guidance(me, &item.id, &message, &random()).await?;
+	}
+	fs::write(setup.file(&item.id, "go"), "")?;
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
+	let heard = setup.committed(&done, "heard.txt");
+	assert_eq!(heard.split_whitespace().collect::<Vec<_>>(), (0..55).map(|n| n.to_string()).collect::<Vec<_>>());
 	setup.clean().await
 }
 
@@ -1124,6 +1279,9 @@ impl Busy {
 					.headers
 					.get("acting-as")
 					.is_some_and(|who| who.as_bytes().starts_with(RuntimeId::PREFIX.as_bytes()));
+				if query.contains("order=") && seen.unknown.lock().unwrap().is_some() {
+					return unknown_field("order");
+				}
 				if for_all && query.contains("claimable=true") && seen.unknown.lock().unwrap().is_some() {
 					let problem = json!({
 						"type": "https://spec.chrono-ai.fun/coordination/v1/errors#invalid_request",
@@ -1140,31 +1298,13 @@ impl Busy {
 					let new = !agent.supports.is_empty();
 					seen.supports.lock().unwrap().push(agent.supports);
 					if new && seen.unknown.lock().unwrap().is_some() {
-						let problem = json!({
-							"type": "https://spec.chrono-ai.fun/coordination/v1/errors#invalid_request",
-							"title": "The body, a parameter or a header is malformed or out of range",
-							"status": 400,
-							"detail": "/supports: is not a field of this request",
-							"code": "invalid_request",
-							"request_id": "test",
-							"errors": [{ "field": "/supports", "message": "is not a field of this request" }],
-						});
-						return (StatusCode::BAD_REQUEST, axum::Json(problem)).into_response();
+						return unknown_field("/supports");
 					}
 				}
 				if parts.uri.path().ends_with("/pass") && seen.unknown.lock().unwrap().is_some() {
 					let pass: PassAsk = serde_json::from_slice(&body).unwrap();
 					if pass.note.is_some() {
-						let problem = json!({
-							"type": "https://spec.chrono-ai.fun/coordination/v1/errors#invalid_request",
-							"title": "The body, a parameter or a header is malformed or out of range",
-							"status": 400,
-							"detail": "/note: is not a field of this request",
-							"code": "invalid_request",
-							"request_id": "test",
-							"errors": [{ "field": "/note", "message": "is not a field of this request" }],
-						});
-						return (StatusCode::BAD_REQUEST, axum::Json(problem)).into_response();
+						return unknown_field("/note");
 					}
 				}
 				if parts.uri.path().ends_with("/events/confirm")
@@ -1231,6 +1371,20 @@ impl Busy {
 	}
 }
 
+/// What an older Guild says to a field that it does not know.
+fn unknown_field(name: &str) -> axum::response::Response {
+	let problem = json!({
+		"type": "https://spec.chrono-ai.fun/coordination/v1/errors#invalid_request",
+		"title": "The body, a parameter or a header is malformed or out of range",
+		"status": 400,
+		"detail": format!("{name}: is not a field of this request"),
+		"code": "invalid_request",
+		"request_id": "test",
+		"errors": [{ "field": name, "message": "is not a field of this request" }],
+	});
+	(StatusCode::BAD_REQUEST, axum::Json(problem)).into_response()
+}
+
 /// The runner starts again, and Guild does not take one of its agents at first. That agent has a run from before.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_that_is_registered_late_goes_on_with_its_run() -> Outcome {
@@ -1293,7 +1447,7 @@ async fn what_an_agent_says_again_after_no_answer_is_done_once() -> Outcome {
 	fs::write(setup.folder.join("go"), "")?;
 	setup.ends_in_one_run(&item.id, "Said").await?;
 	let workspace = &setup.office.workspace.id;
-	let comments = setup.office.person.list_comments(workspace, &item.id, &PageQuery::default()).await?.items;
+	let comments = setup.office.person.list_comments(workspace, &item.id, &CommentQuery::default()).await?.items;
 	assert_eq!(comments.iter().map(|comment| &*comment.text).collect::<Vec<_>>(), ["The door is blue"]);
 	setup.clean().await
 }
@@ -1520,12 +1674,7 @@ async fn a_look_for_what_waits_asks_little_and_finds_everything() -> Outcome {
 		for agent in &setup.office.agents {
 			asks.push(person.create_ask(me, &item.id, &put(Party::Agent(agent.id.clone())), &random()).await?);
 		}
-		// An earlier process had all events and did nothing about them.
-		let stream = setup.office.runtime.stream_runtime_events(&setup.office.runtime_id).await?;
-		let newest = setup.guild.all("workspaces").await?[0]["sequence"].as_u64().and_then(Sequence::new).unwrap();
-		let heard =
-			Acknowledge { stream_id: stream.stream_id().unwrap().clone(), workspace_id: me.clone(), through: newest };
-		setup.office.runtime.acknowledge_events(&setup.office.runtime_id, &heard).await?;
+		setup.skip_events().await?;
 		busy.reads.lock().unwrap().clear();
 		setup.run()?;
 		for ask in &asks {
@@ -1542,6 +1691,33 @@ async fn a_look_for_what_waits_asks_little_and_finds_everything() -> Outcome {
 		let lists = lists + setup.office.agents.len();
 		assert_eq!(asked, (1, 1, lists), "with {others} questions to others: {reads:?}");
 	}
+	setup.clean().await
+}
+
+/// No event tells of these, and nothing makes the runner look for them again.
+#[tokio::test(flavor = "multi_thread")]
+async fn more_questions_than_a_page_has_all_get_their_answer() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (me, person) = (setup.office.workspace.id.clone(), setup.office.person.clone());
+	setup.runner.take().unwrap().kill().await?;
+	let text = json!([["tool", "answer", { "text": "Yes" }]]).to_string();
+	let to = Party::Agent(setup.office.agents[1].id.clone());
+	let question = CreateAsk { to, text, choices: vec![], escalate_after_seconds: None };
+	// One work item has no room for so many.
+	for questions in [20, 20, 12] {
+		let quiet = CreateWorkItem { start: false, ..setup.office.task(0) };
+		let item = person.create_work_item(&me, &quiet, &random()).await?.id;
+		for _ in 0..questions {
+			person.create_ask(&me, &item, &question, &random()).await?;
+		}
+	}
+	setup.skip_events().await?;
+	setup.run()?;
+	until("each question has its answer", 90, async || {
+		let open = AskQuery { state: Some(AskState::Open), ..Default::default() };
+		Ok(person.list_asks(&me, &open).await?.items.is_empty().then_some(()))
+	})
+	.await?;
 	setup.clean().await
 }
 

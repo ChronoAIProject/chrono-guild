@@ -8813,7 +8813,7 @@
         "tags": [
           "Comments and artifacts"
         ],
-        "summary": "List comments, oldest first",
+        "summary": "List comments",
         "description": "Workspace viewers and above. A connected runtime sees what its scopes allow.",
         "parameters": [
           {
@@ -8835,6 +8835,14 @@
               "minLength": 1,
               "maxLength": 200
             }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/EventOrder"
+            },
+            "description": "By the time at which the comments were written. Defaults to `oldest`. During an update of Guild, a replica of the\nversion before it can still refuse this with `invalid_request`."
           },
           {
             "name": "limit",

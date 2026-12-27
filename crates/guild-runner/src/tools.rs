@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
 
 use crate::{
-	earlier,
+	comments, earlier,
 	guild::{Guild, NoAnswer, random},
 	secrets,
 	settings::Failure,
@@ -272,11 +272,19 @@ fn list_work() -> Value {
 fn offered(task: &Task) -> Vec<Value> {
 	let who = "An id that begins with `agt_`, `mem_` or `dep_`. `directory` lists them";
 	let mut tools = vec![
-		tool("directory", "List the agents, people and departments of this workspace with their ids.", json!({}), &[]),
+		tool(
+			"directory",
+			"List the agents, people and departments of this workspace with their ids.",
+			json!({ "next": text("`next` of the last call, if there was one. The rest follows then") }),
+			&[],
+		),
 		tool(
 			"look",
-			"Read a work item with its status, result and comments, and with the questions about it that have an answer.",
-			json!({ "work_item": text("Its id. Leave it out for the one that you work on") }),
+			"Read a work item with its status, result and newest comments, and with the questions about it that have an answer.",
+			json!({
+				"work_item": text("Its id. Leave it out for the one that you work on"),
+				"comments_before": text("`comments_before` of the last call, if there was one. You then get only the comments before those"),
+			}),
 			&[],
 		),
 	];
@@ -452,6 +460,7 @@ struct Fields {
 	status: Option<Status>,
 	about: Option<String>,
 	next: Option<String>,
+	comments_before: Option<String>,
 }
 
 fn given(value: Option<String>, name: &str) -> Result<String, Failure> {
@@ -681,14 +690,16 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 		}
 		"look" => {
 			let at = f.work_item.as_ref().map_or_else(own, Ok)?;
+			let mut told = json!({});
+			if f.comments_before.is_some() {
+				comments::add(&mut told, guild, |c| desk.client(c), id, at, f.comments_before).await?;
+				return Ok(told);
+			}
 			let found = guild
 				.settle(patience, |c: Client| async move { desk.client(c).get_work_item(id, at.as_str()).await })
 				.await?;
-			let query = &PageQuery { limit: Some(50), cursor: None };
-			let comments = guild
-				.settle(patience, |c: Client| async move { desk.client(c).list_comments(id, at, query).await })
-				.await?;
-			let mut told = json!({ "work_item": found, "comments": comments.items });
+			told["work_item"] = json!(found);
+			comments::add(&mut told, guild, |c| desk.client(c), id, at, None).await?;
 			earlier::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent).await?;
 			Ok(told)
 		}
@@ -715,33 +726,61 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			});
 			Ok(json!({ "work_items": short.collect::<Vec<_>>(), "next": found.next_cursor }))
 		}
-		"directory" => directory(guild, desk).await,
+		"directory" => directory(guild, desk, f.next).await,
 		_ => unreachable!("only offered tools come here"),
 	}
 }
 
-async fn directory(guild: &Guild, desk: &Desk) -> Result<Value, Failure> {
-	let (id, query) = (&desk.workspace, &PageQuery { limit: Some(100), cursor: None });
-	let patience = Duration::from_secs(60);
-	let all = &AgentQuery { limit: Some(100), ..Default::default() };
-	let every = &ExternalIdQuery { limit: Some(100), ..Default::default() };
-	let agents = guild.settle(patience, |c: Client| async move { desk.client(c).list_agents(id, all).await }).await?;
-	let members =
-		guild.settle(patience, |c: Client| async move { desk.client(c).list_members(id, query).await }).await?;
-	let departments =
-		guild.settle(patience, |c: Client| async move { desk.client(c).list_departments(id, every).await }).await?;
-	let more = [&agents.next_cursor, &members.next_cursor, &departments.next_cursor].iter().any(|next| next.is_some());
-	let agents: Vec<_> = agents
-		.items
-		.iter()
-		.map(|agent| {
-			json!({ "id": agent.id, "name": agent.name, "description": agent.description, "state": agent.state,
+/// The agents, people and departments, a page of each. `next` has the cursors of the three lists, with a `-` for one
+/// that is over.
+async fn directory(guild: &Guild, desk: &Desk, next: Option<String>) -> Result<Value, Failure> {
+	let mut places = [const { Some(None) }; 3];
+	if let Some(next) = &next {
+		let parts = next.split(' ').map(|part| (part != "-").then(|| Some(part.to_owned())));
+		let parts = parts.collect::<Vec<_>>().try_into();
+		places = parts.map_err(|_| "`next` must be the one from the last `directory`")?;
+	}
+	let [of_agents, of_people, of_departments] = &mut places;
+	let (id, limit) = (&desk.workspace, Some(100));
+	let agents = a_page(guild, of_agents, |c, cursor| async move {
+		desk.client(c).list_agents(id, &AgentQuery { limit, cursor, ..Default::default() }).await
+	});
+	let agents = agents.await?;
+	let people = a_page(guild, of_people, |c, cursor| async move {
+		desk.client(c).list_members(id, &PageQuery { limit, cursor }).await
+	});
+	let people = people.await?;
+	let departments = a_page(guild, of_departments, |c, cursor| async move {
+		desk.client(c).list_departments(id, &ExternalIdQuery { limit, cursor, ..Default::default() }).await
+	});
+	let departments = departments.await?;
+	let agents = agents.iter().map(|agent| {
+		json!({ "id": agent.id, "name": agent.name, "description": agent.description, "state": agent.state,
 			"returns_values": agent.returns_values(), "you": agent.id == desk.agent })
-		})
-		.collect();
-	let departments: Vec<_> =
-		departments.items.iter().map(|department| json!({ "id": department.id, "name": department.name })).collect();
-	Ok(json!({ "agents": agents, "people": members.items, "departments": departments, "there_are_more": more }))
+	});
+	let departments = departments.iter().map(|one| json!({ "id": one.id, "name": one.name }));
+	let mut told = json!({
+		"agents": agents.collect::<Vec<_>>(), "people": people, "departments": departments.collect::<Vec<_>>(),
+	});
+	if places.iter().any(Option::is_some) {
+		told["next"] = places.map(|place| place.flatten().unwrap_or_else(|| "-".into())).join(" ").into();
+	}
+	Ok(told)
+}
+
+/// Reads the page at this place, and moves on to the next one. None is the end, and `Some(None)` the beginning.
+async fn a_page<T, F>(
+	guild: &Guild,
+	place: &mut Option<Option<String>>,
+	read: impl Fn(Client, Option<String>) -> F,
+) -> Result<Vec<T>, Failure>
+where
+	F: Future<Output = Result<Page<T>, guild_client::Error>>,
+{
+	let Some(cursor) = place.take() else { return Ok(vec![]) };
+	let page = guild.settle(Duration::from_secs(60), |c| read(c, cursor.clone())).await?;
+	*place = page.next_cursor.map(Some);
+	Ok(page.items)
 }
 
 fn part(
