@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use guild_client::{
-	Client,
-	contract::{ask::*, ids::*},
+	Client, Error,
+	contract::{ask::*, error::ErrorCode, ids::*},
 };
 
 use crate::{
@@ -41,7 +41,7 @@ pub async fn answer(
 		AskBody::Routing { .. } => AskKind::Routing,
 		_ => {
 			tracing::warn!(agent = %id, %ask, "this runner does not know this kind of question. Update it");
-			return pass_on(machine, workspace, id, &asked, PassReason::Other).await;
+			return pass_on(machine, workspace, id, &asked, only(PassReason::Other)).await;
 		}
 	};
 	let item = match &asked.work_item_id {
@@ -83,7 +83,7 @@ pub async fn answer(
 				biased;
 				() = machine.halted.until(workspace, true) => None,
 				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, item.as_ref()))) => {
-					Some(decided.unwrap_or(Ok(Err(PassReason::TookTooLong))))
+					Some(decided.unwrap_or(Ok(Err(only(PassReason::TookTooLong)))))
 				}
 				() = stop(&mut stopping) => Some(Err("this program stops".into())),
 			};
@@ -104,7 +104,7 @@ pub async fn answer(
 				return Err(error);
 			}
 			tracing::warn!(agent = %id, %ask, %error, "the agent could not answer");
-			Err(PassReason::Other)
+			Err(only(PassReason::Other))
 		}
 	};
 	match decided {
@@ -115,7 +115,7 @@ pub async fn answer(
 			machine.guild.settle(LONGEST, send).await?;
 			Ok(())
 		}
-		Err(reason) => pass_on(machine, workspace, id, &asked, reason).await,
+		Err(why) => pass_on(machine, workspace, id, &asked, why).await,
 	}
 }
 
@@ -124,17 +124,32 @@ async fn pass_on(
 	workspace: &WorkspaceId,
 	id: &AgentId,
 	asked: &Ask,
-	reason: PassReason,
+	why: PassAsk,
 ) -> Result<(), Failure> {
-	let (ask, key, body) = (&asked.id, &random(), &PassAsk { reason, usage: None });
-	let send = |c: Client| async move { c.as_agent(id).pass_ask(workspace, ask, asked.revision, body, key).await };
-	machine.guild.settle(LONGEST, send).await?;
+	let (ask, reason) = (&asked.id, why.reason);
+	let send = async |body: &PassAsk| {
+		let key = &random();
+		let pass = |c: Client| async move { c.as_agent(id).pass_ask(workspace, ask, asked.revision, body, key).await };
+		machine.guild.settle(LONGEST, pass).await
+	};
+	let mut sent = send(&why).await;
+	// A Guild from before 1.1.0 does not know the note. During an update, only some of its replicas do.
+	let refused = |error: &Failure| error.downcast_ref().and_then(Error::code) == Some(ErrorCode::InvalidRequest);
+	if why.note.is_some() && sent.as_ref().is_err_and(refused) {
+		sent = send(&only(reason)).await;
+	}
+	sent?;
 	tracing::info!(agent = %id, %ask, ?reason, "a person has the question now");
 	Ok(())
 }
 
+/// Without words of the agent.
+fn only(reason: PassReason) -> PassAsk {
+	PassAsk { reason, note: None, usage: None }
+}
+
 /// The answer, or why the agent has none.
-type Decided = Result<Answer, PassReason>;
+type Decided = Result<Answer, PassAsk>;
 
 async fn decide(
 	program: &mut Program,
@@ -150,7 +165,7 @@ async fn decide(
 		let last = ended?;
 		match desk.take() {
 			Some(Decision::Answer(answer)) => return Ok(Ok(answer)),
-			Some(Decision::PassOn(reason)) => return Ok(Err(reason)),
+			Some(Decision::PassOn(why)) => return Ok(Err(why)),
 			_ if matches!(kind, AskKind::Question | AskKind::Overview) && !last.trim().is_empty() => {
 				let text = secrets::remove(last.trim()).chars().take(8000).collect();
 				return Ok(Ok(Answer::Question { text }));

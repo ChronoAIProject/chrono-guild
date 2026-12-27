@@ -198,7 +198,7 @@ async fn an_ask_that_nobody_answers_moves_to_a_person_once() -> Outcome {
 }
 
 fn pass(reason: PassReason) -> PassAsk {
-	PassAsk { reason, usage: None }
+	PassAsk { reason, note: None, usage: None }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -214,13 +214,19 @@ async fn an_agent_passes_on_what_it_cannot_answer() -> Outcome {
 
 	// Nothing is counted for a refusal.
 	let spent = Usage { input_tokens: 7, output_tokens: 3, spend_micros: 5 };
-	let body = PassAsk { reason: PassReason::NoCredit, usage: Some(spent) };
+	let note = "There is no credit until Monday.".to_owned();
+	let body = PassAsk { reason: PassReason::NoCredit, note: Some(note.clone()), usage: Some(spent) };
 	let stale = helper.pass_ask(id, &ask.id, Revision(ask.revision.0 + 1), &body, &random()).await;
 	assert_eq!(code(stale), Some(ErrorCode::RevisionMismatch));
 	let foreign = asker.pass_ask(id, &ask.id, ask.revision, &body, &random()).await;
 	assert_eq!(code(foreign), Some(ErrorCode::Forbidden));
 	let unknown = helper.pass_ask(id, &ask.id, ask.revision, &pass(PassReason::Unknown), &random()).await;
 	assert_eq!(code(unknown), Some(ErrorCode::InvalidRequest));
+	for bad in ["", " \u{200b}", "two\nlines", &"x".repeat(501)] {
+		let body = PassAsk { note: Some(bad.into()), ..body.clone() };
+		let refused = helper.pass_ask(id, &ask.id, ask.revision, &body, &random()).await;
+		assert_eq!(code(refused), Some(ErrorCode::InvalidRequest), "{bad:?}");
+	}
 	let url = format!("{}/v1/workspaces/{id}/asks/{}/pass", guild.url, ask.id);
 	let bare = reqwest::Client::new().post(url).bearer_auth("dev-service-svc");
 	let bare = bare.header("acting-as", office.agents[1].id.as_str()).header("idempotency-key", random());
@@ -237,6 +243,7 @@ async fn an_agent_passes_on_what_it_cannot_answer() -> Outcome {
 		escalates_at: None,
 		escalated_from: Some(to.clone()),
 		pass_reason: Some(PassReason::NoCredit),
+		pass_note: Some(note.clone()),
 		..ask.clone()
 	};
 	assert_eq!(passed, expected);
@@ -266,14 +273,14 @@ async fn an_agent_passes_on_what_it_cannot_answer() -> Outcome {
 	let by_person = person.pass_ask(id, &ask.id, passed.revision, &pass(PassReason::Other), &random()).await;
 	assert_eq!(code(by_person), Some(ErrorCode::Forbidden), "a person answers or leaves it open");
 	let answered = person.answer_ask(id, &ask.id, &text("green"), &random()).await?;
-	assert_eq!(answered.pass_reason, Some(PassReason::NoCredit));
+	assert_eq!((answered.pass_reason, answered.pass_note), (Some(PassReason::NoCredit), Some(note)));
 
 	// An agent that was switched off can still pass on what it was asked before.
 	let ask = asker.create_ask(id, item, &question(to.clone()), &random()).await?;
 	let off = UpdateAgent { enabled: false };
 	person.update_agent(id, &office.agents[1].id, office.agents[1].revision, &off, &random()).await?;
 	let passed = helper.pass_ask(id, &ask.id, ask.revision, &pass(PassReason::AgentStopped), &random()).await?;
-	assert_eq!((passed.to, passed.pass_reason), (contact, Some(PassReason::AgentStopped)));
+	assert_eq!((passed.to, passed.pass_reason, passed.pass_note), (contact, Some(PassReason::AgentStopped), None));
 	person.answer_ask(id, &ask.id, &text("green"), &random()).await?;
 	let over = helper.pass_ask(id, &ask.id, ask.revision, &pass(PassReason::Other), &random()).await;
 	assert_eq!(code(over), Some(ErrorCode::Forbidden));

@@ -20,6 +20,7 @@ use crate::{
 	stops::LOOK_AGAIN_MS,
 	store::Query,
 	switches::waits_for_owner,
+	texts::Clean,
 	totals::Counted,
 	work::at_limit,
 };
@@ -52,6 +53,7 @@ impl Cx<'_> {
 			escalates_at: starts_agent.then(|| self.after(DEFAULT_ESCALATION_SECONDS.into())),
 			escalated_from,
 			pass_reason: None,
+			pass_note: None,
 			spend_reporter: None,
 			created_at: self.time(),
 			answered_at: None,
@@ -78,8 +80,9 @@ impl Cx<'_> {
 
 	/// Puts the ask to the person whom the workspace names for that. If they asked it themselves, nobody is left who
 	/// could tell them, and it is canceled. `passed` is what an agent says that passes it on.
-	pub async fn escalate(&mut self, mut ask: AskDoc, passed: Option<PassReason>) -> Result<(), Fault> {
-		ask.ask.pass_reason = passed;
+	pub async fn escalate(&mut self, mut ask: AskDoc, passed: Option<PassAsk>) -> Result<(), Fault> {
+		ask.ask.pass_reason = passed.as_ref().map(|passed| passed.reason);
+		ask.ask.pass_note = passed.and_then(|passed| passed.note);
 		if matches!(ask.ask.body, AskBody::Review { .. }) && !self.contact_reviews(&mut ask).await? {
 			return Ok(());
 		}
@@ -324,6 +327,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		escalates_at,
 		escalated_from,
 		pass_reason: None,
+		pass_note: None,
 		spend_reporter: None,
 		created_at: cx.time(),
 		answered_at: None,
@@ -372,6 +376,7 @@ pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn pass_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: PassAsk = cx.body()?;
+	wanted.note.iter().try_for_each(|note| Clean::default().name("/note", note))?;
 	let mut ask = cx.asked(&who).await?;
 	if !matches!(who, Who::Agent(..)) {
 		return Err(forbidden("Only an agent can pass an ask on."));
@@ -386,7 +391,7 @@ pub async fn pass_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		None => cx.add_usage_for_all(&mut ask, wanted.usage).await?,
 	}
-	cx.escalate(ask, Some(wanted.reason)).await?;
+	cx.escalate(ask, Some(wanted)).await?;
 	Reply::json(200, &cx.ask(&id).await?.ask)
 }
 

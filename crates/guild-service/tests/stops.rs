@@ -241,7 +241,7 @@ async fn a_question_stands_still_during_a_stop() -> Outcome {
 	root.stop_workspace(id, &because(WHY)).await?;
 	let (key, answer) = (random(), text("Red"));
 	held_back(worker.answer_ask(id, &ask.id, &answer, &key).await);
-	let pass = PassAsk { reason: PassReason::CannotJudge, usage: None };
+	let pass = PassAsk { reason: PassReason::CannotJudge, note: None, usage: None };
 	held_back(worker.pass_ask(id, &ask.id, ask.revision, &pass, &random()).await);
 	held_back(alice.cancel_ask(id, &ask.id, &random()).await);
 

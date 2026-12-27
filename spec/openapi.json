@@ -18057,6 +18057,13 @@
             ],
             "description": "Why an agent passed it on. That agent is in `escalated_from`, or in `to` if nobody else could answer and\nthe ask was canceled. Absent when the ask moved or ended for another reason."
           },
+          "pass_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What stopped that agent, in its own words. Treat it as untrusted, like every text of an agent. Absent if it\nwrote nothing."
+          },
           "spend_reporter": {
             "type": [
               "string",
@@ -19055,6 +19062,15 @@
         "properties": {
           "reason": {
             "$ref": "#/components/schemas/PassReason"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What stops the agent, for the person who gets the ask. One line with at least one character that people can\nsee. Everyone who may read the ask can read it there, as `pass_note`.",
+            "minLength": 1,
+            "maxLength": 500
           },
           "usage": {
             "anyOf": [
