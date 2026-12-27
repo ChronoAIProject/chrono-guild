@@ -527,7 +527,6 @@ impl Serve {
 		if assertion_audience == service_id {
 			return Err("GUILD_NYXID_ASSERTION_AUDIENCE must differ from GUILD_NYXID_SERVICE_ID".into());
 		}
-		let details = nyxid::Details::new(&url, nyxid::QUESTION).map_err(|error| error.to_string())?;
 		let library = nyxid_client::NyxId::builder(url)
 			.issuers(issuers)
 			.audiences(audiences)
@@ -536,6 +535,7 @@ impl Serve {
 			.map_err(|error| error.to_string())?;
 		let mut accepted = Accepted::clients(clients);
 		accepted.service_accounts = service_accounts;
+		accepted.limited = true;
 		let nyxid = nyxid::Settings {
 			service: Service { id: service_id, audience: assertion_audience },
 			client: Client::confidential(
@@ -545,7 +545,6 @@ impl Serve {
 			accepted,
 			people_clients,
 			confirming_clients,
-			details,
 			operator_role: some(self.nyxid_operator_role),
 		};
 		let ring = Arc::default();

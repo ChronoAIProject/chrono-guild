@@ -24,7 +24,7 @@ Guild checks each token's signature against NyxID's published keys, and its issu
 
 | Credential | Also required |
 | --- | --- |
-| Access token of a client | `token_type` is `access`. `client_id` is in the deployment's list of clients, which holds the web board, the runner and any product client that an administrator adds. NyxID says that the token still counts |
+| Access token of a client | `token_type` is `access`. `client_id` is in the deployment's list of clients, which holds the web board, the runner and any product client that an administrator adds. NyxID says that the token still counts. If it has `authorization_details`, it is good for certain things only, and Guild takes it for [one confirmed answer](#an-answer-confirmed-elsewhere) or refuses it |
 | Access token with no `client_id` | Refused, with one exception. A service account's token has `sa` set and counts if the deployment lists that service account. |
 | Assertion from the proxy | `nyx_service_id` is the id of Guild's own service in NyxID. An assertion made for another service is refused. Guild accepts only identity assertions. It must say who made the call, with `principal_kind`. If it says that an agent called, it must name the agent key and its owner, and then the rules for an agent key hold. Without them it is refused, and never counts as the owner |
 | Agent key | NyxID's introspection says that it is active for Guild's service, or the proxy's assertion names it. Its id is tied to an agent in this workspace. Any other key is refused, and never counts as its owner. If a request has both an assertion that names a key and an access token or key, they must be the same key |
@@ -104,12 +104,15 @@ Guild counts such an answer as the person's own if all of this holds.
 | What has to hold | The answer if not |
 | --- | --- |
 | The token passes [the checks of every access token](#which-tokens-count) | `unauthenticated` |
-| It has `delegated`, and the deployment lists its client as one whose confirmed answers count. No client is on this list by default | `person_required`. The token counts as any other delegated one |
-| NyxID confirms the token at that moment. Its answer has this one entry, and Guild knows each field and each value in it, because an unknown one could be a further condition | `unauthenticated`. If the answer has no entry at all, `person_required` |
+| It has `delegated`, and the deployment lists its client as one whose confirmed answers count. No client is on this list by default | `unauthenticated` |
+| It has this one entry, and Guild knows each field and each value in it, because an unknown one could be a further condition | `unauthenticated` |
+| NyxID confirms the token at that moment, and names the same entry | `unauthenticated` |
 | It is used for `answerAsk` | `forbidden`, or `person_required` where the operation needs a person |
 | The request names this ask and has this body, byte for byte. It has no `Acting-As` | `person_required` |
 | The ask is still at `ask_revision` | `revision_mismatch` |
 | The ask is put to this person, and their role allows the answer now | As for someone who is signed in |
+
+A delegated token without `authorization_details` is an ordinary one. It never answers for the person, and gets `person_required`.
 
 If NyxID does not answer, Guild refuses with `identity_unavailable`. The token opens nothing else. It cannot even read the ask, so the product reads that with another sign-in before it shows it.
 
