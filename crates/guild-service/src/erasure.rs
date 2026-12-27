@@ -727,7 +727,12 @@ impl Own {
 	async fn forget_ask(&self, cx: &mut Cx<'_>, ask: AskDoc, said: &BTreeSet<String>) -> Result<(), Fault> {
 		let (asked, answered) =
 			(self.did(&ask.ask.from), ask.ask.answered_by.as_ref().is_some_and(|by| self.has(party_id(by))));
+		// Only agents pass on. If nobody else could answer, the ask ended there and is still put to the agent.
+		let passed_by =
+			if let Party::Agent(_) = &ask.ask.to { Some(&ask.ask.to) } else { ask.ask.escalated_from.as_ref() };
+		let passed = passed_by.is_some_and(|by| self.has(party_id(by)));
 		change(cx, ask, |doc| {
+			doc.ask.pass_note.take_if(|_| passed);
 			match &mut doc.ask.body {
 				AskBody::Question { text, choices } if asked => {
 					*text = GONE.into();

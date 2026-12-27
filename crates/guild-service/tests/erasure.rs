@@ -252,8 +252,32 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 	Ok(items.try_into().unwrap())
 }
 
+/// An agent of Bob, and a client that acts as it.
+async fn agent_of(office: &Office, bob: &Client) -> Outcome<(AgentId, Client)> {
+	let id = &office.workspace.id;
+	let service = office.runtime.with(Credential::Bearer("dev-service-bobs".into()));
+	let (principal, delivery) = (Some("bobs".into()), Delivery::Stream);
+	let runtime = CreateRuntime { name: "Bob's".into(), principal, visibility: None, delivery, external_id: None };
+	let runtime = bob.create_runtime(&runtime, &random()).await?.runtime.id;
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
+	bob.put_connection(id, &runtime, &scopes).await?;
+	let agent = json!({
+		"name": "Bob's", "description": "", "owner": { "type": "person", "id": "bob" }, "access": "workspace",
+	});
+	let agent = service.put_agent(id, &runtime, "one", &serde_json::from_value(agent)?).await?.id;
+	Ok((agent.clone(), service.as_agent(&agent)))
+}
+
+async fn appoint(office: &Office, coordinator: &AgentId) -> Outcome {
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let coordinator = Some(Some(coordinator.clone()));
+	let appoint = UpdateWorkspace { coordinator, coordinator_reads_all: true, ..Default::default() };
+	alice.update_workspace(id, alice.get_workspace(id).await?.revision, &appoint, &random()).await?;
+	Ok(())
+}
+
 /// She and her agent say something wherever Guild asks them, and why they do not want to work.
-async fn answer(office: &Office, bob: &Client) -> Outcome {
+async fn answer(office: &Office, (agent, his): &(AgentId, Client)) -> Outcome {
 	let (id, alice) = (&office.workspace.id, &office.person);
 	let open = async |item: &WorkItem| -> Outcome<Ask> {
 		let about = AskQuery { work_item_id: Some(item.id.clone()), state: Some(AskState::Open), ..Default::default() };
@@ -292,25 +316,35 @@ async fn answer(office: &Office, bob: &Client) -> Outcome {
 	answer(alice, &ask, end).await?;
 
 	// Bob's agent does, as the coordinator.
-	let service = office.runtime.with(Credential::Bearer("dev-service-bobs".into()));
-	let (principal, delivery) = (Some("bobs".into()), Delivery::Stream);
-	let runtime = CreateRuntime { name: "Bob's".into(), principal, visibility: None, delivery, external_id: None };
-	let runtime = bob.create_runtime(&runtime, &random()).await?.runtime.id;
-	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
-	bob.put_connection(id, &runtime, &scopes).await?;
-	let agent = json!({
-		"name": "Bob's", "description": "", "owner": { "type": "person", "id": "bob" }, "access": "workspace",
-	});
-	let agent = service.put_agent(id, &runtime, "one", &serde_json::from_value(agent)?).await?.id;
-	let coordinator = Some(Some(agent.clone()));
-	let appoint = UpdateWorkspace { coordinator, coordinator_reads_all: true, ..Default::default() };
-	alice.update_workspace(id, alice.get_workspace(id).await?.revision, &appoint, &random()).await?;
+	appoint(office, agent).await?;
 	let item = alice.create_work_item(id, &office.task(0), &random()).await?;
 	hers.decline_work_item(id, &item.id, &no, &random()).await?;
 	let ask = open(&item).await?;
 	assert_eq!(ask.body, AskBody::Routing { declined_reason: Some(no.reason), unclaimed: false });
 	let route = Answer::Routing { assignee: Assignee::Agent(agent.clone()), note: said(OTHERS, "I do it") };
-	answer(&service.as_agent(&agent), &ask, route).await?;
+	answer(his, &ask, route).await?;
+	Ok(())
+}
+
+/// Her agent and Bob's are the coordinator, one after the other, and pass questions on.
+async fn pass_on(office: &Office, bob: &Client, (agent, his): &(AgentId, Client)) -> Outcome {
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let hers = office.worker(0);
+	for (coordinator, passes, whose) in [(&office.agents[0].id, &hers, THEIRS), (agent, his, OTHERS)] {
+		appoint(office, coordinator).await?;
+		// What an agent passes on goes to Alice. So her own question ends, and it is still put to the agent.
+		for (caller, asks, state) in [(bob, OTHERS, AskState::Open), (alice, THEIRS, AskState::Canceled)] {
+			let question = AskCoordinator { text: said(asks, "how is it") };
+			let ask = caller.ask_coordinator(id, &question, &random()).await?;
+			let pass = PassAsk { reason: PassReason::Other, note: Some(said(whose, "I cannot say")), usage: None };
+			let passed = passes.pass_ask(id, &ask.id, ask.revision, &pass, &random()).await?;
+			assert_eq!((passed.state, passed.pass_note), (state, pass.note));
+			if state == AskState::Open {
+				let answer = AnswerAsk { answer: Answer::Question { text: said(THEIRS, "all is well") }, usage: None };
+				alice.answer_ask(id, &ask.id, &answer, &random()).await?;
+			}
+		}
+	}
 	Ok(())
 }
 
@@ -583,7 +617,9 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let (id, bob, root) = (&office.workspace.id, person(&guild, "bob"), person(&guild, "root"));
 	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
 	let [first, second] = write(&office, &bob).await?;
-	answer(&office, &bob).await?;
+	let bobs = agent_of(&office, &bob).await?;
+	answer(&office, &bobs).await?;
+	pass_on(&office, &bob, &bobs).await?;
 	let news = fire(&guild, &office).await?;
 	let team = json!({
 		"name": "Site", "leader": { "type": "agent", "id": office.agents[0].id }, "routing": "open",
