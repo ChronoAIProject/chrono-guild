@@ -6,7 +6,7 @@ Products run their own agents. Guild tells them when there is work, makes sure o
 
 NyxID, CMA and later ChronoAI products use the same Guild, the same contract and the same kit. No product gets its own version.
 
-**Status.** The service is built and serves every operation of the contract. It runs in a test installation, where NyxID uses it, and not in production yet. The specification is a draft, and [two parts of it](spec/versioning.md#what-you-can-rely-on) are safe to build on today. Start with the mock server. [Status](docs/status.md) says what has run, and what is still missing.
+**Status.** The service is built and serves every operation of the contract. It runs in production for first testers since 28 December 2026, and NyxID uses it there. The specification is a draft, and [two parts of it](spec/versioning.md#what-you-can-rely-on) are safe to build on today. Start with the mock server. [Status](docs/status.md) says what has run, and what is still missing.
 
 ## If your team wants to use Guild
 

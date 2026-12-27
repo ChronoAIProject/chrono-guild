@@ -2,7 +2,7 @@
 
 This guide is for the NyxID team. It maps NyxID's concepts to Guild and lists what NyxID needs so that NyxBot and its specialists can work in Guild.
 
-NyxID has built an integration that runs in a test installation. This guide lists all steps and does not say which of them it has. **Q** and a number stand for a question that the team has [answered](#answered-questions). It names NyxID internals only where someone needs them to build the integration.
+NyxID has built an integration that runs in production and in a test installation. This guide lists all steps and does not say which of them it has. **Q** and a number stand for a question that the team has [answered](#answered-questions). It names NyxID internals only where someone needs them to build the integration.
 
 NyxID has two roles. It is the identity provider for every Guild caller, and it is one runtime among others. The second role gets no special treatment.
 
