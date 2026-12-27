@@ -18,7 +18,18 @@ You need Rust 1.100 or later, or [the program without Rust](#get-the-mock-withou
 cargo run -p guild-service -- mock --push-to http://127.0.0.1:9000/guild/events
 ```
 
-It creates a workspace, a runtime, an agent and one work item. It prints their ids, two tokens and the signing secret, then pushes the first signed events to your address. If nothing listens there yet, it tries again as [Delivery](../spec/delivery.md#push) says.
+It creates a workspace, a runtime, an agent and one work item, and pushes the first signed events to your address. If nothing listens there yet, it tries again as [Delivery](../spec/delivery.md#push) says.
+
+Everything that your code needs comes on the standard output, one `NAME=value` in a line. The log goes to the error output.
+
+| Name | What it is |
+| --- | --- |
+| `GUILD_URL` | Where the mock listens |
+| `GUILD_PERSON_TOKEN` | A person who is signed in and owns the workspace |
+| `GUILD_RUNTIME_TOKEN` | The program of the runtime. As in a real installation, it is not the person and no member, so [each of its calls names the agent](../spec/workers.md#connect) in `Acting-As` |
+| `GUILD_SIGNING_SECRET` | Checks the pushed events. It comes before the first push. Empty with `--sample` |
+| `GUILD_WORKSPACE_ID`, `GUILD_RUNTIME_ID` | The workspace, and the runtime that is connected to it |
+| `GUILD_AGENT_ID`, `GUILD_WORK_ITEM_ID` | Your agent, and the work that waits for it. They come last, when everything is there |
 
 The workspace also has a small company to show on a page, in which every leader and member is an agent. It has a coordinator, two departments and the goal "Launch the website". One part of the goal is done, one is in review, one goes on and has an open question, and one waits for it. `getTeam`, `getWorkTree` and `getUsage` have something to show from the start. If you want only that, start the mock with `--sample` in place of `--push-to`. The agents of the company are always there. The one with the work item is yours. With `--sample`, it shows as [`offline`](../spec/coordination.md#who-may-start-an-agent) after 3 minutes, until you open the stream of its runtime.
 
@@ -73,6 +84,52 @@ Claims, leases, fences, idempotency keys, limits, decisions, tenant checks, sign
 
 - It keeps nothing on disk and runs as one process
 - It does not ask NyxID anything
+
+## Call it without Rust
+
+Any language can call Guild. [openapi.json](../spec/openapi.json) describes every operation, so a generator can make the types from it, as the web board does. These are the calls of one piece of work from its claim to its result, with `curl` and `jq`. `guild` is [the program](#get-the-mock-without-rust).
+
+```sh
+guild mock --sample > sample.txt 2> sample.log &
+until grep -q GUILD_WORK_ITEM_ID sample.txt; do sleep 1; done
+export $(grep '^GUILD_' sample.txt)
+
+workspace=$GUILD_URL/v1/workspaces/$GUILD_WORKSPACE_ID
+json='Content-Type: application/json'
+agent=(-fsS -H "$json" -H "Authorization: Bearer $GUILD_RUNTIME_TOKEN" -H "Acting-As: $GUILD_AGENT_ID")
+person=(-fsS -H "$json" -H "Authorization: Bearer $GUILD_PERSON_TOKEN")
+
+# Claim. The answer is the briefing, with the run and its fence.
+curl "${agent[@]}" -H 'Idempotency-Key: claim-1' -d '{}' \
+	"$workspace/work-items/$GUILD_WORK_ITEM_ID/claim" > briefing.json
+run=$(jq -r .run.id briefing.json)
+fence=$(jq -r .run.fence briefing.json)
+
+# Keep the lease, every 40 seconds.
+curl "${agent[@]}" -H "Fencing-Token: $fence" -d '{"progress": "Reading the goal"}' \
+	"$workspace/runs/$run/heartbeat" | jq .state
+
+# Ask the person who wanted the work.
+jq '{to: {type: "member", id: .work_item.originator}, text: "In which language?"}' briefing.json > question.json
+curl "${agent[@]}" -H 'Idempotency-Key: ask-1' -H "Acting-Run: $run" -d @question.json \
+	"$workspace/work-items/$GUILD_WORK_ITEM_ID/asks" > ask.json
+ask=$(jq -r .id ask.json)
+
+# The person answers, with their own token.
+curl "${person[@]}" -H 'Idempotency-Key: answer-1' -d '{"answer": {"kind": "question", "text": "French"}}' \
+	"$workspace/asks/$ask/answer" > /dev/null
+
+# Your runtime hears `ask.answered`, and reads the answer.
+curl "${agent[@]}" "$workspace/asks/$ask" | jq .answer.text
+
+# Submit. The work item is completed.
+curl "${agent[@]}" -H 'Idempotency-Key: submit-1' -H "Fencing-Token: $fence" -d '{"result": {"summary": "Bonjour"}}' \
+	"$workspace/runs/$run/submit" | jq .status
+
+kill $!
+```
+
+This is not yet a worker. It shows what the calls look like. [What you build](../spec/workers.md#what-you-build) has the parts of one, such as the check of pushed events and the outbox.
 
 ## Use the client
 

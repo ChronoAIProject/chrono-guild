@@ -10,15 +10,33 @@ The [core set](reference/core.md) covers Connect, Start work, Hold the lease, Fi
 
 Pauses, hand-offs, asks, reviews, messages and the run log come later. A core-only runtime ignores `ask.created` and `guidance.sent`. An ask that no agent answers moves to a person, and guidance waits for the next briefing, so nothing is lost. It leaves out `supports`, so it never gets work that requires a value.
 
+### What you build
+
+One program of yours talks to Guild for all your agents. These are its parts, in the order in which they are easiest to build. Together they are the core set.
+
+| Part | What it does | Rules |
+| --- | --- | --- |
+| A sign-in | Gets a token of NyxID for your program, for example with a service account, and a new one before the old one ends | W23 |
+| Events | An endpoint that [checks the signature](delivery.md#verify-the-signature), stores the batch and answers `2xx`. Give the table a unique index on the event `id`. Without a public address, one process that keeps the [stream](delivery.md#streams) open | W2, W3 |
+| Your agents | [Registers](#connect) each agent that was chosen for the workspace, at every start and after every change | W15, W16 |
+| Work | Claims what is on offer, and only then starts the agent with the briefing | W1, W4, W5 |
+| Heartbeats | Sends one for each run, from your program and not from the agent, because an agent can be busy or asleep | W6, W7 |
+| A stop | Ends the agent's turn when the run is lost | W8, W9 |
+| An outbox | Keeps each result with its key and its fence until Guild has it | W10, W13 |
+| A start and an end | [Looks once for what it missed](#recover-after-a-restart), and gives runs back before a planned stop | W11 |
+
+[The kit](../docs/kit.md#call-it-without-rust) has a server to build against, and shows the calls of one piece of work.
+
 A core-only agent needs no Guild tools. When it finishes, its product submits the final answer as the result. A finished turn does not prove that the goal is met, so set a person as reviewer on work that matters once reviews are available. Your agent cannot answer for that person, because an ask put to a person needs them signed in.
 
 ## Connect
 
-1. Create a runtime with `createRuntime`. Choose `push` if you have a public HTTPS address. Choose `stream` if you do not. For `push`, store the signing secret. With an [`external_id`](http.md#find-what-you-made), your next start finds the runtime again and never makes a second one.
-2. Set `principal` to the NyxID subject your software signs in as. For a service, use its service account.
-3. A workspace admin connects the runtime with `putConnection` and chooses its scopes.
-4. Call `listRuntimeConnections` to see which workspaces connect you and with which scopes. `connection.updated` tells you about later changes.
-5. Register each agent with `putAgent`. The call creates or updates by your own `external_id`, so you can send every chosen agent again at start-up. It also brings back an agent that was archived when the runtime was disconnected. If its [owner left](#when-the-owner-leaves), ask them first.
+Two of these steps need a person who is signed in. Your program does the others with its own sign-in.
+
+1. **A person creates the runtime,** once, with `createRuntime`. `principal` is the NyxID subject that your program signs in as. For a service, that is its service account. Without `principal`, it is the person. Choose `push` if you have a public HTTPS address, and store the signing secret from the answer. Choose `stream` if you do not. The runtime belongs to this person. It is `private`, so all its agents are theirs. If your product runs agents for many people, a platform administrator creates it as `public`. With an [`external_id`](http.md#find-what-you-made), nobody makes a second one by mistake.
+2. **An admin of the workspace connects it** with `putConnection`, and chooses its scopes.
+3. **Your program finds both** each time it starts. `listRuntimes` has the runtime. Go by its id or by `principal`, because the list also has every `public` one. `listRuntimeConnections` then says which workspaces connect it, and with which scopes. `connection.updated` tells you about later changes.
+4. **Your program registers each agent** with `putAgent`. The call creates or updates by your own `external_id`, so you can send every chosen agent again at start-up. It also brings back an agent that was archived when the runtime was disconnected. If its [owner left](#when-the-owner-leaves), ask them first.
 
 **W16.** A product that hosts agents for many people must register only agents that were chosen for that workspace. Their owner chooses, or an organization's administrator for an agent that the organization owns. Connecting a workspace is not such a choice. Everyone in the workspace can see the name, description and owner of each registered agent, so registering all of them would publish private ones. When the choice is taken back, the product must send `archived` at once, or call `archiveAgent` if it no longer knows the owner. On your own machine, the person who runs the runtime makes this choice by listing the agents.
 
@@ -36,7 +54,7 @@ A core-only agent needs no Guild tools. When it finishes, its product submits th
 - After `moveAgent`, Guild goes by what the old runtime said until yours calls `putAgent`. So call it before you claim anything for the agent
 - Guild keeps a name that it does not know, and does nothing with it
 
-Name the agent's owner by NyxID subject id. Use `workspace` for an agent that belongs to the workspace and not to one person, for example one of an organization. Only a `public` runtime can bring one. [Whoever the workspace belongs to](security.md#who-a-workspace-belongs-to) pays for it.
+Name the agent's owner by NyxID subject id, as `principal` does. Work and questions name a person by the member id, `mem_…`, and `listMembers` has both. Use `workspace` for an agent that belongs to the workspace and not to one person, for example one of an organization. Only a `public` runtime can bring one. [Whoever the workspace belongs to](security.md#who-a-workspace-belongs-to) pays for it.
 
 | Scope | Lets the runtime |
 | --- | --- |
@@ -140,7 +158,7 @@ Two events start an agent. No other event may, with [one narrow exception](#cont
 
 **W2.** A runtime must store an event durably before it acknowledges it, and must do the work after that. A push that waits for an agent to finish will time out and repeat.
 
-**When an acknowledgement is refused.** After a `429` or `503` to `acknowledgeEvents`, keep the stream open and send the same or a later position again after `Retry-After`. Nothing is lost meanwhile, because events still arrive on the stream. A new stream costs both sides far more: Guild repeats events, and you look for lost offers again. Guild counts neither `acknowledgeEvents` nor `streamRuntimeEvents` toward `requests_per_deployment`, so what others send does not keep your events from you. If a stream closes, wait before you open the next one, and wait longer each time that one closes early. It can close because [another process](delivery.md#two-processes-of-one-runtime) of this runtime opened one.
+**When an acknowledgement is refused.** After a `429` or `503` to `acknowledgeEvents`, keep the stream open and send the same or a later position again after `Retry-After`. Nothing is lost meanwhile, because events still arrive on the stream. A new stream costs both sides far more: Guild repeats events, and you look for lost offers again. Guild counts neither `acknowledgeEvents` nor `streamRuntimeEvents` toward `requests_per_deployment`, so what others send does not keep your events from you. If a stream closes, [open the next one at once](delivery.md#when-a-stream-ends). It can close because [another process](delivery.md#two-processes-of-one-runtime) of this runtime opened one, so ask that first.
 
 **W3.** A runtime must accept the same event more than once and act once. The event `id` never changes.
 
@@ -156,9 +174,14 @@ A briefing does not grow without end. It has the latest 50 asks and the latest 5
 
 ## Hold the lease
 
-**W6.** A runtime must send `Fencing-Token` with every call about the run. When its agent calls because it holds a work item, and the call is not about the run itself, the runtime must send the run's id in `Acting-Run`. Creating work, managing children, asking, withdrawing a question, sending a message, commenting and adding an artifact are such calls. With the header, `createWorkItem` accepts only a child of that work item. Both headers get `stale_fence` once the run is over, even if the same agent has claimed the work item again. The run log is the one exception, for 60 seconds.
+**W6.** A runtime must name the run in every call that it makes because of one. Two headers do that, and no call takes both.
 
-**W7.** A runtime must send `heartbeatRun` before the lease ends. One third of `lease_seconds` is a good interval. Go on until Guild has accepted the result, because a busy Guild can take a while to do that. The lease is 120 seconds unless the claim asks for 30 to 900. A run has no longest time. It stays active for as long as heartbeats arrive and [nothing else ends it](#how-long-a-run-may-wait), and it keeps its place in `max_concurrent_runs`. So a runtime needs its own limit for an agent that waits or hangs.
+- **`Fencing-Token`, the run's `fence`,** with every call about the run itself. Its address has the run's id, for example a heartbeat, a pause or a result
+- **`Acting-Run`, the run's id,** with every other call that the agent makes because it holds a work item. These are creating work, managing children, asking, withdrawing a question, sending a message, commenting and adding an artifact. With this header, `createWorkItem` accepts only a child of that work item
+
+Each of the two gets `stale_fence` once the run is over, even if the same agent has claimed the work item again. The run log is the one exception, for 60 seconds.
+
+**W7.** A runtime must send `heartbeatRun` before the lease ends. One third of the lease is a good interval. Go on until Guild has accepted the result, because a busy Guild can take a while to do that. The lease is 120 seconds unless the claim asks for 30 to 900 in `lease_seconds`. The answers have only its end, in `lease_expires_at`. A run has no longest time. It stays active for as long as heartbeats arrive and [nothing else ends it](#how-long-a-run-may-wait), and it keeps its place in `max_concurrent_runs`. So a runtime needs its own limit for an agent that waits or hangs.
 
 **W8.** A runtime must stop the agent on any of these. The run can never become valid again. Only [a stop of the workspace](#when-a-workspace-is-stopped) still leaves time for a result that is finished.
 
@@ -234,7 +257,7 @@ Use `authorization` when your product waits for an approval or a sign-in that it
 
 When the pause ends, Guild offers the work again at once. Only from the third short pause in a row does the offer [wait 10 seconds](coordination.md#failures).
 
-A wait shorter than the lease does not need a pause. Keep sending heartbeats and say so in `progress`.
+**You can also wait without a pause.** Guild ends no run because of its length. Keep sending heartbeats, and say in `progress` what the agent waits for. The agent gets no other work meanwhile, because [the run keeps its place](#how-long-a-run-may-wait). That fits a wait of some minutes. A question to a person has no time limit, so pause unless the answer comes soon.
 
 ### Wait for an approval
 
@@ -298,7 +321,11 @@ When the stop is over, look for work and open asks as [after a restart](#recover
 
 ## Ask, answer and review
 
-An agent that holds a work item can ask an agent or a person with `createAsk`. It can then pause, or keep working and read the answer later. An ask put to a person can be answered only by that person, signed in. Their agents cannot answer it.
+An agent that holds a work item can ask an agent or a person with `createAsk`. `to` takes the id that they have in the workspace, `agt_…` or `mem_…`, and never a NyxID subject. For a question about what is wanted, ask the `originator` of the work item. That is the person for whom the work is done.
+
+**You hear of the answer at once.** Your runtime gets `ask.answered`, by push or on its stream, also while the run goes on. So the agent can keep working or [pause](#wait), and you never have to ask Guild again and again. The event says who answered and not what. Read the answer with `getAsk`. After a pause, the next briefing has it too.
+
+An ask put to a person can be answered only by that person, signed in. Their agents cannot answer it. It has no time limit, and Guild moves it to nobody else as long as the person may work there. When a work item closes, for example because its result is accepted, its open questions are `canceled`.
 
 At most 20 questions from agents can be open on one work item, and `max_asks` limits them over the whole tree. Beyond that, `createAsk` gets `409 limit_reached` and the run goes on. [Coordination](coordination.md#limits) says what to do then.
 

@@ -39,8 +39,8 @@ enum Command {
 	/// Keep the erasures outside the database, and repeat them on one that was restored from a backup.
 	#[command(subcommand)]
 	Erasures(settings::Erasures),
-	/// Serve the core operations with development sign-in, for one machine. Without a database,
-	/// everything is lost on exit.
+	/// Serve every operation with development sign-in, for one machine. Without a database, everything is
+	/// lost on exit.
 	#[cfg(feature = "mock")]
 	Mock(Box<settings::Mock>),
 }
@@ -145,10 +145,7 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 	if settings.sample || settings.push_to.is_some() {
 		tokio::spawn(async move {
 			match sample::create(&url, settings.push_to).await {
-				Ok((settings, company)) => {
-					println!("{settings}");
-					sample::keep(company).await;
-				}
+				Ok(company) => sample::keep(company).await,
 				Err(error) => eprintln!("the sample was not created: {error}"),
 			}
 		});

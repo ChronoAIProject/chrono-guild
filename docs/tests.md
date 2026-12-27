@@ -105,6 +105,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Sealing a database that has data * | Work goes on, a replica crashes in the middle, and at the end nothing is stored as plain text |
 | Copy of the database with another key | No replica starts. With the right key everything can be read |
 | Valkey stopped, emptied and restarted during work * | No work and no event is lost or doubled, and limits still apply |
+| The first hour with the mock | The calls that [the kit](kit.md#call-it-without-rust) shows with `curl` run as they are written there, and the work is completed. The first push comes after the secret that checks it. A call of the sample's program that names no agent is refused |
 | Time from commit to send * | The target in [Event delivery](../spec/delivery.md#how-fast) is measured |
 | Write rate of one workspace * | The number is measured and written into [decision 4](decisions/0004-workspace-order.md) |
 

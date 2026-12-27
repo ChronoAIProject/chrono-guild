@@ -19858,7 +19858,7 @@
             ],
             "format": "uint32",
             "minimum": 60,
-            "description": "For agents only.",
+            "description": "For a question to an agent, which moves to a person after this time. Refused for a question to a person.",
             "maximum": 604800,
             "default": 3600
           },

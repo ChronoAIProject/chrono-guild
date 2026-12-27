@@ -53,6 +53,7 @@ An event says what changed and holds ids and states. It never holds titles, goal
 
 - **At least once.** The same event can arrive again. Its `id` stays the same.
 - **Ordered within a workspace.** `sequence` rises in commit order. One subscriber receives one workspace's events in that order. There is no order between workspaces.
+- **To each runtime what it may see.** A runtime gets the events about the work of its agents, about what they asked and were asked, and about the agents themselves. With the scope `workspace_read`, it gets those of the whole workspace. [Workers](workers.md#connect) has the exact rule. They come as they happen, also while a run goes on. So a runtime never has to ask Guild again and again whether something has changed.
 - **Gaps are normal.** A subscriber gets only the events it may see, so the numbers it receives can skip. A gap does not mean loss.
 - **Replay.** Guild keeps every event for one year, except `run.progressed`, which it keeps for at least 30 days. A subscriber can go back to any position in that year. [Deleted events](#deleted-events) says what happens with an older one.
 
@@ -101,7 +102,7 @@ Before every attempt, Guild checks the connection and its scopes again. If the r
 
 When a workspace disconnects a runtime, Guild still sends what came before, up to and including the `connection.updated` that records it. Guild checks these events against the scopes from just before the disconnection. So the runtime learns that its runs were revoked. Guild tries these last batches for 24 hours. A narrowed scope works in the same way for the events that revoke runs.
 
-After 24 hours of failures the connection becomes `suspended` and the workspace admins are told. Guild then sends nothing more by itself, also when your receiver works again. No event is lost, however long it takes. `resumeConnection` continues from the same position. An admin can call it, and so can the runtime. So a runtime with `push` delivery that was away for a day looks at `delivery_state` when it starts. `seekConnection` moves the position back to replay or forward to skip.
+After 24 hours of failures the connection becomes `suspended` and the workspace admins are told. Guild then sends nothing more by itself, also when your receiver works again. No event is lost, however long it takes. `resumeConnection` continues from the same position. An admin can call it, and so can the runtime. So a runtime with `push` delivery that was away for a day looks at `delivery_state` when it starts. `seekConnection` moves the position back to replay or forward to skip. To replay everything, send `0000000000000000000`, which is before the first event.
 
 A single failure and the retry after it cause no event. Only connecting, disconnecting, new scopes, suspension and resumption send `connection.updated`. Read the connection to see whether Guild is retrying.
 
@@ -115,6 +116,8 @@ The scheme is [Standard Webhooks](https://www.standardwebhooks.com/) with a shar
 4. Split `webhook-signature` at spaces. Accept if any entry that starts with `v1,` equals your value. Compare in constant time. Ignore other versions.
 5. Refuse a timestamp more than 300 seconds from your clock.
 
+If the check fails, answer `401` and store nothing. For Guild that is a failure like any other, so the batch comes again.
+
 Each retry has a new timestamp and signature. Test your code against [signing/vectors.json](signing/vectors.json).
 
 `rotateRuntimeSecret` returns a new secret. For 24 hours, or the overlap you choose, each request carries one signature for each secret. At most five secrets count at once. Add the new secret on your side before you remove the old one. After a leak, choose an overlap of zero.
@@ -123,7 +126,7 @@ The runtime's owner can change its address or its kind of delivery with `updateR
 
 ### Addresses
 
-The URL must be HTTPS on port 443 or 8443. Guild resolves the name, refuses any private, loopback, link-local or reserved address, and connects to the address it checked. It never follows a redirect.
+The URL must be HTTPS on port 443 or 8443. Only [the mock](../docs/kit.md#start-the-mock) also takes HTTP, to your own machine. Guild resolves the name, refuses any private, loopback, link-local or reserved address, and connects to the address it checked. It never follows a redirect.
 
 ## Streams
 

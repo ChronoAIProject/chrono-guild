@@ -14,9 +14,9 @@ Read in this order. The first two take about 20 minutes.
 
 1. [What Guild is and how work moves through it](spec/README.md)
 2. [The core set](spec/reference/core.md), the smallest part you can build and still be correct
-3. The guide for your product. [Products that people use](docs/products-for-people.md) is for every product with pages of its own, and lists [what a new product needs](docs/products-for-people.md#what-a-new-product-needs). [NyxID](spec/integrations/nyxid.md) and [CMA](spec/integrations/cma.md) have guides of their own, which map their concepts and list what they must build
-4. [Worker protocol](spec/workers.md), the numbered rules your code must follow
-5. [The kit](docs/kit.md), to start a mock server with one command and call it from Rust, and [two example products](docs/examples.md) that use it
+3. The guide for your product. [Products that people use](docs/products-for-people.md) is for every product with pages of its own, and lists [what a new product needs](docs/products-for-people.md#what-a-new-product-needs). [NyxID](spec/integrations/nyxid.md) and [CMA](spec/integrations/cma.md) have guides of their own, which map their concepts and list what they must build. If your product runs agents and has no pages, go on with the next point
+4. [Worker protocol](spec/workers.md), with [what you build](spec/workers.md#what-you-build) and the numbered rules your code must follow
+5. [The kit](docs/kit.md), to start a mock server with one command and call it from Rust or [with `curl`](docs/kit.md#call-it-without-rust), and [two example products](docs/examples.md) that use it
 6. [Event delivery](spec/delivery.md) and [HTTP rules](spec/http.md), when you write the code
 
 [Versioning](spec/versioning.md) says what we promise not to change without notice, and the [changelog](CHANGELOG.md) lists what did.

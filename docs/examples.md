@@ -26,6 +26,8 @@ It starts a [mock](kit.md) and both programs, and prints a page to open with a t
 
 ## Where to look
 
+The programs are in Rust, with the kit's client. For another language, the rules beside them say the same, and [the kit](kit.md#call-it-without-rust) has the calls.
+
 | To see how | Read | Rules in [Workers](../spec/workers.md) |
 | --- | --- | --- |
 | Events are stored before they are answered, and one that comes twice does nothing | `pushed` and `take` in `src/lib.rs`, and `src/shelf.rs` | W2, W3 |

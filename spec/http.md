@@ -4,7 +4,7 @@ The operations are in [openapi.json](openapi.json). This page holds the rules th
 
 ## Sign in
 
-Guild accepts three kinds of NyxID credential. It issues none of its own.
+Guild accepts four kinds of NyxID credential. It issues none of its own.
 
 | Token | Header | Proves |
 | --- | --- | --- |
@@ -18,6 +18,14 @@ If both headers are present, they must name the same subject.
 Guild accepts an access token only if its `client_id` is on the deployment's list, such as the web board and the runner. An assertion must name Guild as the service it was made for. [Security](security.md#which-tokens-count) has the exact rules.
 
 Some operations need a person, and answer `person_required` without the second kind. Each says so in [openapi.json](openapi.json). They set who has access, where events go, what the limits are, and what happens at a `decision`. They also give a person's own answer to an ask, for which the third kind is enough too. For these, Guild asks NyxID at that moment and does not use anything it remembers. If NyxID does not answer, Guild refuses with `identity_unavailable`. An assertion is never enough for them. See [Security](security.md).
+
+**Find the workspace.** Almost every address begins with the id of a workspace.
+
+| Who asks | How |
+| --- | --- |
+| A person | `getMyWorkspaces` |
+| The program of a runtime | `listRuntimes`, and then `listRuntimeConnections` for its own runtime |
+| An agent with a key of its own | It cannot ask. Whoever [registers it](workers.md#an-agent-that-calls-by-itself) gives it the id |
 
 ## Headers
 
@@ -50,7 +58,7 @@ A service can be older or newer than the version that you build against. Before 
 
 ## Repeat a request safely
 
-Send the same `Idempotency-Key` with the same request and you get the first response again, for 7 days. A key belongs to one workspace and one caller, which is the signed-in subject together with `Acting-As`. So two agents of one runtime can use the same key. The request is the method, the path, the query, the body, `If-Match`, `Acting-Run` and `Fencing-Token`. It must be the same body, byte for byte. The same JSON with its fields in another order counts as a different request, which is refused with `idempotency_conflict`. So store the bytes that you send, and do not build them anew for a repeat. If the first is still running, the second waits for it and gets the same response. A server may instead answer `idempotency_in_flight` with `Retry-After`.
+Send the same `Idempotency-Key` with the same request and you get the first response again, for 7 days. A key belongs to one workspace and one caller, which is the signed-in subject together with `Acting-As`. So two agents of one runtime can use the same key. The request is the method, the path, the query, the body, `If-Match`, `Acting-Run` and `Fencing-Token`. It must be the same body, byte for byte. The same JSON with its fields in another order counts as a different request, which is refused with `idempotency_conflict`. So store the bytes that you send, and do not build them anew for a repeat. Make the key from what the request is about, for example `claim-` and the id of the event, or `submit-` and the id of the run. Then your program has the same key again after a restart. For a new try after a refusal, add a number. If the first is still running, the second waits for it and gets the same response. A server may instead answer `idempotency_in_flight` with `Retry-After`.
 
 Inside a workspace, a repeat needs the access that the request needed. Whoever has lost their access or their role since then gets `not_found`, `forbidden` or `unauthenticated` instead of the first response.
 
@@ -192,13 +200,13 @@ Errors are RFC 9457 problem documents. Branch on `code`. The list is in [Errors]
 | --- | --- |
 | `invalid_state` | `status`, if a status or state is the reason. `stopped`, if a platform administrator [stopped the workspace](security.md#stop-a-workspace) |
 | `not_claimable` | `status` of the work item, and its `holds`. `resets_at`, if a [limit on a period](coordination.md#limits) holds it and Guild can tell when it has room. `used_up_limit`, which is that limit [with its numbers](coordination.md#limits) |
-| `stale_fence` | `status`, the state of the run, if it is over. Otherwise `detail` says what is wrong |
+| `stale_fence` | `status`, the state of the run, if it is over. It is missing for a repeated claim whose run has ended, so go by `run_ended`. Otherwise `detail` says what is wrong |
 | `already_answered` | `status` of the ask, and the `answer` that was accepted. An ask that was withdrawn has no answer |
 | `revision_mismatch` | `revision`, the one to read and change now |
 | `limit_reached` | `resets_at`, if Guild can tell when there is room. `used_up_limit`, if it is one of the [limits that say whose they are](coordination.md#limits). The name of the limit is in `limit`, beside `conflict` |
 | `events_gone` | [`oldest` and `newest`](delivery.md#deleted-events) |
 
-A field that is not there says nothing. Later versions can send more of these fields with more codes.
+A field that is not there says nothing. Later versions can send more of these fields with more codes. Until 28 February 2027, a refusal also has `current` for clients of a draft. It is not in the contract, so do not read it.
 
 **Any first request can meet a full workspace.** It makes someone from the workspace's organization a member. So even a read can answer `limit_reached` with `members_per_workspace`.
 

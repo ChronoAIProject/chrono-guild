@@ -22,12 +22,13 @@ pub struct Company {
 	runs: Vec<(Client, Held)>,
 }
 
-/// Creates it over HTTP, as a product would. Returns what the product needs to know, and the company that
-/// someone must keep at work.
-pub async fn create(url: &str, push_to: Option<String>) -> Result<(String, Company), Error> {
+/// Creates it over HTTP, as a product would, and prints what the product needs to know. Returns the company
+/// that someone must keep at work.
+pub async fn create(url: &str, push_to: Option<String>) -> Result<Company, Error> {
 	let sign_in = |token: &str| Client::new(reqwest::Client::new(), url, Some(Credential::Bearer(token.into())));
 	let person = sign_in("dev-person-sample");
-	let runtime = sign_in("dev-service-sample");
+	// Not the person. A service is no member, so a call that leaves out `Acting-As` fails here as it would later.
+	let runtime = sign_in("dev-service-sample-runtime");
 	let workspace = CreateWorkspace {
 		organization_access: None,
 		owner: Owner::Person("sample".into()),
@@ -41,12 +42,19 @@ pub async fn create(url: &str, push_to: Option<String>) -> Result<(String, Compa
 	let workspace = person.create_workspace(&workspace, "sample-workspace").await?;
 	let wanted = CreateRuntime {
 		name: "Sample runtime".into(),
-		principal: Some("sample".into()),
+		principal: Some("sample-runtime".into()),
 		visibility: None,
 		delivery: push_to.map_or(Delivery::Stream, |url| Delivery::Push { url, max_batch: None }),
 		external_id: None,
 	};
 	let made = person.create_runtime(&wanted, "sample-runtime").await?;
+	let secret = made.signing_secret.map(|s| s.secret).unwrap_or_default();
+	// Before the connection, because the first push comes right after it, and the receiver needs the secret then.
+	println!(
+		"\nGUILD_URL={url}\nGUILD_PERSON_TOKEN=dev-person-sample\nGUILD_RUNTIME_TOKEN=dev-service-sample-runtime\n\
+		GUILD_SIGNING_SECRET={secret}\nGUILD_WORKSPACE_ID={}\nGUILD_RUNTIME_ID={}",
+		workspace.id, made.runtime.id
+	);
 	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate];
 	person.put_connection(&workspace.id, &made.runtime.id, &PutConnection::new(scopes)).await?;
 	let agent = PutAgent {
@@ -70,15 +78,9 @@ pub async fn create(url: &str, push_to: Option<String>) -> Result<(String, Compa
 		"title": "Say hello", "goal": "Submit any result", "assignee": Assignee::Agent(agent.id.clone()),
 	}))?;
 	let item = person.create_work_item(&workspace.id, &task, "sample-work-item").await?;
-	let secret = made.signing_secret.map(|s| s.secret).unwrap_or_default();
 	let company = company(&person, sign_in("dev-service-sample-team"), &workspace.id).await?;
-	let settings = format!(
-		"\nGUILD_URL={url}\nGUILD_PERSON_TOKEN=dev-person-sample\nGUILD_RUNTIME_TOKEN=dev-service-sample\n\
-		GUILD_SIGNING_SECRET={secret}\nGUILD_WORKSPACE_ID={}\nGUILD_RUNTIME_ID={}\nGUILD_AGENT_ID={}\n\
-		GUILD_WORK_ITEM_ID={}\n",
-		workspace.id, made.runtime.id, agent.id, item.id
-	);
-	Ok((settings, company))
+	println!("GUILD_AGENT_ID={}\nGUILD_WORK_ITEM_ID={}\n", agent.id, item.id);
+	Ok(company)
 }
 
 /// Departments of agents, and a goal on which they work: one part is done, one is in review, one goes on and

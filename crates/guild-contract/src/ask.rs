@@ -308,7 +308,7 @@ pub struct CreateAsk {
 	#[serde(default)]
 	#[schemars(length(max = 10), inner(length(min = 1, max = 200)))]
 	pub choices: Vec<String>,
-	/// For agents only.
+	/// For a question to an agent, which moves to a person after this time. Refused for a question to a person.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 60, max = 604_800), extend("default" = 3_600))]
 	pub escalate_after_seconds: Option<u32>,

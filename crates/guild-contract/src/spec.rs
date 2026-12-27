@@ -9,7 +9,7 @@ use crate::{
 	event::{CORE_EVENTS, EVENT_TYPES, SCHEMA_BASE, envelope},
 	lifecycle::{Status, transitions},
 	openapi,
-	operation::{CORE_OPERATIONS, OPERATIONS, PEOPLE_OPERATIONS},
+	operation::{CORE_OPERATIONS, OPERATIONS, Operation, PEOPLE_OPERATIONS},
 	signing::Secret,
 };
 
@@ -71,16 +71,22 @@ fn events() -> String {
 	text
 }
 
+fn row(text: &mut String, operation: &Operation) {
+	let Operation { id, method, path, summary, .. } = operation;
+	let method = format!("{method:?}").to_uppercase();
+	writeln!(text, "| `{id}` | `{method} {path}` | {summary} | {} |", openapi::prose(operation)).unwrap();
+}
+
 fn core() -> String {
 	let mut text = format!(
-		"{NOTICE}\n\n# Core set\n\nThe smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has {} of {} operations and {} of {} event types. In `openapi.json` each core operation has `x-core` set to true.\n\n| Operation | Does | Rules and who may call |\n| --- | --- | --- |\n",
+		"{NOTICE}\n\n# Core set\n\nThe smallest set that lets a product take work, keep it, finish it and stop when it loses it. Core has {} of {} operations and {} of {} event types. In `openapi.json` each core operation has `x-core` set to true.\n\n| Operation | Call | Does | Rules and who may call |\n| --- | --- | --- | --- |\n",
 		CORE_OPERATIONS.len(),
 		OPERATIONS.len(),
 		CORE_EVENTS.len(),
 		EVENT_TYPES.len(),
 	);
 	for operation in OPERATIONS.iter().filter(|o| CORE_OPERATIONS.contains(&o.id)) {
-		writeln!(text, "| `{}` | {} | {} |", operation.id, operation.summary, openapi::prose(operation)).unwrap();
+		row(&mut text, operation);
 	}
 	text.push_str("\n## Core events\n\n| Event | Sent when |\n| --- | --- |\n");
 	for event in EVENT_TYPES.iter().filter(|e| CORE_EVENTS.contains(&e.name)) {
@@ -91,11 +97,11 @@ fn core() -> String {
 
 fn people() -> String {
 	let mut text = format!(
-		"{NOTICE}\n\n# Set for people\n\nWhat a product needs that shows Guild to people, beyond the [core set](core.md). It has {} operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.\n\n| Operation | Does | Rules and who may call |\n| --- | --- | --- |\n",
+		"{NOTICE}\n\n# Set for people\n\nWhat a product needs that shows Guild to people, beyond the [core set](core.md). It has {} operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.\n\n| Operation | Call | Does | Rules and who may call |\n| --- | --- | --- | --- |\n",
 		PEOPLE_OPERATIONS.len(),
 	);
 	for operation in OPERATIONS.iter().filter(|o| PEOPLE_OPERATIONS.contains(&o.id)) {
-		writeln!(text, "| `{}` | {} | {} |", operation.id, operation.summary, openapi::prose(operation)).unwrap();
+		row(&mut text, operation);
 	}
 	text
 }

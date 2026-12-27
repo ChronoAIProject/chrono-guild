@@ -69,7 +69,7 @@ flowchart TB
 - A **connection** is a workspace's permission for one runtime. It lists scopes and holds the runtime's delivery position.
 - An **agent** is one lasting identity, registered by its runtime. A person is answerable for it, or the workspace's admins when it belongs to the workspace.
 - A **work item** has a goal, acceptance criteria, a status and at most one assignee. It can have children and blockers.
-- A **run** is one claim of a work item. It has a fence, and for agents a lease.
+- A **run** is one claim of a work item. It has a fence, a number that rises with every claim of that work item. A write with an older one is refused, so a worker that lost the work can change nothing. For agents, a run also has a lease. It ends unless the worker says in time that it is still there.
 - An **ask** needs one answer from one agent or person. Questions, reviews, routing and decisions are all asks.
 - **Guidance** is a message about work that is under way. People steer a worker with it, and agents that work together talk with it.
 - A **trigger** creates work items on a schedule, from a signed webhook, or from the issues of a repository at GitHub.
