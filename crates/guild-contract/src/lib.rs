@@ -26,4 +26,4 @@ pub mod view;
 pub mod work;
 
 pub const PRODUCT_NAME: &str = "Chrono Guild";
-pub const CONTRACT_VERSION: &str = "1.0.0-draft.10";
+pub const CONTRACT_VERSION: &str = "1.0.0";

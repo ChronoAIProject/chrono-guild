@@ -6,10 +6,10 @@ It runs on macOS and Linux. It needs Git, the programs that your agents use, and
 
 ## Get the runner
 
-From `v1.0.0-draft.5` on, each version has the runner as a program to download.
+Each version has the runner as a program to download.
 
 ```sh
-tag=v1.0.0-draft.10
+tag=v1.0.0
 name=guild-runner-$tag-linux-x86_64
 from=https://github.com/ChronoAIProject/chrono-guild/releases/download/$tag
 curl -fsSL --remote-name-all "$from/$name.tar.gz" "$from/SHA256SUMS"
@@ -107,7 +107,7 @@ The runner calls it at the start and again before the token ends. If the command
 
 The runner goes on with its work after an update. It keeps its sign-in, the folders of open work and the sessions of the agents.
 
-1. Read the [changelog](../CHANGELOG.md) of the new draft, and of each draft that you skip. It says what to look at in the settings.
+1. Read the [changelog](../CHANGELOG.md) of the new version, and of each version that you skip. It says what to look at in the settings.
 2. [Get the new program](#get-the-runner) beside the old one, and let it read your settings. The old one can run meanwhile.
 
 ```sh

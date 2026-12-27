@@ -54,8 +54,9 @@ gh workflow run release.yml --ref <tag>
 **If production is approved much later:**
 
 - The approval takes the image of the tag, even if `main` has moved on. It refuses if production already runs a newer commit.
-- A job waits for at most 30 days, and a run can be started again only in the first 30 days. After that, release the next version, such as `v1.0.1`. The old tag stays as it is.
-- The same holds for a tag from before you turned production on.
+- A job waits for at most 30 days, and a run can be started again only in the first 30 days. After that, release the next version, such as `v1.0.1`, or install this one by hand as below. The old tag stays as it is.
+
+**If the tag is older than your production,** you need no other tag. Set the image of that version by hand as [the first one](#deploying-from-github-actions), with the digest of `ghcr.io/chronoaiproject/chrono-guild:1.0.0` for `v1.0.0`. Then start the Release workflow by hand on the tag and approve it. It is a rehearsal, so it changes nothing, but it finds this image there and makes the same checks as after a release. Turn production on for the next version. Its tag then brings the image.
 
 Staging and production wait in groups of their own, so a release that waits for approval does not hold up staging. It does hold up later releases. Reject it if you no longer want it. An environment without any of the three secrets does nothing.
 

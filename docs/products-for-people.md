@@ -217,7 +217,7 @@ A key that is tied to no agent in the workspace is refused. It never counts as i
 
 ## What to build against
 
-The [set for people](../spec/reference/people.md) and the [core set](../spec/reference/core.md) carry [the same promise](../spec/versioning.md#what-you-can-rely-on). Everything outside them can change in any draft.
+The [set for people](../spec/reference/people.md) and the [core set](../spec/reference/core.md) are where to begin. Use any other operation that helps you, because v1 makes [the same promise](../spec/versioning.md#what-you-can-rely-on) for all of them.
 
 - **Find your own work.** Put a label such as `example.com/campaign-7` on it and call `listWorkItems` with `label`. A label works on work from schedules and webhooks too. It must match exactly, and it combines with the other filters. With `order=newest`, the work that was created last comes first. `extensions` cannot be searched
 - **Find your own question.** Put an id of yours into `extensions` of `createAsk` or `askCoordinator`, and every answer that shows the question has it. So after an answer that was lost, you can [look for the question](../spec/http.md#repeat-a-request-safely) before you ask again and start an agent twice. The agent of `guild-runner` that answers does not get it

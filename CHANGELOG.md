@@ -1,25 +1,54 @@
 # Changelog
 
-Each version is a git tag, for the contract, the service and the programs together. [Versioning](spec/versioning.md) says what we promise about changes. For a breaking change to the core set or the set for people, the entry says what you must change on your side, and until which day the draft before it is served. Such a change comes in two steps, first the new form beside the old one.
+Each version is a git tag, for the contract, the service and the programs together. [Versioning](spec/versioning.md) says what stays as it is. The versions before `1.0.0` were drafts, and the part of each one says what you must change on your side.
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
 ## 1.0.0
 
-This version is not out yet. It has the contents of draft.10 and the additions below.
+This version is of 31 December 2026 and the first final one. It has 121 operations and 29 kinds of event. From now on, a later version of v1 [only adds to it](spec/versioning.md#what-you-can-rely-on).
+
+**You can go back** to `1.0.0-draft.5` with the [same limits as draft.10](#100-draft10). [Turn off the report](docs/deployment.md#work-reports) before an older version writes. Older versions drop the timing fields on the work items they write. After an upgrade Guild recovers them from runs and child links. Until then the start time can be absent and the report stays unavailable.
 
 **What you must change**
 
-Nothing for a client of draft.10. The additions are optional.
+- **If you come from draft.10.** Change the tag that you depend on. Existing calls still work
+- **If you come from draft.8 or draft.9.** Change the tag before 28 February 2027, and see which lines of the table below are about your client
+- **If you come from an older draft.** Change the tag, and do what this page says for each draft in between
+- **If you stay on a draft for now.** Guild serves draft.4 to draft.10 [until 28 February 2027](spec/versioning.md#which-drafts-are-served)
+- **If you run Guild.** It needs [NyxID 0.81.0 or later](docs/deployment.md#what-must-exist-first), as draft.10 does
 
 If you rebuild with the new Rust client, add `first_agent_started_at: None` where you construct a `WorkItem` without a start time. A match on every `ErrorCode` needs an arm for `RangeTooLarge`.
+
+**If you come from draft.8 or draft.9**
+
+The published checks of both drafts pass with this version. "Now" stands at a rule of the service. It holds for your client as soon as the Guild that you call has this version, whatever your tag is.
+
+| If your client | What to do | You come from | By when |
+| --- | --- | --- | --- |
+| Reads `current` in an error | Read [`conflict`](spec/http.md#what-stands-in-the-way) in its place | draft.8 | 28 February 2027 |
+| Reads `owner_subject` or `principal` of a runtime that is not its own | Do without them. They can be missing from that day on | draft.8 | 28 February 2027 |
+| Claims work | Name the agent in [`Acting-As`](spec/workers.md#connect) | draft.8 | Now |
+| Puts questions to agents | Expect [`409 invalid_state`](spec/workers.md#an-agent-that-is-off-is-asked-nothing) from one that is paused or switched off | Both | Now |
+| Keeps a stream open | Open the next one [at once](spec/delivery.md#when-a-stream-ends) when one ends | Both | Now |
+| Reads lists | Go on until a page has no `next_cursor`, because a page can also [end by its size](spec/http.md#lists) | Both | Now |
+| Continues conversations of an agent | Read the agent before each turn, and [stop when it is off](spec/workers.md#continue-a-conversation) | Both | Now |
+| Lists agents, or shows where one runs | Look at [`calls_by_itself`](spec/workers.md#an-agent-that-calls-by-itself), because such an agent has no runtime to show | Both | Now |
+| Decides from `status` whether work is over | Go by [`closed_at` or `closed`](spec/coordination.md#what-is-finished), because a later version can bring a status that you do not know | Both | Now, before a later version comes |
+| Creates workspaces | Name `spend_unit` if you want `usd`. Without it, the unit is `credit` | draft.8 | Now |
+| Makes a name or a title from a longer text | Send [one line](spec/http.md#formats) of it | draft.8 | Now |
+| Creates work, or sends messages to a webhook | Send it again later when `409 limit_reached` names [`queued_work_items`](spec/coordination.md#limits), because 5,000 work items are waiting | Both | Now |
+| Sees from `invalid_state` that something is full | Look for [`limit_reached`](spec/coordination.md#limits) | draft.8 | Now |
+| Has tests that use the mock's sample | Take [`GUILD_RUNTIME_TOKEN`](docs/kit.md#start-the-mock) from what the mock prints | Both | With the new mock |
+| Has pages where people manage a workspace | Read what [draft.9](#100-draft9) says about owners, projects, viewers and switches | draft.8 | Now |
+
+With the Rust client, the compiler shows the rest. The parts of [draft.10](#100-draft10) and [draft.9](#100-draft9) have more about each line.
 
 **New**
 
 - **[Time taken](spec/workers.md#time-taken).** A work item can give `first_agent_started_at`. Subtract it from `closed_at` to include waits and reviews and leave out the queue before the first agent took the work
 - **[Finished tasks by agent or department](spec/coordination.md#finished-tasks).** `getWorkStats` gives counts, the mean and the median. In a workspace you can read, try the report with `by=agent`. A successful response or `422 range_too_large` means the server has the report. For the latter, narrow the dates. Older servers return `404` for this path. A server that is still upgrading returns `503 unavailable`. Keep the task page available with `listRuns` during the upgrade
-
-**You can go back** to `1.0.0-draft.5` with the [same limits as draft.10](#100-draft10). [Turn off the report](docs/deployment.md#work-reports) before an older version writes. Older versions drop the timing fields on the work items they write. After an upgrade Guild recovers them from runs and child links. Until then the start time can be absent and the report stays unavailable.
+- **One promise holds for everything.** Before, only the core set and the set for people were safe to build on, and the rest could change in any draft. Now [all of v1](spec/versioning.md#what-v1-fixes) stays as it is
 
 ## 1.0.0-draft.10
 
