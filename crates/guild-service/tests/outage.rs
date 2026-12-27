@@ -447,6 +447,7 @@ async fn replicas_that_do_not_reach_nyxid_make_no_outage_for_the_others() -> Out
 /// Each replica reaches NyxID over a line of its own.
 async fn with_lines(nyxid: &NyxId, replicas: usize) -> Outcome<(Guild, Vec<Line>)> {
 	let mut guild = Guild::serve(nyxid).await?;
+	guild.settings.push(("GUILD_LOG", "warn,guild_service::http=info".into()));
 	let mut lines = vec![];
 	for _ in 0..replicas {
 		lines.push(own_line(&mut guild, nyxid).await?);
@@ -523,8 +524,8 @@ async fn a_replica_that_does_not_reach_nyxid_leaves_its_calls_to_the_others() ->
 		becomes(&guild, 2, &[DEGRADED, WELL, WELL]).await?;
 		stays(&guild, 24, &[DEGRADED, WELL, WELL]).await?;
 		becomes(&guild, 20, &[OUT, WELL, WELL]).await?;
-		assert_ne!(guild.logged("so it takes no new calls"), 0);
 		stays(&guild, 5, &[OUT, WELL, WELL]).await?;
+		assert_eq!(guild.logged("so it takes no new calls"), 1);
 		// The stream there goes on.
 		let new = office.assign(0).await?;
 		while let Some(event) = next(&mut stream, 15).await? {
@@ -540,6 +541,9 @@ async fn a_replica_that_does_not_reach_nyxid_leaves_its_calls_to_the_others() ->
 		_ = renews => {}
 		done = checks => done?,
 	}
+	let again = || guild.logged("this replica takes new calls again");
+	until("the log says that it is over", 5, async || Ok((again() > 0).then_some(()))).await?;
+	assert_eq!(again(), 1);
 	assert_eq!(stored(&guild, &run).await?["run"]["state"], "active");
 	assert_eq!(outages(&guild).await?["latest"], Value::Null);
 	guild.clean().await

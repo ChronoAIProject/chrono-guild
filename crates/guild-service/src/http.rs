@@ -229,8 +229,15 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Some(valkey) => valkey.ping().await,
 		None => Ok(()),
 	};
-	if valkey.is_ok() && outages.others_take_over(cx.app.identity.nyxid().and_then(NyxId::contact)) {
-		tracing::warn!("another replica reaches NyxID and this one does not, so it takes no new calls");
+	let others = valkey.is_ok() && outages.others_take_over(cx.app.identity.nyxid().and_then(NyxId::contact));
+	match (cx.app.left_to_others.swap(others, Ordering::Relaxed), others) {
+		(false, true) => {
+			tracing::warn!("another replica reaches NyxID and this one does not, so it takes no new calls");
+		}
+		(true, false) => tracing::info!("this replica takes new calls again"),
+		_ => {}
+	}
+	if others {
 		return Err(unavailable("This replica has not reached NyxID for a while, and another one does."));
 	}
 	let status =

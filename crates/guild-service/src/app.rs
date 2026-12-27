@@ -1,6 +1,6 @@
 use std::{
 	collections::{BTreeSet, HashMap},
-	sync::Arc,
+	sync::{Arc, atomic::AtomicBool},
 	time::Instant,
 };
 
@@ -62,6 +62,8 @@ pub struct App {
 	pub answers_by: watch::Sender<Option<Instant>>,
 	/// Later than the signal. Background work ends or goes to other replicas, and no new connection comes.
 	pub draining: watch::Sender<bool>,
+	/// What `/readyz` said last about NyxID: another replica reaches it and this one does not.
+	pub left_to_others: AtomicBool,
 	pub turns: Turns,
 	pub gate: Gate,
 }
@@ -126,6 +128,7 @@ impl App {
 			places: Places::default(),
 			answers_by: watch::Sender::new(None),
 			draining: watch::Sender::new(false),
+			left_to_others: AtomicBool::new(false),
 			turns: Turns::default(),
 		}
 	}
