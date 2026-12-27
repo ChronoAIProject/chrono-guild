@@ -505,9 +505,16 @@ async fn a_replica_that_does_not_reach_nyxid_leaves_its_calls_to_the_others() ->
 	let works = async {
 		loop {
 			beat(&office, 0, &run).await?;
-			// So the replicas that reach NyxID keep the sign-in of the stream known.
-			let _ = office.person.get_workspace(&office.workspace.id).await;
 			seconds(5).await;
+		}
+	};
+	// An answer about the sign-in counts for less than half a minute. A replica that reaches NyxID renews it at once,
+	// so the stream can stay open.
+	let neighbor = client(&guild.replicas[1].url, &alice);
+	let renews = async {
+		loop {
+			let _ = neighbor.get_workspace(&office.workspace.id).await;
+			seconds(1).await;
 		}
 	};
 	let checks = async {
@@ -530,6 +537,7 @@ async fn a_replica_that_does_not_reach_nyxid_leaves_its_calls_to_the_others() ->
 	};
 	tokio::select! {
 		ended = works => return ended,
+		_ = renews => {}
 		done = checks => done?,
 	}
 	assert_eq!(stored(&guild, &run).await?["run"]["state"], "active");
