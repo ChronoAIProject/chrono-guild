@@ -1093,6 +1093,21 @@ impl Busy {
 						return (StatusCode::BAD_REQUEST, axum::Json(problem)).into_response();
 					}
 				}
+				if parts.uri.path().ends_with("/pass") && seen.unknown.lock().unwrap().is_some() {
+					let pass: PassAsk = serde_json::from_slice(&body).unwrap();
+					if pass.note.is_some() {
+						let problem = json!({
+							"type": "https://spec.chrono-ai.fun/coordination/v1/errors#invalid_request",
+							"title": "The body, a parameter or a header is malformed or out of range",
+							"status": 400,
+							"detail": "/note: is not a field of this request",
+							"code": "invalid_request",
+							"request_id": "test",
+							"errors": [{ "field": "/note", "message": "is not a field of this request" }],
+						});
+						return (StatusCode::BAD_REQUEST, axum::Json(problem)).into_response();
+					}
+				}
 				if parts.uri.path().ends_with("/events/confirm")
 					&& let Some(times) = &mut *seen.unknown.lock().unwrap()
 				{
@@ -2220,12 +2235,27 @@ async fn an_agent_that_cannot_answer_passes_the_question_on() -> Outcome {
 	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
 	let item = setup.give(1, json!([["sleep", 600]])).await?;
 	let contact = setup.office.other_contact().await?;
+	let heard = setup.folder.join("heard.txt");
 	// Claude Code is the first agent here and Codex the second.
-	for (n, steps, reason) in [
-		(0, json!([["tool", "pass_on", { "why": "cannot_judge" }]]), PassReason::CannotJudge),
-		(1, json!([["tool", "pass_on", { "why": "needs_person" }]]), PassReason::NeedsPerson),
+	for (n, steps, reason, note) in [
+		(
+			0,
+			json!([["tool", "pass_on", { "why": "cannot_judge", "note": "Both fit.\nI cannot tell." }]]),
+			PassReason::CannotJudge,
+			Some("Both fit. I cannot tell."),
+		),
+		(
+			1,
+			json!([
+				["tool", "pass_on", { "why": "needs_person" }],
+				["write", heard.to_str().unwrap(), "$pass_on"],
+				["tool", "pass_on", { "why": "needs_person", "note": "x".repeat(600) }],
+			]),
+			PassReason::NeedsPerson,
+			Some(&*"x".repeat(500)),
+		),
 		// It says no more than that something went wrong, and nobody waits an hour.
-		(0, json!([["die"]]), PassReason::Other),
+		(0, json!([["die"]]), PassReason::Other, None),
 	] {
 		let to = Party::Agent(setup.office.agents[n].id.clone());
 		let ask = CreateAsk { to: to.clone(), text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
@@ -2235,10 +2265,39 @@ async fn an_agent_that_cannot_answer_passes_the_question_on() -> Outcome {
 		});
 		let moved = moved.await?;
 		assert_eq!((moved.escalated_from, moved.pass_reason, moved.state), (Some(to), Some(reason), AskState::Open));
+		assert_eq!(moved.pass_note.as_deref(), note);
 	}
+	assert_eq!(fs::read_to_string(&heard)?, "refused: `note` is missing");
+	assert!(!setup.log()?.contains("I cannot tell"), "the runner's log has what the agent wrote");
 	person
 		.close_work_item(me, &item.id, &Close { outcome: CloseAs::Canceled, reason: "Done".into() }, &random())
 		.await?;
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guild_that_knows_no_note_gets_the_question_passed_on_without_it() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	*busy.unknown.lock().unwrap() = Some(0);
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
+	let item = setup.give(1, json!([["sleep", 600]])).await?;
+	let contact = setup.office.other_contact().await?;
+	let steps = json!([["tool", "pass_on", { "why": "cannot_judge", "note": "Both fit" }]]);
+	let to = Party::Agent(setup.office.agents[0].id.clone());
+	let ask = CreateAsk { to: to.clone(), text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+	let ask = person.create_ask(me, &item.id, &ask, &random()).await?;
+	let moved = until("a person has the question", 30, async || {
+		Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.to == contact))
+	});
+	let moved = moved.await?;
+	assert_eq!((moved.escalated_from, moved.pass_reason), (Some(to), Some(PassReason::CannotJudge)));
+	assert_eq!(moved.pass_note, None);
+	let close = Close { outcome: CloseAs::Canceled, reason: "Done".into() };
+	person.close_work_item(me, &item.id, &close, &random()).await?;
 	setup.clean().await
 }
 

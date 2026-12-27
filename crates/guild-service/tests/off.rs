@@ -259,7 +259,7 @@ async fn an_open_question_goes_to_a_person_at_once() -> Outcome {
 		assert_eq!(inbox.iter().filter(|entry| entry.ask_id == Some(by_agent.id.clone())).count(), 1);
 
 		// The agent has no say in it any more.
-		let pass = PassAsk { reason: PassReason::AgentStopped, usage: None };
+		let pass = PassAsk { reason: PassReason::AgentStopped, note: None, usage: None };
 		for revision in [by_agent.revision, Revision(by_agent.revision.0 + 1)] {
 			let passed = helper.pass_ask(id, &by_agent.id, revision, &pass, &random()).await;
 			assert_eq!(code(passed), Some(ErrorCode::Forbidden));
@@ -534,7 +534,7 @@ async fn a_question_from_before_the_update_keeps_its_time() -> Outcome {
 	let agent = format!("{id}/{}", place.office.agents[1].id);
 	guild.edit("agents", &agent, |doc| doc["agent"]["enabled"] = false.into()).await?;
 	assert_eq!([place.read(&first).await?, place.read(&second).await?], [first.clone(), second.clone()]);
-	let pass = PassAsk { reason: PassReason::AgentStopped, usage: None };
+	let pass = PassAsk { reason: PassReason::AgentStopped, note: None, usage: None };
 	let passed = helper.pass_ask(id, &first.id, first.revision, &pass, &random()).await?;
 	place.check_moved(&first, &passed, 1);
 	let answered = helper.answer_ask(id, &second.id, &text("Red"), &random()).await?;

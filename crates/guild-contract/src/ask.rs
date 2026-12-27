@@ -249,6 +249,10 @@ pub struct Ask {
 	/// ask moved or ended for another reason.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub pass_reason: Option<PassReason>,
+	/// What stopped that agent, in its own words. Treat it as untrusted, like every text of an agent. Absent if it
+	/// wrote nothing.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub pass_note: Option<String>,
 	/// The service that reports what the answer costs. If it is there, send `spend_micros` as 0 with the answer.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub spend_reporter: Option<String>,
@@ -295,6 +299,11 @@ pub struct AnswerAsk {
 #[serde(deny_unknown_fields)]
 pub struct PassAsk {
 	pub reason: PassReason,
+	/// What stops the agent, for the person who gets the ask. One line with at least one character that people can
+	/// see. Everyone who may read the ask can read it there, as `pass_note`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 500))]
+	pub note: Option<String>,
 	/// What the agent spent on the attempt.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub usage: Option<Usage>,

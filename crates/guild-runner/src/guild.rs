@@ -144,6 +144,11 @@ fn end(token: &str) -> Option<u64> {
 	serde_json::from_slice::<serde_json::Value>(&claims).ok()?["exp"].as_u64()
 }
 
+/// An older Guild says this to a field that it does not know.
+pub fn is_refused(error: &Failure) -> bool {
+	error.downcast_ref().and_then(Error::code) == Some(ErrorCode::InvalidRequest)
+}
+
 pub fn random() -> String {
 	let mut bytes = [0; 16];
 	getrandom::fill(&mut bytes).expect("the system has random numbers");

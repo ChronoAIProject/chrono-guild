@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::{
 	earlier,
-	guild::random,
+	guild::{is_refused, random},
 	program::{Program, Said, Start},
 	prompt::Voice,
 	secrets,
@@ -44,7 +44,7 @@ pub async fn answer(
 		AskBody::Routing { .. } => AskKind::Routing,
 		_ => {
 			tracing::warn!(agent = %id, %ask, "this runner does not know this kind of question. Update it");
-			return pass_on(machine, workspace, id, &asked, PassReason::Other, None).await;
+			return pass_on(machine, workspace, id, &asked, only(PassReason::Other)).await;
 		}
 	};
 	let mut before = json!({});
@@ -64,7 +64,7 @@ pub async fn answer(
 	if !matches!(on, Ok(true)) {
 		worktree.forget().await?;
 		on?;
-		return pass_on(machine, workspace, id, &asked, PassReason::AgentStopped, None).await;
+		return pass_on(machine, workspace, id, &asked, only(PassReason::AgentStopped)).await;
 	}
 	let in_dollars = machine.halted.in_dollars(&machine.guild, &machine.place.runtime, workspace).await;
 	let desk = Desk::new(
@@ -97,7 +97,7 @@ pub async fn answer(
 				biased;
 				() = machine.halted.until(workspace, true) => None,
 				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, item.as_ref(), before), &mut used)) => {
-					Some(decided.unwrap_or(Ok(Err(PassReason::TookTooLong))))
+					Some(decided.unwrap_or(Ok(Err(only(PassReason::TookTooLong)))))
 				}
 				() = stop(&mut stopping) => Some(Err("this program stops".into())),
 			};
@@ -118,7 +118,7 @@ pub async fn answer(
 				return Err(error);
 			}
 			tracing::warn!(agent = %id, %ask, %error, "the agent could not answer");
-			Err(PassReason::Other)
+			Err(only(PassReason::Other))
 		}
 	};
 	// Money counts only in dollars, and only if no service tells Guild what the answer cost.
@@ -132,7 +132,7 @@ pub async fn answer(
 			machine.guild.settle(LONGEST, send).await?;
 			Ok(())
 		}
-		Err(reason) => pass_on(machine, workspace, id, &asked, reason, usage).await,
+		Err(why) => pass_on(machine, workspace, id, &asked, PassAsk { usage, ..why }).await,
 	}
 }
 
@@ -148,18 +148,32 @@ async fn pass_on(
 	workspace: &WorkspaceId,
 	id: &AgentId,
 	asked: &Ask,
-	reason: PassReason,
-	usage: Option<Usage>,
+	mut why: PassAsk,
 ) -> Result<(), Failure> {
-	let (ask, key, body) = (&asked.id, &random(), &PassAsk { reason, usage });
-	let send = |c: Client| async move { c.as_agent(id).pass_ask(workspace, ask, asked.revision, body, key).await };
-	machine.guild.settle(LONGEST, send).await?;
+	let (ask, reason) = (&asked.id, why.reason);
+	let send = async |body: &PassAsk| {
+		let key = &random();
+		let pass = |c: Client| async move { c.as_agent(id).pass_ask(workspace, ask, asked.revision, body, key).await };
+		machine.guild.settle(LONGEST, pass).await
+	};
+	let mut sent = send(&why).await;
+	// A Guild from before 1.0.0-draft.10 does not know the note. During an update, only some of its replicas do.
+	if why.note.is_some() && sent.as_ref().is_err_and(is_refused) {
+		why.note = None;
+		sent = send(&why).await;
+	}
+	sent?;
 	tracing::info!(agent = %id, %ask, ?reason, "a person has the question now");
 	Ok(())
 }
 
+/// Without words of the agent.
+fn only(reason: PassReason) -> PassAsk {
+	PassAsk { reason, note: None, usage: None }
+}
+
 /// The answer, or why the agent has none.
-type Decided = Result<Answer, PassReason>;
+type Decided = Result<Answer, PassAsk>;
 
 async fn decide(
 	program: &mut Program,
@@ -182,7 +196,7 @@ async fn decide(
 		};
 		match desk.take() {
 			Some(Decision::Answer(answer)) => return Ok(Ok(answer)),
-			Some(Decision::PassOn(reason)) => return Ok(Err(reason)),
+			Some(Decision::PassOn(why)) => return Ok(Err(why)),
 			_ if matches!(kind, AskKind::Question | AskKind::Overview) && !last.trim().is_empty() => {
 				let text = secrets::remove(last.trim()).chars().take(8000).collect();
 				return Ok(Ok(Answer::Question { text }));

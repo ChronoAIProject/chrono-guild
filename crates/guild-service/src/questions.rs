@@ -198,6 +198,7 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		escalates_at: starts_agent.then(|| cx.after(DEFAULT_ESCALATION_SECONDS.into())),
 		escalated_from,
 		pass_reason: None,
+		pass_note: None,
 		spend_reporter: None,
 		created_at: cx.time(),
 		answered_at: None,

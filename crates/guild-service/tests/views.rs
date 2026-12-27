@@ -200,7 +200,7 @@ async fn a_tree_shows_who_does_what_and_what_holds_it_up() -> Outcome {
 	}
 	assert_eq!(items, tree.items);
 
-	let pass = PassAsk { reason: PassReason::NoModel, usage: None };
+	let pass = PassAsk { reason: PassReason::NoModel, note: None, usage: None };
 	let passed = office.worker(2).pass_ask(id, &ask.id, ask.revision, &pass, &random()).await?;
 	assert!(matches!(passed.to, Party::Member(_)), "{passed:?}");
 	for reader in [person, &office.worker(1)] {

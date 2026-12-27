@@ -292,7 +292,7 @@ async fn a_coordinator_passes_a_question_on() -> Outcome {
 	let spent = |spend_micros| Some(Usage { spend_micros, ..Default::default() });
 
 	let asked = ask(&office, &bobs).await?;
-	let body = PassAsk { reason: PassReason::CannotJudge, usage: spent(4) };
+	let body = PassAsk { reason: PassReason::CannotJudge, note: None, usage: spent(4) };
 	let passed = coordinator.pass_ask(id, &asked.id, asked.revision, &body, &random()).await?;
 	assert_eq!((&passed.to, &passed.escalated_from), (&alice, &Some(agent(&office, 0))));
 	assert_eq!((passed.state, passed.pass_reason), (AskState::Open, Some(PassReason::CannotJudge)));
@@ -301,7 +301,7 @@ async fn a_coordinator_passes_a_question_on() -> Outcome {
 
 	// Only whoever asked could answer this one, so it ends, and they see why.
 	let own = ask(&office, &office.person).await?;
-	let body = PassAsk { reason: PassReason::NoModel, usage: spent(2) };
+	let body = PassAsk { reason: PassReason::NoModel, note: None, usage: spent(2) };
 	let ended = coordinator.pass_ask(id, &own.id, own.revision, &body, &random()).await?;
 	assert_eq!((ended.state, ended.pass_reason), (AskState::Canceled, Some(PassReason::NoModel)));
 	assert_eq!((&ended.to, &ended.escalated_from), (&agent(&office, 0), &None));
@@ -311,7 +311,7 @@ async fn a_coordinator_passes_a_question_on() -> Outcome {
 		_ => None,
 	});
 	assert_eq!(told.collect::<Vec<_>>(), [Some(PassReason::NoModel)]);
-	let body = PassAsk { reason: PassReason::Other, usage: None };
+	let body = PassAsk { reason: PassReason::Other, note: None, usage: None };
 	let again = coordinator.pass_ask(id, &own.id, ended.revision, &body, &random()).await;
 	assert_eq!(code(again), Some(ErrorCode::AlreadyAnswered));
 

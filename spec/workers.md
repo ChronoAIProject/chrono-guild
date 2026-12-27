@@ -307,6 +307,8 @@ This holds for an agent that is `paused` and for one that is switched off. Work 
 
 Call `passAsk` as soon as you know it. Otherwise whoever asked waits until `escalates_at`. A person then gets the ask at once, by the same rules as when the time runs out. `If-Match` is required, and `usage` is optional, as in `answerAsk`.
 
+**Say why, in one sentence.** The person gets the whole question and has to know what is missing. The optional `note` is one line of up to 500 characters from the agent, such as "The rule asks for a test on Windows, and I have none". The ask shows it as `pass_note`. A Guild from before `1.0.0-draft.10` refuses it with `invalid_request`. Send the pass again without it then, with another `Idempotency-Key`.
+
 | `reason` | When |
 | --- | --- |
 | `no_credit` | There is no credit to run the agent |
@@ -320,7 +322,7 @@ Call `passAsk` as soon as you know it. Otherwise whoever asked waits until `esca
 
 - **The answer is the ask as it is now.** It is `open`, `to` is the escalation contact, and `escalated_from` is your agent
 - **It can also be `canceled`.** That happens if the person who asked is the only one left to answer. It also happens to a review that nobody independent can do. The work item then waits for a decision
-- **Everyone who may read the ask sees `pass_reason`,** on the ask, in `getWorkTree`, and in `ask.escalated` or `ask.canceled`. There is no field for text, so nothing private can get in
+- **Everyone who may read the ask sees `pass_reason`,** on the ask, in `getWorkTree`, and in `ask.escalated` or `ask.canceled`. `pass_note` is only on the ask, and they can all read it there too. So the agent must not write anything into it that they may not know
 - **Do not pass on what you can still answer.** If your own service is away for a moment, try again first. An agent cannot take back what it passed on
 - **A repeat is safe** with the same `Idempotency-Key`. `forbidden` says that the ask is no longer put to your agent, and `revision_mismatch` that it came back meanwhile. Read it again then
 

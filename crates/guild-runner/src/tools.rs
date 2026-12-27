@@ -63,7 +63,7 @@ pub enum Decision {
 	},
 	Answer(Answer),
 	/// It has no answer.
-	PassOn(PassReason),
+	PassOn(PassAsk),
 }
 
 impl Decision {
@@ -400,11 +400,14 @@ fn offered(task: &Task) -> Vec<Value> {
 		tools.push(tool(
 			"pass_on",
 			"Say that you cannot do what you are asked here. A person gets it at once.",
-			json!({ "why": {
-				"enum": ["needs_person", "cannot_judge"],
-				"description": "`needs_person` if only a person can know or decide it, and `cannot_judge` if you cannot tell what is right",
-			} }),
-			&["why"],
+			json!({
+				"why": {
+					"enum": ["needs_person", "cannot_judge"],
+					"description": "`needs_person` if only a person can know or decide it, and `cannot_judge` if you cannot tell what is right",
+				},
+				"note": text("What stops you, in one sentence. The person reads it, and so can everyone who can read the question"),
+			}),
+			&["why", "note"],
 		));
 	}
 	tools
@@ -447,6 +450,12 @@ struct Fields {
 fn given(value: Option<String>, name: &str) -> Result<String, Failure> {
 	let value = value.map(|value| secrets::remove(value.trim())).filter(|value| !value.is_empty());
 	Ok(value.ok_or_else(|| format!("`{name}` is missing"))?)
+}
+
+/// As Guild wants a note.
+fn one_line(text: &str) -> String {
+	let line: Vec<_> = text.split(breaks_a_line).map(str::trim).filter(|part| !part.is_empty()).collect();
+	line.join(" ").chars().take(500).collect()
 }
 
 /// The agent hears what is wrong with them, and its run goes on.
@@ -598,7 +607,10 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			desk.decide(Decision::Answer(Answer::Routing { assignee: assignee(f.to)?, note }))
 		}
 		"pass_on" => match f.why {
-			Some(why @ (PassReason::NeedsPerson | PassReason::CannotJudge)) => desk.decide(Decision::PassOn(why)),
+			Some(reason @ (PassReason::NeedsPerson | PassReason::CannotJudge)) => {
+				let note = Some(one_line(&given(f.note, "note")?));
+				desk.decide(Decision::PassOn(PassAsk { reason, note, usage: None }))
+			}
 			_ => Err("`why` must be `needs_person` or `cannot_judge`".into()),
 		},
 		"ask" => {

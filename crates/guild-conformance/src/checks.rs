@@ -2086,7 +2086,8 @@ async fn an_agent_passes_an_ask_on(kit: Arc<Kit>) -> Outcome {
 	};
 	let ask = worker.during(&held).create_ask(id, &item.id, &wanted, &key()).await?;
 	let usage = Usage { input_tokens: 5, ..Default::default() };
-	let pass = PassAsk { reason: PassReason::NeedsPerson, usage: Some(usage) };
+	let note = "Only a person knows the colour of the brand.".to_owned();
+	let pass = PassAsk { reason: PassReason::NeedsPerson, note: Some(note.clone()), usage: Some(usage) };
 	let stale = helper.pass_ask(id, &ask.id, Revision(ask.revision.0 + 1), &pass, &key()).await;
 	refused("a pass for another revision", stale, E::RevisionMismatch)?;
 	let foreign = worker.pass_ask(id, &ask.id, ask.revision, &pass, &key()).await;
@@ -2097,6 +2098,7 @@ async fn an_agent_passes_an_ask_on(kit: Arc<Kit>) -> Outcome {
 	ensure!(passed.escalated_from == Some(ask.to), "it came from {:?}", passed.escalated_from);
 	ensure!(passed.state == AskState::Open, "an ask that a person has now is {:?}", passed.state);
 	ensure!(passed.pass_reason == Some(PassReason::NeedsPerson), "the reason is {:?}", passed.pass_reason);
+	ensure!(passed.pass_note == Some(note), "the note is {:?}", passed.pass_note);
 	let again = helper.pass_ask(id, &ask.id, ask.revision, &pass, &once).await?;
 	ensure!(again == passed, "a repeat gets another answer: {again:?}");
 	let seen = worker.get_ask(id, &ask.id).await?;

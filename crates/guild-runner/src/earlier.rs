@@ -5,11 +5,15 @@ use std::time::Duration;
 
 use guild_client::{
 	Client,
-	contract::{ask::*, common::*, error::ErrorCode, ids::*, operation::EventOrder},
+	contract::{ask::*, common::*, ids::*, operation::EventOrder},
 };
 use serde_json::{Value, json};
 
-use crate::{guild::Guild, prompt::tidy, settings::Failure};
+use crate::{
+	guild::{Guild, is_refused},
+	prompt::tidy,
+	settings::Failure,
+};
 
 /// Characters that all of them can take together, and one text of them.
 const MOST: usize = 40_000;
@@ -69,10 +73,6 @@ pub async fn add(
 		told["earlier_questions_note"] = LEFT_OUT.into();
 	}
 	Ok(())
-}
-
-fn is_refused(error: &Failure) -> bool {
-	error.downcast_ref::<guild_client::Error>().and_then(|error| error.code()) == Some(ErrorCode::InvalidRequest)
 }
 
 fn shorten(value: &mut Value) {

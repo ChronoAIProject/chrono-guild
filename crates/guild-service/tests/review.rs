@@ -227,7 +227,7 @@ async fn a_reviewer_that_passes_leaves_the_result_to_a_person() -> Outcome {
 	let office = open(&guild, 2).await?;
 	let (id, alice, reviewer) = (&office.workspace.id, &office.person, office.worker(1));
 	let alice_id = Party::Member(alice.get_me().await?.memberships[0].member_id.clone());
-	let pass = PassAsk { reason: PassReason::NeedsPerson, usage: None };
+	let pass = PassAsk { reason: PassReason::NeedsPerson, note: None, usage: None };
 
 	let item = create(&office, alice, |task| task.review = by(&agent(&office, 1))).await?;
 	let (_, held) = hold(&office, 0, &item).await?;
