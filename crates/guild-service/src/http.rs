@@ -279,9 +279,10 @@ pub fn router(app: Shared) -> Router {
 	router.layer(axum::middleware::map_response_with_state(app.clone(), send_elsewhere)).with_state(app)
 }
 
-/// A caller that keeps its connection could write a request at the moment when a stopping replica closes it.
+/// A caller that keeps its connection could write a request at the moment when a stopping replica closes it. And as
+/// long as it keeps one to a replica that alone does not reach NyxID, it never comes to another replica.
 async fn send_elsewhere(State(app): State<Shared>, mut response: Response) -> Response {
-	if app.answers_by.borrow().is_some() {
+	if app.answers_by.borrow().is_some() || app.left_to_others.load(Ordering::Relaxed) {
 		response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
 	}
 	response

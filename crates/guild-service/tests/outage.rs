@@ -526,6 +526,11 @@ async fn a_replica_that_does_not_reach_nyxid_leaves_its_calls_to_the_others() ->
 		becomes(&guild, 20, &[OUT, WELL, WELL]).await?;
 		stays(&guild, 5, &[OUT, WELL, WELL]).await?;
 		assert_eq!(guild.logged("so it takes no new calls"), 1);
+		// Whoever keeps a connection to it hears to open another one.
+		for (replica, closes) in guild.replicas.iter().zip([true, false, false]) {
+			let answer = reqwest::get(format!("{}/healthz", replica.url)).await?;
+			assert_eq!(answer.headers().get("connection").is_some_and(|value| value == "close"), closes);
+		}
 		// The stream there goes on.
 		let new = office.assign(0).await?;
 		while let Some(event) = next(&mut stream, 15).await? {
