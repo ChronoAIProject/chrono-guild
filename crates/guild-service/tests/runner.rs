@@ -1156,6 +1156,42 @@ async fn agents_reach_each_other_while_they_work() -> Outcome {
 	setup.clean().await
 }
 
+/// The one that gave the work away has no run now, so the message to it still waits beside the one for the worker.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_hears_only_the_messages_that_are_for_it() -> Outcome {
+	let setup = Setup::new().await?;
+	let (id, person) = (&setup.office.workspace.id, &setup.office.person);
+	let part = json!([
+		["wait_for_file", setup.folder.join("go")],
+		["tool", "send_message", { "text": "The colour is known" }],
+		["write", "told.txt", "x"],
+		["hear"],
+		["write", "heard.txt", "$heard"],
+		["tool", "finish", { "summary": "Painted" }],
+	]);
+	let second = setup.office.agents[1].id.to_string();
+	let goal = json!({
+		"first": [
+			["tool", "give_work", { "title": "Paint", "goal": part.to_string(), "to": second }],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [["tool", "finish", { "summary": "All painted" }]],
+	});
+	let item = setup.give(0, goal).await?;
+	setup.reach(&item.id, Status::Waiting, 60).await?;
+	fs::write(setup.folder.join("go"), "")?;
+	let query = WorkItemQuery { parent_id: Some(item.id.clone()), ..Default::default() };
+	let part = person.list_work_items(id, &query).await?.items.remove(0);
+	setup.wait_for_file(&part.id, "told.txt").await?;
+	let message = SendGuidance { text: "Paint it twice".into(), to: Recipient::Worker, restart: false };
+	person.send_guidance(id, &part.id, &message, &random()).await?;
+	setup.reach(&item.id, Status::Completed, 60).await?;
+	let part = person.get_work_item(id, part.id.as_str()).await?;
+	let heard: Value = serde_json::from_str(&setup.committed(&part, "heard.txt"))?;
+	assert_eq!(heard["text"], "Paint it twice", "{heard}");
+	setup.clean().await
+}
+
 /// An agent that looks through a repository once a day sees which of its issues have work.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_that_works_finds_the_work_of_an_issue() -> Outcome {

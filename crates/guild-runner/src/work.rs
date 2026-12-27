@@ -462,7 +462,8 @@ impl Working<'_> {
 					c.as_agent(agent).during(held).list_guidance(id, item, &query).await
 				};
 				guild.every(patience, read).await.map(|messages| {
-					let new = messages.into_iter().filter(|message| self.shown.insert(message.id.clone()));
+					let own = messages.into_iter().filter(|message| is_for(message, agent, &self.run.work_item));
+					let new = own.filter(|message| self.shown.insert(message.id.clone()));
 					let told =
 						new.map(|message| (self.voice.message(&message), Some((message.work_item_id, message.id))));
 					told.collect()
@@ -711,6 +712,15 @@ enum Sent {
 	Refused(String),
 }
 
+/// Guild lists every message about a work item. One that names nobody is for whoever works on it.
+fn is_for(message: &Guidance, agent: &AgentId, own: &WorkItemId) -> bool {
+	match (&message.recipient, &message.to) {
+		(Some(Party::Agent(to)), _) | (None, Some(to)) => to == agent,
+		(Some(Party::Member(_)), _) => false,
+		(None, None) => message.work_item_id == *own,
+	}
+}
+
 fn failure(code: &str, message: &str) -> guild_client::contract::work::Failure {
 	guild_client::contract::work::Failure { code: code.into(), message: cut(&secrets::remove(message), 1900) }
 }
@@ -735,12 +745,42 @@ fn cut(text: &str, most: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+	use serde_json::json;
+
 	use super::*;
 
 	#[test]
 	fn a_session_cannot_be_an_option() {
 		assert!(is_name("0199a213-81c0-7800-8aa1_x"));
 		assert!(!["--settings=x", "a b", "../x"].into_iter().any(is_name));
+	}
+
+	#[test]
+	fn a_message_that_names_somebody_else_is_not_for_this_agent() {
+		let id = |kind: &str, last: char| format!("{kind}_01k6z0000000000000000000a{last}");
+		let (own, other) = (id("wrk", 'a'), id("wrk", 'b'));
+		let (me, you, person) = (id("agt", 'a'), id("agt", 'b'), id("mem", 'a'));
+		let to = |kind: &str, id: &str| json!({ "type": kind, "id": id });
+		for (item, named, wanted) in [
+			(&own, json!({}), true),
+			(&other, json!({}), false),
+			(&own, json!({ "to": me, "recipient": to("agent", &me) }), true),
+			(&other, json!({ "to": me, "recipient": to("agent", &me) }), true),
+			(&own, json!({ "to": you, "recipient": to("agent", &you) }), false),
+			// A Guild from before `recipient`, and a later version that writes to a person.
+			(&own, json!({ "to": you }), false),
+			(&other, json!({ "to": me }), true),
+			(&own, json!({ "recipient": to("member", &person) }), false),
+		] {
+			let mut message = json!({
+				"id": id("gdn", 'a'), "work_item_id": item, "from": { "type": "system" }, "text": "x",
+				"state": "pending", "created_at": "2026-12-27T12:00:00Z",
+			});
+			message.as_object_mut().unwrap().extend(named.as_object().unwrap().clone());
+			let message: Guidance = serde_json::from_value(message).unwrap();
+			let (agent, own) = (me.clone().try_into().unwrap(), own.clone().try_into().unwrap());
+			assert_eq!(is_for(&message, &agent, &own), wanted, "{message:?}");
+		}
 	}
 
 	#[test]
