@@ -58,7 +58,7 @@ errors! {
 	AlreadyAnswered "already_answered" 409 "No" "Another answer was accepted first, or the ask was withdrawn. `conflict` has the ask's `status` and the `answer`, if there is one.";
 	LimitReached "limit_reached" 409 "When there is room. A person can make it" "A limit refused this. `limit` names it.";
 	AlreadyExists "already_exists" 409 "No" "A unique value, such as a workspace key prefix, is taken.";
-	EventsGone "events_gone" 410 "From `conflict.newest`" "Events after this position were deleted because of their age. Read the current state, then go on from `conflict.newest`. `conflict.oldest` is the earliest position that still works.";
+	EventsGone "events_gone" 410 "From `conflict.newest`" "Events after this position are gone. They were deleted because of their age, or a database that was restored from a backup does not have them. Read the current state, then go on from `conflict.newest`. `conflict.oldest` is the earliest position that still works.";
 	RevisionMismatch "revision_mismatch" 412 "After reading again" "The resource changed since the revision in `If-Match`. `conflict.revision` is the one that it has now.";
 	PayloadTooLarge "payload_too_large" 413 "After a fix" "The body is over 1 MiB, or a bounded field is over its limit.";
 	PreconditionRequired "precondition_required" 428 "With the header" "`Idempotency-Key`, `If-Match`, `Fencing-Token` or `Acting-Run` is required and absent.";

@@ -13,8 +13,8 @@ const LONGEST: usize = 4 << 20;
 pub enum Heard {
 	/// An event with a type that is newer than this crate is `Unknown`. Skip it, and count its position.
 	Event(Received<Event>),
-	/// Guild has deleted events that you have not seen, because of their age. Read the state you need again
-	/// now. The stream goes on after this position, so nothing newer is missed.
+	/// Events after your position are gone, because of their age or after a restore of Guild's database. Read the
+	/// state you need again now. The stream goes on after this position, so nothing newer is missed.
 	ReadAgain { from: Sequence },
 	/// Nothing happened, and the stream is alive. Guild says so every 15 seconds.
 	Alive,

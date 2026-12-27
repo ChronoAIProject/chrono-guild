@@ -64,7 +64,11 @@ Guild deletes an event when it is one year old. A connected runtime that has not
 
 One type goes sooner. `run.progressed` says how far a run was at some moment, and the run itself has its last progress. Guild keeps it for at least 30 days, and for a connected runtime until it has received it. After that it can be missing between two others, and nobody gets an error for it. No other type goes before its year is over.
 
-Whoever asks for events after a position that is too old gets `events_gone` with status 410. So nobody misses an event of another type without knowing it. `conflict` holds two positions:
+Whoever asks for events after a position that is too old gets `events_gone` with status 410. So nobody misses an event of another type without knowing it.
+
+The same answer comes after a restore of Guild's database from a backup, for a position from the time since that backup. Guild no longer knows what happened then. A position from before the backup still works.
+
+`conflict` holds two positions:
 
 | Field | Meaning |
 | --- | --- |

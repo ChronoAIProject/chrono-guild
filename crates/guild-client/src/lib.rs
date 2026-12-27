@@ -83,8 +83,8 @@ impl Error {
 		}
 	}
 
-	/// Set when Guild deleted events after the position in the call, because of their age. Read the state you
-	/// need again, and go on from `newest`.
+	/// Set when events after the position in the call are gone, because of their age or after a restore of Guild's
+	/// database. Read the state you need again, and go on from `newest`.
 	pub fn events_gone(&self) -> Option<EventsGone> {
 		match self {
 			Self::Refused(refusal) if refusal.problem.code == ErrorCode::EventsGone => {
@@ -575,14 +575,14 @@ impl Client {
 	}
 
 	/// For recovery and history. Send `through` as `after` while `more` is true, or as `before` when you read the
-	/// newest first. If events after that position are deleted, it fails, and [`Error::events_gone`] says where
+	/// newest first. If events after that position are gone, it fails, and [`Error::events_gone`] says where
 	/// to go on. Events of a type that this version does not know are in `unknown`.
 	pub async fn list_events(&self, id: &WorkspaceId, query: &EventQuery) -> Reply<EventSlice> {
 		self.call("listEvents", &[id.as_str()]).query(query).json().await
 	}
 
 	/// Follows one workspace, for a user interface. To go on after a break, set `after` to the `sequence`
-	/// of the last event. If later events are deleted, it goes on from the newest one, and the first thing
+	/// of the last event. If later events are gone, it goes on from the newest one, and the first thing
 	/// you hear is [`Heard::ReadAgain`].
 	pub async fn stream_events(&self, id: &WorkspaceId, query: &StreamQuery) -> Reply<Events> {
 		let open = async |query: &StreamQuery| {
