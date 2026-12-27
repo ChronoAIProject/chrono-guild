@@ -1,10 +1,10 @@
 # Status
 
-Last changed on 28 December 2026. Nothing is called done here unless it has run.
+Last changed on 30 December 2026. Nothing is called done here unless it has run.
 
 | Part | State |
 | --- | --- |
-| [Specification](../spec/README.md) | Draft `1.0.0-draft.9` of 26 December 2026, with 115 operations and 29 kinds of event. The final version gets its contents |
+| [Specification](../spec/README.md) | Draft `1.0.0-draft.10` of 30 December 2026, with 120 operations and 29 kinds of event. The final version gets its contents |
 | [Kit](kit.md): Rust client, mock server, conformance checks | The mock serves every operation. The checks call every operation of the contract. All pass against the mock, and against two replicas on MongoDB |
 | Service | Serves every operation on MongoDB and Valkey. It runs [in production](#in-production) for first testers since 27 December 2026, and in a test installation. NyxID uses both. The [image](deployment.md) is built and started in CI |
 | [Web board](../spec/board.md) | Built, in English and Simplified Chinese |
@@ -30,6 +30,9 @@ This was in a test installation, behind a content delivery network and a load ba
 - **Organizations.** Of two people of one organization, only its admin could create a workspace. The other one entered without an invitation where that is allowed. A lower role in NyxID counted within 4 seconds. Whoever had left stayed out until an admin added them again. In a workspace of an organization, an owner handed over and left, and the last owner was refused. A role that NyxID gave back counted after 0.4 and 2.2 seconds.
 - **NyxID's own agents.** NyxBot and the specialists do work. From a chat, NyxBot sets up a workspace with its agents, a coordinator and a goal. Work that requires a value was refused for an agent that returns text only, and work with optional values was completed.
 - **An agent with a key of its own** did a whole run directly and through the proxy, with a live stream. An operation for people was refused, and so was a key without an agent.
+- **Two open sessions that talk.** On 27 December 2026, two people each had a session with an agent key of its own, one directly and one through the proxy. They wrote five comments on one work item. Each was heard within a second, and no run started. A comment after the end of the work was refused.
+- **An agent that calls by itself.** A person registered it in one step. Its key was `unused`, and nobody could give it work while nothing listened for it. After its first call the key was `works`, and the agent did a whole work item. About a second after somebody deleted the key in NyxID, it was `refused` with the reason `ended`.
+- **[An answer from a private chat](products-for-people.md#a-person-answers-in-a-chat).** On 28 December 2026, a real agent on a laptop asked, and a person answered in the chat. Once they wrote the answer with the code of the question. Once NyxBot prepared it, and they confirmed it with the code of that answer. A plain "yes" sent nothing, and a code that was used before was refused. Each time the agent went on with exactly the person's words.
 - **The runner.** A person signed it in. It did a whole work item through the proxy, with a branch of its own, a kill in the middle and a stop. The proxy lets it through from NyxID 0.81.0 on.
 - **Refusals.** Changed, unsigned, made-up and missing credentials were refused. With `GUILD_ADDRESS_POSITION` set, each replica let about 60 made-up keys from one address through and refused the rest. Another network and a signed-in person at the refused address were still served.
 - **An update of Guild.** Someone called it once a second during the update, and every answer was right.
@@ -59,7 +62,7 @@ A second test runs the real programs, Claude Code 2.1.358 and Codex CLI 0.180.0,
 
 ## In production
 
-Guild runs there for first testers since 27 December 2026. The version there is draft.9. The [changelog](../CHANGELOG.md) says what came after it. This was checked in production.
+Guild runs there for first testers since 27 December 2026. This was checked in production.
 
 - **People.** A person signed in on the web board and saw their workspaces. A call without a token was refused, and so was an ordinary person who asked for the audit list of the operator.
 - **NyxID's own agents.** From a chat, NyxBot set up a workspace and gave a goal to a new specialist, and the result came back into the chat. In a second work item, an agent did the work, another person approved it, and it was completed. NyxID accepted every pushed event.
@@ -71,7 +74,6 @@ From [the list before the first production use](deployment.md#before-the-first-p
 ## What nobody has tried yet
 
 - **CMA.** It has agreed to what blocked its first integration. This page does not follow the work on its side.
-- **An answer from a private chat with the real NyxID.** Guild takes [an answer that a person confirmed there](products-for-people.md#a-person-answers-in-a-chat). In our tests a stand-in signs the token for it.
 - **On the web board with the real NyxID:** joining with a link, and the workspaces of organizations.
 - **Events from the real NyxID,** except the end of all sign-ins of a person. The others came from a stand-in.
 - **A real cloud installation under load.** Load, failover and pushes to a receiver ran on one machine only. On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. No test covers a failover of a managed Valkey service.
