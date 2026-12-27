@@ -180,7 +180,7 @@ impl Mongo {
 	/// This one locks documents, so it runs to its end even when nobody waits for it any more.
 	pub async fn begin_holding(&self, held: &[Key]) -> Result<MongoTx, Fault> {
 		let (store, held) = (self.clone(), held.to_vec());
-		let begun = tokio::spawn(async move {
+		own_task(async move {
 			let mut tx = store.begin().await?;
 			let hold = |(name, key): &Key| -> WriteModel {
 				let hold = UpdateOneModel::builder().namespace(tx.table(name).namespace());
@@ -189,8 +189,22 @@ impl Mongo {
 			let writes: Vec<_> = held.iter().map(hold).collect();
 			tx.client.bulk_write(writes).session(&mut tx.session).await.map_err(fault)?;
 			Ok(tx)
-		});
-		begun.await.map_err(Fault::internal)?
+		})
+		.await
+	}
+}
+
+/// Runs this to its end also when nobody waits for it any more. Only the end of the process cuts it off. Then nobody
+/// knows what the database did, as when it does not answer.
+///
+/// The task starts at once, so whoever waits for it keeps no room for the work itself.
+fn own_task<T: Send + 'static>(
+	work: impl Future<Output = Result<T, Fault>> + Send + 'static,
+) -> impl Future<Output = Result<T, Fault>> {
+	let task = tokio::spawn(work);
+	async {
+		task.await
+			.unwrap_or_else(|error| Err(if error.is_cancelled() { Fault::Unreachable } else { Fault::internal(error) }))
 	}
 }
 
@@ -305,7 +319,7 @@ impl MongoTx {
 	/// The driver does not give up a transaction that is dropped once its commit has begun, even if the
 	/// commit was never sent. So this runs to its end also when nobody waits for it any more.
 	pub(super) async fn commit(self, written: Tables) -> Result<(), Fault> {
-		tokio::spawn(self.send(written)).await.map_err(Fault::internal)?
+		own_task(self.send(written)).await
 	}
 
 	async fn send(mut self, written: Tables) -> Result<(), Fault> {
@@ -445,5 +459,29 @@ fn kind(error: &Error) -> String {
 		ErrorKind::Io(error) => with("network", &error.kind()),
 		ErrorKind::InvalidTlsConfig { .. } => "the TLS settings are not valid".into(),
 		_ => "an unexpected error".into(),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::future::pending;
+
+	use tokio::runtime::Runtime;
+
+	use super::*;
+
+	/// A replica that ends can cut off a commit. Its log must not call that a fault of Guild.
+	#[test]
+	fn work_that_the_end_of_the_process_cuts_off_is_no_fault() {
+		let (ends, stays) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+		let work = {
+			let _here = ends.enter();
+			own_task(pending::<Result<(), Fault>>())
+		};
+		ends.shutdown_background();
+		assert!(matches!(stays.block_on(work), Err(Fault::Unreachable)));
+
+		let broken = async { own_task(async { panic!("a mistake in the code") as Result<(), Fault> }).await };
+		assert!(matches!(stays.block_on(broken), Err(Fault::Internal(_))));
 	}
 }
