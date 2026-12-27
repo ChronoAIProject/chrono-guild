@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use guild_contract::{
-	ask::StopReason,
+	ask::{PassReason, StopReason},
 	common::*,
 	error::ErrorCode,
 	event::*,
@@ -217,7 +217,7 @@ impl Cx<'_> {
 			let item = self.item(&run.run.work_item_id).await?;
 			self.interrupt(item, why).await?;
 		}
-		self.pass_on_asks_to(ids).await
+		self.pass_on_asks_to(ids, PassReason::AgentStopped).await
 	}
 
 	/// The agent as it is since the workspace went to a new owner. That step writes to no agent of the workspace
@@ -379,7 +379,7 @@ impl Cx<'_> {
 		if self.workspace().workspace.escalation_contact == person.id {
 			self.change_workspace().workspace.escalation_contact = successor;
 			workspace_changed(self, &["escalation_contact"]).await?;
-			self.pass_on_asks_to(vec![person.id.to_string()]).await?;
+			self.pass_on_asks_to(vec![person.id.to_string()], PassReason::Gone).await?;
 		}
 		let agents: Vec<AgentDoc> = self.tx.find(Query::default().is("owner", person.id.as_str())).await?;
 		let ids = agents.into_iter().map(|doc| doc.agent.id.to_string()).collect();

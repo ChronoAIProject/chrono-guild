@@ -200,9 +200,11 @@ async fn a_question_ends_with_whoever_can_answer_or_asked() -> Outcome {
 		guild.edit_due(("asks", "i.late"), &key, past, change).await?;
 	}
 	let over = async || Ok(Some(state(&office, &late.id).await?).filter(|ask| ask.to == alice));
-	assert_eq!(until("it goes to a person", 30, over).await?.escalated_from, Some(agent(&office, 1)));
+	let moved = until("it goes to a person", 30, over).await?;
+	assert_eq!((moved.escalated_from, moved.pass_reason), (Some(agent(&office, 1)), Some(PassReason::NoAnswerInTime)));
 	let over = async || Ok(Some(state(&office, &own.id).await?).filter(|ask| ask.state != AskState::Open));
-	assert_eq!(until("it ends", 30, over).await?.state, AskState::Canceled);
+	let ended = until("it ends", 30, over).await?;
+	assert_eq!((ended.state, ended.pass_reason), (AskState::Canceled, Some(PassReason::NoAnswerInTime)));
 	let entries = office.person.list_inbox(&InboxQuery::default()).await?.items;
 	assert!(entries.iter().any(|entry| entry.ask_id == Some(late.id.clone()) && entry.work_item_id.is_none()));
 	answer(&office, &office.person, &late).await?;
@@ -211,6 +213,7 @@ async fn a_question_ends_with_whoever_can_answer_or_asked() -> Outcome {
 	share(&office, 1, AgentAccess::Owner).await?;
 	let asked = ask(&office, &bobs).await?;
 	assert_eq!((&asked.to, &asked.escalated_from), (&alice, &Some(agent(&office, 1))));
+	assert_eq!(asked.pass_reason, Some(PassReason::NoAccess));
 	answer(&office, &office.person, &asked).await?;
 	share(&office, 1, AgentAccess::Workspace).await?;
 
@@ -222,14 +225,15 @@ async fn a_question_ends_with_whoever_can_answer_or_asked() -> Outcome {
 	switch(false).await?;
 	assert_eq!(code(ask(&office, &office.person).await), Some(ErrorCode::InvalidState));
 	let asked = ask(&office, &bobs).await?;
-	assert_eq!(asked.to, alice);
+	assert_eq!((&asked.to, asked.pass_reason), (&alice, Some(PassReason::AgentStopped)));
 	answer(&office, &office.person, &asked).await?;
 	switch(true).await?;
 
 	// Without a coordinator the open ones go to a person too.
 	let asked = ask(&office, &bobs).await?;
 	appoint(&office, None).await?;
-	assert_eq!(state(&office, &asked.id).await?.to, alice);
+	let moved = state(&office, &asked.id).await?;
+	assert_eq!((moved.to, moved.pass_reason), (alice, Some(PassReason::NotCoordinator)));
 	office.person.remove_member(id, &bob.subject).await?;
 	assert_eq!(state(&office, &asked.id).await?.state, AskState::Canceled, "whoever asked is gone");
 

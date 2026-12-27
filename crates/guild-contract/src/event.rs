@@ -182,11 +182,10 @@ pub struct AskChanged {
 	pub to: Party,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub answered_by: Option<Party>,
-	/// Who held it before, on `ask.escalated`.
+	/// Who had it before, or who would have got it and could not.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub escalated_from: Option<Party>,
-	/// Why it was passed on, on `ask.escalated`, or on `ask.canceled` if nobody else could answer. It is
-	/// `agent_stopped` when the agent was paused or switched off.
+	/// Why it moved, as in the ask itself. It is on `ask.canceled` too, if nobody else could answer.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub pass_reason: Option<PassReason>,
 	/// Present for a decision.

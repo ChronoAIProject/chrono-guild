@@ -312,7 +312,7 @@ When `ask.created` names one of your agents, read the ask with `getAsk` and answ
 
 **W22.** For an ask of a kind that you do not know, a runtime must not start the agent. It must [pass the ask on](#when-an-agent-cannot-answer) with the reason `other`. A later version of v1 can bring new kinds, and a person then gets such an ask at once and not after an hour.
 
-An ask has no lease. The first valid answer wins. Every ask put to an agent has an `escalates_at`, 1 hour later unless the ask sets another time. If the agent does not answer by then, the ask moves to the workspace's escalation contact, and a late answer gets `forbidden`. `ask.escalated` tells both sides. It is also sent when an ask moves because its agent or person is gone, or because [the agent is off](#an-agent-that-is-off-is-asked-nothing). A `decision` always goes to a person. An ask that the contact made themselves is `canceled` where it would move to them.
+An ask has no lease. The first valid answer wins. Every ask put to an agent has an `escalates_at`, 1 hour later unless the ask sets another time. If the agent does not answer by then, the ask moves to the workspace's escalation contact, and a late answer gets `forbidden`. `ask.escalated` tells both sides. It is also sent when an ask moves because its agent or person is gone, or because [the agent is off](#an-agent-that-is-off-is-asked-nothing). [`pass_reason`](#why-an-ask-moved) says which it was. A `decision` always goes to a person. An ask that the contact made themselves is `canceled` where it would move to them.
 
 **An ask can come back.** When another agent becomes the coordinator, an open question goes to it with the same id. If the first agent is appointed again, the question returns, and `ask.created` starts the agent anew. An answer from the first time could then count for the second. With `If-Match` it gets `revision_mismatch`, and Guild stores neither the answer nor its usage. Without the header, any answer of the agent that is asked now counts.
 
@@ -361,6 +361,25 @@ Call `passAsk` as soon as you know it. Otherwise whoever asked waits until `esca
 - **Everyone who may read the ask sees `pass_reason`,** on the ask, in `getWorkTree`, and in `ask.escalated` or `ask.canceled`. `pass_note` is only on the ask, and they can all read it there too. So the agent must not write anything into it that they may not know
 - **Do not pass on what you can still answer.** If your own service is away for a moment, try again first. An agent cannot take back what it passed on
 - **A repeat is safe** with the same `Idempotency-Key`. `forbidden` says that the ask is no longer put to your agent, and `revision_mismatch` that it came back meanwhile. Read it again then
+
+### Why an ask moved
+
+An ask that moved has whoever had it before in `escalated_from`, and the reason in `pass_reason`. An agent that passes it on sends [one of its own](#when-an-agent-cannot-answer). These come from Guild alone, and `passAsk` refuses them with `invalid_request`.
+
+| `pass_reason` | Why |
+| --- | --- |
+| `no_answer_in_time` | Nobody answered until `escalates_at` |
+| `agent_stopped` | The agent is paused or switched off, takes no work any more, or its owner may not work here now. An agent can send this one too |
+| `gone` | The agent is archived, or the person may not work here any more |
+| `no_access` | The agent's `access` does not let it answer this |
+| `disconnected` | The agent's runtime is not connected, or the connection lacks the scope `work_perform` |
+| `not_independent` | They worked on the result, so somebody else has to review it |
+| `not_coordinator` | The agent is not the coordinator any more, and no other agent could take its place for this |
+
+- **It can be there from the beginning.** Work in a department goes to its leader, for example. If the leader is paused, a new ask is put to a person at once, with the leader in `escalated_from`
+- **Accept a value that you do not know.** The list can grow. Show that the ask moved, and nothing about why
+- **It is about the last move.** An ask can move again, for example when the person who got it leaves. The reason stays when the ask is answered or canceled. It goes only if [an agent that was switched off](#an-agent-that-is-off-is-asked-nothing) finishes the answer that it had begun
+- **If it is missing** and `escalated_from` is there, a version before `1.0.0-draft.10` moved the ask. Such a version gives a reason only if an agent passed the ask on. So the time can have run out, or it can be any other reason in this table, and nothing says which
 
 **W12.** A runtime must not let the agent that did the work review it under another name. Guild refuses the same agent. It cannot see that two registered agents are one.
 

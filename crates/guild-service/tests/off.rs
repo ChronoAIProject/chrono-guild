@@ -318,6 +318,7 @@ async fn a_new_review_goes_to_a_person_while_the_reviewer_is_off() -> Outcome {
 		for item in handed_in {
 			let ask = place.open_asks(&item).await?.remove(0);
 			assert_eq!((&ask.to, &ask.escalated_from), (&place.contact, &Some(place.agent(1))), "{how:?}");
+			assert_eq!(ask.pass_reason, Some(PassReason::AgentStopped), "{how:?}");
 			place.bob.answer_ask(id, &ask.id, &verdict(), &random()).await?;
 			let done = place.office.person.get_work_item(id, item.id.as_str()).await?;
 			assert_eq!(done.status, Status::Completed);

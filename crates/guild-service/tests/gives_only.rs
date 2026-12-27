@@ -241,6 +241,7 @@ async fn a_person_decides_where_it_leads() -> Outcome {
 	register(&office, 1, Some(false)).await?;
 	let choice = asked().await?;
 	assert_eq!((choice.to, choice.escalated_from), (contact, Some(party(&office, 1))));
+	assert_eq!(choice.pass_reason, Some(PassReason::AgentStopped));
 	assert_eq!(alice.get_department(id, &led.id).await?.leader, led.leader);
 	register(&office, 1, None).await?;
 	assert_eq!(asked().await?.to, party(&office, 1));

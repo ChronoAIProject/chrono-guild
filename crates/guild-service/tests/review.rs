@@ -205,6 +205,7 @@ async fn a_review_that_nobody_can_do_goes_to_a_person() -> Outcome {
 	archive(1).await?;
 	let ask = asked(&office, &item).await?;
 	assert_eq!((review_of(&ask), &ask.to, &ask.escalated_from), (Some(1), &alice_id, &Some(agent(&office, 1))));
+	assert_eq!(ask.pass_reason, Some(PassReason::Gone));
 	alice.answer_ask(id, &ask.id, &verdict(Verdict::Approve, ""), &random()).await?;
 	assert_eq!(read(&office, &item).await?.status, Status::Completed);
 
@@ -216,10 +217,16 @@ async fn a_review_that_nobody_can_do_goes_to_a_person() -> Outcome {
 	assert_eq!(read(&office, &mine).await?.status, Status::Completed);
 
 	// The reviewer was gone before the review began.
-	let (_, held) = hold(&office, 0, &later).await?;
-	hand_in(&office, 0, &held).await?;
-	let ask = asked(&office, &later).await?;
-	assert_eq!((review_of(&ask), &ask.to), (Some(1), &alice_id));
+	let bob = Party::Member(alice.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?.id);
+	let last = create(&office, alice, |task| task.review = by(&bob)).await?;
+	alice.remove_member(id, "bob").await?;
+	for (item, reviewer) in [(later, agent(&office, 1)), (last, bob)] {
+		let (_, held) = hold(&office, 0, &item).await?;
+		hand_in(&office, 0, &held).await?;
+		let ask = asked(&office, &item).await?;
+		assert_eq!((review_of(&ask), &ask.to, &ask.escalated_from), (Some(1), &alice_id, &Some(reviewer)));
+		assert_eq!(ask.pass_reason, Some(PassReason::Gone));
+	}
 	guild.clean().await
 }
 

@@ -89,6 +89,7 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | `reason` in `switched_off` | Show that it is switched off. Offer to switch it on, and show the refusal if one comes |
 | `delivery_state` of a connection | Not `healthy`. Show it |
 | `reason` of an inbox entry | Show the entry with what it names, such as the work item |
+| `pass_reason` of an ask | Show that the ask moved, and nothing about why |
 | Kind of participant | Show that something else takes part in the conversation, and offer no way to remove it |
 | Kind of leader | Show that the department has a leader of another kind. Never treat it as a department without one |
 | Type of an expected value | Show its name and description. Pass on what the agent gives |

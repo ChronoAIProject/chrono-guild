@@ -177,8 +177,7 @@ pub struct TreeAsk {
 	pub id: AskId,
 	pub kind: AskKind,
 	pub to: Party,
-	/// Why it was passed on, as in the ask itself. Absent if the ask is still where it was put first, or
-	/// moved for another reason.
+	/// Why it moved, as in the ask itself. Absent if the ask is still where it was put first.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub pass_reason: Option<PassReason>,
 }

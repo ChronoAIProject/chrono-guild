@@ -863,6 +863,11 @@ impl Guild {
 
 	/// Call this at the end of a test. A failed test leaves its database for a look.
 	pub async fn clean(self) -> Outcome {
+		for doc in self.all("asks").await? {
+			let ask = &doc["ask"];
+			let moved = !ask["escalated_from"].is_null();
+			assert!(!moved || !ask["pass_reason"].is_null(), "it moved and does not say why: {ask}");
+		}
 		Ok(self.data().await?.drop().await?)
 	}
 }

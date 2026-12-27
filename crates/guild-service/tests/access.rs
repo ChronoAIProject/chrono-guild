@@ -214,6 +214,7 @@ async fn narrower_access_takes_away_what_it_no_longer_allows() -> Outcome {
 	assert_eq!(alice.get_ask(id, &from_her.id).await?.to, to_agent);
 	let passed = alice.get_ask(id, &from_him.id).await?;
 	assert_eq!((passed.escalated_from, passed.state), (Some(to_agent), AskState::Open));
+	assert_eq!(passed.pass_reason, Some(PassReason::NoAccess));
 
 	// The runtime hears why it must stop.
 	let query = EventQuery { limit: Some(200), ..Default::default() };

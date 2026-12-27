@@ -27,6 +27,11 @@ impl Router {
 	}
 }
 
+/// Whether the agent takes work and asks, as far as it says itself.
+pub fn is_up(agent: &Agent) -> bool {
+	agent.enabled && agent.state == AgentState::Active && agent.takes_work
+}
+
 impl Cx<'_> {
 	pub async fn leader_of(&mut self, item: &WorkItem) -> Result<Option<AgentId>, Fault> {
 		match &item.department_id {
@@ -40,22 +45,36 @@ impl Cx<'_> {
 		Ok(self.leader_of(item).await? == Some(id))
 	}
 
-	/// Whether an ask can go to this leader. Its agent must be at work, and `access` must allow to start it.
+	/// Whether an ask can go to this leader.
 	pub async fn can_lead(&mut self, doc: &ItemDoc, id: &AgentId) -> Result<bool, Fault> {
+		Ok(self.why_not_lead(doc, id).await?.is_none())
+	}
+
+	/// Why no ask can go to this leader. Its agent must be at work, and `access` must allow to start it.
+	pub async fn why_not_lead(&mut self, doc: &ItemDoc, id: &AgentId) -> Result<Option<PassReason>, Fault> {
 		let agent = self.agent(id).await?.agent;
-		Ok(self.is_there(&agent).await? && self.may_do(&agent, doc).await?)
+		match self.why_away(&agent).await? {
+			None if !self.may_do(&agent, doc).await? => Ok(Some(PassReason::NoAccess)),
+			away => Ok(away),
+		}
 	}
 
 	/// Whether the agent can do something now, by what Guild stores. A claim also settles other work with this, and
 	/// must not ask NyxID for it.
 	pub async fn is_on(&mut self, agent: &Agent) -> Result<bool, Fault> {
-		let on = agent.enabled && agent.state == AgentState::Active && agent.takes_work;
-		Ok(on && self.has_runtime(agent).await? && self.idle(&[agent]).await?.is_empty())
+		Ok(is_up(agent) && self.has_runtime(agent).await? && self.idle(&[agent]).await?.is_empty())
 	}
 
-	/// Whether Guild can choose this agent to lead, review or answer now.
-	pub async fn is_there(&mut self, agent: &Agent) -> Result<bool, Fault> {
-		Ok(self.is_on(agent).await? && self.owner_works(agent).await?)
+	/// Why Guild cannot choose this agent to lead or to answer now. None if it can, whoever the ask is for.
+	pub async fn why_away(&mut self, agent: &Agent) -> Result<Option<PassReason>, Fault> {
+		if agent.state == AgentState::Archived {
+			return Ok(Some(PassReason::Gone));
+		}
+		if is_up(agent) && !self.has_runtime(agent).await? {
+			return Ok(Some(PassReason::Disconnected));
+		}
+		let there = self.is_on(agent).await? && self.owner_works(agent).await?;
+		Ok((!there).then_some(PassReason::AgentStopped))
 	}
 
 	/// Asks who should do the work. Settling calls this when nothing else holds it.
@@ -71,16 +90,16 @@ impl Cx<'_> {
 			Router::Department(id) => self.department(&id).await?.leader().cloned(),
 			Router::Coordinator(id) => Some(id),
 		};
-		let able = match &leader {
-			Some(id) => self.can_lead(doc, id).await?,
-			None => false,
+		let why = match &leader {
+			Some(id) => self.why_not_lead(doc, id).await?,
+			None => None,
 		};
-		let (to, escalated_from) = match leader.map(Party::Agent) {
-			Some(leader) if able => (leader, None),
-			leader => (Party::Member(self.workspace().workspace.escalation_contact.clone()), leader),
+		let (to, instead_of) = match leader.map(Party::Agent) {
+			Some(leader) if why.is_none() => (leader, None),
+			leader => (Party::Member(self.workspace().workspace.escalation_contact.clone()), leader.zip(why)),
 		};
 		let Back { declined_reason, unclaimed } = doc.back.clone().unwrap_or_default();
-		let ask = self.put_ask(doc, to, AskBody::Routing { declined_reason, unclaimed }, escalated_from).await?;
+		let ask = self.put_ask(doc, to, AskBody::Routing { declined_reason, unclaimed }, instead_of).await?;
 		doc.route_ask = Some(ask.id);
 		self.tx.put(doc).await
 	}
@@ -183,7 +202,7 @@ impl Cx<'_> {
 				_ => continue,
 			}
 			if !another {
-				self.escalate(ask, None).await?;
+				self.escalate(ask, PassReason::NotCoordinator, None).await?;
 			} else if matches!(ask.ask.body, AskBody::Review { .. }) {
 				self.replace_reviewer(&mut doc).await?;
 			} else {

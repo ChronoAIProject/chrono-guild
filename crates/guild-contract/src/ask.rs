@@ -200,14 +200,15 @@ pub enum AskState {
 	Unknown,
 }
 
-/// Why an agent passes an ask on and does not answer it.
+/// Why an ask moved to somebody else. An agent sends one of the first eight with `passAsk`. Guild says the others
+/// itself, and refuses them there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PassReason {
 	/// There is no credit to run the agent.
 	NoCredit,
 	/// Someone paused or stopped the agent, or switched it off. Guild says it too when it passes an ask on for that
-	/// reason, or because the agent takes no work any more.
+	/// reason, or because the agent takes no work any more, or because its owner may not work here now.
 	AgentStopped,
 	/// The agent has no model that it can use.
 	NoModel,
@@ -221,10 +222,38 @@ pub enum PassReason {
 	CannotJudge,
 	/// Anything else.
 	Other,
+	/// Nobody answered until `escalates_at`.
+	NoAnswerInTime,
+	/// The agent is archived, or the person may not work here any more.
+	Gone,
+	/// The agent's `access` does not let it answer this.
+	NoAccess,
+	/// The agent's runtime is not connected, or the connection lacks the scope `work_perform`.
+	Disconnected,
+	/// The agent or the person worked on the result, so somebody else has to review it.
+	NotIndependent,
+	/// The agent is not the coordinator any more, and no other agent could take its place for this.
+	NotCoordinator,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]
 	#[schemars(skip)]
 	Unknown,
+}
+
+impl PassReason {
+	/// Whether an agent can send it. Guild says the others itself.
+	pub fn is_of_agent(self) -> bool {
+		!matches!(
+			self,
+			Self::NoAnswerInTime
+				| Self::Gone
+				| Self::NoAccess
+				| Self::Disconnected
+				| Self::NotIndependent
+				| Self::NotCoordinator
+				| Self::Unknown
+		)
+	}
 }
 
 /// Something put to one agent or person that needs one answer. The first valid answer wins.
@@ -246,12 +275,12 @@ pub struct Ask {
 	/// When an unanswered ask moves to the escalation contact. Absent when a person holds it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub escalates_at: Option<Timestamp>,
-	/// Who held it before it escalated.
+	/// Who had it before, or who would have got it and could not. `pass_reason` says why.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub escalated_from: Option<Party>,
-	/// Why an agent passed it on, or `agent_stopped` if Guild did because the agent was paused or switched off, or takes
-	/// no work any more. That agent is in `escalated_from`, or in `to` if nobody else could answer and the ask was canceled. Absent when the
-	/// ask moved or ended for another reason.
+	/// Why it moved, or why it could not go to whom it was for. They are in `escalated_from`, or in `to` if nobody else
+	/// could answer and the ask was canceled. Absent if it did not move, or if a version before `1.0.0-draft.10` moved
+	/// it without an agent.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub pass_reason: Option<PassReason>,
 	/// What stopped that agent, in its own words. Treat it as untrusted, like every text of an agent. Absent if it

@@ -36,10 +36,11 @@ impl Cx<'_> {
 		doc: &mut ItemDoc,
 		to: Party,
 		body: AskBody,
-		escalated_from: Option<Party>,
+		instead_of: Option<(Party, PassReason)>,
 	) -> Result<Ask, Fault> {
 		doc.involved.insert(party_id(&to).to_owned());
 		let starts_agent = matches!(to, Party::Agent(_));
+		let (escalated_from, pass_reason) = instead_of.unzip();
 		let ask = Ask {
 			id: self.id(),
 			revision: Revision(1),
@@ -52,7 +53,7 @@ impl Cx<'_> {
 			answered_by: None,
 			escalates_at: starts_agent.then(|| self.after(DEFAULT_ESCALATION_SECONDS.into())),
 			escalated_from,
-			pass_reason: None,
+			pass_reason,
 			pass_note: None,
 			spend_reporter: None,
 			extensions: Extensions::default(),
@@ -88,10 +89,9 @@ impl Cx<'_> {
 	}
 
 	/// Puts the ask to the person whom the workspace names for that. If they asked it themselves, nobody is left who
-	/// could tell them, and it is canceled. `passed` is what an agent says that passes it on.
-	pub async fn escalate(&mut self, mut ask: AskDoc, passed: Option<PassAsk>) -> Result<(), Fault> {
-		ask.ask.pass_reason = passed.as_ref().map(|passed| passed.reason);
-		ask.ask.pass_note = passed.and_then(|passed| passed.note);
+	/// could tell them, and it is canceled. `note` is what an agent says that passes it on.
+	pub async fn escalate(&mut self, mut ask: AskDoc, why: PassReason, note: Option<String>) -> Result<(), Fault> {
+		(ask.ask.pass_reason, ask.ask.pass_note) = (Some(why), note);
 		if matches!(ask.ask.body, AskBody::Review { .. }) && !self.contact_reviews(&mut ask).await? {
 			return Ok(());
 		}
@@ -121,15 +121,15 @@ impl Cx<'_> {
 	/// The agent or person is gone and cannot answer any more.
 	pub async fn pass_on_asks(&mut self, gone: &str) -> Result<(), Fault> {
 		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", gone)).await? {
-			self.escalate(ask, None).await?;
+			self.escalate(ask, PassReason::Gone, None).await?;
 		}
 		self.withdraw_questions(Some(gone)).await
 	}
 
-	/// These agents answer nobody for now. What they asked themselves goes on.
-	pub async fn pass_on_asks_to(&mut self, agents: Vec<String>) -> Result<(), Fault> {
-		for ask in self.tx.find::<AskDoc>(Query::default().one_of("open_to", agents)).await? {
-			self.escalate(ask, None).await?;
+	/// They answer nobody for now. What they asked themselves goes on.
+	pub async fn pass_on_asks_to(&mut self, them: Vec<String>, why: PassReason) -> Result<(), Fault> {
+		for ask in self.tx.find::<AskDoc>(Query::default().one_of("open_to", them)).await? {
+			self.escalate(ask, why, None).await?;
 		}
 		Ok(())
 	}
@@ -140,8 +140,7 @@ impl Cx<'_> {
 		for mut ask in self.tx.find::<AskDoc>(Query::default().is("open_to", agent.id.as_str())).await? {
 			let begun = Begun { agent: agent.id.clone(), revision: ask.ask.revision };
 			ask.begun = (!ask.untold && !waits_for_owner(agent)).then_some(begun);
-			let why = PassAsk { reason: PassReason::AgentStopped, note: None, usage: None };
-			self.escalate(ask, Some(why)).await?;
+			self.escalate(ask, PassReason::AgentStopped, None).await?;
 		}
 		Ok(())
 	}
@@ -150,7 +149,7 @@ impl Cx<'_> {
 	pub async fn pass_on_asks_without_access(&mut self, agent: &Agent) -> Result<(), Fault> {
 		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", agent.id.as_str())).await? {
 			if !self.may_answer(agent, &ask.ask).await? {
-				self.escalate(ask, None).await?;
+				self.escalate(ask, PassReason::NoAccess, None).await?;
 			}
 		}
 		Ok(())
@@ -186,7 +185,7 @@ impl Cx<'_> {
 				return self.tx.put(&ask).await;
 			}
 		}
-		self.escalate(ask, None).await
+		self.escalate(ask, PassReason::NoAnswerInTime, None).await
 	}
 
 	/// The ask in the path, if the caller can see it.
@@ -436,6 +435,9 @@ pub async fn pass_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: PassAsk = cx.body()?;
 	wanted.note.iter().try_for_each(|note| Clean::default().name("/note", note))?;
+	if !wanted.reason.is_of_agent() {
+		return Err(Fault::field("/reason", "is one that only Guild says itself"));
+	}
 	let mut ask = cx.asked(&who).await?;
 	if !matches!(who, Who::Agent(..)) {
 		return Err(forbidden("Only an agent can pass an ask on."));
@@ -450,7 +452,7 @@ pub async fn pass_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		None => cx.add_usage_for_all(&mut ask, wanted.usage).await?,
 	}
-	cx.escalate(ask, Some(wanted)).await?;
+	cx.escalate(ask, wanted.reason, wanted.note).await?;
 	Reply::json(200, &cx.ask(&id).await?.ask)
 }
 

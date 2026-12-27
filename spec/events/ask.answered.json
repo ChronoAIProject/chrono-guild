@@ -119,7 +119,7 @@
               "type": "null"
             }
           ],
-          "description": "Who held it before, on `ask.escalated`."
+          "description": "Who had it before, or who would have got it and could not."
         },
         "pass_reason": {
           "anyOf": [
@@ -130,7 +130,7 @@
               "type": "null"
             }
           ],
-          "description": "Why it was passed on, on `ask.escalated`, or on `ask.canceled` if nobody else could answer. It is\n`agent_stopped` when the agent was paused or switched off."
+          "description": "Why it moved, as in the ask itself. It is on `ask.canceled` too, if nobody else could answer."
         },
         "stop_reason": {
           "anyOf": [
@@ -347,7 +347,7 @@
         {
           "type": "string",
           "const": "agent_stopped",
-          "description": "Someone paused or stopped the agent, or switched it off. Guild says it too when it passes an ask on for that\nreason, or because the agent takes no work any more."
+          "description": "Someone paused or stopped the agent, or switched it off. Guild says it too when it passes an ask on for that\nreason, or because the agent takes no work any more, or because its owner may not work here now."
         },
         {
           "type": "string",
@@ -378,9 +378,39 @@
           "type": "string",
           "const": "other",
           "description": "Anything else."
+        },
+        {
+          "type": "string",
+          "const": "no_answer_in_time",
+          "description": "Nobody answered until `escalates_at`."
+        },
+        {
+          "type": "string",
+          "const": "gone",
+          "description": "The agent is archived, or the person may not work here any more."
+        },
+        {
+          "type": "string",
+          "const": "no_access",
+          "description": "The agent's `access` does not let it answer this."
+        },
+        {
+          "type": "string",
+          "const": "disconnected",
+          "description": "The agent's runtime is not connected, or the connection lacks the scope `work_perform`."
+        },
+        {
+          "type": "string",
+          "const": "not_independent",
+          "description": "The agent or the person worked on the result, so somebody else has to review it."
+        },
+        {
+          "type": "string",
+          "const": "not_coordinator",
+          "description": "The agent is not the coordinator any more, and no other agent could take its place for this."
         }
       ],
-      "description": "Why an agent passes an ask on and does not answer it. This list can grow in v1."
+      "description": "Why an ask moved to somebody else. An agent sends one of the first eight with `passAsk`. Guild says the others\nitself, and refuses them there. This list can grow in v1."
     },
     "StopReason": {
       "oneOf": [

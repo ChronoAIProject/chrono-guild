@@ -8,6 +8,7 @@ use crate::{
 	cx::{Cx, Who},
 	docs::*,
 	fault::{Fault, refuse},
+	leaders::is_up,
 	store::Query,
 	work::passes,
 };
@@ -97,53 +98,65 @@ impl Cx<'_> {
 
 	/// Whether this one can review the result now.
 	async fn may_review(&mut self, doc: &ItemDoc, party: &Party) -> Result<bool, Fault> {
-		let here = match party {
+		Ok(self.why_not_review(doc, party).await?.is_none())
+	}
+
+	/// Why this one cannot review the result now. An agent whose runtime is away can still come back in time.
+	async fn why_not_review(&mut self, doc: &ItemDoc, party: &Party) -> Result<Option<PassReason>, Fault> {
+		match party {
 			Party::Agent(id) => {
 				let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
-				match found.map(|doc| doc.agent).filter(|agent| agent.state == AgentState::Active) {
-					Some(agent) => agent.enabled && agent.takes_work && self.owner_works(&agent).await?,
-					None => false,
+				match found.map(|doc| doc.agent).filter(|agent| agent.state != AgentState::Archived) {
+					Some(agent) if is_up(&agent) && self.owner_works(&agent).await? => {}
+					Some(_) => return Ok(Some(PassReason::AgentStopped)),
+					None => return Ok(Some(PassReason::Gone)),
 				}
 			}
-			Party::Member(id) => self.member(id).await?.is_some_and(|m| m.active && m.role >= Role::Member),
-		};
-		Ok(here && !self.workers(doc).await?.0.contains(party_id(party)))
+			Party::Member(id) => {
+				if !self.member(id).await?.is_some_and(|m| m.active && m.role >= Role::Member) {
+					return Ok(Some(PassReason::Gone));
+				}
+			}
+		}
+		let worked = self.workers(doc).await?.0.contains(party_id(party));
+		Ok(worked.then_some(PassReason::NotIndependent))
 	}
 
 	/// The work item is `in_review`. Puts the result to its reviewer. For a leader who cannot, the
 	/// coordinator does it, and else the escalation contact.
 	pub async fn ask_reviewer(&mut self, doc: &mut ItemDoc, run_id: RunId) -> Result<(), Fault> {
-		let (reviewer, can) = match (doc.item.review.clone(), self.leader_of(&doc.item).await?) {
-			(ReviewPolicy::Reviewer { reviewer }, _) => (Some(reviewer), true),
+		let (reviewer, mut why) = match (doc.item.review.clone(), self.leader_of(&doc.item).await?) {
+			(ReviewPolicy::Reviewer { reviewer }, _) => (Some(reviewer), None),
 			(ReviewPolicy::Leader, Some(leader)) => {
-				let can = self.can_lead(doc, &leader).await?;
-				(Some(Party::Agent(leader)), can)
+				let why = self.why_not_lead(doc, &leader).await?;
+				(Some(Party::Agent(leader)), why)
 			}
-			(ReviewPolicy::Leader, None) => (None, false),
+			(ReviewPolicy::Leader, None) => (None, None),
 			_ => return Err(Fault::Internal("the work item has no reviewer".into())),
 		};
+		if let (Some(first), None) = (&reviewer, why) {
+			why = self.why_not_review(doc, first).await?;
+		}
 		let contact = Party::Member(self.workspace().workspace.escalation_contact.clone());
 		let coordinator = self.workspace().workspace.coordinator.clone();
 		let coordinator = coordinator.filter(|_| doc.item.review == ReviewPolicy::Leader);
-		let (to, escalated_from) = if let Some(first) = reviewer.clone().filter(|_| can)
-			&& self.may_review(doc, &first).await?
-		{
-			(first, None)
+		let (to, instead_of) = if let (Some(first), None) = (&reviewer, why) {
+			(first.clone(), None)
 		} else if let Some(coordinator) = coordinator
 			&& let party = Party::Agent(coordinator.clone())
 			&& reviewer.as_ref() != Some(&party)
 			&& self.can_lead(doc, &coordinator).await?
 			&& self.may_review(doc, &party).await?
 		{
-			(party, reviewer)
+			(party, reviewer.zip(why))
 		} else if self.may_review(doc, &contact).await? {
-			(contact, reviewer)
+			(contact, reviewer.zip(why))
 		} else {
 			return self.stop(doc, Cause::NoReviewer, StopReason::NoReviewer, None).await;
 		};
 		let body = AskBody::Review { run_id, round: doc.item.revisions_requested + 1 };
 		// It counts and is not refused, so that finished work never waits for the period.
-		self.put_ask(doc, to, body, escalated_from).await?;
+		self.put_ask(doc, to, body, instead_of).await?;
 		self.tx.put(doc).await
 	}
 

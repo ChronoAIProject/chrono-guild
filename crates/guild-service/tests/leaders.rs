@@ -240,6 +240,7 @@ async fn someone_can_always_answer() -> Outcome {
 	let second = work_for(&office, &research).await?;
 	let ask = asked(&office, &second).await?;
 	assert_eq!((&ask.to, &ask.escalated_from), (&contact(&office), &Some(agent(&office, 0))));
+	assert_eq!(ask.pass_reason, Some(PassReason::AgentStopped));
 	name(&office, &office.person, &ask, agent(&office, 2)).await?;
 	take(&office, 2, &second).await?;
 
@@ -256,6 +257,23 @@ async fn someone_can_always_answer() -> Outcome {
 	change(&office, &research, UpdateDepartment { routing: Some(Routing::Open), ..Default::default() }).await?;
 	assert!(asked(&office, &first).await.is_err());
 	take(&office, 2, &first).await?;
+
+	// The leader is there, and is not for everyone.
+	change(&office, &research, UpdateDepartment { routing: Some(Routing::Leader), ..Default::default() }).await?;
+	let id = &office.workspace.id;
+	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	let task = CreateWorkItem { assignee: Some(Assignee::Department(research.id.clone())), ..office.task(0) };
+	let his = client(&guild.url, "dev-person-bob").create_work_item(id, &task, &random()).await?;
+	let ask = asked(&office, &his).await?;
+	assert_eq!((&ask.to, &ask.escalated_from), (&contact(&office), &Some(agent(&office, 1))));
+	assert_eq!(ask.pass_reason, Some(PassReason::NoAccess));
+
+	// The connection of the leader's runtime does not let its agents work.
+	let no_work = PutConnection::new(vec![Scope::AgentsManage]);
+	office.person.put_connection(id, &office.runtime_id, &no_work).await?;
+	let ask = asked(&office, &work_for(&office, &research).await?).await?;
+	assert_eq!((&ask.to, &ask.escalated_from), (&contact(&office), &Some(agent(&office, 1))));
+	assert_eq!(ask.pass_reason, Some(PassReason::Disconnected));
 	guild.clean().await
 }
 
@@ -433,6 +451,7 @@ async fn the_leader_reviews_unless_they_did_the_work() -> Outcome {
 	submit(&office, 0, &take(&office, 0, &own).await?).await?;
 	let ask = asked(&office, &own).await?;
 	assert_eq!((&ask.to, &ask.escalated_from), (&contact(&office), &Some(agent(&office, 0))));
+	assert_eq!(ask.pass_reason, Some(PassReason::NotIndependent));
 
 	// A new leader reviews what still waits.
 	let waits = create(&office, reviewed).await?;

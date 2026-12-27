@@ -273,6 +273,7 @@ async fn only_the_present_coordinator_reads_everything() -> Outcome {
 	assert_eq!(office.person.get_workspace(id).await?.coordinator, None);
 	let ask = asked(&office, &waiting).await?.ok_or("nobody is asked")?;
 	assert_eq!((&ask.to, &ask.escalated_from), (&contact(&office), &Some(agent(&office, 1))));
+	assert_eq!(ask.pass_reason, Some(PassReason::Gone));
 	name(&office, &office.person, &ask, to_agent(&office, 2)).await?;
 	let held = take(&office, 3, &blocker).await?;
 	submit(&office, 3, &held).await?;
@@ -289,7 +290,9 @@ async fn a_coordinator_that_goes_leaves_its_asks_to_a_person() -> Outcome {
 	let item = create(&office, |_| ()).await?;
 	assert_eq!(asked(&office, &item).await?.ok_or("nobody was asked")?.to, agent(&office, 0));
 	assert_eq!(appoint(&office, None).await?.coordinator, None);
-	assert_eq!(asked(&office, &item).await?.ok_or("nobody is asked")?.to, contact(&office));
+	let ask = asked(&office, &item).await?.ok_or("nobody is asked")?;
+	assert_eq!((&ask.to, &ask.escalated_from), (&contact(&office), &Some(agent(&office, 0))));
+	assert_eq!(ask.pass_reason, Some(PassReason::NotCoordinator));
 
 	// Someone is asked, so the originator need not hear that nobody is. Of the other work they hear.
 	let id = &office.workspace.id;

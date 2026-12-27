@@ -217,7 +217,8 @@ async fn what_the_agents_of_the_workspace_do_ends_with_its_owner() -> Outcome {
 	assert_eq!(bob.get_work_item(id, second.id.as_str()).await?.holds, [Hold::Capacity]);
 	assert!(worker.claim_work_item(id, &second.id, &claim(None), &random()).await.is_err());
 	let his = setup.member("bob", "bob").await?.id;
-	assert_eq!(dan.get_ask(id, &question.id).await?.to, Party::Member(his));
+	let moved = dan.get_ask(id, &question.id).await?;
+	assert_eq!((moved.to, moved.pass_reason), (Party::Member(his), Some(PassReason::AgentStopped)));
 	// The last costs arrive after that. They are still hers.
 	assert_eq!(code(report(&run, "bob", 40).await), Some(ErrorCode::NotFound));
 	assert_eq!(report(&run, "alice", 50).await?.spend_micros, 50);
@@ -286,6 +287,7 @@ async fn what_comes_after_the_change_waits_for_the_new_owner_too() -> Outcome {
 	assert_eq!(asks.len(), 1, "{asks:?}");
 	for ask in asks {
 		assert_eq!((&ask.to, &ask.escalated_from), (&contact, &Some(Party::Agent(house.id.clone()))), "{ask:?}");
+		assert_eq!(ask.pass_reason, Some(PassReason::AgentStopped));
 		assert_eq!((ask.state, ask.escalates_at), (AskState::Open, None));
 	}
 	let events = bob.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
@@ -550,7 +552,7 @@ async fn a_contact_who_gets_a_lower_role_is_replaced() -> Outcome {
 	assert_eq!(contact().await?, of("cara"), "she did it, and can answer");
 	let moved = dan.get_ask(id, &asked.id).await?;
 	assert_eq!((&moved.to, moved.state), (&Party::Member(of("cara")), AskState::Open));
-	assert_eq!(moved.escalated_from, Some(asked.to));
+	assert_eq!((moved.escalated_from, moved.pass_reason), (Some(asked.to), Some(PassReason::Gone)));
 
 	// Whoever does it alone leaves it to an owner.
 	cara.put_member(id, "cara", &role(Role::Viewer)).await?;
@@ -688,7 +690,8 @@ async fn the_agent_of_a_viewer_does_nothing_until_they_work_here_again() -> Outc
 		assert_eq!(code(claimed), Some(ErrorCode::Forbidden));
 	}
 	let contact = Party::Member(bob.get_workspace(id).await?.escalation_contact);
-	assert_eq!(bob.get_ask(id, &asked.id).await?.to, contact);
+	let moved = bob.get_ask(id, &asked.id).await?;
+	assert_eq!((moved.to, moved.pass_reason), (contact, Some(PassReason::AgentStopped)));
 	let now = setup.look(&his).await?;
 	assert_eq!((now.enabled, now.switched_off, now.active_runs), (true, None, 0));
 
@@ -754,7 +757,8 @@ async fn an_agent_that_goes_to_a_viewer_stops() -> Outcome {
 	assert_eq!((now.status, now.attempts), (Status::Queued, 0), "it was no attempt");
 	assert!(now.holds.contains(&Hold::Capacity), "{now:?}");
 	let contact = Party::Member(alice.get_workspace(id).await?.escalation_contact);
-	assert_eq!(setup.person("dan").get_ask(id, &asked.id).await?.to, contact);
+	let moved = setup.person("dan").get_ask(id, &asked.id).await?;
+	assert_eq!((moved.to, moved.pass_reason), (contact, Some(PassReason::AgentStopped)));
 	setup.done().await
 }
 

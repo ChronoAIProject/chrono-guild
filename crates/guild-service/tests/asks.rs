@@ -255,6 +255,7 @@ async fn an_ask_that_nobody_answers_moves_to_a_person_once() -> Outcome {
 	});
 	let moved = moved.await?;
 	assert_eq!((moved.escalated_from, moved.escalates_at, moved.state), (Some(to), None, AskState::Open));
+	assert_eq!((moved.pass_reason, moved.pass_note), (Some(PassReason::NoAnswerInTime), None));
 	assert_eq!(moved.to, Party::Member(office.workspace.escalation_contact.clone()));
 	let late = office.worker(1).answer_ask(id, &ask.id, &text("red"), &random()).await;
 	assert_eq!(code(late), Some(ErrorCode::Forbidden));
@@ -317,6 +318,10 @@ async fn an_agent_passes_on_what_it_cannot_answer() -> Outcome {
 	assert_eq!(code(stale), Some(ErrorCode::RevisionMismatch));
 	let foreign = asker.pass_ask(id, &ask.id, ask.revision, &body, &random()).await;
 	assert_eq!(code(foreign), Some(ErrorCode::Forbidden));
+	for only_guild in [PassReason::NoAnswerInTime, PassReason::Gone, PassReason::NoAccess, PassReason::NotCoordinator] {
+		let said = helper.pass_ask(id, &ask.id, ask.revision, &pass(only_guild), &random()).await;
+		assert_eq!(code(said), Some(ErrorCode::InvalidRequest), "{only_guild:?}");
+	}
 	let unknown = helper.pass_ask(id, &ask.id, ask.revision, &pass(PassReason::Unknown), &random()).await;
 	assert_eq!(code(unknown), Some(ErrorCode::InvalidRequest));
 	for bad in ["", " \u{200b}", "two\nlines", &"x".repeat(501)] {

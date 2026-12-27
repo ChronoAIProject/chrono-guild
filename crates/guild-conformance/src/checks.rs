@@ -2322,7 +2322,10 @@ async fn an_agent_that_is_off_is_asked_nothing(kit: Arc<Kit>) -> Outcome {
 	person.update_agent(id, &expert.id, off.revision, &UpdateAgent { enabled: true }, &key()).await?;
 	let still = person.get_ask(id, &unread.id).await?;
 	ensure!(still.to == contact, "the question went back to {:?}", still.to);
-	holding.create_ask(id, &item.id, &wanted, &key()).await?;
+	let open = holding.create_ask(id, &item.id, &wanted, &key()).await?;
+	office.desk.client.archive_agent(id, &expert.runtime_id, &expert.external_id).await?;
+	let moved = person.get_ask(id, &open.id).await?;
+	ensure!(moved.pass_reason == Some(PassReason::Gone), "the reason is {:?} for an archived agent", moved.pass_reason);
 	Ok(())
 }
 

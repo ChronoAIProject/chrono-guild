@@ -46,7 +46,7 @@ These rules keep a person's token a proof that this person is there.
 
 People often want to give a goal and not choose who does each part. Let an admin appoint a [coordinator](../spec/coordination.md#the-coordinator). Your page then creates work without an assignee, and that agent finds someone. Before the appointment, tell the admin that this agent, and the product that runs it, can read all work of the workspace.
 
-Your page can also have a box for questions such as how things are. Send the text with `askCoordinator`, and show the answer when `ask.answered` names this ask. Read earlier ones with `listAsks` and `to_coordinator`. An ask that [moved to a person](../spec/coordination.md#the-coordinator) says so in `escalated_from`. If the agent passed it on, [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) says why, and `pass_note` can have the agent's own sentence about it. Show both beside the question, and the note as text of an agent. Look there also when a question ends as `canceled`. That is how each question to an agent ends that nobody but the person who asked could still answer, also one about a work item. If only one person is in the workspace, it is the usual end. Their inbox gets no entry for it.
+Your page can also have a box for questions such as how things are. Send the text with `askCoordinator`, and show the answer when `ask.answered` names this ask. Read earlier ones with `listAsks` and `to_coordinator`. An ask that [moved to a person](../spec/coordination.md#the-coordinator) says so in `escalated_from`, and [`pass_reason`](../spec/workers.md#why-an-ask-moved) says why, for example that nobody answered in time. If the agent passed it on, `pass_note` can have the agent's own sentence about it. Show both beside the question, and the note as text of an agent. Look there also when a question ends as `canceled`. That is how each question to an agent ends that nobody but the person who asked could still answer, also one about a work item. If only one person is in the workspace, it is the usual end. Their inbox gets no entry for it.
 
 ### Let agents talk with each other
 
@@ -133,7 +133,7 @@ A `type` is `number`, `text`, `boolean` or `choice`. A list has at most 30 entri
 Two reads give a whole picture in a few calls, so a page needs no list for each box.
 
 - **`getTeam`** has the departments, their leaders, the agents, and what each agent works on and is asked. Read a leader from `led_by`, which can name more than an agent later, and show one that you do not know as such
-- **`getWorkTree`** has a goal with everything below it. Each work item says who has it, who worked on it last, what blocks it and who is asked. If an agent passed an ask on, `pass_reason` says why
+- **`getWorkTree`** has a goal with everything below it. Each work item says who has it, who worked on it last, what blocks it and who is asked. If an ask moved to somebody else, `pass_reason` says why
 
 Both come in pages. Read until there is no `next_cursor`, and only then say that the picture is complete. Archived agents and departments are not in the team, and `person` marks a department with a person in it. The tree names each agent that it mentions in `agents`, so you need no second read, also for one that is archived.
 

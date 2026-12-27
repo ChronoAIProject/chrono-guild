@@ -56,17 +56,18 @@ impl Cx<'_> {
 		Ok(parties(ask).iter().any(|id| own.contains(*id)))
 	}
 
-	/// The coordinator, if it can answer whoever asks. Else the person who stands in for everyone.
-	async fn who_answers(&mut self, from: &Actor) -> Result<Option<(Party, Option<Party>)>, Fault> {
+	/// The coordinator, if it can answer whoever asks. Else the person who stands in for everyone, and why.
+	async fn who_answers(&mut self, from: &Actor) -> Result<Option<(Party, Option<(Party, PassReason)>)>, Fault> {
 		let workspace = &self.workspace().workspace;
 		let contact = workspace.escalation_contact.clone();
 		let Some(id) = workspace.coordinator.clone() else { return Ok(None) };
 		let agent = self.agent(&id).await?.agent;
-		if self.is_there(&agent).await? && self.may_ask(&agent, from).await? {
-			return Ok(Some((Party::Agent(id), None)));
-		}
+		let why = match self.why_away(&agent).await? {
+			None if self.may_ask(&agent, from).await? => return Ok(Some((Party::Agent(id), None))),
+			away => away.unwrap_or(PassReason::NoAccess),
+		};
 		let is_them = *from == Actor::Member(contact.clone());
-		Ok((!is_them).then_some((Party::Member(contact), Some(Party::Agent(id)))))
+		Ok((!is_them).then_some((Party::Member(contact), Some((Party::Agent(id), why)))))
 	}
 
 	/// Another coordinator has to answer now. The ask keeps its id.
@@ -76,11 +77,11 @@ impl Cx<'_> {
 			return self.cancel(None, &mut doc).await;
 		}
 		let Some((to @ Party::Agent(_), _)) = self.who_answers(&doc.ask.from.clone()).await? else {
-			return self.escalate(doc, None).await;
+			return self.escalate(doc, PassReason::NotCoordinator, None).await;
 		};
 		// It starts an agent, like a new question.
 		if self.used_up(None).await?.is_some() {
-			return self.escalate(doc, None).await;
+			return self.escalate(doc, PassReason::NotCoordinator, None).await;
 		}
 		let ask = &mut doc.ask;
 		ask.to = to;
@@ -178,13 +179,14 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let why = "As many questions wait for the coordinator as may.";
 		return Err(Fault::Refused(at_limit(why, StopReason::OpenAsks)));
 	}
-	let Some((to, escalated_from)) = cx.who_answers(&from).await? else {
+	let Some((to, instead_of)) = cx.who_answers(&from).await? else {
 		return Err(refuse(ErrorCode::InvalidState, "There is no coordinator that can answer you now."));
 	};
 	let starts_agent = matches!(to, Party::Agent(_));
 	if starts_agent && let Some(used) = cx.used_up(None).await? {
 		return Err(used.refusal("No more agents can start in this period.", &who));
 	}
+	let (escalated_from, pass_reason) = instead_of.unzip();
 	let ask = Ask {
 		id: cx.id(),
 		revision: Revision(1),
@@ -197,7 +199,7 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		answered_by: None,
 		escalates_at: starts_agent.then(|| cx.after(DEFAULT_ESCALATION_SECONDS.into())),
 		escalated_from,
-		pass_reason: None,
+		pass_reason,
 		pass_note: None,
 		spend_reporter: None,
 		extensions: wanted.extensions,
