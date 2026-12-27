@@ -211,6 +211,31 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn a_key_that_has_ended_never_works_again() {
+		let agent = serde_json::json!({
+			"id": "agt_01jzzzzzzzzzzzzzzzzzzzzzzz", "revision": 1, "runtime_id": "rtm_01jzzzzzzzzzzzzzzzzzzzzzzz",
+			"external_id": "one", "name": "One", "description": "", "owner": { "type": "workspace" },
+			"access": "owner", "state": "available", "enabled": true, "max_concurrent_runs": 1, "active_runs": 0,
+			"capabilities": [], "skills": [], "key_ids": ["key"],
+			"created_at": "2026-12-28T00:00:00Z", "updated_at": "2026-12-28T00:00:00Z",
+		});
+		let doc = serde_json::json!({ "workspace_id": "wsp_01jzzzzzzzzzzzzzzzzzzzzzzz", "agent": agent });
+		let mut doc: AgentDoc = serde_json::from_value(doc).unwrap();
+		let mut tell = |refused, at| {
+			let changed = News { refused, at }.tell(&mut doc, "key").unwrap();
+			(changed, doc.agent.keys[0].state)
+		};
+		assert_eq!(tell(None, 1), (true, KeyState::Works));
+		assert_eq!(tell(None, 2), (false, KeyState::Works));
+		assert_eq!(tell(Some(KeyRefusal::OtherOwner), 3), (true, KeyState::Refused));
+		assert_eq!(tell(None, 4), (true, KeyState::Works));
+		assert_eq!(tell(Some(KeyRefusal::Ended), 5), (true, KeyState::Refused));
+		// Another replica can still have an answer of NyxID from before.
+		assert_eq!(tell(None, 6), (false, KeyState::Refused));
+		assert_eq!(tell(Some(KeyRefusal::OtherOwner), 7), (false, KeyState::Refused));
+	}
+
+	#[test]
 	fn a_time_is_stored_at_once_and_then_once_a_minute() {
 		let uses = KeyUses::default();
 		let due = |now: i64| {
