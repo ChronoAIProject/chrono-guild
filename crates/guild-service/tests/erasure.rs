@@ -248,6 +248,15 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 			limits: Default::default(),
 		},
 	};
+	let source = GithubIssues {
+		repository: format!("{THEIRS}/website"),
+		events: vec![GithubEvent::IssueOpened],
+		label: Some(said(THEIRS, "label")),
+		authors: vec![],
+		others: Default::default(),
+	};
+	let issues = CreateTrigger { source: TriggerSource::Github(source), ..news.clone() };
+	alice.create_trigger(id, &issues, &random()).await?;
 	alice.create_trigger(id, &news, &random()).await?;
 	Ok(items.try_into().unwrap())
 }
@@ -351,7 +360,8 @@ async fn pass_on(office: &Office, bob: &Client, (agent, his): &(AgentId, Client)
 /// Somebody outside sends a message to her trigger.
 async fn fire(guild: &Guild, office: &Office) -> Outcome<WorkItemId> {
 	let (id, alice) = (&office.workspace.id, &office.person);
-	let trigger = alice.list_triggers(id, &PageQuery::default()).await?.items.remove(0).id;
+	let triggers = alice.list_triggers(id, &PageQuery::default()).await?.items;
+	let trigger = triggers.into_iter().find(|trigger| trigger.source == TriggerSource::Webhook).ok_or("no webhook")?.id;
 	let secret = alice.rotate_trigger_secret(id, &trigger, &RotateSecret::default(), &random()).await?.secret;
 	let (message, now) = (random(), jiff::Timestamp::now().as_second());
 	let body = json!({ "news": said(OTHERS, "news") }).to_string();

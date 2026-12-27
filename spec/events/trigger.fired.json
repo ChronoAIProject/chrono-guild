@@ -115,6 +115,26 @@
           "type": "string",
           "const": "skipped_overlap",
           "description": "The previous work item is still open and `overlap` is `skip`."
+        },
+        {
+          "type": "string",
+          "const": "started",
+          "description": "The work item of this issue was in the backlog, and it starts now."
+        },
+        {
+          "type": "string",
+          "const": "withdrawn",
+          "description": "The issue was closed before anyone had its work item, so the work item is canceled."
+        },
+        {
+          "type": "string",
+          "const": "already_open",
+          "description": "The issue has a work item already, and nothing changed."
+        },
+        {
+          "type": "string",
+          "const": "left_out",
+          "description": "The message is no work. `reason` says why. Guild keeps nothing of it."
         }
       ],
       "description": "This list can grow in v1."

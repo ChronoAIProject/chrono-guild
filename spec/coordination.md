@@ -316,4 +316,26 @@ Every accepted message creates a work item. If a period limit is used up, the wo
 
 A disabled trigger answers `not_found`. A trigger takes 60 messages at once and one more each second, and then answers `rate_limited`. Only messages with a valid signature count.
 
-Services with their own signature format, such as GitHub, need something in front that checks it and signs again. The products' event gateways can do that.
+GitHub signs in a way of its own. For its issues, a trigger [knows that way](#issues-at-github). Other services with a signature of their own, and other events of GitHub, need something in front that checks it and signs again. The products' event gateways can do that.
+
+## Issues at GitHub
+
+A trigger with the source `github` turns the issues of one repository into work. GitHub sends to the same address as for a webhook, with its own headers and body. [The guide](../docs/github-issues.md) says what to click, and has every answer that Guild gives.
+
+**The signature.** Guild checks `X-Hub-Signature-256` over the raw body before it reads anything else. The key is the whole text of `signing_secret.secret`. After `rotateTriggerSecret`, the old secret works until the overlap ends. GitHub signs nothing but the body, so Guild also knows a repeat by the body and not by `X-GitHub-Delivery`. The same body within 7 days returns the first firing. A message about an issue that last changed 7 days ago or earlier is left out, so it can never count twice.
+
+**Which messages count.** `events` names them: `issue_opened`, `issue_reopened` and `issue_labeled`. With `label`, only issues that have this label count, and `issue_labeled` only for this label. Everything else gets `200` with the outcome `left_out` and a `reason`. Guild keeps nothing of it and tells nobody, and it does not count for the limit of messages.
+
+**Which issues start.** Anybody can open an issue in a public repository, so a stranger's issue never starts without a yes.
+
+- An issue starts at once if GitHub calls its author one of `authors`. The default is `owner`, `member` and `collaborator`
+- Any other issue waits in the backlog, and Guild asks nobody about it. At most 100 of one trigger wait. With `others` set to `ignore`, it is left out
+- It starts when a person puts `label` on it who is not its author, or when somebody calls `startWorkItem`. A label from a program is no yes. With the label, `input` becomes the issue as it is at that moment
+
+`authors` is what GitHub says in `author_association`. It is no proof that somebody may write to the repository.
+
+**One open work item for each issue.** Whatever arrives, in whatever order, an issue has at most one work item of the trigger that is not closed. Another message about it gets `already_open` and changes nothing. Once this work is closed, a new message creates new work. If the issue is closed at GitHub while its work item is in the backlog and nobody ever had it, Guild cancels the work item, and the outcome is `withdrawn`. Work that has started goes on, and Guild leaves it to people to cancel it.
+
+**What the work item has.** Everything comes from the template, except for three things. The title ends with the number of the issue. A resource of the kind `github_issue` leads to it. `input` is a [`GithubIssue`](openapi.json), with the repository, the number, the title, up to 32 KiB of the body, the author and what GitHub says of them, the labels and the address. Guild keeps nothing else of the message. Title and body are [untrusted](security.md#untrusted-text).
+
+**Find the work of an issue.** Call `listWorkItems` with `involves_id` set to the id of the trigger, a slash and the number, such as `trg_01k0…/7`. The id alone finds all work of the trigger.

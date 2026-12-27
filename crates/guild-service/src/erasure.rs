@@ -19,6 +19,7 @@ use guild_contract::{
 	inbox::OwnerChange,
 	org::*,
 	runtime::*,
+	trigger::TriggerSource,
 	work::*,
 };
 use serde_json::Value;
@@ -643,6 +644,10 @@ impl Job<'_> {
 		each!(self, Some(here), triggers, AT_ONCE, |cx, doc: TriggerDoc| {
 			change(cx, doc, |doc| {
 				doc.trigger.name = GONE.into();
+				if let TriggerSource::Github(source) = &mut doc.trigger.source {
+					source.repository = "erased/erased".into();
+					source.label.iter_mut().for_each(|label| *label = GONE.into());
+				}
 				let template = &mut doc.trigger.template;
 				(template.title, template.goal) = (GONE.into(), GONE.into());
 				template.acceptance_criteria.clear();

@@ -11,7 +11,7 @@ use axum::{
 	Router,
 	body::{Body, Bytes, to_bytes},
 	extract::{ConnectInfo, RawPathParams, Request, State},
-	http::{HeaderName, HeaderValue, StatusCode, header, request::Parts},
+	http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header, request::Parts},
 	response::Response,
 	routing::{MethodFilter, get, on, post},
 };
@@ -336,6 +336,14 @@ pub(crate) fn address(app: &App, request: &Parts) -> Option<IpAddr> {
 	}
 }
 
+/// What GitHub calls a message in its list of those that it sent. A sender without the secret can write anything
+/// there, so only what looks like an id counts.
+fn delivery(headers: &HeaderMap) -> Option<String> {
+	let id = headers.get("x-github-delivery")?.to_str().ok()?;
+	let fits = id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-');
+	fits.then(|| id.to_owned())
+}
+
 async fn serve(
 	app: Shared,
 	operation: &'static Operation,
@@ -345,6 +353,7 @@ async fn serve(
 	let started = Instant::now();
 	let request_id = new_request_id();
 	let (parts, body) = request.into_parts();
+	let delivery = (operation.id == "receiveHook").then(|| delivery(&parts.headers)).flatten();
 	let outcome = async {
 		let body = tokio::time::timeout(LONGEST_BODY, to_bytes(body, MAX_BODY)).await;
 		let body = body.map_err(|_| refuse(ErrorCode::InvalidRequest, "The body did not arrive in 30 seconds."))?;
@@ -378,7 +387,7 @@ async fn serve(
 		// A platform asks every few seconds.
 		tracing::debug!(operation = operation.id, request_id, status, milliseconds, "request");
 	} else {
-		tracing::info!(operation = operation.id, request_id, status, milliseconds, "request");
+		tracing::info!(operation = operation.id, request_id, status, milliseconds, delivery, "request");
 	}
 	response
 }

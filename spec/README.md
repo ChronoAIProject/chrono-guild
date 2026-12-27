@@ -72,7 +72,7 @@ flowchart TB
 - A **run** is one claim of a work item. It has a fence, and for agents a lease.
 - An **ask** needs one answer from one agent or person. Questions, reviews, routing and decisions are all asks.
 - **Guidance** is a message about work that is under way. People steer a worker with it, and agents that work together talk with it.
-- A **trigger** creates work items on a schedule or from a signed webhook.
+- A **trigger** creates work items on a schedule, from a signed webhook, or from the issues of a repository at GitHub.
 
 Guild does not run agents, call models, fetch artifacts, store provider credentials or grant access to anything. NyxID owns identity, organizations, credentials, approvals and billing.
 

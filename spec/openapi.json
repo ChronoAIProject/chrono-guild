@@ -4544,7 +4544,7 @@
               "type": "string",
               "maxLength": 64
             },
-            "description": "Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on.\nAn agent finds its own past work with its own id."
+            "description": "Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on.\nAn agent finds its own past work with its own id. For a trigger with the source `github`, its id finds what it\ncreated, and its id with `/` and the number of an issue finds the work of that issue."
           },
           {
             "name": "label",
@@ -9364,7 +9364,7 @@
         "tags": [
           "Triggers"
         ],
-        "summary": "Create a schedule or webhook",
+        "summary": "Create a schedule, a webhook or a source of issues at GitHub",
         "description": "The caller becomes the originator of every work item it creates. Workspace members and above. Must be signed in as a person.",
         "parameters": [
           {
@@ -9836,7 +9836,7 @@
           "Triggers"
         ],
         "summary": "Fire a webhook trigger",
-        "description": "Signed as described in the signing document. A repeated `webhook-id` returns the first firing. The sender proves itself with a signature, not a token.",
+        "description": "Signed as described in the signing document. A repeated `webhook-id` returns the first firing. For a trigger with the source `github`, GitHub sends its own body, headers and signature, and the same body again returns the first firing. The sender proves itself with a signature, not a token.",
         "parameters": [
           {
             "name": "trigger_id",
@@ -9851,8 +9851,8 @@
           {
             "name": "webhook-id",
             "in": "header",
-            "required": true,
-            "description": "Unique for each message. A repeat returns the first firing.",
+            "required": false,
+            "description": "Required for `webhook`. Unique for each message. A repeat returns the first firing.",
             "schema": {
               "type": "string",
               "maxLength": 1024
@@ -9861,8 +9861,8 @@
           {
             "name": "webhook-timestamp",
             "in": "header",
-            "required": true,
-            "description": "Unix seconds. Within five minutes of now.",
+            "required": false,
+            "description": "Required for `webhook`. Unix seconds. Within five minutes of now.",
             "schema": {
               "type": "string",
               "maxLength": 1024
@@ -9871,8 +9871,38 @@
           {
             "name": "webhook-signature",
             "in": "header",
-            "required": true,
-            "description": "One or more signatures separated by spaces.",
+            "required": false,
+            "description": "Required for `webhook`. One or more signatures separated by spaces.",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          },
+          {
+            "name": "X-Hub-Signature-256",
+            "in": "header",
+            "required": false,
+            "description": "Required for `github`. GitHub's signature over the body.",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          },
+          {
+            "name": "X-GitHub-Event",
+            "in": "header",
+            "required": false,
+            "description": "Required for `github`. What happened, for example `issues` or `ping`.",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          },
+          {
+            "name": "X-GitHub-Delivery",
+            "in": "header",
+            "required": false,
+            "description": "GitHub's id of the message. Guild writes it into its log.",
             "schema": {
               "type": "string",
               "maxLength": 1024
@@ -11987,6 +12017,81 @@
         "type": "string",
         "pattern": "^[0-9]{19}$",
         "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
+      },
+      "GithubIssue": {
+        "type": "object",
+        "properties": {
+          "repository": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "body_cut": {
+            "type": "boolean",
+            "description": "The body was longer, and only its beginning is here."
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Their login name. Absent if GitHub no longer has them."
+          },
+          "association": {
+            "type": "string",
+            "description": "GitHub's `author_association` in lower case."
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "address": {
+            "type": "string"
+          },
+          "event": {
+            "$ref": "#/components/schemas/GithubEvent"
+          }
+        },
+        "required": [
+          "repository",
+          "number",
+          "title",
+          "body",
+          "association",
+          "labels",
+          "address",
+          "event"
+        ],
+        "description": "The `input` of work from an issue at GitHub, as the issue was when the work was created or started. Whoever wrote\nthe issue chose the title and the body. Treat both as untrusted."
+      },
+      "GithubEvent": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "issue_opened",
+              "issue_reopened"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "issue_labeled",
+            "description": "Someone put `label` on the issue."
+          }
+        ],
+        "description": "This list can grow in v1."
       },
       "Me": {
         "type": "object",
@@ -16408,7 +16513,7 @@
             }
           },
           "input": {
-            "description": "Structured input. Treat it as untrusted."
+            "description": "Structured input. Treat it as untrusted. From a trigger with the source `github` it is a `GithubIssue`."
           },
           "limits": {
             "$ref": "#/components/schemas/Limits"
@@ -19517,6 +19622,62 @@
               "type"
             ],
             "description": "A signed POST to `/v1/hooks/{trigger_id}`. Each accepted message creates a work item."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "github"
+              },
+              "repository": {
+                "type": "string",
+                "description": "`owner/name`, as in the address of the repository.",
+                "pattern": "^[A-Za-z0-9_-]{1,39}/[A-Za-z0-9._-]{1,100}$"
+              },
+              "events": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GithubEvent"
+                },
+                "description": "Every other event is left out. `issue_labeled` needs `label`.",
+                "minItems": 1,
+                "maxItems": 10
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Only issues that have this label. Upper and lower case count as the same.",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "authors": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GithubAuthor"
+                },
+                "description": "Whose issues start at once. An empty list means nobody's. The issue of anyone else starts when a person puts\n`label` on it who is not its author, or with `startWorkItem`.",
+                "maxItems": 10,
+                "default": [
+                  "owner",
+                  "member",
+                  "collaborator"
+                ]
+              },
+              "others": {
+                "$ref": "#/components/schemas/GithubOthers",
+                "description": "What the issues of all others do.",
+                "default": "list"
+              }
+            },
+            "required": [
+              "type",
+              "repository",
+              "events"
+            ],
+            "description": "Issues of one repository at GitHub. GitHub sends and signs them itself, to the same address. Each issue has at\nmost one open work item of this trigger."
           }
         ],
         "description": "This list can grow in v1."
@@ -19544,6 +19705,41 @@
           "allow"
         ],
         "description": "What to do when the work item from the previous firing is still open. This list can grow in v1."
+      },
+      "GithubAuthor": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "owner",
+            "description": "Owns the repository."
+          },
+          {
+            "type": "string",
+            "const": "member",
+            "description": "Belongs to the organization that owns it."
+          },
+          {
+            "type": "string",
+            "const": "collaborator",
+            "description": "Was invited to it."
+          }
+        ],
+        "description": "What GitHub says about the author of an issue. It is no proof that they may write to the repository. This list can grow in v1."
+      },
+      "GithubOthers": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "list",
+            "description": "They wait in the backlog, and nobody is asked. At most 100 for each trigger."
+          },
+          {
+            "type": "string",
+            "const": "ignore",
+            "description": "They are left out."
+          }
+        ],
+        "description": "This list can grow in v1."
       },
       "WorkTemplate": {
         "type": "object",
@@ -19662,7 +19858,7 @@
                 "type": "null"
               }
             ],
-            "description": "Present for a webhook. The sender signs with it."
+            "description": "Present for `webhook` and `github`. The sender signs with it."
           }
         },
         "required": [
@@ -19736,6 +19932,17 @@
           "fired_for": {
             "$ref": "#/components/schemas/Timestamp",
             "description": "The scheduled time, or when the webhook arrived."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LeftOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present with `left_out`."
           }
         },
         "required": [
@@ -19757,9 +19964,69 @@
             "type": "string",
             "const": "skipped_overlap",
             "description": "The previous work item is still open and `overlap` is `skip`."
+          },
+          {
+            "type": "string",
+            "const": "started",
+            "description": "The work item of this issue was in the backlog, and it starts now."
+          },
+          {
+            "type": "string",
+            "const": "withdrawn",
+            "description": "The issue was closed before anyone had its work item, so the work item is canceled."
+          },
+          {
+            "type": "string",
+            "const": "already_open",
+            "description": "The issue has a work item already, and nothing changed."
+          },
+          {
+            "type": "string",
+            "const": "left_out",
+            "description": "The message is no work. `reason` says why. Guild keeps nothing of it."
           }
         ],
         "description": "This list can grow in v1."
+      },
+      "LeftOut": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "ping",
+            "description": "GitHub tries the address. It works."
+          },
+          {
+            "type": "string",
+            "const": "repository",
+            "description": "It is about another repository."
+          },
+          {
+            "type": "string",
+            "const": "event",
+            "description": "The trigger does not want this event, or there is nothing to do for it."
+          },
+          {
+            "type": "string",
+            "const": "too_old",
+            "description": "The issue last changed 7 days or more before the message arrived."
+          },
+          {
+            "type": "string",
+            "const": "label",
+            "description": "The issue does not have the label, or it got another one."
+          },
+          {
+            "type": "string",
+            "const": "author",
+            "description": "Its author is none of `authors`, and `others` is `ignore`."
+          },
+          {
+            "type": "string",
+            "const": "too_many",
+            "description": "100 work items of this trigger wait in the backlog."
+          }
+        ],
+        "description": "Why a message is no work. The first one that applies. This list can grow in v1."
       },
       "HookPayload": {
         "description": "Becomes the work item's `input`. Any JSON value up to 64 KiB. Workers must treat it as untrusted."

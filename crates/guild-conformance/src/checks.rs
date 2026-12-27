@@ -26,7 +26,7 @@ use guild_client::{
 		org::*,
 		request::Received,
 		runtime::*,
-		signing::{ID_HEADER, SIGNATURE_HEADER, Secret, TIMESTAMP_HEADER},
+		signing::{GITHUB_HEADER, ID_HEADER, SIGNATURE_HEADER, Secret, TIMESTAMP_HEADER, sign_for_github},
 		trigger::*,
 		usage::*,
 		values::*,
@@ -128,6 +128,7 @@ checks! {
 	a_list_begins_at_either_end
 	the_log_of_a_run
 	a_schedule_and_a_webhook
+	the_issues_of_a_repository
 	a_stopped_workspace_stands_still
 	an_administrator_clears_a_sign_in
 	nyxid_events
@@ -2835,6 +2836,89 @@ async fn a_schedule_and_a_webhook(kit: Arc<Kit>) -> Outcome {
 	ensure!(left.iter().map(|left| &left.id).eq([&daily.id]), "after one is deleted, the triggers are {left:?}");
 	let kept = person.get_work_item(id, item.key.as_str()).await?;
 	ensure!(kept.created_by == item.created_by, "the work of a deleted trigger is {kept:?}");
+	Ok(())
+}
+
+async fn the_issues_of_a_repository(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let wanted: CreateTrigger = serde_json::from_value(json!({
+		"name": "Issues",
+		"source": {
+			"type": "github", "repository": "acme/website", "label": "agent",
+			"events": ["issue_opened", "issue_reopened", "issue_labeled"],
+		},
+		"template": {
+			"title": "Fix an issue", "goal": "Fix what `input` describes",
+			"assignee": { "type": "agent", "id": office.agent.id },
+		},
+	}))?;
+	let made = person.create_trigger(id, &wanted, &key()).await?;
+	let trigger = &made.trigger.id;
+	let url = format!("{}/v1/hooks/{trigger}", kit.url.trim_end_matches('/'));
+	let post = async |secret: &str, event: &str, message: &Value| {
+		let body = message.to_string();
+		let request = reqwest::Client::new().post(&url).header("content-type", "application/json");
+		let request = request.header("x-github-event", event).header("x-github-delivery", key());
+		let signature = sign_for_github(secret, body.as_bytes());
+		let answer = request.header(GITHUB_HEADER, signature).body(body).send().await?;
+		anyhow::Ok((answer.status().as_u16(), answer.bytes().await?))
+	};
+	let secret = made.signing_secret.context("the trigger has no secret")?.secret;
+	let send = async |event: &str, message: &Value| {
+		let (status, body) = post(&secret, event, message).await?;
+		ensure!(status == 200, "`{event}` got {status}");
+		Ok(serde_json::from_slice::<Firing>(&body)?)
+	};
+	let issue = |number: u64, action: &str, association: &str, sender: u64| {
+		json!({
+			"action": action, "label": { "name": "agent" }, "repository": { "full_name": "acme/website" },
+			"sender": { "id": sender, "login": "someone", "type": "User" },
+			"issue": {
+				"number": number, "title": "It is slow", "body": "Since today", "author_association": association,
+				"user": { "id": 1, "login": "ann", "type": "User" }, "labels": [{ "name": "agent" }],
+				"updated_at": jiff::Timestamp::now(),
+			},
+		})
+	};
+	let work = async |firing: Firing| {
+		let created = firing.work_item_id.with_context(|| format!("{:?} names no work", firing.outcome))?;
+		anyhow::Ok((firing.outcome, person.get_work_item(id, created.as_str()).await?))
+	};
+
+	let ping = json!({ "zen": "Keep it simple", "repository": { "full_name": "acme/website" } });
+	let ping = send("ping", &ping).await?;
+	let left_out = (FiringOutcome::LeftOut, None, Some(LeftOut::Ping));
+	ensure!((ping.outcome, ping.work_item_id.clone(), ping.reason) == left_out, "a ping gets {ping:?}");
+	let opened = issue(7, "opened", "MEMBER", 1);
+	let forged = post("another", "issues", &opened).await?.0;
+	ensure!(forged == 401, "a message with another signature got {forged}");
+
+	let first = send("issues", &opened).await?;
+	let (outcome, item) = work(first.clone()).await?;
+	ensure!((outcome, item.status) == (FiringOutcome::Created, Status::Queued), "{outcome:?} made {item:?}");
+	ensure!(item.created_by == Actor::Trigger(trigger.clone()), "it was created by {:?}", item.created_by);
+	let input: GithubIssue = serde_json::from_value(item.input.clone().context("it has no `input`")?)?;
+	ensure!((input.number, &*input.body) == (7, "Since today"), "its `input` is {input:?}");
+	office.desk.offer(&item, 1, 15).await?;
+	ensure!(send("issues", &opened).await? == first, "a repeat got another answer");
+	let (outcome, same) = work(send("issues", &issue(7, "labeled", "MEMBER", 1)).await?).await?;
+	ensure!((outcome, &same.id) == (FiringOutcome::AlreadyOpen, &item.id), "an open issue got {outcome:?}");
+	let query = |number: u64| WorkItemQuery { involves_id: Some(format!("{trigger}/{number}")), ..Default::default() };
+	let found = person.list_work_items(id, &query(7)).await?.items;
+	ensure!(found.iter().map(|found| &found.id).eq([&item.id]), "issue 7 has {found:?}");
+	ensure!(person.list_work_items(id, &query(8)).await?.items.is_empty(), "issue 8 has work");
+
+	let (outcome, listed) = work(send("issues", &issue(8, "opened", "NONE", 1)).await?).await?;
+	let now = (outcome, listed.status);
+	ensure!(now == (FiringOutcome::Created, Status::Backlog), "the issue of a stranger is {now:?}");
+	let (outcome, started) = work(send("issues", &issue(8, "labeled", "NONE", 2)).await?).await?;
+	let now = (outcome, started.status, &started.id);
+	ensure!(now == (FiringOutcome::Started, Status::Queued, &listed.id), "with the label it is {now:?}");
+	let (_, listed) = work(send("issues", &issue(9, "opened", "NONE", 1)).await?).await?;
+	let (outcome, ended) = work(send("issues", &issue(9, "closed", "NONE", 1)).await?).await?;
+	let now = (outcome, ended.status, &ended.id);
+	ensure!(now == (FiringOutcome::Withdrawn, Status::Canceled, &listed.id), "once it is closed, it is {now:?}");
 	Ok(())
 }
 

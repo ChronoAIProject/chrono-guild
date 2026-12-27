@@ -34,6 +34,8 @@ use guild_client::contract::{
 	runtime::{
 		Acknowledge, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, Scope, UpdateAgent, UpdateRuntime,
 	},
+	signing::{GITHUB_HEADER, sign_for_github},
+	trigger::Firing,
 	usage::{Date, UsageBy, UsageQuery, UsageRow},
 	values::EXPECTED_VALUES,
 	work::*,
@@ -986,6 +988,52 @@ async fn agents_reach_each_other_while_they_work() -> Outcome {
 		!messages.is_empty() && messages.iter().all(|message| message.state == GuidanceState::Taken),
 		"{messages:?}"
 	);
+	setup.clean().await
+}
+
+/// An agent that looks through a repository once a day sees which of its issues have work.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_works_finds_the_work_of_an_issue() -> Outcome {
+	let setup = Setup::new().await?;
+	let (id, person) = (&setup.office.workspace.id, &setup.office.person);
+	let work = json!([["write", "work.json", "$work"], ["tool", "finish", { "summary": "Fixed" }]]);
+	let wanted = serde_json::from_value(json!({
+		"name": "Issues",
+		"source": { "type": "github", "repository": "acme/website", "events": ["issue_opened"] },
+		"template": {
+			"title": "Fix an issue", "goal": work.to_string(),
+			"assignee": { "type": "agent", "id": setup.office.agents[1].id },
+		},
+	}))?;
+	let made = person.create_trigger(id, &wanted, &random()).await?;
+	let (trigger, secret) = (made.trigger.id, made.signing_secret.ok_or("no secret")?.secret);
+	let body = json!({
+		"action": "opened", "repository": { "full_name": "acme/website" },
+		"issue": {
+			"number": 7, "title": "It is slow", "body": "Since today", "author_association": "MEMBER",
+			"user": { "id": 1, "login": "ann", "type": "User" }, "updated_at": jiff::Timestamp::now(),
+		},
+	});
+	let body = body.to_string();
+	let call = reqwest::Client::new().post(format!("{}/v1/hooks/{trigger}", setup.guild.url));
+	let call = call.header("content-type", "application/json").header("x-github-event", "issues");
+	let answer = call.header(GITHUB_HEADER, sign_for_github(&secret, body.as_bytes())).body(body).send().await?;
+	let firing: Firing = serde_json::from_slice(&answer.error_for_status()?.bytes().await?)?;
+	let fixed = setup.reach(&firing.work_item_id.ok_or("it created nothing")?, Status::Completed, 40).await?;
+	let shown: Value = serde_json::from_str(&setup.committed(&fixed, "work.json"))?;
+	assert_eq!((&shown["input"]["number"], &shown["input"]["body"]), (&json!(7), &json!("Since today")));
+
+	let look = |number: u64| ["tool".into(), "list_work".into(), json!({ "about": format!("{trigger}/{number}") })];
+	let look = json!([
+		look(7), ["write", "seven.json", "$list_work"], look(8), ["write", "eight.json", "$list_work"],
+		["tool", "finish", { "summary": "Looked" }],
+	]);
+	let done = setup.reach(&setup.give(1, look).await?.id, Status::Completed, 40).await?;
+	let [seven, eight] = ["seven.json", "eight.json"].map(|name| setup.committed(&done, name));
+	let (seven, eight): (Value, Value) = (serde_json::from_str(&seven)?, serde_json::from_str(&eight)?);
+	let found = &seven["work_items"][0];
+	assert_eq!((&found["work_item"], &found["status"]), (&json!(fixed.id), &json!("completed")), "{seven}");
+	assert_eq!((&found["title"], &eight["work_items"]), (&json!("Fix an issue #7"), &json!([])));
 	setup.clean().await
 }
 

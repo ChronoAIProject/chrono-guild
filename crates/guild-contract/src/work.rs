@@ -177,7 +177,7 @@ pub struct WorkItem {
 	pub due_at: Option<Timestamp>,
 	pub not_before: Option<Timestamp>,
 	pub resources: Vec<ResourceRef>,
-	/// Structured input. Treat it as untrusted.
+	/// Structured input. Treat it as untrusted. From a trigger with the source `github` it is a `GithubIssue`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub input: Option<Value>,
 	pub limits: Limits,
@@ -336,7 +336,8 @@ pub struct WorkItemQuery {
 	#[schemars(length(max = 64))]
 	pub assignee_id: Option<String>,
 	/// Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on.
-	/// An agent finds its own past work with its own id.
+	/// An agent finds its own past work with its own id. For a trigger with the source `github`, its id finds what it
+	/// created, and its id with `/` and the number of an issue finds the work of that issue.
 	#[schemars(length(max = 64))]
 	pub involves_id: Option<String>,
 	/// Only work items with exactly this label. It combines with the other filters. Right after an update of Guild

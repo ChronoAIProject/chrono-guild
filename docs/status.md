@@ -61,6 +61,7 @@ From [the list before the first production use](deployment.md#before-the-first-p
 ## What nobody has tried yet
 
 - **CMA.** It has agreed to what blocked its first integration. This page does not follow the work on its side.
+- **Issues of a real repository.** The messages in our tests are made like those that GitHub documents, and carry its kind of signature. GitHub itself has not sent one yet.
 - **On the web board with the real NyxID:** joining with a link, and the workspaces of organizations.
 - **Events from the real NyxID,** except the end of all sign-ins of a person. The others came from a stand-in.
 - **A real cloud installation under load.** Load, failover and pushes to a receiver ran on one machine only. On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. No test covers a failover of a managed Valkey service.

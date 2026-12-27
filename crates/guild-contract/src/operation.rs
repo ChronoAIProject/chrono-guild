@@ -1188,7 +1188,7 @@ pub const OPERATIONS: &[Operation] = &[
 	op("listTriggers", Get, "/v1/workspaces/{workspace_id}/triggers", TRIGGERS, A::Viewer, R::Safe, "List triggers")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Trigger>>),
-	op("createTrigger", Post, "/v1/workspaces/{workspace_id}/triggers", TRIGGERS, A::Member, R::Key, "Create a schedule or webhook")
+	op("createTrigger", Post, "/v1/workspaces/{workspace_id}/triggers", TRIGGERS, A::Member, R::Key, "Create a schedule, a webhook or a source of issues at GitHub")
 		.notes("The caller becomes the originator of every work item it creates.")
 		.person()
 		.body(of::<CreateTrigger>)
@@ -1237,7 +1237,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.ok(of::<IssuedSecret>)
 	.errors(&[E::LimitReached, E::InvalidState]),
 	op("receiveHook", Post, "/v1/hooks/{trigger_id}", TRIGGERS, A::Signed, R::Natural, "Fire a webhook trigger")
-		.notes("Signed as described in the signing document. A repeated `webhook-id` returns the first firing.")
+		.notes("Signed as described in the signing document. A repeated `webhook-id` returns the first firing. For a trigger with the source `github`, GitHub sends its own body, headers and signature, and the same body again returns the first firing.")
 		.body(of::<HookPayload>)
 		.ok(of::<Firing>)
 		.errors(&[E::NotFound]),

@@ -3,6 +3,7 @@ api_key
 api_key_id
 at_once
 auth_method
+author_association
 awaiting_review
 board_sessions
 changes_requested
@@ -11,12 +12,14 @@ connected_slaves
 conversation_output_gap
 data_keys
 developer_app_ids
+github_issue
 guild_identity_events_ignored_total
 identity_include_principal
 in_progress
 introspection_client_ids
 invalid_client
 keep_run
+list_work
 maxPoolSize
 model_provider
 no_answer

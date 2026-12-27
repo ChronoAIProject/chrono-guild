@@ -418,7 +418,7 @@ impl Cx<'_> {
 	}
 
 	/// Closes the work item and everything below it.
-	async fn close(&mut self, mut doc: ItemDoc, cause: Cause, note: Option<String>) -> Result<(), Fault> {
+	pub async fn close(&mut self, mut doc: ItemDoc, cause: Cause, note: Option<String>) -> Result<(), Fault> {
 		if doc.item.run_id.is_some() {
 			self.end_run(&mut doc, RunState::Revoked, |_| {}).await?;
 		}

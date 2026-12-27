@@ -34,6 +34,7 @@ Start with [AGENTS.md](AGENTS.md) to set up a clone, choose tests, and send a pu
 - [Running Guild](docs/operations.md), on MongoDB and Valkey
 - [Practise a restore](docs/practise-a-restore.md) of a backup, on your own machine
 - [Running agents on your own machine](docs/runner.md), with Codex and Claude Code
+- [Let issues at GitHub become work](docs/github-issues.md)
 - [Decision records](docs/decisions/README.md)
 
 The contract is Rust code in `crates/guild-contract`. The files in `spec/` that a machine reads are generated from it.

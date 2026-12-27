@@ -7,6 +7,7 @@ use crate::{
 	error::{ErrorCode, Problem},
 	ids::StreamId,
 	operation::*,
+	trigger::GithubIssue,
 };
 
 const COMPONENTS: &str = "#/components/schemas/";
@@ -15,6 +16,8 @@ pub fn document() -> Value {
 	let mut generator =
 		SchemaSettings::draft2020_12().with(|s| s.definitions_path = "/components/schemas".into()).into_generator();
 	let problem = generator.subschema_for::<Problem>();
+	// No operation has it as its own body. It stands in `input`, which can be any JSON.
+	generator.subschema_for::<GithubIssue>();
 
 	let mut paths = json!({});
 	for operation in OPERATIONS {
@@ -274,12 +277,19 @@ fn header_parameters(operation: &Operation) -> Vec<Value> {
 		}
 	}
 	if operation.id == "receiveHook" {
+		// Which three are required depends on the source of the trigger.
 		for (name, about) in [
-			(crate::signing::ID_HEADER, "Unique for each message. A repeat returns the first firing."),
-			(crate::signing::TIMESTAMP_HEADER, "Unix seconds. Within five minutes of now."),
-			(crate::signing::SIGNATURE_HEADER, "One or more signatures separated by spaces."),
+			(
+				crate::signing::ID_HEADER,
+				"Required for `webhook`. Unique for each message. A repeat returns the first firing.",
+			),
+			(crate::signing::TIMESTAMP_HEADER, "Required for `webhook`. Unix seconds. Within five minutes of now."),
+			(crate::signing::SIGNATURE_HEADER, "Required for `webhook`. One or more signatures separated by spaces."),
+			("X-Hub-Signature-256", "Required for `github`. GitHub's signature over the body."),
+			("X-GitHub-Event", "Required for `github`. What happened, for example `issues` or `ping`."),
+			("X-GitHub-Delivery", "GitHub's id of the message. Guild writes it into its log."),
 		] {
-			headers.push(header(name, true, about, json!({ "type": "string", "maxLength": 1024 })));
+			headers.push(header(name, false, about, json!({ "type": "string", "maxLength": 1024 })));
 		}
 	}
 	headers
