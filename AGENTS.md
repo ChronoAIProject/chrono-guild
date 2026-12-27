@@ -106,6 +106,7 @@ Look for the crate under `crates/`. File names refer to its `src/` directory.
 
 1. In `guild-service/src/docs.rs`, give old documents a safe default. Test reading one without the field.
 2. Check the document's sealing policy and what [erasure](spec/security.md#erase-a-person) must remove.
+   If people or agents write the field, the suite `erasure` fails until its test fills it. Then it checks that the text goes.
    For a person's data, check `findPersonRecords` in `erasure.rs`, including workspaces the person left.
 3. If a query needs the field, add it to the index in `docs.rs`. Raise that kind's version, such as `ITEMS_VERSION`.
    Check that `reindex.rs` visits the kind. Test a query after the rebuild.

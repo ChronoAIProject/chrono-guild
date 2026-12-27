@@ -3,7 +3,7 @@
 mod support;
 
 use std::{
-	collections::BTreeMap,
+	collections::{BTreeMap, BTreeSet},
 	process::Stdio,
 	sync::{Arc, Mutex},
 	time::Duration,
@@ -12,7 +12,7 @@ use std::{
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use guild_client::{
-	Client, Heard, Held,
+	Client, Credential, Heard, Held,
 	contract::{
 		ask::*,
 		common::*,
@@ -24,6 +24,7 @@ use guild_client::{
 		operation::{EventQuery, StreamQuery},
 		org::*,
 		runtime::*,
+		signing::{ID_HEADER, SIGNATURE_HEADER, Secret, TIMESTAMP_HEADER},
 		trigger::*,
 		values::*,
 		work::*,
@@ -124,8 +125,21 @@ fn said(whose: &str, what: &str) -> String {
 }
 
 fn value(text: String) -> Vec<ExpectedValue> {
-	let kind = ValueType::Text;
-	vec![ExpectedValue { name: "found".into(), kind, choices: vec![], required: false, description: text }]
+	let (kind, choices) = (ValueType::Choice, vec![text.clone()]);
+	vec![ExpectedValue { name: "found".into(), kind, choices, required: false, description: text }]
+}
+
+fn link(whose: &str) -> ResourceRef {
+	ResourceRef {
+		kind: "document".into(),
+		uri: format!("https://example.com/{whose}"),
+		name: said(whose, "doc"),
+		version: Some(said(whose, "version")),
+	}
+}
+
+fn bag(whose: &str) -> Extensions {
+	serde_json::from_value(json!({ "test.dev/bag": { "note": said(whose, "extra") } })).unwrap()
 }
 
 fn task(office: &Office, whose: &str) -> CreateWorkItem {
@@ -135,14 +149,9 @@ fn task(office: &Office, whose: &str) -> CreateWorkItem {
 		acceptance_criteria: vec![said(whose, "criterion")],
 		expected_values: value(said(whose, "value")),
 		labels: vec![whose.into()],
-		resources: vec![ResourceRef {
-			kind: "document".into(),
-			uri: format!("https://example.com/{whose}"),
-			name: said(whose, "doc"),
-			version: None,
-		}],
+		resources: vec![link(whose)],
 		input: Some(json!({ "ask": said(whose, "input") })),
-		extensions: serde_json::from_value(json!({ "test.dev/bag": { "note": said(whose, "extra") } })).unwrap(),
+		extensions: bag(whose),
 		..office.task(0)
 	}
 }
@@ -190,10 +199,10 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 		let artifact = NewArtifact {
 			name: said(THEIRS, "file"),
 			uri: format!("https://example.com/{THEIRS}/file"),
-			media_type: Some("text/plain".into()),
+			media_type: Some(said(THEIRS, "type")),
 			size_bytes: None,
 			sha256: None,
-			extensions: Default::default(),
+			extensions: bag(THEIRS),
 		};
 		holding.create_artifact(id, &item.id, &artifact, &random()).await?;
 		// The other one changes the title, and the creator the goal.
@@ -235,12 +244,154 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 			project_id: None,
 			assignee: None,
 			review: Default::default(),
-			resources: vec![],
+			resources: vec![link(THEIRS)],
 			limits: Default::default(),
 		},
 	};
 	alice.create_trigger(id, &news, &random()).await?;
 	Ok(items.try_into().unwrap())
+}
+
+/// She and her agent say something wherever Guild asks them, and why they do not want to work.
+async fn answer(office: &Office, bob: &Client) -> Outcome {
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let open = async |item: &WorkItem| -> Outcome<Ask> {
+		let about = AskQuery { work_item_id: Some(item.id.clone()), state: Some(AskState::Open), ..Default::default() };
+		Ok(alice.list_asks(id, &about).await?.items.pop().ok_or("nobody is asked")?)
+	};
+	let answer = async |who: &Client, ask: &Ask, answer: Answer| {
+		who.answer_ask(id, &ask.id, &AnswerAsk { answer, usage: None }, &random()).await
+	};
+	let hers = office.worker(0);
+	let review = ReviewPolicy::Reviewer { reviewer: Party::Member(office.workspace.escalation_contact.clone()) };
+	let item = alice.create_work_item(id, &CreateWorkItem { review, ..office.task(0) }, &random()).await?;
+	let run = Held::from(&hers.claim_work_item(id, &item.id, &claim(None), &random()).await?);
+	let result = Submission { summary: said(THEIRS, "draft"), output: None };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
+	hers.submit_run(&run, &submit, &random()).await?;
+	let feedback = Answer::Review { verdict: Verdict::Approve, feedback: said(THEIRS, "good") };
+	answer(alice, &open(&item).await?, feedback).await?;
+
+	let item = alice.create_work_item(id, &office.task(0), &random()).await?;
+	let run = Held::from(&hers.claim_work_item(id, &item.id, &claim(None), &random()).await?);
+	let to = Party::Member(office.workspace.escalation_contact.clone());
+	let question = CreateAsk { to, text: said(THEIRS, "which"), choices: vec![], escalate_after_seconds: None };
+	let ask = hers.during(&run).create_ask(id, &item.id, &question, &random()).await?;
+	answer(alice, &ask, Answer::Question { text: said(THEIRS, "this one") }).await?;
+	let url = Some(format!("https://example.com/{THEIRS}/grant"));
+	let until = WaitFor::Authorization { reason: said(THEIRS, "a key"), url };
+	hers.pause_run(&run, &Pause { until, continuation: None, usage: None }, &random()).await?;
+
+	// Nobody finds someone else for this one, so she decides herself.
+	let item = alice.create_work_item(id, &office.task(0), &random()).await?;
+	let no = Decline { reason: said(THEIRS, "no") };
+	hers.decline_work_item(id, &item.id, &no, &random()).await?;
+	let ask = open(&item).await?;
+	assert!(matches!(&ask.body, AskBody::Decision { detail: Some(detail), .. } if *detail == no.reason), "{ask:?}");
+	let end = Answer::Decision { choice: Choice::Cancel, assignee: None, note: said(THEIRS, "never mind") };
+	answer(alice, &ask, end).await?;
+
+	// Bob's agent does, as the coordinator.
+	let service = office.runtime.with(Credential::Bearer("dev-service-bobs".into()));
+	let (principal, delivery) = (Some("bobs".into()), Delivery::Stream);
+	let runtime = CreateRuntime { name: "Bob's".into(), principal, visibility: None, delivery };
+	let runtime = bob.create_runtime(&runtime, &random()).await?.runtime.id;
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
+	bob.put_connection(id, &runtime, &scopes).await?;
+	let agent = json!({
+		"name": "Bob's", "description": "", "owner": { "type": "person", "id": "bob" }, "access": "workspace",
+	});
+	let agent = service.put_agent(id, &runtime, "one", &serde_json::from_value(agent)?).await?.id;
+	let coordinator = Some(Some(agent.clone()));
+	let appoint = UpdateWorkspace { coordinator, coordinator_reads_all: true, ..Default::default() };
+	alice.update_workspace(id, alice.get_workspace(id).await?.revision, &appoint, &random()).await?;
+	let item = alice.create_work_item(id, &office.task(0), &random()).await?;
+	hers.decline_work_item(id, &item.id, &no, &random()).await?;
+	let ask = open(&item).await?;
+	assert_eq!(ask.body, AskBody::Routing { declined_reason: Some(no.reason), unclaimed: false });
+	let route = Answer::Routing { assignee: Assignee::Agent(agent.clone()), note: said(OTHERS, "I do it") };
+	answer(&service.as_agent(&agent), &ask, route).await?;
+	Ok(())
+}
+
+/// Somebody outside sends a message to her trigger.
+async fn fire(guild: &Guild, office: &Office) -> Outcome<WorkItemId> {
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let trigger = alice.list_triggers(id, &PageQuery::default()).await?.items.remove(0).id;
+	let secret = alice.rotate_trigger_secret(id, &trigger, &RotateSecret::default(), &random()).await?.secret;
+	let (message, now) = (random(), jiff::Timestamp::now().as_second());
+	let body = json!({ "news": said(OTHERS, "news") }).to_string();
+	let call = reqwest::Client::new().post(format!("{}/v1/hooks/{trigger}", guild.url));
+	let call =
+		call.header("content-type", "application/json").header(ID_HEADER, &message).header(TIMESTAMP_HEADER, now);
+	let call = call.header(SIGNATURE_HEADER, Secret::parse(&secret)?.sign(&message, now, body.as_bytes()));
+	let answer = call.body(body).send().await?.error_for_status()?;
+	Ok(serde_json::from_slice::<Firing>(&answer.bytes().await?)?.work_item_id.ok_or("it created nothing")?)
+}
+
+/// Where the contract lets this type hold text of someone. Ids, times and words of a fixed list are none.
+fn takes_text(schemas: &Value, schema: &Value, at: &str, seen: &[&str], found: &mut BTreeSet<String>) {
+	if let Some(name) = schema["$ref"].as_str().and_then(|path| path.rsplit('/').next()) {
+		if !seen.contains(&name) {
+			takes_text(schemas, &schemas[name], at, &[seen, &[name]].concat(), found);
+		}
+		return;
+	}
+	let known = ["oneOf", "anyOf", "allOf", "properties", "items", "type", "enum", "const"];
+	let any = schema["additionalProperties"] == true || !known.iter().any(|word| schema.get(word).is_some());
+	let text =
+		schema["type"] == "string" || schema["type"].as_array().is_some_and(|all| all.contains(&"string".into()));
+	let fixed = ["enum", "const", "pattern"].iter().any(|word| schema.get(word).is_some());
+	if any || text && !fixed && schema["format"] != "date-time" {
+		found.insert(at.to_owned());
+	}
+	for part in ["oneOf", "anyOf", "allOf"].iter().filter_map(|word| schema[word].as_array()).flatten() {
+		takes_text(schemas, part, at, seen, found);
+	}
+	for (name, part) in schema["properties"].as_object().into_iter().flatten() {
+		takes_text(schemas, part, &format!("{at}/{name}"), seen, found);
+	}
+	if let Some(part) = schema.get("items") {
+		takes_text(schemas, part, at, seen, found);
+	}
+}
+
+/// Where this stored document holds text of Alice.
+fn holds_theirs(value: &Value, at: &str, found: &mut BTreeSet<String>) {
+	match value {
+		Value::String(text) if text.contains(THEIRS) => drop(found.insert(at.to_owned())),
+		Value::Array(all) => all.iter().for_each(|part| holds_theirs(part, at, found)),
+		Value::Object(all) => all.iter().for_each(|(name, part)| holds_theirs(part, &format!("{at}/{name}"), found)),
+		_ => {}
+	}
+}
+
+/// The fields for text that nobody has filled. A new field is here until the test writes it, and only then does
+/// the test see whether an erasure takes it away.
+async fn unwritten(guild: &Guild) -> Outcome<BTreeSet<String>> {
+	let contract: Value = serde_json::from_str(include_str!("../../../spec/openapi.json"))?;
+	let (schemas, mut left) = (&contract["components"]["schemas"], BTreeSet::new());
+	for (kind, name, within) in [
+		("artifacts", "Artifact", "artifact"),
+		("asks", "Ask", "ask"),
+		("comments", "Comment", "comment"),
+		("guidance", "Guidance", "guidance"),
+		("history", "HistoryEntry", "entry"),
+		("logs", "LogEntry", "entries"),
+		("runs", "Run", "run"),
+		("triggers", "Trigger", "trigger"),
+		("work_items", "WorkItem", "item"),
+	] {
+		let (mut takes, mut has) = (BTreeSet::new(), BTreeSet::new());
+		takes_text(schemas, &schemas[name], kind, &[name], &mut takes);
+		assert!(!takes.is_empty(), "{name} is not in the contract");
+		guild.all(kind).await?.iter().for_each(|doc| holds_theirs(&doc[within], kind, &mut has));
+		left.extend(takes.into_iter().filter(|field| {
+			!has.iter()
+				.any(|at| at.strip_prefix(field.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+		}));
+	}
+	Ok(left)
 }
 
 /// Bob becomes an owner and takes Alice out.
@@ -432,6 +583,20 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let (id, bob, root) = (&office.workspace.id, person(&guild, "bob"), person(&guild, "root"));
 	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
 	let [first, second] = write(&office, &bob).await?;
+	answer(&office, &bob).await?;
+	let news = fire(&guild, &office).await?;
+	// No text of a person: names that Guild or a service gave, and words that have to be of a certain form.
+	let none = [
+		"artifacts/sha256",
+		"asks/spend_reporter",
+		"history/change/field",
+		"runs/spend_reporter",
+		"triggers/source/cron",
+		"triggers/source/time_zone",
+		"work_items/creator_ref",
+		"work_items/key",
+	];
+	assert_eq!(unwritten(&guild).await?, none.map(str::to_owned).into());
 	take_over(&office, &bob).await?;
 	// A batch that waits for a receiver repeats the text of events.
 	let copy = json!({ "id": "dlv_01jgfj0000e8g9q8q8q8q8q8q8", "through": "0000000000000000003", "scopes": [], "body": THEIRS });
@@ -479,6 +644,9 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let his = bob.get_work_item(id, second.as_str()).await?;
 	assert_eq!((his.title.as_str(), his.goal), ("Erased", said(OTHERS, "better goal")));
 	assert_eq!(his.result.ok_or("the result is gone")?.summary, "Erased");
+	let news = bob.get_work_item(id, news.as_str()).await?;
+	assert_eq!((news.title.as_str(), news.goal.as_str()), ("Erased", "Erased"));
+	assert_eq!(news.input, Some(json!({ "news": said(OTHERS, "news") })), "whoever sent the message wrote this");
 	let events = bob.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
 	let update =
 		|event: &Event| matches!(&event.body, EventBody::WorkItemUpdated(u) if u.fields.contains(&"goal".into()));
