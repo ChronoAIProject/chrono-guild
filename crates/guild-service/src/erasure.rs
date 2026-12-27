@@ -1018,6 +1018,11 @@ fn above(sequence: u64, now: jiff::Timestamp) -> u64 {
 	if now > sequence { now } else { sequence + FAR }
 }
 
+/// Whether a restore has raised the event numbers of this workspace. By itself, no workspace gets as far.
+pub fn is_raised(sequence: u64) -> bool {
+	sequence >= FAR
+}
+
 /// If this stops halfway, the database knows it, and `refuse_part_of_a_list` lets nobody serve.
 async fn note_all(app: &Shared, erasures: &[Erasure]) -> Result<(), Fault> {
 	for some in erasures.chunks(AT_ONCE) {

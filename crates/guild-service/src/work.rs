@@ -643,11 +643,18 @@ impl Cx<'_> {
 		doc.involved.extend(candidates.iter().map(|c| party_id(c).to_owned()));
 		doc.candidates = candidates.clone();
 		if offer {
-			doc.offer += 1;
+			doc.offer = self.next_offer(doc.offer);
 			let body = WorkOffered { work_item: Self::state_of(&doc.item), candidates, offer: doc.offer };
 			self.emit_about(doc, EventBody::WorkItemOffered(body)).await?;
 		}
 		self.tx.put(doc).await
+	}
+
+	/// Receivers pass over an offer whose number they know. After a restore they know some that the database does not
+	/// have, so the numbers go on with those of the events.
+	fn next_offer(&self, last: u64) -> u64 {
+		let events = self.workspace().sequence;
+		if crate::erasure::is_raised(events) { events.max(last + 1) } else { last + 1 }
 	}
 
 	/// Stops the work item and asks a person. The active run, if any, has already ended.

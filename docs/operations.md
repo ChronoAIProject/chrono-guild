@@ -189,6 +189,8 @@ Receivers remember which event had which number. A restored database does not kn
 - A reader that comes back with a position from the lost time gets [`events_gone`](../spec/delivery.md#deleted-events), so it reads the current state again.
 - A reader with a position from before the backup misses nothing and is told nothing.
 
+The `offer` in `work_item.offered` goes on with the same numbers from then on. A receiver may pass over an offer whose number it knows, and after a restore it knows some that the database does not have. Without this, work that was on offer could wait until Guild has repeated the offer often enough.
+
 The command uses the clock of the machine that it runs on, so check that this clock is right.
 
 ### Erasures that are not done

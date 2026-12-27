@@ -864,6 +864,8 @@ struct Memory(Arc<Mutex<Remembered>>);
 #[derive(Default)]
 struct Remembered {
 	events: BTreeMap<u64, String>,
+	/// Which event brought an offer, by the work item and the number of the offer.
+	offers: BTreeMap<(String, u64), String>,
 	refused: usize,
 }
 
@@ -874,7 +876,12 @@ impl Memory {
 			for event in events {
 				let number = event["sequence"].as_str().unwrap().parse().unwrap();
 				let id = event["id"].as_str().unwrap();
-				if memory.events.entry(number).or_insert_with(|| id.to_owned()) != id {
+				let mut known = memory.events.entry(number).or_insert_with(|| id.to_owned()) == id;
+				if let Some(offer) = event["data"]["offer"].as_u64() {
+					let offer = (event["subject"].as_str().unwrap().to_owned(), offer);
+					known &= memory.offers.entry(offer).or_insert_with(|| id.to_owned()) == id;
+				}
+				if !known {
 					memory.refused += 1;
 					return StatusCode::BAD_REQUEST;
 				}
@@ -907,10 +914,10 @@ async fn start_again(guild: &Guild) -> Outcome<std::process::Output> {
 	Ok(tokio::time::timeout(Duration::from_secs(30), started).await.map_err(|_| "it serves")??)
 }
 
-/// Every reader outside knows events that the restored database does not have. The same backup comes back twice,
-/// so the second time they also know events from after the first time.
+/// Every reader outside knows events and offers that the restored database does not have. The same backup comes back
+/// twice, so the second time they also know those from after the first time.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_restored_workspace_gives_no_event_number_a_second_time() -> Outcome {
+async fn a_restored_workspace_gives_no_number_a_second_time() -> Outcome {
 	let mut guild = Guild::with(1, vec![stored_key()]).await?;
 	let memory = Memory::default();
 	let push = Delivery::Push { url: memory.listen().await?, max_batch: None };
@@ -928,10 +935,20 @@ async fn a_restored_workspace_gives_no_event_number_a_second_time() -> Outcome {
 	alice.put_connection(id, &ears, &PutConnection::new(vec![Scope::WorkspaceRead])).await?;
 	office.assign(0).await?;
 	settled(&guild, &office).await?;
+	let offers: Vec<u64> = memory.0.lock().unwrap().offers.keys().map(|(_, number)| *number).collect();
+	assert_eq!(offers, [1]);
 	let kept = memory.highest();
 	let old = backup(&guild).await?;
 	let (well, list) = guild.command(&["erasures", "export"]).await?;
 	assert!(well);
+	// Everything that nobody has claimed is on offer again then, also the first work item.
+	let offer_again = async || -> Outcome {
+		for enabled in [false, true] {
+			let agent = alice.get_agent(id, &office.agents[0].id, &Default::default()).await?;
+			alice.update_agent(id, &agent.id, agent.revision, &UpdateAgent { enabled }, &random()).await?;
+		}
+		Ok(())
+	};
 	let after = |number| EventQuery { after: Some(at(number)), ..Default::default() };
 	let onwards = |number| StreamQuery { after: Some(at(number)), ..Default::default() };
 
@@ -942,6 +959,7 @@ async fn a_restored_workspace_gives_no_event_number_a_second_time() -> Outcome {
 		for _ in 0..3 {
 			office.assign(0).await?;
 		}
+		offer_again().await?;
 		settled(&guild, &office).await?;
 		let lost = memory.highest();
 		assert!(lost > begin);
@@ -980,6 +998,7 @@ async fn a_restored_workspace_gives_no_event_number_a_second_time() -> Outcome {
 			assert_eq!(number(next(stream, 10).await?.ok_or("closed")?.sequence), number(gone.newest) + 1);
 		}
 		while number(next(&mut heard, 10).await?.ok_or("closed")?.sequence) <= lost {}
+		offer_again().await?;
 		settled(&guild, &office).await?;
 		assert_eq!(memory.0.lock().unwrap().refused, 0, "a number came with another event");
 	}
