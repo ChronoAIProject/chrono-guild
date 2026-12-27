@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use guild_client::{
 	Client,
-	contract::{ask::*, ids::*, runtime::AgentState},
+	contract::{ask::*, common::Usage, ids::*, runtime::AgentState},
 };
 
 use crate::{
@@ -41,7 +41,7 @@ pub async fn answer(
 		AskBody::Routing { .. } => AskKind::Routing,
 		_ => {
 			tracing::warn!(agent = %id, %ask, "this runner does not know this kind of question. Update it");
-			return pass_on(machine, workspace, id, &asked, PassReason::Other).await;
+			return pass_on(machine, workspace, id, &asked, PassReason::Other, None).await;
 		}
 	};
 	let item = match &asked.work_item_id {
@@ -58,8 +58,9 @@ pub async fn answer(
 	if !matches!(on, Ok(true)) {
 		worktree.forget().await?;
 		on?;
-		return pass_on(machine, workspace, id, &asked, PassReason::AgentStopped).await;
+		return pass_on(machine, workspace, id, &asked, PassReason::AgentStopped, None).await;
 	}
+	let in_dollars = machine.halted.in_dollars(&machine.guild, &machine.place.runtime, workspace).await;
 	let desk = Desk::new(
 		&machine.folder,
 		id.clone(),
@@ -82,13 +83,14 @@ pub async fn answer(
 		tools: tools.place.clone(),
 		session: None,
 	});
+	let mut used = None;
 	let decided = match program.await {
 		Ok(mut program) => {
 			let mut stopping = machine.stopping.clone();
 			let decided = tokio::select! {
 				biased;
 				() = machine.halted.until(workspace, true) => None,
-				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, item.as_ref()))) => {
+				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, item.as_ref()), &mut used)) => {
 					Some(decided.unwrap_or(Ok(Err(PassReason::TookTooLong))))
 				}
 				() = stop(&mut stopping) => Some(Err("this program stops".into())),
@@ -113,15 +115,18 @@ pub async fn answer(
 			Err(PassReason::Other)
 		}
 	};
+	// Money counts only in dollars, and only if no service tells Guild what the answer cost.
+	let money = in_dollars && asked.spend_reporter.is_none();
+	let usage = used.map(|used| Usage { spend_micros: if money { used.spend_micros } else { 0 }, ..used });
 	match decided {
 		Ok(answer) => {
-			let (revision, key, body) = (asked.revision, &random(), &AnswerAsk { answer, usage: None });
+			let (revision, key, body) = (asked.revision, &random(), &AnswerAsk { answer, usage });
 			let send =
 				|c: Client| async move { c.as_agent(id).answer_ask_at(workspace, ask, revision, body, key).await };
 			machine.guild.settle(LONGEST, send).await?;
 			Ok(())
 		}
-		Err(reason) => pass_on(machine, workspace, id, &asked, reason).await,
+		Err(reason) => pass_on(machine, workspace, id, &asked, reason, usage).await,
 	}
 }
 
@@ -138,8 +143,9 @@ async fn pass_on(
 	id: &AgentId,
 	asked: &Ask,
 	reason: PassReason,
+	usage: Option<Usage>,
 ) -> Result<(), Failure> {
-	let (ask, key, body) = (&asked.id, &random(), &PassAsk { reason, usage: None });
+	let (ask, key, body) = (&asked.id, &random(), &PassAsk { reason, usage });
 	let send = |c: Client| async move { c.as_agent(id).pass_ask(workspace, ask, asked.revision, body, key).await };
 	machine.guild.settle(LONGEST, send).await?;
 	tracing::info!(agent = %id, %ask, ?reason, "a person has the question now");
@@ -155,12 +161,19 @@ async fn decide(
 	desk: &Desk,
 	kind: AskKind,
 	text: String,
+	used: &mut Option<Usage>,
 ) -> Result<Decided, Failure> {
 	let _ = program.tell.send(text);
 	let mut reminded = false;
 	while let Some(said) = program.said.recv().await {
-		let Said::Turn(ended) = said else { continue };
-		let last = ended?;
+		let last = match said {
+			Said::Used(so_far) => {
+				*used = Some(so_far);
+				continue;
+			}
+			Said::Turn(ended) => ended?,
+			_ => continue,
+		};
 		match desk.take() {
 			Some(Decision::Answer(answer)) => return Ok(Ok(answer)),
 			Some(Decision::PassOn(reason)) => return Ok(Err(reason)),

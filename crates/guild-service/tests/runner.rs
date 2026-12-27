@@ -30,10 +30,11 @@ use guild_client::contract::{
 	ids::*,
 	lifecycle::{Cause, Status},
 	operation::EventQuery,
-	org::{CreateWorkspace, Lifecycle, Owner, StopWorkspace, UpdateWorkspace},
+	org::{CreateWorkspace, Lifecycle, Owner, PutMember, Role, StopWorkspace, UpdateWorkspace},
 	runtime::{
 		Acknowledge, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, Scope, UpdateAgent, UpdateRuntime,
 	},
+	usage::{Date, UsageBy, UsageQuery, UsageRow},
 	values::EXPECTED_VALUES,
 	work::*,
 };
@@ -505,6 +506,74 @@ async fn a_cost_in_dollars_is_reported_only_where_guild_counts_in_dollars() -> O
 	let used = |spend_micros| Used { input_tokens: 100, output_tokens: 10, spend_micros: Some(spend_micros) };
 	assert_eq!((here.usage, here.spend_source), (used(0), SpendSource::Unknown));
 	assert_eq!((far.usage, far.spend_source), (used(250_000), SpendSource::Holder));
+	setup.clean().await
+}
+
+/// For whoever was asked, once for each turn, and unknown if the program said nothing. Issue #256.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_answer_used_counts_for_the_agent_that_was_asked() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (person, runtime) = (setup.office.person.clone(), setup.office.runtime_id.clone());
+	let credit = setup.office.workspace.id.clone();
+	let dollars = json!({
+		"owner": { "type": "person", "id": "alice" },
+		"name": "Dollars",
+		"key_prefix": format!("T{}", &random().to_uppercase()[..8]),
+		"spend_unit": "usd",
+	});
+	let dollars = person.create_workspace(&serde_json::from_value(dollars)?, &random()).await?.id;
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
+	person.put_connection(&dollars, &runtime, &scopes).await?;
+	let more = format!(
+		"[[agents]]\nworkspace = \"{dollars}\"\nid = \"there\"\nname = \"there\"\nowner = \"alice\"\nprogram = \"claude\"\n\
+		repository = \"repository\"\n"
+	);
+	setup.again(|settings| settings + &more).await?;
+	let there = until("the agent is there", 30, async || {
+		Ok(person.list_agents(&dollars, &Default::default()).await?.items.pop())
+	});
+	let there = there.await?.id;
+	// Whatever Alice asks goes to someone else, so that a question can be passed on.
+	let bob = person.put_member(&dollars, "bob", &PutMember::new("Bob", Role::Member)).await?.id;
+	let contact = UpdateWorkspace { escalation_contact: Some(bob), ..Default::default() };
+	person.update_workspace(&dollars, person.get_workspace(&dollars).await?.revision, &contact, &random()).await?;
+
+	let day = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date();
+	let (from, to) = (Date(day.yesterday()?), Date(day.tomorrow()?));
+	let rows = async |workspace: &WorkspaceId| {
+		let query = UsageQuery { by: UsageBy::Agent, from, to, id: None, limit: None, cursor: None };
+		let rows = person.get_usage(workspace, &query).await?.items;
+		let row = |row: UsageRow| {
+			(row.id, row.runs, row.runs_of_unknown_cost, row.input_tokens, row.output_tokens, row.spend_micros)
+		};
+		Outcome::Ok(rows.into_iter().map(row).collect::<Vec<_>>())
+	};
+	let ask = async |workspace: &WorkspaceId, agent: &AgentId, steps: Value| {
+		let quiet = CreateWorkItem { start: false, assignee: None, ..setup.office.task(0) };
+		let item = person.create_work_item(workspace, &quiet, &random()).await?.id;
+		let to = Party::Agent(agent.clone());
+		let ask = CreateAsk { to: to.clone(), text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+		let ask = person.create_ask(workspace, &item, &ask, &random()).await?.id;
+		let done = until("the agent is done with it", 30, async || {
+			Ok(Some(person.get_ask(workspace, &ask).await?).filter(|ask| ask.state != AskState::Open || ask.to != to))
+		});
+		done.await?;
+		Outcome::Ok(person.get_work_item(workspace, item.as_str()).await?.usage)
+	};
+	let used = |spend_micros| Used { input_tokens: 100, output_tokens: 10, spend_micros: Some(spend_micros) };
+	let (answer, pass) =
+		(json!([["tool", "answer", { "text": "Yes" }]]), json!([["tool", "pass_on", { "why": "cannot_judge" }]]));
+	assert_eq!(ask(&dollars, &there, answer.clone()).await?, used(250_000));
+	assert_eq!(rows(&dollars).await?, [(there.to_string(), 1, 0, 100, 10, Some(250_000))]);
+	assert_eq!(ask(&dollars, &there, pass).await?, used(250_000));
+	assert_eq!(rows(&dollars).await?, [(there.to_string(), 2, 0, 200, 20, Some(500_000))]);
+	// The program ends before it says what it used.
+	assert_eq!(ask(&dollars, &there, json!([["die"]])).await?, Used { spend_micros: Some(0), ..Default::default() });
+	assert_eq!(rows(&dollars).await?, [(there.to_string(), 3, 1, 200, 20, Some(500_000))]);
+	// Guild converts no money.
+	let here = setup.office.agents[0].id.clone();
+	assert_eq!(ask(&credit, &here, answer).await?, used(0));
+	assert_eq!(rows(&credit).await?, [(here.to_string(), 1, 1, 100, 10, Some(0))]);
 	setup.clean().await
 }
 
@@ -2216,6 +2285,14 @@ async fn a_question_that_moves_while_an_agent_answers_is_answered_anew() -> Outc
 		assert_eq!((moved.to, done.answered_by), (last.clone(), Some(last)));
 		assert_eq!(fs::read_to_string(&begun)?, "xx", "the first one read the question before it moved");
 	}
+	// Only an answer that counts brings what it used, and for the agent that gave it.
+	let day = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date();
+	let (from, to) = (Date(day.yesterday()?), Date(day.tomorrow()?));
+	let query = UsageQuery { by: UsageBy::Agent, from, to, id: None, limit: None, cursor: None };
+	let mut used: Vec<_> = person.get_usage(me, &query).await?.items;
+	used.sort_by_key(|row| setup.office.agents.iter().position(|agent| agent.id.as_str() == row.id));
+	let used: Vec<_> = used.iter().map(|row| (row.id.as_str(), row.input_tokens, row.output_tokens)).collect();
+	assert_eq!(used, [0, 1].map(|n| (setup.office.agents[n].id.as_str(), 100, 10)));
 	setup.clean().await
 }
 

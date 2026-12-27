@@ -360,7 +360,7 @@ Nobody checks values that were asked for in words, so an agent can forget one. *
 
 The run's log gets what the agent says and does. The runner removes its tokens and values that look like secrets from everything that it sends. It cannot know every secret, so do not give an agent one that it does not need.
 
-The runner reports the tokens that a program used. Money depends on the program and on the workspace.
+The runner reports the tokens that a program used, for work and for an answer. If an agent passes a question on after a turn, the runner reports that turn too. It counts for the agent that was asked. If Guild no longer takes an answer, because the question went to someone else, nothing is reported for it. Money depends on the program and on the workspace.
 
 | | The workspace counts in `usd` | It counts in `credit` or another unit |
 | --- | --- | --- |

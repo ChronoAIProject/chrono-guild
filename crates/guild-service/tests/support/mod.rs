@@ -1283,8 +1283,8 @@ pub async fn check_records(guild: &Guild) -> Outcome {
 		Ok((!guild.all("work_items").await?.iter().any(late)).then_some(()))
 	})
 	.await?;
-	let [workspaces, members, agents, items, runs, events, totals] =
-		guild.snapshot(["workspaces", "members", "agents", "work_items", "runs", "events", "totals"]).await?;
+	let [workspaces, members, agents, items, runs, events, totals, asks] =
+		guild.snapshot(["workspaces", "members", "agents", "work_items", "runs", "events", "totals", "asks"]).await?;
 	let now = jiff::Timestamp::now().as_millisecond();
 	for workspace in &workspaces {
 		check_order(guild, workspace, &events).await?;
@@ -1307,6 +1307,15 @@ pub async fn check_records(guild: &Guild) -> Outcome {
 		}
 		counted.retain(|_, all| *all != [0; 3]);
 		done.retain(|_, all| *all != [0; 3]);
+		// What an answer about the workspace used belongs to no work, and only its totals have it.
+		for doc in asks.iter().filter(|doc| by == "workspace" && doc["ask"]["work_item_id"].is_null()) {
+			let of = doc["workspace_id"].to_string();
+			if let Some(all) = counted.get(&of).copied() {
+				let work = done.entry(of).or_insert([0; 3]);
+				assert!((0..3).all(|i| all[i] >= work[i]), "the totals have less than the work");
+				*work = all;
+			}
+		}
 		assert_eq!(counted, done, "the totals by {by} differ from the work");
 	}
 	let by_id = |docs: &[Value], part: &str| -> BTreeMap<String, Value> {
