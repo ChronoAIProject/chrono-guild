@@ -218,6 +218,8 @@ pub struct Asked {
 	pub what: String,
 	/// The session and its number in it.
 	pub transaction: Option<(String, i64)>,
+	/// The most documents that it asks for.
+	pub limit: Option<i64>,
 	message: Vec<u8>,
 }
 
@@ -239,7 +241,8 @@ impl Asked {
 		let transaction = command.get("lsid").map(ToString::to_string).zip(command.get_i64("txnNumber").ok());
 		let (name, of) = command.iter().next()?;
 		let what = of.as_str().map_or_else(|| name.clone(), |of| format!("{name} {of}"));
-		Some(Some(Self { what, transaction, message }))
+		let limit = command.get_i64("limit").or(command.get_i32("limit").map(i64::from)).ok();
+		Some(Some(Self { what, transaction, limit, message }))
 	}
 
 	pub fn names(&self, collection: &str) -> bool {

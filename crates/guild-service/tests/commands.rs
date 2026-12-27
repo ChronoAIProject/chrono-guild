@@ -30,11 +30,15 @@ fn asked(line: &Line) -> Outcome<Vec<String>> {
 	Ok(heard.iter().filter(|asked| asked.transaction.as_ref() == Some(own)).map(|asked| asked.what.clone()).collect())
 }
 
-/// What the first transaction asked for that looked for asks.
-fn looked_for_asks(line: &Line) -> Outcome<Vec<String>> {
+/// The size of a page that only the lists of these tests have. The background worker reads the same collections at the
+/// same time, so a request is known by this size alone.
+const PAGE: u32 = 87;
+
+/// What the transaction asked for that read the last such page. Guild reads one more, to know whether there is a next.
+fn asked_for_page(line: &Line) -> Outcome<Vec<String>> {
 	let heard = line.heard();
-	let of_asks = heard.iter().find(|asked| asked.what == "find asks" && asked.transaction.is_some());
-	let own = of_asks.and_then(|asked| asked.transaction.as_ref()).ok_or("no transaction looked for asks")?;
+	let of_page = heard.iter().rfind(|asked| asked.limit == Some(i64::from(PAGE) + 1));
+	let own = of_page.and_then(|asked| asked.transaction.as_ref()).ok_or("no transaction read such a page")?;
 	Ok(heard.iter().filter(|asked| asked.transaction.as_ref() == Some(own)).map(|asked| asked.what.clone()).collect())
 }
 
@@ -135,11 +139,11 @@ async fn a_list_of_many_questions_asks_the_database_no_more_often() -> Outcome {
 		person.create_ask(id, &part, &wanted, &random()).await?;
 		Ok(())
 	};
-	let query = AskQuery { state: Some(AskState::Open), ..Default::default() };
+	let query = AskQuery { state: Some(AskState::Open), limit: Some(PAGE), ..Default::default() };
 	let list = async |caller: &Client, sees: usize| -> Outcome<Vec<String>> {
 		line.heard();
 		assert_eq!(caller.list_asks(id, &query).await?.items.len(), sees);
-		looked_for_asks(&line)
+		asked_for_page(&line)
 	};
 	let mut costs = vec![];
 	for (more, all) in [(2, 2), (43, 45)] {
@@ -176,19 +180,12 @@ async fn a_list_of_much_held_work_asks_the_database_no_more_often() -> Outcome {
 		person.create_work_item(id, &part, &random()).await?;
 		Ok(())
 	};
-	let query = WorkItemQuery { status: Some(Status::Queued), limit: Some(100), ..Default::default() };
+	let query = WorkItemQuery { status: Some(Status::Queued), limit: Some(PAGE), ..Default::default() };
 	let list = async |held: usize| -> Outcome<Vec<String>> {
 		line.heard();
 		let items = person.list_work_items(id, &query).await?.items;
 		assert_eq!(items.iter().filter(|item| item.used_up_limit.is_some()).count(), held);
-		let mut transactions = BTreeMap::<_, Vec<String>>::new();
-		for asked in line.heard() {
-			transactions.entry(asked.transaction).or_default().push(asked.what);
-		}
-		// The background worker holds the work meanwhile, and begins with something else.
-		let mut own = transactions.into_iter().filter(|(own, asked)| own.is_some() && asked[0] == "find workspaces");
-		let own = own.find(|(_, asked)| asked.iter().any(|what| what == "find departments"));
-		let mut asked = own.ok_or("no such request")?.1;
+		let mut asked = asked_for_page(&line)?;
 		// MongoDB sends the first 101 documents, and then all others at once.
 		let whole = asked.len();
 		asked.retain(|what| what != "getMore");
@@ -237,11 +234,11 @@ async fn a_large_tree_asks_the_database_no_more_often() -> Outcome {
 	};
 	let show = async |caller: &Client, sees: usize, outside: usize| -> Outcome<Vec<String>> {
 		line.heard();
-		let page = PageQuery { limit: Some(100), cursor: None };
+		let page = PageQuery { limit: Some(PAGE), cursor: None };
 		let tree = caller.get_work_tree(id, seen_by_other.as_str(), &page).await?;
 		let titles = tree.outside.iter().filter(|blocker| blocker.title.is_some()).count();
 		assert_eq!((tree.items.len(), tree.outside.len(), titles), (sees, outside, outside));
-		looked_for_asks(&line)
+		asked_for_page(&line)
 	};
 	let mut costs = vec![];
 	for (more, all) in [(2, 2), (16, 18)] {
