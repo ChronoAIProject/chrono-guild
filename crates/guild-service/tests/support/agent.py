@@ -127,7 +127,7 @@ def told(text):
 
 def follow(steps):
 	global mark
-	last, results = "Done", {"work": json.dumps(found.get("work_item"))}
+	last, results = "Done", {"work": json.dumps(found.get("work_item")), "told": json.dumps(found)}
 
 	def fill(value):
 		if isinstance(value, dict):

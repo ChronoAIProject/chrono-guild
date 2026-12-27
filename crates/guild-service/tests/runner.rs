@@ -509,6 +509,73 @@ async fn a_cost_in_dollars_is_reported_only_where_guild_counts_in_dollars() -> O
 	setup.clean().await
 }
 
+/// The program for the second question is a new one. Issue #257.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_is_asked_again_knows_what_was_said() -> Outcome {
+	let setup = Setup::new().await?;
+	let (me, person, agents) = (&setup.office.workspace.id, &setup.office.person, &setup.office.agents);
+	let contact = setup.office.other_contact().await?;
+	let quiet = CreateWorkItem { start: false, ..setup.office.task(0) };
+	let item = person.create_work_item(me, &quiet, &random()).await?.id;
+	let ask = async |to: Party, text: String| {
+		let ask = CreateAsk { to, text, choices: vec![], escalate_after_seconds: None };
+		Outcome::Ok(person.create_ask(me, &item, &ask, &random()).await?)
+	};
+	let answered = async |n: usize, steps: Value| {
+		let ask = ask(Party::Agent(agents[n].id.clone()), steps.to_string()).await?;
+		until("the agent answers", 30, async || {
+			Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.state == AskState::Answered))
+		})
+		.await
+	};
+	let first = answered(0, json!([["tool", "answer", { "text": "Blue" }]])).await?;
+	let second = answered(1, json!([["tool", "answer", { "text": "Round" }]])).await?;
+	// Both programs show what they know, from the start and with their tool.
+	let knows = async |n: usize, name: &str| {
+		let [told, look] = ["told", "look"].map(|what| setup.folder.join(format!("{name}-{what}")));
+		let steps = json!([
+			["write", told.to_str().unwrap(), "$told"],
+			["tool", "look", {}],
+			["write", look.to_str().unwrap(), "$look"],
+			["tool", "answer", { "text": name }],
+		]);
+		answered(n, steps).await?;
+		let read = |path: &Path| Outcome::Ok(serde_json::from_str::<Value>(&fs::read_to_string(path)?)?);
+		let (told, look) = (read(&told)?, read(&look)?);
+		for field in ["earlier_questions", "earlier_questions_note"] {
+			assert_eq!(told[field], look[field]);
+		}
+		Outcome::Ok((told["earlier_questions"].clone(), told["earlier_questions_note"].clone()))
+	};
+	for n in [0, 1] {
+		let (earlier, note) = knows(n, &format!("agent-{n}")).await?;
+		let earlier = earlier.as_array().ok_or("it knows nothing")?;
+		assert_eq!((earlier.len(), note), (2 + n, Value::Null));
+		for (place, (ask, text)) in [(&first, "Blue"), (&second, "Round")].into_iter().enumerate() {
+			let one = &earlier[place];
+			assert_eq!((&one["question"]["text"], &one["answered_by"]), (&json!(ask.body)["text"], &json!(ask.to)));
+			assert_eq!((&one["answer"]["text"], &one["by_you"]), (&json!(text), &json!(place == n)));
+			assert_eq!(one["from"], json!(ask.from));
+		}
+	}
+
+	// There is no room for all of these.
+	let bob = client(&setup.guild.url, "dev-person-bob");
+	for n in 0..5 {
+		let long = |word: &str| format!("{word} {n} {}", "x".repeat(15_000));
+		let ask = ask(contact.clone(), long("question")).await?.id;
+		let answer = AnswerAsk { answer: Answer::Question { text: long("answer") }, usage: None };
+		bob.answer_ask(me, &ask, &answer, &random()).await?;
+	}
+	let (earlier, note) = knows(0, "last").await?;
+	let begins = |one: &Value| one["question"]["text"].as_str().unwrap()[..10].to_owned();
+	let earlier = earlier.as_array().ok_or("it knows nothing")?;
+	assert_eq!(earlier.iter().map(begins).collect::<Vec<_>>(), ["question 3", "question 4"]);
+	assert!(note.as_str().unwrap().contains("the oldest ones are left out"), "{note}");
+	assert!(earlier.iter().all(|one| one["answer"]["text"].as_str().unwrap().chars().count() == 8_001));
+	setup.clean().await
+}
+
 /// For whoever was asked, once for each turn, and unknown if the program said nothing. Issue #256.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_an_answer_used_counts_for_the_agent_that_was_asked() -> Outcome {
@@ -1388,6 +1455,8 @@ async fn a_look_for_what_waits_asks_little_and_finds_everything() -> Outcome {
 		let reads = busy.reads.lock().unwrap().clone();
 		let many = |last: &str| reads.iter().filter(|read| *read == last).count();
 		let asked = (many(me.as_str()), many("work-items"), many("asks"));
+		// Each question about work also needs what was asked there before.
+		let lists = lists + setup.office.agents.len();
 		assert_eq!(asked, (1, 1, lists), "with {others} questions to others: {reads:?}");
 	}
 	setup.clean().await

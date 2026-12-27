@@ -7,7 +7,10 @@ use guild_client::{
 	contract::{ask::*, common::Usage, ids::*, runtime::AgentState},
 };
 
+use serde_json::json;
+
 use crate::{
+	earlier,
 	guild::random,
 	program::{Program, Said, Start},
 	prompt::Voice,
@@ -44,10 +47,13 @@ pub async fn answer(
 			return pass_on(machine, workspace, id, &asked, PassReason::Other, None).await;
 		}
 	};
+	let mut before = json!({});
 	let item = match &asked.work_item_id {
 		Some(on) => {
 			let read = |c: Client| async move { c.as_agent(id).get_work_item(workspace, on.as_str()).await };
-			Some(machine.guild.settle(patience, read).await?)
+			let item = machine.guild.settle(patience, read).await?;
+			earlier::add(&mut before, &machine.guild, |c| c.as_agent(id), workspace, on, id).await?;
+			Some(item)
 		}
 		None => None,
 	};
@@ -90,7 +96,7 @@ pub async fn answer(
 			let decided = tokio::select! {
 				biased;
 				() = machine.halted.until(workspace, true) => None,
-				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, item.as_ref()), &mut used)) => {
+				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, item.as_ref(), before), &mut used)) => {
 					Some(decided.unwrap_or(Ok(Err(PassReason::TookTooLong))))
 				}
 				() = stop(&mut stopping) => Some(Err("this program stops".into())),

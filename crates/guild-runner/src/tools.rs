@@ -26,6 +26,7 @@ use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
 
 use crate::{
+	earlier,
 	guild::{Guild, NoAnswer, random},
 	secrets,
 	settings::Failure,
@@ -258,7 +259,7 @@ fn offered(task: &Task) -> Vec<Value> {
 		tool("directory", "List the agents, people and departments of this workspace with their ids.", json!({}), &[]),
 		tool(
 			"look",
-			"Read a work item with its status, result and comments.",
+			"Read a work item with its status, result and comments, and with the questions about it that have an answer.",
 			json!({ "work_item": text("Its id. Leave it out for the one that you work on") }),
 			&[],
 		),
@@ -668,7 +669,9 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			let comments = guild
 				.settle(patience, |c: Client| async move { desk.client(c).list_comments(id, at, query).await })
 				.await?;
-			Ok(json!({ "work_item": found, "comments": comments.items }))
+			let mut told = json!({ "work_item": found, "comments": comments.items });
+			earlier::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent).await?;
+			Ok(told)
 		}
 		"overview" => {
 			let query = &AgentQuery { limit: Some(100), cursor: f.next, ..Default::default() };

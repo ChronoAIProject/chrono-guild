@@ -131,7 +131,8 @@ impl Voice {
 		)
 	}
 
-	pub fn ask(&self, ask: &Ask, item: Option<&WorkItem>) -> String {
+	/// `before` has what was asked and answered on the work item until now.
+	pub fn ask(&self, ask: &Ask, item: Option<&WorkItem>, before: Value) -> String {
 		let what = match &ask.body {
 			AskBody::Review { .. } => {
 				"Review the result of this work item. Check it against the acceptance criteria. Then call `review`."
@@ -146,9 +147,17 @@ impl Voice {
 			Actor::System | Actor::Unknown => Value::Null,
 			from => json!(from),
 		};
-		let mut told = json!({ "ask": { "from": from, "body": ask.body }, "work_item": item });
+		let known = if before["earlier_questions"].is_null() {
+			""
+		} else {
+			" `earlier_questions` has what was asked and answered about this work item before, the oldest first. Where \
+			`by_you` is true, the answer was yours. If you say something else now, say why."
+		};
+		let mut told = before;
+		told["ask"] = json!({ "from": from, "body": ask.body });
+		told["work_item"] = json!(item);
 		tidy(&mut told);
-		format!("{what} If you cannot, call `pass_on` instead.\n\n{}", self.others(&told))
+		format!("{what} If you cannot, call `pass_on` instead.{known}\n\n{}", self.others(&told))
 	}
 }
 
@@ -159,7 +168,7 @@ pub fn with_first(briefing: Option<&Briefing>, again: bool, knows: bool) -> &[Gu
 }
 
 /// Drops what is empty, but not inside data that is free. There, empty can be the answer.
-fn tidy(value: &mut Value) {
+pub fn tidy(value: &mut Value) {
 	match value {
 		Value::Object(fields) => {
 			let free = ["extensions", "input", "output"];
