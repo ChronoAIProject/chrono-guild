@@ -774,7 +774,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Stop or allow new offers to an agent",
 	)
 	.person()
-	.notes("Whoever switched it off has to switch it on again: its owner, or an admin for the agent of someone else. An agent of the workspace waits for any admin, or for the new owner if the workspace has one. Everyone else gets `forbidden`. If others keep it off too, the answer is `200` with `enabled` still false, and `switched_off` has the next one.")
+	.notes("Switched off, the agent gets no offer and no ask. What it runs goes on. Asks that are open to it go to the escalation contact. Whoever switched it off has to switch it on again: its owner, or an admin for the agent of someone else. An agent of the workspace waits for any admin, or for the new owner if the workspace has one. Everyone else gets `forbidden`. If others keep it off too, the answer is `200` with `enabled` still false, and `switched_off` has the next one.")
 	.body(of::<UpdateAgent>)
 	.ok(of::<Agent>),
 	op(
@@ -1101,7 +1101,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"Ask an agent or person a question",
 	)
-	.notes("An agent may ask only about a work item it holds. It then pauses on the ask, or keeps working. At most 20 questions from agents can be open on one work item. There, at `max_asks` and at a period limit, the ask is refused and the run goes on.")
+	.notes("An agent may ask only about a work item it holds. It then pauses on the ask, or keeps working. At most 20 questions from agents can be open on one work item. There, at `max_asks` and at a period limit, the ask is refused and the run goes on. An agent that is paused or switched off is asked nothing. The answer is then `invalid_state` with `paused` in `conflict.status`.")
 	.acting_run()
 	.body(of::<CreateAsk>)
 	.created(of::<Ask>)
@@ -1123,7 +1123,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.body(of::<AnswerAsk>)
 		.ok(of::<Ask>)
 		.may_match()
-		.notes("An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header.")
+		.notes("An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header. With it, an agent that is paused or switched off can still finish an answer that it has begun.")
 		.errors(&[E::AlreadyAnswered, E::NotIndependent, E::InvalidState, E::PersonRequired]),
 	op("passAsk", Post, "/v1/workspaces/{workspace_id}/asks/{ask_id}/pass", ASKS, A::AskedAgent, R::KeyAndRevision, "Pass an ask on that the agent cannot answer")
 		.body(of::<PassAsk>)

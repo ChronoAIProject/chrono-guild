@@ -154,6 +154,8 @@ An agent of the workspace has no person as its owner. What anyone switched off t
 
 Registering an agent once more with `putAgent` switches nothing on.
 
+**Nothing starts an agent that is switched off.** Its work waits, and [it is asked nothing](workers.md#an-agent-that-is-off-is-asked-nothing). The same holds while its runtime has it as `paused`. What the agent has begun goes on, so to end a run at once, close the work, give it to someone else or archive the agent.
+
 ### The agent of a viewer
 
 An agent does nothing while its owner is a `viewer`. This follows from the role, so nobody switches the agent off, and it has no `switched_off`. It goes on by itself when its owner is a `member` again.
@@ -180,9 +182,9 @@ When this person leaves, is removed or gets a lower role, the workspace goes to 
 **The new owner has to agree before they pay.** So the workspace's own agents are switched off in this step, with the `reason` `new_owner`. Only the new owner can switch them on, with `updateAgent`.
 
 - Their runs end, which counts as no attempt. The work goes back to the queue and waits with the hold `capacity`
-- Open questions that were put to them go to the escalation contact
+- Open questions that were put to them go to the escalation contact. An answer that one of them has begun is refused, because its runs end too
 - One that was archived at the time, and one that a runtime registers later, is switched off too. For a new one, this ends when the new owner has switched on any agent of the workspace. One that was archived at the time waits for its own yes, whenever it comes back. The new owner can give it while the agent is archived
-- A question or a review that is put to one of them meanwhile goes to the escalation contact at once. If the contact asks it, the answer is `invalid_state`
+- A question to one of them gets `invalid_state` meanwhile, and a review goes to the escalation contact at once
 - What their earlier runs cost stays with the earlier owner, also when the report arrives later
 - Agents that belong to people go on
 

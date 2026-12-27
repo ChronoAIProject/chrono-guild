@@ -282,9 +282,11 @@ async fn tell(product: &Product<Assistant>, event: &Event, moved: &WorkMoved, co
 	}
 	let guild = product.guild.as_agent(&shared.assistant);
 	let item = guild.get_work_item(&shared.workspace, moved.work_item.id.as_str()).await?;
-	if item.created_by != Actor::Agent(shared.assistant) {
+	if item.created_by != Actor::Agent(shared.assistant.clone()) {
 		return Ok(());
 	}
+	let assistant = guild.get_agent(&shared.workspace, &shared.assistant, &AgentQuery::default()).await?;
+	let on = assistant.enabled && assistant.state == AgentState::Active;
 	let text = match moved.work_item.status {
 		Status::Waiting => format!("{} waits for something.", item.key),
 		Status::Completed => {
@@ -294,9 +296,11 @@ async fn tell(product: &Product<Assistant>, event: &Event, moved: &WorkMoved, co
 		Status::Failed => format!("{} failed. You can start it again.", item.key),
 		_ => format!("{} was stopped.", item.key),
 	};
-	talk.lines.push(Line { from: "assistant".into(), text });
+	// The person sees what happened also while the assistant is off. Then it is not the assistant who says it.
+	let from = if on { "assistant" } else { "workspace" };
+	talk.lines.push(Line { from: from.into(), text });
 	talk.told.push(event.id.clone());
-	talk.continued += 1;
+	talk.continued += u32::from(on);
 	Ok(product.shelf.keep(&file, &talk)?)
 }
 

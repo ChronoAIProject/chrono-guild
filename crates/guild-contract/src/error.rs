@@ -114,7 +114,8 @@ pub struct Problem {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Conflict {
 	/// The `status` or `state` that does not allow this, in the words of that field. It is the one of what the path
-	/// names, or of something else that `detail` names, such as the parent. For a stream it is `replaced` when a
+	/// names, or of something else that `detail` names, such as the parent. For an agent that is asked something it
+	/// is `paused`, also when the agent is switched off, as in `may_start`. For a stream it is `replaced` when a
 	/// newer stream of the same runtime is open, which can be your own, and `closed` when none is.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub status: Option<String>,

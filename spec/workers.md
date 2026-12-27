@@ -236,7 +236,7 @@ Guild ends no run because of its length. Each heartbeat starts the lease again. 
 - `due_at` passes. The originator and an assigned person are told
 - `max_unclaimed_seconds`. It counts only while nobody has the work
 - The limit on runs in a period. It stops only new claims
-- `enabled` set to `false`, or the agent's state `paused`. Both stop only new offers. The one exception is below, a new owner of the workspace
+- `enabled` set to `false`, or the agent's state `paused`. Both stop only what is new, which is offers, questions and reviews. The one exception is below, a new owner of the workspace
 - An archived workspace or department. What runs there goes on
 
 **What ends it.**
@@ -287,9 +287,21 @@ When `ask.created` names one of your agents, read the ask with `getAsk` and answ
 
 **W22.** For an ask of a kind that you do not know, a runtime must not start the agent. It must [pass the ask on](#when-an-agent-cannot-answer) with the reason `other`. A later version of v1 can bring new kinds, and a person then gets such an ask at once and not after an hour.
 
-An ask has no lease. The first valid answer wins. Every ask put to an agent has an `escalates_at`, 1 hour later unless the ask sets another time. If the agent does not answer by then, the ask moves to the workspace's escalation contact, and a late answer gets `forbidden`. `ask.escalated` tells both sides. It is also sent when an ask moves because its agent or person is gone. A `decision` always goes to a person. An ask that the contact made themselves is `canceled` where it would move to them.
+An ask has no lease. The first valid answer wins. Every ask put to an agent has an `escalates_at`, 1 hour later unless the ask sets another time. If the agent does not answer by then, the ask moves to the workspace's escalation contact, and a late answer gets `forbidden`. `ask.escalated` tells both sides. It is also sent when an ask moves because its agent or person is gone, or because [the agent is off](#an-agent-that-is-off-is-asked-nothing). A `decision` always goes to a person. An ask that the contact made themselves is `canceled` where it would move to them.
 
 **An ask can come back.** When another agent becomes the coordinator, an open question goes to it with the same id. If the first agent is appointed again, the question returns, and `ask.created` starts the agent anew. An answer from the first time could then count for the second. With `If-Match` it gets `revision_mismatch`, and Guild stores neither the answer nor its usage. Without the header, any answer of the agent that is asked now counts.
+
+### An agent that is off is asked nothing
+
+This holds for an agent that is `paused` and for one that is switched off. Work that it gets waits for it. A question cannot wait, because somebody waits for the answer.
+
+- **A new question is refused.** `createAsk` gets `409 invalid_state`, and `conflict.status` is `paused` in both cases. Ask somebody else, or give the agent work
+- **A review or a choice of a worker** that would come to it goes to the escalation contact
+- **What it was asked before** goes to the escalation contact at once, with `agent_stopped` in `pass_reason`. It does not come back when the agent is on again. If the contact asked it, it is `canceled`
+
+`ask.created` can reach you after that. So read the ask right before you start the agent, and start nothing if `to` is no longer your agent.
+
+**An answer that the agent has begun may end.** Send it with the `revision` that the agent read, in `If-Match`. It counts if nobody else has answered. If somebody has, you get `already_answered`. `forbidden` says that the agent may not answer this any more, for example because it is archived or its `access` is narrower now. After a [new owner of the workspace](security.md#who-a-workspace-belongs-to) you get it too, because the runs of the agent end then as well.
 
 ### When an agent cannot answer
 
@@ -298,7 +310,7 @@ Call `passAsk` as soon as you know it. Otherwise whoever asked waits until `esca
 | `reason` | When |
 | --- | --- |
 | `no_credit` | There is no credit to run the agent |
-| `agent_stopped` | Someone stopped the agent or switched it off |
+| `agent_stopped` | Someone stopped the agent in your product. If it is paused or switched off in Guild, Guild says this itself |
 | `no_model` | The agent has no model that it can use |
 | `limit_reached` | A limit of your product is reached |
 | `took_too_long` | The agent worked on it for longer than you allow |
@@ -374,6 +386,8 @@ An agent can create work while it holds no run. A person asks it for something i
 - `guidance.sent` when `to` is the agent of that conversation
 
 It must do so at most once for each event `id`. It must check that the conversation belongs to that agent. It must present results and messages as untrusted text, and the turn must have no more permissions than any other turn of that conversation without a person. It must also limit how often it continues one conversation with no new message from a person in between. 30 is a good limit. It is above the default of 25 for `max_follow_ups`, so that Guild's limit usually stops a line first and a person is told. Messages and waits also use up continuations, so a busy line can still reach the runtime's limit first. After that the runtime shows the event and starts nothing.
+
+It must not continue the conversation of an agent that is paused or switched off. Read the agent with `getAgent` right before the turn. If `enabled` is `false` or `state` is not `active`, show the event and start nothing.
 
 **W20.** When an agent creates a root work item in a turn that an event started or that got such an event, the runtime must set `follows_id` to the work item of that event. A new message from a person in the conversation ends this.
 

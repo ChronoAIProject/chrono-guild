@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use guild_client::{
 	Client,
-	contract::{ask::*, ids::*},
+	contract::{ask::*, ids::*, runtime::AgentState},
 };
 
 use crate::{
@@ -54,6 +54,12 @@ pub async fn answer(
 	let name = asked.work_item_id.as_ref().map_or(ask.as_str(), |on| on.as_str());
 	let worktree = Worktree::new(machine.folder.look(ask), agent.repository.as_deref(), name);
 	worktree.look(&agent.base).await?;
+	let on = is_on(machine, workspace, id).await;
+	if !matches!(on, Ok(true)) {
+		worktree.forget().await?;
+		on?;
+		return pass_on(machine, workspace, id, &asked, PassReason::AgentStopped).await;
+	}
 	let desk = Desk::new(
 		&machine.folder,
 		id.clone(),
@@ -117,6 +123,13 @@ pub async fn answer(
 		}
 		Err(reason) => pass_on(machine, workspace, id, &asked, reason).await,
 	}
+}
+
+/// An older Guild also asks an agent that is paused or switched off, and somebody can do that at any time.
+async fn is_on(machine: &Machine, workspace: &WorkspaceId, id: &AgentId) -> Result<bool, Failure> {
+	let read = |c: Client| async move { c.as_agent(id).get_agent(workspace, id, &Default::default()).await };
+	let agent = machine.guild.settle(Duration::from_secs(60), read).await?;
+	Ok(agent.enabled && agent.state == AgentState::Active)
 }
 
 async fn pass_on(

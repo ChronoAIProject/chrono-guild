@@ -267,6 +267,9 @@ impl Cx<'_> {
 		doc.agent.updated_at = self.time();
 		self.tx.put(&doc).await?;
 		self.agent_changed(&doc.agent, fields).await?;
+		if !on {
+			self.pass_on_asks_of(&doc.agent).await?;
+		}
 		self.recheck_queue_of(doc.agent.id.as_str()).await?;
 		self.recheck_teams_of(doc.agent.id.as_str()).await?;
 		Ok(doc.agent)
@@ -1325,6 +1328,9 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			let archived_at = old.archived_at.filter(|_| state == AgentState::Archived);
 			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone(), archived_at, also_off }).await?;
 			cx.agent_changed(&agent, differences(&old.agent, &agent)).await?;
+			if !agent.enabled || agent.state == AgentState::Paused {
+				cx.pass_on_asks_of(&agent).await?;
+			}
 			let new_owner = agent.owner != old.agent.owner;
 			if new_owner && !cx.idle(&[&agent]).await?.is_empty() {
 				// As when its owner becomes a viewer.

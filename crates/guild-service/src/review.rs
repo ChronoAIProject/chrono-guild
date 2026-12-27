@@ -9,7 +9,6 @@ use crate::{
 	docs::*,
 	fault::{Fault, refuse},
 	store::Query,
-	switches::waits_for_owner,
 	work::passes,
 };
 
@@ -102,7 +101,7 @@ impl Cx<'_> {
 			Party::Agent(id) => {
 				let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
 				match found.map(|doc| doc.agent).filter(|agent| agent.state == AgentState::Active) {
-					Some(agent) => !waits_for_owner(&agent) && self.owner_works(&agent).await?,
+					Some(agent) => agent.enabled && self.owner_works(&agent).await?,
 					None => false,
 				}
 			}

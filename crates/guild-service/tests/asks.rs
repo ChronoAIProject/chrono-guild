@@ -268,12 +268,14 @@ async fn an_agent_passes_on_what_it_cannot_answer() -> Outcome {
 	let answered = person.answer_ask(id, &ask.id, &text("green"), &random()).await?;
 	assert_eq!(answered.pass_reason, Some(PassReason::NoCredit));
 
-	// An agent that was switched off can still pass on what it was asked before.
+	// Guild itself passes on what an agent was asked that is switched off now.
 	let ask = asker.create_ask(id, item, &question(to.clone()), &random()).await?;
 	let off = UpdateAgent { enabled: false };
 	person.update_agent(id, &office.agents[1].id, office.agents[1].revision, &off, &random()).await?;
-	let passed = helper.pass_ask(id, &ask.id, ask.revision, &pass(PassReason::AgentStopped), &random()).await?;
+	let passed = person.get_ask(id, &ask.id).await?;
 	assert_eq!((passed.to, passed.pass_reason), (contact, Some(PassReason::AgentStopped)));
+	let again = helper.pass_ask(id, &ask.id, ask.revision, &pass(PassReason::AgentStopped), &random()).await;
+	assert_eq!(code(again), Some(ErrorCode::Forbidden));
 	person.answer_ask(id, &ask.id, &text("green"), &random()).await?;
 	let over = helper.pass_ask(id, &ask.id, ask.revision, &pass(PassReason::Other), &random()).await;
 	assert_eq!(code(over), Some(ErrorCode::Forbidden));

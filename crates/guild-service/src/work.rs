@@ -1749,7 +1749,7 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: AnswerAsk = cx.body()?;
-	let ask = cx.asked(&who).await?;
+	let (ask, read) = cx.ask_to_answer(&who).await?;
 	if matches!(who, Who::Member(_)) {
 		cx.need_person()?;
 		if wanted.usage.is_some() {
@@ -1759,7 +1759,7 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	need_open(&ask.ask)?;
 	// The ask can have moved away and come back, and then the caller answers what it was asked before that.
 	if cx.call().headers.contains_key("if-match") {
-		cx.if_match(ask.ask.revision)?;
+		cx.if_match(read)?;
 	}
 	let Some(on) = &ask.ask.work_item_id else {
 		let ask = cx.answer_for_all(ask, wanted.answer, wanted.usage).await?;

@@ -524,6 +524,16 @@ pub struct AskDoc {
 	/// Who reports what the answer costs, for everyone who was asked.
 	#[serde(default)]
 	pub bills: Vec<Bill>,
+	/// The agent that had it when it was paused or switched off. It may finish an answer that it has begun.
+	#[serde(default)]
+	pub begun: Option<Begun>,
+}
+
+/// An agent can have begun to answer this revision of an ask.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Begun {
+	pub agent: AgentId,
+	pub revision: Revision,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

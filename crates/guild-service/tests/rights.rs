@@ -269,18 +269,17 @@ async fn what_comes_after_the_change_waits_for_the_new_owner_too() -> Outcome {
 		choices: vec![],
 		escalate_after_seconds: Some(60),
 	};
-	let asked = dan.create_ask(id, &item, &to_house, &random()).await?;
+	assert_eq!(code(dan.create_ask(id, &item, &to_house, &random()).await), Some(ErrorCode::InvalidState));
 	let run = Held::from(&dan.claim_work_item(id, &item, &claim(None), &random()).await?);
 	let done: Submit = serde_json::from_value(json!({ "result": { "summary": "Done" } }))?;
 	dan.submit_run(&run, &done, &random()).await?;
 	let contact = Party::Member(setup.member("bob", "bob").await?.id);
 	let asks = bob.list_asks(id, &AskQuery { work_item_id: Some(item.clone()), ..Default::default() }).await?.items;
-	assert_eq!(asks.len(), 2, "{asks:?}");
+	assert_eq!(asks.len(), 1, "{asks:?}");
 	for ask in asks {
 		assert_eq!((&ask.to, &ask.escalated_from), (&contact, &Some(Party::Agent(house.id.clone()))), "{ask:?}");
 		assert_eq!((ask.state, ask.escalates_at), (AskState::Open, None));
 	}
-	assert_eq!(asked.to, contact);
 	let events = bob.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
 	for event in events {
 		if let EventBody::AskCreated(ask) = &event.body {
@@ -549,21 +548,55 @@ async fn a_contact_who_gets_a_lower_role_is_replaced() -> Outcome {
 	setup.done().await
 }
 
-/// The workspace has a new owner. They are the escalation contact, so their own question would come back to them.
+/// Neither the new owner of the workspace, who has to switch it on, nor anybody else.
 #[tokio::test(flavor = "multi_thread")]
-async fn nobody_answers_for_an_agent_that_the_asker_has_to_switch_on() -> Outcome {
+async fn nobody_asks_an_agent_that_waits_for_a_new_owner() -> Outcome {
 	let setup = Setup::new(&[("bob", Role::Owner), ("dan", Role::Member)]).await?;
 	let (id, bob, dan) = (&setup.id, setup.person("bob"), setup.person("dan"));
 	let house = setup.agent("house", NewAgentOwner::Workspace).await?;
 	let task = json!({ "title": "T", "goal": "G" });
 	let item = bob.create_work_item(id, &serde_json::from_value(task)?, &random()).await?.id;
 	setup.person("alice").remove_member(id, "alice").await?;
-	let b = setup.member("bob", "bob").await?.id;
 	let ask = question(Party::Agent(house.id.clone()));
-	assert_eq!(code(bob.create_ask(id, &item, &ask, &random()).await), Some(ErrorCode::InvalidState));
-	assert_eq!(dan.create_ask(id, &item, &ask, &random()).await?.to, Party::Member(b));
+	for person in [&bob, &dan] {
+		assert_eq!(code(person.create_ask(id, &item, &ask, &random()).await), Some(ErrorCode::InvalidState));
+	}
 	setup.switch("bob", &house, true).await?;
-	assert_eq!(bob.create_ask(id, &item, &ask, &random()).await?.to, ask.to);
+	assert_eq!(dan.create_ask(id, &item, &ask, &random()).await?.to, ask.to);
+	setup.done().await
+}
+
+/// An agent that a person switched off may finish the answer that it had begun. That ends when its runs would end.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_had_begun_ends_with_the_runs_of_the_agent() -> Outcome {
+	let setup = Setup::new(&[("bob", Role::Owner), ("cara", Role::Admin), ("dan", Role::Member)]).await?;
+	let (id, bob, cara) = (&setup.id, setup.person("bob"), setup.person("cara"));
+	let (house, his) = (setup.agent("house", NewAgentOwner::Workspace).await?, setup.agent_of("dan").await?);
+	let later = setup.agent("later", NewAgentOwner::Workspace).await?;
+	let task = json!({ "title": "T", "goal": "G" });
+	let item = bob.create_work_item(id, &serde_json::from_value(task)?, &random()).await?.id;
+	let mut asked = vec![];
+	for agent in [&house, &his, &later, &house, &his] {
+		asked.push((agent, cara.create_ask(id, &item, &question(Party::Agent(agent.id.clone())), &random()).await?));
+	}
+	let answer = async |(agent, ask): &(&Agent, Ask)| {
+		let answer = AnswerAsk { answer: Answer::Question { text: "Left".into() }, usage: None };
+		setup.runtime.as_agent(&agent.id).answer_ask_at(id, &ask.id, ask.revision, &answer, &random()).await
+	};
+	for agent in [&house, &his] {
+		setup.switch("cara", agent, false).await?;
+	}
+	for ask in &asked[3..] {
+		assert_eq!(answer(ask).await?.state, AskState::Answered);
+	}
+	cara.put_member(id, "dan", &role(Role::Viewer)).await?;
+	setup.person("alice").remove_member(id, "alice").await?;
+	for ask in &asked[..3] {
+		assert_eq!(code(answer(ask).await), Some(ErrorCode::Forbidden), "{}", ask.0.external_id);
+		let now = bob.get_ask(id, &ask.1.id).await?;
+		assert_eq!(now.to, Party::Member(setup.member("bob", "bob").await?.id));
+		assert_eq!(now.state, AskState::Open);
+	}
 	setup.done().await
 }
 

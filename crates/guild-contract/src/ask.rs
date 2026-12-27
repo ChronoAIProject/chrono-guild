@@ -201,7 +201,8 @@ pub enum AskState {
 pub enum PassReason {
 	/// There is no credit to run the agent.
 	NoCredit,
-	/// Someone stopped the agent or switched it off.
+	/// Someone paused or stopped the agent, or switched it off. Guild says it too when it passes an ask on for that
+	/// reason.
 	AgentStopped,
 	/// The agent has no model that it can use.
 	NoModel,
@@ -243,8 +244,9 @@ pub struct Ask {
 	/// Who held it before it escalated.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub escalated_from: Option<Party>,
-	/// Why an agent passed it on. That agent is in `escalated_from`, or in `to` if nobody else could answer and
-	/// the ask was canceled. Absent when the ask moved or ended for another reason.
+	/// Why an agent passed it on, or `agent_stopped` if Guild did because the agent was paused or switched off. That
+	/// agent is in `escalated_from`, or in `to` if nobody else could answer and the ask was canceled. Absent when the
+	/// ask moved or ended for another reason.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub pass_reason: Option<PassReason>,
 	/// The service that reports what the answer costs. If it is there, send `spend_micros` as 0 with the answer.

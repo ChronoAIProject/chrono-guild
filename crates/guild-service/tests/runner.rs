@@ -31,7 +31,9 @@ use guild_client::contract::{
 	lifecycle::{Cause, Status},
 	operation::EventQuery,
 	org::{CreateWorkspace, Lifecycle, Owner, StopWorkspace, UpdateWorkspace},
-	runtime::{Acknowledge, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, Scope, UpdateRuntime},
+	runtime::{
+		Acknowledge, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, Scope, UpdateAgent, UpdateRuntime,
+	},
 	values::EXPECTED_VALUES,
 	work::*,
 };
@@ -2118,6 +2120,63 @@ async fn a_kind_of_question_that_the_runner_does_not_know_goes_to_a_person_at_on
 	assert!(!begun.exists(), "an agent started for it");
 	let close = Close { outcome: CloseAs::Canceled, reason: "Done".into() };
 	person.close_work_item(&me, &item.id, &close, &random()).await?;
+	setup.clean().await
+}
+
+/// What an agent has begun counts, and it begins nothing. The last two questions stay with their agents, because this
+/// changes only the database. An older Guild acts like that.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_is_off_finishes_an_answer_and_begins_none() -> Outcome {
+	let setup = Setup::new().await?;
+	let (me, person, agents) = (&setup.office.workspace.id, &setup.office.person, &setup.office.agents);
+	let contact = setup.office.other_contact().await?;
+	// Nobody works on it, so only the questions start a program.
+	let item = person.create_work_item(me, &CreateWorkItem { start: false, ..setup.office.task(0) }, &random()).await?;
+	let (go, begun) = (setup.folder.join("go"), |n: usize| setup.folder.join(format!("begun-{n}")));
+	let ask = async |n: usize| {
+		let steps = json!([
+			["write", begun(n).to_str().unwrap(), "x"],
+			["wait_for_file", go.to_str().unwrap()],
+			["tool", "answer", { "text": "Yes" }],
+		]);
+		let to = Party::Agent(agents[n % 2].id.clone());
+		let ask = CreateAsk { to, text: steps.to_string(), choices: vec![], escalate_after_seconds: None };
+		person.create_ask(me, &item.id, &ask, &random()).await
+	};
+	// The runner answers two at once, so the others wait for their turn.
+	let first = [ask(0).await?, ask(1).await?];
+	until("two agents answer", 30, async || Ok((begun(0).exists() && begun(1).exists()).then_some(()))).await?;
+	for agent in agents {
+		let now = person.get_agent(me, &agent.id, &Default::default()).await?.revision;
+		let off = person.update_agent(me, &agent.id, now, &UpdateAgent { enabled: false }, &random()).await?;
+		person.update_agent(me, &agent.id, off.revision, &UpdateAgent { enabled: true }, &random()).await?;
+	}
+	for ask in &first {
+		assert_eq!(person.get_ask(me, &ask.id).await?.to, contact);
+	}
+	let second = [ask(2).await?, ask(3).await?];
+	// The runner hears of them before their turn comes.
+	seconds(2).await;
+	let edit = async |n: usize, change: fn(&mut Value)| {
+		setup.guild.edit("agents", &format!("{me}/{}", agents[n].id), change).await
+	};
+	edit(0, |doc| doc["agent"]["enabled"] = false.into()).await?;
+	edit(1, |doc| doc["agent"]["state"] = "paused".into()).await?;
+	fs::write(&go, "")?;
+	for (n, ask) in first.iter().enumerate() {
+		let done = until("its answer counts", 30, async || {
+			Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.state == AskState::Answered))
+		});
+		assert_eq!(done.await?.answered_by, Some(Party::Agent(agents[n].id.clone())));
+	}
+	for (n, ask) in second.iter().enumerate() {
+		let moved = until("a person has the question", 30, async || {
+			Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.to == contact))
+		});
+		let moved = moved.await?;
+		assert_eq!((moved.state, moved.pass_reason), (AskState::Open, Some(PassReason::AgentStopped)));
+		assert!(!begun(n + 2).exists(), "an agent started for it");
+	}
 	setup.clean().await
 }
 

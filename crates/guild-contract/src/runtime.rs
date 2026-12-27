@@ -251,7 +251,7 @@ pub enum AgentAccess {
 #[serde(rename_all = "snake_case")]
 pub enum AgentState {
 	Active,
-	/// Keeps its work and gets no new offers.
+	/// Keeps its work, and what it runs goes on. It gets no offer and no ask until it is active again.
 	Paused,
 	/// Gets no work. Its open work goes to the leader for routing, or waits for a decision. `putAgent`
 	/// can make it active again.
@@ -315,7 +315,7 @@ pub struct Agent {
 	pub access: AgentAccess,
 	/// Set by the runtime.
 	pub state: AgentState,
-	/// Set by the agent's owner or a workspace admin. False stops new offers, whatever `state` says.
+	/// Set by the agent's owner or a workspace admin. False stops new offers and asks, whatever `state` says.
 	pub enabled: bool,
 	/// Who switched it off, and why. Absent while `enabled` is true, and if an older version of Guild did it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]

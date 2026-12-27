@@ -8,7 +8,7 @@ use guild_contract::{
 	error::{Conflict, ErrorCode},
 	event::EventBody,
 	org::*,
-	runtime::Agent,
+	runtime::{Agent, AgentState},
 };
 
 use crate::{
@@ -59,8 +59,16 @@ impl Cx<'_> {
 		let outages_before_ms = self.away_ms().await?;
 		let counted = self.count_ask(Some(doc), &ask.to).await?;
 		let workspace_id = self.workspace_id();
-		let mut stored =
-			AskDoc { workspace_id, ask, line: None, outages_before_ms, untold: false, counted, bills: vec![] };
+		let mut stored = AskDoc {
+			workspace_id,
+			ask,
+			line: None,
+			outages_before_ms,
+			untold: false,
+			counted,
+			bills: vec![],
+			begun: None,
+		};
 		self.bill_ask(&mut stored).await?;
 		self.put_to_them(Some(doc), &mut stored).await?;
 		Ok(stored.ask)
@@ -122,23 +130,35 @@ impl Cx<'_> {
 		Ok(())
 	}
 
+	/// The agent is paused or switched off, so nothing may start it. A person answers for it, unless it finishes an
+	/// answer that it has begun. After a new owner of the workspace it finishes none, as its runs end then too.
+	pub async fn pass_on_asks_of(&mut self, agent: &Agent) -> Result<(), Fault> {
+		for mut ask in self.tx.find::<AskDoc>(Query::default().is("open_to", agent.id.as_str())).await? {
+			let begun = Begun { agent: agent.id.clone(), revision: ask.ask.revision };
+			ask.begun = (!ask.untold && !waits_for_owner(agent)).then_some(begun);
+			self.escalate(ask, Some(PassReason::AgentStopped)).await?;
+		}
+		Ok(())
+	}
+
 	/// The agent's `access` changed, and does not allow some who wait for its answer.
 	pub async fn pass_on_asks_without_access(&mut self, agent: &Agent) -> Result<(), Fault> {
 		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", agent.id.as_str())).await? {
-			let doc = match &ask.ask.work_item_id {
-				Some(id) => Some(self.item(id).await?),
-				None => None,
-			};
-			let allowed = match (&ask.ask.from, &doc) {
-				(from, None) => self.may_ask(agent, from).await?,
-				(Actor::System, Some(doc)) => self.may_do(agent, doc).await?,
-				(from, Some(doc)) => self.may_start(agent, from, &doc.item.originator).await?,
-			};
-			if !allowed {
+			if !self.may_answer(agent, &ask.ask).await? {
 				self.escalate(ask, None).await?;
 			}
 		}
 		Ok(())
+	}
+
+	/// Whether the agent's `access` allows it to answer this.
+	async fn may_answer(&mut self, agent: &Agent, ask: &Ask) -> Result<bool, Fault> {
+		let Some(id) = &ask.work_item_id else { return self.may_ask(agent, &ask.from).await };
+		let doc = self.item(id).await?;
+		match &ask.from {
+			Actor::System => self.may_do(agent, &doc).await,
+			from => self.may_start(agent, from, &doc.item.originator).await,
+		}
 	}
 
 	/// Called by the background worker when the time to answer has run out. That time moves by the length
@@ -164,16 +184,43 @@ impl Cx<'_> {
 		self.escalate(ask, None).await
 	}
 
-	/// The ask in the path, if it is put to the caller.
-	pub async fn asked(&mut self, who: &Who) -> Result<AskDoc, Fault> {
+	/// The ask in the path, if the caller can see it.
+	async fn seen_ask(&mut self, who: &Who) -> Result<AskDoc, Fault> {
 		let ask = self.ask(&self.path_id("ask_id")?).await?;
-		if !self.may_see_ask(who, &ask.ask).await? {
-			return Err(not_found());
+		if self.may_see_ask(who, &ask.ask).await? { Ok(ask) } else { Err(not_found()) }
+	}
+
+	/// The ask in the path, if it is put to the caller.
+	async fn asked(&mut self, who: &Who) -> Result<AskDoc, Fault> {
+		let ask = self.seen_ask(who).await?;
+		if who.party().as_ref() == Some(&ask.ask.to) { Ok(ask) } else { Err(someone_else()) }
+	}
+
+	/// The ask that the caller answers, and the revision that it has to have read. An agent that was paused or
+	/// switched off meanwhile takes the ask back with its answer.
+	pub async fn ask_to_answer(&mut self, who: &Who) -> Result<(AskDoc, Revision), Fault> {
+		let mut ask = self.seen_ask(who).await?;
+		if who.party().as_ref() == Some(&ask.ask.to) {
+			let revision = ask.ask.revision;
+			return Ok((ask, revision));
 		}
-		if who.party().as_ref() != Some(&ask.ask.to) {
-			return Err(forbidden("This ask is put to someone else."));
+		let Some(begun) = ask.begun.clone() else { return Err(someone_else()) };
+		// Two could answer it, so whoever comes second hears what the answer was.
+		need_open(&ask.ask)?;
+		let Who::Agent(agent, _) = who else { return Err(someone_else()) };
+		let read_before = begun.agent == agent.id && self.if_match(begun.revision).is_ok();
+		// With a new reviewer or leader the ask is canceled. Without the coordinator it stays with the contact.
+		let to_coordinator = match &ask.ask.work_item_id {
+			Some(id) => matches!(ask.ask.body, AskBody::Routing { .. }) && self.item(id).await?.item.assignee.is_none(),
+			None => true,
+		};
+		let has_place = !to_coordinator || self.workspace().workspace.coordinator.as_ref() == Some(&agent.id);
+		if !read_before || !has_place || waits_for_owner(agent) || !self.may_answer(agent, &ask.ask).await? {
+			return Err(someone_else());
 		}
-		Ok(ask)
+		ask.ask.to = Party::Agent(agent.id.clone());
+		(ask.ask.escalated_from, ask.ask.pass_reason) = (None, None);
+		Ok((ask, begun.revision))
 	}
 
 	/// Counts that an agent starts to answer this.
@@ -223,6 +270,21 @@ impl Cx<'_> {
 	}
 }
 
+fn someone_else() -> Fault {
+	forbidden("This ask is put to someone else.")
+}
+
+/// Work waits for an agent that is paused or switched off. A question cannot, because somebody waits for the answer.
+fn need_on(agent: &Agent) -> Result<(), Fault> {
+	let how = match agent {
+		Agent { enabled: false, .. } => "switched off",
+		Agent { state: AgentState::Paused, .. } => "paused",
+		_ => return Ok(()),
+	};
+	let detail = format!("This agent is {how}. Ask somebody else, or give it work, which waits until it is back.");
+	Err(refuse(ErrorCode::InvalidState, detail).is(AgentState::Paused))
+}
+
 pub fn need_open(ask: &Ask) -> Result<(), Fault> {
 	if ask.state == AskState::Open {
 		return Ok(());
@@ -270,24 +332,17 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let originator = doc.item.originator.clone();
 	cx.check_party(&who, &originator, &assignee_of(&wanted.to), "/to/id").await?;
-	let nobody_pays = match &wanted.to {
-		Party::Agent(id) => waits_for_owner(&cx.agent(id).await?.agent),
-		Party::Member(_) => false,
-	};
-	let escalates_at = match (&wanted.to, wanted.escalate_after_seconds) {
-		(Party::Agent(_), _) if nobody_pays => None,
+	if let Party::Agent(id) = &wanted.to {
+		need_on(&cx.agent(id).await?.agent)?;
+	}
+	let to = wanted.to;
+	let escalates_at = match (&to, wanted.escalate_after_seconds) {
 		(Party::Agent(_), seconds) => Some(cx.after(seconds.unwrap_or(DEFAULT_ESCALATION_SECONDS).into())),
 		(Party::Member(_), None) => None,
 		(Party::Member(_), Some(_)) => {
 			return Err(Fault::field("/escalate_after_seconds", "is for asks that are put to an agent"));
 		}
 	};
-	let contact = Party::Member(cx.workspace().workspace.escalation_contact.clone());
-	if nobody_pays && who.party().as_ref() == Some(&contact) {
-		let detail = "This agent answers nobody until the new owner of the workspace has switched it on.";
-		return Err(refuse(ErrorCode::InvalidState, detail));
-	}
-	let (to, escalated_from) = if nobody_pays { (contact, Some(wanted.to)) } else { (wanted.to, None) };
 	let starts_agent = matches!(to, Party::Agent(_));
 	if starts_agent && let Some(used) = cx.used_up(Some(&doc)).await? {
 		// People heard of it when the limit was reached.
@@ -322,7 +377,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		answer: None,
 		answered_by: None,
 		escalates_at,
-		escalated_from,
+		escalated_from: None,
 		pass_reason: None,
 		spend_reporter: None,
 		created_at: cx.time(),
@@ -332,7 +387,8 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let counted = cx.count_ask(Some(&mut doc), &ask.to).await?;
 	cx.tx.put(&doc).await?;
 	let workspace_id = cx.workspace_id();
-	let mut stored = AskDoc { workspace_id, ask, line, outages_before_ms, untold: false, counted, bills: vec![] };
+	let mut stored =
+		AskDoc { workspace_id, ask, line, outages_before_ms, untold: false, counted, bills: vec![], begun: None };
 	cx.bill_ask(&mut stored).await?;
 	cx.put_to_them(Some(&doc), &mut stored).await?;
 	Reply::json(201, &stored.ask)

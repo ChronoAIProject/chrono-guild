@@ -130,7 +130,7 @@
               "type": "null"
             }
           ],
-          "description": "Why an agent passed it on, on `ask.escalated`, or on `ask.canceled` if nobody else could answer."
+          "description": "Why it was passed on, on `ask.escalated`, or on `ask.canceled` if nobody else could answer. It is\n`agent_stopped` when the agent was paused or switched off."
         },
         "stop_reason": {
           "anyOf": [
@@ -347,7 +347,7 @@
         {
           "type": "string",
           "const": "agent_stopped",
-          "description": "Someone stopped the agent or switched it off."
+          "description": "Someone paused or stopped the agent, or switched it off. Guild says it too when it passes an ask on for that\nreason."
         },
         {
           "type": "string",

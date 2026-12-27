@@ -14,7 +14,7 @@ This page says how work finds a worker, and when Guild stops it.
 
 A person needs the role `member` or higher to get work. A viewer cannot be chosen as assignee, reviewer or escalation contact, and [neither can their agents](security.md#the-agent-of-a-viewer).
 
-`max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off, or whose owner is a `viewer`. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run. An ask to an agent does not count either, so an agent can get one while it works. If yours takes one thing at a time, let its runtime keep the ask until the run is over.
+`max_concurrent_runs` on the agent and on the department both apply. A work item over either limit is held with `capacity` and offered when there is room. So is work for an agent that is paused or switched off, or whose owner is a `viewer`. Among held items, higher `priority` goes first, then older. A paused run does not count, because a pause ends the run. An ask to an agent does not count either, so an agent can get one while it works. An agent that is off [gets none](workers.md#an-agent-that-is-off-is-asked-nothing). If yours takes one thing at a time, let its runtime keep the ask until the run is over.
 
 **Who leads.** An agent leads each department. People can be members. Very old drafts also let a person lead. Such a department has no leader now, and `leader` is missing. The person stays a member. Until someone names a leader, the escalation contact chooses who works there. The [coordinator](#the-coordinator) reviews, or else the escalation contact.
 
@@ -70,7 +70,7 @@ Only a change of the agent itself does this. A person can stop being in a depart
 - Set `may_start_for` to the id of a work item, to give that work or a new part of it. Set it to `new` for work without a parent, with `originator_subject` in the same cases as in `createWorkItem`
 - The caller counts as whoever gives the work. Ask with the token or the `Acting-As` with which you assign it later
 - Use `getAgent` for one agent that you already know, for example right before you give it work. An older Guild answers without `may_start`
-- `allowed` says whether Guild accepts the agent. `obstacles` has all that is in the way. With only `paused`, `disconnected` or `offline`, Guild accepts the agent and the work waits for it
+- `allowed` says whether Guild accepts the agent. `obstacles` has all that is in the way. With only `paused`, `disconnected` or `offline`, Guild accepts the agent and the work waits for it. A question does not wait, so `createAsk` to an agent with `paused` is refused
 - `owner` means that the agent's owner is a [`viewer`](security.md#the-agent-of-a-viewer) or has left. It does not look at their role in an organization in NyxID. If that is too low, Guild refuses the agent although `allowed` is true
 - `values` means that this work [requires a value](#work-that-requires-a-value) and the agent returns text only. A new part of the work has a list of its own, so for a part it says nothing
 - `offline` means that the runtime is connected, but Guild has not reached it for 3 minutes or longer. With `stream` delivery, it had no stream open, so it counts as offline even if it claims work without one. With `push` delivery, every push failed or delivery is suspended. A short cut, or a Guild that restarts, does not count
@@ -144,7 +144,7 @@ A signed-in person can replace the reviewer during a review by changing `review`
 
 `request_changes` returns the work item to the worker that submitted it, with the feedback and its `continuation`. At `max_revisions`, Guild stores the feedback, stops and asks a person.
 
-An agent has one hour to review. After that, or if the reviewer leaves, the escalation contact reviews.
+An agent has one hour to review. After that, or if the reviewer leaves, the escalation contact reviews. If the reviewer is an agent that is paused or switched off, the contact reviews at once.
 
 ## Failures
 

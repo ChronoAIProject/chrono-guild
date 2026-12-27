@@ -204,7 +204,8 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	let outages_before_ms = cx.away_ms().await?;
 	let (workspace_id, counted) = (cx.workspace_id(), cx.count_ask(None, &ask.to).await?);
-	let mut stored = AskDoc { workspace_id, ask, line: None, outages_before_ms, untold: false, counted, bills: vec![] };
+	let mut stored =
+		AskDoc { workspace_id, ask, line: None, outages_before_ms, untold: false, counted, bills: vec![], begun: None };
 	cx.bill_ask(&mut stored).await?;
 	cx.put_to_them(None, &mut stored).await?;
 	Reply::json(201, &stored.ask)

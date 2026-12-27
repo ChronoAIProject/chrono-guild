@@ -313,6 +313,34 @@ async fn a_piece_of_work_crosses_both_products(hears: Hears) -> Outcome {
 	setup.guild.clean().await
 }
 
+/// Rule W19. The person sees the end of the work, and the assistant does not go on with the conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_assistant_that_is_off_continues_no_conversation() -> Outcome {
+	let setup = Setup::new(Hears::Push, Hears::Push).await?;
+	setup.share().await?;
+	let say = json!({ "text": "A page for the launch" });
+	setup.assistant.ask("alice", "/conversations/launch", Some(say)).await?;
+	let approval = setup.approval().await?;
+	let before = setup.heard().await?;
+	let agents = setup.alice.list_agents(&setup.workspace, &AgentQuery::default()).await?.items;
+	let assistant = agents.into_iter().find(|agent| agent.name == "Assistant").ok_or("no assistant")?;
+	let off = UpdateAgent { enabled: false };
+	setup.alice.update_agent(&setup.workspace, &assistant.id, assistant.revision, &off, &random()).await?;
+	setup.decide(&approval, true, "").await?;
+	let ready = until("Alice sees the end", 30, async || {
+		let talk = setup.assistant.ask("alice", "/conversations/launch", None).await?;
+		Ok(talk["lines"]
+			.as_array()
+			.unwrap()
+			.last()
+			.cloned()
+			.filter(|line| line["text"].as_str().unwrap().contains("is ready")))
+	});
+	assert_eq!(ready.await?["from"], "workspace");
+	assert_eq!(setup.heard().await?, before);
+	setup.guild.clean().await
+}
+
 /// The record of the run, for a person who reads the output of the test.
 async fn tell(setup: &Setup, items: &[WorkItem]) -> Outcome {
 	let talk = setup.assistant.ask("alice", "/conversations/launch", None).await?;

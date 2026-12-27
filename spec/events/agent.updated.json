@@ -132,7 +132,7 @@
         {
           "type": "string",
           "const": "paused",
-          "description": "Keeps its work and gets no new offers."
+          "description": "Keeps its work, and what it runs goes on. It gets no offer and no ask until it is active again."
         },
         {
           "type": "string",

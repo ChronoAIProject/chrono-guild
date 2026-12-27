@@ -242,7 +242,7 @@ async fn someone_can_always_answer() -> Outcome {
 
 	// A new leader gets what the old one left.
 	let old = asked(&office, &first).await?;
-	assert_eq!(old.to, agent(&office, 0));
+	assert_eq!((old.to, old.pass_reason), (contact(&office), Some(PassReason::AgentStopped)));
 	change(&office, &research, UpdateDepartment { leader: Some(leads(&agent(&office, 1))), ..Default::default() })
 		.await?;
 	let new = asked(&office, &first).await?;

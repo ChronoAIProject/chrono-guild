@@ -114,6 +114,7 @@ checks! {
 	a_leader_routes
 	a_coordinator_routes_and_reads
 	an_agent_passes_an_ask_on
+	an_agent_that_is_off_is_asked_nothing
 	an_old_answer_does_not_count
 	a_map_can_be_drawn
 	a_workspace_changes
@@ -2042,6 +2043,64 @@ async fn an_agent_passes_an_ask_on(kit: Arc<Kit>) -> Outcome {
 	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
 	refused("an answer after the pass", helper.answer_ask(id, &ask.id, &answer, &key()).await, E::Forbidden)?;
 	person.answer_ask(id, &ask.id, &answer, &key()).await?;
+	Ok(())
+}
+
+async fn an_agent_that_is_off_is_asked_nothing(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let expert = office.desk.hire("expert", &kit.person.0).await?;
+	let (item, held) = office.start(&office.task()).await?;
+	let (holding, helper) = (office.worker().during(&held), office.desk.client.as_agent(&expert.id));
+	let wanted = CreateAsk {
+		to: Party::Agent(expert.id.clone()),
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+	};
+	let ask = holding.create_ask(id, &item.id, &wanted, &key()).await?;
+	let unread = holding.create_ask(id, &item.id, &wanted, &key()).await?;
+	let off = person.update_agent(id, &expert.id, expert.revision, &UpdateAgent { enabled: false }, &key()).await?;
+
+	// Work waits for it, and a question does not.
+	let new = holding.create_ask(id, &item.id, &wanted, &key()).await;
+	let state = match &new {
+		Err(guild_client::Error::Refused(refusal)) => refusal.problem.conflict.clone().and_then(|c| c.status),
+		_ => None,
+	};
+	ensure!(state.as_deref() == Some("paused"), "the refusal says {state:?}");
+	refused("a question to an agent that is switched off", new, E::InvalidState)?;
+	let task = CreateWorkItem { assignee: Some(Assignee::Agent(expert.id.clone())), ..office.task() };
+	let waits = person.create_work_item(id, &task, &key()).await?;
+	ensure!(waits.holds == [Hold::Capacity], "work for it has the holds {:?}", waits.holds);
+
+	let contact = Party::Member(office.workspace.escalation_contact.clone());
+	for open in [&ask, &unread] {
+		let moved = helper.get_ask(id, &open.id).await?;
+		ensure!(moved.to == contact && moved.escalated_from == Some(open.to.clone()), "it is put to {:?}", moved.to);
+		ensure!(moved.pass_reason == Some(PassReason::AgentStopped), "the reason is {:?}", moved.pass_reason);
+	}
+	let told = |body: &EventBody| match body {
+		EventBody::AskEscalated(told) if told.id == ask.id => Some(told.pass_reason),
+		_ => None,
+	};
+	let reason = office.desk.event("the move of the question", item.id.as_str(), 15, told).await?;
+	ensure!(reason == Some(PassReason::AgentStopped), "the event says {reason:?}");
+
+	// It finishes what it had begun, and begins nothing.
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	refused("an answer without a revision", helper.answer_ask(id, &ask.id, &answer, &key()).await, E::Forbidden)?;
+	let now = Revision(unread.revision.0 + 1);
+	let late = helper.answer_ask_at(id, &unread.id, now, &answer, &key()).await;
+	refused("an answer that it began while it was off", late, E::Forbidden)?;
+	let answered = helper.answer_ask_at(id, &ask.id, ask.revision, &answer, &key()).await?;
+	ensure!(answered.state == AskState::Answered, "the ask is {:?}", answered.state);
+	ensure!(answered.answered_by == Some(ask.to.clone()), "it was answered by {:?}", answered.answered_by);
+
+	person.update_agent(id, &expert.id, off.revision, &UpdateAgent { enabled: true }, &key()).await?;
+	let still = person.get_ask(id, &unread.id).await?;
+	ensure!(still.to == contact, "the question went back to {:?}", still.to);
+	holding.create_ask(id, &item.id, &wanted, &key()).await?;
 	Ok(())
 }
 
