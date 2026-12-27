@@ -40,6 +40,7 @@ This version is of 31 December 2026 and the first final one. Its contract is the
 - **A list with a filter for the state is fast in a workspace with a long past.** `listWorkItems` with `status` and `listAsks` with `state` read everything that was ever closed if little or nothing had that state. New indexes in MongoDB end this. Guild creates them at its first start, which took under a second for 100,000 work items on a laptop
 - **Large work trees stay fast.** To create a part, to report spend and to let the next part begin, Guild read every work item of the tree with its result. Now it reads only what it needs. In a tree with 456 of the largest results, creating a part took 0.7 seconds on a laptop, and now it takes 0.01
 - **`continue` always gives one more full allowance** when a [limit on spend](spec/coordination.md#limits) stopped the work, even if the work had gone far past the limit. For a limit on a period, this lasts one period
+- **An erasure with `erase_text` takes two texts more.** These are what the person wrote in the template of a trigger, in the work that it created, and why they or their agents declined work, in the question that came of it. This holds for [erasures](spec/security.md#erase-a-person) that start from this version on
 - **`guild-conformance` runs at most 16 checks at a time.** So a Guild on a slow machine refuses none of them with `503`. It takes as long as before
 
 **New for those who run Guild**

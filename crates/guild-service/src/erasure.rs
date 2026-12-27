@@ -764,6 +764,16 @@ impl Own {
 		}
 		let history: Vec<HistoryDoc> = cx.tx.find(about()).await?;
 		said.extend(history.iter().filter(|doc| self.did(&doc.entry.actor)).filter_map(|doc| doc.entry.note.clone()));
+		// The reason to decline can stand in nothing but the ask that came of it, at the same moment.
+		let asks: Vec<AskDoc> = cx.tx.find(about()).await?;
+		let acted: BTreeSet<Timestamp> =
+			history.iter().filter(|doc| self.did(&doc.entry.actor)).map(|doc| doc.entry.at).collect();
+		said.extend(asks.iter().filter(|doc| acted.contains(&doc.ask.created_at)).filter_map(
+			|doc| match &doc.ask.body {
+				AskBody::Decision { detail, .. } => detail.clone(),
+				_ => None,
+			},
+		));
 		said.remove("");
 
 		let paused = doc.paused_run.clone();
@@ -787,7 +797,10 @@ impl Own {
 
 		// Who wrote each field as it is now.
 		let created = self.did(&doc.item.created_by);
-		let mut wrote: BTreeMap<&str, bool> = TEXT.map(|field| (field, created)).into();
+		// The person who made the trigger wrote its template. The `input` is of whoever sent the message.
+		let by_trigger = matches!(doc.item.created_by, Actor::Trigger(_)) && self.has(doc.item.originator.as_str());
+		let mut wrote: BTreeMap<&str, bool> =
+			TEXT.map(|field| (field, created || by_trigger && field != "input")).into();
 		for entry in history {
 			let mine = self.did(&entry.entry.actor);
 			change(cx, entry, |doc| {
@@ -804,7 +817,7 @@ impl Own {
 			.await?;
 		}
 
-		for ask in cx.tx.find::<AskDoc>(about()).await? {
+		for ask in asks {
 			self.forget_ask(cx, ask, &said).await?;
 		}
 		for comment in cx.tx.find::<CommentDoc>(about()).await? {

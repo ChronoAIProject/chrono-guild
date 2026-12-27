@@ -349,7 +349,7 @@ This exists only as a part of an erasure. Guild refuses it in these cases:
 
 ### What ends later
 
-Three things end by their own time: answers that Guild keeps for repeated requests of agents after 7 days, the external ids of the agents in old events after a year, and backups, on the schedule of the database service. [Operations](../docs/operations.md#restore-a-backup) says how a restored backup forgets the person again.
+Three things end by their own time: first answers that Guild keeps for repeated requests, after 7 days, the external ids of the agents in old events, after a year, and backups, on the schedule of the database service. An erasure deletes the first answers that the person got. Those that agents and other people got stay for the 7 days, and one can hold text of the person, such as the question that somebody else answered. Only a repeat of the same request by the same caller shows it. [Operations](../docs/operations.md#restore-a-backup) says how a restored backup forgets the person again.
 
 ## Limits of this design
 
