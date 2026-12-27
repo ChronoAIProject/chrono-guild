@@ -1123,7 +1123,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.body(of::<AnswerAsk>)
 		.ok(of::<Ask>)
 		.may_match()
-		.notes("An ask put to a person needs that person signed in. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header.")
+		.notes("An ask put to a person needs that person signed in, or a token for this one answer, which they confirmed elsewhere. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header.")
 		.errors(&[E::AlreadyAnswered, E::NotIndependent, E::InvalidState, E::PersonRequired]),
 	op("passAsk", Post, "/v1/workspaces/{workspace_id}/asks/{ask_id}/pass", ASKS, A::AskedAgent, R::KeyAndRevision, "Pass an ask on that the agent cannot answer")
 		.body(of::<PassAsk>)

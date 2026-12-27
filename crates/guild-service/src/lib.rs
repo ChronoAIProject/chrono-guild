@@ -8,6 +8,7 @@ mod bills;
 pub mod board;
 pub mod bodies;
 mod boxed;
+mod confirmed;
 mod costs;
 mod cx;
 mod docs;

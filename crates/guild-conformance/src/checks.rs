@@ -10,17 +10,19 @@ use std::{
 };
 
 use anyhow::{Context, bail, ensure};
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use guild_client::{
-	Client, Credential, Events, Heard, Held,
+	AnswerToConfirm, Client, Credential, Events, Heard, Held,
 	contract::{
 		ask::*,
 		common::*,
+		confirmation::{Confirmation, ConfirmedAnswer, ConfirmedBy},
 		erasure::*,
 		error::ErrorCode as E,
 		event::*,
 		identity::{ClearIdentity, Subject},
 		ids::{AgentId, AskId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
-		inbox::{InboxQuery, InboxReason, InboxState},
+		inbox::{AuditOutcome, InboxQuery, InboxReason, InboxState},
 		lifecycle::{Cause, Status},
 		operation::{EventOrder, EventQuery, StreamQuery},
 		org::*,
@@ -98,6 +100,7 @@ checks! {
 	messages_while_working
 	questions
 	questions_end
+	a_person_answers_elsewhere
 	pauses
 	comments_and_artifacts
 	plans_change
@@ -1595,6 +1598,49 @@ async fn questions_end(kit: Arc<Kit>) -> Outcome {
 		})
 		.collect();
 	ensure!(told == [StopReason::OpenAsks, StopReason::Asks], "people were told of {told:?}");
+	Ok(())
+}
+
+async fn a_person_answers_elsewhere(kit: Arc<Kit>) -> Outcome {
+	let person = &kit.person.0;
+	if !person.token().starts_with("dev-person-") {
+		return Err(Skipped("only NyxID signs a token for one answer, and the kit cannot ask it for one").into());
+	}
+	let confirmed = |entry: &ConfirmedAnswer| {
+		let entry = BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(entry)?);
+		anyhow::Ok(kit.anonymous.with(Credential::Bearer(format!("dev-answer-{entry}.{}", person.subject))))
+	};
+	let office = kit.office().await?;
+	let id = &office.workspace.id;
+	let (item, held) = office.start(&office.task()).await?;
+	let to = Party::Member(office.workspace.escalation_contact.clone());
+	let wanted = CreateAsk { to, text: "Which colour?".into(), choices: vec![], escalate_after_seconds: None };
+	let ask = office.worker().during(&held).create_ask(id, &item.id, &wanted, &key()).await?;
+
+	let answer = AnswerToConfirm::new(id, &ask, Answer::Question { text: "Blue".into() });
+	let entry = answer.confirmed(ConfirmedBy::PrivateChat, key());
+	let own = confirmed(&entry)?;
+	refused("a token for one answer that reads", own.get_ask(id, &ask.id).await, E::Forbidden)?;
+	refused(
+		"the same as an agent",
+		own.as_agent(&office.agent.id).send_confirmed(&answer, &key()).await,
+		E::PersonRequired,
+	)?;
+	let changed = AnswerToConfirm { body: answer.body.replace("Blue", "Red"), ..answer.clone() };
+	refused("a changed answer", own.send_confirmed(&changed, &key()).await, E::PersonRequired)?;
+	let later = ConfirmedAnswer { ask_revision: Revision(ask.revision.0 + 1), ..entry.clone() };
+	let later = confirmed(&later)?.send_confirmed(&answer, &key()).await;
+	refused("an answer to another revision", later, E::RevisionMismatch)?;
+
+	let first = own.send_confirmed(&answer, &entry.confirmation_id).await?;
+	ensure!(first.answered_by.as_ref() == Some(&wanted.to), "it was answered by {:?}", first.answered_by);
+	let again = own.send_confirmed(&answer, &entry.confirmation_id).await?;
+	ensure!(again == first, "sent again, the answer is {again:?}");
+	let records = office.person().list_audit(id, &first_page()).await?.items;
+	let told = records.iter().find(|one| one.operation == "answerAsk" && one.outcome == AuditOutcome::Allowed);
+	let told = told.and_then(|one| one.confirmation.clone());
+	let meant = Confirmation { by: ConfirmedBy::PrivateChat, id: entry.confirmation_id.clone() };
+	ensure!(told.as_ref() == Some(&meant), "the audit has the confirmation {told:?}");
 	Ok(())
 }
 

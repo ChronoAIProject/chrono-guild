@@ -55,6 +55,7 @@ The code has what [decision 8](decisions/0008-erase-a-person.md) and [decision 1
 - **NyxID in production.** Guild needs [NyxID 0.81.0 or later](deployment.md#what-must-exist-first). It has worked with the real NyxID in the test installation only.
 - **CMA.** It has agreed to what blocked its first integration. This page does not follow the work on its side.
 - **Issues of a real repository.** The messages in our tests are made like those that GitHub documents, and carry its kind of signature. GitHub itself has not sent one yet.
+- **An answer from a private chat with the real NyxID.** Guild takes [an answer that a person confirmed there](products-for-people.md#a-person-answers-in-a-chat). In our tests a stand-in signs the token for it.
 - **On the web board with the real NyxID:** joining with a link, and the workspaces of organizations.
 - **Events from the real NyxID,** except the end of all sign-ins of a person. The others came from a stand-in.
 - **A real cloud installation under load.** Load, failover and pushes to a receiver ran on one machine only. On one laptop, an event reached a receiver within 14 ms of the start of its transaction in 95 of 100 cases, and one workspace took about 200 writes a second. No test covers a failover of a managed Valkey service.

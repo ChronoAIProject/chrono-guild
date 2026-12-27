@@ -4,6 +4,7 @@ api_key_id
 at_once
 auth_method
 author_association
+authorization_details
 awaiting_review
 board_sessions
 changes_requested

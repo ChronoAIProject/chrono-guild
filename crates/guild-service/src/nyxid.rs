@@ -9,6 +9,7 @@
 //! |---|---|---|
 //! | Did NyxID make this token for Guild? | `access_token` | [`NyxId::own`] |
 //! | Does the token still count, and who is it? | `confirm` | [`NyxId::ask`] |
+//! | Is the token for one answer that a person confirmed? | none yet, see `details.rs` | [`NyxId::ask`] |
 //! | Who made this call through NyxID? | `identity` | [`NyxId::assertion`] |
 //! | Which agent has this key? | `agent_key` | [`NyxId::ask_key`] |
 //! | What does the person call themselves, and what are their organizations? | `profile` | [`NyxId::profile`] |
@@ -30,7 +31,7 @@ use std::{
 };
 
 use axum::http::HeaderMap;
-use guild_contract::{error::ErrorCode, org::MyOrganization};
+use guild_contract::{confirmation::ConfirmedAnswer, error::ErrorCode, org::MyOrganization};
 use guild_valkey::{Answers, Everything, Place, Valkey};
 use nyxid_client::{
 	Accepted, AccessToken, Agent, AgentKey, Client, Error, Holder, Refusal, Service, bearer, identity_token,
@@ -38,6 +39,7 @@ use nyxid_client::{
 };
 use tokio::sync::{Notify, OnceCell, OwnedSemaphorePermit, watch};
 
+pub use self::details::Details;
 use self::room::{Guesses, Places, Refusals};
 use crate::{
 	app::Shared,
@@ -48,10 +50,11 @@ use crate::{
 	vault::sha256,
 };
 
+mod details;
 pub(crate) mod room;
 
 /// How long the library gives one question.
-const QUESTION: Duration = Duration::from_secs(5);
+pub const QUESTION: Duration = Duration::from_secs(5);
 const ANSWER_LIVES: Duration = Duration::from_secs(30);
 const KNOWN_KEYS: usize = 10_000;
 
@@ -64,6 +67,9 @@ pub struct Settings {
 	pub accepted: Accepted,
 	/// Those of the clients that sign people in and get tokens in no other way.
 	pub people_clients: BTreeSet<String>,
+	/// Those of the clients whose delegated tokens can carry an answer that a person confirmed.
+	pub confirming_clients: BTreeSet<String>,
+	pub details: Details,
 	/// The NyxID role of a platform administrator.
 	pub operator_role: Option<String>,
 }
@@ -150,7 +156,13 @@ type Question = Arc<OnceCell<Result<Answer, NoAnswer>>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
 	Refused,
-	Active { operator: bool, name: Called },
+	/// It has `authorization_details` that this version does not know.
+	UnknownDetails,
+	Active {
+		operator: bool,
+		name: Called,
+		confirmed: Option<ConfirmedAnswer>,
+	},
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -394,6 +406,7 @@ impl NyxId {
 				operator: false,
 				expires,
 				agent_key: None,
+				confirmed: None,
 			}),
 		}
 	}
@@ -422,17 +435,31 @@ impl NyxId {
 			operator: false,
 			expires: Some(token.expires),
 			agent_key: None,
+			confirmed: None,
 		};
 		door.pass(&caller).await?;
 		let for_people = token.client.as_ref().is_some_and(|id| self.settings.people_clients.contains(id));
 		let person = for_people && token.person().is_some();
-		let answer =
-			if person && changes { self.ask(&token).await? } else { self.remembered(&token, everything).await? };
-		let Answer::Active { operator, name } = answer else { return Err(ended()) };
-		if person {
-			caller = Caller { name, person_present: changes, operator, ..caller };
+		let now = changes && (person || self.can_be_confirmed(&token));
+		let answer = if now { self.ask(&token).await? } else { self.remembered(&token, everything).await? };
+		match answer {
+			Answer::Refused => Err(ended()),
+			Answer::UnknownDetails => Err(refused(
+				"The token is for something that this version of Guild does not know. See `authorization_details`.",
+			)),
+			Answer::Active { operator, name, .. } if person => {
+				Ok(Caller { name, person_present: changes, operator, ..caller })
+			}
+			Answer::Active { confirmed, .. } => {
+				caller.confirmed = confirmed;
+				Ok(caller)
+			}
 		}
-		Ok(caller)
+	}
+
+	fn can_be_confirmed(&self, token: &AccessToken) -> bool {
+		let listed = token.client.as_ref().is_some_and(|id| self.settings.confirming_clients.contains(id));
+		listed && token.holder == Holder::Delegated
 	}
 
 	/// The answer that some replica got in the last 30 seconds, or a new one.
@@ -448,7 +475,7 @@ impl NyxId {
 		match stored.as_deref() {
 			Some(value @ ("operator" | "active")) => {
 				metrics::counter!("guild_cache_requests_total", "cache" => "token", "result" => "hit").increment(1);
-				return Ok(Answer::Active { operator: value == "operator", name: Called::Unread });
+				return Ok(Answer::Active { operator: value == "operator", name: Called::Unread, confirmed: None });
 			}
 			_ => metrics::counter!("guild_cache_requests_total", "cache" => "token", "result" => "miss").increment(1),
 		}
@@ -463,8 +490,9 @@ impl NyxId {
 
 	/// Returns false if the answer must not be used.
 	async fn remember(&self, answers: &Answers, place: &Place, answer: &Answer, exp: i64, asked: Instant) -> bool {
-		// The name stays out, because the cache holds nothing that a person wrote.
-		let Answer::Active { operator, .. } = answer else { return true };
+		// The name stays out, because the cache holds nothing that a person wrote. A token for one answer stays out
+		// as a whole, because the cache would say that it is an ordinary one.
+		let Answer::Active { operator, confirmed: None, .. } = answer else { return true };
 		let until_expiry = exp.saturating_mul(1000).saturating_sub(jiff::Timestamp::now().as_millisecond());
 		let until_expiry = Duration::from_millis(u64::try_from(until_expiry).unwrap_or_default());
 		// Both count from the read before the question, so a slow answer does not live longer. Someone who
@@ -500,14 +528,22 @@ impl NyxId {
 			return Ok(Answer::Refused);
 		}
 		let (asked, asked_ms) = (Instant::now(), jiff::Timestamp::now().as_millisecond());
-		let said = self.library.confirm(&self.settings.client, token).await;
-		let Ok(said) = self.counted(asked, said).await? else {
+		let said = async {
+			let said = self.library.confirm(&self.settings.client, token).await?;
+			let details = match self.can_be_confirmed(token) {
+				true => self.settings.details.of(token, &self.settings.client).await?,
+				false => vec![],
+			};
+			Ok((said, details))
+		};
+		let Ok((said, details)) = self.counted(asked, said.await).await? else {
 			self.refusals.note(hash, asked);
 			return Ok(Answer::Refused);
 		};
+		let Ok(confirmed) = ConfirmedAnswer::read(details) else { return Ok(Answer::UnknownDetails) };
 		let operator = self.settings.operator_role.as_ref().is_some_and(|role| said.roles.contains(role));
 		let name = said.name.and_then(|name| display_name(&name));
-		Ok(Answer::Active { operator, name: Called::by(name, asked_ms) })
+		Ok(Answer::Active { operator, name: Called::by(name, asked_ms), confirmed })
 	}
 
 	/// Notes whether NyxID answered a question about a token. It was asked at this moment.
@@ -601,7 +637,7 @@ impl NyxId {
 		let (key, expires) = said?.map_err(|_| wrong_key())?;
 		self.know(hash.to_owned(), &key, expires);
 		if let Some((answers, place)) = kept {
-			let active = Answer::Active { operator: false, name: Called::Nothing };
+			let active = Answer::Active { operator: false, name: Called::Nothing, confirmed: None };
 			if !self.remember(answers, &place, &active, expires.unwrap_or(i64::MAX), asked).await {
 				// The owner was cleared during the question, so the answer may be from before that.
 				return self.ask_key_of(&whose, hash, token).await?.map_err(|_| wrong_key());
@@ -782,6 +818,8 @@ mod tests {
 			client: Client::confidential("guild", "secret"),
 			accepted: Accepted::default(),
 			people_clients: BTreeSet::new(),
+			confirming_clients: BTreeSet::new(),
+			details: Details::new(&format!("http://{nobody}"), QUESTION).unwrap(),
 			operator_role: None,
 		};
 		NyxId::new(library, settings, None)

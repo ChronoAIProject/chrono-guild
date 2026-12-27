@@ -418,6 +418,15 @@ impl NyxId {
 		self.send_event(guild, id, &at, &signature, body).await
 	}
 
+	/// The claims of a token that the client `chat` got for one answer of a person.
+	pub fn confirmed_claims(subject: &str, details: Value) -> Value {
+		let mut claims = Self::claims(Some("chat"), subject);
+		claims["exp"] = (jiff::Timestamp::now().as_second() + 60).into();
+		claims["delegated"] = true.into();
+		claims["authorization_details"] = details;
+		claims
+	}
+
 	/// A new token of this client for this subject.
 	pub fn access_for(&self, client: &str, subject: &str) -> String {
 		self.sign(&Self::claims(Some(client), subject))
@@ -621,6 +630,9 @@ async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> 
 			let roles: &[&str] = if known.operators.contains(subject) { &["guild-operator"] } else { &[] };
 			let mut said =
 				json!({ "active": true, "sub": subject, "token_type": claims["token_type"], "roles": roles });
+			if let Some(details) = claims.get("authorization_details") {
+				said["authorization_details"] = details.clone();
+			}
 			if claims["scope"].as_str().unwrap_or_default().split(' ').any(|scope| scope == "profile") {
 				said["name"] = known.name(subject);
 			}

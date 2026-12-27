@@ -851,11 +851,7 @@ impl<'a> Cx<'a> {
 		let revision = sent.strip_prefix('"').and_then(|s| s.strip_suffix('"')).and_then(|s| s.parse().ok());
 		match revision.map(Revision) {
 			None => Err(Fault::field("If-Match", "is a revision in double quotes")),
-			Some(sent) if sent == now => Ok(()),
-			Some(_) => {
-				let changed = refuse(ErrorCode::RevisionMismatch, "It changed since you read it.");
-				Err(changed.conflict(Conflict { revision: Some(now), ..Default::default() }))
-			}
+			Some(sent) => same_revision(sent, now),
 		}
 	}
 
@@ -949,6 +945,15 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 		let as_of = cx.workspace.as_ref().and_then(|w| Sequence::new(w.sequence));
 		Reply::json(200, &Page { items: self.items, next_cursor: self.next_cursor, as_of })
 	}
+}
+
+/// Refuses what was meant for an earlier state.
+pub fn same_revision(sent: Revision, now: Revision) -> Result<(), Fault> {
+	if sent == now {
+		return Ok(());
+	}
+	let changed = refuse(ErrorCode::RevisionMismatch, "It changed since you read it.");
+	Err(changed.conflict(Conflict { revision: Some(now), ..Default::default() }))
 }
 
 pub fn seal_cursor(key: &str) -> String {
