@@ -726,7 +726,8 @@ async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
 	let result = Submit { artifacts: vec![artifact], ..submit("It holds") };
 	let done = worker.submit_run(&held, &result, &key()).await?;
 	ensure!(done.status == Status::Completed, "the work item is {:?}", done.status);
-	ensure!(done.usage == usage.into(), "a repeated usage report was added up: {:?}", done.usage);
+	let used = Used { runs_of_unknown_cost: Some(0), ..usage.into() };
+	ensure!(done.usage == used, "a usage report that was repeated once gives {:?}", done.usage);
 	let event = desk.event("the completion", item.id.as_str(), 15, moved(Status::Completed)).await?;
 	ensure!(event.work_item.closed, "the event of the end does not say that the work is over");
 	ensure!(event.cause == Cause::Submit, "the cause is {:?}", event.cause);
@@ -2291,6 +2292,10 @@ async fn a_workspace_changes(kit: Arc<Kit>) -> Outcome {
 	let rows = person.get_usage(id, &by_agent).await?.items;
 	ensure!(rows.len() == 1 && rows[0].id == office.agent.id.as_str(), "the agents that used something are {rows:?}");
 	ensure!((rows[0].runs, rows[0].runs_of_unknown_cost) == (1, 1), "one run that said nothing is {:?}", rows[0]);
+	for (item, unknown) in [(&first, 1), (&second, 0)] {
+		let usage = person.get_work_item(id, item.id.as_str()).await?.usage;
+		ensure!(usage.runs_of_unknown_cost == Some(unknown), "{unknown} runs that said nothing are {usage:?}");
+	}
 	let more = change(UpdateLimits { max_runs_per_period: Some(None), ..Default::default() });
 	person.update_workspace(id, changed.revision, &more, &key()).await?;
 	for _ in 0..60 {

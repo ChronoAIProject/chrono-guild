@@ -15,6 +15,7 @@ This draft is not out yet. The final version, `1.0.0`, gets its contents. It add
 - **When a replica last heard nothing from NyxID.** One replica that alone does not reach NyxID can then begin an outage
 - **The `external_id` of a workspace, a runtime or a department.** An older version also refuses a new one. Afterwards a product no longer finds these by their id and can make a second one, so do not stay on the older version while products set something up
 - **The `pass_note` of an ask.**
+- **`runs_of_unknown_cost` of a work item.** It is absent then, and stays so
 
 It does without three more, which are when the list of erasures was last written, when the last outage but one ended, and when something last came with the key of an agent. If `GUILD_NYXID_ISSUER` or `GUILD_NYXID_AUDIENCE` has several values, [leave one in each](docs/deployment.md#the-name-of-nyxid-in-its-tokens) before you go back, because an older version takes them for one long name.
 
@@ -27,7 +28,7 @@ It does without three more, which are when the list of erasures was last written
 - **If you come from an older draft.** Change the tag, and do what this page says for each draft in between
 - **If you stay on an older draft for now.** Guild serves draft.4 and all later ones [until 28 February 2027](spec/versioning.md#which-drafts-are-served)
 - **If you run Guild.** It needs [NyxID 0.81.0 or later](docs/deployment.md#what-must-exist-first)
-- **If you write out these types in Rust.** `WorkItemQuery` and `AskQuery` have the new field `order`. `CreateWorkspace`, `CreateRuntime`, `CreateDepartment` and `UpdateRuntime` have the new field `external_id`. `Client::list_runtimes` and `Client::list_departments` take an `ExternalIdQuery`. `PassAsk` has the new field `note`. `WorkItem`, `TreeItem` and `Conflict` have the new field `used_up_limit`
+- **If you write out these types in Rust.** `WorkItemQuery` and `AskQuery` have the new field `order`. `CreateWorkspace`, `CreateRuntime`, `CreateDepartment` and `UpdateRuntime` have the new field `external_id`. `Client::list_runtimes` and `Client::list_departments` take an `ExternalIdQuery`. `PassAsk` has the new field `note`. `WorkItem`, `TreeItem` and `Conflict` have the new field `used_up_limit`. `Used` has the new field `runs_of_unknown_cost`
 
 **New**
 
@@ -35,6 +36,7 @@ It does without three more, which are when the list of erasures was last written
 - **A work item that waits names the run that paused.** `paused_run_id` is what `resumeWorkItem` takes as `run_id`, so a product that did not keep it can still [end the pause](spec/workers.md#wait). It is there for each pause, also for one from before the update, and not while the work item waits for a decision
 - **An agent says why it passes a question on.** `passAsk` takes a `note`, one line of up to 500 characters, and the ask shows it as [`pass_note`](spec/workers.md#when-an-agent-cannot-answer). Before, the person who got the question read only a word such as `needs_person`. The agents of `guild-runner` always write one. With an older Guild, the runner passes the question on without it
 - **Work that waits because of a limit says which one.** [`used_up_limit`](spec/coordination.md#limits) names the limit, whose it is, its numbers and when there is room again. Before, a work item had only `limit` in `holds`. A refused claim and a refused question have the same object. During an update of Guild, the field is missing in answers from a replica of an older version
+- **A work item says whether its cost is complete.** `usage` has [`runs_of_unknown_cost`](spec/coordination.md#what-was-used), with the same meaning as in a usage report. So a list of work shows it without a call for each work item. Where it is absent, as on work from before this version, it means "not counted here" and never zero. During an update of Guild, a replica of an older version drops it from the work that it changes, and then it stays absent there
 - **`listWorkItems` and `listAsks` can begin with the newest.** Send `order=newest`, as for `listEvents`. The [order](spec/http.md#lists) is the one in which the work items and asks were created. Without `order`, the oldest come first as before. During an update of Guild, a replica of an older version still answers `invalid_request` to it, so use it once every replica is updated
 - **`guild-runner` names a second agent of the same name.** The `id` in its settings is what Guild calls `external_id`. With another one, Guild gets a second agent, and nothing said so. Now `--check` and the log at the start [name the other one](docs/runner.md#run-it-as-yourself)
 - **`guild-runner` says why it does not reach NyxID,** for example `its name has no address` or `no connection`

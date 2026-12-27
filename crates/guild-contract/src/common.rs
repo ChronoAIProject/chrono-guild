@@ -368,12 +368,20 @@ pub struct Used {
 	/// owns the agents that caused all of it. For everyone else it is absent, which does not mean zero.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub spend_micros: Option<u64>,
+	/// How many runs in these totals are of an agent and have reported no spend, as in `UsageRow`. An ask that
+	/// started an agent counts as a run. While it is above zero, `spend_micros` can be too low, and a `spend_micros`
+	/// of 0 does not mean that the work was free. Everyone who can read the work item sees it.
+	///
+	/// Absent if Guild has not counted it here, which never means zero. That is so for a work item from before
+	/// version 1.0.0-draft.10, and for a run, where `spend_source` says it.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub runs_of_unknown_cost: Option<u64>,
 }
 
 /// All of it, for a reader who may see the spend.
 impl From<Usage> for Used {
 	fn from(Usage { input_tokens, output_tokens, spend_micros }: Usage) -> Self {
-		Self { input_tokens, output_tokens, spend_micros: Some(spend_micros) }
+		Self { input_tokens, output_tokens, spend_micros: Some(spend_micros), runs_of_unknown_cost: None }
 	}
 }
 

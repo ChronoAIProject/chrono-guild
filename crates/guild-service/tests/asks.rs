@@ -7,7 +7,7 @@ use guild_client::{
 	Client, Error, Events, Held,
 	contract::{
 		ask::*,
-		common::{Limits, Party, Revision, Usage},
+		common::{Limits, Party, Revision, Usage, Used},
 		error::ErrorCode,
 		event::{AskChanged, AskKind, EventBody},
 		ids::WorkItemId,
@@ -109,7 +109,9 @@ async fn agents_ask_each_other_and_people() -> Outcome {
 	let answered = heard(&mut stream, |b| if let EventBody::AskAnswered(a) = b { Some(a) } else { None }).await?;
 	assert_eq!(answered.answered_by.as_ref(), Some(&ask.to));
 	assert_eq!(asker.get_ask(id, &ask.id).await?, won.into_iter().next().unwrap()?);
-	assert_eq!(office.person.get_work_item(id, item.as_str()).await?.usage, usage.into());
+	// The run that asks has not said yet what it costs.
+	let used = Used { runs_of_unknown_cost: Some(1), ..usage.into() };
+	assert_eq!(office.person.get_work_item(id, item.as_str()).await?.usage, used);
 
 	// A person answers for themself. Their own agent, which holds the work, cannot.
 	let ask = asker.create_ask(id, item, &question(Party::Member(alice.clone())), &random()).await?;

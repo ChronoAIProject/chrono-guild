@@ -503,7 +503,12 @@ async fn a_cost_in_dollars_is_reported_only_where_guild_counts_in_dollars() -> O
 	.await?;
 	let here = setup.runs(&here).await?.pop().ok_or("no run")?;
 	let far = person.list_runs(&dollars, &far, &Default::default()).await?.items.pop().ok_or("no run")?;
-	let used = |spend_micros| Used { input_tokens: 100, output_tokens: 10, spend_micros: Some(spend_micros) };
+	let used = |spend_micros| Used {
+		input_tokens: 100,
+		output_tokens: 10,
+		spend_micros: Some(spend_micros),
+		runs_of_unknown_cost: None,
+	};
 	assert_eq!((here.usage, here.spend_source), (used(0), SpendSource::Unknown));
 	assert_eq!((far.usage, far.spend_source), (used(250_000), SpendSource::Holder));
 	setup.clean().await
@@ -627,19 +632,25 @@ async fn what_an_answer_used_counts_for_the_agent_that_was_asked() -> Outcome {
 		done.await?;
 		Outcome::Ok(person.get_work_item(workspace, item.as_str()).await?.usage)
 	};
-	let used = |spend_micros| Used { input_tokens: 100, output_tokens: 10, spend_micros: Some(spend_micros) };
+	let used = |spend_micros, unknown| Used {
+		input_tokens: 100,
+		output_tokens: 10,
+		spend_micros: Some(spend_micros),
+		runs_of_unknown_cost: Some(unknown),
+	};
+	let nothing = Used { spend_micros: Some(0), runs_of_unknown_cost: Some(1), ..Default::default() };
 	let (answer, pass) =
 		(json!([["tool", "answer", { "text": "Yes" }]]), json!([["tool", "pass_on", { "why": "cannot_judge" }]]));
-	assert_eq!(ask(&dollars, &there, answer.clone()).await?, used(250_000));
+	assert_eq!(ask(&dollars, &there, answer.clone()).await?, used(250_000, 0));
 	assert_eq!(rows(&dollars).await?, [(there.to_string(), 1, 0, 100, 10, Some(250_000))]);
-	assert_eq!(ask(&dollars, &there, pass).await?, used(250_000));
+	assert_eq!(ask(&dollars, &there, pass).await?, used(250_000, 0));
 	assert_eq!(rows(&dollars).await?, [(there.to_string(), 2, 0, 200, 20, Some(500_000))]);
 	// The program ends before it says what it used.
-	assert_eq!(ask(&dollars, &there, json!([["die"]])).await?, Used { spend_micros: Some(0), ..Default::default() });
+	assert_eq!(ask(&dollars, &there, json!([["die"]])).await?, nothing);
 	assert_eq!(rows(&dollars).await?, [(there.to_string(), 3, 1, 200, 20, Some(500_000))]);
 	// Guild converts no money.
 	let here = setup.office.agents[0].id.clone();
-	assert_eq!(ask(&credit, &here, answer).await?, used(0));
+	assert_eq!(ask(&credit, &here, answer).await?, used(0, 1));
 	assert_eq!(rows(&credit).await?, [(here.to_string(), 1, 1, 100, 10, Some(0))]);
 	setup.clean().await
 }

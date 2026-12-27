@@ -76,7 +76,8 @@ impl Desk {
 		self.office.worker(0).heartbeat_run(held, &Heartbeat { usage, ..Default::default() }).await
 	}
 
-	/// Of the run, of its work item, and in the total of the workspace with the runs of unknown cost.
+	/// Of the run, of its work item, and in the total of the workspace with the runs of unknown cost. No other work item
+	/// has one of these here, so both count the same.
 	async fn costs(&self, item: &WorkItem, run: &RunId) -> Outcome<([Option<u64>; 3], u64)> {
 		let alice = &self.office.person;
 		let run = alice.get_run(self.id(), run).await?;
@@ -85,6 +86,10 @@ impl Desk {
 		let (from, to) = (Date(day.yesterday()?), Date(day.tomorrow()?));
 		let query = UsageQuery { by: UsageBy::Workspace, from, to, id: None, limit: None, cursor: None };
 		let row = alice.get_usage(self.id(), &query).await?.items.remove(0);
+		assert_eq!(
+			(run.usage.runs_of_unknown_cost, item.usage.runs_of_unknown_cost),
+			(None, Some(row.runs_of_unknown_cost))
+		);
 		let spend = [run.usage.spend_micros, item.usage.spend_micros, row.spend_micros];
 		Ok((spend, row.runs_of_unknown_cost))
 	}
@@ -133,6 +138,13 @@ async fn a_run_can_be_free_and_its_cost_can_be_unknown() -> Outcome {
 	let source =
 		async |held: &Held| Outcome::Ok(desk.office.person.get_run(desk.id(), &held.run_id).await?.spend_source);
 	assert_eq!(source(&held).await?, SpendSource::Reporter);
+
+	// The first report can come long after the end of the run.
+	let (late, run) = desk.start(Limits::default()).await?;
+	desk.office.worker(0).submit_run(&run, &submit(spent(0)), &random()).await?;
+	assert_eq!(desk.costs(&late, &run.run_id).await?, ([Some(0); 3], 1));
+	desk.report(&run, 0).await?;
+	assert_eq!(desk.costs(&late, &run.run_id).await?, ([Some(0); 3], 0));
 
 	desk.name(None).await?;
 	let (_, own) = desk.start(Limits::default()).await?;

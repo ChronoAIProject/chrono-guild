@@ -234,7 +234,7 @@ impl Cx<'_> {
 		}
 		let item = doc.map(|doc| {
 			doc.note_spender(to);
-			&*doc.item
+			&mut *doc.item
 		});
 		self.count_start(item, to).await.map(Some)
 	}
@@ -248,7 +248,7 @@ impl Cx<'_> {
 		total.output_tokens = plus(total.output_tokens, usage.output_tokens);
 		doc.item.spend = plus(doc.item.spend, usage.spend_micros);
 		doc.note_spender(&ask.ask.to);
-		self.count_use(Some(&doc.item), &ask.ask.to, usage, &mut ask.counted).await?;
+		self.count_use(Some(&mut doc.item), &ask.ask.to, usage, &mut ask.counted).await?;
 		// A run on this work item goes on. Queued work under the root waits.
 		if self.spent(doc).await? {
 			self.hold_tree(doc).await?;
