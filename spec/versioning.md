@@ -37,7 +37,7 @@ The contract, the service, the mock, the runner and the Rust client have one num
 | The middle one | Something is new. Everything from before still works | `1.1.0` |
 | The first one | Something breaks. The path changes to `/v2` as well | `2.0.0` |
 
-- `X-Guild-Version` in the answer of [`/readyz`](http.md#headers) begins with the version that a service serves. It can be newer than yours. If you use something from `1.1.0`, look there whether the service has it.
+- A service says [which version it serves](http.md#which-version-answers), also through a proxy. It can be newer than yours. If you use something from `1.1.0`, look there whether the service has it.
 - Each version has the mock and the runner to download, and the image `ghcr.io/chronoaiproject/chrono-guild` under the same number.
 - The crates in this repository keep numbers below 1. They follow the contract, but a field that is new in v1 can make you change a line of Rust when you take a newer tag.
 

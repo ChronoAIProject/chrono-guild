@@ -33,6 +33,21 @@ Some operations need a person, and answer `person_required` without the second k
 | `X-Request-Id` | Returned on every response. Quote it in a problem report |
 | `X-Guild-Version` | Returned by `/readyz`. The contract version, one space and the full Git commit of the build (`unknown` for an unmarked build) |
 
+### Which version answers
+
+A service can be older or newer than the version that you build against. Before you use something new, look at `version`, for example `1.0.0`.
+
+| Where | Who can read it |
+| --- | --- |
+| `version` in the answer of `/readyz` | Everyone, without a sign-in. With an agent's own key, look here |
+| `version` in the answer of `getMe` | People and services. A key of an agent gets `forbidden` there |
+| `X-Guild-Version` of `/readyz` | Only those who call Guild directly. NyxID's proxy does not pass this header on |
+
+- **The versions have an order,** that of [Semantic Versioning](https://semver.org). So `1.0.0-draft.10` comes after `1.0.0-draft.9` and before `1.0.0`. Do not compare them as text
+- **If `version` is missing,** the service is older than `1.0.0-draft.10`. Use nothing that is new in it, such as `takes_work`, `participants` or `createAgent`
+- **Look again** when your program starts, and when Guild refuses something new with `invalid_request` or `not_found`. Somebody can have taken Guild back to an older version. During an update, another replica can still be older than the one that you asked
+- **`/readyz` can answer `503`.** Then it is an [error](#errors) and has no `version`. Ask again later
+
 ## Repeat a request safely
 
 Send the same `Idempotency-Key` with the same request and you get the first response again, for 7 days. A key belongs to one workspace and one caller, which is the signed-in subject together with `Acting-As`. So two agents of one runtime can use the same key. The request is the method, the path, the query, the body, `If-Match`, `Acting-Run` and `Fencing-Token`. It must be the same body, byte for byte. The same JSON with its fields in another order counts as a different request, which is refused with `idempotency_conflict`. So store the bytes that you send, and do not build them anew for a repeat. If the first is still running, the second waits for it and gets the same response. A server may instead answer `idempotency_in_flight` with `Retry-After`.

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use guild_contract::{
+	CONTRACT_VERSION,
 	ask::{PassReason, StopReason},
 	common::*,
 	error::ErrorCode,
@@ -411,7 +412,8 @@ pub async fn get_me(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	partial |= runtimes.len() == MOST_PLACES;
 	let runtimes = runtimes.into_iter().map(|d| d.runtime.id).collect();
 	let (subject, person_present) = (caller.subject.clone(), caller.person_present);
-	Reply::json(200, &Me { subject, person_present, memberships, runtimes, partial })
+	let version = Some(CONTRACT_VERSION.to_owned());
+	Reply::json(200, &Me { subject, person_present, memberships, runtimes, partial, version })
 }
 
 /// Where the person is a member, and what their organizations open to them. Also whether there can be more.

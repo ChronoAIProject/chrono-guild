@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use guild_client::{
 	Client, Credential, Error,
 	contract::{
+		CONTRACT_VERSION,
 		ask::StopReason,
 		common::*,
 		error::ErrorCode,
@@ -316,6 +317,29 @@ async fn a_key_acts_as_its_agent_through_the_proxy_too() -> Outcome {
 
 	setup.alice.remove_agent_key(id, agent, &key_id).await?;
 	assert_eq!(code(own.get_workspace(id).await), Some(ErrorCode::Unauthenticated), "the tie is gone");
+	setup.guild.clean().await
+}
+
+/// The proxy passes on few headers, so the version stands in the answers too.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_caller_finds_the_version_in_an_answer() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (key, key_id) = setup.nyxid.agent_key("alice");
+	setup.alice.put_agent_key(&setup.workspace.id, &setup.agent.id, &key_id).await?;
+	let served = Some(CONTRACT_VERSION.to_owned());
+	let (direct, proxied) =
+		(client(&setup.guild.url, &key), through_proxy(&setup, &NyxId::key_claims(&key_id, "alice")));
+	for own in [&direct, &proxied] {
+		assert_eq!(own.get_readiness().await?.version, served);
+		assert_eq!(code(own.get_me().await), Some(ErrorCode::Forbidden), "so a key looks at `/readyz`");
+	}
+	let person = through_proxy(&setup, &NyxId::assertion_claims("alice"));
+	for caller in [&setup.alice, &setup.robot, &person] {
+		assert_eq!(caller.get_me().await?.version, served);
+	}
+	let answer = reqwest::get(format!("{}/readyz", setup.guild.url)).await?;
+	let header = answer.headers()["x-guild-version"].to_str()?.to_owned();
+	assert_eq!(header.split(' ').next(), Some(CONTRACT_VERSION), "the header has the commit too");
 	setup.guild.clean().await
 }
 

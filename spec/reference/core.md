@@ -6,7 +6,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 
 | Operation | Does | Rules and who may call |
 | --- | --- | --- |
-| `getMe` | Show who the caller is | Has where the caller is a member, and the runtimes that they own or authenticate as. Any verified caller. |
+| `getMe` | Show who the caller is | Has where the caller is a member, the runtimes that they own or authenticate as, and the version of the contract that this Guild serves. A key of an agent gets `forbidden`, and finds the version in `getReadiness`. Any verified caller. |
 | `createWorkspace` | Create a workspace | A person creates one for themselves. For an organization, the caller must be an admin of it in NyxID, or a platform administrator. An owner can have only one workspace with the same `key_prefix`, and archived ones count. The same holds for `external_id`. Any verified caller. Must be signed in as a person. |
 | `getWorkspace` | Read a workspace | Workspace viewers and above, and every connected runtime. |
 | `listMembers` | List members | Whoever left is there too, with `active` set to `false`. Workspace viewers and above, and runtimes connected with the scope `work_perform` or `workspace_read`. |
@@ -41,7 +41,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 | `listArtifacts` | List artifacts | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `receiveIdentityEvent` | Forget what NyxID says has changed | Only NyxID can sign it. The answer comes after the clear is stored, so NyxID can repeat a call that got no answer. The sender proves itself with a signature, not a token. |
 | `getHealth` | Report that the process serves requests | No token is needed. |
-| `getReadiness` | Report that the service can do work | Answers 503 while draining or when the database does not answer. No token is needed. |
+| `getReadiness` | Report that the service can do work | Answers 503 while draining or when the database does not answer. Otherwise it also says which version of the contract this Guild serves, to everyone and without a sign-in. No token is needed. |
 
 ## Core events
 

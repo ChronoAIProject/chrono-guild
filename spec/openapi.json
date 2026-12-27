@@ -72,7 +72,7 @@
           "Me"
         ],
         "summary": "Show who the caller is",
-        "description": "Has where the caller is a member, and the runtimes that they own or authenticate as. Any verified caller.",
+        "description": "Has where the caller is a member, the runtimes that they own or authenticate as, and the version of the contract that this Guild serves. A key of an agent gets `forbidden`, and finds the version in `getReadiness`. Any verified caller.",
         "parameters": [],
         "responses": {
           "200": {
@@ -11583,7 +11583,7 @@
           "Service"
         ],
         "summary": "Report that the service can do work",
-        "description": "Answers 503 while draining or when the database does not answer. No token is needed.",
+        "description": "Answers 503 while draining or when the database does not answer. Otherwise it also says which version of the contract this Guild serves, to everyone and without a sign-in. No token is needed.",
         "parameters": [],
         "responses": {
           "200": {
@@ -12497,6 +12497,13 @@
             "type": "boolean",
             "description": "True if there can be more. Guild looks at 1,000 of each at most.",
             "default": false
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version of the contract that this Guild serves, for example `1.0.0`. Absent before `1.0.0-draft.10`."
           }
         },
         "required": [
@@ -24216,6 +24223,13 @@
         "properties": {
           "status": {
             "$ref": "#/components/schemas/ReadinessStatus"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As in `getMe`."
           }
         },
         "required": [

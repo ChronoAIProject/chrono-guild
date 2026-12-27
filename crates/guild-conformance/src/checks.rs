@@ -217,6 +217,9 @@ async fn workspaces_and_members(kit: Arc<Kit>) -> Outcome {
 	let me = alice.1.get_me().await?;
 	ensure!(me.subject == alice.0.subject && me.person_present, "`getMe` does not show the signed-in person");
 	ensure!(!me.partial, "`getMe` leaves something out");
+	let ready = alice.1.get_readiness().await?;
+	ensure!(me.version.is_some(), "`getMe` does not say which version this is");
+	ensure!(me.version == ready.version, "`getMe` says {:?}, and `/readyz` {:?}", me.version, ready.version);
 	let mine = me.memberships.iter().find(|m| m.workspace_id == *id).context("`getMe` misses the new workspace")?;
 	ensure!(mine.role == Role::Owner && mine.workspace_name == workspace.name, "`getMe` shows {mine:?}");
 

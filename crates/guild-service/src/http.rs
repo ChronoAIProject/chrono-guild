@@ -16,6 +16,7 @@ use axum::{
 	routing::{MethodFilter, get, on, post},
 };
 use guild_contract::{
+	CONTRACT_VERSION,
 	common::{Actor, Timestamp},
 	confirmation::ConfirmedAnswer,
 	error::ErrorCode,
@@ -55,7 +56,7 @@ use crate::{
 /// The contract and the commit of this build.
 pub static VERSION: LazyLock<String> = LazyLock::new(|| {
 	let commit = option_env!("GUILD_COMMIT").unwrap_or("unknown");
-	format!("{} {commit}", guild_contract::CONTRACT_VERSION)
+	format!("{CONTRACT_VERSION} {commit}")
 });
 const MAX_BODY: usize = 1 << 20;
 /// Of an id in the path that a caller chose.
@@ -247,7 +248,7 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let status =
 		if valkey.is_ok() && cx.app.identity.answers() { ReadinessStatus::Ready } else { ReadinessStatus::Degraded };
-	Reply::json(200, &Readiness { status })
+	Reply::json(200, &Readiness { status, version: Some(CONTRACT_VERSION.to_owned()) })
 }
 
 pub fn router(app: Shared) -> Router {

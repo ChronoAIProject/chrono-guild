@@ -93,6 +93,9 @@ pub struct Me {
 	/// True if there can be more. Guild looks at 1,000 of each at most.
 	#[serde(default)]
 	pub partial: bool,
+	/// The version of the contract that this Guild serves, for example `1.0.0`. Absent before `1.0.0-draft.10`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub version: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -181,4 +184,7 @@ pub enum ReadinessStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Readiness {
 	pub status: ReadinessStatus,
+	/// As in `getMe`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub version: Option<String>,
 }

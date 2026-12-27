@@ -379,7 +379,7 @@ pub const PEOPLE_OPERATIONS: &[&str] = &[
 
 pub const OPERATIONS: &[Operation] = &[
 	op("getMe", Get, "/v1/me", PEOPLE, A::Subject, R::Safe, "Show who the caller is")
-		.notes("Has where the caller is a member, and the runtimes that they own or authenticate as.")
+		.notes("Has where the caller is a member, the runtimes that they own or authenticate as, and the version of the contract that this Guild serves. A key of an agent gets `forbidden`, and finds the version in `getReadiness`.")
 		.ok(of::<Me>),
 	op("getMyWorkspaces", Get, "/v1/me/workspaces", PEOPLE, A::Subject, R::Safe, "List where the signed-in person can work")
 		.person()
@@ -1352,7 +1352,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<Page<StoppedWorkspace>>),
 	op("getHealth", Get, "/healthz", OPERATIONS_TAG, A::Public, R::Safe, "Report that the process serves requests"),
 	op("getReadiness", Get, "/readyz", OPERATIONS_TAG, A::Public, R::Safe, "Report that the service can do work")
-		.notes("Answers 503 while draining or when the database does not answer.")
+		.notes("Answers 503 while draining or when the database does not answer. Otherwise it also says which version of the contract this Guild serves, to everyone and without a sign-in.")
 		.ok(of::<Readiness>),
 ];
 

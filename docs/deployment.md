@@ -488,6 +488,6 @@ Whoever destroys the key destroys the text of all work, also in every backup.
 
 ## After the first start
 
-1. `/readyz` answers `{"status":"ready"}` on each replica. `degraded` means that Valkey or NyxID does not answer.
+1. `/readyz` answers with the `status` `ready` on each replica, and its `version` is the one that you installed. `degraded` means that Valkey or NyxID does not answer.
 2. A person signs in through a client from `GUILD_NYXID_PEOPLE_CLIENTS` and creates a workspace.
 3. If `/readyz` stays at 503 and the log says that NyxID refuses Guild's own client, check the id and secret of the confidential client. If Guild is ready and refuses every token with `unauthenticated`, check the issuer and the audience. The log says `wrong issuer` or `wrong audience`, and then a [name of NyxID](#the-name-of-nyxid-in-its-tokens) is missing.
