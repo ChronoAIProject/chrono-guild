@@ -93,6 +93,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 		access: None,
 		state: None,
 		takes_work: None,
+		scopes: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec![],
 		supports: vec![],

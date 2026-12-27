@@ -1114,8 +1114,24 @@ impl Cx<'_> {
 		field: &str,
 	) -> Result<(), Fault> {
 		self.check_party(who, &doc.item.originator, assignee, field).await?;
+		self.must_listen(who, assignee).await?;
 		self.not_the_reviewer(assignee, &doc.item.review, doc.item.parent_id.as_ref()).await?;
 		self.can_return(assignee, &doc.item.expected_values, field).await
+	}
+
+	/// Refuses to give work to an agent that calls by itself while nothing listens for it. Nobody would take it.
+	pub async fn must_listen(&mut self, who: &Who, assignee: &Assignee) -> Result<(), Fault> {
+		let Assignee::Agent(id) = assignee else { return Ok(()) };
+		// Whoever calls is there.
+		if who.party() == Some(Party::Agent(id.clone())) {
+			return Ok(());
+		}
+		let agent = self.agent(id).await?.agent;
+		if self.listens(&agent).await? {
+			return Ok(());
+		}
+		let why = "This agent calls by itself, and nothing listens for it now, so nobody would take the work.";
+		Err(refuse(ErrorCode::InvalidState, why))
 	}
 
 	/// Whether the caller may start this agent, or ask this person, for the originator.
@@ -1449,6 +1465,9 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let subject = wanted.originator_subject.as_deref();
 	let originator = cx.originator(&who, parent.as_ref(), subject, "/originator_subject").await?;
 	cx.check_people(&who, &originator, &wanted, None).await?;
+	if let Some(assignee) = &wanted.assignee {
+		cx.must_listen(&who, assignee).await?;
+	}
 	cx.check_participants(&who, &originator, &wanted).await?;
 	if let Some(parent) = &parent {
 		if parent.item.status.is_terminal() {

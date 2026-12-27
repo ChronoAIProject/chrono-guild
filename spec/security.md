@@ -136,7 +136,7 @@ A limit is only hard if an agent cannot lift it. These need a signed-in person, 
 - Claiming work for oneself. A program claims [for an agent](workers.md#connect)
 - Members, invitation links, roles, departments, workspace settings and limits. Leaving a workspace too, so no agent can take its owner out
 - Raising a limit or changing a review that is already set
-- Moving an agent to another runtime, and tying a key to an agent
+- Moving an agent to another runtime, tying a key to an agent, and registering an agent [that calls by itself](workers.md#an-agent-that-calls-by-itself)
 - Registering a runtime, changing it, connecting it and replacing its secret
 - Triggers and their secrets
 - Stopping a workspace, and ending that

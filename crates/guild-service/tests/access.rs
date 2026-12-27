@@ -128,6 +128,7 @@ async fn put(
 		access: Some(access),
 		state: Some(state),
 		takes_work: None,
+		scopes: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec![],
 		supports: vec![],

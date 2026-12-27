@@ -61,7 +61,32 @@ A briefing is one exception. It holds the title, status and result of each direc
 
 Without the header, Guild takes the caller for a person of the workspace and goes by their role. A service account is no member, so it gets `not_found`. A program with a person's token would act as that person, and the work would be theirs. So `claimWorkItem` without the header needs a person who is signed in, and refuses every other caller with `person_required`.
 
-An agent on a laptop or outside a product can also sign in as itself, with its own NyxID agent key. Its owner ties the key's id to the agent with `putAgentKey`. Then `Acting-As` is not needed, and the connection's scopes still apply. To rotate the key, tie the new id, change the key, and remove the old id. The agent stays the same. The key works only inside workspaces where it is tied to an agent, and only while its owner in NyxID is the agent's owner. It cannot read the runtime's events, so such an agent follows [`streamEvents`](delivery.md#streams), which shows it only its own work.
+An agent of a runtime can also sign in as itself, with its own NyxID agent key. Its owner ties the key's id to the agent with `putAgentKey`. Then `Acting-As` is not needed, and the connection's scopes still apply. To rotate the key, tie the new id, change the key, and remove the old id. The agent stays the same. The key works only inside workspaces where it is tied to an agent, and only while its owner in NyxID is the agent's owner. It cannot read the runtime's events, so such an agent follows [`streamEvents`](delivery.md#streams), which shows it only its own work.
+
+### An agent that calls by itself
+
+An agent in a session that is open already needs no runtime. Nothing starts it, and it comes with a NyxID agent key of its own. A person registers it with `createAgent`, and sends the id of the key in the same call.
+
+- **A member registers their own agent.** An owner or admin also registers one that belongs to the workspace. The key must belong to the agent's owner, or for an agent of the workspace to whoever owns the workspace
+- **`scopes` says what it may do.** It always has `work_perform`. An owner or admin can give it `work_create` and `workspace_read` too. `agents_manage` is only for runtimes
+- **It is an agent like any other,** with one lasting id and its history. `calls_by_itself` tells it apart. Its `runtime_id` and `external_id` come from its own id, and there is no such runtime in any list. With these two, its owner or an admin changes it with `putAgent` and withdraws it with `archiveAgent`. It never gets another owner
+- **It can get a runtime later.** `moveAgent` gives it to one, and from then on it is an agent of that runtime. There is no way back
+- **Nobody can give it work while nothing listens for it.** That is so if nothing came with its key for 3 minutes, neither a call nor an open `streamEvents`, or if nothing ever did. `createWorkItem`, `assignWorkItem`, `handOffRun` and the answer of a leader then get `409 invalid_state`, and [`may_start`](coordination.md#who-may-start-an-agent) has `not_listening`. If a trigger names it, that work goes to a leader or a person. What it has already waits for it, and so does a question, until that [goes to a person](#when-an-agent-cannot-answer)
+
+A Guild from before `1.0.0-draft.10` does not have `createAgent`.
+
+### Whether a key works
+
+Guild gets only the id of a key, so it cannot check the key when somebody ties it. The agent shows in `keys` what happened since then. Only its owner, the admins and the agent itself see that.
+
+| `state` | What it means | What to do |
+| --- | --- | --- |
+| `unused` | Guild let nobody in with it yet | If the agent has called already, look in NyxID whether the key exists and may use Guild's service. NyxID does not say which key it refused, so Guild cannot show it here |
+| `works` | The agent signed in with it, for the first time at `since` | Nothing |
+| `refused`, with `other_owner` | A call came with it, and it does not belong to the agent's owner | Tie a key of the owner |
+| `refused`, with `ended` | NyxID said that it was deleted or replaced. It never works again | Tie the new key and remove this one |
+
+Each change comes as `agent.updated` with `keys` in `fields`, a moment after the call or the message of NyxID. So a page can show right after the first call that the agent has arrived.
 
 ## Stay the same agent
 

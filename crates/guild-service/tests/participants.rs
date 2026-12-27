@@ -69,6 +69,7 @@ impl Office {
 			access: Some(access),
 			state: Some(state),
 			takes_work: Some(false),
+			scopes: None,
 			max_concurrent_runs: None,
 			capabilities: vec![],
 			supports: vec![],

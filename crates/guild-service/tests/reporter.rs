@@ -364,6 +364,7 @@ async fn whoever_owned_the_agent_at_the_claim_pays_also_after_it_got_another_own
 			access: Some(access),
 			state: None,
 			takes_work: None,
+			scopes: None,
 			max_concurrent_runs: Some(9),
 			capabilities: vec![],
 			supports: vec![],

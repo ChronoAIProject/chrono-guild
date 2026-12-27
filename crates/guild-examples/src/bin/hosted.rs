@@ -81,6 +81,7 @@ async fn share(
 		access: Some(AgentAccess::Owner),
 		state: Some(AgentState::Active),
 		takes_work: None,
+		scopes: None,
 		max_concurrent_runs: Some(1),
 		capabilities: vec!["software".into()],
 		supports: vec![],

@@ -49,10 +49,14 @@ impl Cx<'_> {
 	async fn own_or_managed_agent(&mut self) -> Result<(AgentDoc, Caller), Fault> {
 		let who = self.enter().await?;
 		let id: AgentId = self.path_id("agent_id")?;
-		let doc = self.agent(&id).await?;
+		self.managed_agent(&who, &id).await
+	}
+
+	pub async fn managed_agent(&mut self, who: &Who, id: &AgentId) -> Result<(AgentDoc, Caller), Fault> {
+		let doc = self.agent(id).await?;
 		let Who::Member(member) = who else { return Err(forbidden("Only a person can do this.")) };
 		let theirs = doc.agent.owner == AgentOwner::Member(member.id.clone());
-		let by = self.changes_as(&member, theirs);
+		let by = self.changes_as(member, theirs);
 		Ok((doc, by.ok_or_else(|| forbidden("Only the agent's owner or an admin can do this."))?))
 	}
 
@@ -61,7 +65,7 @@ impl Cx<'_> {
 		doc.agent.updated_at = self.time();
 		self.changed_fields.push("key_ids".into());
 		self.tx.put(doc).await?;
-		self.agent_changed(&doc.agent, vec!["key_ids".into()]).await
+		self.agent_changed(&doc.agent, vec!["key_ids".into(), "keys".into()]).await
 	}
 
 	/// The next batch is made again, for what the runtime may see now.
@@ -237,31 +241,40 @@ pub async fn update_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 const LONGEST_KEY_ID: usize = 128;
 const KEYS_OF_AN_AGENT: usize = 10;
 
+fn check_key_id(field: &str, id: &str) -> Result<(), Fault> {
+	if id.is_empty() || id.len() > LONGEST_KEY_ID || !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+	{
+		return Err(Fault::field(field, "is not an id of a NyxID agent key"));
+	}
+	if nyxid_client::is_agent_key(id) {
+		return Err(Fault::field(field, "is the key itself. Send the id of the key, and replace this key"));
+	}
+	Ok(())
+}
+
+/// Lets the key sign in as the agent. Nobody knows yet whether it does.
+pub fn tie(agent: &mut Agent, key_id: String, now: Timestamp) {
+	agent.keys.push(KeyStatus { id: key_id.clone(), state: KeyState::Unused, since: now, reason: None });
+	agent.key_ids.push(key_id);
+}
+
 pub async fn put_agent_key(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut doc = cx.owned_agent().await?;
 	let id = cx.segment("key_id").to_owned();
-	if id.is_empty() || id.len() > LONGEST_KEY_ID || !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-	{
-		return Err(Fault::field("key_id", "is not an id of a NyxID agent key"));
-	}
-	if nyxid_client::is_agent_key(&id) {
-		return Err(Fault::field("key_id", "is the key itself. Send the id of the key, and replace this key"));
-	}
+	check_key_id("key_id", &id)?;
 	if doc.agent.external_id.starts_with(ERASED) {
 		return Err(refuse(ErrorCode::InvalidState, "The agent was erased."));
 	}
 	if doc.agent.key_ids.contains(&id) {
 		return Reply::json(200, &doc.agent);
 	}
-	let query = Query::default().is("key", within(&cx.workspace_id(), &id));
-	if !cx.tx.find::<AgentDoc>(query).await?.is_empty() {
-		return Err(refuse(ErrorCode::AlreadyExists, "Another agent in this workspace has this key."));
-	}
+	cx.free_key("key_id", &id).await?;
 	if doc.agent.key_ids.len() == KEYS_OF_AN_AGENT {
 		let why = format!("These are all {KEYS_OF_AN_AGENT} keys that an agent may have. Remove one first.");
 		return Err(Fault::Refused(at_limit(&why, StopReason::KeysPerAgent)));
 	}
-	doc.agent.key_ids.push(id);
+	let now = cx.time();
+	tie(&mut doc.agent, id, now);
 	cx.keys_changed(&mut doc).await?;
 	Reply::json(200, &doc.agent)
 }
@@ -271,6 +284,7 @@ pub async fn remove_agent_key(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let id = cx.segment("key_id");
 	let before = doc.agent.key_ids.len();
 	doc.agent.key_ids.retain(|key| key != id);
+	doc.agent.keys.retain(|key| key.id != id);
 	if doc.agent.key_ids.len() < before {
 		cx.keys_changed(&mut doc).await?;
 	}
@@ -286,6 +300,16 @@ pub fn check_external_id(field: &str, id: &str) -> Result<(), Fault> {
 }
 
 impl Cx<'_> {
+	/// Refuses the id of a key that another agent here has.
+	pub async fn free_key(&mut self, field: &str, id: &str) -> Result<(), Fault> {
+		check_key_id(field, id)?;
+		let query = Query::default().is("key", within(&self.workspace_id(), id));
+		if self.tx.find::<AgentDoc>(query).await?.is_empty() {
+			return Ok(());
+		}
+		Err(refuse(ErrorCode::AlreadyExists, "Another agent in this workspace has this key."))
+	}
+
 	/// Refuses an `external_id` that the owner or the workspace in `of` has given already. Whoever stores the new
 	/// one must also write what two of them at once would conflict on.
 	pub async fn free_external_id<D: Doc>(
@@ -347,6 +371,8 @@ pub async fn move_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let old_runtime = std::mem::replace(&mut doc.agent.runtime_id, wanted.runtime_id);
 	cx.moved = Some(AgentMove { from_runtime_id: old_runtime.clone(), to_runtime_id: doc.agent.runtime_id.clone() });
 	doc.agent.external_id = wanted.external_id;
+	// From now on, the connection of the runtime says what it may do.
+	(doc.agent.calls_by_itself, doc.agent.scopes) = (false, vec![]);
 	doc.agent.revision = next(doc.agent.revision);
 	doc.agent.updated_at = cx.time();
 	cx.tx.put(&doc).await?;

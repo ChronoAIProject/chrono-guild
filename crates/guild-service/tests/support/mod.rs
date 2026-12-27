@@ -1099,6 +1099,7 @@ impl Office {
 				access: None,
 				state: None,
 				takes_work: None,
+				scopes: None,
 				max_concurrent_runs: Some(at_once),
 				capabilities: vec![],
 				supports: vec![],

@@ -80,6 +80,7 @@ async fn share(State(product): Here, headers: HeaderMap, Json(wanted): Json<Shar
 			access: Some(AgentAccess::Owner),
 			state: Some(AgentState::Active),
 			takes_work: Some(takes_work),
+			scopes: None,
 			max_concurrent_runs: Some(2),
 			capabilities: capabilities.iter().map(|word| (*word).into()).collect(),
 			supports: vec![],

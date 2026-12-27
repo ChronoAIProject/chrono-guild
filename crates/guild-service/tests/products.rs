@@ -364,6 +364,7 @@ async fn an_assistant_that_takes_no_work_goes_on_with_its_conversations() -> Out
 		access: None,
 		state: Some(AgentState::Paused),
 		takes_work: None,
+		scopes: None,
 		max_concurrent_runs: None,
 		capabilities: vec![],
 		supports: vec![],

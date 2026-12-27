@@ -503,6 +503,12 @@ impl NyxId {
 		(key, id)
 	}
 
+	/// The key with this id.
+	pub fn key_of(&self, id: &str) -> String {
+		let state = self.state.lock().unwrap();
+		state.agent_keys.iter().find(|(_, (known, _))| known == id).map(|(key, _)| key.clone()).expect("a known key")
+	}
+
 	pub fn service(&self, account: &str) -> String {
 		let mut claims = Self::claims(None, account);
 		claims["sa"] = true.into();

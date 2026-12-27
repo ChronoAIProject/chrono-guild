@@ -63,6 +63,7 @@ async fn open(guild: &Guild) -> Outcome<Office> {
 		access: Some(AgentAccess::Workspace),
 		state: None,
 		takes_work: None,
+		scopes: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec!["alice's".into()],
 		supports: vec![],
@@ -817,6 +818,7 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 			access: None,
 			state: None,
 			takes_work: None,
+			scopes: None,
 			max_concurrent_runs: None,
 			capabilities: vec![],
 			supports: vec![],
@@ -831,6 +833,10 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 	for n in 0..40 {
 		hers.push(put(&format!("share-{n}"), "alice").await?.id);
 	}
+	// This one has no runtime that could forget it.
+	let session = json!({ "agent": { "name": "s", "owner": { "type": "person", "id": "alice" } }, "key_id": "k" });
+	let session = alice.create_agent(id, &serde_json::from_value(session)?, &random()).await?;
+	assert_eq!((session.key_ids.len(), session.keys.len()), (1, 1));
 	bob.remove_member(id, "alice").await?;
 	let begun = root.create_erasure(&erase(&office, "alice"), &random()).await?;
 	for n in (0..40).rev() {
@@ -849,6 +855,14 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 		assert_ne!(put(&format!("share-{n}"), "bob").await?.id, *erased);
 		office.runtime.archive_agent(id, &product, &left.external_id).await?;
 		assert_eq!(bob.get_agent(id, erased, &Default::default()).await?, left);
+	}
+	let left = bob.get_agent(id, &session.id, &Default::default()).await?;
+	assert_eq!((left.state, left.name.as_str()), (AgentState::Archived, "Erased agent"));
+	assert!(left.calls_by_itself && left.key_ids.is_empty() && left.keys.is_empty());
+	for external_id in [&session.external_id, &left.external_id] {
+		let again = serde_json::from_value(json!({ "name": "s", "owner": { "type": "workspace" } }))?;
+		let refused = bob.put_agent(id, &session.runtime_id, external_id, &again).await;
+		assert!(matches!(code(refused), Some(ErrorCode::NotFound | ErrorCode::Forbidden)), "{external_id}");
 	}
 	guild.clean().await
 }

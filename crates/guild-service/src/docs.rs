@@ -305,6 +305,7 @@ pub struct Batch {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AgentDoc {
 	pub workspace_id: WorkspaceId,
+	#[serde(deserialize_with = "marked")]
 	pub agent: Agent,
 	/// None if it is not archived, or if an older version archived it. It moves to the time when the workspace went
 	/// to a new owner, as soon as the agent has `new_owner` for that.
@@ -313,6 +314,22 @@ pub struct AgentDoc {
 	/// What else keeps it off beside `switched_off`. See [`crate::switches`].
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub also_off: Vec<SwitchedOff>,
+}
+
+/// The runtime of an agent that calls by itself. Nothing is stored for it, and its id comes from the agent's.
+pub fn own_runtime_id(agent: &AgentId) -> RuntimeId {
+	let id = format!("{}{}", RuntimeId::PREFIX, &agent.as_str()[AgentId::PREFIX.len()..]);
+	RuntimeId::try_from(id).unwrap_or_else(|_| unreachable!("both have the same form"))
+}
+
+/// An older version drops what it does not know, so the id of the runtime says who calls by itself.
+fn marked<'de, D: Deserializer<'de>>(from: D) -> Result<Agent, D::Error> {
+	let mut agent = Agent::deserialize(from)?;
+	agent.calls_by_itself = agent.runtime_id == own_runtime_id(&agent.id);
+	if agent.calls_by_itself && agent.scopes.is_empty() {
+		agent.scopes = vec![Scope::WorkPerform];
+	}
+	Ok(agent)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -899,6 +916,9 @@ pub struct ClearDoc {
 	pub received_ms: i64,
 	/// The shared cache no longer has it.
 	pub done: bool,
+	/// The id of a key of this person that has ended. The agents that have it say so.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ended_key: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -933,6 +953,31 @@ pub struct SessionDoc {
 const CLEAR_KEPT_MS: i64 = 7 * 24 * 3_600_000;
 
 impl ConnectionDoc {
+	/// What stands for the connection of an agent that calls by itself. None for one that a runtime runs.
+	pub fn of(workspace_id: &WorkspaceId, agent: &Agent) -> Option<Self> {
+		agent.calls_by_itself.then(|| Self {
+			connection: Connection {
+				workspace_id: workspace_id.clone(),
+				runtime_id: agent.runtime_id.clone(),
+				revision: agent.revision,
+				scopes: agent.scopes.clone(),
+				delivery_state: DeliveryState::Healthy,
+				acknowledged: Sequence::default(),
+				last_acknowledged_at: None,
+				last_seen_at: None,
+				spend_reporter: None,
+				created_at: agent.created_at,
+			},
+			connected: true,
+			streams: false,
+			closing: None,
+			batch: None,
+			failures: 0,
+			failing_since_ms: None,
+			next_attempt_ms: 0,
+		})
+	}
+
 	pub fn position(&self) -> Position {
 		Position {
 			acknowledged: self.connection.acknowledged.get(),

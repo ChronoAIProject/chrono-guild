@@ -44,6 +44,11 @@ impl Reached {
 		self.connections.get(&agent.runtime_id)
 	}
 
+	/// Whether nothing ever came from an agent that calls by itself.
+	fn never_came(&self, agent: &Agent) -> bool {
+		agent.calls_by_itself && !self.key_uses.contains_key(&agent.id)
+	}
+
 	/// None if the runtime is not connected.
 	pub fn last(&self, agent: &Agent) -> Option<Timestamp> {
 		self.connection(agent)?.connection.last_seen_at.max(self.key_uses.get(&agent.id).copied())
@@ -52,7 +57,8 @@ impl Reached {
 	/// For how long Guild has not heard from the agent, neither by its runtime nor by a key of its own. Zero if it is
 	/// not known.
 	fn silent_ms(&self, agent: &Agent, now: i64) -> i64 {
-		let runtime = self.connection(agent).map_or(0, |doc| doc.silent_ms(now));
+		let runtime =
+			if agent.calls_by_itself { i64::MAX } else { self.connection(agent).map_or(0, |doc| doc.silent_ms(now)) };
 		if agent.key_ids.is_empty() {
 			return runtime;
 		}
@@ -93,7 +99,8 @@ impl Cx<'_> {
 	pub async fn reached(&mut self, agents: &[Agent]) -> Result<Reached, Fault> {
 		let found = self.load::<ConnectionDoc>(agents.iter().map(|agent| agent.runtime_id.to_string())).await?;
 		let connected = found.into_values().filter(|doc| doc.connected);
-		let connections = connected.map(|doc| (doc.connection.runtime_id.clone(), doc)).collect();
+		let own = agents.iter().filter_map(|agent| ConnectionDoc::of(&self.workspace_id(), agent));
+		let connections = connected.chain(own).map(|doc| (doc.connection.runtime_id.clone(), doc)).collect();
 		let (mut key_uses, mut known_since) = (BTreeMap::new(), None);
 		let with_key: Vec<&AgentId> = agents.iter().filter(|a| !a.key_ids.is_empty()).map(|a| &a.id).collect();
 		if !with_key.is_empty() {
@@ -106,13 +113,25 @@ impl Cx<'_> {
 		Ok(Reached { connections, key_uses, known_since })
 	}
 
-	async fn offline<'a>(&mut self, agents: &'a [Agent], reached: &Reached) -> Result<BTreeSet<&'a AgentId>, Fault> {
+	/// Whether somebody takes work that is given to this agent. With a runtime, the work can wait for it.
+	pub async fn listens(&mut self, agent: &Agent) -> Result<bool, Fault> {
+		if !agent.calls_by_itself {
+			return Ok(true);
+		}
+		let agents = std::slice::from_ref(agent);
+		let reached = self.reached(agents).await?;
+		Ok(self.away(agents, &reached).await?.is_empty())
+	}
+
+	async fn away<'a>(&mut self, agents: &'a [Agent], reached: &Reached) -> Result<BTreeSet<&'a AgentId>, Fault> {
 		let now = self.now_ms();
 		let silent = agents.iter().filter(|agent| reached.silent_ms(agent, now) >= AWAY_MS).map(|agent| &agent.id);
 		let silent: BTreeSet<_> = silent.collect();
 		// During an outage Guild hears from nobody, and after it they need time to come back.
 		let sure = !silent.is_empty() && crate::outage::read(self).await?.steady_ms() >= AWAY_MS;
-		Ok(if sure { silent } else { BTreeSet::new() })
+		let mut away = if sure { silent } else { BTreeSet::new() };
+		away.extend(agents.iter().filter(|agent| reached.never_came(agent)).map(|agent| &agent.id));
+		Ok(away)
 	}
 
 	/// Asks what decides about an assignment too. Each agent gets None if the caller named no work.
@@ -126,13 +145,14 @@ impl Cx<'_> {
 		let Some(work) = work else { return Ok(vec![None; agents.len()]) };
 		let all: Vec<&Agent> = agents.iter().collect();
 		let left_out = self.left_out(&all, &who.actor(), &work.originator).await?;
-		let offline = self.offline(agents, reached).await?;
+		let away = self.away(agents, reached).await?;
 		let idle = self.idle(&all).await?;
 		let workspace = &self.workspace().workspace;
 		let closed = workspace.state == Lifecycle::Archived || workspace.stopped.is_some();
 		let mut marks = Vec::with_capacity(agents.len());
 		for (agent, out) in agents.iter().zip(left_out) {
 			let archived = agent.state == AgentState::Archived;
+			let away = away.contains(&agent.id);
 			let may_work = reached.connection(agent).is_some_and(ConnectionDoc::may_work);
 			let found = [
 				(closed, StartObstacle::Workspace),
@@ -143,9 +163,10 @@ impl Cx<'_> {
 				(idle.contains(&agent.id), StartObstacle::Owner),
 				(work.requires_values && !agent.returns_values(), StartObstacle::Values),
 				(!agent.takes_work, StartObstacle::TakesNoWork),
+				(away && agent.calls_by_itself, StartObstacle::NotListening),
 				(!archived && (agent.state != AgentState::Active || !agent.enabled), StartObstacle::Paused),
 				(!may_work, StartObstacle::Disconnected),
-				(offline.contains(&agent.id), StartObstacle::Offline),
+				(away && !agent.calls_by_itself, StartObstacle::Offline),
 			];
 			let obstacles: Vec<_> = found.into_iter().filter(|(stands, _)| *stands).map(|(_, what)| what).collect();
 			let allowed = !obstacles.iter().any(|obstacle| obstacle.refuses());

@@ -51,6 +51,7 @@ impl Place {
 			access: None,
 			state: Some(state),
 			takes_work: None,
+			scopes: None,
 			max_concurrent_runs: None,
 			capabilities: vec![],
 			supports: vec![],

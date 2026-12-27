@@ -36,13 +36,16 @@ pub async fn receive_identity_event(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if event.id.len() > 128 {
 		return Err(Fault::field("event_id", "is 1 to 128 characters"));
 	}
-	let mut signed_out = None;
+	let (mut signed_out, mut ended_key) = (None, None);
 	let clear = match event.change {
 		// This is one browser or app at NyxID, and the session here is another one.
 		Change::SessionRevoked { user }
 		| Change::ConsentRevoked { user, .. }
-		| Change::AgentKeyEnded { user, .. }
 		| Change::MembershipChanged { user, .. } => ClearIdentity::User(Subject(user)),
+		Change::AgentKeyEnded { user, key } => {
+			ended_key = Some(key);
+			ClearIdentity::User(Subject(user))
+		}
 		// An access token counts until its end also after this, so the sessions must end here.
 		Change::TokensRevoked { user } | Change::UserDisabled { user } => {
 			signed_out = Some(user.clone());
@@ -63,7 +66,7 @@ pub async fn receive_identity_event(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(nyxid) = cx.app.identity.nyxid() {
 		forget(nyxid, &clear).await;
 	}
-	if order(cx, format!("event/{}", event.id), clear).await?
+	if order(cx, format!("event/{}", event.id), clear, ended_key).await?
 		&& let Some(subject) = signed_out
 	{
 		// Only the first time. When NyxID sends the event again, the person may have signed in since.
@@ -85,15 +88,15 @@ pub async fn clear_identity(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		ClearIdentity::Everything => Some("everything".into()),
 	};
 	let key = format!("operator/{}", cx.call().request_id);
-	order(cx, key, clear).await?;
+	order(cx, key, clear, None).await?;
 	Ok(Reply::empty())
 }
 
 /// Returns false if this was ordered before.
-async fn order(cx: &mut Cx<'_>, key: String, clear: ClearIdentity) -> Result<bool, Fault> {
+async fn order(cx: &mut Cx<'_>, key: String, clear: ClearIdentity, ended_key: Option<String>) -> Result<bool, Fault> {
 	let new = cx.tx.get::<ClearDoc>(&key).await?.is_none();
 	if new {
-		cx.tx.put(&ClearDoc { key, clear, received_ms: cx.now_ms(), done: false }).await?;
+		cx.tx.put(&ClearDoc { key, clear, received_ms: cx.now_ms(), done: false, ended_key }).await?;
 	}
 	Ok(new)
 }
@@ -153,11 +156,21 @@ async fn forget(nyxid: &crate::nyxid::NyxId, clear: &ClearIdentity) -> bool {
 	}
 }
 
+/// Returns false if it must be tried again.
+async fn carry_out(app: &Shared, nyxid: &crate::nyxid::NyxId, doc: &ClearDoc) -> bool {
+	let forgotten = forget(nyxid, &doc.clear).await;
+	let (ClearIdentity::User(user), Some(key)) = (&doc.clear, &doc.ended_key) else { return forgotten };
+	let told = crate::key_uses::ended(app, &user.0, key, doc.received_ms).await;
+	let is_told = told.is_ok();
+	report("states of agent keys", told);
+	forgotten && is_told
+}
+
 /// Many at once, so that one behind a burst does not wait for the others. Returns whether there may be more.
 async fn clear_some(app: &Shared, nyxid: &crate::nyxid::NyxId) -> Result<bool, Fault> {
 	let mut cx = Cx::begin(app, None).await?;
 	let mut unfinished = cx.tx.find::<ClearDoc>(Query::default().is("unfinished", 1).limit(AT_ONCE)).await?;
-	let cleared = unfinished.iter().map(|doc| forget(nyxid, &doc.clear));
+	let cleared = unfinished.iter().map(|doc| carry_out(app, nyxid, doc));
 	let cleared = futures_util::future::join_all(cleared).await;
 	let more = unfinished.len() == AT_ONCE && cleared.iter().all(|done| *done);
 	for (doc, _) in unfinished.iter_mut().zip(cleared).filter(|(_, done)| *done) {

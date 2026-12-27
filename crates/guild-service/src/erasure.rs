@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::{
 	app::{App, Shared},
 	background::{ATTEMPT_MS, drained, elsewhere, in_time, interval, report},
+	boxed::boxed,
 	cx::{Cx, Pages, Reply},
 	docs::*,
 	erasure_list::ErasureList,
@@ -384,7 +385,7 @@ async fn look_at_all(app: &Shared) -> Result<usize, Fault> {
 			continue;
 		}
 		// One that fails holds up no other.
-		if let Err(fault) = go_through(app, doc.erasure.id.as_str()).await {
+		if let Err(fault) = boxed(|| go_through(app, doc.erasure.id.as_str())).await {
 			outcome = Err(fault);
 		}
 	}
@@ -424,11 +425,11 @@ async fn go_through(app: &Shared, id: &str) -> Result<bool, Fault> {
 	let settled = is_settled(app, &doc.erasure);
 	let job = Job { app, erasure: &doc.erasure, member: whom(&doc.erasure)?, subject: doc.subject.as_deref() };
 	if doc.erasure.erase_workspace {
-		job.whole_workspace().await?;
+		boxed(|| job.whole_workspace()).await?;
 	} else if there {
-		job.person().await?;
+		boxed(|| job.person()).await?;
 	}
-	let done = settled && job.outside().await?;
+	let done = settled && boxed(|| job.outside()).await?;
 	step!(job, None, |cx| {
 		let mut doc: ErasureDoc = cx.tx.get(id).await?.ok_or_else(not_found)?;
 		doc.looked = true;
@@ -466,7 +467,7 @@ impl Job<'_> {
 	async fn person(&self) -> Result<(), Fault> {
 		let (here, id) = (&self.erasure.workspace_id, self.member);
 		let theirs = Query::default().is("owner", id.as_str());
-		each!(self, Some(here), theirs, AT_ONCE, |cx, doc: AgentDoc| forget_agent(cx, doc).await?);
+		each!(self, Some(here), theirs, AT_ONCE, |cx, doc: AgentDoc| boxed(|| forget_agent(cx, doc)).await?);
 		let runtimes = self.own_runtimes().await?;
 		for runtime in &runtimes {
 			step!(self, Some(here), |cx| disconnect(cx, runtime).await)?;
@@ -479,7 +480,7 @@ impl Job<'_> {
 			each!(self, None, answers, AT_ONCE, |cx, doc: ReplayDoc| cx.tx.delete::<ReplayDoc>(&doc.key));
 		}
 		if self.erasure.erase_text {
-			self.text(&runtimes).await?;
+			boxed(|| self.text(&runtimes)).await?;
 		}
 		Ok(())
 	}
@@ -624,7 +625,7 @@ impl Job<'_> {
 		let agents = agents.into_iter().map(|doc| doc.agent.id.to_string());
 		let own = Own(agents.chain(runtimes.iter().map(ToString::to_string)).chain([id.to_string()]).collect());
 		let items = Query::default().is("workspace", here.as_str());
-		each!(self, Some(here), items, ITEMS_AT_ONCE, |cx, doc: ItemDoc| own.forget_item(cx, doc).await?);
+		each!(self, Some(here), items, ITEMS_AT_ONCE, |cx, doc: ItemDoc| boxed(|| own.forget_item(cx, doc)).await?);
 		let questions = Query::default().is("item", here.as_str());
 		each!(self, Some(here), questions, AT_ONCE, |cx, doc: AskDoc| {
 			own.forget_ask(cx, doc, &BTreeSet::new()).await?;
@@ -700,14 +701,15 @@ async fn forget_agent(cx: &mut Cx<'_>, doc: AgentDoc) -> Result<(), Fault> {
 		return Ok(());
 	}
 	let id = doc.agent.id.clone();
-	cx.archive_agent(doc).await?;
+	boxed(|| cx.archive_agent(doc)).await?;
 	let mut doc = cx.agent(&id).await?;
 	let agent = &mut doc.agent;
 	agent.external_id = nobody;
 	agent.name = "Erased agent".into();
 	agent.description = String::new();
 	agent.model = None;
-	(agent.capabilities, agent.skills, agent.resources, agent.key_ids) = (vec![], vec![], vec![], vec![]);
+	(agent.capabilities, agent.skills, agent.resources) = (vec![], vec![], vec![]);
+	(agent.key_ids, agent.keys) = (vec![], vec![]);
 	agent.extensions = Extensions::default();
 	agent.revision = next(agent.revision);
 	agent.updated_at = cx.time();
@@ -1098,7 +1100,7 @@ async fn repeat(app: &Shared, erasure: &Erasure) -> Result<Option<String>, Fault
 	let here = &erasure.workspace_id;
 	let there = step!(job, None, |cx| Ok(cx.tx.get::<WorkspaceDoc>(here.as_str()).await?.is_some()))?;
 	let note = step!(job, there.then_some(here), |cx| begin_again(cx, erasure, there).await)?;
-	while !go_through(app, erasure.id.as_str()).await? {
+	while !boxed(|| go_through(app, erasure.id.as_str())).await? {
 		tokio::time::sleep(LOOK).await;
 	}
 	Ok(note)

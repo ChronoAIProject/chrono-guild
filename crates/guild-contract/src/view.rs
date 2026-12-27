@@ -68,6 +68,10 @@ pub struct TeamAgent {
 	pub state: AgentState,
 	/// Set by the agent's owner or a workspace admin. False stops new offers.
 	pub enabled: bool,
+	/// True if it calls by itself and no runtime runs it. Then `runtime_name` is empty and `connected` is true, and only
+	/// `last_seen_at` and the obstacle `not_listening` say whether it is there. Absent otherwise.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub calls_by_itself: bool,
 	/// False if it only gives work, so nobody can choose it.
 	#[serde(default = "yes")]
 	pub takes_work: bool,

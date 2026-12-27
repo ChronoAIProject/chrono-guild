@@ -54,6 +54,7 @@ async fn hire_elsewhere(guild: &Guild, office: &Office) -> Outcome<(Client, Runt
 		access: None,
 		state: None,
 		takes_work: None,
+		scopes: None,
 		max_concurrent_runs: None,
 		capabilities: vec![],
 		supports: vec![],

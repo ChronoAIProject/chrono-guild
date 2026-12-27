@@ -51,6 +51,7 @@ impl Place {
 			access: Some(agent.access),
 			state: None,
 			takes_work: None,
+			scopes: None,
 			max_concurrent_runs: Some(agent.max_concurrent_runs),
 			capabilities: vec![],
 			supports: vec![],

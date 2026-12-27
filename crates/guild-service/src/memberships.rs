@@ -109,6 +109,7 @@ const CHANGES_ACCESS: &[&str] = &[
 	"acceptInvitation",
 	"putConnection",
 	"removeConnection",
+	"createAgent",
 	"putAgent",
 	"updateAgent",
 	"moveAgent",

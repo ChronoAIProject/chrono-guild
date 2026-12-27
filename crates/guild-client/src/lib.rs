@@ -33,8 +33,8 @@ use guild_contract::{
 		UpdateProject, UpdateWorkspace, Workspace,
 	},
 	runtime::{
-		Acknowledge, Agent, AgentQuery, ConfirmStream, Connection, CreateRuntime, IssuedSecret, MoveAgent, PutAgent,
-		PutConnection, RotateSecret, Runtime, RuntimeAndSecret, SeekConnection, UpdateAgent, UpdateRuntime,
+		Acknowledge, Agent, AgentQuery, ConfirmStream, Connection, CreateAgent, CreateRuntime, IssuedSecret, MoveAgent,
+		PutAgent, PutConnection, RotateSecret, Runtime, RuntimeAndSecret, SeekConnection, UpdateAgent, UpdateRuntime,
 	},
 	trigger::{CreateTrigger, CreatedTrigger, Trigger, UpdateTrigger},
 	usage::{ReportSpend, SpendReported, UsageQuery, UsageReport},
@@ -644,6 +644,11 @@ impl Client {
 		self.call("moveAgent", &[id.as_str(), agent.as_str()]).body(body).key(key).json().await
 	}
 
+	/// Registers an agent that no runtime runs. It signs in with the key that has this id.
+	pub async fn create_agent(&self, id: &WorkspaceId, body: &CreateAgent, key: &str) -> Reply<Agent> {
+		self.call("createAgent", &[id.as_str()]).body(body).key(key).json().await
+	}
+
 	/// `key_id` is NyxID's id of the key, never the key itself.
 	pub async fn put_agent_key(&self, id: &WorkspaceId, agent: &AgentId, key_id: &str) -> Reply<Agent> {
 		self.call("putAgentKey", &[id.as_str(), agent.as_str(), key_id]).json().await
@@ -653,7 +658,8 @@ impl Client {
 		self.call("removeAgentKey", &[id.as_str(), agent.as_str(), key_id]).empty().await
 	}
 
-	/// `external_id` is your lasting id for the agent, never the id of a session or process. Rule W15.
+	/// `external_id` is your lasting id for the agent, never the id of a session or process. Rule W15. For an agent from
+	/// [`Self::create_agent`], its owner or an admin calls this with the two ids that the agent has.
 	pub async fn put_agent(
 		&self,
 		id: &WorkspaceId,

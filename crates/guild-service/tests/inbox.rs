@@ -263,6 +263,7 @@ async fn work_and_questions_that_move_reach_the_next_person() -> Outcome {
 			access: Some(AgentAccess::Workspace),
 			state: None,
 			takes_work: None,
+			scopes: None,
 			max_concurrent_runs: Some(9),
 			capabilities: vec![],
 			supports: vec![],

@@ -397,6 +397,7 @@ async fn a_trigger_has_only_the_rights_of_its_originator() -> Outcome {
 		access: Some(AgentAccess::Workspace),
 		state: None,
 		takes_work: None,
+		scopes: None,
 		max_concurrent_runs: Some(5),
 		capabilities: vec![],
 		supports: vec![],

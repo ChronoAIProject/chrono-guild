@@ -15,7 +15,7 @@
 | Member record | The id stays. The display name becomes "Erased person" and the NyxID subject id is removed |
 | That the person stays out | A keyed hash stays, in a workspace of an organization |
 | Comments, answers, guidance and notes the person wrote | The record, author id and time stay. The text is removed only if the administrator asks |
-| Agents the person owns | They are archived. Name, description, `resources`, `key_ids` and external id are removed |
+| Agents the person owns | They are archived. Name, description, `resources`, `key_ids`, `keys` and external id are removed |
 | Results, progress, run logs, continuations and artifact addresses of those agents | Removed only if the administrator asks. The run, its times, its state and its usage stay |
 | Work items the person created | The status, dates and links stay. Title, goal, `input` and results are removed only if the administrator asks |
 | Old values in the history of a work item | Removed where the field above is removed. The entry stays and says that something changed |

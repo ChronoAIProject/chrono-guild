@@ -214,7 +214,10 @@ impl Cx<'_> {
 		}
 		let who = Who::Member(member);
 		let gone = match &wanted.assignee {
-			Some(assignee) => refused(self.check_assignee(&who, &originator, assignee).await)?,
+			Some(assignee) => {
+				refused(self.check_assignee(&who, &originator, assignee).await)?
+					|| refused(self.must_listen(&who, assignee).await)?
+			}
 			None => false,
 		};
 		if let ReviewPolicy::Reviewer { reviewer } = &mut wanted.review

@@ -3810,6 +3810,98 @@
           }
         },
         "x-core": true
+      },
+      "post": {
+        "operationId": "createAgent",
+        "tags": [
+          "Agents"
+        ],
+        "summary": "Register an agent that calls by itself",
+        "description": "Registers the agent and ties its key in one step. It has `calls_by_itself`, and needs no runtime and no connection. Its owner or an admin changes it with `putAgent` and withdraws it with `archiveAgent`, both with its `runtime_id` and `external_id`. While nothing comes with its key, nobody can give it work. Workspace members and above. Must be signed in as a person.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Makes a repeat safe. The same key and request return the first response for 7 days.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`already_exists`, `idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "428": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`precondition_required`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAgent"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/workspaces/{workspace_id}/agents/{agent_id}": {
@@ -4040,7 +4132,7 @@
           "Agents"
         ],
         "summary": "Register or change an agent",
-        "description": "Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters. The runtime's own principal.",
+        "description": "Needs the `agents_manage` scope. For an agent with `calls_by_itself`, its owner or an admin calls this as a signed-in person. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters. The runtime's own principal.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4139,7 +4231,7 @@
           "Agents"
         ],
         "summary": "Archive an agent without naming its owner",
-        "description": "Needs the `agents_manage` scope. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again. It also works while the workspace is stopped. The runtime's own principal.",
+        "description": "Needs the `agents_manage` scope, or for an agent with `calls_by_itself` its owner or an admin. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again. It also works while the workspace is stopped. The runtime's own principal.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4319,7 +4411,7 @@
           "Agents"
         ],
         "summary": "Let a NyxID agent key sign in as this agent",
-        "description": "`key_id` is NyxID's id of the key, never the key itself. The key must belong to the agent's owner. Guild cannot check that here, because it learns the owner only when the key signs in. So the id of someone else's key is stored but never signs in. An agent can have several, so a new key can be added before the old one is removed. The agent's owner, or a workspace admin. Must be signed in as a person.",
+        "description": "`key_id` is NyxID's id of the key, never the key itself. The key must belong to the agent's owner. Guild cannot check that here, because it learns the owner only when the key signs in. So the id of someone else's key is stored but never signs in, and `keys` of the agent says so after the first try. An agent can have several, so a new key can be added before the old one is removed. The agent's owner, or a workspace admin. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -13995,6 +14087,10 @@
             "type": "boolean",
             "description": "Set by the agent's owner or a workspace admin. False stops new offers."
           },
+          "calls_by_itself": {
+            "type": "boolean",
+            "description": "True if it calls by itself and no runtime runs it. Then `runtime_name` is empty and `connected` is true, and only\n`last_seen_at` and the obstacle `not_listening` say whether it is there. Absent otherwise."
+          },
           "takes_work": {
             "type": "boolean",
             "description": "False if it only gives work, so nobody can choose it.",
@@ -14222,6 +14318,11 @@
             "type": "string",
             "const": "takes_no_work",
             "description": "Its `takes_work` is false. It only gives work."
+          },
+          {
+            "type": "string",
+            "const": "not_listening",
+            "description": "It has `calls_by_itself`, and nothing came with a key of its own for 3 minutes or longer, or nothing ever did.\nNobody would take the work. After an outage of its own, Guild waits before it says so."
           },
           {
             "type": "string",
@@ -16122,6 +16223,17 @@
             ],
             "description": "Who switched it off, and why. Absent while `enabled` is true, and if an older version of Guild did it."
           },
+          "calls_by_itself": {
+            "type": "boolean",
+            "description": "True if the agent calls Guild itself with a key of its own, and no runtime runs it. `runtime_id` and\n`external_id` then come from its own id, and there is no such runtime. Absent otherwise."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "description": "What an agent with `calls_by_itself` may do here. Absent for every other one, because the connection of its\nruntime says it."
+          },
           "takes_work": {
             "type": "boolean",
             "description": "Set by the runtime. False if the agent only gives work. Nobody can choose it then, and it gets no work, no\nquestion and no review. It is not off, so it does everything else that an agent can do without a run.",
@@ -16172,6 +16284,13 @@
               "type": "string"
             },
             "description": "Ids of the NyxID agent keys that sign in as this agent. Never the keys. Shown to the same callers\nas `resources`."
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyStatus"
+            },
+            "description": "What Guild knows about each of these keys, for the same callers. One that was tied before `1.0.0-draft.10` is\nhere from its next call on."
           },
           "extensions": {
             "$ref": "#/components/schemas/Extensions"
@@ -16362,6 +16481,95 @@
         ],
         "description": "A reusable instruction package held elsewhere. Guild passes the reference to the runtime."
       },
+      "KeyStatus": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "NyxID's id of the key, never the key."
+          },
+          "state": {
+            "$ref": "#/components/schemas/KeyState"
+          },
+          "since": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Since when `state` is so."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KeyRefusal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with `refused`."
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "since"
+        ],
+        "description": "Whether a key that is tied to an agent signs in here."
+      },
+      "KeyState": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "unused",
+            "description": "Guild let nobody in with it yet. If the agent has called already, NyxID did not accept the key for Guild. Its\nanswer does not say which key that was, so Guild cannot show it here."
+          },
+          {
+            "type": "string",
+            "const": "works",
+            "description": "Guild let the agent in with it."
+          },
+          {
+            "type": "string",
+            "const": "refused",
+            "description": "It does not sign in any more, or never did. `reason` says why."
+          }
+        ],
+        "description": "This list can grow in v1."
+      },
+      "KeyRefusal": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "other_owner",
+            "description": "A call came with it, and it belongs to someone else than the agent. Tie a key of the agent's owner. For an agent\nof the workspace, that is whoever owns the workspace."
+          },
+          {
+            "type": "string",
+            "const": "ended",
+            "description": "NyxID said that it has ended, for example because its owner deleted it."
+          }
+        ],
+        "description": "This list can grow in v1."
+      },
+      "CreateAgent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/PutAgent",
+            "description": "As in `putAgent`."
+          },
+          "key_id": {
+            "type": "string",
+            "description": "NyxID's id of the agent key that it signs in with, never the key. It must belong to the agent's owner, and for an\nagent of the workspace to whoever owns the workspace. `putAgentKey` adds another one later.",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "agent",
+          "key_id"
+        ],
+        "description": "An agent that calls Guild itself with a key of its own. No runtime runs it and nobody starts it."
+      },
       "PutAgent": {
         "type": "object",
         "additionalProperties": false,
@@ -16388,7 +16596,7 @@
           },
           "owner": {
             "$ref": "#/components/schemas/NewAgentOwner",
-            "description": "For a `private` runtime it must be the runtime's own owner."
+            "description": "For a `private` runtime it must be the runtime's own owner. An agent with `calls_by_itself` belongs to whoever\nregisters it, or to the workspace if an admin does."
           },
           "access": {
             "anyOf": [
@@ -16420,6 +16628,18 @@
             ],
             "description": "Send false for an agent that only gives work, for example one that stands for a person's chats. Then nobody can\nchoose it, and it can still create work, comment and continue its conversations. What it has already is\npassed on, and an active run goes on. Without this field it takes work.",
             "default": true
+          },
+          "scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "description": "Only for an agent with `calls_by_itself`. It always has `work_perform` and never `agents_manage`. Whatever more it\ngets than it has, an admin must give it. Without this field it has `work_perform` alone.",
+            "minItems": 1,
+            "maxItems": 3
           },
           "max_concurrent_runs": {
             "type": [

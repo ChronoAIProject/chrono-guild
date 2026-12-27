@@ -117,6 +117,7 @@ async fn set_state(office: &Office, n: usize, state: AgentState) -> Outcome {
 		access: Some(agent.access),
 		state: Some(state),
 		takes_work: None,
+		scopes: None,
 		max_concurrent_runs: Some(agent.max_concurrent_runs),
 		capabilities: vec![],
 		supports: vec![],

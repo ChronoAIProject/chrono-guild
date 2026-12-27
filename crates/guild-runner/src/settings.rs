@@ -242,6 +242,7 @@ impl Agent {
 			access: self.offered_by,
 			state: None,
 			takes_work: None,
+			scopes: None,
 			max_concurrent_runs: Some(self.at_once),
 			capabilities: vec![],
 			supports: vec![EXPECTED_VALUES.into()],

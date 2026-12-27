@@ -54,6 +54,9 @@ fn body(operation: &str) -> Option<Value> {
 		"putConnection" => json!({ "scopes": ["workspace_read"] }),
 		"seekConnection" => json!({ "acknowledged": "0000000000000000000" }),
 		"updateAgent" => json!({ "enabled": false }),
+		"createAgent" => json!({
+			"agent": { "name": "Taken", "owner": { "type": "person", "id": "{subject}" } }, "key_id": "key-of-nobody",
+		}),
 		"putAgent" => json!({ "name": "Taken", "owner": { "type": "person", "id": "{subject}" } }),
 		"moveAgent" => json!({ "runtime_id": "{runtime_id}", "external_id": "taken" }),
 		"createWorkItem" => json!({
@@ -445,9 +448,10 @@ async fn a_stopped_workspace_takes_only_what_the_contract_says() -> Outcome {
 }
 
 /// What the page on security lists. Removing one from the contract's table must be a decision.
-const FOR_PEOPLE: [&str; 29] = [
+const FOR_PEOPLE: [&str; 30] = [
 	"acceptInvitation",
 	"clearIdentity",
+	"createAgent",
 	"createDepartment",
 	"createErasure",
 	"createInvitation",

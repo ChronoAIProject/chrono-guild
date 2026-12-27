@@ -26,6 +26,7 @@ async fn register(office: &Office, n: usize, takes_work: Option<bool>) -> Outcom
 		access: None,
 		state: None,
 		takes_work,
+		scopes: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec![],
 		supports: vec![],

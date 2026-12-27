@@ -439,7 +439,8 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
-		Recipient OrganizationRole ValueType OffReason GithubEvent GithubAuthor GithubOthers LeftOut ConfirmedBy;
+		Recipient OrganizationRole ValueType OffReason GithubEvent GithubAuthor GithubOthers LeftOut ConfirmedBy
+		KeyState KeyRefusal;
 		WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor Leader
 	};
 	// A client reads the status beside an error code, and an unknown event through `Received`.
@@ -522,6 +523,7 @@ fn a_model_that_nobody_named_is_not_sent() {
 		access: None,
 		state: None,
 		takes_work: None,
+		scopes: None,
 		max_concurrent_runs: None,
 		capabilities: vec![],
 		supports: vec![],

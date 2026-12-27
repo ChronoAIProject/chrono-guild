@@ -116,6 +116,7 @@ checks! {
 	departments_and_projects
 	a_project_changes
 	a_key_belongs_to_one_agent
+	an_agent_calls_by_itself
 	a_service_reports_the_spend
 	a_leader_routes
 	a_coordinator_routes_and_reads
@@ -3171,6 +3172,64 @@ async fn a_key_belongs_to_one_agent(kit: Arc<Kit>) -> Outcome {
 	if let Some(own) = &own {
 		refused("a key that was removed", own.get_work_item(id, item.id.as_str()).await, E::Unauthenticated)?;
 	}
+	Ok(())
+}
+
+async fn an_agent_calls_by_itself(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, (login, alice)) = (&office.workspace.id, &kit.person);
+	let wanted = |key_id: &str| CreateAgent { agent: agent_named("own", login), key_id: key_id.into() };
+	let (key_id, once) = (key(), key());
+	let by_runtime = office.desk.client.create_agent(id, &wanted(&key_id), &key()).await;
+	refused("an agent from a runtime", by_runtime, E::PersonRequired)?;
+	let agent = alice.create_agent(id, &wanted(&key_id), &once).await?;
+	ensure!(alice.create_agent(id, &wanted(&key_id), &once).await?.id == agent.id, "a repeat made another agent");
+	ensure!(agent.calls_by_itself && agent.external_id == agent.id.as_str(), "the agent is {agent:?}");
+	ensure!(agent.scopes == [Scope::WorkPerform], "it may do {:?}", agent.scopes);
+	let unused = |status: &KeyStatus| status.id == key_id && status.state == KeyState::Unused;
+	ensure!(agent.keys.len() == 1 && unused(&agent.keys[0]), "its keys are {:?}", agent.keys);
+	let second = alice.create_agent(id, &wanted(&key_id), &key()).await;
+	refused("the key of another agent", second, E::AlreadyExists)?;
+	let connected = alice.list_connections(id, &PageQuery::default()).await?.items;
+	ensure!(connected.iter().all(|one| one.runtime_id != agent.runtime_id), "it is connected: {connected:?}");
+
+	// Nothing came from it yet, so nobody would take the work.
+	let task = CreateWorkItem { assignee: Some(Assignee::Agent(agent.id.clone())), ..office.task() };
+	refused("work for nobody", alice.create_work_item(id, &task, &key()).await, E::InvalidState)?;
+	let query = AgentQuery { may_start_for: Some(StartFor::New), ..Default::default() };
+	let may = alice.get_agent(id, &agent.id, &query).await?.may_start.context("it has no `may_start`")?;
+	ensure!(!may.allowed && may.obstacles == [StartObstacle::NotListening], "it says {may:?}");
+
+	// The development sign-in takes any key. Elsewhere only NyxID makes them.
+	if login.token().starts_with("dev-person-") {
+		let token = format!("dev-agent-key-{key_id}.{}", login.subject);
+		let own = kit.anonymous.with(Credential::Bearer(token));
+		own.get_workspace(id).await?;
+		// It can take a moment until every replica knows it.
+		for left in (0..20).rev() {
+			let now = alice.get_agent(id, &agent.id, &query).await?;
+			let works = now.keys.iter().any(|status| status.state == KeyState::Works);
+			if works && now.may_start.as_ref().is_some_and(|may| may.allowed) {
+				break;
+			}
+			ensure!(left > 0, "it called, and Guild says {now:?}");
+			tokio::time::sleep(Duration::from_millis(500)).await;
+		}
+		let item = alice.create_work_item(id, &task, &key()).await?;
+		let run = own.claim_work_item(id, &item.id, &claim(), &key()).await?.run;
+		ensure!(run.holder == Party::Agent(agent.id.clone()), "it is held by {:?}", run.holder);
+	}
+
+	// Its owner registers it again and withdraws it, with the ids that it has.
+	let more = PutAgent { scopes: Some(vec![Scope::WorkCreate]), ..agent_named("renamed", login) };
+	let by_runtime = office.desk.client.put_agent(id, &agent.runtime_id, &agent.external_id, &more).await;
+	ensure!(by_runtime.is_err(), "a runtime changed it");
+	let changed = alice.put_agent(id, &agent.runtime_id, &agent.external_id, &more).await?;
+	ensure!(changed.id == agent.id && changed.name == "renamed", "it is {changed:?}");
+	ensure!(changed.scopes == [Scope::WorkPerform, Scope::WorkCreate], "it may do {:?}", changed.scopes);
+	alice.archive_agent(id, &agent.runtime_id, &agent.external_id).await?;
+	let ended = alice.get_agent(id, &agent.id, &Default::default()).await?;
+	ensure!(ended.state == AgentState::Archived, "it is {:?}", ended.state);
 	Ok(())
 }
 

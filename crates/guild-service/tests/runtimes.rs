@@ -62,6 +62,7 @@ fn put(name: &str) -> PutAgent {
 		access: None,
 		state: None,
 		takes_work: None,
+		scopes: None,
 		max_concurrent_runs: Some(2),
 		capabilities: vec![],
 		supports: vec![],

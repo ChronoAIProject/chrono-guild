@@ -149,6 +149,7 @@ operations! {
 	"listAgents" => org::list_agents,
 	"getAgent" => org::get_agent,
 	"putAgent" => org::put_agent,
+	"createAgent" => org::create_agent,
 	"archiveAgent" => org::archive_agent,
 	"listWorkItems" => work::list_work_items,
 	"createWorkItem" => work::create_work_item,

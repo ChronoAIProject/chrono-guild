@@ -332,6 +332,14 @@ pub struct Agent {
 	/// Who switched it off, and why. Absent while `enabled` is true, and if an older version of Guild did it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub switched_off: Option<SwitchedOff>,
+	/// True if the agent calls Guild itself with a key of its own, and no runtime runs it. `runtime_id` and
+	/// `external_id` then come from its own id, and there is no such runtime. Absent otherwise.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub calls_by_itself: bool,
+	/// What an agent with `calls_by_itself` may do here. Absent for every other one, because the connection of its
+	/// runtime says it.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub scopes: Vec<Scope>,
 	/// Set by the runtime. False if the agent only gives work. Nobody can choose it then, and it gets no work, no
 	/// question and no review. It is not off, so it does everything else that an agent can do without a run.
 	#[serde(default = "yes")]
@@ -354,6 +362,10 @@ pub struct Agent {
 	/// as `resources`.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub key_ids: Vec<String>,
+	/// What Guild knows about each of these keys, for the same callers. One that was tied before `1.0.0-draft.10` is
+	/// here from its next call on.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub keys: Vec<KeyStatus>,
 	#[serde(default, skip_serializing_if = "Extensions::is_empty")]
 	pub extensions: Extensions,
 	pub created_at: Timestamp,
@@ -374,6 +386,49 @@ impl Agent {
 	pub fn returns_values(&self) -> bool {
 		self.supports.iter().any(|name| name == EXPECTED_VALUES)
 	}
+}
+
+/// Whether a key that is tied to an agent signs in here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct KeyStatus {
+	/// NyxID's id of the key, never the key.
+	pub id: String,
+	pub state: KeyState,
+	/// Since when `state` is so.
+	pub since: Timestamp,
+	/// Only with `refused`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reason: Option<KeyRefusal>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyState {
+	/// Guild let nobody in with it yet. If the agent has called already, NyxID did not accept the key for Guild. Its
+	/// answer does not say which key that was, so Guild cannot show it here.
+	Unused,
+	/// Guild let the agent in with it.
+	Works,
+	/// It does not sign in any more, or never did. `reason` says why.
+	Refused,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyRefusal {
+	/// A call came with it, and it belongs to someone else than the agent. Tie a key of the agent's owner. For an agent
+	/// of the workspace, that is whoever owns the workspace.
+	OtherOwner,
+	/// NyxID said that it has ended, for example because its owner deleted it.
+	Ended,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
 }
 
 /// The work that somebody wants to give to an agent. Either a work item's id, for this work or a new part of it,
@@ -477,6 +532,9 @@ pub enum StartObstacle {
 	Values,
 	/// Its `takes_work` is false. It only gives work.
 	TakesNoWork,
+	/// It has `calls_by_itself`, and nothing came with a key of its own for 3 minutes or longer, or nothing ever did.
+	/// Nobody would take the work. After an outage of its own, Guild waits before it says so.
+	NotListening,
 	/// Its owner may not work here now, because their role is `viewer` or because they left. In a workspace of an
 	/// organization, Guild also refuses an agent for the owner's role in NyxID. Today this does not say so.
 	Owner,
@@ -518,7 +576,8 @@ pub struct PutAgent {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(min = 1, max = 100))]
 	pub model: Option<String>,
-	/// For a `private` runtime it must be the runtime's own owner.
+	/// For a `private` runtime it must be the runtime's own owner. An agent with `calls_by_itself` belongs to whoever
+	/// registers it, or to the workspace if an admin does.
 	pub owner: NewAgentOwner,
 	/// Without it, the agent goes back to `owner`. So send it each time if you want another one.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -533,6 +592,11 @@ pub struct PutAgent {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(extend("default" = true))]
 	pub takes_work: Option<bool>,
+	/// Only for an agent with `calls_by_itself`. It always has `work_perform` and never `agents_manage`. Whatever more it
+	/// gets than it has, an admin must give it. Without this field it has `work_perform` alone.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 3))]
+	pub scopes: Option<Vec<Scope>>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 1, max = 100), extend("default" = 1))]
 	pub max_concurrent_runs: Option<u32>,
@@ -555,6 +619,18 @@ pub struct PutAgent {
 	pub resources: Vec<ResourceRef>,
 	#[serde(default)]
 	pub extensions: Extensions,
+}
+
+/// An agent that calls Guild itself with a key of its own. No runtime runs it and nobody starts it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateAgent {
+	/// As in `putAgent`.
+	pub agent: PutAgent,
+	/// NyxID's id of the agent key that it signs in with, never the key. It must belong to the agent's owner, and for an
+	/// agent of the workspace to whoever owns the workspace. `putAgentKey` adds another one later.
+	#[schemars(length(min = 1, max = 128))]
+	pub key_id: String,
 }
 
 /// Moves an agent to another runtime. It keeps its id, history and open work.

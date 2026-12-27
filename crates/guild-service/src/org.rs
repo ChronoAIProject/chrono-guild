@@ -26,7 +26,7 @@ use crate::{
 	invitations::{end_all, end_beyond},
 	kept_out::{closed_to, let_in},
 	memberships::{can_work, highest, role_here, rule},
-	runtimes::check_external_id,
+	runtimes::{check_external_id, tie},
 	starts::WorkToGive,
 	store::Query,
 	switches::{Offs, agent_of},
@@ -365,7 +365,11 @@ impl Cx<'_> {
 
 	/// Whether the agent's runtime may still act for it here.
 	pub async fn has_runtime(&mut self, agent: &Agent) -> Result<bool, Fault> {
-		let doc: Option<ConnectionDoc> = self.tx.get(&within(&self.workspace_id(), &agent.runtime_id)).await?;
+		let workspace = self.workspace_id();
+		let doc = match ConnectionDoc::of(&workspace, agent) {
+			None => self.tx.get(&within(&workspace, &agent.runtime_id)).await?,
+			own => own,
+		};
 		Ok(doc.is_some_and(|doc| doc.may_work()))
 	}
 
@@ -1214,8 +1218,14 @@ async fn registered(cx: &mut Cx<'_>, runtime: &RuntimeId) -> Result<Option<Agent
 /// The runtime may have forgotten everything about the agent but its id. So it hears nothing else here, not
 /// even whether there was one.
 pub async fn archive_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let runtime = agents_runtime(cx).await?;
-	if let Some(doc) = registered(cx, &runtime.id).await? {
+	let doc = match itself(cx) {
+		Some(id) => Some(changes_itself(cx, &id).await?.0),
+		None => {
+			let runtime = agents_runtime(cx).await?;
+			registered(cx, &runtime.id).await?
+		}
+	};
+	if let Some(doc) = doc {
 		cx.target = Some(doc.agent.id.to_string());
 		if doc.agent.state != AgentState::Archived {
 			cx.changed_fields.push("state".into());
@@ -1225,32 +1235,86 @@ pub async fn archive_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Ok(Reply::empty())
 }
 
+/// The agent in the path, if it is one that calls by itself.
+fn itself(cx: &Cx<'_>) -> Option<AgentId> {
+	let id = AgentId::try_from(cx.segment("external_id").to_owned()).ok()?;
+	(own_runtime_id(&id).as_str() == cx.segment("runtime_id")).then_some(id)
+}
+
+/// This agent, for the person who may register it again.
+async fn changes_itself(cx: &mut Cx<'_>, id: &AgentId) -> Result<(AgentDoc, Member), Fault> {
+	let who = cx.enter().await?;
+	cx.need_member(&who)?;
+	let (doc, _) = cx.managed_agent(&who, id).await?;
+	let Who::Member(member) = who else { return Err(not_found()) };
+	// It can have a runtime by now, or it was erased.
+	if !doc.agent.calls_by_itself || doc.agent.external_id != id.as_str() {
+		return Err(not_found());
+	}
+	Ok((doc, member))
+}
+
+/// What such an agent may do. An admin decides that for the connection of a runtime, so also here.
+fn scopes_of_itself(member: &Member, wanted: Option<Vec<Scope>>, had: &[Scope]) -> Result<Vec<Scope>, Fault> {
+	let mut scopes = wanted.unwrap_or_default();
+	if scopes.contains(&Scope::AgentsManage) {
+		return Err(Fault::field("/scopes", "must not have `agents_manage`, which is for a runtime"));
+	}
+	scopes.push(Scope::WorkPerform);
+	scopes.sort();
+	scopes.dedup();
+	let gets_more = scopes.iter().any(|scope| *scope != Scope::WorkPerform && !had.contains(scope));
+	if gets_more && member.role < Role::Admin {
+		return Err(forbidden("Only an owner or admin of the workspace gives an agent more than `work_perform`."));
+	}
+	Ok(scopes)
+}
+
+/// An agent that somebody may register, before anything is known about what it says of itself.
+struct Registration {
+	id: AgentId,
+	runtime_id: RuntimeId,
+	external_id: String,
+	old: Option<AgentDoc>,
+	/// None if a runtime runs it.
+	scopes: Option<Vec<Scope>>,
+	/// Its first key.
+	key_id: Option<String>,
+}
+
 pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	if let Some(id) = itself(cx) {
+		let (old, member) = changes_itself(cx, &id).await?;
+		let mut wanted: PutAgent = cx.body()?;
+		let owner = agents_owner(cx, &wanted).await?;
+		if owner != old.agent.owner {
+			return Err(Fault::field("/owner", "never changes for an agent with `calls_by_itself`"));
+		}
+		let registration = Registration {
+			runtime_id: old.agent.runtime_id.clone(),
+			external_id: old.agent.external_id.clone(),
+			scopes: Some(scopes_of_itself(&member, wanted.scopes.take(), &old.agent.scopes)?),
+			id,
+			old: Some(old),
+			key_id: None,
+		};
+		return Reply::json(200, &register(cx, registration, owner, wanted).await?);
+	}
 	let runtime = agents_runtime(cx).await?;
 	let wanted: PutAgent = cx.body()?;
+	if wanted.scopes.is_some() {
+		let why = "is only for an agent with `calls_by_itself`. For this one, the connection of its runtime has them";
+		return Err(Fault::field("/scopes", why));
+	}
 	let private = runtime.visibility == RuntimeVisibility::Private;
-	let owner = match wanted.owner {
-		NewAgentOwner::Workspace if private => {
-			return Err(forbidden("An agent of a `private` runtime belongs to the runtime's owner."));
-		}
-		NewAgentOwner::Person(subject) if private && Some(&subject) != runtime.owner_subject.as_ref() => {
-			return Err(forbidden("An agent of a `private` runtime belongs to the runtime's owner."));
-		}
-		NewAgentOwner::Workspace => AgentOwner::Workspace,
-		NewAgentOwner::Person(subject) => {
-			let member: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), &subject)).await?;
-			let member = member.filter(|d| d.member.active);
-			let member = member.ok_or_else(|| Fault::field("/owner/id", "is not an active member"))?.member;
-			// An agent can be withdrawn, whatever happened to its owner.
-			if wanted.state != Some(AgentState::Archived)
-				&& let Some(held) = cx.standing(&cx.workspace().workspace.owner, &subject)?
-				&& !can_work(highest(held))
-			{
-				return Err(Fault::field("/owner/id", "may not work here, by their role in the organization"));
-			}
-			AgentOwner::Member(member.id)
-		}
+	let theirs = match &wanted.owner {
+		NewAgentOwner::Workspace => false,
+		NewAgentOwner::Person(subject) => Some(subject) == runtime.owner_subject.as_ref(),
 	};
+	if private && !theirs {
+		return Err(forbidden("An agent of a `private` runtime belongs to the runtime's owner."));
+	}
+	let owner = agents_owner(cx, &wanted).await?;
 	let external_id = cx.segment("external_id").to_owned();
 	if external_id.starts_with(ERASED) {
 		return Err(Fault::field("external_id", "stands for an agent that was erased"));
@@ -1260,6 +1324,62 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if old.is_none() {
 		check_external_id("external_id", &external_id)?;
 	}
+	let id = old.as_ref().map_or_else(|| cx.id(), |doc| doc.agent.id.clone());
+	let registration = Registration { id, runtime_id: runtime.id, external_id, old, scopes: None, key_id: None };
+	Reply::json(200, &register(cx, registration, owner, wanted).await?)
+}
+
+/// Registers an agent that no runtime runs, together with its key.
+pub async fn create_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let member = cx.enter_as(Role::Member).await?;
+	let CreateAgent { agent: mut wanted, key_id } = cx.body()?;
+	let inside = |fault: Fault| fault.under("/agent");
+	match &wanted.owner {
+		NewAgentOwner::Workspace if member.role < Role::Admin => {
+			return Err(forbidden("Only an owner or admin registers an agent for the workspace."));
+		}
+		NewAgentOwner::Person(subject) if *subject != member.subject => {
+			return Err(forbidden("A person registers an agent of their own here, or one of the workspace."));
+		}
+		_ => {}
+	}
+	let owner = agents_owner(cx, &wanted).await.map_err(inside)?;
+	cx.free_key("/key_id", &key_id).await?;
+	let id: AgentId = cx.id();
+	let registration = Registration {
+		runtime_id: own_runtime_id(&id),
+		external_id: id.to_string(),
+		id,
+		old: None,
+		scopes: Some(scopes_of_itself(&member, wanted.scopes.take(), &[]).map_err(inside)?),
+		key_id: Some(key_id),
+	};
+	Reply::json(201, &register(cx, registration, owner, wanted).await.map_err(inside)?)
+}
+
+/// Whom the agent belongs to from now on.
+async fn agents_owner(cx: &mut Cx<'_>, wanted: &PutAgent) -> Result<AgentOwner, Fault> {
+	let NewAgentOwner::Person(subject) = &wanted.owner else { return Ok(AgentOwner::Workspace) };
+	let member: Option<MemberDoc> = cx.tx.get(&within(&cx.workspace_id(), subject)).await?;
+	let member = member.filter(|d| d.member.active);
+	let member = member.ok_or_else(|| Fault::field("/owner/id", "is not an active member"))?.member;
+	// An agent can be withdrawn, whatever happened to its owner.
+	if wanted.state != Some(AgentState::Archived)
+		&& let Some(held) = cx.standing(&cx.workspace().workspace.owner, subject)?
+		&& !can_work(highest(held))
+	{
+		return Err(Fault::field("/owner/id", "may not work here, by their role in the organization"));
+	}
+	Ok(AgentOwner::Member(member.id))
+}
+
+async fn register(
+	cx: &mut Cx<'_>,
+	registration: Registration,
+	owner: AgentOwner,
+	wanted: PutAgent,
+) -> Result<Agent, Fault> {
+	let Registration { id, runtime_id, external_id, old, scopes, key_id } = registration;
 	let mut clean = Clean::default();
 	if let Some(Agent { name, skills, resources, .. }) = old.as_ref().map(|doc| &doc.agent) {
 		let of_skills = skills.iter().flat_map(|skill| std::iter::once(&skill.name).chain(&skill.uri));
@@ -1282,9 +1402,9 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.room_here::<AgentDoc>(StopReason::AgentsPerWorkspace).await?;
 	}
 	let mut agent = Agent {
-		id: old.as_ref().map_or_else(|| cx.id(), |d| d.agent.id.clone()),
+		id,
 		revision: old.as_ref().map_or(first(), |d| d.agent.revision),
-		runtime_id: runtime.id,
+		runtime_id,
 		external_id,
 		name: wanted.name,
 		description: wanted.description,
@@ -1294,6 +1414,8 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		state,
 		enabled: old.as_ref().is_none_or(|d| d.agent.enabled),
 		switched_off: old.as_ref().and_then(|d| d.agent.switched_off.clone()),
+		calls_by_itself: scopes.is_some(),
+		scopes: scopes.unwrap_or_default(),
 		takes_work: wanted.takes_work.unwrap_or(true),
 		max_concurrent_runs: wanted.max_concurrent_runs.unwrap_or(1),
 		active_runs: old.as_ref().map_or(0, |d| d.agent.active_runs),
@@ -1302,12 +1424,17 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		skills: wanted.skills,
 		resources: wanted.resources,
 		key_ids: old.as_ref().map_or_else(Vec::new, |d| d.agent.key_ids.clone()),
+		keys: old.as_ref().map_or_else(Vec::new, |d| d.agent.keys.clone()),
 		extensions: wanted.extensions,
 		created_at: old.as_ref().map_or(cx.time(), |d| d.agent.created_at),
 		updated_at: old.as_ref().map_or(cx.time(), |d| d.agent.updated_at),
 		last_seen_at: None,
 		may_start: None,
 	};
+	if let Some(key_id) = key_id {
+		tie(&mut agent, key_id, cx.time());
+		cx.changed_fields.push("key_ids".into());
+	}
 	let mut offs = old.as_ref().map(Offs::of).unwrap_or_default();
 	let was = old.as_ref().map(|old| agent_of(&old.agent.owner));
 	// Who has to agree can change here, and the runtime did not cause that.
@@ -1325,7 +1452,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		None => cx.changed_fields.extend(["name", "owner", "access", "state"].map(str::to_owned)),
 	}
 	match old {
-		Some(old) if old.agent == agent => return Reply::json(200, &agent),
+		Some(old) if old.agent == agent => return Ok(agent),
 		Some(old) if state == AgentState::Archived && old.agent.state != AgentState::Archived => {
 			// Archiving bumps the revision and tells everyone, after the other fields are stored.
 			agent.state = old.agent.state;
@@ -1333,7 +1460,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			cx.tx.put(&doc).await?;
 			let id = doc.agent.id.clone();
 			cx.archive_agent(doc).await?;
-			return Reply::json(200, &cx.agent(&id).await?.agent);
+			return Ok(cx.agent(&id).await?.agent);
 		}
 		Some(old) => {
 			agent.revision = next(old.agent.revision);
@@ -1363,7 +1490,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.recheck_queue_of(agent.id.as_str()).await?;
 	cx.recheck_teams_of(agent.id.as_str()).await?;
 	// Runs that ended no longer count.
-	Reply::json(200, &cx.agent(&agent.id).await?.agent)
+	Ok(cx.agent(&agent.id).await?.agent)
 }
 
 fn hide_resources(who: &Who, agent: &mut Agent) {
@@ -1375,6 +1502,7 @@ fn hide_resources(who: &Who, agent: &mut Agent) {
 	if !own {
 		agent.resources.clear();
 		agent.key_ids.clear();
+		agent.keys.clear();
 	}
 }
 

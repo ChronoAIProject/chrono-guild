@@ -12,4 +12,4 @@ The principle behind it is this. As long as an agent can keep reaching its own r
 
 **Cost.** Two copies of one agent are one agent to Guild. It keeps them from holding the same work item, and it cannot protect a memory that both write to.
 
-**What came later.** An agent can call Guild itself, with a NyxID key that [`putAgentKey`](../../spec/security.md#who-is-calling) ties to it. For such a call Guild does not depend on the word of a runtime. The decision stays the same, because the key can change and the agent does not.
+**What came later.** An agent can call Guild itself, with a NyxID key that [`putAgentKey`](../../spec/security.md#who-is-calling) ties to it. For such a call Guild does not depend on the word of a runtime. An agent that [calls by itself](../../spec/workers.md#an-agent-that-calls-by-itself) needs no runtime at all. The decision stays the same, because the key can change and the agent does not.

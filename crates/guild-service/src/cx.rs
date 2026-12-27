@@ -471,14 +471,21 @@ impl<'a> Cx<'a> {
 		let agent = self.tx.find::<AgentDoc>(query).await?.into_iter().next().ok_or_else(unknown)?;
 		// The agent can have another owner by now.
 		if self.owner_subject(&agent.agent.owner).await?.as_deref() != Some(key.owner.as_str()) {
+			self.app.key_uses.signed_in(&agent, &key.id, Some(KeyRefusal::OtherOwner), self.now_ms());
 			return Err(unknown());
 		}
+		self.app.key_uses.signed_in(&agent, &key.id, None, self.now_ms());
 		if self.header("acting-as").is_some_and(|id| id != agent.agent.id.as_str()) {
 			return Err(refuse(ErrorCode::Forbidden, "This key can only act as its own agent."));
 		}
-		let runtime: Option<RuntimeDoc> = self.tx.get(agent.agent.runtime_id.as_str()).await?;
-		let runtime = runtime.map(|doc| doc.runtime).filter(|runtime| runtime.state == Lifecycle::Active);
-		let connection = self.connection_of(&runtime.ok_or_else(unknown)?).await?;
+		let connection = match ConnectionDoc::of(&self.workspace_id(), &agent.agent) {
+			Some(own) => own.connection,
+			None => {
+				let runtime: Option<RuntimeDoc> = self.tx.get(agent.agent.runtime_id.as_str()).await?;
+				let runtime = runtime.map(|doc| doc.runtime).filter(|runtime| runtime.state == Lifecycle::Active);
+				self.connection_of(&runtime.ok_or_else(unknown)?).await?
+			}
+		};
 		// Each open stream comes by here too, every few seconds.
 		self.app.key_uses.note(within(&self.workspace_id(), &agent.agent.id), self.now_ms());
 		self.may_act(agent, connection).await

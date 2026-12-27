@@ -736,6 +736,12 @@ pub const OPERATIONS: &[Operation] = &[
 		.notes("Archived ones are there too. With `may_start_for`, each agent says whether the caller may start it for this work. A runtime with neither `work_perform` nor `workspace_read` sees only its own agents.")
 		.query(of::<AgentQuery>)
 		.ok(of::<Page<Agent>>),
+	op("createAgent", Post, "/v1/workspaces/{workspace_id}/agents", AGENTS, A::Member, R::Key, "Register an agent that calls by itself")
+		.person()
+		.notes("Registers the agent and ties its key in one step. It has `calls_by_itself`, and needs no runtime and no connection. Its owner or an admin changes it with `putAgent` and withdraws it with `archiveAgent`, both with its `runtime_id` and `external_id`. While nothing comes with its key, nobody can give it work.")
+		.body(of::<CreateAgent>)
+		.created(of::<Agent>)
+		.errors(&[E::LimitReached, E::AlreadyExists]),
 	op("getAgent", Get, "/v1/workspaces/{workspace_id}/agents/{agent_id}", AGENTS, A::Connected, R::Safe, "Read an agent")
 		.notes("With `may_start_for`, the agent says whether the caller may start it for this work, as in `listAgents`. A runtime with neither `work_perform` nor `workspace_read` can read only its own agents.")
 		.query(of::<OneAgentQuery>)
@@ -749,7 +755,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Register or change an agent",
 	)
-	.notes("Needs the `agents_manage` scope. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters.")
+	.notes("Needs the `agents_manage` scope. For an agent with `calls_by_itself`, its owner or an admin calls this as a signed-in person. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters.")
 	.body(of::<PutAgent>)
 	.ok(of::<Agent>)
 	.errors(&[E::LimitReached, E::InvalidState]),
@@ -763,7 +769,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Archive an agent without naming its owner",
 	)
 	.while_stopped()
-	.notes("Needs the `agents_manage` scope. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again."),
+	.notes("Needs the `agents_manage` scope, or for an agent with `calls_by_itself` its owner or an admin. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again."),
 	op(
 		"updateAgent",
 		Patch,
@@ -801,7 +807,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Let a NyxID agent key sign in as this agent",
 	)
 	.person()
-	.notes("`key_id` is NyxID's id of the key, never the key itself. The key must belong to the agent's owner. Guild cannot check that here, because it learns the owner only when the key signs in. So the id of someone else's key is stored but never signs in. An agent can have several, so a new key can be added before the old one is removed.")
+	.notes("`key_id` is NyxID's id of the key, never the key itself. The key must belong to the agent's owner. Guild cannot check that here, because it learns the owner only when the key signs in. So the id of someone else's key is stored but never signs in, and `keys` of the agent says so after the first try. An agent can have several, so a new key can be added before the old one is removed.")
 	.ok(of::<Agent>)
 	.errors(&[E::LimitReached, E::AlreadyExists, E::InvalidState]),
 	op(
@@ -1053,7 +1059,7 @@ pub const OPERATIONS: &[Operation] = &[
 	op("handOffRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/hand-off", RUNS, A::Holder, R::Key, "Give the work to someone else")
 		.body(of::<HandOff>)
 		.ok(of::<WorkItem>)
-		.errors(&[E::LimitReached, E::NotIndependent]),
+		.errors(&[E::LimitReached, E::NotIndependent, E::InvalidState]),
 	op("releaseRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/release", RUNS, A::Holder, R::Key, "Give the work back to the queue")
 		.while_stopped()
 		.body(of::<Release>)

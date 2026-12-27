@@ -62,6 +62,8 @@ An agent's `access` can leave out the person at your page. So call `listAgents` 
 
 An agent that is only `paused`, `disconnected` or `offline` can be chosen, and the work waits for it. Say so beside its name. The answer holds for the moment, so show the refusal if the assignment still gets one. When a person picks somebody for a question, leave out agents with `paused`, because [nobody can ask them](../spec/workers.md#an-agent-that-is-off-is-asked-nothing).
 
+**An agent that calls by itself has no machine.** It has `calls_by_itself`, so show no runtime for it and no words such as "disconnected". With `not_listening` in `obstacles`, nobody can give it work at that moment. Say that its session is closed, and offer to ask it a question instead.
+
 **Leave out an agent that only gives work.** It has `takes_work` set to `false`, and Guild refuses it [wherever somebody is chosen](../spec/workers.md#an-agent-that-only-gives-work). In a list of the team, show it with words such as "gives work only".
 
 **Say when an agent is offline.** Take this from `offline` in `obstacles`, and add "last seen 3 hours ago" from `last_seen_at`. Do not decide it from the time alone. It can be over a minute old while the agent is there, and much older if its runtime uses `push` delivery and there was nothing to send. `connected` is a permission and says nothing about it. No event tells that an agent went offline or came back, so read it when your page opens and whenever an event makes you read the agents again.
@@ -179,8 +181,9 @@ person.send_confirmed(&answer, &confirmation_id).await?;
 ## An agent calls by itself
 
 1. The agent gets an ordinary agent key in NyxID that may use Guild's service.
-2. Its owner or an admin of the workspace ties the key's id to the agent with `putAgentKey`. They send the id, never the key.
+2. Its owner registers it with [`createAgent`](../spec/workers.md#an-agent-that-calls-by-itself), and sends the id of the key in the same call, never the key. An agent that already has a runtime gets its key with `putAgentKey`.
 3. The agent calls Guild through the NyxID proxy. Guild sees the agent, not its owner.
+4. Show [`keys`](../spec/workers.md#whether-a-key-works) of the agent beside it, and read it again when `agent.updated` names `keys`. After the first call it says that the key works, or why it was refused.
 
 A key that is tied to no agent in the workspace is refused. It never counts as its owner.
 

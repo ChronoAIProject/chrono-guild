@@ -162,6 +162,7 @@ fn agent_of(person: &str) -> PutAgent {
 		access: Some(AgentAccess::Workspace),
 		state: None,
 		takes_work: None,
+		scopes: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec![],
 		supports: vec![],
