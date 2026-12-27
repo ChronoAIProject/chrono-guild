@@ -219,7 +219,7 @@ Only the settings file decides this, together with your own settings of the prog
 | `edit` | Changes files in its folder and its temporary files, and runs commands in its sandbox | Changes files. It runs only commands that need no permission or that `arguments` allow |
 | `full` | Everything that this user may do | Everything that this user may do |
 
-Nobody is there to answer a question, so what would need one is refused. With `personal_settings`, your own permission rules count too. In Codex, a command that a rule allows runs outside the sandbox.
+Nobody is there to answer a question, so what would need one is refused. The runner tells Claude Code so when it starts, with the rules that follow `--allowedTools` in `arguments`. With `personal_settings`, your own permission rules count too. In Codex, a command that a rule allows runs outside the sandbox.
 
 Each program that the runner starts has a folder of its own for temporary files. It is in the variable `TMPDIR` and goes when the program ends. In its sandbox, Codex cannot write to `/tmp`. An agent that should keep a file for later puts it into its folder.
 
@@ -336,6 +336,8 @@ The script pushes only the branch of its own work item, and never with force. If
 
 An agent also gets questions, reviews and choices of a worker that others put to it. It answers in a session of its own and has 50 minutes. Whoever may ask it decides what the question says, so the program gets no more than `access = "read"` there. It does not get `arguments` either, because they can allow more. Tools from there are missing then. The agent's own [`skills`](#give-an-agent-skills) are there. If you set `personal_settings`, your own permission rules and hooks count here too. **If it cannot answer, a person gets the ask at once.** The agent says so with its `pass_on` tool, when only a person can know the answer or it cannot tell what is right. The runner says it for the agent when the program ends without an answer or takes too long. [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) then shows which of these it was. This needs a Guild that serves `1.0.0-draft.5`. With an older one, the ask stays with the agent until its time runs out.
 
+**To let one agent review the work of another,** name it in [`review`](../spec/coordination.md#review) of the work item. If both have the same `repository` on this machine, the reviewer's folder shows the branch of the work item. If it wants changes, the same work item goes on in its folder, branch and session, and the agent there hears what to change. If you give the findings to it as a new work item instead, it starts on a new branch.
+
 A newer Guild can bring a kind of ask that your runner does not know. The runner then starts no program for it and passes it on at once.
 
 ### Get values that a program can read
@@ -377,6 +379,7 @@ If the connection names a `spend_reporter`, the runner sends no cost, and that s
 | --- | --- |
 | Guild cannot be reached until the lease ends | It stops the processes of the agent just before, and lets them go on once a heartbeat was accepted |
 | The runner ends or the computer is shut down | After 3 minutes, its agents show as [`offline`](../spec/coordination.md#who-may-start-an-agent) to whoever chooses an agent, and new work waits for them. Everyone in the workspace can see when Guild last reached the runner |
+| The stream of events is cut off | It opens the next one at once and misses nothing. Its log says after how many seconds. If that is always the same number, something in front of Guild ends long responses, such as a load balancer |
 | The computer sleeps or loses its network | The same. The runner tells Guild once a minute that it hears it, and Guild counts the 3 minutes from the last time. When the computer is back, the runner connects again by itself and starts what waits. A Guild from before draft.6 does not know this and can notice it much later |
 | The run belongs to someone else now | It ends the processes. The folder stays for a later run |
 | A platform administrator [stops the workspace](../spec/security.md#stop-a-workspace) | It ends the processes of every agent there within seconds, also of one that answers a question, and starts nothing. If an agent had already called `finish` or `fail`, that is sent first and counts. Only if the runner crashes in that moment, before the result is on its disk, can the agent have to do this work again. When the stop is over, work and questions go on, and work goes on in its folder and session |

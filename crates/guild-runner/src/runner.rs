@@ -390,7 +390,8 @@ impl Runner {
 		mut stream: Events,
 		through: mpsc::UnboundedSender<(WorkspaceId, Sequence)>,
 	) -> Result<(), Failure> {
-		let mut look = tokio::time::interval_at(Instant::now() + LOOK_AGAIN, LOOK_AGAIN);
+		let opened = Instant::now();
+		let mut look = tokio::time::interval_at(opened + LOOK_AGAIN, LOOK_AGAIN);
 		loop {
 			let heard = tokio::select! {
 				heard = tokio::time::timeout(SILENCE, stream.next()) => heard,
@@ -403,7 +404,8 @@ impl Runner {
 				Ok(Ok(Some(heard))) => heard,
 				Ok(Ok(None)) => return Ok(()),
 				Ok(Err(error @ Error::NoAnswer(_))) => {
-					tracing::info!(%error, "the stream broke");
+					let seconds = opened.elapsed().as_secs();
+					tracing::info!(%error, seconds, "the stream was cut off, and the runner opens it again");
 					return Ok(());
 				}
 				Ok(Err(error)) => return Err(error.into()),

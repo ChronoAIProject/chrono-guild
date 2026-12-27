@@ -3,6 +3,8 @@
 mod claude;
 mod codex;
 
+pub use claude::allowed;
+
 use std::{
 	collections::BTreeMap,
 	fs,

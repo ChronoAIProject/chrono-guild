@@ -87,6 +87,22 @@ fn may_read(folder: &Path) -> String {
 	rule + "/**)"
 }
 
+/// The rules in an agent's `arguments` that let Claude Code do something without a question.
+pub fn allowed(arguments: &[String]) -> Vec<&str> {
+	let (mut rules, mut listed) = (vec![], false);
+	for argument in arguments {
+		if argument.starts_with('-') {
+			let (name, first) =
+				argument.split_once('=').map_or((&**argument, None), |(name, first)| (name, Some(first)));
+			listed = ["--allowedTools", "--allowed-tools"].contains(&name);
+			rules.extend(first.filter(|_| listed));
+		} else if listed {
+			rules.push(argument);
+		}
+	}
+	rules
+}
+
 pub fn brings_in() -> String {
 	format!(
 		"Claude Code gets your personal settings from {}: CLAUDE.md, rules, skills, commands, agents, plugins, hooks, \

@@ -267,7 +267,7 @@ fn offered(task: &Task) -> Vec<Value> {
 		Task::Work(_) => tools.extend([
 			tool(
 				"finish",
-				"Say that the acceptance criteria are met.",
+				"Say that the acceptance criteria are met. If you had to check something, the faults that you found are your result, so use this and not `fail`.",
 				json!({
 					"summary": text("What you did and what the reader must know"),
 					"values": {
@@ -280,7 +280,7 @@ fn offered(task: &Task) -> Vec<Value> {
 			),
 			tool(
 				"fail",
-				"Say that you cannot do this work.",
+				"Say that you cannot do this work. Faults in what you had to check are no reason for it.",
 				json!({
 					"reason": text("What stops you"),
 					"another_try_may_help": { "type": "boolean", "description": "True only if the same work can succeed later although nobody adds or changes anything, for example when a service was down" },
