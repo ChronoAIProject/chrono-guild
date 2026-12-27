@@ -61,8 +61,9 @@ get() {
 	docker exec "$valkey" bash -c \
 		'exec 3<>/dev/tcp/localhost/$0; printf "GET $1 HTTP/1.1\r\nHost: guild\r\nConnection: close\r\n\r\n" >&3; cat <&3' "$1" "$2"
 }
+# NyxID is not there, so it takes calls after a short wait and says that something is wrong.
 for _ in $(seq 60); do
-	get 8080 /readyz 2>/dev/null | grep -q '"ready"' && ready=yes && break
+	get 8080 /readyz 2>/dev/null | grep -q '"degraded"' && ready=yes && break
 	sleep 1
 done
 [ "${ready:-}" ] || { docker compose -p "$name" logs --tail 80 mongodb >&2; docker logs $name >&2; fail "it did not become ready"; }
@@ -74,7 +75,7 @@ get 8080 /v1/me | grep -q "^HTTP/1.1 401" || fail "/v1/me did not require a toke
 get 8080 /index.html | grep -q 'id="root"' || fail "the web board is not there"
 get 8080 /auth/sign-in | grep -qi "^location: https://nyxid.invalid/oauth/authorize?" || fail "the web board has no sign-in"
 get 8080 /healthz | grep -q "^HTTP/1.1 20" || fail "/healthz does not answer"
-get 9090 /metrics | grep -q "^guild_valkey_up" || { get 9090 /metrics >&2; fail "/metrics does not answer"; }
+get 9090 /metrics | grep -q "^guild_valkey_up 1" || { get 9090 /metrics >&2; fail "/metrics does not answer"; }
 get 8080 /metrics | grep -q "^HTTP/1.1 404" || fail "/metrics is on the public port"
 echo "memory: $(docker stats --no-stream --format '{{.MemUsage}}' $name)"
 docker stop -t 20 $name >/dev/null

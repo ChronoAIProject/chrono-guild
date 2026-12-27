@@ -588,6 +588,89 @@ async fn an_outage_of_nyxid_takes_no_replica_out() -> Outcome {
 	futures_util::try_join!(lose_it(1), lose_it(3)).map(drop)
 }
 
+/// Nobody calls them, so only the replicas themselves can find out.
+#[tokio::test(flavor = "multi_thread")]
+async fn replicas_that_start_without_nyxid_say_so_and_take_calls() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	let line = own_line(&mut guild, &nyxid).await?;
+	line.set(false);
+	for secret in ["guild-secret", "wrong"] {
+		guild.settings.push(("GUILD_NYXID_CLIENT_SECRET", secret.into()));
+		let replica = guild.launch().await?;
+		until("it waits", 10, async || Ok(waits_for_nyxid(&replica).await?.then_some(()))).await?;
+		guild.join(replica);
+	}
+	let say = async |seconds: u64, wanted: [(u16, &str); 2]| {
+		until(&format!("they say {wanted:?}"), seconds, async || {
+			let said = [guild.replicas[0].readiness().await?, guild.replicas[1].readiness().await?];
+			let is_wanted =
+				|((status, body), (code, word)): (&(u16, String), (u16, &str))| *status == code && body.contains(word);
+			Ok(said.iter().zip(wanted).all(is_wanted).then_some(()))
+		})
+		.await
+	};
+	say(25, [(200, "degraded"); 2]).await?;
+	assert_eq!(guild.logged(r#""NyxID does not answer""#), 2);
+	// Only now can NyxID say that it does not know the client of the second one.
+	line.set(true);
+	say(15, [(200, "\"ready\""), (503, "NyxID refuses")]).await?;
+	guild.clean().await
+}
+
+/// Whether it is only NyxID that this replica still waits for. It may load its data keys first.
+async fn waits_for_nyxid(replica: &Replica) -> Outcome<bool> {
+	let (status, body) = replica.readiness().await?;
+	assert_eq!(status, 503, "{body}");
+	Ok(body.contains("has not answered this replica yet"))
+}
+
+/// Whoever updates Guild takes an old replica away only when a new one is ready.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_replica_that_does_not_reach_nyxid_replaces_no_other() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let new_after = async |trouble: fn(&Line)| -> Outcome<(Guild, Line, Replica)> {
+		let (mut guild, _) = with_lines(&nyxid, 1).await?;
+		let line = own_line(&mut guild, &nyxid).await?;
+		trouble(&line);
+		let new = guild.launch().await?;
+		until("it waits", 10, async || Ok(waits_for_nyxid(&new).await?.then_some(()))).await?;
+		let started = Instant::now();
+		// Longer than a cut off replica keeps its calls.
+		while started.elapsed() < Duration::from_secs(40) {
+			assert!(waits_for_nyxid(&new).await?);
+			assert_eq!(ready(&guild).await?, [WELL], "after {:?}", started.elapsed());
+			tokio::time::sleep(Duration::from_millis(250)).await;
+		}
+		assert_eq!(outages(&guild).await?["latest"], Value::Null);
+		Ok((guild, line, new))
+	};
+	let takes_calls = async |new: &Replica, seconds: u64, how: &str| {
+		until(how, seconds, async || {
+			let (status, body) = new.readiness().await?;
+			Ok((status == 200 && body.contains(how)).then_some(()))
+		})
+		.await
+	};
+	let answered = async {
+		let (mut guild, line, new) = new_after(|line| line.set(false)).await?;
+		line.set(true);
+		takes_calls(&new, 15, "ready").await?;
+		guild.join(new);
+		becomes(&guild, 5, &[WELL; 2]).await?;
+		guild.clean().await
+	};
+	// The old one goes away all the same. A replica without NyxID is better than none.
+	let alone = async {
+		let (mut guild, _line, new) = new_after(|line| line.hold(Stall::Everything)).await?;
+		guild.replicas.remove(0).kill().await;
+		takes_calls(&new, 20, "degraded").await?;
+		guild.join(new);
+		guild.clean().await
+	};
+	futures_util::try_join!(answered, alone).map(drop)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replica_without_valkey_keeps_its_calls() -> Outcome {
 	let (nyxid, valkey) = (NyxId::start().await?, Line::to(valkey_port()).await?);

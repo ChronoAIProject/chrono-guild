@@ -127,6 +127,18 @@ impl Seen {
 		cut_off && within(leases::GAP_MS, self.outages.nyxid_ms, self.now)
 	}
 
+	/// Whether a replica takes calls before NyxID has said that it knows Guild's client. It waits as long as NyxID
+	/// answers another one, so an update leaves the old replicas in place if the new ones do not reach NyxID.
+	fn may_start(&self, contact: Option<Contact>) -> bool {
+		match contact {
+			None => false,
+			Some(Contact::Answered(_)) => true,
+			Some(Contact::Silent(time)) => {
+				milliseconds(time) >= leases::GAP_MS && !within(leases::GAP_MS, self.outages.nyxid_ms, self.now)
+			}
+		}
+	}
+
 	/// How long ago the latest outage ended. Zero during one, and before it is recorded.
 	pub fn steady_ms(&self) -> i64 {
 		let ended = self.outages.latest.as_ref().and_then(|latest| latest.to_ms);
@@ -191,15 +203,29 @@ pub async fn watch(app: Shared) {
 async fn renew(app: &Shared) -> Result<(), Fault> {
 	let nyxid = app.identity.nyxid();
 	let mut cx = Cx::begin(app, None).await?;
-	let Some(Seen { outages: old, now }) = find(&mut cx.tx).await? else {
+	let Some(seen) = find(&mut cx.tx).await? else {
 		// The database's clock comes with a document, so the first one has no time yet.
 		cx.tx.put(&OutageDoc { outages: Outages::default() }).await?;
 		return cx.commit().await;
 	};
-	if !app.identity.client_counts() {
+	if let Some(nyxid) = nyxid
+		&& !nyxid.client_counts()
+	{
 		// It takes no callers. If no other replica runs, that is an outage.
+		if nyxid.refuses_client() {
+			return Ok(());
+		}
+		let contact = nyxid.contact();
+		if seen.may_start(contact) {
+			nyxid.start_without_answer();
+		} else if matches!(contact, Some(Contact::Silent(_))) && !within(RENEW_MS, seen.outages.silent_ms, seen.now) {
+			// The others ask NyxID because of this. If it answers them, only this replica does not reach it.
+			cx.tx.put(&OutageDoc { outages: Outages { silent_ms: Some(seen.now), ..seen.outages } }).await?;
+			return cx.commit().await;
+		}
 		return Ok(());
 	}
+	let Seen { outages: old, now } = seen;
 	// Only the answers that a caller can profit from. The others may rely on this replica.
 	let takes_calls = app.answers_by.borrow().is_none() && app.keys.waits_for().is_none();
 	let mut new = old.clone();
@@ -302,6 +328,20 @@ mod tests {
 		assert_eq!((latest(&outages), total(&outages, 150 * S)), ((99, None), 51));
 		outages.learn(151 * S, answered(0));
 		assert_eq!((latest(&outages), total(&outages, 190 * S)), ((99, Some(151)), 52));
+	}
+
+	#[test]
+	fn a_replica_starts_with_an_answer_or_if_nobody_gets_one() {
+		let may_start = |answered_ago: Option<i64>, contact| {
+			let outages = Outages { nyxid_ms: answered_ago.map(|ago| (100 - ago) * S), ..Default::default() };
+			Seen { outages, now: 100 * S }.may_start(contact)
+		};
+		assert!(!may_start(None, None), "it has not asked yet");
+		assert!(may_start(Some(1), answered(0)));
+		for (nobody, ago) in [(true, None), (false, Some(1)), (false, Some(9)), (true, Some(10)), (true, Some(60))] {
+			assert_eq!(may_start(ago, silent(10)), nobody, "the last answer to another one was {ago:?} seconds ago");
+			assert!(!may_start(ago, silent(9)), "the others may not have asked yet");
+		}
 	}
 
 	#[test]

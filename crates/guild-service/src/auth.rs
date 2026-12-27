@@ -181,7 +181,7 @@ impl Identity {
 		}
 	}
 
-	/// Whether NyxID was asked about Guild's own client and did not refuse it.
+	/// Whether NyxID knows Guild's own client, as far as this replica needs it to take calls.
 	pub fn client_counts(&self) -> bool {
 		self.nyxid().is_none_or(NyxId::client_counts)
 	}

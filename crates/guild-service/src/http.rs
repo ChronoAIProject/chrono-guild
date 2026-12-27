@@ -223,7 +223,7 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(unavailable("The encryption keys are not loaded."));
 	}
 	if !cx.app.identity.client_counts() {
-		return Err(unavailable("NyxID refuses Guild's own client, or was not asked about it yet."));
+		return Err(unavailable("NyxID refuses Guild's own client, or has not answered this replica yet."));
 	}
 	let valkey = match &cx.app.valkey {
 		Some(valkey) => valkey.ping().await,
