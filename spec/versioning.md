@@ -66,7 +66,7 @@ Also not fixed are the words of `title` and `detail` in an error, the order of f
 - Another default. The changelog names it. If you need one fixed value, send it and do not rely on the default
 - A new signature version sent beside `v1`
 
-A `PUT` sends the whole resource. If a later version adds a field to it, a `PUT` without the field leaves the stored value as it is. So a client from before does not erase what a newer one has set. The same holds for an object that a `PATCH` replaces as a whole, such as `template` in `updateTrigger`. `supports` of `putAgent` is there from the start of v1 and counts as empty when it is missing, because it says what the program that calls can do.
+A `PUT` sends the whole resource. If a later version adds a field to it, a `PUT` without the field leaves the stored value as it is. So a client from before does not erase what a newer one has set. The same holds for an object that a `PATCH` replaces as a whole, such as `template` in `updateTrigger`. `putAgent` has no such field yet. All that it has in `1.0.0` is there from the start of v1, so a call without a field takes back what an earlier call said. Without `takes_work`, for example, the agent takes work, and without `access` only its owner can start it.
 
 ### What a client does with something new
 
@@ -80,6 +80,7 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | State of a run | Not `active`. The run is over |
 | State of an agent, workspace, department, project or runtime | Not `active`. Give it no new work, and show it |
 | `access` of an agent, or `visibility` of a runtime | Offer it only to its owner. `may_start` says who can start an agent |
+| State of an agent's key | Not `works`. Show it |
 | Hold | The work item is not on offer. Show that something holds it |
 | Wait in `waiting_for` | Show that the work item is paused, and offer no way to end that |
 | Obstacle in `may_start` | Go by `allowed` |
@@ -87,9 +88,13 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | Option of a decision | Leave it out of what you offer, and keep the others |
 | Kind of actor | Show that something else did it. It can come with an id or without |
 | `reason` in `switched_off` | Show that it is switched off. Offer to switch it on, and show the refusal if one comes |
+| `reason` of a key that is `refused`, or of a message that was `left_out` | Show that it is refused or left out, and nothing about why |
+| Type of a trigger's `source` | Show the trigger, and do not offer to change its source |
+| `outcome` of a firing | Show that the trigger fired, with the work item if there is one |
 | `delivery_state` of a connection | Not `healthy`. Show it |
 | `reason` of an inbox entry | Show the entry with what it names, such as the work item |
 | `pass_reason` of an ask | Show that the ask moved, and nothing about why |
+| `by` in the `confirmation` of an answer | Show that the person confirmed it, and nothing about how |
 | Kind of participant | Show that something else takes part in the conversation, and offer no way to remove it |
 | Kind of leader | Show that the department has a leader of another kind. Never treat it as a department without one |
 | Type of an expected value | Show its name and description. Pass on what the agent gives |

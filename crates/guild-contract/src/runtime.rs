@@ -506,7 +506,8 @@ pub struct OneAgentQuery {
 /// Whether the caller may start an agent for some work, as things are now. The assignment itself still decides.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MayStart {
-	/// Whether Guild accepts the agent as the assignee.
+	/// Whether Guild accepts the agent as the assignee. A question has rules of its own. A paused agent, for example,
+	/// gets work that waits for it, and no question.
 	pub allowed: bool,
 	/// All that is in the way. Empty if the agent can begin as soon as it has room, as far as Guild knows. With
 	/// only `paused`, `disconnected` or `offline`, Guild accepts the agent and the work waits for it.

@@ -213,7 +213,7 @@ A report is never refused because of a limit. A finished result that goes over a
 | Field | Says |
 | --- | --- |
 | `reason` | Which limit it is. That is `runs_per_period`, `spend_per_period`, `spend_per_root`, `runs_per_day` or `spend_per_day` |
-| `department_id` or `work_item_id` | Whose limit it is. Without both, it is a limit of the workspace, or of the deployment for the two that end in `_per_day` |
+| `department_id` or `work_item_id` | Whose limit it is. Without both, it is a limit of the workspace, or of the deployment for the two that end in `_per_day`. For a `reason` that you do not know, name only the limit, because a later version can add a field for something else |
 | `limit` and `used` | The numbers. `used` can be above `limit`. For a limit on spend, only owners and admins get `used` |
 | `resets_at` | When there is room again. It is absent for `spend_per_root`, because that spend never gets less. Somebody has to raise the limit |
 

@@ -755,10 +755,10 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Register or change an agent",
 	)
-	.notes("Needs the `agents_manage` scope. For an agent with `calls_by_itself`, its owner or an admin calls this as a signed-in person. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters.")
+	.notes("Needs the `agents_manage` scope. For an agent with `calls_by_itself`, its owner or an admin calls this as a signed-in person. A call with an agent's key or through an app gets `person_required`. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters.")
 	.body(of::<PutAgent>)
 	.ok(of::<Agent>)
-	.errors(&[E::LimitReached, E::InvalidState]),
+	.errors(&[E::LimitReached, E::InvalidState, E::PersonRequired]),
 	op(
 		"archiveAgent",
 		Delete,
@@ -769,7 +769,8 @@ pub const OPERATIONS: &[Operation] = &[
 		"Archive an agent without naming its owner",
 	)
 	.while_stopped()
-	.notes("Needs the `agents_manage` scope, or for an agent with `calls_by_itself` its owner or an admin. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again."),
+	.notes("Needs the `agents_manage` scope, or for an agent with `calls_by_itself` its owner or an admin, signed in as a person. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again.")
+	.errors(&[E::PersonRequired]),
 	op(
 		"updateAgent",
 		Patch,

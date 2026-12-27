@@ -108,8 +108,9 @@ pub struct UsedUpLimit {
 	/// Present for a limit of a department.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub department_id: Option<DepartmentId>,
-	/// Present for a limit of a work item, and names that one. It can be above the work that it holds. Without this
-	/// and `department_id`, it is a limit of the workspace, or of the deployment.
+	/// Present for a limit of a work item, and names that one. It can be above the work that it holds. With one of the
+	/// reasons above and without this and `department_id`, it is a limit of the workspace, or of the deployment. A
+	/// later version can add a field for something else, so for a `reason` that you do not know, name only the limit.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub work_item_id: Option<WorkItemId>,
 	/// Present for a limit of one agent on that work item.
@@ -155,7 +156,8 @@ pub struct WorkItem {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub waiting_for: Option<WaitFor>,
 	/// The run that paused. `resumeWorkItem` takes it as `run_id`. Present when `status` is `waiting`, except while
-	/// it waits for a decision.
+	/// it waits for a decision. Go by `waiting_for` to see whether somebody can end the pause. That is so for
+	/// `authorization` and `time`, and the others end by themselves.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub paused_run_id: Option<RunId>,
 	pub priority: Priority,
@@ -345,7 +347,8 @@ pub struct WorkItemQuery {
 	#[schemars(length(max = 64))]
 	pub assignee_id: Option<String>,
 	/// Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on, or that
-	/// name it in `participants`. A department has its own id there.
+	/// name it in `participants`. The id of a department finds those that name the department there, and the ids of its
+	/// agents do not.
 	/// An agent finds its own past work with its own id. For a trigger with the source `github`, its id finds what it
 	/// created, and its id with `/` and the number of an issue finds the work of that issue.
 	#[schemars(length(max = 64))]

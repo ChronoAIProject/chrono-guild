@@ -275,6 +275,7 @@ pub enum FiringOutcome {
 pub struct Firing {
 	pub trigger_id: TriggerId,
 	pub outcome: FiringOutcome,
+	/// The work item that `outcome` is about. Absent with `skipped_missed` and `left_out`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub work_item_id: Option<WorkItemId>,
 	/// The scheduled time, or when the webhook arrived.

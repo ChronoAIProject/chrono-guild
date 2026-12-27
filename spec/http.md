@@ -68,7 +68,7 @@ A key counts for 7 days. If your product may ask later than that whether it made
 | What | Its `external_id` is unique among | How you find it |
 | --- | --- | --- |
 | A workspace | The workspaces of its owner | `getMyWorkspaces` shows the `external_id` of each |
-| A runtime | The runtimes of its owner | `listRuntimes` with `external_id` finds only one that you own |
+| A runtime | The runtimes of its owner | `listRuntimes` with `external_id` finds only one that you own. If you are only its `principal`, call `listRuntimes` without it and compare the `external_id` of each |
 | A department | The departments of its workspace | `listDepartments` with `external_id` |
 
 - **There is never a second one.** Guild refuses it with `already_exists`, also if two of your programs ask at the same moment, and also if the first one is archived.
@@ -180,7 +180,7 @@ Errors are RFC 9457 problem documents. Branch on `code`. The list is in [Errors]
 | `stale_fence` | `status`, the state of the run, if it is over. Otherwise `detail` says what is wrong |
 | `already_answered` | `status` of the ask, and the `answer` that was accepted. An ask that was withdrawn has no answer |
 | `revision_mismatch` | `revision`, the one to read and change now |
-| `limit_reached` | `resets_at`, if Guild can tell when there is room. `used_up_limit`, if it is a limit on a period or a day. The name of the limit is in `limit`, beside `conflict` |
+| `limit_reached` | `resets_at`, if Guild can tell when there is room. `used_up_limit`, if it is one of the [limits that say whose they are](coordination.md#limits). The name of the limit is in `limit`, beside `conflict` |
 | `events_gone` | [`oldest` and `newest`](delivery.md#deleted-events) |
 
 A field that is not there says nothing. Later versions can send more of these fields with more codes.

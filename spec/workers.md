@@ -379,6 +379,7 @@ An ask that moved has whoever had it before in `escalated_from`, and the reason 
 - **It can be there from the beginning.** Work in a department goes to its leader, for example. If the leader is paused, a new ask is put to a person at once, with the leader in `escalated_from`
 - **Accept a value that you do not know.** The list can grow. Show that the ask moved, and nothing about why
 - **It is about the last move.** An ask can move again, for example when the person who got it leaves. The reason stays when the ask is answered or canceled. It goes only if [an agent that was switched off](#an-agent-that-is-off-is-asked-nothing) finishes the answer that it had begun
+- **A question to the coordinator stays one.** When another agent becomes the coordinator, `to` names that agent, and neither field is there
 - **If it is missing** and `escalated_from` is there, a version before `1.0.0-draft.10` moved the ask. Such a version gives a reason only if an agent passed the ask on. So the time can have run out, or it can be any other reason in this table, and nothing says which
 
 **W12.** A runtime must not let the agent that did the work review it under another name. Guild refuses the same agent. It cannot see that two registered agents are one.

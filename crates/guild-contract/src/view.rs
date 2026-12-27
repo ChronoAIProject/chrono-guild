@@ -56,7 +56,8 @@ pub struct TeamAgent {
 	pub id: AgentId,
 	pub revision: Revision,
 	pub name: String,
-	/// The runtime that runs the agent, so the product that can open a chat with it.
+	/// The runtime that runs the agent, so the product that can open a chat with it. With `calls_by_itself`, there is
+	/// no such runtime, and no list has this one.
 	pub runtime_id: RuntimeId,
 	pub runtime_name: String,
 	/// The runtime's own lasting id for this agent.
@@ -186,7 +187,8 @@ pub struct TreeAsk {
 pub struct TreeAgent {
 	pub id: AgentId,
 	pub name: String,
-	/// The runtime that runs the agent, so the product that can open a chat with it.
+	/// The runtime that runs the agent, so the product that can open a chat with it. No list has the one of an agent
+	/// that calls by itself.
 	pub runtime_id: RuntimeId,
 	/// The runtime's own lasting id for this agent.
 	pub external_id: String,

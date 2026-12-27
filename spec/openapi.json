@@ -4132,7 +4132,7 @@
           "Agents"
         ],
         "summary": "Register or change an agent",
-        "description": "Needs the `agents_manage` scope. For an agent with `calls_by_itself`, its owner or an admin calls this as a signed-in person. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters. The runtime's own principal.",
+        "description": "Needs the `agents_manage` scope. For an agent with `calls_by_itself`, its owner or an admin calls this as a signed-in person. A call with an agent's key or through an app gets `person_required`. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters. The runtime's own principal.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4186,7 +4186,7 @@
           },
           "403": {
             "$ref": "#/components/responses/Problem",
-            "description": "`forbidden`"
+            "description": "`forbidden`, `person_required`"
           },
           "404": {
             "$ref": "#/components/responses/Problem",
@@ -4231,7 +4231,7 @@
           "Agents"
         ],
         "summary": "Archive an agent without naming its owner",
-        "description": "Needs the `agents_manage` scope, or for an agent with `calls_by_itself` its owner or an admin. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again. It also works while the workspace is stopped. The runtime's own principal.",
+        "description": "Needs the `agents_manage` scope, or for an agent with `calls_by_itself` its owner or an admin, signed in as a person. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again. It also works while the workspace is stopped. The runtime's own principal.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4278,7 +4278,7 @@
           },
           "403": {
             "$ref": "#/components/responses/Problem",
-            "description": "`forbidden`"
+            "description": "`forbidden`, `person_required`"
           },
           "404": {
             "$ref": "#/components/responses/Problem",
@@ -4636,7 +4636,7 @@
               "type": "string",
               "maxLength": 64
             },
-            "description": "Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on, or that\nname it in `participants`. A department has its own id there.\nAn agent finds its own past work with its own id. For a trigger with the source `github`, its id finds what it\ncreated, and its id with `/` and the number of an issue finds the work of that issue."
+            "description": "Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on, or that\nname it in `participants`. The id of a department finds those that name the department there, and the ids of its\nagents do not.\nAn agent finds its own past work with its own id. For a trigger with the source `github`, its id finds what it\ncreated, and its id with `/` and the number of an issue finds the work of that issue."
           },
           {
             "name": "label",
@@ -11897,7 +11897,7 @@
                 "type": "null"
               }
             ],
-            "description": "Present for a limit of a work item, and names that one. It can be above the work that it holds. Without this\nand `department_id`, it is a limit of the workspace, or of the deployment."
+            "description": "Present for a limit of a work item, and names that one. It can be above the work that it holds. With one of the\nreasons above and without this and `department_id`, it is a limit of the workspace, or of the deployment. A\nlater version can add a field for something else, so for a `reason` that you do not know, name only the limit."
           },
           "agent_id": {
             "anyOf": [
@@ -14058,7 +14058,7 @@
           },
           "runtime_id": {
             "$ref": "#/components/schemas/RuntimeId",
-            "description": "The runtime that runs the agent, so the product that can open a chat with it."
+            "description": "The runtime that runs the agent, so the product that can open a chat with it. With `calls_by_itself`, there is\nno such runtime, and no list has this one."
           },
           "runtime_name": {
             "type": "string"
@@ -14266,7 +14266,7 @@
         "properties": {
           "allowed": {
             "type": "boolean",
-            "description": "Whether Guild accepts the agent as the assignee."
+            "description": "Whether Guild accepts the agent as the assignee. A question has rules of its own. A paused agent, for example,\ngets work that waits for it, and no question."
           },
           "obstacles": {
             "type": "array",
@@ -16936,7 +16936,7 @@
                 "type": "null"
               }
             ],
-            "description": "The run that paused. `resumeWorkItem` takes it as `run_id`. Present when `status` is `waiting`, except while\nit waits for a decision."
+            "description": "The run that paused. `resumeWorkItem` takes it as `run_id`. Present when `status` is `waiting`, except while\nit waits for a decision. Go by `waiting_for` to see whether somebody can end the pause. That is so for\n`authorization` and `time`, and the others end by themselves."
           },
           "priority": {
             "$ref": "#/components/schemas/Priority"
@@ -18060,7 +18060,7 @@
           },
           "runtime_id": {
             "$ref": "#/components/schemas/RuntimeId",
-            "description": "The runtime that runs the agent, so the product that can open a chat with it."
+            "description": "The runtime that runs the agent, so the product that can open a chat with it. No list has the one of an agent\nthat calls by itself."
           },
           "external_id": {
             "type": "string",
@@ -20567,7 +20567,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The work item that `outcome` is about. Absent with `skipped_missed` and `left_out`."
           },
           "fired_for": {
             "$ref": "#/components/schemas/Timestamp",
