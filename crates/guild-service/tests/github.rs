@@ -63,6 +63,7 @@ fn issue(number: u64, action: &str, association: &str, sender: u64) -> Value {
 		"action": action,
 		"issue": {
 			"number": number, "title": "It is slow", "body": "Since today", "author_association": association,
+			"state": if action == "closed" { "closed" } else { "open" },
 			"user": { "id": ANN, "login": "ann", "type": "User" },
 			"labels": [{ "name": "agent" }],
 			"updated_at": Moment::now(),
@@ -265,6 +266,13 @@ async fn a_closed_issue_takes_back_only_what_nobody_had() -> Outcome {
 	assert_eq!(made(at.send(&closed(7)).await?), (FiringOutcome::Withdrawn, listed.clone()));
 	assert_eq!(at.item(&listed).await?.status, Status::Canceled);
 	assert_eq!(reason(at.send(&closed(8)).await?), Some(LeftOut::Event), "it has no work");
+	// Someone tidies up and puts the label on issues that are closed.
+	let tidied =
+		|association| changed(issue(7, "labeled", association, BEN), |m| m["issue"]["state"] = "closed".into());
+	for association in ["OWNER", "NONE"] {
+		assert_eq!(reason(at.send(&tidied(association)).await?), Some(LeftOut::Event));
+	}
+	assert_eq!(at.work().await?.len(), 1);
 	// Reopened, it waits again.
 	let (outcome, again) = made(at.send(&issue(7, "reopened", "NONE", ANN)).await?);
 	assert_eq!((outcome, at.item(&again).await?.status), (FiringOutcome::Created, Status::Backlog));
