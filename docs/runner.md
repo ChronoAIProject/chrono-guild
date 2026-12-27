@@ -141,7 +141,7 @@ Keep the settings and the folder where only the runner's user can write. The run
 | `show_model` | Whether the workspace sees the name in `model`, on the agent and on its work. It needs a Guild that knows the field `model` | `false` |
 | `access` | What the program may do, see [below](#what-an-agent-may-do-on-the-machine) | `edit` |
 | `personal_settings` | Whether the program also gets what you set up for yourself, see [below](#what-an-agent-brings-along) | `false` |
-| `repository`, `base` | A Git repository, and where a new branch starts | An empty folder, `HEAD` |
+| `repository`, `base` | A Git repository, and where a new branch starts. A `base` such as `origin/main` is fetched before the runner makes a new branch. If that fails, the runner uses what it has and logs a warning | An empty folder, `HEAD` |
 | `at_once` | How many work items it does at the same time | 1 |
 
 ## What an agent brings along
