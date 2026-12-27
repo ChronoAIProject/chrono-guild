@@ -18,6 +18,7 @@ This version is not out yet. It adds to v1 and takes nothing away. The operation
 **New**
 
 - **A product finds the workspace, the runtime and the department that it made.** Give each an `external_id` when you create it. A second one with the same id is refused with `already_exists`, and [the lists find it again](spec/http.md#find-what-you-made). Before, a product had to read whole lists after an answer that did not arrive. During an update of Guild, a replica of an older version still answers `invalid_request` to it, so use it once every replica is updated
+- **A work item that waits names the run that paused.** `paused_run_id` is what `resumeWorkItem` takes as `run_id`, so a product that did not keep it can still [end the pause](spec/workers.md#wait). It is there for each pause, also for one from before the update, and not while the work item waits for a decision
 
 ## 1.0.0
 

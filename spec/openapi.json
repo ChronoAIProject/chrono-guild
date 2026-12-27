@@ -16191,6 +16191,17 @@
             ],
             "description": "Present when `status` is `waiting`."
           },
+          "paused_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run that paused. `resumeWorkItem` takes it as `run_id`. Present when `status` is `waiting`, except while\nit waits for a decision."
+          },
           "priority": {
             "$ref": "#/components/schemas/Priority"
           },

@@ -122,6 +122,10 @@ pub struct WorkItem {
 	/// Present when `status` is `waiting`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub waiting_for: Option<WaitFor>,
+	/// The run that paused. `resumeWorkItem` takes it as `run_id`. Present when `status` is `waiting`, except while
+	/// it waits for a decision.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub paused_run_id: Option<RunId>,
 	pub priority: Priority,
 	pub labels: Vec<String>,
 	pub department_id: Option<DepartmentId>,

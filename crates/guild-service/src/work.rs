@@ -177,7 +177,9 @@ impl Cx<'_> {
 	/// The work item as the caller may read it.
 	async fn shown(&mut self, who: &Who, doc: ItemDoc) -> Result<WorkItem, Fault> {
 		let sees = self.purse(who).await?.sees_all(doc.spenders.as_ref());
+		let paused = doc.paused_on().cloned();
 		let mut item = doc.item.shown(sees);
+		item.paused_run_id = paused;
 		if let (Some(place), Some(connection)) = (&doc.place, who.connection()) {
 			item.creator_ref = place.for_runtime(&connection.runtime_id, &self.own_ids(who).await?);
 		}
@@ -993,6 +995,7 @@ impl Cx<'_> {
 			holds: vec![],
 			claimable_by: vec![],
 			waiting_for: None,
+			paused_run_id: None,
 			priority: wanted.priority,
 			labels: wanted.labels,
 			department_id: wanted.department_id,
@@ -1548,6 +1551,7 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let found = words.iter().all(|w| title.contains(w)) || query.q.as_deref() == Some(doc.item.key.as_str());
 		doc.item.creator_ref =
 			doc.place.take().zip(runtime.as_ref()).and_then(|(place, runtime)| place.for_runtime(runtime, &own));
+		doc.item.paused_run_id = doc.paused_on().cloned();
 		if names_agents {
 			doc.item.claimable_by = doc
 				.candidates

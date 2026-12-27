@@ -431,6 +431,13 @@ impl ItemDoc {
 		self.yes.entry(word(reason)).or_default().extend(yes);
 	}
 
+	/// The run that it waits after. A decision can come later than the last pause, and has no run.
+	pub fn paused_on(&self) -> Option<&RunId> {
+		let paused = self.item.status == Status::Waiting
+			&& !matches!(self.item.waiting_for, Some(WaitFor::Decision { .. }) | None);
+		self.paused_run.as_ref().filter(|_| paused)
+	}
+
 	/// Whose queue it is in. A department also limits work that it gave to one agent.
 	pub fn queued_for(&self) -> BTreeSet<&str> {
 		let assignee = self.item.assignee.as_ref().map(assignee_id);
