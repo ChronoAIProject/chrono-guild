@@ -217,6 +217,16 @@ async fn only_the_answer_that_they_confirmed_counts() -> Outcome {
 	let past = jiff::Timestamp::now().as_second() - 60;
 	let withdrawn = nyxid.sign(&NyxId::confirmed_claims("alice", json!([entry])));
 	nyxid.revoke_token(&withdrawn);
+	let named_otherwise = |details: Value| {
+		let token = nyxid.sign(&NyxId::confirmed_claims("alice", json!([entry])));
+		nyxid.says_details(&token, details);
+		chat.with(&token)
+	};
+	let own = |details: Value| {
+		let mut claims = NyxId::claims(Some("board"), "alice");
+		claims["authorization_details"] = details;
+		chat.with(&nyxid.sign(&claims))
+	};
 
 	use ErrorCode::*;
 	let cases: Vec<(&str, Client, &AnswerToConfirm, ErrorCode)> = vec![
@@ -232,8 +242,11 @@ async fn only_the_answer_that_they_confirmed_counts() -> Outcome {
 		("a runtime", fits().as_runtime(&office.runtime_id), &answer, PersonRequired),
 		("someone else", chat.as_confirmed("bob", json!([entry])), &answer, Forbidden),
 		("a stranger", chat.as_confirmed("mallory", json!([entry])), &answer, NotFound),
-		("another client", signed("client_id", json!("runner")), &answer, PersonRequired),
-		("a token of the person", signed("delegated", json!(false)), &answer, PersonRequired),
+		("another client", signed("client_id", json!("runner")), &answer, Unauthenticated),
+		("a token that is not delegated", signed("delegated", json!(false)), &answer, Unauthenticated),
+		("her own sign-in with a limit", own(json!([entry])), &answer, Unauthenticated),
+		("NyxID names another answer", named_otherwise(with("ask_revision", json!(3))), &answer, Unauthenticated),
+		("NyxID names none", named_otherwise(json!([])), &answer, Unauthenticated),
 		("no details", hers(json!([])), &answer, PersonRequired),
 		("details of null", hers(Value::Null), &answer, PersonRequired),
 		("details of no known form", hers(json!("guild_answer")), &answer, Unauthenticated),
@@ -250,6 +263,11 @@ async fn only_the_answer_that_they_confirmed_counts() -> Outcome {
 		}
 	}
 	assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+	// NyxID is asked for each answer, also about a token that it said yes to just now.
+	let twice = nyxid.sign(&NyxId::confirmed_claims("alice", json!([entry])));
+	assert_eq!(code(chat.with(&twice).send_confirmed(&elsewhere, &random()).await), Some(PersonRequired));
+	nyxid.revoke_token(&twice);
+	assert_eq!(code(chat.with(&twice).send_confirmed(&answer, &random()).await), Some(Unauthenticated));
 	nyxid.silence(true);
 	assert_eq!(code(fits().send_confirmed(&answer, &random()).await), Some(IdentityUnavailable));
 	nyxid.silence(false);
@@ -261,7 +279,7 @@ async fn only_the_answer_that_they_confirmed_counts() -> Outcome {
 	let records = chat.records().await?;
 	assert!(records.iter().all(|one| one.outcome == AuditOutcome::Denied && one.subject == "alice"), "{records:?}");
 	let confirmed = records.iter().filter(|one| one.confirmation.is_some()).count();
-	assert_eq!((records.len(), confirmed), (9, 5), "{records:?}");
+	assert_eq!((records.len(), confirmed), (8, 6), "{records:?}");
 	fits().send_confirmed(&answer, &random()).await?;
 	chat.guild.clean().await
 }
@@ -363,8 +381,11 @@ async fn without_the_setting_no_confirmation_counts() -> Outcome {
 	let alice = Party::Member(office.workspace.escalation_contact.clone());
 	let chat = Chat { nyxid, guild, office, alice };
 	let ask = chat.question(&chat.alice).await?;
-	assert_eq!(code(chat.answers("alice", &ask, text("Blue"), "msg-1").await), Some(ErrorCode::PersonRequired));
-	assert_eq!(chat.records().await?[0].confirmation, None);
+	assert_eq!(code(chat.answers("alice", &ask, text("Blue"), "msg-1").await), Some(ErrorCode::Unauthenticated));
+	let ordinary = chat.as_confirmed("alice", json!([]));
+	let refused =
+		ordinary.answer_ask(chat.id(), &ask.id, &AnswerAsk { answer: text("Blue"), usage: None }, &random()).await;
+	assert_eq!(code(refused), Some(ErrorCode::PersonRequired));
 	assert_eq!(chat.office.person.get_ask(chat.id(), &ask.id).await?, ask);
 	chat.guild.clean().await
 }

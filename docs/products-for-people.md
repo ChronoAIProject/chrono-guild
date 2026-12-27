@@ -159,8 +159,8 @@ person.send_confirmed(&answer, &confirmation_id).await?;
 | --- | --- |
 | `already_answered` | Tell the person that it is settled. `conflict.status` is `answered` or `canceled` |
 | `revision_mismatch` | The ask has changed. Show it again and ask for a new confirmation |
-| `unauthenticated` | The token is too old, or NyxID withdrew it. Get a new one for the same confirmation, and send the same bytes with the same key |
-| `person_required` | The request is not what the person confirmed, or [the deployment does not list](deployment.md#everything-else) your client in `GUILD_NYXID_CONFIRMING_CLIENTS` |
+| `unauthenticated` | The token is too old, or NyxID withdrew it. Get a new one for the same confirmation, and send the same bytes with the same key. If a new one is refused too, `detail` says why. [The deployment has to list](deployment.md#everything-else) your client in `GUILD_NYXID_CONFIRMING_CLIENTS` |
+| `person_required` | The request is not what the person confirmed |
 | `forbidden` or `not_found` | The person may not give this answer, or not any more |
 | Nothing, `429`, `500` or `503` | [Send the same again](../spec/http.md#repeat-a-request-safely) with the same key |
 

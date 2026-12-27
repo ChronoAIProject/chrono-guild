@@ -45,6 +45,8 @@ struct Known {
 	slow: Duration,
 	/// Single tokens that were withdrawn.
 	revoked_tokens: BTreeSet<String>,
+	/// What it says that these tokens are good for, instead of what is in them.
+	details: BTreeMap<String, Value>,
 	/// The id and the owner of each agent key.
 	agent_keys: BTreeMap<String, (String, String)>,
 	/// Every question about a token gets this status and body instead of an answer.
@@ -167,6 +169,7 @@ impl NyxId {
 			secret: "guild-secret".into(),
 			slow: Duration::ZERO,
 			revoked_tokens: BTreeSet::new(),
+			details: BTreeMap::new(),
 			agent_keys: BTreeMap::new(),
 			instead: None,
 			codes: BTreeMap::new(),
@@ -300,6 +303,11 @@ impl NyxId {
 	/// Withdraws one token and leaves the user's others.
 	pub fn revoke_token(&self, token: &str) {
 		self.state.lock().unwrap().revoked_tokens.insert(token.into());
+	}
+
+	/// Asked about this token, it names these `authorization_details` and not those in the token.
+	pub fn says_details(&self, token: &str, details: Value) {
+		self.state.lock().unwrap().details.insert(token.into(), details);
 	}
 
 	/// Answers every question about a token with this status and body, until it is given none.
@@ -630,7 +638,7 @@ async fn introspect(State(nyxid): State<NyxId>, Form(asked): Form<Question>) -> 
 			let roles: &[&str] = if known.operators.contains(subject) { &["guild-operator"] } else { &[] };
 			let mut said =
 				json!({ "active": true, "sub": subject, "token_type": claims["token_type"], "roles": roles });
-			if let Some(details) = claims.get("authorization_details") {
+			if let Some(details) = known.details.get(&asked.token).or(claims.get("authorization_details")) {
 				said["authorization_details"] = details.clone();
 			}
 			if claims["scope"].as_str().unwrap_or_default().split(' ').any(|scope| scope == "profile") {
