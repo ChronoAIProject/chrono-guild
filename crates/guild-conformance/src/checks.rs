@@ -2417,6 +2417,26 @@ async fn a_map_can_be_drawn(kit: Arc<Kit>) -> Outcome {
 	let run = tree.items[0].last_run.as_ref().context("the holder is missing")?;
 	ensure!(run.holder == Party::Agent(office.agent.id.clone()), "the holder is {:?}", run.holder);
 	ensure!(tree.agents.iter().any(|agent| agent.id == second.id), "the assignee of the part is not in `agents`");
+
+	let after = CreateWorkItem { blocked_by: vec![part.id.clone()], ..office.task() };
+	let after = person.create_work_item(id, &after, &key()).await?;
+	let other = office.desk.client.as_agent(&second.id);
+	for over in [false, true] {
+		if over {
+			let run = Held::from(&other.claim_work_item(id, &part.id, &claim(), &key()).await?);
+			other.submit_run(&run, &submit("Done"), &key()).await?;
+		}
+		let tree = person.get_work_tree(id, &root.key, &PageQuery::default()).await?;
+		let closed: Vec<_> = tree.items.iter().map(|item| item.closed).collect();
+		ensure!(closed == [false, over], "over is {over}, and `closed` of the root and its part is {closed:?}");
+		let tree = person.get_work_tree(id, &after.key, &PageQuery::default()).await?;
+		let blocker = tree.outside.first().context("the blocker is missing")?;
+		ensure!(blocker.id == part.id && blocker.closed == over, "over is {over}, and the blocker is {blocker:?}");
+	}
+	office.worker().submit_run(&held, &submit("Done"), &key()).await?;
+	let briefing = office.worker().claim_work_item(id, &after.id, &claim(), &key()).await?;
+	let closed: Vec<_> = briefing.related.iter().map(|other| (&other.work_item_id, other.closed)).collect();
+	ensure!(closed == [(&part.id, true)], "the briefing does not say that the blocker is over: {closed:?}");
 	Ok(())
 }
 

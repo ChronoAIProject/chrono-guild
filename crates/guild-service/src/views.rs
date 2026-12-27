@@ -278,8 +278,9 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 				key: Some(item.key.clone()),
 				title: Some(item.title.clone()),
 				status: Some(item.status),
+				closed: item.is_over(),
 			},
-			None => TreeBlocker { id, root_id: None, key: None, title: None, status: None },
+			None => TreeBlocker { id, root_id: None, key: None, title: None, status: None, closed: false },
 		});
 	}
 
@@ -300,6 +301,7 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		named.extend(agents);
 		TreeItem {
 			used_up_limit: limits.remove(&item.id),
+			closed: item.is_over(),
 			id: item.id,
 			key: item.key,
 			revision: item.revision,

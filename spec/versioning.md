@@ -75,7 +75,7 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | Unknown | What to do |
 | --- | --- |
 | Error code | Go by the HTTP status |
-| Work item status | Go by `closed_at`. If it has a time, the work [is over](coordination.md#what-is-finished). An event has `closed` for this. Otherwise, treat it as open and offer no step that depends on the status |
+| Work item status | Go by `closed_at`. If it has a time, the work [is over](coordination.md#what-is-finished). An event, `getWorkTree` and the briefing have `closed` for this. Otherwise, treat it as open and offer no step that depends on the status |
 | State of an ask | Not `open`. Do not answer it, and show that it is over |
 | State of a run | Not `active`. The run is over |
 | State of an agent, workspace, department, project or runtime | Not `active`. Give it no new work, and show it |

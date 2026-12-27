@@ -2085,6 +2085,7 @@ async fn briefing(
 fn results_of(related: Vec<ItemDoc>) -> Vec<RelatedResult> {
 	let related = related.into_iter().map(|d| d.item.bare()).map(|item| {
 		let result = RelatedResult {
+			closed: item.is_over(),
 			work_item_id: item.id,
 			key: item.key,
 			title: item.title,

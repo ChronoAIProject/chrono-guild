@@ -143,6 +143,9 @@ pub struct TreeItem {
 	pub revision: Revision,
 	pub title: String,
 	pub status: Status,
+	/// True when the work is over, whatever `status` says. Absent while it goes on.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub closed: bool,
 	/// Reasons a queued work item is not on offer.
 	pub holds: Vec<Hold>,
 	/// The limit behind `limit` in `holds`, as in the work item.
@@ -207,4 +210,7 @@ pub struct TreeBlocker {
 	pub title: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub status: Option<Status>,
+	/// True when the work is over, whatever `status` says. Absent while it goes on, and if the caller may not read it.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub closed: bool,
 }

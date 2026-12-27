@@ -17806,6 +17806,10 @@
           "status": {
             "$ref": "#/components/schemas/Status"
           },
+          "closed": {
+            "type": "boolean",
+            "description": "True when the work is over, whatever `status` says. Absent while it goes on."
+          },
           "holds": {
             "type": "array",
             "items": {
@@ -18122,6 +18126,10 @@
                 "type": "null"
               }
             ]
+          },
+          "closed": {
+            "type": "boolean",
+            "description": "True when the work is over, whatever `status` says. Absent while it goes on, and if the caller may not read it."
           }
         },
         "required": [
@@ -18785,6 +18793,10 @@
           },
           "status": {
             "$ref": "#/components/schemas/Status"
+          },
+          "closed": {
+            "type": "boolean",
+            "description": "True when the work is over, whatever `status` says. Absent while it goes on."
           },
           "result": {
             "anyOf": [

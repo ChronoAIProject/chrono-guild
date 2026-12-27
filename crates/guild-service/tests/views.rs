@@ -242,6 +242,24 @@ async fn a_tree_shows_who_does_what_and_what_holds_it_up() -> Outcome {
 	assert_eq!(office.worker(0).get_work_tree(id, &root.key, &PageQuery::default()).await?.left_out, 0);
 	let hidden = office.worker(3).get_work_tree(id, &root.key, &PageQuery::default()).await;
 	assert_eq!(code(hidden), Some(ErrorCode::NotFound));
+
+	// Each part says whether it is over, so nobody has to know every status.
+	assert!(tree.items.iter().all(|item| !item.closed) && tree.outside.iter().all(|other| !other.closed));
+	let close = Close { outcome: CloseAs::Canceled, reason: "Enough".into() };
+	for item in [&first.id, &blocker.id] {
+		person.close_work_item(id, item, &close, &random()).await?;
+	}
+	let tree = person.get_work_tree(id, &root.key, &PageQuery::default()).await?;
+	let closed: Vec<_> = tree.items.iter().filter(|item| item.closed).map(|item| &item.id).collect();
+	assert_eq!((closed, tree.outside[0].closed), (vec![&first.id], true));
+	let seen = office.worker(2).get_work_tree(id, &second.key, &PageQuery::default()).await?;
+	let hidden = seen.outside.iter().find(|other| other.id == blocker.id).ok_or("the blocker is missing")?;
+	assert_eq!((&hidden.title, hidden.status, hidden.closed), (&None, None, false), "it says more than its id");
+	office.worker(0).release_run(&held, &release, &random()).await?;
+	person.assign_work_item(id, &root.id, &Assign { assignee: root.assignee, note: String::new() }, &random()).await?;
+	let briefing = office.worker(0).claim_work_item(id, &root.id, &claim(None), &random()).await?;
+	let related: BTreeSet<_> = briefing.related.iter().map(|other| (&other.work_item_id, other.closed)).collect();
+	assert_eq!(related, BTreeSet::from([(&first.id, true), (&second.id, false)]));
 	guild.clean().await
 }
 

@@ -178,7 +178,7 @@ At `max_returns`, Guild stops and asks a person. This keeps one work item that g
 
 ### What is finished
 
-Work is over when it is `completed`, `failed`, `canceled` or `rejected`. Then `closed_at` of the work item has a time, and it is null in every other state. In an event, `closed` in `work_item` is `true`, and it is missing while the work goes on. A program that waits for the end goes by these two fields and not by the names, because a later version can bring another state.
+Work is over when it is `completed`, `failed`, `canceled` or `rejected`. Then `closed_at` of the work item has a time, and it is null in every other state. Where only a part of the work item is shown, `closed` is `true` instead, and it is missing while the work goes on. That is so for `work_item` in an event, for `getWorkTree`, and for `related` in the [briefing](workers.md#start-work). A program that waits for the end goes by these two fields and not by the names, because a later version can bring another state.
 
 Only `failed` work can start again, as above. `closed_at` is null then, until it ends anew.
 

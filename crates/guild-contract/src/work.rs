@@ -572,6 +572,9 @@ pub struct RelatedResult {
 	pub key: String,
 	pub title: String,
 	pub status: Status,
+	/// True when the work is over, whatever `status` says. Absent while it goes on.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub closed: bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub result: Option<Submission>,
 	/// True if the result or its `output` is missing here, because all results together are too large.
