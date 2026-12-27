@@ -2877,6 +2877,10 @@ async fn a_stopped_workspace_stands_still(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let (id, person) = (&office.workspace.id, office.person());
 	let (item, held) = office.start(&office.task()).await?;
+	let second = office.desk.hire("second", &kit.person.0).await?.id;
+	let given = person.create_work_item(id, &task(Some(Assignee::Agent(second.clone()))), &key()).await?;
+	let second = office.desk.client.as_agent(&second);
+	let to_give_back = Held::from(&second.claim_work_item(id, &given.id, &claim(), &key()).await?);
 	let why = StopWorkspace { reason: "A check of the conformance kit".into() };
 	refused("a stop by a runtime", office.desk.client.stop_workspace(id, &why).await, E::PersonRequired)?;
 	let stopped = admin.stop_workspace(id, &why).await?;
@@ -2904,6 +2908,10 @@ async fn a_stopped_workspace_stands_still(kit: Arc<Kit>) -> Outcome {
 	office.worker().submit_run(&held, &submit("Done"), &key()).await?;
 	let status = person.get_work_item(id, item.id.as_str()).await?.status;
 	ensure!(status == Status::Completed, "what a run submits during the stop counts, and the item is {status:?}");
+	let back = second.release_run(&to_give_back, &release(None), &key()).await?;
+	ensure!(back.holds == [Hold::Stopped], "what is given back during the stop has the holds {:?}", back.holds);
+	let counted = (back.attempts, back.returns);
+	ensure!(counted == (0, 0), "a release during the stop counts as {counted:?} attempts and returns");
 
 	refused("an end by a runtime", office.desk.client.resume_workspace(id).await, E::PersonRequired)?;
 	for _ in 0..2 {

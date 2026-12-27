@@ -154,7 +154,7 @@ An expired lease, a retryable failure and a counted release each add one to `att
 
 Report a failure with `retryable` set to `false` only if another attempt cannot help. A runtime whose server stops or restarts releases the run with `counts` set to `false`, or reports a retryable failure. Then Guild offers the work again without a person.
 
-Some things return work to the queue without an attempt. These are a release with `counts` set to `false`, a decline, an offer that nobody took, a restart, and most pauses. Each adds one to `returns`. The next offer waits 10 seconds, except after a pause.
+Some things return work to the queue without an attempt. These are a release with `counts` set to `false`, a decline, an offer that nobody took, a restart, and most pauses. Each adds one to `returns`, but nothing counts there while the workspace is [stopped](security.md#stop-a-workspace), because the worker did nothing wrong. The next offer waits 10 seconds, except after a pause.
 
 A pause does not count if a person ended it, by answering or by calling `resumeWorkItem`, or if it waited for children. `max_children` already limits those. Every other pause counts, however long it was, because two agents that ask each other questions can go on without end.
 
