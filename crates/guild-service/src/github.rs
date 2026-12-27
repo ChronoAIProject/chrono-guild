@@ -135,10 +135,16 @@ pub fn read(source: &GithubIssues, event: &str, body: &[u8], now_ms: i64) -> Res
 /// Its errors never repeat what stands in the message.
 fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Fault> {
 	serde_json::from_slice(body).map_err(|error| match body.starts_with(b"payload=") {
-		true => Fault::field("", "is a form. Choose the content type `application/json` for this webhook at GitHub"),
+		true => {
+			Fault::field("", "This is a form. Choose the content type `application/json` for this webhook at GitHub")
+		}
 		false => Fault::field(
 			"",
-			format!("is no message of GitHub that Guild can read, at line {} column {}", error.line(), error.column()),
+			format!(
+				"This is no message of GitHub that Guild can read, at line {} column {}",
+				error.line(),
+				error.column()
+			),
 		),
 	})
 }

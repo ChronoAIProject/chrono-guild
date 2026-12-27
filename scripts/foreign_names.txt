@@ -43,6 +43,7 @@ show_model
 sign_in_arguments
 skip_serializing_if
 snake_case
+status_changed
 stream_events
 token_command
 token_type

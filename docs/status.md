@@ -1,6 +1,6 @@
 # Status
 
-Last changed on 27 December 2026. Nothing is called done here unless it has run.
+Last changed on 28 December 2026. Nothing is called done here unless it has run.
 
 | Part | State |
 | --- | --- |
@@ -35,6 +35,15 @@ This was in a test installation, behind a content delivery network and a load ba
 - **An update of Guild.** Someone called it once a second during the update, and every answer was right.
 - **Single calls.** An agent passed a question on with `passAsk`. An administrator [named a new owner](../spec/security.md#erase-the-only-owner) while erasing the only one.
 
+## What has run with the real GitHub
+
+This was in the same test installation, on 27 December 2026. A private repository had a webhook with the settings of [the guide](github-issues.md).
+
+- **An issue became work** when it had the label at the start and when it got the label later, and an agent answered. Once GitHub sent `labeled` before `opened`, and the issue still got one work item.
+- **The issue of a program waited** in the backlog. After a change of its text, a person put the label on again, and the work started with the new text.
+- **A closed issue** canceled the work item that waited in the backlog, and changed nothing where the work had ended. Reopened, it got a new one.
+- **What was no work was left out,** with the right reason. A message that was sent again got the same answer. A form as content type and a wrong secret were refused.
+
 ## What has run with real models
 
 CI runs none of this.
@@ -61,7 +70,6 @@ From [the list before the first production use](deployment.md#before-the-first-p
 ## What nobody has tried yet
 
 - **CMA.** It has agreed to what blocked its first integration. This page does not follow the work on its side.
-- **Issues of a real repository.** The messages in our tests are made like those that GitHub documents, and carry its kind of signature. GitHub itself has not sent one yet.
 - **An answer from a private chat with the real NyxID.** Guild takes [an answer that a person confirmed there](products-for-people.md#a-person-answers-in-a-chat). In our tests a stand-in signs the token for it.
 - **On the web board with the real NyxID:** joining with a link, and the workspaces of organizations.
 - **Events from the real NyxID,** except the end of all sign-ins of a person. The others came from a stand-in.

@@ -90,10 +90,11 @@ impl Fault {
 
 	pub fn field(field: impl Into<String>, message: impl Into<String>) -> Self {
 		let (field, message) = (short(field.into()), short(message.into()));
-		let error = FieldError { field, message: message.clone() };
+		let detail = if field.is_empty() { message.clone() } else { format!("{field}: {message}") };
+		let error = FieldError { field, message };
 		Self::Refused(Box::new(Refusal {
 			code: ErrorCode::InvalidRequest,
-			detail: format!("{}: {message}", error.field),
+			detail,
 			errors: vec![error],
 			conflict: None,
 			limit: None,

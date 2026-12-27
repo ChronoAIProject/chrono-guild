@@ -101,7 +101,9 @@ The agent has no access to GitHub through Guild. Whatever it reads or writes the
 | The issue is reopened after its work ended | It gets a new work item |
 | Somebody puts the label on an issue that is closed | Nothing. The answer has the reason `event`. Reopen it, and it counts again |
 | The repository is renamed or moves to another owner | Nothing from then on. Every answer has the reason `repository`, until you [change the trigger](#if-the-repository-gets-another-name) |
-| Its text changes, or the label is taken off | Nothing. An agent that needs the newest text reads the issue again |
+| Its text changes, or the label is taken off | Nothing. An agent that needs the newest text reads the issue again. If the work item still waits in the backlog, a person can put the label on again. The work then starts with the new text |
+
+GitHub also sends `status_changed` when an issue is opened or closed. Guild needs only the other message about it, so the answer is `left_out` with the reason `event`.
 
 ## When a message does not arrive
 

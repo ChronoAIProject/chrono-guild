@@ -334,7 +334,8 @@ async fn a_message_that_is_no_work_leaves_nothing() -> Outcome {
 	let answer = at.post(0, "issues", Some(sign_for_github(&at.secret, form.as_bytes())), form).await?;
 	let problem = answer.expect_err("a form").1.ok_or("no problem")?;
 	assert_eq!((problem.status, problem.code), (400, ErrorCode::InvalidRequest));
-	assert!(problem.errors[0].message.contains("application/json"), "{problem:?}");
+	let choose = "This is a form. Choose the content type `application/json` for this webhook at GitHub";
+	assert_eq!((problem.detail.as_str(), problem.errors[0].message.as_str()), (choose, choose));
 	assert_eq!(at.guild.snapshot(kinds).await?, before);
 	at.clean().await
 }
