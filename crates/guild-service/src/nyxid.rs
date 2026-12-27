@@ -1,6 +1,23 @@
 //! Which callers count for Guild, and what Guild remembers of NyxID's answers about them. The library
 //! `nyxid-client` checks tokens and asks NyxID, which is the only authority on who someone is. Guild
 //! remembers a yes for at most 30 seconds, and a clear ends that at once.
+//!
+//! `settings.rs` sets the library up once. All of Guild uses that one, because it keeps NyxID's public keys and
+//! holds the connections. This is where Guild calls it:
+//!
+//! | Question | Call of the library | Place |
+//! |---|---|---|
+//! | Did NyxID make this token for Guild? | `access_token` | [`NyxId::own`] |
+//! | Does the token still count, and who is it? | `confirm` | [`NyxId::ask`] |
+//! | Who made this call through NyxID? | `identity` | [`NyxId::assertion`] |
+//! | Which agent has this key? | `agent_key` | [`NyxId::ask_key`] |
+//! | What does the person call themselves, and what are their organizations? | `profile` | [`NyxId::profile`] |
+//! | Does NyxID know Guild's own client? | `check_client` | [`NyxId::look_at_client`] |
+//! | Which role has someone in an organization? | `memberships` | `memberships.rs` |
+//! | Sign in to the board, renew, sign out | `start_sign_in`, `finish_sign_in`, `refresh`, `revoke` | `board.rs` |
+//!
+//! Most of the rest of this file decides what an answer means. [`NyxId::checked`] and [`NyxId::counted`] tell a
+//! token that does not count from a NyxID that does not answer.
 
 use std::{
 	collections::{BTreeSet, HashMap},
@@ -16,7 +33,7 @@ use axum::http::HeaderMap;
 use guild_contract::{error::ErrorCode, org::MyOrganization};
 use guild_valkey::{Answers, Everything, Place, Valkey};
 use nyxid_client::{
-	Accepted, AccessToken, Agent, AgentKey, Aliases, Client, Error, Holder, Refusal, Service, bearer, identity_token,
+	Accepted, AccessToken, Agent, AgentKey, Client, Error, Holder, Refusal, Service, bearer, identity_token,
 	is_agent_key,
 };
 use tokio::sync::{Notify, OnceCell, OwnedSemaphorePermit, watch};
@@ -39,9 +56,6 @@ const ANSWER_LIVES: Duration = Duration::from_secs(30);
 const KNOWN_KEYS: usize = 10_000;
 
 pub struct Settings {
-	pub nyxid: nyxid_client::Settings,
-	/// More names of the same NyxID in its tokens.
-	pub aliases: Aliases,
 	/// Guild's own service in NyxID, with the audience that is set there for the assertion.
 	pub service: Service,
 	/// The confidential client with which Guild asks.
@@ -56,7 +70,8 @@ pub struct Settings {
 
 pub struct NyxId {
 	settings: Settings,
-	/// It holds NyxID's public keys and nothing else.
+	/// It knows where NyxID is, and every name that NyxID has in its tokens. It keeps NyxID's public keys and
+	/// nothing else.
 	pub library: nyxid_client::NyxId,
 	answers: Option<Answers>,
 	pub memberships: Memberships,
@@ -175,11 +190,9 @@ fn not_counted(why: Refusal) -> Fault {
 }
 
 impl NyxId {
-	pub fn new(settings: Settings, valkey: Option<Valkey>) -> Result<Self, String> {
-		let library = nyxid_client::NyxId::with_aliases(settings.nyxid.clone(), settings.aliases.clone())
-			.map_err(|error| error.to_string())?;
+	pub fn new(library: nyxid_client::NyxId, settings: Settings, valkey: Option<Valkey>) -> Self {
 		let shared = valkey.clone().map(Answers::new);
-		Ok(Self {
+		Self {
 			memberships: Memberships::new(library.clone(), settings.client.clone(), shared),
 			settings,
 			library,
@@ -195,7 +208,7 @@ impl NyxId {
 			client: OwnClient::default(),
 			heard: Mutex::default(),
 			away: AtomicBool::new(false),
-		})
+		}
 	}
 
 	pub fn answers(&self) -> bool {
@@ -322,7 +335,7 @@ impl NyxId {
 		if said.as_ref().err() == Some(&Error::Busy) {
 			return Err(NoAnswer::crowded().into());
 		}
-		self.heard(About::Keys, !matches!(said, Err(Error::Unavailable)));
+		self.heard(About::Keys, !matches!(said, Err(Error::Unavailable(_))));
 		said.map_err(|error| match error {
 			Error::Refused(why) => not_counted(why),
 			_ => NoAnswer::Silent.into(),
@@ -481,7 +494,7 @@ impl NyxId {
 			Err(Error::Refused(Refusal::Inactive)) if !self.means_the_token(asked).await => Err(NoAnswer::Silent),
 			Err(Error::Refused(why)) => Ok(Err(why)),
 			Err(Error::Busy) => return Err(NoAnswer::crowded()),
-			Err(Error::Unavailable | Error::Misconfigured) => {
+			Err(Error::Unavailable(_) | Error::Store | Error::Misconfigured) => {
 				self.client.doubt.notify_one();
 				Err(NoAnswer::Silent)
 			}
@@ -629,10 +642,8 @@ impl NyxId {
 
 	/// Whether NyxID gives its public keys. The library asks for them only to check a token.
 	async fn ask_keys(&self) {
-		// {"alg":"RS256","kid":"guild-asks-if-nyxid-answers"}, with a signature that nobody made.
-		const NOBODYS: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6Imd1aWxkLWFza3MtaWYtbnl4aWQtYW5zd2VycyJ9.e30.AA";
-		let said = self.library.access_token(&self.settings.accepted, NOBODYS).await;
-		self.heard(About::Keys, !matches!(said, Err(Error::Unavailable)));
+		let said = self.library.check_keys().await;
+		self.heard(About::Keys, !matches!(said, Err(Error::Unavailable(_))));
 	}
 
 	/// What only this replica remembers of NyxID, and what a clear has to end.
@@ -654,7 +665,7 @@ impl NyxId {
 			Err(Error::Refused(Refusal::Inactive)) => Ok(None),
 			Err(Error::Refused(why)) => Err(not_counted(why)),
 			Err(Error::Busy) => Err(NoAnswer::crowded().into()),
-			Err(Error::Unavailable | Error::Misconfigured) => Err(NoAnswer::Silent.into()),
+			Err(Error::Unavailable(_) | Error::Store | Error::Misconfigured) => Err(NoAnswer::Silent.into()),
 		}
 	}
 
@@ -724,5 +735,38 @@ pub async fn watch_client(app: Shared) {
 		if said.is_ok() {
 			nyxid.client.doubt.notified().await;
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// A Guild whose NyxID has nobody at its address.
+	fn alone() -> NyxId {
+		let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+		let library = nyxid_client::NyxId::new(format!("http://{nobody}")).unwrap();
+		let settings = Settings {
+			service: Service { id: "guild".into(), audience: "guild.test".into() },
+			client: Client::confidential("guild", "secret"),
+			accepted: Accepted::default(),
+			people_clients: BTreeSet::new(),
+			operator_role: None,
+		};
+		NyxId::new(library, settings, None)
+	}
+
+	/// The library says that such a question was not sent. That is an outage, and a question that found no room is none.
+	#[tokio::test]
+	async fn a_nyxid_that_takes_no_connection_does_not_answer() {
+		let nyxid = alone();
+		assert!(nyxid.contact().is_none());
+		assert!(matches!(nyxid.ask_key("nyxid_ag_someone").await, Err(NoAnswer::Silent)));
+		assert!(matches!(nyxid.contact(), Some(Contact::Silent(_))));
+		assert_eq!(nyxid.memberships.probe().await, Err(crate::memberships::Missing::Silent));
+
+		let nyxid = alone();
+		nyxid.ask_keys().await;
+		assert!(matches!(nyxid.contact(), Some(Contact::Silent(_))));
 	}
 }

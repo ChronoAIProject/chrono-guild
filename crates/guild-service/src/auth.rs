@@ -205,7 +205,7 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	};
 	let agent_key = |text: &str| {
 		let (id, owner) = text.strip_prefix("agent-key-")?.split_once('.')?;
-		Some(AgentKey { id: id.to_owned(), owner: owner.to_owned() })
+		Some(AgentKey::new(id, owner))
 	};
 	let asserted_key = assertion.and_then(agent_key);
 	let Some(authorization) = text("authorization") else {

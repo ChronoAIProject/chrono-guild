@@ -60,6 +60,14 @@ struct Known {
 	/// Every access token that a client ever got for a person who signed in.
 	access: Vec<String>,
 	renewals: usize,
+	/// What an ID token beside new tokens says otherwise than usual. Without it, none comes.
+	renewed_id: Option<Value>,
+	/// Signs those ID tokens, if they have a key of their own.
+	id_key: Option<Key>,
+	/// New tokens are of this person, whoever had the old ones.
+	renewed_for: Option<String>,
+	/// Whoever asks for its keys waits.
+	holds_keys: bool,
 	/// How many seconds such an access token lives.
 	lifetime: i64,
 	/// New tokens arrive this long after they began to count.
@@ -167,6 +175,10 @@ impl NyxId {
 			next: BTreeMap::new(),
 			access: vec![],
 			renewals: 0,
+			renewed_id: None,
+			id_key: None,
+			renewed_for: None,
+			holds_keys: false,
 			lifetime: 900,
 			late: Duration::ZERO,
 			names_clients: false,
@@ -320,6 +332,28 @@ impl NyxId {
 	/// How often it was asked for new tokens. The lists of tokens have the new ones once they are counted here.
 	pub fn renewals(&self) -> usize {
 		self.state.lock().unwrap().renewals
+	}
+
+	/// From now on, an ID token with these claims comes with new tokens.
+	pub fn renews_with(&self, claims: Value) {
+		self.state.lock().unwrap().renewed_id = Some(claims);
+	}
+
+	/// Signs those ID tokens with a key that nobody has seen before.
+	pub async fn renews_with_new_key(&self) -> Outcome {
+		let key = Key::new().await?;
+		self.state.lock().unwrap().id_key = Some(key);
+		Ok(())
+	}
+
+	/// By mistake, new tokens are of this person, whoever had the old ones.
+	pub fn renews_for(&self, subject: &str) {
+		self.state.lock().unwrap().renewed_for = Some(subject.into());
+	}
+
+	/// While it holds its keys, nobody who asks for them gets an answer.
+	pub fn hold_keys(&self, hold: bool) {
+		self.state.lock().unwrap().holds_keys = hold;
 	}
 
 	pub fn codes_tried(&self) -> usize {
@@ -533,12 +567,16 @@ impl NyxId {
 }
 
 async fn keys(State(nyxid): State<NyxId>) -> impl IntoResponse {
+	while nyxid.state.lock().unwrap().holds_keys {
+		tokio::time::sleep(Duration::from_millis(10)).await;
+	}
 	let mut known = nyxid.state.lock().unwrap();
 	known.key_questions += 1;
 	if known.silent {
 		return Err(StatusCode::SERVICE_UNAVAILABLE);
 	}
-	Ok(Json(json!({ "keys": known.keys.iter().map(|key| key.public.clone()).collect::<Vec<_>>() })))
+	let keys: Vec<_> = known.keys.iter().chain(&known.id_key).map(|key| key.public.clone()).collect();
+	Ok(Json(json!({ "keys": keys })))
 }
 
 #[derive(serde::Deserialize)]
@@ -612,7 +650,7 @@ async fn token(
 	let client = field("client_id");
 	let refresh = format!("refresh-{}", random());
 	let now = jiff::Timestamp::now().as_second();
-	let (subject, nonce, refresh, access, lifetime, slow) = {
+	let (subject, other, refresh, access, lifetime, slow) = {
 		let mut known = nyxid.state.lock().unwrap();
 		if known.silent {
 			return Err((StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)));
@@ -620,7 +658,8 @@ async fn token(
 		if !["board", "runner"].contains(&&*client) || asked.contains_key("client_secret") {
 			return refused("invalid_client");
 		}
-		let (subject, nonce, refresh) = if field("grant_type") == "refresh_token" {
+		let (subject, other, refresh) = if field("grant_type") == "refresh_token" {
+			let other = known.renewed_id.clone();
 			known.renewals += 1;
 			let mut old = field("refresh_token");
 			// Whoever did not hear the answer asks again, and gets what is newest now.
@@ -628,15 +667,16 @@ async fn token(
 			while let Some(next) = known.next.get(&old) {
 				old = next.clone();
 			}
-			match known.refresh.get(&old).cloned() {
-				Some((theirs, subject)) if theirs == client && again => (subject, None, old),
+			let (subject, refresh) = match known.refresh.get(&old).cloned() {
+				Some((theirs, subject)) if theirs == client && again => (subject, old),
 				Some((theirs, subject)) if theirs == client => {
 					known.refresh.remove(&old);
 					known.next.insert(old, refresh.clone());
-					(subject, None, refresh)
+					(subject, refresh)
 				}
 				_ => return refused("invalid_grant"),
-			}
+			};
+			(known.renewed_for.clone().unwrap_or(subject), other, refresh)
 		} else {
 			known.codes_tried += 1;
 			let proof = URL_SAFE_NO_PAD.encode(<Sha256 as sha2::Digest>::digest(field("code_verifier")));
@@ -644,7 +684,7 @@ async fn token(
 				(&code.challenge, &code.redirect_uri, &code.client) == (&proof, &field("redirect_uri"), &client)
 			};
 			match known.codes.remove(&field("code")).filter(right) {
-				Some(code) => (code.subject, code.nonce, refresh),
+				Some(code) => (code.subject, code.nonce.map(|nonce| json!({ "nonce": nonce })), refresh),
 				None => return refused("invalid_grant"),
 			}
 		};
@@ -659,22 +699,24 @@ async fn token(
 		}
 		let access = known.keys[0].sign(&claims);
 		known.access.push(access.clone());
-		(subject, nonce, refresh, access, known.lifetime, known.slow + known.late)
+		(subject, other, refresh, access, known.lifetime, known.slow + known.late)
 	};
 	let mut answer = json!({
 		"access_token": access, "refresh_token": refresh, "expires_in": lifetime, "token_type": "Bearer",
 	});
-	if let Some(nonce) = nonce {
+	if let Some(other) = other {
 		// The runner is told one address for NyxID, which is then the issuer too.
 		let first = if client == "runner" { &*nyxid.url } else { ISSUER };
 		let (name, issuer) = {
 			let known = nyxid.state.lock().unwrap();
 			(known.name(&subject), known.second_name.clone().unwrap_or_else(|| first.to_owned()))
 		};
-		let claims = json!({
-			"iss": issuer, "aud": client, "sub": subject, "nonce": nonce, "name": name, "iat": now, "exp": now + 300,
+		let mut claims = json!({
+			"iss": issuer, "aud": client, "sub": subject, "name": name, "iat": now, "exp": now + 300,
 		});
-		answer["id_token"] = nyxid.sign(&claims).into();
+		claims.as_object_mut().unwrap().extend(other.as_object().unwrap().clone());
+		let known = nyxid.state.lock().unwrap();
+		answer["id_token"] = known.id_key.as_ref().unwrap_or(&known.keys[0]).sign(&claims).into();
 	}
 	tokio::time::sleep(slow).await;
 	Ok(Json(answer))

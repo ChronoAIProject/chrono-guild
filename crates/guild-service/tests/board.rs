@@ -293,6 +293,80 @@ async fn a_session_goes_on_after_its_access_token() -> Outcome {
 	setup.done().await
 }
 
+/// An ID token can come with new tokens. Only if it names another person, it ends the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_never_turns_into_another_person() -> Outcome {
+	let setup = Setup::new(1).await?;
+	setup.nyxid.access_lives(10);
+	let (alice, bob) = (setup.sign_in("alice").await?, setup.sign_in("bob").await?);
+	setup.nyxid.access_lives(900);
+	setup.nyxid.renews_with(json!({ "iss": "https://unknown.test" }));
+	assert_eq!(alice.me().await?.1["subject"], "alice");
+	setup.nyxid.renews_with(json!({ "sub": "mallory" }));
+	assert_eq!([bob.status().await?, bob.status().await?, alice.status().await?], [401, 401, 200]);
+	assert_eq!((setup.nyxid.renewals(), setup.nyxid.refresh_tokens().len()), (2, 1), "only hers still counts");
+	assert_eq!(setup.guild.logged("NyxID gave new tokens of another person"), 1);
+	setup.done().await
+}
+
+/// The access token says whose the new tokens are, also if no ID token comes or if it names the right person.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_ends_with_tokens_of_another_person() -> Outcome {
+	let setup = Setup::new(1).await?;
+	setup.nyxid.access_lives(10);
+	let (alice, bob) = (setup.sign_in("alice").await?, setup.sign_in("bob").await?);
+	setup.nyxid.access_lives(900);
+	setup.nyxid.renews_for("mallory");
+	assert_eq!([alice.status().await?, alice.status().await?], [401, 401]);
+	setup.nyxid.renews_with(json!({ "sub": "bob" }));
+	assert_eq!([bob.status().await?, bob.status().await?], [401, 401]);
+	assert_eq!((setup.nyxid.renewals(), setup.nyxid.refresh_tokens().len()), (2, 0), "a refresh token still counts");
+	assert_eq!(setup.guild.logged("NyxID gave new tokens of another person"), 2);
+	setup.done().await
+}
+
+/// New tokens are stored before their ID token is checked. A request in between meets them.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_request_goes_on_with_tokens_that_are_not_checked_yet() -> Outcome {
+	let setup = Setup::new(1).await?;
+	setup.nyxid.access_lives(25);
+	let alice = setup.sign_in("alice").await?;
+	setup.nyxid.access_lives(900);
+	let sessions = setup.guild.data().await?.collection::<Document>("board_sessions");
+	let expires = async || -> Outcome<Value> {
+		let session = sessions.find_one(doc! {}).await?.ok_or("there is no session")?;
+		Ok(serde_json::from_str::<Value>(session.get_str("b")?)?["access_expires_ms"].clone())
+	};
+	let before = expires().await?;
+	setup.nyxid.renews_for("mallory");
+	setup.nyxid.renews_with(json!({}));
+	setup.nyxid.renews_with_new_key().await?;
+	// Guild asks for the keys again only if those it has are older than 5 seconds.
+	tokio::time::sleep(Duration::from_secs(6)).await;
+	setup.nyxid.hold_keys(true);
+	let checked = std::cell::Cell::new(false);
+	let (first, second) = tokio::join!(
+		async {
+			let answer = alice.me().await;
+			checked.set(true);
+			answer
+		},
+		async {
+			until("the new tokens are stored", 5, async || Ok((expires().await? != before).then_some(()))).await?;
+			let answer = alice.me().await?;
+			assert!(!checked.get(), "the first request did not wait for the keys");
+			setup.nyxid.hold_keys(false);
+			Outcome::Ok(answer)
+		}
+	);
+	for (status, body) in [first?, second?] {
+		assert_eq!((status.as_u16(), &body["code"]), (401, &json!("unauthenticated")), "{body}");
+	}
+	assert_eq!((setup.nyxid.renewals(), setup.nyxid.refresh_tokens().len()), (1, 0), "a refresh token still counts");
+	assert_eq!(setup.guild.logged("NyxID gave new tokens of another person"), 1);
+	setup.done().await
+}
+
 /// More sessions need new tokens at once than a replica has places for.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crowd_of_sessions_signs_nobody_out() -> Outcome {

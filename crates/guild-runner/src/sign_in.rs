@@ -1,7 +1,7 @@
 //! The sign-in of a person that this runner keeps and renews, until the person or NyxID ends it.
 
 use std::{
-	env, fs, io,
+	env, fs, io, iter,
 	path::PathBuf,
 	process::Stdio,
 	sync::{Arc, OnceLock},
@@ -13,7 +13,7 @@ use axum::{
 	extract::{Query, State},
 	routing,
 };
-use nyxid_client::{Aliases, Callback, Client, Error, NyxId, Refusal, Secret, SignInRequest, SignedIn};
+use nyxid_client::{Callback, Client, Error, NyxId, Refusal, Secret, SignInRequest, SignedIn};
 use serde::{Deserialize, Serialize};
 use tokio::{
 	net::TcpListener,
@@ -66,8 +66,12 @@ impl Kept {
 
 impl Nyxid {
 	fn reach(&self) -> Result<(NyxId, Client), Failure> {
-		let aliases = Aliases { issuers: self.aliases.clone(), ..Aliases::default() };
-		let nyxid = NyxId::with_aliases(nyxid_client::Settings::at(&self.issuer), aliases)?;
+		// The names in tokens have no slash at the end, and the settings may write one.
+		let names = iter::once(&self.issuer).chain(&self.aliases).map(|name| name.trim_end_matches('/'));
+		let nyxid = NyxId::builder(&self.issuer)
+			.issuers(names)
+			.product(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
+			.build()?;
 		Ok((nyxid, Client::public(&self.client)))
 	}
 
@@ -78,13 +82,13 @@ impl Nyxid {
 
 	fn explain(&self, error: Error) -> Failure {
 		match error {
-			Error::Unavailable => format!("{} does not answer", self.issuer).into(),
+			Error::Unavailable(why) => format!("{} does not answer: {why}", self.issuer).into(),
 			Error::Misconfigured => format!("{} does not accept the client `{}`", self.issuer, self.client).into(),
 			Error::Refused(Refusal::Issuer) => {
 				format!("{} has another name in its tokens. Add that name to `issuer` in the settings", self.issuer)
 					.into()
 			}
-			Error::Busy | Error::Refused(_) => error.into(),
+			Error::Busy | Error::Store | Error::Refused(_) => error.into(),
 		}
 	}
 }
@@ -136,21 +140,29 @@ impl SignIn {
 			return Err("somebody else signed in. Start the runner again to let it work for them".into());
 		}
 		secrets::remember(kept.refresh.expose());
-		let tokens = match self.0.nyxid.refresh(&self.0.client, &kept.refresh).await {
-			Ok(tokens) => tokens,
-			Err(Error::Refused(_)) => {
-				state::remove(&self.file())?;
-				let command = &self.0.command;
-				tracing::error!("NyxID ended the sign-in. The runner takes no work until you run `{command}`");
-				return Err("NyxID ended the sign-in".into());
-			}
+		let (tokens, id_token) = match self.0.nyxid.refresh(&self.0.client, &kept.refresh).await {
+			Ok(new) => new,
+			Err(Error::Refused(_)) => return self.over("NyxID ended the sign-in"),
 			Err(error) => return Err(self.0.at.explain(error)),
 		};
-		if let Some(refresh) = tokens.refresh {
-			secrets::remember(refresh.expose());
-			self.keep(&Kept { refresh, ..kept })?;
+		let kept = Kept { refresh: tokens.refresh.unwrap_or(kept.refresh), ..kept };
+		secrets::remember(kept.refresh.expose());
+		self.keep(&kept)?;
+		// The runner takes nothing else from the ID token, so it does not matter whether one came.
+		if let Err(Error::Refused(Refusal::Subject)) = id_token.check(&kept.subject).await {
+			if let Err(error) = kept.withdraw().await {
+				tracing::warn!(%error, "NyxID did not end the sign-in of the other person");
+			}
+			return self.over("NyxID gave new tokens of another person");
 		}
 		Ok(tokens.access.expose().into())
+	}
+
+	/// Only a person can begin a new sign-in.
+	fn over(&self, why: &str) -> Result<String, Failure> {
+		state::remove(&self.file())?;
+		tracing::error!("{why}. The runner takes no work until you run `{}`", self.0.command);
+		Err(why.into())
 	}
 
 	/// Lets a person sign in with the browser.
@@ -158,7 +170,7 @@ impl SignIn {
 		let listener = TcpListener::bind("127.0.0.1:0").await?;
 		let port = listener.local_addr()?.port();
 		let redirect_uri = &format!("http://127.0.0.1:{port}/callback");
-		let begun = self.0.nyxid.start_sign_in(&self.0.client, &SignInRequest { redirect_uri, scopes: SCOPES })?;
+		let begun = self.0.nyxid.start_sign_in(&self.0.client, &SignInRequest::new(redirect_uri).scopes(SCOPES));
 		let (tell, mut visits) = mpsc::channel(1);
 		let (close, closed) = oneshot::channel::<()>();
 		let page = Router::new().route("/callback", routing::get(visit)).with_state(tell);
@@ -199,7 +211,7 @@ impl SignIn {
 		kept
 	}
 
-	async fn accept(&self, SignedIn { person, tokens }: SignedIn) -> Result<(), Failure> {
+	async fn accept(&self, SignedIn { person, tokens, .. }: SignedIn) -> Result<(), Failure> {
 		let refresh = tokens.refresh.ok_or_else(|| {
 			format!(
 				"NyxID gives the client `{}` no way to stay signed in. It needs the scope `offline_access`",

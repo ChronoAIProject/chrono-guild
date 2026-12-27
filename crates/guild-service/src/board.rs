@@ -25,7 +25,6 @@ use crate::{
 	background::in_time,
 	docs::SessionDoc,
 	fault::{Fault, refuse, unavailable},
-	nyxid::NyxId,
 	vault::{random, sha256},
 };
 
@@ -209,17 +208,46 @@ fn secret() -> String {
 	URL_SAFE_NO_PAD.encode(random::<32>())
 }
 
-/// Adds the session's access token to a request that has the cookie and no other sign-in. Returns the session.
-pub async fn sign_in_by_cookie(app: &Shared, headers: &mut HeaderMap, changes: bool) -> Result<Option<String>, Fault> {
+/// The session that signed a request in.
+pub struct SignedIn {
+	key: String,
+	/// Who began it. Only this person may go on with it.
+	subject: String,
+}
+
+/// Adds the session's access token to a request that has the cookie and no other sign-in. Whoever verified
+/// the token then calls [`check_person`].
+pub async fn sign_in_by_cookie(
+	app: &Shared,
+	headers: &mut HeaderMap,
+	changes: bool,
+) -> Result<Option<SignedIn>, Fault> {
 	let Some(board) = &app.board else { return Ok(None) };
 	if headers.contains_key(header::AUTHORIZATION) || headers.contains_key(IDENTITY_HEADER) {
 		return Ok(None);
 	}
 	let Some(key) = session_key(headers) else { return Ok(None) };
 	board.check_sender(headers, changes)?;
-	let tokens = current(app, &key).await?;
+	let (doc, tokens) = current(app, &key).await?;
 	headers.insert(header::AUTHORIZATION, bearer(&tokens.access).ok_or_else(signed_out)?);
-	Ok(Some(key))
+	Ok(Some(SignedIn { key, subject: doc.subject }))
+}
+
+/// Refuses a caller who is not the person of the session. New tokens are stored before anyone checks whose
+/// they are, because NyxID gives them only once. So each request that uses one compares.
+pub async fn check_person(app: &Shared, session: &SignedIn, caller: &Caller) -> Result<(), Fault> {
+	if caller.subject == session.subject {
+		return Ok(());
+	}
+	end_for_another(app, &session.key).await?;
+	Err(signed_out())
+}
+
+async fn end_for_another(app: &Shared, key: &str) -> Result<(), Fault> {
+	if close(app, key).await? {
+		tracing::error!("NyxID gave new tokens of another person, so the session ends");
+	}
+	Ok(())
 }
 
 fn bearer(token: &Secret) -> Option<HeaderValue> {
@@ -229,8 +257,8 @@ fn bearer(token: &Secret) -> Option<HeaderValue> {
 }
 
 /// For a request that goes on after its answer has begun.
-pub async fn still_signed_in(app: &Shared, session: &str) -> Result<(), Fault> {
-	open_session(app, session).await?.map(drop).ok_or_else(signed_out)
+pub async fn still_signed_in(app: &Shared, session: &SignedIn) -> Result<(), Fault> {
+	open_session(app, &session.key).await?.map(drop).ok_or_else(signed_out)
 }
 
 async fn open_session(app: &Shared, key: &str) -> Result<Option<SessionDoc>, Fault> {
@@ -269,25 +297,25 @@ fn seal(app: &Shared, key: &str, tokens: &Tokens) -> Result<String, Fault> {
 	app.keys.seal::<SessionDoc>(key, &text)
 }
 
-/// The tokens of a session, with an access token that still counts for a while.
-async fn current(app: &Shared, key: &str) -> Result<Tokens, Fault> {
+/// A session and its tokens, with an access token that still counts for a while.
+async fn current(app: &Shared, key: &str) -> Result<(SessionDoc, Tokens), Fault> {
 	let gives_up = tokio::time::Instant::now() + LONGEST_WAIT;
 	loop {
 		let (doc, tokens) = load(app, key).await?.ok_or_else(signed_out)?;
 		let left = doc.access_expires_ms - now_ms();
 		if left > EARLY_MS || (left > 0 && doc.renewing_until_ms > now_ms()) {
-			return Ok(tokens);
+			return Ok((doc, tokens));
 		}
 		if doc.renewing_until_ms <= now_ms() {
 			// It goes on when the browser leaves, because NyxID takes a refresh token only once.
 			let renewed = tokio::spawn(renew(app.clone(), key.to_owned(), doc, tokens)).await;
 			match renewed.map_err(Fault::internal)? {
 				// The new ones count at once, also if NyxID gives them less time than `EARLY_MS`.
-				Ok(true) => return Ok(load(app, key).await?.ok_or_else(signed_out)?.1),
+				Ok(true) => return load(app, key).await?.ok_or_else(signed_out),
 				// Another request has begun to replace them.
 				Err(Fault::Conflict) => {}
 				// Without new ones, the old one goes on to its end.
-				_ if left > 0 => return Ok(load(app, key).await?.ok_or_else(signed_out)?.1),
+				_ if left > 0 => return load(app, key).await?.ok_or_else(signed_out),
 				Ok(false) => return Err(signed_out()),
 				Err(fault) => return Err(fault),
 			}
@@ -315,7 +343,7 @@ async fn renew(app: Shared, key: String, seen: SessionDoc, tokens: Tokens) -> Re
 	})
 	.await?;
 	match nyxid.library.refresh(&board.settings.client, refresh).await {
-		Ok(granted) => {
+		Ok((granted, id_token)) => {
 			let access_expires_ms = ends(asked_ms, granted.expires_in);
 			let new = Tokens { access: granted.access, refresh: granted.refresh.or(tokens.refresh), name: tokens.name };
 			let sealed = seal(&app, &key, &new)?;
@@ -325,11 +353,16 @@ async fn renew(app: Shared, key: String, seen: SessionDoc, tokens: Tokens) -> Re
 				doc.expires_ms = (asked_ms + UNUSED_MS).min(doc.created_ms + LONGEST_MS);
 				doc.renewing_until_ms = 0;
 			});
-			let kept = kept.await?;
-			if !kept {
-				withdraw(board, nyxid, &new).await;
+			if !kept.await? {
+				withdraw(&app, new.refresh.as_ref()).await;
+				return Ok(false);
 			}
-			Ok(kept)
+			// Guild takes nothing else from the ID token, so it does not matter whether one came.
+			if id_token.check(&seen.subject).await == Err(Refusal::Subject.into()) {
+				end_for_another(&app, &key).await?;
+				return Ok(false);
+			}
+			Ok(true)
 		}
 		Err(Error::Refused(_)) => {
 			end(&app, &key).await?;
@@ -362,10 +395,18 @@ async fn end(app: &Shared, key: &str) -> Result<(), Fault> {
 	change(app, key, ended).await.map(drop)
 }
 
+/// Ends a session here and at NyxID. Returns false if it had ended before.
+async fn close(app: &Shared, key: &str) -> Result<bool, Fault> {
+	let Some((_, tokens)) = load(app, key).await? else { return Ok(false) };
+	end(app, key).await?;
+	withdraw(app, tokens.refresh.as_ref()).await;
+	Ok(true)
+}
+
 /// NyxID gives no new access token for this sign-in any more. If it does not hear this, the refresh token
 /// is lost anyway, because Guild was the only one that had it.
-async fn withdraw(board: &Board, nyxid: &NyxId, tokens: &Tokens) {
-	let Some(refresh) = &tokens.refresh else { return };
+async fn withdraw(app: &Shared, refresh: Option<&Secret>) {
+	let (Some(board), Some(nyxid), Some(refresh)) = (&app.board, app.identity.nyxid(), refresh) else { return };
 	if nyxid.library.revoke(&board.settings.client, refresh).await.is_err() {
 		tracing::info!("NyxID did not confirm a sign-out");
 	}
@@ -397,11 +438,11 @@ pub async fn sign_in(State(app): State<Shared>, uri: Uri) -> Response {
 	}
 	let (Some(board), Some(nyxid)) = (&app.board, app.identity.nyxid()) else { return crate::http::unknown().await };
 	let back = board.local(query::<Wanted>(&uri).return_to.as_deref());
-	let request = SignInRequest { redirect_uri: &board.return_address(), scopes: SCOPES };
-	let begun = nyxid.library.start_sign_in(&board.settings.client, &request).ok();
-	let begun = begun.and_then(|begun| Some((begun.address, serde_json::to_vec(&begun.memory).ok()?)));
-	let Some((address, memory)) = begun else { return not_signed_in(Problem::Unavailable, &back) };
-	let mut response = go_to(address.as_str());
+	let return_address = board.return_address();
+	let request = SignInRequest::new(&return_address).scopes(SCOPES);
+	let begun = nyxid.library.start_sign_in(&board.settings.client, &request);
+	let Ok(memory) = serde_json::to_vec(&begun.memory) else { return not_signed_in(Problem::Unavailable, &back) };
+	let mut response = go_to(begun.address.as_str());
 	let value = format!("{}.{}", URL_SAFE_NO_PAD.encode(Zeroizing::new(memory)), URL_SAFE_NO_PAD.encode(back));
 	// NyxID sends the browser back from another site, and a strict cookie would stay behind.
 	set_cookie(&mut response, SIGN_IN, &value, SIGN_IN_SECONDS.into(), "Lax");
@@ -462,7 +503,7 @@ async fn begin(app: Shared, memory: SignInMemory, uri: Uri) -> Result<String, Pr
 	let asked_ms = now_ms();
 	let signed_in = nyxid.library.finish_sign_in(&board.settings.client, memory, query::<Callback>(&uri)).await;
 	let signed_in = signed_in.map_err(|error| match error {
-		Error::Unavailable | Error::Busy => Problem::Unavailable,
+		Error::Unavailable(_) | Error::Store | Error::Busy => Problem::Unavailable,
 		Error::Misconfigured => {
 			wrong_client();
 			Problem::Refused
@@ -526,14 +567,11 @@ pub async fn session(State(app): State<Shared>, headers: HeaderMap) -> Response 
 }
 
 pub async fn sign_out(State(app): State<Shared>, headers: HeaderMap) -> Response {
-	let (Some(board), Some(nyxid)) = (&app.board, app.identity.nyxid()) else { return crate::http::unknown().await };
+	let Some(board) = &app.board else { return crate::http::unknown().await };
 	let outcome = async {
 		board.check_sender(&headers, true)?;
-		if let Some(key) = session_key(&headers)
-			&& let Some((_, tokens)) = load(&app, &key).await?
-		{
-			end(&app, &key).await?;
-			withdraw(board, nyxid, &tokens).await;
+		if let Some(key) = session_key(&headers) {
+			close(&app, &key).await?;
 		}
 		Ok(crate::cx::Reply::empty())
 	};

@@ -2663,6 +2663,16 @@ async fn a_runner_signs_in_at_a_nyxid_with_two_names() -> Outcome {
 	setup.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_settings_may_write_nyxids_address_with_a_slash() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let mut setup = Setup::personal(&nyxid).await?;
+	let written = |slash: &str| format!("issuer = \"{}{slash}\"", nyxid.url);
+	setup.again(|settings| settings.replace(&written(""), &written("/"))).await?;
+	setup.sign_in(&nyxid, "alice").await?;
+	setup.clean().await
+}
+
 /// NyxID gives a new token with each answer, and an old one that comes back too late ends the sign-in.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_renewal_that_is_cut_off_does_not_end_the_sign_in() -> Outcome {
@@ -2716,6 +2726,27 @@ async fn a_runner_whose_sign_in_ends_keeps_its_agent_and_takes_no_work() -> Outc
 	fs::write(setup.file(&item.id, "go"), "")?;
 	setup.ends_in_one_run(&item.id, "Done").await?;
 	setup.reach(&next.id, Status::Completed, 60).await?;
+	setup.clean().await
+}
+
+/// An ID token can come with new tokens. Only if it names another person, it ends the sign-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_never_goes_on_as_another_person() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	nyxid.access_lives(10);
+	nyxid.renews_with(json!({ "iss": "https://unknown.test" }));
+	let setup = Setup::personal(&nyxid).await?;
+	setup.sign_in(&nyxid, "alice").await?;
+	until("it renews the tokens twice", 30, async || Ok((nyxid.renewals() >= 2).then_some(()))).await?;
+	let item = setup.give(0, json!([finish()])).await?;
+	setup.reach(&item.id, Status::Completed, 60).await?;
+
+	nyxid.renews_with(json!({ "sub": "bob" }));
+	setup.says("NyxID gave new tokens of another person. The runner takes no work until you run").await?;
+	until("no sign-in is left", 10, async || {
+		Ok((nyxid.refresh_tokens().is_empty() && setup.signed_in().is_err()).then_some(()))
+	})
+	.await?;
 	setup.clean().await
 }
 

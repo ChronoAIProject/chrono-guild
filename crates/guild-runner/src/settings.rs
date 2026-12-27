@@ -76,9 +76,10 @@ impl TryFrom<Written> for Nyxid {
 		if names.is_empty() {
 			return Err("`issuer` needs the address of NyxID");
 		}
-		let issuer = names.remove(0);
-		let aliases = names.iter().map(|name| name.trim_end_matches('/').to_owned()).collect();
-		Ok(Self { issuer, aliases, client })
+		if names.iter().any(String::is_empty) {
+			return Err("a name in `issuer` must not be empty");
+		}
+		Ok(Self { issuer: names.remove(0), aliases: names, client })
 	}
 }
 

@@ -136,7 +136,7 @@ impl From<Error> for Missing {
 		match error {
 			Error::Misconfigured => Self::Unapproved,
 			Error::Busy => Self::Crowded,
-			Error::Unavailable | Error::Refused(_) => Self::Silent,
+			Error::Unavailable(_) | Error::Store | Error::Refused(_) => Self::Silent,
 		}
 	}
 }

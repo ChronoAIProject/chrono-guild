@@ -2285,8 +2285,8 @@ dependencies = [
 
 [[package]]
 name = "nyxid-client"
-version = "0.1.0"
-source = "git+https://github.com/ChronoAIProject/NyxID?rev=ea28e671f681a2f823ac38ba436ca0783b289bbc#ea28e671f681a2f823ac38ba436ca0783b289bbc"
+version = "0.3.0"
+source = "git+https://github.com/ChronoAIProject/NyxID?rev=528c6e228bfcc765bca5f44fd15c5ff8b97f5f9a#528c6e228bfcc765bca5f44fd15c5ff8b97f5f9a"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",

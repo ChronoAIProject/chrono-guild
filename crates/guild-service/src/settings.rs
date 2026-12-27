@@ -25,7 +25,7 @@ use guild_service::{
 	vault::{self, Vault},
 };
 use guild_valkey::{Rate, Valkey};
-use nyxid_client::{Accepted, Aliases, Client, Service};
+use nyxid_client::{Accepted, Client, Service};
 use zeroize::Zeroizing;
 
 /// Longer than a load balancer usually needs to notice that a replica stops.
@@ -438,7 +438,10 @@ impl BoardSettings {
 			return Err("GUILD_NYXID_PEOPLE_CLIENTS does not name the client in GUILD_BOARD_CLIENT_ID".into());
 		}
 		let folder = self.board_files.ok_or("GUILD_BOARD_FILES is not set")?;
-		let client = Client { id: client_id, secret: some(self.board_client_secret).map(Into::into) };
+		let client = match some(self.board_client_secret) {
+			Some(secret) => Client::confidential(client_id, secret),
+			None => Client::public(client_id),
+		};
 		let settings = board::Settings { origin: url.origin().ascii_serialization(), client };
 		Board::open(settings, &folder).map(Some)
 	}
@@ -517,15 +520,21 @@ impl Serve {
 		if assertion_audience == service_id {
 			return Err("GUILD_NYXID_ASSERTION_AUDIENCE must differ from GUILD_NYXID_SERVICE_ID".into());
 		}
+		let library = nyxid_client::NyxId::builder(url)
+			.issuers(issuers)
+			.audiences(audiences)
+			.product("guild", env!("CARGO_PKG_VERSION"))
+			.build()
+			.map_err(|error| error.to_string())?;
+		let mut accepted = Accepted::clients(clients);
+		accepted.service_accounts = service_accounts;
 		let nyxid = nyxid::Settings {
-			nyxid: nyxid_client::Settings { url, issuer: issuers.remove(0), audience: audiences.remove(0) },
-			aliases: Aliases { issuers, audiences },
 			service: Service { id: service_id, audience: assertion_audience },
 			client: Client::confidential(
 				filled("GUILD_NYXID_CLIENT_ID", self.nyxid_client_id)?,
 				filled("GUILD_NYXID_CLIENT_SECRET", self.nyxid_client_secret)?,
 			),
-			accepted: Accepted { clients, service_accounts },
+			accepted,
 			people_clients,
 			operator_role: some(self.nyxid_operator_role),
 		};
@@ -535,7 +544,7 @@ impl Serve {
 		let valkey = self.shared.valkey()?.ok_or("GUILD_VALKEY_URL is not set")?;
 		let store = Store::mongodb(url, self.shared.mongodb_database.as_deref(), ring).await?;
 		connect(&valkey).await;
-		let identity = Identity::NyxId(NyxId::new(nyxid, Some(valkey.clone()))?.into());
+		let identity = Identity::NyxId(NyxId::new(library, nyxid, Some(valkey.clone())).into());
 		let mut app = App::new(store, identity, keys, PushPolicy::Public);
 		app.identity_secret = some(self.nyxid_event_secret);
 		app.address_position = self.address_position;

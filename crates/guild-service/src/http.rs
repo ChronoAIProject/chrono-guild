@@ -409,7 +409,12 @@ async fn run(
 			session = board::sign_in_by_cookie(app, &mut headers, operation.method != Method::Get).await?;
 			let fresh = operation.method != Method::Get || operation.person || operation.id == "getMe";
 			let workspace = path.get("workspace_id").map_or("", String::as_str);
-			app.identity.verify(&headers, from, fresh, Some(&Counts { app, workspace, operation })).await?
+			let counts = Counts { app, workspace, operation };
+			let caller = app.identity.verify(&headers, from, fresh, Some(&counts)).await?;
+			if let Some(session) = &session {
+				board::check_person(app, session, &caller).await?;
+			}
+			caller
 		}
 	};
 	let place = streams.then(|| Place::take(app, &caller, for_runtime)).transpose()?;
