@@ -440,7 +440,7 @@ events! {
 	AskEscalated(AskChanged) "ask.escalated" "An agent passed the ask on, did not answer in time or is gone, so the ask moved to a person.";
 	GuidanceSent(GuidanceChanged) "guidance.sent" "Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent, except to continue the conversation in `creator_ref`.";
 	GuidanceTaken(GuidanceChanged) "guidance.taken" "The receiver has the message.";
-	CommentCreated(CommentAdded) "comment.created" "A comment was added. It must not start an agent.";
+	CommentCreated(CommentAdded) "comment.created" "A comment was added. It must not start an agent. A session of a participant that is open already may answer it.";
 	ArtifactCreated(ArtifactAdded) "artifact.created" "An artifact reference was added.";
 	LimitReached(LimitUsedUp) "limit.reached" "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages, questions and follow-ups stop only the next one.";
 	TriggerUpdated(TriggerChanged) "trigger.updated" "A trigger was created, changed, enabled, disabled or deleted.";

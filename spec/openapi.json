@@ -17399,8 +17399,7 @@
             ]
           }
         ],
-        "description": "Who takes part in the conversation on a work item without holding it. A department stands for its agents. This list is complete in v1.",
-        "x-complete": true
+        "description": "Who takes part in the conversation on a work item without holding it. A department stands for its agents. This list can grow in v1."
       },
       "ReviewPolicy": {
         "oneOf": [
@@ -22311,7 +22310,7 @@
           },
           {
             "title": "comment.created",
-            "description": "A comment was added. It must not start an agent.",
+            "description": "A comment was added. It must not start an agent. A session of a participant that is open already may answer it.",
             "type": "object",
             "properties": {
               "specversion": {

@@ -89,6 +89,7 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | `reason` in `switched_off` | Show that it is switched off. Offer to switch it on, and show the refusal if one comes |
 | `delivery_state` of a connection | Not `healthy`. Show it |
 | `reason` of an inbox entry | Show the entry with what it names, such as the work item |
+| Kind of participant | Show that something else takes part in the conversation, and offer no way to remove it |
 | Kind of leader | Show that the department has a leader of another kind. Never treat it as a department without one |
 | Type of an expected value | Show its name and description. Pass on what the agent gives |
 | Kind of ask | If it is put to your agent, [pass it on](workers.md#ask-answer-and-review) and do not start the agent. On a page, show that a question is open, and offer no answer |
@@ -105,7 +106,7 @@ Until `1.0.0-draft.7`, the kinds of actor and of leader and the review policies 
 - Leaving out a field of an answer that was always there
 - A narrower type, or a narrower range or size of something that a caller sends
 - A different meaning for an existing value
-- A new way to start an agent. `work_item.offered`, `ask.created` and the events of [a conversation](workers.md#continue-a-conversation) stay the only ones
+- A new way to start an agent. `work_item.offered`, `ask.created` and the events of [a conversation](workers.md#continue-a-conversation) stay the only ones. A comment never starts an agent, and only [a session that is open already](workers.md#comments-and-artifacts) may answer one
 - A weaker delivery, ordering or fencing guarantee
 - Refusing someone what their role or scope allowed, unless a page here announces it. One is what [a `viewer`](security.md#who-manages-a-workspace) and [the scope `workspace_read`](workers.md#connect) read, and one is [who pays for an agent](security.md#who-a-workspace-belongs-to)
 

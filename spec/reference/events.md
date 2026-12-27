@@ -28,7 +28,7 @@
 | `ask.escalated` | An agent passed the ask on, did not answer in time or is gone, so the ask moved to a person. | [ask.escalated.json](../events/ask.escalated.json) |
 | `guidance.sent` | Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent, except to continue the conversation in `creator_ref`. | [guidance.sent.json](../events/guidance.sent.json) |
 | `guidance.taken` | The receiver has the message. | [guidance.taken.json](../events/guidance.taken.json) |
-| `comment.created` | A comment was added. It must not start an agent. | [comment.created.json](../events/comment.created.json) |
+| `comment.created` | A comment was added. It must not start an agent. A session of a participant that is open already may answer it. | [comment.created.json](../events/comment.created.json) |
 | `artifact.created` | An artifact reference was added. | [artifact.created.json](../events/artifact.created.json) |
 | `limit.reached` | A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages, questions and follow-ups stop only the next one. | [limit.reached.json](../events/limit.reached.json) |
 | `trigger.updated` | A trigger was created, changed, enabled, disabled or deleted. | [trigger.updated.json](../events/trigger.updated.json) |

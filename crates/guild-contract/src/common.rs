@@ -248,12 +248,32 @@ pub(crate) fn yes() -> bool {
 }
 
 /// Who takes part in the conversation on a work item without holding it. A department stands for its agents.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, JsonSchema)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
-#[schemars(extend("x-complete" = true))]
 pub enum Participant {
 	Agent(AgentId),
 	Department(DepartmentId),
+	/// Reads a kind that is newer than this build. Guild never sends it.
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// `#[serde(other)]` refuses a kind that comes with an `id`.
+impl<'de> Deserialize<'de> for Participant {
+	fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+		#[derive(Deserialize)]
+		struct Sent {
+			r#type: String,
+			id: Option<Value>,
+		}
+		let sent = Sent::deserialize(from)?;
+		let id = || sent.id.ok_or_else(|| de::Error::missing_field("id"));
+		match sent.r#type.as_str() {
+			"agent" => serde_json::from_value(id()?).map(Self::Agent).map_err(de::Error::custom),
+			"department" => serde_json::from_value(id()?).map(Self::Department).map_err(de::Error::custom),
+			_ => Ok(Self::Unknown),
+		}
+	}
 }
 
 /// Who caused a change.

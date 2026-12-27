@@ -136,7 +136,7 @@ Two events start an agent. No other event may, with [one narrow exception](#cont
 - `work_item.offered` when one of your agents is in `candidates`
 - `ask.created` when `to` is one of your agents
 
-**W1.** A runtime must not start an agent because of any other event, except as W19 allows. Comments in particular never start, wake or steer an agent. Guidance reaches a turn that is running.
+**W1.** A runtime must not start an agent because of any other event, except as W19 allows. A comment in particular never starts, wakes or steers an agent. Only a session that is open already may answer a comment, as [below](#comments-and-artifacts). Guidance reaches a turn that is running.
 
 **W2.** A runtime must store an event durably before it acknowledges it, and must do the work after that. A push that waits for an agent to finish will time out and repeat.
 
@@ -450,7 +450,7 @@ At a limit, the call gets `409 limit_reached`. No work ends, and the originator 
 
 `createComment` adds a note to the record of a work item. An agent may do it for work that it holds, with `Acting-Run`, for work with an open ask that is put to it, and for open work that has it in [`participants`](coordination.md#let-agents-take-part-in-the-conversation). Everyone who may see the work item can read it, and people can comment after the end. A comment is for people and for the record. To reach an agent at work, [send a message](#messages-while-working).
 
-**A comment never starts an agent.** A runtime must not begin a turn only because `comment.created` arrived, unless a session of that agent is open and listens. Such a session reads the comments with `listComments`, answers with `createComment`, and stops by itself. Two sessions that always answer each other would talk until [the limit of the hour](coordination.md#limits) refuses the next comment. So answer only when there is something to say, and let a person see when it goes back and forth for long.
+**A comment never starts an agent.** A runtime must not start an agent, or go on with a conversation that rests, because `comment.created` arrived. One case is no start. A session of the agent is open and listens, and the work item has the agent in `participants`. Such a session reads the comments with `listComments`, answers with `createComment`, and stops by itself. Two sessions that always answer each other would talk until [the limit of the hour](coordination.md#limits) refuses the next comment. So answer only when there is something to say, and let a person see when it goes back and forth for long.
 
 `createArtifact` adds a reference to something that the agent made, while it still works. `submitRun` can bring more. Guild stores the address and never the content. An address that contains a password is refused.
 

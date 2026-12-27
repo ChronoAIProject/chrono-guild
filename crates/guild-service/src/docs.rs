@@ -498,9 +498,10 @@ impl ItemDoc {
 
 	/// Whoever created it or was ever part of it, and what its `participants` name.
 	pub fn parties(&self) -> BTreeSet<&str> {
-		let speakers = self.item.participants.iter().map(|participant| match participant {
-			Participant::Agent(id) => id.as_str(),
-			Participant::Department(id) => id.as_str(),
+		let speakers = self.item.participants.iter().filter_map(|participant| match participant {
+			Participant::Agent(id) => Some(id.as_str()),
+			Participant::Department(id) => Some(id.as_str()),
+			Participant::Unknown => None,
 		});
 		self.involved.iter().map(String::as_str).chain(actor_id(&self.item.created_by)).chain(speakers).collect()
 	}
@@ -509,7 +510,7 @@ impl ItemDoc {
 	pub fn speaking_departments(&self) -> impl Iterator<Item = &DepartmentId> {
 		self.item.participants.iter().filter_map(|participant| match participant {
 			Participant::Department(id) => Some(id),
-			Participant::Agent(_) => None,
+			Participant::Agent(_) | Participant::Unknown => None,
 		})
 	}
 

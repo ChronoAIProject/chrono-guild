@@ -1,7 +1,7 @@
 {
   "type": "object",
   "title": "comment.created",
-  "description": "A comment was added. It must not start an agent.",
+  "description": "A comment was added. It must not start an agent. A session of a participant that is open already may answer it.",
   "properties": {
     "specversion": {
       "const": "1.0"

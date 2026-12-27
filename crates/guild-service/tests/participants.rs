@@ -251,7 +251,9 @@ async fn new_work_can_name_who_takes_part() -> Outcome {
 	}
 	let twice = CreateWorkItem { participants: vec![office.named(3); 2], ..office.task(0) };
 	let many = CreateWorkItem { participants: vec![office.named(3); 21], ..office.task(0) };
-	for wrong in [twice, many] {
+	// A kind that only a later version has.
+	let new = CreateWorkItem { participants: vec![Participant::Unknown], ..office.task(0) };
+	for wrong in [twice, many, new] {
 		let refused = office.person.create_work_item(id, &wrong, &random()).await;
 		assert_eq!(code(refused), Some(ErrorCode::InvalidRequest));
 	}

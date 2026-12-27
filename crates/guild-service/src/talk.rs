@@ -157,6 +157,7 @@ impl Cx<'_> {
 		let id = match wanted {
 			Participant::Department(id) => return self.open_department(id, field).await,
 			Participant::Agent(id) => id,
+			Participant::Unknown => return Err(Fault::field(field, "is neither an agent nor a department")),
 		};
 		if who.party() == Some(Party::Agent(id.clone())) {
 			return Err(forbidden("An agent cannot name itself."));
