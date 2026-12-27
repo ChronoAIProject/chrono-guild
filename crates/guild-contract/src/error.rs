@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::{
 	ask::{Answer, StopReason},
 	common::{Revision, Sequence, Timestamp},
-	work::Hold,
+	work::{Hold, UsedUpLimit},
 };
 
 macro_rules! errors {
@@ -131,6 +131,10 @@ pub struct Conflict {
 	/// When the limit in `limit` has room again. Absent if Guild cannot tell. There can be room again all the same.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub resets_at: Option<Timestamp>,
+	/// The limit in `limit` with its numbers, and whose it is, as in the work item. Present for a limit on a period, a
+	/// day or the spend of a root, if the caller may read it. A runtime without `workspace_read` may not.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub used_up_limit: Option<UsedUpLimit>,
 	/// The answer that was accepted. Absent if the ask was withdrawn.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub answer: Option<Answer>,

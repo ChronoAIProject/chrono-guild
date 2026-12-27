@@ -350,7 +350,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let starts_agent = matches!(to, Party::Agent(_));
 	if starts_agent && let Some(used) = cx.used_up(Some(&doc)).await? {
 		// People heard of it when the limit was reached.
-		return Err(used.refusal("No more agents can start in this period."));
+		return Err(used.refusal("No more agents can start in this period.", &who));
 	}
 	let mut line = None;
 	if matches!(who, Who::Agent(..)) {

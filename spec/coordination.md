@@ -194,6 +194,19 @@ A report is never refused because of a limit. A finished result that goes over a
 - **When a limit changes.** A new limit acts for the next claim. Held work goes on, or queued work is held, within seconds. Nobody gets an event because a limit was lowered below what is already used. A longer `period_seconds` counts only what the old period still held. Work that already waits for a decision keeps waiting for it.
 - **A claim at the limit** gets `409 not_claimable`. `limit` names the limit. `conflict` has the hold, and its `resets_at` says when there is room again, if Guild can tell.
 
+**Which limit holds the work.** A work item with `limit` in `holds` names it in `used_up_limit`. So do `listWorkItems` and `getWorkTree`, and the `conflict` of a refused claim or question has the same object.
+
+| Field | Says |
+| --- | --- |
+| `reason` | Which limit it is. That is `runs_per_period`, `spend_per_period`, `spend_per_root`, `runs_per_day` or `spend_per_day` |
+| `department_id` or `work_item_id` | Whose limit it is. Without both, it is a limit of the workspace, or of the deployment for the two that end in `_per_day` |
+| `limit` and `used` | The numbers. `used` can be above `limit`. For a limit on spend, only owners and admins get `used` |
+| `resets_at` | When there is room again. It is absent for `spend_per_root`, because that spend never gets less. Somebody has to raise the limit |
+
+- **If several limits are used up,** it is the one that lasts longest. After it, no other one of them holds the work.
+- **A runtime without `workspace_read`** gets the hold and not the limit. So does its agent.
+- **For a moment, the hold can be there without the limit.** Then there is room again, and the offer comes within seconds.
+
 **A limit of the deployment.** Whoever runs Guild sets how many runs and how much spend any workspace may have in 24 hours. The limits are named `runs_per_day` and `spend_per_day`, and they act like a limit on a period of the workspace. Two things differ. Nobody in the workspace can raise them, and `continue` does not go past them. `createWorkspace` and `updateWorkspace` refuse a period limit that is higher than this allows, with `invalid_request` and the highest value. For a period of several days, that is as many times the limit of a day.
 
 The deployment also limits how many active workspaces an owner has and how many active private runtimes a person has. One more gets `409 limit_reached` with `workspaces_per_owner` or `runtimes_per_person`. The same is true for making one active again. Someone who gets a workspace because [its owner left](security.md#who-a-workspace-belongs-to) can have more. Archive another first, then send the request with a new key.

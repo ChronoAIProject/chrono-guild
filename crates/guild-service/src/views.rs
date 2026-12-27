@@ -232,6 +232,7 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut partial = false;
 	let looked = docs.len();
 	let seen = cx.visible_among(&who, docs.iter().map(|doc| doc.item.id.clone()).collect()).await?;
+	let mut limits = cx.used_up_limits(&who, &docs).await?;
 	let mut items: Vec<_> = docs.into_iter().map(|doc| doc.item).collect();
 	items.retain(|item| seen.contains(&item.id));
 	let left_out = (looked - items.len()) as u32;
@@ -296,6 +297,7 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		named.extend(agents);
 		TreeItem {
+			used_up_limit: limits.remove(&item.id),
 			id: item.id,
 			key: item.key,
 			revision: item.revision,

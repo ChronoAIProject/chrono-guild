@@ -11459,6 +11459,17 @@
             ],
             "description": "When the limit in `limit` has room again. Absent if Guild cannot tell. There can be room again all the same."
           },
+          "used_up_limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsedUpLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The limit in `limit` with its numbers, and whose it is, as in the work item. Present for a limit on a period, a\nday or the spend of a root, if the caller may read it. A runtime without `workspace_read` may not."
+          },
           "answer": {
             "anyOf": [
               {
@@ -11538,6 +11549,242 @@
         "type": "string",
         "format": "date-time",
         "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
+      },
+      "UsedUpLimit": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/StopReason",
+            "description": "`runs_per_period`, `spend_per_period`, `spend_per_root`, `runs_per_day` or `spend_per_day`. The last two are\nlimits of the deployment, and nobody in the workspace can raise them."
+          },
+          "department_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DepartmentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present for a limit of a department."
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present for a limit of a work item, and names that one. It can be above the work that it holds. Without this\nand `department_id`, it is a limit of the workspace, or of the deployment."
+          },
+          "limit": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Runs, or spend in millionths of the workspace's `spend_unit`.",
+            "maximum": 9007199254740991
+          },
+          "used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "What counts now, in the same unit. Absent for spend unless the caller is an owner or admin of the\nworkspace.",
+            "maximum": 9007199254740991
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When less than the limit is used again. Absent if waiting never makes room, as for `spend_per_root`."
+          }
+        },
+        "required": [
+          "reason",
+          "limit"
+        ],
+        "description": "A limit that is used up, and whose limit it is. The fields that `PeriodLimit` has too mean the same there."
+      },
+      "StopReason": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "depth",
+              "children",
+              "descendants",
+              "handoffs",
+              "revisions",
+              "attempts",
+              "returns",
+              "unclaimed",
+              "runs_per_period",
+              "spend_per_period",
+              "spend_per_root",
+              "blocker_failed"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "messages",
+            "description": "Agents sent as many messages under one root as they may. It stops messages and no work."
+          },
+          {
+            "type": "string",
+            "const": "asks",
+            "description": "Agents asked as many questions under one root as they may. It refuses the next one and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "open_asks",
+            "description": "As many questions are open as may be. These are 20 from agents about one work item, one of each caller to\nthe coordinator, and 20 to the coordinator in a workspace. It refuses the next one until one is answered or\nwithdrawn, and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "follow_ups",
+            "description": "As many root work items follow from one first root as may. It refuses the next one and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "requests_per_workspace",
+            "description": "One caller sent too many requests to one workspace. Like every limit on requests, it refuses this\nrequest for a moment and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "requests_per_caller",
+            "description": "One person or service account sent too many requests over all workspaces."
+          },
+          {
+            "type": "string",
+            "const": "requests_per_deployment",
+            "description": "Everyone together sent more requests than the deployment takes."
+          },
+          {
+            "type": "string",
+            "const": "requests_per_trigger",
+            "description": "One webhook got too many messages."
+          },
+          {
+            "type": "string",
+            "const": "open_streams",
+            "description": "One caller has too many open streams."
+          },
+          {
+            "type": "string",
+            "const": "workspaces_per_owner",
+            "description": "A person or an organization owns as many active workspaces as the deployment allows. Like the next\none, it refuses a new one until another is archived, and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "runtimes_per_person",
+            "description": "A person owns as many active private runtimes as the deployment allows."
+          },
+          {
+            "type": "string",
+            "const": "agents_per_workspace",
+            "description": "The workspace has as many agents as the deployment allows. Archived ones do not count. Like the next\nthree, it refuses one more, also an archived one that comes back, and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "members_per_workspace",
+            "description": "The same for people in the workspace. Whoever left does not count."
+          },
+          {
+            "type": "string",
+            "const": "departments_per_workspace",
+            "description": "The same for departments."
+          },
+          {
+            "type": "string",
+            "const": "projects_per_workspace",
+            "description": "The same for projects."
+          },
+          {
+            "type": "string",
+            "const": "invitations_per_workspace",
+            "description": "The workspace has 50 open invitation links. It refuses the next one until one is used, revoked or over,\nand stops no work."
+          },
+          {
+            "type": "string",
+            "const": "triggers_per_workspace",
+            "description": "The workspace has 200 triggers. It refuses the next one until one is deleted, and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "comments_per_work_item",
+            "description": "The work item has 10,000 comments. It refuses the next one and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "artifacts_per_work_item",
+            "description": "The work item has 1,000 artifacts. It refuses more, also those of a result, and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "blockers_per_work_item",
+            "description": "The work item waits for 50 others. It refuses the next blocker until one is removed."
+          },
+          {
+            "type": "string",
+            "const": "keys_per_agent",
+            "description": "The agent has 10 keys of NyxID. It refuses the next one until one is removed."
+          },
+          {
+            "type": "string",
+            "const": "signing_secrets",
+            "description": "Five secrets of a runtime or webhook still count. It refuses a new one until one has expired."
+          },
+          {
+            "type": "string",
+            "const": "run_log",
+            "description": "The log of the run has 10,000 entries or 10 MB. It refuses more, and the run goes on."
+          },
+          {
+            "type": "string",
+            "const": "runs_per_day",
+            "description": "The workspace started as many runs in 24 hours as the deployment allows any workspace. Nobody in the\nworkspace can raise it."
+          },
+          {
+            "type": "string",
+            "const": "spend_per_day",
+            "description": "The same for reported spend."
+          },
+          {
+            "type": "string",
+            "const": "declined",
+            "description": "The worker declined and nobody else can route the work item."
+          },
+          {
+            "type": "string",
+            "const": "assignee_gone",
+            "description": "The assignee left, was archived or lost its runtime, and nobody else can route the work item."
+          },
+          {
+            "type": "string",
+            "const": "no_reviewer",
+            "description": "Everyone who could review the result also worked on it, or left."
+          }
+        ],
+        "description": "The limit that stopped work or refused a request. Guild puts work that it stopped to a person. This list can grow in v1."
+      },
+      "DepartmentId": {
+        "type": "string",
+        "description": "Identifies a department.",
+        "pattern": "^dep_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "WorkItemId": {
+        "type": "string",
+        "description": "Identifies a work item.",
+        "pattern": "^wrk_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "Answer": {
         "oneOf": [
@@ -11710,11 +11957,6 @@
         "description": "Identifies a person's membership of one workspace.",
         "pattern": "^mem_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
-      "DepartmentId": {
-        "type": "string",
-        "description": "Identifies a department.",
-        "pattern": "^dep_[0-7][0-9a-hjkmnp-tv-z]{25}$"
-      },
       "Choice": {
         "oneOf": [
           {
@@ -11745,168 +11987,6 @@
         "type": "string",
         "pattern": "^[0-9]{19}$",
         "description": "An event's position in its workspace. Nineteen zero-padded digits, so text order equals numeric order."
-      },
-      "StopReason": {
-        "oneOf": [
-          {
-            "type": "string",
-            "enum": [
-              "depth",
-              "children",
-              "descendants",
-              "handoffs",
-              "revisions",
-              "attempts",
-              "returns",
-              "unclaimed",
-              "runs_per_period",
-              "spend_per_period",
-              "spend_per_root",
-              "blocker_failed"
-            ]
-          },
-          {
-            "type": "string",
-            "const": "messages",
-            "description": "Agents sent as many messages under one root as they may. It stops messages and no work."
-          },
-          {
-            "type": "string",
-            "const": "asks",
-            "description": "Agents asked as many questions under one root as they may. It refuses the next one and stops no work."
-          },
-          {
-            "type": "string",
-            "const": "open_asks",
-            "description": "As many questions are open as may be. These are 20 from agents about one work item, one of each caller to\nthe coordinator, and 20 to the coordinator in a workspace. It refuses the next one until one is answered or\nwithdrawn, and stops no work."
-          },
-          {
-            "type": "string",
-            "const": "follow_ups",
-            "description": "As many root work items follow from one first root as may. It refuses the next one and stops no work."
-          },
-          {
-            "type": "string",
-            "const": "requests_per_workspace",
-            "description": "One caller sent too many requests to one workspace. Like every limit on requests, it refuses this\nrequest for a moment and stops no work."
-          },
-          {
-            "type": "string",
-            "const": "requests_per_caller",
-            "description": "One person or service account sent too many requests over all workspaces."
-          },
-          {
-            "type": "string",
-            "const": "requests_per_deployment",
-            "description": "Everyone together sent more requests than the deployment takes."
-          },
-          {
-            "type": "string",
-            "const": "requests_per_trigger",
-            "description": "One webhook got too many messages."
-          },
-          {
-            "type": "string",
-            "const": "open_streams",
-            "description": "One caller has too many open streams."
-          },
-          {
-            "type": "string",
-            "const": "workspaces_per_owner",
-            "description": "A person or an organization owns as many active workspaces as the deployment allows. Like the next\none, it refuses a new one until another is archived, and stops no work."
-          },
-          {
-            "type": "string",
-            "const": "runtimes_per_person",
-            "description": "A person owns as many active private runtimes as the deployment allows."
-          },
-          {
-            "type": "string",
-            "const": "agents_per_workspace",
-            "description": "The workspace has as many agents as the deployment allows. Archived ones do not count. Like the next\nthree, it refuses one more, also an archived one that comes back, and stops no work."
-          },
-          {
-            "type": "string",
-            "const": "members_per_workspace",
-            "description": "The same for people in the workspace. Whoever left does not count."
-          },
-          {
-            "type": "string",
-            "const": "departments_per_workspace",
-            "description": "The same for departments."
-          },
-          {
-            "type": "string",
-            "const": "projects_per_workspace",
-            "description": "The same for projects."
-          },
-          {
-            "type": "string",
-            "const": "invitations_per_workspace",
-            "description": "The workspace has 50 open invitation links. It refuses the next one until one is used, revoked or over,\nand stops no work."
-          },
-          {
-            "type": "string",
-            "const": "triggers_per_workspace",
-            "description": "The workspace has 200 triggers. It refuses the next one until one is deleted, and stops no work."
-          },
-          {
-            "type": "string",
-            "const": "comments_per_work_item",
-            "description": "The work item has 10,000 comments. It refuses the next one and stops no work."
-          },
-          {
-            "type": "string",
-            "const": "artifacts_per_work_item",
-            "description": "The work item has 1,000 artifacts. It refuses more, also those of a result, and stops no work."
-          },
-          {
-            "type": "string",
-            "const": "blockers_per_work_item",
-            "description": "The work item waits for 50 others. It refuses the next blocker until one is removed."
-          },
-          {
-            "type": "string",
-            "const": "keys_per_agent",
-            "description": "The agent has 10 keys of NyxID. It refuses the next one until one is removed."
-          },
-          {
-            "type": "string",
-            "const": "signing_secrets",
-            "description": "Five secrets of a runtime or webhook still count. It refuses a new one until one has expired."
-          },
-          {
-            "type": "string",
-            "const": "run_log",
-            "description": "The log of the run has 10,000 entries or 10 MB. It refuses more, and the run goes on."
-          },
-          {
-            "type": "string",
-            "const": "runs_per_day",
-            "description": "The workspace started as many runs in 24 hours as the deployment allows any workspace. Nobody in the\nworkspace can raise it."
-          },
-          {
-            "type": "string",
-            "const": "spend_per_day",
-            "description": "The same for reported spend."
-          },
-          {
-            "type": "string",
-            "const": "declined",
-            "description": "The worker declined and nobody else can route the work item."
-          },
-          {
-            "type": "string",
-            "const": "assignee_gone",
-            "description": "The assignee left, was archived or lost its runtime, and nobody else can route the work item."
-          },
-          {
-            "type": "string",
-            "const": "no_reviewer",
-            "description": "Everyone who could review the result also worked on it, or left."
-          }
-        ],
-        "description": "The limit that stopped work or refused a request. Guild puts work that it stopped to a person. This list can grow in v1."
       },
       "Me": {
         "type": "object",
@@ -12402,11 +12482,6 @@
           }
         ],
         "description": "This list can grow in v1."
-      },
-      "WorkItemId": {
-        "type": "string",
-        "description": "Identifies a work item.",
-        "pattern": "^wrk_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "AskId": {
         "type": "string",
@@ -16173,6 +16248,17 @@
             },
             "description": "Reasons a queued work item is not on offer. Empty means it can be claimed now."
           },
+          "used_up_limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsedUpLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The limit behind `limit` in `holds`. If several are used up, it is the one that lasts longest. Absent without\nthat hold, for a runtime without `workspace_read`, and when there is room again and the offer is about to come."
+          },
           "claimable_by": {
             "type": "array",
             "items": {
@@ -17007,6 +17093,17 @@
               "$ref": "#/components/schemas/Hold"
             },
             "description": "Reasons a queued work item is not on offer."
+          },
+          "used_up_limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsedUpLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The limit behind `limit` in `holds`, as in the work item."
           },
           "parent_id": {
             "anyOf": [

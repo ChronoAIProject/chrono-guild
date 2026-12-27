@@ -98,6 +98,30 @@ pub enum Hold {
 	Unknown,
 }
 
+/// A limit that is used up, and whose limit it is. The fields that `PeriodLimit` has too mean the same there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsedUpLimit {
+	/// `runs_per_period`, `spend_per_period`, `spend_per_root`, `runs_per_day` or `spend_per_day`. The last two are
+	/// limits of the deployment, and nobody in the workspace can raise them.
+	pub reason: StopReason,
+	/// Present for a limit of a department.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub department_id: Option<DepartmentId>,
+	/// Present for a limit of a work item, and names that one. It can be above the work that it holds. Without this
+	/// and `department_id`, it is a limit of the workspace, or of the deployment.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub work_item_id: Option<WorkItemId>,
+	/// Runs, or spend in millionths of the workspace's `spend_unit`.
+	pub limit: u64,
+	/// What counts now, in the same unit. Absent for spend unless the caller is an owner or admin of the
+	/// workspace.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub used: Option<u64>,
+	/// When less than the limit is used again. Absent if waiting never makes room, as for `spend_per_root`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub resets_at: Option<Timestamp>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkItem {
 	pub id: WorkItemId,
@@ -115,6 +139,10 @@ pub struct WorkItem {
 	pub status: Status,
 	/// Reasons a queued work item is not on offer. Empty means it can be claimed now.
 	pub holds: Vec<Hold>,
+	/// The limit behind `limit` in `holds`. If several are used up, it is the one that lasts longest. Absent without
+	/// that hold, for a runtime without `workspace_read`, and when there is room again and the offer is about to come.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub used_up_limit: Option<UsedUpLimit>,
 	/// Which of the runtime's agents can claim it. The first claim gets it, and only the claim decides. Only in
 	/// `listWorkItems` with `claimable=true`, in a call for the runtime itself.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]

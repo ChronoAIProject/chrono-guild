@@ -173,11 +173,11 @@ Errors are RFC 9457 problem documents. Branch on `code`. The list is in [Errors]
 | `code` | Fields of `conflict` |
 | --- | --- |
 | `invalid_state` | `status`, if a status or state is the reason. `stopped`, if a platform administrator [stopped the workspace](security.md#stop-a-workspace) |
-| `not_claimable` | `status` of the work item, and its `holds`. `resets_at`, if a [limit on a period](coordination.md#limits) holds it and Guild can tell when it has room |
+| `not_claimable` | `status` of the work item, and its `holds`. `resets_at`, if a [limit on a period](coordination.md#limits) holds it and Guild can tell when it has room. `used_up_limit`, which is that limit [with its numbers](coordination.md#limits) |
 | `stale_fence` | `status`, the state of the run, if it is over. Otherwise `detail` says what is wrong |
 | `already_answered` | `status` of the ask, and the `answer` that was accepted. An ask that was withdrawn has no answer |
 | `revision_mismatch` | `revision`, the one to read and change now |
-| `limit_reached` | `resets_at`, if Guild can tell when there is room. The name of the limit is in `limit`, beside `conflict` |
+| `limit_reached` | `resets_at`, if Guild can tell when there is room. `used_up_limit`, if it is a limit on a period or a day. The name of the limit is in `limit`, beside `conflict` |
 | `events_gone` | [`oldest` and `newest`](delivery.md#deleted-events) |
 
 A field that is not there says nothing. Later versions can send more of these fields with more codes.

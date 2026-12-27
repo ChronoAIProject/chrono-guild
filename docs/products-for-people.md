@@ -151,6 +151,7 @@ The [set for people](../spec/reference/people.md) and the [core set](../spec/ref
 
 - **Find your own work.** Put a label such as `example.com/campaign-7` on it and call `listWorkItems` with `label`. A label works on work from schedules and webhooks too. It must match exactly, and it combines with the other filters. With `order=newest`, the work that was created last comes first. `extensions` cannot be searched
 - **Find your own workspace or department.** Give it an [`external_id`](../spec/http.md#find-what-you-made) when you create it. A second one with the same id is refused, so a setup that was cut off can begin again
+- **Say why work does not start.** `holds` names what a queued work item waits for. If it is `limit`, [`used_up_limit`](../spec/coordination.md#limits) says which limit, whose it is, and when there is room again. So a page can say "Your workspace has used its 30 runs. The next one can start at 14:05". The same object is in a list and in the refusal of a claim or a question, so one piece of code can show all of them
 - **Show how much room is left.** `getPeriodUse` says how much of each limit on runs and spend is used, and when there is room again. Only owners and admins see how much was spent
 - **Show what was used.** `getUsage` adds up runs, tokens and spend by department, root or agent, for up to 92 days. Show an absent `spend_micros` as "not visible to you" and never as 0. If `runs_of_unknown_cost` is above 0, say that the cost is incomplete. [Coordination](../spec/coordination.md#what-was-used) says what counts
 
