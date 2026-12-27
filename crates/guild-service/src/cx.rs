@@ -883,7 +883,7 @@ pub struct Pages<D, T> {
 	/// The keys of the document that `next` gave last, and of the one before.
 	last: Option<String>,
 	before: Option<String>,
-	items: Vec<T>,
+	pub items: Vec<T>,
 	next_cursor: Option<String>,
 }
 

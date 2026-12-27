@@ -5,10 +5,10 @@ mod support;
 use futures_util::TryStreamExt;
 use guild_client::{
 	Client,
-	contract::{ask::*, common::*, ids::*, lifecycle::Status, operation::EventOrder, runtime::*, work::*},
+	contract::{ask::*, common::*, ids::*, lifecycle::Status, operation::EventOrder, org::*, runtime::*, work::*},
 };
 use mongodb::bson::{Bson, Document, doc};
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::*;
 
 const ORDERS: [Option<EventOrder>; 2] = [Some(EventOrder::Oldest), Some(EventOrder::Newest)];
@@ -114,6 +114,91 @@ fn party(party: &Party) -> String {
 		Party::Agent(id) => id.to_string(),
 		Party::Member(id) => id.to_string(),
 	}
+}
+
+/// Reads the whole list in one page and then in small ones.
+async fn small_pages<T: std::fmt::Debug + PartialEq>(
+	list: &str,
+	many: usize,
+	read: impl AsyncFn(u32, Option<String>) -> Result<(Vec<T>, Option<String>), guild_client::Error>,
+) -> Outcome {
+	let (whole, more) = read(200, None).await?;
+	assert_eq!((whole.len(), more), (many, None), "{list}");
+	for limit in [1, 2, 4] {
+		let (mut found, mut cursor) = (vec![], None);
+		loop {
+			let (page, more) = read(limit, cursor).await?;
+			assert!(page.len() <= limit as usize, "{list} has {} in a page of {limit}", page.len());
+			found.extend(page);
+			cursor = more;
+			if cursor.is_none() {
+				break;
+			}
+		}
+		assert_eq!(found, whole, "{list} in pages of {limit}");
+	}
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn small_pages_have_all_that_a_large_one_has() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	// This one knows only its own agents, and they stand between those of the other.
+	let other = client(&guild.url, "dev-service-other");
+	let wanted = json!({ "name": "other", "principal": "other", "delivery": { "type": "stream" } });
+	let runtime = person.create_runtime(&serde_json::from_value(wanted)?, &random()).await?.runtime.id;
+	person.put_connection(id, &runtime, &PutConnection::new(vec![Scope::AgentsManage])).await?;
+	let other = other.as_runtime(&runtime);
+	for n in 0..6 {
+		let name = format!("number {n}");
+		let agent = serde_json::from_value(json!({ "name": name, "owner": { "type": "person", "id": "alice" } }))?;
+		office.runtime.put_agent(id, &office.runtime_id, &name, &agent).await?;
+		other.put_agent(id, &runtime, &name, &agent).await?;
+		person.put_member(id, &name.replace(' ', "-"), &PutMember::new(&name, Role::Member)).await?;
+		person.create_project(id, &serde_json::from_value(json!({ "name": name }))?, &random()).await?;
+		let department =
+			json!({ "name": name, "leader": { "type": "agent", "id": office.agents[0].id }, "routing": "leader" });
+		person.create_department(id, &serde_json::from_value(department)?, &random()).await?;
+		let trigger = json!({
+			"name": name, "source": { "type": "webhook" }, "template": { "title": name, "goal": "Read it" },
+		});
+		person.create_trigger(id, &serde_json::from_value(trigger)?, &random()).await?;
+	}
+	let agents = async |who: &Client, may_start_for, limit, cursor| {
+		let query = AgentQuery { limit: Some(limit), cursor, may_start_for, ..Default::default() };
+		who.list_agents(id, &query).await.map(|page| (page.items, page.next_cursor))
+	};
+	small_pages("listAgents", 13, async |limit, cursor| agents(person, None, limit, cursor).await).await?;
+	let to_choose = async |limit, cursor| agents(person, Some(StartFor::New), limit, cursor).await;
+	small_pages("listAgents for new work", 13, to_choose).await?;
+	small_pages("listAgents of a runtime", 6, async |limit, cursor| agents(&other, None, limit, cursor).await).await?;
+	let team = async |limit, cursor| {
+		let team = person.get_team(id, &AgentQuery { limit: Some(limit), cursor, ..Default::default() }).await?;
+		let departments = team.departments.iter().map(|one| one.id.to_string());
+		Ok((departments.chain(team.agents.iter().map(|one| one.id.to_string())).collect(), team.next_cursor))
+	};
+	small_pages("getTeam", 19, team).await?;
+	let departments = async |limit, cursor| {
+		let query = ExternalIdQuery { limit: Some(limit), cursor, ..Default::default() };
+		person.list_departments(id, &query).await.map(|page| (page.items, page.next_cursor))
+	};
+	small_pages("listDepartments", 6, departments).await?;
+	macro_rules! list {
+		($call:ident, $many:expr) => {{
+			let read = async |limit, cursor| {
+				let query = PageQuery { limit: Some(limit), cursor };
+				person.$call(id, &query).await.map(|page| (page.items, page.next_cursor))
+			};
+			small_pages(stringify!($call), $many, read).await?;
+		}};
+	}
+	list!(list_members, 7);
+	list!(list_projects, 6);
+	list!(list_triggers, 6);
+	list!(list_connections, 2);
+	guild.clean().await
 }
 
 /// How many copies there are of what is closed.

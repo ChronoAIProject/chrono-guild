@@ -1383,14 +1383,15 @@ pub async fn list_agents(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let work = cx.work_to_give(&who, &query).await?;
 	let all = Query::default().is("workspace", cx.workspace_id().as_str());
 	let mut pages = Pages::new(all, query.limit, query.cursor)?;
-	let mut agents = vec![];
 	while let Some(doc) = pages.next(cx).await? {
 		let agent = cx.with_new_owner(doc).agent;
 		if who.may_know(&agent) {
-			agents.push(agent);
+			// The page ends as soon as it is full, so this cannot wait until all are read.
+			pages.add(agent);
 		}
 	}
-	cx.agents_shown(&who, agents, work.as_ref()).await?.into_iter().for_each(|agent| pages.add(agent));
+	let agents = std::mem::take(&mut pages.items);
+	pages.items = cx.agents_shown(&who, agents, work.as_ref()).await?;
 	pages.reply(cx)
 }
 
