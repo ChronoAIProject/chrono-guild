@@ -324,7 +324,7 @@ A trigger with the source `github` turns the issues of one repository into work.
 
 **The signature.** Guild checks `X-Hub-Signature-256` over the raw body before it reads anything else. The key is the whole text of `signing_secret.secret`. After `rotateTriggerSecret`, the old secret works until the overlap ends. GitHub signs nothing but the body, so Guild also knows a repeat by the body and not by `X-GitHub-Delivery`. The same body within 7 days returns the first firing. A message about an issue that last changed 7 days ago or earlier is left out, so it can never count twice.
 
-**Which messages count.** `events` names them: `issue_opened`, `issue_reopened` and `issue_labeled`. With `label`, only issues that have this label count, and `issue_labeled` only for this label. Everything else gets `200` with the outcome `left_out` and a `reason`. Guild keeps nothing of it and tells nobody, and it does not count for the limit of messages.
+**Which messages count.** `events` names them: `issue_opened`, `issue_reopened` and `issue_labeled`. With `label`, only issues that have this label count, and `issue_labeled` only for this label. An issue that is closed does not count, whatever happens to it. Everything else gets `200` with the outcome `left_out` and a `reason`. Guild keeps nothing of it and tells nobody, and it does not count for the limit of messages.
 
 **Which issues start.** Anybody can open an issue in a public repository, so a stranger's issue never starts without a yes.
 

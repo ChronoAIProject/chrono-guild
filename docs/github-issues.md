@@ -99,6 +99,8 @@ The agent has no access to GitHub through Guild. Whatever it reads or writes the
 | The issue is closed, and nobody has had its work item yet | The work item is canceled, if it waits in the backlog |
 | The issue is closed, and its work has started | Nothing. Cancel it in Guild if nobody needs it any more |
 | The issue is reopened after its work ended | It gets a new work item |
+| Somebody puts the label on an issue that is closed | Nothing. The answer has the reason `event`. Reopen it, and it counts again |
+| The repository is renamed or moves to another owner | Nothing from then on. Every answer has the reason `repository`, until you [change the trigger](#if-the-repository-gets-another-name) |
 | Its text changes, or the label is taken off | Nothing. An agent that needs the newest text reads the issue again |
 
 ## When a message does not arrive
@@ -115,6 +117,10 @@ GitHub sends each message once. If Guild does not answer, GitHub does not try ag
 - An agent sees only work that it had a part in. So give the look to the agent of the trigger, or to the coordinator. Any other one needs a runtime with the scope `workspace_read`
 
 If the list is empty, Guild has heard nothing of the issue. Let the agent report these issues, and let a person put the label on again. The agent should not create the work itself. Guild would not know it as the work of this issue, and the issue of a stranger would start without a yes.
+
+## If the repository gets another name
+
+GitHub keeps the webhook and sends the new name. Guild compares it with `repository`, so every message ends with `left_out` and the reason `repository`. Send the whole `source` with the new name to `updateTrigger`. The address and the secret stay. Then send the messages of the last 3 days again. An issue that still has open work from before can get a second work item, because its work names the old repository.
 
 ## What Guild answers
 

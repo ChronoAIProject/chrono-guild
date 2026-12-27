@@ -52,6 +52,8 @@ struct Issue {
 	#[serde(default)]
 	author_association: String,
 	#[serde(default)]
+	state: String,
+	#[serde(default)]
 	labels: Vec<Label>,
 	updated_at: Timestamp,
 }
@@ -103,6 +105,10 @@ pub fn read(source: &GithubIssues, event: &str, body: &[u8], now_ms: i64) -> Res
 		return Ok(Err(LeftOut::Event));
 	}
 	let Message { issue, label, sender } = parse(body)?;
+	// Someone can put the label on an issue long after it was closed.
+	if happened.is_some() && issue.state == "closed" {
+		return Ok(Err(LeftOut::Event));
+	}
 	// Guild knows a repeat only for this long.
 	if now_ms - issue.updated_at.0.as_millisecond() >= FIRING_MS {
 		return Ok(Err(LeftOut::TooOld));
@@ -217,7 +223,7 @@ mod tests {
 			"action": action,
 			"issue": {
 				"number": 7, "title": "It is slow", "body": "Since today", "author_association": association,
-				"user": { "id": 1, "login": "ann", "type": "User" },
+				"state": "open", "user": { "id": 1, "login": "ann", "type": "User" },
 				"labels": [{ "name": "bug" }, { "name": "Agent" }],
 				"updated_at": NOW,
 			},
@@ -305,6 +311,12 @@ mod tests {
 			let mut message = good.clone();
 			message["action"] = action.into();
 			assert_eq!(read(&source(), "issues", &message, at(0)), Some(LeftOut::Event), "{action}");
+		}
+		for action in ["opened", "reopened", "labeled"] {
+			let mut closed = message(action, "OWNER", (2, "User"));
+			assert_eq!(read(&source(), "issues", &closed, at(0)), None, "{action}");
+			closed["issue"]["state"] = "closed".into();
+			assert_eq!(read(&source(), "issues", &closed, at(0)), Some(LeftOut::Event), "{action}");
 		}
 		let only_opened = GithubIssues { events: vec![GithubEvent::IssueOpened], label: None, ..source() };
 		assert_eq!(

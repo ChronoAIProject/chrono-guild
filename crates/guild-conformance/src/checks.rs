@@ -2876,6 +2876,7 @@ async fn the_issues_of_a_repository(kit: Arc<Kit>) -> Outcome {
 			"sender": { "id": sender, "login": "someone", "type": "User" },
 			"issue": {
 				"number": number, "title": "It is slow", "body": "Since today", "author_association": association,
+				"state": if action == "closed" { "closed" } else { "open" },
 				"user": { "id": 1, "login": "ann", "type": "User" }, "labels": [{ "name": "agent" }],
 				"updated_at": jiff::Timestamp::now(),
 			},
