@@ -67,6 +67,7 @@ async fn department(office: &Office, leader: usize, member: usize, routing: Rout
 		routing,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	Ok(office.person.create_department(&office.workspace.id, &wanted, &random()).await?)
@@ -320,6 +321,7 @@ async fn the_coordinator_hears_how_whole_goals_go_and_of_every_stop() -> Outcome
 		principal: Some("other".into()),
 		visibility: None,
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let runtime = person.create_runtime(&wanted, &random()).await?.runtime;
 	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
@@ -513,6 +515,7 @@ async fn a_runtime_archives_only_its_own_agents() -> Outcome {
 		principal: Some("other".into()),
 		visibility: None,
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let theirs = person.create_runtime(&wanted, &random()).await?.runtime.id;
 	let not_yet = other.archive_agent(id, &theirs, "w0").await;

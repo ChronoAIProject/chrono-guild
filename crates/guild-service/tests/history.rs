@@ -175,6 +175,7 @@ async fn a_filter_shows_an_agent_nothing_that_it_does_not_see() -> Outcome {
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let department = office.person.create_department(id, &department, &random()).await?;

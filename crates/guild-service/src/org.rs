@@ -193,11 +193,13 @@ impl Cx<'_> {
 		doc.workspace.owner = Owner::Person(to.subject.clone());
 		(doc.owner_since, doc.owner_agreed) = (Some(now), false);
 		doc.same_prefix = false;
+		let had_external_id = doc.workspace.external_id.take().is_some();
 		let prefix = prefix_key(doc);
 		let taken: Vec<WorkspaceDoc> = self.tx.find(Query::default().is("prefix", prefix).limit(1)).await?;
 		self.change_workspace().same_prefix = taken.iter().any(|doc| doc.workspace.id != id);
-		workspace_changed(self, &["owner"]).await?;
-		self.changed_fields.push("owner".into());
+		let fields = if had_external_id { &["owner", "external_id"][..] } else { &["owner"] };
+		workspace_changed(self, fields).await?;
+		self.changed_fields.extend(fields.iter().map(|field| (*field).to_owned()));
 		let mut agents: Vec<AgentDoc> = self.tx.find(Query::default().is("active", id.as_str())).await?;
 		agents.retain(|doc| doc.agent.owner == AgentOwner::Workspace);
 		let ids: Vec<String> = agents.iter().map(|doc| doc.agent.id.to_string()).collect();
@@ -443,8 +445,8 @@ async fn places(
 			Some(member) => cx.here(&workspace.owner, member)?.map(|member| member.role),
 			None => role_here(Some(Role::Member), cx.standing(&workspace.owner, subject)?.and_then(highest)),
 		};
-		let Workspace { id, name, owner, state, .. } = workspace;
-		places.extend(role.map(|role| WorkspacePlace { id, name, owner, state, role, entered }));
+		let Workspace { id, name, owner, state, external_id, .. } = workspace;
+		places.extend(role.map(|role| WorkspacePlace { id, name, owner, state, role, entered, external_id }));
 	}
 	Ok((places, partial))
 }
@@ -506,6 +508,7 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let owner = owner_key(&wanted.owner);
 	cx.room_for_another::<WorkspaceDoc>(&owner, most_workspaces(cx, &wanted.owner), StopReason::WorkspacesPerOwner)
 		.await?;
+	cx.free_external_id::<WorkspaceDoc>(&owner, wanted.external_id.as_deref(), "workspace of this owner").await?;
 	cx.app.limits.check(&wanted.limits)?;
 	let workspace_id: WorkspaceId = cx.id();
 	let mut doc = MemberDoc::new(workspace_id.clone(), cx.id(), subject, Role::Owner, cx.time());
@@ -517,6 +520,7 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		id: workspace_id.clone(),
 		revision: first(),
 		owner: wanted.owner,
+		external_id: wanted.external_id,
 		name: wanted.name,
 		key_prefix: wanted.key_prefix,
 		state: Lifecycle::Active,
@@ -891,19 +895,23 @@ pub async fn leave(cx: &mut Cx<'_>, mut doc: MemberDoc, successor: MemberId) -> 
 }
 
 /// The path of an address for pushes can hold a secret of the receiver.
-fn hide_address(runtime: &mut Runtime) {
+fn hide_details(runtime: &mut Runtime) {
+	runtime.external_id = None;
 	if let Delivery::Push { url, .. } = &mut runtime.delivery {
 		*url = url::Url::parse(url).map_or_else(|_| String::new(), |url| url.origin().ascii_serialization());
 	}
 }
 
 pub async fn list_runtimes(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let query: PageQuery = cx.query()?;
+	let query: ExternalIdQuery = cx.query()?;
 	let subject = &cx.call().caller.subject;
-	let runtimes = Query::default().one_of("for", [subject_key(subject), EVERYONE.to_owned()]);
+	let runtimes = match &query.external_id {
+		Some(id) => Query::default().is("external", external_key(subject, id)),
+		None => Query::default().one_of("for", [subject_key(subject), EVERYONE.to_owned()]),
+	};
 	let keep = |mut doc: RuntimeDoc| {
 		if !doc.belongs_to(subject) {
-			hide_address(&mut doc.runtime);
+			hide_details(&mut doc.runtime);
 		}
 		Some(doc.runtime)
 	};
@@ -918,7 +926,7 @@ pub async fn get_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		if doc.runtime.visibility != RuntimeVisibility::Public && !shares_workspace(cx, &id, subject).await? {
 			return Err(not_found());
 		}
-		hide_address(&mut doc.runtime);
+		hide_details(&mut doc.runtime);
 	}
 	Reply::json(200, &doc.runtime)
 }
@@ -957,10 +965,14 @@ pub async fn create_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if visibility == RuntimeVisibility::Private {
 		let most = cx.app.limits.runtimes_per_person;
 		cx.room_for_another::<RuntimeDoc>(&subject, most, StopReason::RuntimesPerPerson).await?;
+	} else {
+		cx.one_at_a_time::<RuntimeDoc>(&subject).await?;
 	}
+	cx.free_external_id::<RuntimeDoc>(&subject, wanted.external_id.as_deref(), "runtime of yours").await?;
 	let runtime = Runtime {
 		id: cx.id(),
 		revision: first(),
+		external_id: wanted.external_id,
 		name: wanted.name,
 		principal: Some(wanted.principal.unwrap_or_else(|| subject.clone())),
 		owner_subject: Some(subject),

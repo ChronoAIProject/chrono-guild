@@ -112,6 +112,7 @@ async fn nothing_is_sealed_with_a_data_key_that_the_database_lost() -> Outcome {
 		key_prefix: "AFTER".into(),
 		spend_unit: None,
 		limits: WorkspaceLimits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let key = random();

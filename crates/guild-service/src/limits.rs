@@ -97,9 +97,7 @@ impl Limits {
 impl Cx<'_> {
 	/// Refuses one more if this owner has as many as they may.
 	pub async fn room_for_another<D: Doc>(&mut self, owner: &str, most: u32, limit: StopReason) -> Result<(), Fault> {
-		let key = crate::erasure::by(&format!("{}/{owner}", D::NAME));
-		let writes = self.tx.get::<OwnerDoc>(&key).await?.map_or(0, |doc| doc.writes);
-		self.tx.put(&OwnerDoc { key, writes: writes + 1, expires_ms: self.now_ms() + OWNER_MS }).await?;
+		self.one_at_a_time::<D>(owner).await?;
 		if self.tx.count::<D>(Query::default().is("owner", owner)).await? < u64::from(most) {
 			return Ok(());
 		}
@@ -108,6 +106,13 @@ impl Cx<'_> {
 			_ => "active private runtimes that this person may have",
 		};
 		Err(Fault::Refused(at_limit(&format!("These are all {most} {why}. Archive one first."), limit)))
+	}
+
+	/// Of two requests that add something of this kind for the same owner at once, one tries again and sees the other.
+	pub async fn one_at_a_time<D: Doc>(&mut self, owner: &str) -> Result<(), Fault> {
+		let key = crate::erasure::by(&format!("{}/{owner}", D::NAME));
+		let writes = self.tx.get::<OwnerDoc>(&key).await?.map_or(0, |doc| doc.writes);
+		self.tx.put(&OwnerDoc { key, writes: writes + 1, expires_ms: self.now_ms() + OWNER_MS }).await
 	}
 
 	/// Refuses one more if the loaded workspace has as many as it may. Two that come at once cannot both take

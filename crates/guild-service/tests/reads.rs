@@ -7,10 +7,6 @@ use mongodb::bson::{Document, doc};
 use serde_json::Value;
 use support::{nyxid::NyxId, *};
 
-fn first_page() -> PageQuery {
-	PageQuery::default()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn everyone_sees_a_public_runtime_but_not_where_it_listens() -> Outcome {
 	let guild = Guild::start(1).await?;
@@ -21,17 +17,18 @@ async fn everyone_sees_a_public_runtime_but_not_where_it_listens() -> Outcome {
 		principal: Some("svc".into()),
 		visibility: Some(visibility),
 		delivery: Delivery::Push { url: url.into(), max_batch: None },
+		external_id: None,
 	};
 	let public = alice.create_runtime(&wanted(RuntimeVisibility::Public), &random()).await?.runtime;
 	let private = alice.create_runtime(&wanted(RuntimeVisibility::Private), &random()).await?.runtime;
 	for insider in [&alice, &client(&guild.url, "dev-service-svc")] {
-		assert_eq!(insider.list_runtimes(&first_page()).await?.items, [public.clone(), private.clone()]);
+		assert_eq!(insider.list_runtimes(&Default::default()).await?.items, [public.clone(), private.clone()]);
 		assert_eq!(insider.get_runtime(&public.id).await?, public);
 		assert_eq!(insider.get_me().await?.runtimes, [public.id.clone(), private.id.clone()]);
 	}
 	let delivery = Delivery::Push { url: "https://hooks.example.com".into(), max_batch: None };
 	let seen = Runtime { delivery, ..public.clone() };
-	assert_eq!(bob.list_runtimes(&first_page()).await?.items, std::slice::from_ref(&seen));
+	assert_eq!(bob.list_runtimes(&Default::default()).await?.items, std::slice::from_ref(&seen));
 	assert_eq!(bob.get_runtime(&public.id).await?, seen);
 	assert_eq!(bob.get_runtime(&private.id).await.unwrap_err().code(), Some(ErrorCode::NotFound));
 	assert_eq!(bob.get_me().await?.runtimes, []);

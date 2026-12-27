@@ -75,6 +75,7 @@ impl Place {
 			routing: Routing::Open,
 			max_concurrent_runs: None,
 			limits: Limits::default(),
+			external_id: None,
 			extensions: Default::default(),
 		};
 		self.person.create_department(&self.id, &wanted, &random()).await

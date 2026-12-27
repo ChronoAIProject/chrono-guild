@@ -25,6 +25,7 @@ fn wanted(owner: Owner) -> CreateWorkspace {
 		key_prefix: format!("T{}", &random().to_uppercase()[..8]),
 		spend_unit: None,
 		limits: WorkspaceLimits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	}
 }

@@ -32,6 +32,7 @@ fn wanted(owner: Owner) -> CreateWorkspace {
 		key_prefix: format!("T{}", &random().to_uppercase()[..8]),
 		spend_unit: None,
 		limits: WorkspaceLimits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	}
 }
@@ -138,6 +139,7 @@ impl Setup {
 			principal: Some("robot".into()),
 			visibility: Some(RuntimeVisibility::Public),
 			delivery: Delivery::Stream,
+			external_id: None,
 		};
 		let runtime = self.person("root").create_runtime(&runtime, &random()).await?.runtime;
 		let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
@@ -1699,6 +1701,7 @@ async fn pushes_leave_out_the_agent_of_someone_who_left() -> Outcome {
 		principal: Some("robot".into()),
 		visibility: Some(RuntimeVisibility::Public),
 		delivery: Delivery::Push { url: receiver.url.clone(), max_batch: None },
+		external_id: None,
 	};
 	let made = ann.create_runtime(&runtime, &random()).await?;
 	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
@@ -1742,6 +1745,7 @@ async fn a_runtime_from_outside_learns_and_writes_nothing() -> Outcome {
 		principal: None,
 		visibility: Some(RuntimeVisibility::Private),
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let runtime = eve.create_runtime(&runtime, &random()).await?.runtime;
 	let before = audit().await?.items.len();

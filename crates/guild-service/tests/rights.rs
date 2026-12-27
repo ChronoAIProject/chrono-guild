@@ -61,6 +61,7 @@ impl Setup {
 			principal: Some("svc".into()),
 			visibility: Some(RuntimeVisibility::Public),
 			delivery: Delivery::Stream,
+			external_id: None,
 		};
 		let runtime_id = alice.create_runtime(&wanted, &random()).await?.runtime.id;
 		let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
@@ -935,6 +936,7 @@ async fn a_runtime_reads_the_directory_if_it_works_or_follows_the_workspace() ->
 		principal: Some("narrow".into()),
 		visibility: None,
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let runtime = alice.create_runtime(&wanted, &random()).await?.runtime.id;
 	let narrow = client(&setup.guild.url, "dev-service-narrow").as_runtime(&runtime);
@@ -945,7 +947,7 @@ async fn a_runtime_reads_the_directory_if_it_works_or_follows_the_workspace() ->
 	let (all, all_agents) = (PageQuery::default(), AgentQuery::default());
 	let refused = [
 		code(narrow.list_members(id, &all).await),
-		code(narrow.list_departments(id, &all).await),
+		code(narrow.list_departments(id, &Default::default()).await),
 		code(narrow.get_department(id, &team).await),
 		code(narrow.list_projects(id, &all).await),
 		code(narrow.get_project(id, &project).await),
@@ -960,7 +962,7 @@ async fn a_runtime_reads_the_directory_if_it_works_or_follows_the_workspace() ->
 	for scope in [Scope::WorkPerform, Scope::WorkspaceRead] {
 		connect(&[scope]).await?;
 		assert_eq!(narrow.list_members(id, &all).await?.items.len(), 2, "{scope:?}");
-		assert_eq!(narrow.list_departments(id, &all).await?.items.len(), 1, "{scope:?}");
+		assert_eq!(narrow.list_departments(id, &Default::default()).await?.items.len(), 1, "{scope:?}");
 		assert_eq!(narrow.get_department(id, &team).await?.id, team);
 		assert_eq!(narrow.list_projects(id, &all).await?.items.len(), 1, "{scope:?}");
 		assert_eq!(narrow.get_project(id, &project).await?.id, project);

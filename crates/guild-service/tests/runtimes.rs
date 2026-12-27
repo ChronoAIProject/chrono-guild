@@ -38,6 +38,7 @@ async fn another(office: &Office, principal: &str, scopes: &PutConnection) -> Ou
 		principal: Some(principal.into()),
 		visibility: None,
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let runtime = office.person.create_runtime(&wanted, &random()).await?.runtime;
 	office.person.put_connection(&office.workspace.id, &runtime.id, scopes).await?;
@@ -148,7 +149,13 @@ async fn an_agent_moves_only_where_it_may() -> Outcome {
 		let refused = alice.move_agent(id, agent, &to(&weak, "a"), &random()).await;
 		assert_eq!(code(refused), Some(ErrorCode::InvalidState), "it has only {scope:?}");
 	}
-	let wanted = CreateRuntime { name: "Far".into(), principal: None, visibility: None, delivery: Delivery::Stream };
+	let wanted = CreateRuntime {
+		name: "Far".into(),
+		principal: None,
+		visibility: None,
+		delivery: Delivery::Stream,
+		external_id: None,
+	};
 	let far = alice.create_runtime(&wanted, &random()).await?.runtime;
 	assert_eq!(code(alice.move_agent(id, agent, &to(&far, "a"), &random()).await), Some(ErrorCode::InvalidRequest));
 	// Bob's private runtime would act with the name of Alice's agent.
@@ -461,6 +468,7 @@ async fn the_owner_finds_out_where_a_runtime_is_still_connected() -> Outcome {
 		spend_unit: None,
 		limits: Default::default(),
 		organization_access: None,
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let second = alice.create_workspace(&second, &random()).await?;
@@ -502,6 +510,7 @@ async fn the_owner_finds_out_where_a_runtime_is_still_connected() -> Outcome {
 		principal: Some("svc".into()),
 		visibility: Some(RuntimeVisibility::Public),
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let public = root.create_runtime(&public, &random()).await?.runtime;
 	alice.put_connection(id, &public.id, &all_scopes()).await?;
@@ -519,7 +528,13 @@ async fn only_an_operator_makes_a_runtime_public() -> Outcome {
 	let mut guild = Guild::serve(&nyxid).await?;
 	guild.add().await?;
 	let ann = client(&guild.url, &nyxid.person("ann"));
-	let wanted = CreateRuntime { name: "Own".into(), principal: None, visibility: None, delivery: Delivery::Stream };
+	let wanted = CreateRuntime {
+		name: "Own".into(),
+		principal: None,
+		visibility: None,
+		delivery: Delivery::Stream,
+		external_id: None,
+	};
 	let own = ann.create_runtime(&wanted, &random()).await?.runtime;
 	let public = UpdateRuntime { visibility: Some(RuntimeVisibility::Public), ..Default::default() };
 	let refused = ann.update_runtime(&own.id, own.revision, &public, &random()).await;
@@ -596,6 +611,7 @@ async fn a_runtime_finds_the_work_of_all_its_agents_in_one_list() -> Outcome {
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let team = person.create_department(id, &team, &random()).await?.id;

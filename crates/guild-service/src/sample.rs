@@ -35,6 +35,7 @@ pub async fn create(url: &str, push_to: Option<String>) -> Result<(String, Compa
 		key_prefix: "DEMO".into(),
 		spend_unit: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let workspace = person.create_workspace(&workspace, "sample-workspace").await?;
@@ -43,6 +44,7 @@ pub async fn create(url: &str, push_to: Option<String>) -> Result<(String, Compa
 		principal: Some("sample".into()),
 		visibility: None,
 		delivery: push_to.map_or(Delivery::Stream, |url| Delivery::Push { url, max_batch: None }),
+		external_id: None,
 	};
 	let made = person.create_runtime(&wanted, "sample-runtime").await?;
 	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate];

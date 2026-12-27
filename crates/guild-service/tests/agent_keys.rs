@@ -33,6 +33,7 @@ fn new_workspace() -> CreateWorkspace {
 		key_prefix: format!("T{}", &random().to_uppercase()[..8]),
 		spend_unit: None,
 		limits: WorkspaceLimits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	}
 }
@@ -67,6 +68,7 @@ impl Setup {
 			principal: Some("robot".into()),
 			visibility: None,
 			delivery: Delivery::Stream,
+			external_id: None,
 		};
 		let runtime = alice.create_runtime(&wanted, &random()).await?.runtime;
 		let scopes = vec![Scope::AgentsManage, Scope::WorkPerform];
@@ -554,6 +556,7 @@ async fn the_agent_keys_of_a_person_share_their_streams() -> Outcome {
 		principal: Some("robot".into()),
 		visibility: Some(RuntimeVisibility::Public),
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let runtime = setup.alice.create_runtime(&wanted, &random()).await?.runtime;
 	let scopes = vec![Scope::AgentsManage, Scope::WorkPerform];

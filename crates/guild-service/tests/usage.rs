@@ -110,6 +110,7 @@ async fn place(guild: &Guild) -> Outcome<Place> {
 		routing: Routing::Leader,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let department = office.person.create_department(&id, &department, &random()).await?.id;

@@ -667,7 +667,13 @@ async fn guild_says_what_the_settings_leave_out() -> Outcome {
 
 	// Nobody can know which of several is meant, and the names help to choose.
 	let delivery = Delivery::Stream;
-	let wanted = CreateRuntime { name: "Second".into(), principal: Some("svc".into()), visibility: None, delivery };
+	let wanted = CreateRuntime {
+		name: "Second".into(),
+		principal: Some("svc".into()),
+		visibility: None,
+		delivery,
+		external_id: None,
+	};
 	let made = person.create_runtime(&wanted, &random()).await?.runtime;
 	let second = made.id;
 	let (fine, said) = setup.check(|settings| settings).await?;
@@ -689,6 +695,7 @@ async fn guild_says_what_the_settings_leave_out() -> Outcome {
 		key_prefix: format!("T{}", &random().to_uppercase()[..8]),
 		spend_unit: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let other = person.create_workspace(&other, &random()).await?.id;
@@ -706,7 +713,8 @@ async fn guild_says_what_the_settings_leave_out() -> Outcome {
 	let mut laptops = vec![];
 	for places in [vec![&workspace], vec![&workspace, &other]] {
 		let delivery = Delivery::Stream;
-		let wanted = CreateRuntime { name: "Laptop".into(), principal: None, visibility: None, delivery };
+		let wanted =
+			CreateRuntime { name: "Laptop".into(), principal: None, visibility: None, delivery, external_id: None };
 		let laptop = person.create_runtime(&wanted, &random()).await?.runtime.id;
 		for place in places {
 			person.put_connection(place, &laptop, &PutConnection::new(vec![Scope::AgentsManage])).await?;

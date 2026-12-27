@@ -161,6 +161,7 @@ async fn what_a_result_starts_waits_for_the_end_of_the_stop() -> Outcome {
 		routing: Routing::Leader,
 		max_concurrent_runs: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let department = office.person.create_department(id, &department, &random()).await?;

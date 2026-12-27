@@ -70,6 +70,10 @@ pub struct Workspace {
 	pub id: WorkspaceId,
 	pub revision: Revision,
 	pub owner: Owner,
+	/// The lasting id that a product gave it. Unique among the workspaces of the owner, archived ones too. It never
+	/// changes, and it goes if the workspace gets another owner.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub external_id: Option<String>,
 	pub name: String,
 	/// Starts every work item key, for example `OPS` in `OPS-42`. Never changes.
 	pub key_prefix: String,
@@ -135,6 +139,10 @@ pub struct CreateWorkspace {
 	/// Only for an organization. The default is `members`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub organization_access: Option<OrganizationAccess>,
+	/// Your own lasting id for it. `getMyWorkspaces` shows it, and a second one with the same id is refused.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 200))]
+	pub external_id: Option<String>,
 	#[serde(default)]
 	pub extensions: Extensions,
 }
@@ -326,6 +334,9 @@ pub enum Routing {
 pub struct Department {
 	pub id: DepartmentId,
 	pub revision: Revision,
+	/// The lasting id that a product gave it. Unique in the workspace, among archived ones too. It never changes.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub external_id: Option<String>,
 	pub name: String,
 	pub description: String,
 	/// Guidance given to every worker in the department.
@@ -369,6 +380,10 @@ pub struct CreateDepartment {
 	pub max_concurrent_runs: Option<u32>,
 	#[serde(default)]
 	pub limits: Limits,
+	/// Your own lasting id for it. `listDepartments` finds it by this, and a second one with the same id is refused.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 200))]
+	pub external_id: Option<String>,
 	#[serde(default)]
 	pub extensions: Extensions,
 }
@@ -504,6 +519,9 @@ pub struct WorkspacePlace {
 	pub role: Role,
 	/// False if they were never there. Any request to the workspace enters it.
 	pub entered: bool,
+	/// See `external_id` of a workspace.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub external_id: Option<String>,
 }
 
 /// Asks for a person who is not the caller. Guild believes no role in it and checks each organization.

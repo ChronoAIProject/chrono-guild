@@ -36,6 +36,7 @@ async fn led_by(office: &Office, leader: &Party, routing: Routing) -> Outcome<De
 		routing,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	Ok(office.person.create_department(&office.workspace.id, &wanted, &random()).await?)
@@ -370,7 +371,7 @@ async fn a_department_that_a_person_led_goes_on_without_a_leader() -> Outcome {
 	let research = guild.led_by_person(&office, &research, &bob).await?;
 	assert_eq!(research.leader, None);
 	assert!(research.members.contains(&bob), "{:?}", research.members);
-	assert_eq!(alice.list_departments(id, &PageQuery::default()).await?.items, std::slice::from_ref(&research));
+	assert_eq!(alice.list_departments(id, &Default::default()).await?.items, std::slice::from_ref(&research));
 
 	// The escalation contact chooses who works, and reviews.
 	let item = create(&office, |task| {

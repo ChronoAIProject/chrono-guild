@@ -496,6 +496,7 @@ async fn an_erased_person_is_signed_out_when_they_are_active_nowhere_else() -> O
 		organization_access: None,
 		spend_unit: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let own = alices.create_workspace(&new("alice"), &random()).await?.id;

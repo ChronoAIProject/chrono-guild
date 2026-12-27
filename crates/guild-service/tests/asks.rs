@@ -321,6 +321,7 @@ async fn only_the_holder_asks_and_withdraws() -> Outcome {
 		principal: Some("svc".into()),
 		visibility: Some(RuntimeVisibility::Public),
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let theirs = client(&guild.url, "dev-person-bob").create_runtime(&theirs, &random()).await?.runtime.id;
 	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);

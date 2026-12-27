@@ -344,6 +344,7 @@ async fn departments_and_work_items_have_limits_of_their_own() -> Outcome {
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: most(Some(2), None),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let research = alice.create_department(id, &wanted, &random()).await?;
@@ -466,6 +467,7 @@ async fn nobody_in_a_workspace_gets_past_the_day_of_the_deployment() -> Outcome 
 		key_prefix: "MORE".into(),
 		spend_unit: None,
 		limits: WorkspaceLimits { ceilings: most(Some(5), None), period_seconds: None },
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let refused = client(&guild.url, "dev-person-ann").create_workspace(&promising, &random()).await;
@@ -522,6 +524,7 @@ async fn a_read_shows_what_a_claim_looks_at() -> Outcome {
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: most(Some(1), None),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let department = office.person.create_department(id, &department, &random()).await?.id;

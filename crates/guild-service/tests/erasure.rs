@@ -294,7 +294,7 @@ async fn answer(office: &Office, bob: &Client) -> Outcome {
 	// Bob's agent does, as the coordinator.
 	let service = office.runtime.with(Credential::Bearer("dev-service-bobs".into()));
 	let (principal, delivery) = (Some("bobs".into()), Delivery::Stream);
-	let runtime = CreateRuntime { name: "Bob's".into(), principal, visibility: None, delivery };
+	let runtime = CreateRuntime { name: "Bob's".into(), principal, visibility: None, delivery, external_id: None };
 	let runtime = bob.create_runtime(&runtime, &random()).await?.runtime.id;
 	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
 	bob.put_connection(id, &runtime, &scopes).await?;
@@ -721,6 +721,7 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 		principal: Some("svc".into()),
 		visibility: Some(RuntimeVisibility::Public),
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let product = root.create_runtime(&product, &random()).await?.runtime.id;
 	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
@@ -909,6 +910,7 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 		key_prefix: "DD".into(),
 		spend_unit: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let hers = dora.create_workspace(&hers, &random()).await?;
@@ -1098,6 +1100,7 @@ async fn a_restored_workspace_gives_no_number_a_second_time() -> Outcome {
 		principal: Some("ears".into()),
 		visibility: None,
 		delivery: Delivery::Stream,
+		external_id: None,
 	};
 	let ears = alice.create_runtime(&wanted, &random()).await?.runtime.id;
 	alice.put_connection(id, &ears, &PutConnection::new(vec![Scope::WorkspaceRead])).await?;
@@ -1236,6 +1239,7 @@ async fn open_to_all() -> Outcome<(nyxid::NyxId, Guild, WorkspaceId)> {
 		key_prefix: "NORTH".into(),
 		spend_unit: None,
 		limits: Default::default(),
+		external_id: None,
 		extensions: Default::default(),
 	};
 	let ann = client(&guild.url, &nyxid.person("ann"));
@@ -1310,7 +1314,13 @@ async fn a_list_comes_to_its_end_although_someone_is_back() -> Outcome {
 async fn someone_in_no_workspace_can_be_erased() -> Outcome {
 	let guild = Guild::start(1).await?;
 	let (root, them) = (person(&guild, "root"), person(&guild, THEIRS));
-	let runtime = CreateRuntime { name: "Own".into(), principal: None, visibility: None, delivery: Delivery::Stream };
+	let runtime = CreateRuntime {
+		name: "Own".into(),
+		principal: None,
+		visibility: None,
+		delivery: Delivery::Stream,
+		external_id: None,
+	};
 	let runtime = them.create_runtime(&runtime, &random()).await?.runtime;
 	assert!(
 		root.find_person_records(&FindPersonRecords { subject: THEIRS.into(), limit: None, cursor: None })

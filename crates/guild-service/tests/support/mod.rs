@@ -1068,10 +1068,17 @@ impl Office {
 			key_prefix: format!("T{}", &random().to_uppercase()[..8]),
 			spend_unit: None,
 			limits,
+			external_id: None,
 			extensions: Default::default(),
 		};
 		let workspace = person.create_workspace(&wanted, &random()).await?;
-		let wanted = CreateRuntime { name: "Test".into(), principal: Some("svc".into()), visibility: None, delivery };
+		let wanted = CreateRuntime {
+			name: "Test".into(),
+			principal: Some("svc".into()),
+			visibility: None,
+			delivery,
+			external_id: None,
+		};
 		let made = person.create_runtime(&wanted, &random()).await?;
 		let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
 		person.put_connection(&workspace.id, &made.runtime.id, &scopes).await?;
