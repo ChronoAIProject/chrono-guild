@@ -1,12 +1,12 @@
 # Status
 
-Last changed on 28 December 2026. Nothing is called done here unless it has run.
+Last changed on 27 December 2026. Nothing is called done here unless it has run.
 
 | Part | State |
 | --- | --- |
 | [Specification](../spec/README.md) | Draft `1.0.0-draft.9` of 26 December 2026, with 115 operations and 29 kinds of event. The final version gets its contents |
 | [Kit](kit.md): Rust client, mock server, conformance checks | The mock serves every operation. The checks call every operation of the contract. All pass against the mock, and against two replicas on MongoDB |
-| Service | Serves every operation on MongoDB and Valkey. It runs [in production](#in-production) for first testers since 28 December 2026, and in a test installation. NyxID uses both. The [image](deployment.md) is built and started in CI |
+| Service | Serves every operation on MongoDB and Valkey. It runs [in production](#in-production) for first testers since 27 December 2026, and in a test installation. NyxID uses both. The [image](deployment.md) is built and started in CI |
 | [Web board](../spec/board.md) | Built, in English and Simplified Chinese |
 | [Runner](runner.md) for Codex and Claude Code | Built, for Linux and macOS |
 | [Two example products](examples.md) | Built. One stands for NyxID and one for CMA |
@@ -49,7 +49,7 @@ A second test runs the real programs, Claude Code 2.1.358 and Codex CLI 0.180.0,
 
 ## In production
 
-Guild runs there for first testers since 28 December 2026. The version there is draft.9. The [changelog](../CHANGELOG.md) says what came after it. This was checked in production.
+Guild runs there for first testers since 27 December 2026. The version there is draft.9. The [changelog](../CHANGELOG.md) says what came after it. This was checked in production.
 
 - **People.** A person signed in on the web board and saw their workspaces. A call without a token was refused, and so was an ordinary person who asked for the audit list of the operator.
 - **NyxID's own agents.** From a chat, NyxBot set up a workspace and gave a goal to a new specialist, and the result came back into the chat. In a second work item, an agent did the work, another person approved it, and it was completed. NyxID accepted every pushed event.
