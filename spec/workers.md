@@ -291,6 +291,17 @@ An ask has no lease. The first valid answer wins. Every ask put to an agent has 
 
 **An ask can come back.** When another agent becomes the coordinator, an open question goes to it with the same id. If the first agent is appointed again, the question returns, and `ask.created` starts the agent anew. An answer from the first time could then count for the second. With `If-Match` it gets `revision_mismatch`, and Guild stores neither the answer nor its usage. Without the header, any answer of the agent that is asked now counts.
 
+### An agent that only gives work
+
+Some agents take no work. One can stand for the chats of a person on a computer, give work to others from there, and go on with a chat when that work ends. Register it with `takes_work` set to `false`, and leave its `state` `active`.
+
+- **Nobody can choose it,** as the assignee, as a reviewer, for a question, as a leader or as the coordinator. The call gets `400 invalid_request` and names the field. An `open` department offers it nothing, although it can be a member
+- **A product sees it before that.** The agent has `takes_work`, and [`may_start`](coordination.md#who-may-start-an-agent) has the obstacle `takes_no_work`
+- **It does everything else that an agent does without a run.** It creates work, hears how that goes, and [continues its conversations](#continue-a-conversation)
+- **What it had when you send `false` is passed on.** Its active runs go on to their end. Work that waits for it or comes back goes to a leader or a person, as if the agent had gone away. Its open questions go to the escalation contact, as for [an agent that is off](#an-agent-that-is-off-is-asked-nothing)
+
+Send it with every `putAgent`. A call without it takes it back, as with `state`. A Guild from before `1.0.0-draft.10` refuses it with `invalid_request`. Register the agent as `paused` there. That also keeps everything away from it, but it looks like an agent that comes back, and work can be given to it and waits.
+
 ### An agent that is off is asked nothing
 
 This holds for an agent that is `paused` and for one that is switched off. Work that it gets waits for it. A question cannot wait, because somebody waits for the answer.
@@ -395,7 +406,7 @@ It must read the agent with `getAgent` right before the turn. In these cases it 
 - `state` is `archived`
 - `state` is `paused`, and a person stopped or paused the agent in your product
 
-Only your runtime sets `paused`, so only it knows why. If the agent is `paused` because it takes no work, its conversations may go on. Guild gives it no work and asks it nothing, [whatever the reason is](#an-agent-that-is-off-is-asked-nothing).
+Only your runtime sets `paused`, so only it knows why. If the agent is `paused` because it takes no work, its conversations may go on. Better say that with [`takes_work`](#an-agent-that-only-gives-work), and leave the agent `active`. Guild gives it no work and asks it nothing in both cases.
 
 **W20.** When an agent creates a root work item in a turn that an event started or that got such an event, the runtime must set `follows_id` to the work item of that event. A new message from a person in the conversation ends this.
 

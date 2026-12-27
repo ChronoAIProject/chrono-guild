@@ -70,7 +70,8 @@ async fn share(State(product): Here, headers: HeaderMap, Json(wanted): Json<Shar
 	let member = me.memberships.iter().find(|membership| membership.workspace_id == wanted.workspace_id);
 	let member = member.ok_or(Refused(StatusCode::NOT_FOUND, "You are not in this workspace.".into()))?;
 	let guild = product.guild.as_runtime(&product.runtime);
-	let register = async |name: &str, capabilities: &[&str]| {
+	// The assistant stands for the conversations. It gives work, and the writer takes some.
+	let register = async |name: &str, takes_work: bool, capabilities: &[&str]| {
 		let agent = PutAgent {
 			name: name.into(),
 			description: String::new(),
@@ -78,6 +79,7 @@ async fn share(State(product): Here, headers: HeaderMap, Json(wanted): Json<Shar
 			owner: NewAgentOwner::Person(me.subject.clone()),
 			access: Some(AgentAccess::Owner),
 			state: Some(AgentState::Active),
+			takes_work: Some(takes_work),
 			max_concurrent_runs: Some(2),
 			capabilities: capabilities.iter().map(|word| (*word).into()).collect(),
 			supports: vec![],
@@ -88,8 +90,8 @@ async fn share(State(product): Here, headers: HeaderMap, Json(wanted): Json<Shar
 		let external_id = format!("{}-{}", name.to_lowercase(), me.subject);
 		guild.put_agent(&wanted.workspace_id, &product.runtime, &external_id, &agent).await
 	};
-	let assistant = register("Assistant", &[]).await?.id;
-	let writer = register("Writer", &["writing"]).await?.id;
+	let assistant = register("Assistant", false, &[]).await?.id;
+	let writer = register("Writer", true, &["writing"]).await?.id;
 	let shared = Shared { workspace: wanted.workspace_id, member: member.member_id.clone(), assistant, writer };
 	let mut people = product.own.people.lock().await;
 	people.insert(me.subject, shared.clone());

@@ -101,6 +101,7 @@ async fn place(guild: &Guild) -> Outcome<Place> {
 		owner: NewAgentOwner::Person("bob".into()),
 		access: Some(AgentAccess::Workspace),
 		state: None,
+		takes_work: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec![],
 		supports: vec![],

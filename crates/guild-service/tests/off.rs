@@ -1,4 +1,4 @@
-//! Nothing starts an agent that is paused or switched off. What it had begun may end.
+//! Nothing starts an agent that is paused or switched off, or that only gives work. What it had begun may end.
 
 mod support;
 
@@ -17,9 +17,10 @@ use support::*;
 enum Off {
 	Paused,
 	Switched,
+	GivesOnly,
 }
 
-const BOTH: [Off; 2] = [Off::Paused, Off::Switched];
+const ALL: [Off; 3] = [Off::Paused, Off::Switched, Off::GivesOnly];
 
 /// An office whose escalation contact is Bob, so that a question of Alice can go to somebody else.
 struct Place {
@@ -49,6 +50,7 @@ impl Place {
 			owner: NewAgentOwner::Person("alice".into()),
 			access: Some(agent.access),
 			state: None,
+			takes_work: None,
 			max_concurrent_runs: Some(agent.max_concurrent_runs),
 			capabilities: vec![],
 			supports: vec![],
@@ -75,6 +77,10 @@ impl Place {
 			Off::Paused => {
 				let state = Some(if on { AgentState::Active } else { AgentState::Paused });
 				self.register(n, &PutAgent { state, access: Some(now.access), ..self.as_registered(n) }).await?;
+			}
+			Off::GivesOnly => {
+				let (takes_work, access) = (Some(on), Some(now.access));
+				self.register(n, &PutAgent { takes_work, access, ..self.as_registered(n) }).await?;
 			}
 		}
 		Ok(())
@@ -198,7 +204,15 @@ fn code<T>(outcome: Result<T, Error>) -> Option<ErrorCode> {
 #[track_caller]
 fn refused_as_off(outcome: Result<Ask, Error>, how: Off) {
 	let Err(Error::Refused(refusal)) = outcome else { panic!("{how:?}: {outcome:?}") };
-	let word = if matches!(how, Off::Paused) { "paused" } else { "switched off" };
+	let word = match how {
+		Off::Paused => "paused",
+		Off::Switched => "switched off",
+		Off::GivesOnly => {
+			assert_eq!(refusal.problem.code, ErrorCode::InvalidRequest);
+			assert_eq!(refusal.problem.errors[0].field, "/to/id");
+			return assert_eq!(refusal.problem.errors[0].message, "is an agent that only gives work and takes none");
+		}
+	};
 	assert_eq!(refusal.problem.code, ErrorCode::InvalidState);
 	assert_eq!(refusal.problem.conflict.clone().and_then(|c| c.status).as_deref(), Some("paused"));
 	assert_eq!(
@@ -210,7 +224,7 @@ fn refused_as_off(outcome: Result<Ask, Error>, how: Off) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_to_an_agent_that_is_off_is_refused() -> Outcome {
 	let guild = Guild::start(2).await?;
-	for how in BOTH {
+	for how in ALL {
 		let place = Place::new(&guild).await?;
 		let (id, alice) = (&place.office.workspace.id, &place.office.person);
 		let (item, asker) = place.asker().await?;
@@ -220,6 +234,9 @@ async fn a_question_to_an_agent_that_is_off_is_refused() -> Outcome {
 		assert_eq!(place.open_asks(&item).await?, []);
 		place.ask(&asker, &item, 2).await?;
 
+		if matches!(how, Off::GivesOnly) {
+			continue;
+		}
 		let waits = place.office.assign(1).await?;
 		assert_eq!((waits.status, &waits.holds[..]), (Status::Queued, &[Hold::Capacity][..]));
 		place.turn(1, how, true).await?;
@@ -232,7 +249,7 @@ async fn a_question_to_an_agent_that_is_off_is_refused() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_open_question_goes_to_a_person_at_once() -> Outcome {
 	let guild = Guild::start(2).await?;
-	for how in BOTH {
+	for how in ALL {
 		let place = Place::new(&guild).await?;
 		let (id, alice, helper) = (&place.office.workspace.id, &place.office.person, place.office.worker(1));
 		let (item, asker) = place.asker().await?;
@@ -281,15 +298,17 @@ async fn an_open_question_goes_to_a_person_at_once() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_review_goes_to_a_person_while_the_reviewer_is_off() -> Outcome {
 	let guild = Guild::start(2).await?;
-	for how in BOTH {
+	for how in ALL {
 		let place = Place::new(&guild).await?;
 		let id = &place.office.workspace.id;
 		let named = || ReviewPolicy::Reviewer { reviewer: place.agent(1) };
 		let led = place.led().await?;
 		place.turn(1, how, false).await?;
-		let by_name = place.handed_in(named(), None).await?;
-		let by_leader = place.handed_in(ReviewPolicy::Leader, Some(&led)).await?;
-		for item in [by_name, by_leader] {
+		let mut handed_in = vec![place.handed_in(ReviewPolicy::Leader, Some(&led)).await?];
+		if !matches!(how, Off::GivesOnly) {
+			handed_in.push(place.handed_in(named(), None).await?);
+		}
+		for item in handed_in {
 			let ask = place.open_asks(&item).await?.remove(0);
 			assert_eq!((&ask.to, &ask.escalated_from), (&place.contact, &Some(place.agent(1))), "{how:?}");
 			place.bob.answer_ask(id, &ask.id, &verdict(), &random()).await?;
@@ -306,7 +325,7 @@ async fn a_new_review_goes_to_a_person_while_the_reviewer_is_off() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_open_review_goes_to_a_person_at_once() -> Outcome {
 	let guild = Guild::start(2).await?;
-	for how in BOTH {
+	for how in ALL {
 		let place = Place::new(&guild).await?;
 		let item = place.handed_in(ReviewPolicy::Reviewer { reviewer: place.agent(1) }, None).await?;
 		let open = place.open_asks(&item).await?.remove(0);
@@ -321,7 +340,7 @@ async fn an_open_review_goes_to_a_person_at_once() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_that_had_begun_still_counts() -> Outcome {
 	let guild = Guild::start(2).await?;
-	for how in BOTH {
+	for how in ALL {
 		let place = Place::new(&guild).await?;
 		let (id, alice, helper) = (&place.office.workspace.id, &place.office.person, place.office.worker(1));
 		let (item, asker) = place.asker().await?;
@@ -398,7 +417,7 @@ async fn an_answer_that_had_begun_still_counts() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_that_had_begun_needs_the_same_rights() -> Outcome {
 	let guild = Guild::start(2).await?;
-	for (how, case) in BOTH.into_iter().flat_map(|how| {
+	for (how, case) in ALL.into_iter().flat_map(|how| {
 		["nothing", "archived", "access", "coordinator", "choice", "reviewer", "leader"].map(|case| (how, case))
 	}) {
 		let place = Place::new(&guild).await?;
@@ -444,7 +463,8 @@ async fn an_answer_that_had_begun_needs_the_same_rights() -> Outcome {
 			"access" => {
 				let state = matches!(how, Off::Paused).then_some(AgentState::Paused);
 				let access = Some(AgentAccess::Owner);
-				place.register(1, &PutAgent { state, access, ..place.as_registered(1) }).await?;
+				let takes_work = matches!(how, Off::GivesOnly).then_some(false);
+				place.register(1, &PutAgent { state, takes_work, access, ..place.as_registered(1) }).await?;
 			}
 			"coordinator" | "choice" => place.appoint(None).await?,
 			"reviewer" => {
@@ -496,7 +516,7 @@ async fn an_ask_that_a_stop_held_back_goes_to_a_person() -> Outcome {
 		root.resume_workspace(id).await?;
 		// A replica tells everyone now, and the switch comes before that or after it.
 		tokio::time::sleep(Duration::from_millis(if round < 4 { 0 } else { 1500 })).await;
-		place.turn(1, BOTH[round % 2], false).await?;
+		place.turn(1, ALL[round % 3], false).await?;
 		let told = until("somebody hears of it", 30, async || {
 			Ok(Some(place.told(&ask).await?).filter(|told| !told.is_empty()))
 		});
@@ -552,7 +572,7 @@ async fn a_question_and_the_switch_at_the_same_moment() -> Outcome {
 	let there = client(guild.replicas[1].url.as_str(), "dev-person-alice");
 	let (mut asked_first, mut off_first) = (0, 0);
 	for round in 0..30 {
-		let how = BOTH[round % 2];
+		let how = ALL[round % 3];
 		let after = async |most| tokio::time::sleep(Duration::from_millis(pick(most) as u64)).await;
 		let ask = async {
 			after(12).await;
@@ -592,7 +612,7 @@ async fn one_of_two_answers_counts() -> Outcome {
 	let there = client(guild.replicas[1].url.as_str(), "dev-person-bob");
 	for round in 0..20 {
 		let ask = place.ask(&asker, &item, 1).await?;
-		place.turn(1, BOTH[round % 2], false).await?;
+		place.turn(1, ALL[round % 3], false).await?;
 		let helper = place.office.worker(1);
 		let (red, green, first, second) = (text("Red"), text("Green"), random(), random());
 		let (late, theirs) = tokio::join!(
@@ -604,7 +624,7 @@ async fn one_of_two_answers_counts() -> Outcome {
 		assert_eq!(won?, now);
 		assert_eq!(code(lost), Some(ErrorCode::AlreadyAnswered));
 		assert_eq!(place.told(&ask).await?.iter().filter(|told| told.0 == "answered").count(), 1);
-		place.turn(1, BOTH[round % 2], true).await?;
+		place.turn(1, ALL[round % 3], true).await?;
 	}
 	guild.clean().await
 }

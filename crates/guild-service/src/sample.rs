@@ -56,6 +56,7 @@ pub async fn create(url: &str, push_to: Option<String>) -> Result<(String, Compa
 		owner: NewAgentOwner::Person("sample".into()),
 		access: None,
 		state: None,
+		takes_work: None,
 		max_concurrent_runs: None,
 		capabilities: vec![],
 		supports: vec![],

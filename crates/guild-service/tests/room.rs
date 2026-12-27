@@ -50,6 +50,7 @@ impl Place {
 			owner: NewAgentOwner::Person("alice".into()),
 			access: None,
 			state: Some(state),
+			takes_work: None,
 			max_concurrent_runs: None,
 			capabilities: vec![],
 			supports: vec![],

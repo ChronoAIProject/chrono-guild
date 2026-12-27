@@ -68,6 +68,9 @@ pub struct TeamAgent {
 	pub state: AgentState,
 	/// Set by the agent's owner or a workspace admin. False stops new offers.
 	pub enabled: bool,
+	/// False if it only gives work, so nobody can choose it.
+	#[serde(default = "yes")]
+	pub takes_work: bool,
 	/// Whether its runtime is connected to the workspace. This is a permission, and does not mean that the
 	/// runtime is running. `last_seen_at` and the obstacle `offline` tell about that.
 	pub connected: bool,

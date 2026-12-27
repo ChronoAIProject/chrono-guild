@@ -108,6 +108,7 @@ checks! {
 	hand_offs
 	a_result_has_the_values_that_work_requires
 	who_returns_text_only_gets_no_such_work
+	who_only_gives_work_cannot_be_chosen
 	inbox_and_audit
 	who_stops_watching_hears_no_more
 	reviews
@@ -1913,6 +1914,43 @@ async fn who_returns_text_only_gets_no_such_work(kit: Arc<Kit>) -> Outcome {
 	hire(&office, "second", false).await?;
 	let back = person.get_work_item(id, item.id.as_str()).await?;
 	ensure!(back.assignee.is_none(), "it still waits for {:?}", back.assignee);
+	Ok(())
+}
+
+async fn who_only_gives_work_cannot_be_chosen(kit: Arc<Kit>) -> Outcome {
+	let (office, _) = creating_office(&kit).await?;
+	let (id, person, desk) = (&office.workspace.id, office.person(), &office.desk);
+	let register = async |takes_work| {
+		let wanted = PutAgent { takes_work, ..agent_named("giver", &kit.person.0) };
+		desk.client.put_agent(id, &desk.runtime.id, "giver", &wanted).await
+	};
+	let giver = register(Some(false)).await?;
+	ensure!(!giver.takes_work, "the agent is {giver:?}");
+	let to_giver = CreateWorkItem { assignee: Some(Assignee::Agent(giver.id.clone())), ..office.task() };
+	refused("work for it", person.create_work_item(id, &to_giver, &key()).await, E::InvalidRequest)?;
+	let query = AgentQuery { may_start_for: Some(StartFor::New), ..Default::default() };
+	let may = person.get_agent(id, &giver.id, &query).await?.may_start.context("`may_start` is missing")?;
+	ensure!(!may.allowed && may.obstacles == [StartObstacle::TakesNoWork], "it says {may:?}");
+
+	// It gives work and learns how that ends.
+	let as_giver = desk.client.as_agent(&giver.id);
+	let item = as_giver.create_work_item(id, &office.task(), &key()).await?;
+	ensure!(item.created_by == Actor::Agent(giver.id.clone()), "it was created by {:?}", item.created_by);
+	let question = CreateAsk {
+		to: Party::Agent(giver.id.clone()),
+		text: "Which one?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+	};
+	refused("a question to it", person.create_ask(id, &item.id, &question, &key()).await, E::InvalidRequest)?;
+	let worker = office.worker();
+	let held = Held::from(&worker.claim_work_item(id, &item.id, &claim(), &key()).await?);
+	worker.submit_run(&held, &submit("Done"), &key()).await?;
+	let status = as_giver.get_work_item(id, item.id.as_str()).await?.status;
+	ensure!(status == Status::Completed, "for the one who gave it, the work is {status:?}");
+
+	ensure!(register(None).await?.takes_work, "it does not take work again");
+	office.assign(&to_giver).await?;
 	Ok(())
 }
 

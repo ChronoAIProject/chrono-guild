@@ -49,7 +49,7 @@ impl Cx<'_> {
 	/// Whether the agent can do something now, by what Guild stores. A claim also settles other work with this, and
 	/// must not ask NyxID for it.
 	pub async fn is_on(&mut self, agent: &Agent) -> Result<bool, Fault> {
-		let on = agent.enabled && agent.state == AgentState::Active;
+		let on = agent.enabled && agent.state == AgentState::Active && agent.takes_work;
 		Ok(on && self.has_runtime(agent).await? && self.idle(&[agent]).await?.is_empty())
 	}
 

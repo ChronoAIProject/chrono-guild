@@ -211,6 +211,7 @@ impl Cx<'_> {
 				supports: agent.supports,
 				state: agent.state,
 				enabled: agent.enabled,
+				takes_work: agent.takes_work,
 				active_runs: agent.active_runs,
 				max_concurrent_runs: agent.max_concurrent_runs,
 				may_start: None,

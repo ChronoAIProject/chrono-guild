@@ -80,6 +80,7 @@ async fn share(
 		owner: NewAgentOwner::Person(owner.clone()),
 		access: Some(AgentAccess::Owner),
 		state: Some(AgentState::Active),
+		takes_work: None,
 		max_concurrent_runs: Some(1),
 		capabilities: vec!["software".into()],
 		supports: vec![],

@@ -347,7 +347,7 @@
         {
           "type": "string",
           "const": "agent_stopped",
-          "description": "Someone paused or stopped the agent, or switched it off. Guild says it too when it passes an ask on for that\nreason."
+          "description": "Someone paused or stopped the agent, or switched it off. Guild says it too when it passes an ask on for that\nreason, or because the agent takes no work any more."
         },
         {
           "type": "string",

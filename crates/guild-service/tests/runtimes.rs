@@ -61,6 +61,7 @@ fn put(name: &str) -> PutAgent {
 		owner: NewAgentOwner::Person("alice".into()),
 		access: None,
 		state: None,
+		takes_work: None,
 		max_concurrent_runs: Some(2),
 		capabilities: vec![],
 		supports: vec![],

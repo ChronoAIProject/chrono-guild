@@ -1098,6 +1098,7 @@ impl Office {
 				owner: NewAgentOwner::Person("alice".into()),
 				access: None,
 				state: None,
+				takes_work: None,
 				max_concurrent_runs: Some(at_once),
 				capabilities: vec![],
 				supports: vec![],

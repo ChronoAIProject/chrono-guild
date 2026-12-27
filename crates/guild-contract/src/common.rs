@@ -242,6 +242,11 @@ pub enum Assignee {
 	Department(DepartmentId),
 }
 
+/// The value of a field that older versions do not send.
+pub(crate) fn yes() -> bool {
+	true
+}
+
 /// Who caused a change.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, JsonSchema)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]

@@ -199,6 +199,10 @@ impl Reply {
 	}
 }
 
+pub fn takes_no_work(field: &str) -> Fault {
+	Fault::field(field, "is an agent that only gives work and takes none")
+}
+
 pub fn owner_may_not(field: &str) -> Fault {
 	Fault::field(field, "is an agent whose owner may not work here")
 }
@@ -732,8 +736,12 @@ impl<'a> Cx<'a> {
 		if self.asks { Err(Fault::Wish(checks)) } else { Ok(true) }
 	}
 
-	/// Whoever gives work to an agent, or asks it, hears at once that its owner may not work here.
+	/// Whoever gives work to an agent, or asks it, hears at once that it takes none, or that its owner may not work
+	/// here.
 	pub async fn can_be_chosen(&mut self, agent: &Agent, field: &str) -> Result<(), Fault> {
+		if !agent.takes_work {
+			return Err(takes_no_work(field));
+		}
 		match &agent.owner {
 			AgentOwner::Member(owner) if !self.able(owner).await? => Err(owner_may_not(field)),
 			_ => Ok(()),

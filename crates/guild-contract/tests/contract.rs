@@ -521,6 +521,7 @@ fn a_model_that_nobody_named_is_not_sent() {
 		owner: NewAgentOwner::Workspace,
 		access: None,
 		state: None,
+		takes_work: None,
 		max_concurrent_runs: None,
 		capabilities: vec![],
 		supports: vec![],

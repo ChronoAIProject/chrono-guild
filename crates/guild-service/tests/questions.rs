@@ -29,6 +29,7 @@ async fn share(office: &Office, n: usize, access: AgentAccess) -> Outcome {
 		owner: NewAgentOwner::Person("alice".into()),
 		access: Some(access),
 		state: None,
+		takes_work: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec![],
 		supports: vec![],

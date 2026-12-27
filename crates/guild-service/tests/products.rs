@@ -349,7 +349,7 @@ async fn an_assistant_that_a_person_switched_off_continues_no_conversation() -> 
 	setup.guild.clean().await
 }
 
-/// Rule W19. Its runtime says that it takes no work, and nobody stopped it.
+/// Rule W19. Its runtime says `paused` where the program says `takes_work`, and nobody stopped it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_assistant_that_takes_no_work_goes_on_with_its_conversations() -> Outcome {
 	let setup = Setup::new(Hears::Push, Hears::Push).await?;
@@ -363,6 +363,7 @@ async fn an_assistant_that_takes_no_work_goes_on_with_its_conversations() -> Out
 		owner: NewAgentOwner::Person("alice".into()),
 		access: None,
 		state: Some(AgentState::Paused),
+		takes_work: None,
 		max_concurrent_runs: None,
 		capabilities: vec![],
 		supports: vec![],
@@ -370,6 +371,7 @@ async fn an_assistant_that_takes_no_work_goes_on_with_its_conversations() -> Out
 		resources: vec![],
 		extensions: Default::default(),
 	};
+	assert!(!assistant.takes_work);
 	let paused = runtime.put_agent(&setup.workspace, &assistant.runtime_id, &assistant.external_id, &paused).await?;
 	assert_eq!((paused.id, paused.state), (assistant.id, AgentState::Paused));
 	assert_eq!(setup.who_says_the_end(&approval).await?, "assistant");

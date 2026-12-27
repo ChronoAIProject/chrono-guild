@@ -1502,6 +1502,7 @@ async fn a_look_for_what_waits_asks_little_and_finds_everything() -> Outcome {
 		owner: NewAgentOwner::Person("alice".into()),
 		access: None,
 		state: None,
+		takes_work: None,
 		max_concurrent_runs: None,
 		capabilities: vec![],
 		supports: vec![],

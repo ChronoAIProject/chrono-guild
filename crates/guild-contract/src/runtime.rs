@@ -332,6 +332,10 @@ pub struct Agent {
 	/// Who switched it off, and why. Absent while `enabled` is true, and if an older version of Guild did it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub switched_off: Option<SwitchedOff>,
+	/// Set by the runtime. False if the agent only gives work. Nobody can choose it then, and it gets no work, no
+	/// question and no review. It is not off, so it does everything else that an agent can do without a run.
+	#[serde(default = "yes")]
+	pub takes_work: bool,
 	pub max_concurrent_runs: u32,
 	pub active_runs: u32,
 	/// Words a leader can route by, for example `rust` or `legal-review`.
@@ -471,6 +475,8 @@ pub enum StartObstacle {
 	/// The work requires a value, and the agent has no `expected_values` in `supports`. A new part of the work has a
 	/// list of its own, so this says nothing about a part.
 	Values,
+	/// Its `takes_work` is false. It only gives work.
+	TakesNoWork,
 	/// Its owner may not work here now, because their role is `viewer` or because they left. In a workspace of an
 	/// organization, Guild also refuses an agent for the owner's role in NyxID. Today this does not say so.
 	Owner,
@@ -521,6 +527,12 @@ pub struct PutAgent {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(extend("default" = "active"))]
 	pub state: Option<AgentState>,
+	/// Send false for an agent that only gives work, for example one that stands for a person's chats. Then nobody can
+	/// choose it, and it can still create work, comment and continue its conversations. What it has already is
+	/// passed on, and an active run goes on. Without this field it takes work.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(extend("default" = true))]
+	pub takes_work: Option<bool>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 1, max = 100), extend("default" = 1))]
 	pub max_concurrent_runs: Option<u32>,

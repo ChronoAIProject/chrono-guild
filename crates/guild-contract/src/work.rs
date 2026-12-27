@@ -277,10 +277,6 @@ pub struct CreateWorkItem {
 	pub extensions: Extensions,
 }
 
-fn yes() -> bool {
-	true
-}
-
 /// Absent leaves a field alone. Null clears it where the schema allows null.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]

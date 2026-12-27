@@ -116,6 +116,7 @@ async fn set_state(office: &Office, n: usize, state: AgentState) -> Outcome {
 		owner: NewAgentOwner::Person("alice".into()),
 		access: Some(agent.access),
 		state: Some(state),
+		takes_work: None,
 		max_concurrent_runs: Some(agent.max_concurrent_runs),
 		capabilities: vec![],
 		supports: vec![],

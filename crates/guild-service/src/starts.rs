@@ -142,6 +142,7 @@ impl Cx<'_> {
 				(work.reviewers.contains(agent.id.as_str()), StartObstacle::Reviewer),
 				(idle.contains(&agent.id), StartObstacle::Owner),
 				(work.requires_values && !agent.returns_values(), StartObstacle::Values),
+				(!agent.takes_work, StartObstacle::TakesNoWork),
 				(!archived && (agent.state != AgentState::Active || !agent.enabled), StartObstacle::Paused),
 				(!may_work, StartObstacle::Disconnected),
 				(offline.contains(&agent.id), StartObstacle::Offline),

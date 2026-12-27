@@ -92,6 +92,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 		owner: NewAgentOwner::Person("alice".into()),
 		access: None,
 		state: None,
+		takes_work: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec![],
 		supports: vec![],

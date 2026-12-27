@@ -241,6 +241,7 @@ impl Agent {
 			owner: self.owner.clone().map_or_else(|| usual_owner.clone(), NewAgentOwner::Person),
 			access: self.offered_by,
 			state: None,
+			takes_work: None,
 			max_concurrent_runs: Some(self.at_once),
 			capabilities: vec![],
 			supports: vec![EXPECTED_VALUES.into()],

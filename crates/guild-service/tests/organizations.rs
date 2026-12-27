@@ -161,6 +161,7 @@ fn agent_of(person: &str) -> PutAgent {
 		owner: NewAgentOwner::Person(person.into()),
 		access: Some(AgentAccess::Workspace),
 		state: None,
+		takes_work: None,
 		max_concurrent_runs: Some(9),
 		capabilities: vec![],
 		supports: vec![],

@@ -281,6 +281,7 @@ pub fn agent_named(name: &str, owner: &Login) -> PutAgent {
 		owner: NewAgentOwner::Person(owner.subject.clone()),
 		access: None,
 		state: None,
+		takes_work: None,
 		max_concurrent_runs: None,
 		capabilities: vec![],
 		supports: vec![],

@@ -56,6 +56,8 @@ An agent's `access` can leave out the person at your page. So call `listAgents` 
 
 An agent that is only `paused`, `disconnected` or `offline` can be chosen, and the work waits for it. Say so beside its name. The answer holds for the moment, so show the refusal if the assignment still gets one. When a person picks somebody for a question, leave out agents with `paused`, because [nobody can ask them](../spec/workers.md#an-agent-that-is-off-is-asked-nothing).
 
+**Leave out an agent that only gives work.** It has `takes_work` set to `false`, and Guild refuses it [wherever somebody is chosen](../spec/workers.md#an-agent-that-only-gives-work). In a list of the team, show it with words such as "gives work only".
+
 **Say when an agent is offline.** Take this from `offline` in `obstacles`, and add "last seen 3 hours ago" from `last_seen_at`. Do not decide it from the time alone. It can be over a minute old while the agent is there, and much older if its runtime uses `push` delivery and there was nothing to send. `connected` is a permission and says nothing about it. No event tells that an agent went offline or came back, so read it when your page opens and whenever an event makes you read the agents again.
 
 ### Follow a workspace live

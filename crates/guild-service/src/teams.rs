@@ -9,7 +9,7 @@ use guild_contract::{
 
 use crate::{
 	app::fits,
-	cx::{Cx, Reply, Who, owner_may_not},
+	cx::{Cx, Reply, Who, owner_may_not, takes_no_work},
 	docs::*,
 	fault::{Fault, not_found, refuse},
 	org::{forbidden, next},
@@ -18,6 +18,7 @@ use crate::{
 };
 
 const DEFAULT_CONCURRENT_RUNS: u32 = 10;
+const LEADER: &str = "/leader/id";
 
 /// Whoever gives work or an ask, as far as the `access` of an agent looks at them.
 pub enum Giver {
@@ -226,7 +227,8 @@ impl Cx<'_> {
 			let idle = self.idle(&found.iter().collect::<Vec<_>>()).await?;
 			let mut agents = vec![];
 			for agent in found {
-				let on = agent.enabled && agent.state == AgentState::Active && !idle.contains(&agent.id);
+				let on = agent.enabled && agent.state == AgentState::Active && agent.takes_work;
+				let on = on && !idle.contains(&agent.id);
 				let works = on && self.has_runtime(&agent).await?;
 				agents.push(TeamAgent { agent, works });
 			}
@@ -319,7 +321,11 @@ impl Cx<'_> {
 				Party::Member(id) if works(people.get(id))? => {}
 				Party::Member(_) => return Err(missing()),
 				Party::Agent(id) => {
-					if let AgentOwner::Member(owner) = &agents.get(id).ok_or_else(missing)?.owner
+					let agent = agents.get(id).ok_or_else(missing)?;
+					if field == LEADER && !agent.takes_work {
+						return Err(takes_no_work(field));
+					}
+					if let AgentOwner::Member(owner) = &agent.owner
 						&& !works(owners.get(owner))?
 					{
 						return Err(owner_may_not(field));
@@ -342,7 +348,7 @@ impl Cx<'_> {
 		if let Some(id) = leader.and_then(Leader::agent) {
 			let party = Party::Agent(id.clone());
 			if old.is_none_or(|old| old.leader.as_ref() != leader) {
-				new.push((party.clone(), "/leader/id".to_owned()));
+				new.push((party.clone(), LEADER.to_owned()));
 			}
 			seen.insert(id.to_string());
 			crew.push(party);

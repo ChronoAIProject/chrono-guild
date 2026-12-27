@@ -13776,6 +13776,11 @@
             "type": "boolean",
             "description": "Set by the agent's owner or a workspace admin. False stops new offers."
           },
+          "takes_work": {
+            "type": "boolean",
+            "description": "False if it only gives work, so nobody can choose it.",
+            "default": true
+          },
           "connected": {
             "type": "boolean",
             "description": "Whether its runtime is connected to the workspace. This is a permission, and does not mean that the\nruntime is running. `last_seen_at` and the obstacle `offline` tell about that."
@@ -13993,6 +13998,11 @@
             "type": "string",
             "const": "values",
             "description": "The work requires a value, and the agent has no `expected_values` in `supports`. A new part of the work has a\nlist of its own, so this says nothing about a part."
+          },
+          {
+            "type": "string",
+            "const": "takes_no_work",
+            "description": "Its `takes_work` is false. It only gives work."
           },
           {
             "type": "string",
@@ -15893,6 +15903,11 @@
             ],
             "description": "Who switched it off, and why. Absent while `enabled` is true, and if an older version of Guild did it."
           },
+          "takes_work": {
+            "type": "boolean",
+            "description": "Set by the runtime. False if the agent only gives work. Nobody can choose it then, and it gets no work, no\nquestion and no review. It is not off, so it does everything else that an agent can do without a run.",
+            "default": true
+          },
           "max_concurrent_runs": {
             "type": "integer",
             "format": "uint32",
@@ -16178,6 +16193,14 @@
               }
             ],
             "default": "active"
+          },
+          "takes_work": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Send false for an agent that only gives work, for example one that stands for a person's chats. Then nobody can\nchoose it, and it can still create work, comment and continue its conversations. What it has already is\npassed on, and an active run goes on. Without this field it takes work.",
+            "default": true
           },
           "max_concurrent_runs": {
             "type": [
@@ -17470,7 +17493,7 @@
           {
             "type": "string",
             "const": "agent_stopped",
-            "description": "Someone paused or stopped the agent, or switched it off. Guild says it too when it passes an ask on for that\nreason."
+            "description": "Someone paused or stopped the agent, or switched it off. Guild says it too when it passes an ask on for that\nreason, or because the agent takes no work any more."
           },
           {
             "type": "string",
@@ -18350,7 +18373,7 @@
                 "type": "null"
               }
             ],
-            "description": "Why an agent passed it on, or `agent_stopped` if Guild did because the agent was paused or switched off. That\nagent is in `escalated_from`, or in `to` if nobody else could answer and the ask was canceled. Absent when the\nask moved or ended for another reason."
+            "description": "Why an agent passed it on, or `agent_stopped` if Guild did because the agent was paused or switched off, or takes\nno work any more. That agent is in `escalated_from`, or in `to` if nobody else could answer and the ask was canceled. Absent when the\nask moved or ended for another reason."
           },
           "pass_note": {
             "type": [

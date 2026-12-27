@@ -1294,6 +1294,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		state,
 		enabled: old.as_ref().is_none_or(|d| d.agent.enabled),
 		switched_off: old.as_ref().and_then(|d| d.agent.switched_off.clone()),
+		takes_work: wanted.takes_work.unwrap_or(true),
 		max_concurrent_runs: wanted.max_concurrent_runs.unwrap_or(1),
 		active_runs: old.as_ref().map_or(0, |d| d.agent.active_runs),
 		capabilities: wanted.capabilities,
@@ -1340,7 +1341,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			let archived_at = old.archived_at.filter(|_| state == AgentState::Archived);
 			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone(), archived_at, also_off }).await?;
 			cx.agent_changed(&agent, differences(&old.agent, &agent)).await?;
-			if !agent.enabled || agent.state == AgentState::Paused {
+			if !agent.enabled || agent.state == AgentState::Paused || !agent.takes_work {
 				cx.pass_on_asks_of(&agent).await?;
 			}
 			let new_owner = agent.owner != old.agent.owner;

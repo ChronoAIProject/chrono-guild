@@ -511,11 +511,19 @@ impl Cx<'_> {
 			_ => false,
 		};
 		// Its runtime said so after it got the work. A run that had begun went on.
-		if let Some(assignee) = &doc.item.assignee
-			&& self.lacks_values(assignee, &doc.item.expected_values).await?
-		{
-			let why = "The agent returns text only, and this work requires a value.";
-			return self.take_away(vec![doc.clone()], why).await;
+		if let Some(assignee) = &doc.item.assignee {
+			let why = match assignee {
+				Assignee::Agent(id) if !self.agent(id).await?.agent.takes_work => {
+					Some("The agent only gives work now and takes none.")
+				}
+				_ if self.lacks_values(assignee, &doc.item.expected_values).await? => {
+					Some("The agent returns text only, and this work requires a value.")
+				}
+				_ => None,
+			};
+			if let Some(why) = why {
+				return self.take_away(vec![doc.clone()], why).await;
+			}
 		}
 		if doc.assignee_gone || closed {
 			doc.assignee_gone = false;
