@@ -55,7 +55,9 @@ macro_rules! checks {
 	};
 }
 
+// They start in this order. The first one waits for more than a minute, and the others run beside it.
 checks! {
+	a_person_is_erased_from_a_workspace
 	sign_in
 	workspaces_and_members
 	who_leaves_and_returns_is_the_same
@@ -125,7 +127,6 @@ checks! {
 	the_log_of_a_run
 	a_schedule_and_a_webhook
 	a_stopped_workspace_stands_still
-	a_person_is_erased_from_a_workspace
 	an_administrator_clears_a_sign_in
 	nyxid_events
 }

@@ -143,7 +143,7 @@ Two answers need care. If `Error::ends_run` is true, stop the agent at once. Aft
 scripts/conformance.sh
 ```
 
-It starts a mock and runs every check against it, in about a minute. To check another Guild, run `cargo run -p guild-conformance -- --help` and set its address and tokens. It creates workspaces and leaves them there, so never point it at production. That Guild needs room for them, so raise [`GUILD_MAX_WORKSPACES_PER_PERSON` and `GUILD_MAX_RUNTIMES_PER_PERSON`](deployment.md#limits) there first.
+It starts a mock and runs every check against it, in less than three minutes. Most of that is one check that waits for the end of an erasure. To check another Guild, run `cargo run -p guild-conformance -- --help` and set its address and tokens. It creates workspaces and leaves them there, so never point it at production. That Guild needs room for them, so raise [`GUILD_MAX_WORKSPACES_PER_PERSON` and `GUILD_MAX_RUNTIMES_PER_PERSON`](deployment.md#limits) there first.
 
 Two callers are not needed for a product, so you can leave them out with an empty text.
 

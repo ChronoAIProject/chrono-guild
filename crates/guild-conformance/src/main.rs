@@ -3,10 +3,11 @@
 mod checks;
 mod kit;
 
-use std::{net::SocketAddr, process::ExitCode, time::Instant};
+use std::{net::SocketAddr, process::ExitCode, sync::Arc, time::Instant};
 
 use clap::Parser;
 use guild_client::contract::ids::{AgentId, WorkItemId, WorkspaceId};
+use tokio::sync::Semaphore;
 
 /// Without options, it checks a mock on this machine. It creates a workspace for each check and leaves
 /// it there, so point it at a test deployment and never at production.
@@ -63,6 +64,8 @@ enum Executor {
 
 /// Between the starts of two checks.
 const APART: std::time::Duration = std::time::Duration::from_millis(200);
+/// How many run at a time. More would only wait inside a Guild on a slow machine, until it refuses some of them.
+const AT_ONCE: usize = 16;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<ExitCode> {
@@ -75,14 +78,17 @@ async fn main() -> anyhow::Result<ExitCode> {
 	}
 	let kit = kit::Kit::start(&args).await?;
 	let mut running = tokio::task::JoinSet::new();
+	let places = Arc::new(Semaphore::new(AT_ONCE));
 	for (name, check) in checks::all() {
 		if !args.only.is_empty() && !args.only.iter().any(|part| name.contains(part.as_str())) {
 			continue;
 		}
 		// All at once they would go over the limit on the requests of one person.
 		tokio::time::sleep(APART).await;
+		let place = places.clone().acquire_owned().await?;
 		let work = check(kit.clone());
 		running.spawn(async move {
+			let _place = place;
 			let started = Instant::now();
 			(name, work.await, started.elapsed().as_secs_f32())
 		});
