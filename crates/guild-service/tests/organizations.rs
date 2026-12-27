@@ -1466,6 +1466,8 @@ async fn nobody_chooses_the_agent_of_a_viewer_in_the_organization() -> Outcome {
 		let refused = ann.create_project(id, &serde_json::from_value(project)?, &random()).await;
 		assert_eq!(code(refused), Some(ErrorCode::InvalidRequest));
 	}
+	let takes_part = ann.put_participant(id, &waits.id, his.id.as_str()).await;
+	assert_eq!(code(takes_part), Some(ErrorCode::InvalidRequest));
 
 	// Guild does not hear it, and so nobody is taken for a viewer.
 	setup.change("bob", Some("member")).await?;

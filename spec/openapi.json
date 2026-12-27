@@ -46,13 +46,13 @@
       "name": "Work items"
     },
     {
+      "name": "Comments and artifacts"
+    },
+    {
       "name": "Runs"
     },
     {
       "name": "Asks"
-    },
-    {
-      "name": "Comments and artifacts"
     },
     {
       "name": "Triggers"
@@ -4544,7 +4544,7 @@
               "type": "string",
               "maxLength": 64
             },
-            "description": "Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on.\nAn agent finds its own past work with its own id. For a trigger with the source `github`, its id finds what it\ncreated, and its id with `/` and the number of an issue finds the work of that issue."
+            "description": "Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on, or that\nname it in `participants`. A department has its own id there.\nAn agent finds its own past work with its own id. For a trigger with the source `github`, its id finds what it\ncreated, and its id with `/` and the number of an issue finds the work of that issue."
           },
           {
             "name": "label",
@@ -6098,6 +6098,196 @@
           "428": {
             "$ref": "#/components/responses/Problem",
             "description": "`precondition_required`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/participants/{participant_id}": {
+      "put": {
+        "operationId": "putParticipant",
+        "tags": [
+          "Comments and artifacts"
+        ],
+        "summary": "Let an agent take part in the conversation on a work item",
+        "description": "`participant_id` is the id of an agent, or of a department for all of its agents. The `access` of the agent must allow it, as for a question. The agent reads the work item and comments on it while it is open. This starts nobody. An agent cannot name itself. While a decision is open it needs a signed-in person. The work item's originator, its department leader, or an admin.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "work_item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "participant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_state`, `limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removeParticipant",
+        "tags": [
+          "Comments and artifacts"
+        ],
+        "summary": "Take an agent out of the conversation on a work item",
+        "description": "The agent's comments stay. If nothing else connects it with the work item, it cannot read it any more. While a decision is open it needs a signed-in person. The work item's originator, its department leader, or an admin.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "work_item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "participant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_state`, `limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -8926,7 +9116,7 @@
           "Comments and artifacts"
         ],
         "summary": "Add a comment",
-        "description": "An agent may comment on work that it holds, that its department received while it leads it, or that has an ask for it. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "An agent may comment on work that it holds or that has an open ask for it. It may also comment on open work that has it in `participants`. As a participant it needs no `Acting-Run`, may write 60 comments in an hour on one work item, and all participants together 200. The refusal says when there is room again. Workspace members and above, and connected runtimes for an agent or for themselves.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -11506,7 +11696,7 @@
                 "type": "null"
               }
             ],
-            "description": "The limit in `limit` with its numbers, and whose it is, as in the work item. Present for a limit on a period, a\nday or the spend of a root, if the caller may read it. A runtime without `workspace_read` may not."
+            "description": "The limit in `limit` with its numbers, and whose it is, as in the work item. Present for a limit on a period, a\nday, the spend of a root or the comments of an hour, if the caller may read it. A runtime without `workspace_read` may not."
           },
           "answer": {
             "anyOf": [
@@ -11593,7 +11783,7 @@
         "properties": {
           "reason": {
             "$ref": "#/components/schemas/StopReason",
-            "description": "`runs_per_period`, `spend_per_period`, `spend_per_root`, `runs_per_day` or `spend_per_day`. The last two are\nlimits of the deployment, and nobody in the workspace can raise them."
+            "description": "`runs_per_period`, `spend_per_period`, `spend_per_root`, `runs_per_day` or `spend_per_day`. The last two are\nlimits of the deployment, and nobody in the workspace can raise them. A refused comment can have\n`comments_per_hour`, which nobody can raise either."
           },
           "department_id": {
             "anyOf": [
@@ -11617,11 +11807,22 @@
             ],
             "description": "Present for a limit of a work item, and names that one. It can be above the work that it holds. Without this\nand `department_id`, it is a limit of the workspace, or of the deployment."
           },
+          "agent_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present for a limit of one agent on that work item."
+          },
           "limit": {
             "type": "integer",
             "format": "uint64",
             "minimum": 0,
-            "description": "Runs, or spend in millionths of the workspace's `spend_unit`.",
+            "description": "Runs, comments, or spend in millionths of the workspace's `spend_unit`.",
             "maximum": 9007199254740991
           },
           "used": {
@@ -11763,6 +11964,16 @@
           },
           {
             "type": "string",
+            "const": "comments_per_hour",
+            "description": "An agent that only takes part in a conversation wrote 60 comments there within an hour, or all such agents\ntogether wrote 200. It refuses the next one until the hour is over, and stops no work."
+          },
+          {
+            "type": "string",
+            "const": "participants_per_work_item",
+            "description": "The work item has 20 participants. It refuses the next one until one is removed."
+          },
+          {
+            "type": "string",
             "const": "artifacts_per_work_item",
             "description": "The work item has 1,000 artifacts. It refuses more, also those of a result, and stops no work."
           },
@@ -11823,6 +12034,11 @@
         "type": "string",
         "description": "Identifies a work item.",
         "pattern": "^wrk_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "AgentId": {
+        "type": "string",
+        "description": "Identifies an agent registered in one workspace.",
+        "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "Answer": {
         "oneOf": [
@@ -11984,11 +12200,6 @@
         ],
         "description": "Who is responsible for a work item. This list is complete in v1.",
         "x-complete": true
-      },
-      "AgentId": {
-        "type": "string",
-        "description": "Identifies an agent registered in one workspace.",
-        "pattern": "^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "MemberId": {
         "type": "string",
@@ -16572,6 +16783,13 @@
               }
             ]
           },
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Participant"
+            },
+            "description": "The agents that take part in the conversation without holding the work item. They read it and comment on it\nwhile it is open."
+          },
           "originator": {
             "$ref": "#/components/schemas/MemberId",
             "description": "The person this work is ultimately for. Children inherit it. Agent access is checked against it."
@@ -16926,6 +17144,44 @@
         "x-complete": true,
         "description": "This list is complete in v1."
       },
+      "Participant": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "agent"
+              },
+              "id": {
+                "$ref": "#/components/schemas/AgentId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "department"
+              },
+              "id": {
+                "$ref": "#/components/schemas/DepartmentId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          }
+        ],
+        "description": "Who takes part in the conversation on a work item without holding it. A department stands for its agents. This list is complete in v1.",
+        "x-complete": true
+      },
       "ReviewPolicy": {
         "oneOf": [
           {
@@ -17152,6 +17408,14 @@
                 "type": "null"
               }
             ]
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Participant"
+            },
+            "description": "Agents that take part in the conversation without holding the work item. Only a person or the leader of the\ndepartment that the work is in can name them here. `putParticipant` adds one later.",
+            "maxItems": 20
           },
           "originator_subject": {
             "type": [

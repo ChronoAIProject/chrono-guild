@@ -969,6 +969,30 @@ pub const OPERATIONS: &[Operation] = &[
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState, E::PersonRequired]),
 	op(
+		"putParticipant",
+		Put,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/participants/{participant_id}",
+		TALK,
+		A::Planner,
+		R::Natural,
+		"Let an agent take part in the conversation on a work item",
+	)
+	.notes("`participant_id` is the id of an agent, or of a department for all of its agents. The `access` of the agent must allow it, as for a question. The agent reads the work item and comments on it while it is open. This starts nobody. An agent cannot name itself. While a decision is open it needs a signed-in person.")
+	.ok(of::<WorkItem>)
+	.errors(&[E::LimitReached, E::InvalidState, E::PersonRequired]),
+	op(
+		"removeParticipant",
+		Delete,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/participants/{participant_id}",
+		TALK,
+		A::Planner,
+		R::Natural,
+		"Take an agent out of the conversation on a work item",
+	)
+	.notes("The agent's comments stay. If nothing else connects it with the work item, it cannot read it any more. While a decision is open it needs a signed-in person.")
+	.ok(of::<WorkItem>)
+	.errors(&[E::InvalidState, E::PersonRequired]),
+	op(
 		"watchWorkItem",
 		Put,
 		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/watch",
@@ -1156,7 +1180,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Add a comment",
 	)
 	.acting_run()
-	.notes("An agent may comment on work that it holds, that its department received while it leads it, or that has an ask for it.")
+	.notes("An agent may comment on work that it holds or that has an open ask for it. It may also comment on open work that has it in `participants`. As a participant it needs no `Acting-Run`, may write 60 comments in an hour on one work item, and all participants together 200. The refusal says when there is room again.")
 	.body(of::<CreateComment>)
 	.created(of::<Comment>)
 	.errors(&[E::LimitReached]),

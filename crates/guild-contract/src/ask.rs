@@ -60,6 +60,11 @@ pub enum StopReason {
 	TriggersPerWorkspace,
 	/// The work item has 10,000 comments. It refuses the next one and stops no work.
 	CommentsPerWorkItem,
+	/// An agent that only takes part in a conversation wrote 60 comments there within an hour, or all such agents
+	/// together wrote 200. It refuses the next one until the hour is over, and stops no work.
+	CommentsPerHour,
+	/// The work item has 20 participants. It refuses the next one until one is removed.
+	ParticipantsPerWorkItem,
 	/// The work item has 1,000 artifacts. It refuses more, also those of a result, and stops no work.
 	ArtifactsPerWorkItem,
 	/// The work item waits for 50 others. It refuses the next blocker until one is removed.

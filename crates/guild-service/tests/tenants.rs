@@ -210,6 +210,7 @@ async fn full(guild: &Guild, person: &str, service: &str) -> Outcome<Ids> {
 	let agent_id = id(&made);
 	let second = id(&post(Method::PUT, format!("{here}/runtimes/{runtime}/agents/two"), Some(("", "")), agent).await?);
 	ids.insert("agent_id", agent_id.clone());
+	ids.insert("participant_id", agent_id.clone());
 	post(Method::PUT, format!("{here}/agents/{agent_id}/keys/key-of-{service}"), None, Value::Null).await?;
 	let appoint = json!({ "coordinator": second, "coordinator_reads_all": true });
 	post(Method::PATCH, here.clone(), None, appoint).await?;
@@ -317,7 +318,8 @@ async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
 				let shown = real.1.clone();
 				let (real, none) = (without_ids(real, &with(&theirs)), without_ids(none, &with(&nowhere)));
 				// Taking away what is not there succeeds, and changes nothing.
-				let removes = ["revokeInvitation", "removeBlocker", "deleteTrigger"].contains(&operation.id);
+				let removes =
+					["revokeInvitation", "removeBlocker", "removeParticipant", "deleteTrigger"].contains(&operation.id);
 				if real != none || (real.0.is_success() && !removes) {
 					let place = format!("{} by {} with {name}", operation.id, caller.name);
 					wrong.push(format!("{place}: {real:?} {shown}, and for nothing {none:?}"));

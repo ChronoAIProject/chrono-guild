@@ -742,6 +742,10 @@ impl<'a> Cx<'a> {
 		if !agent.takes_work {
 			return Err(takes_no_work(field));
 		}
+		self.has_able_owner(agent, field).await
+	}
+
+	pub async fn has_able_owner(&mut self, agent: &Agent, field: &str) -> Result<(), Fault> {
 		match &agent.owner {
 			AgentOwner::Member(owner) if !self.able(owner).await? => Err(owner_may_not(field)),
 			_ => Ok(()),

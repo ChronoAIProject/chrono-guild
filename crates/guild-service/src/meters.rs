@@ -161,6 +161,7 @@ impl Scope {
 		UsedUp {
 			until_ms,
 			limit: UsedUpLimit {
+				agent_id: None,
 				reason: reason(kind, self.daily),
 				department_id: self.department_id.clone(),
 				work_item_id: self.item.as_ref().map(|item| item.id.clone()),

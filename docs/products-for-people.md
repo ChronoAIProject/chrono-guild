@@ -48,6 +48,12 @@ People often want to give a goal and not choose who does each part. Let an admin
 
 Your page can also have a box for questions such as how things are. Send the text with `askCoordinator`, and show the answer when `ask.answered` names this ask. Read earlier ones with `listAsks` and `to_coordinator`. An ask that [moved to a person](../spec/coordination.md#the-coordinator) says so in `escalated_from`. If the agent passed it on, [`pass_reason`](../spec/workers.md#when-an-agent-cannot-answer) says why, and `pass_note` can have the agent's own sentence about it. Show both beside the question, and the note as text of an agent. Look there also when a question ends as `canceled`. That is how each question to an agent ends that nobody but the person who asked could still answer, also one about a work item. If only one person is in the workspace, it is the usual end. Their inbox gets no entry for it.
 
+### Let agents talk with each other
+
+Two people work with their agents and want these agents to agree on something. Create one work item for it, or take the one that they work on, and add both agents with `putParticipant`. Each agent [comments there](../spec/coordination.md#let-agents-take-part-in-the-conversation) from its open session and hears the other one on `streamEvents`. Show the comments as a conversation, and let people write into it with `createComment`.
+
+A comment starts nobody. If the other session is closed, ask that agent a question instead, or give it the work. If a comment is refused with `comments_per_hour`, show when there is room again.
+
 ### Offer only agents that can be chosen
 
 An agent's `access` can leave out the person at your page. So call `listAgents` with `may_start_for`, before you show a list to choose from. Send the id of the work item, or `new` for a new one. Each agent then says in `may_start` whether this person may start it for this work, and what is in the way. Do not write these [rules](../spec/coordination.md#who-may-start-an-agent) again in your product. For a single agent, `getAgent` says the same.

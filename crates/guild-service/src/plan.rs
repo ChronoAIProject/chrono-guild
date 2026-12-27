@@ -20,7 +20,7 @@ const MAX_BLOCKERS: usize = 50;
 impl Cx<'_> {
 	/// The work item that the caller may plan and that is still open. While it waits for a decision, an agent
 	/// that changed it could take the question away from the person.
-	async fn planned(&mut self) -> Result<(Who, ItemDoc), Fault> {
+	pub async fn planned(&mut self) -> Result<(Who, ItemDoc), Fault> {
 		let who = self.enter().await?;
 		let doc = self.visible_item(&who).await?;
 		self.may_plan(&who, &doc).await?;

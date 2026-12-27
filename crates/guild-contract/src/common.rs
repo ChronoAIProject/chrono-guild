@@ -247,6 +247,15 @@ pub(crate) fn yes() -> bool {
 	true
 }
 
+/// Who takes part in the conversation on a work item without holding it. A department stands for its agents.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", content = "id", rename_all = "snake_case")]
+#[schemars(extend("x-complete" = true))]
+pub enum Participant {
+	Agent(AgentId),
+	Department(DepartmentId),
+}
+
 /// Who caused a change.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, JsonSchema)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]

@@ -249,6 +249,7 @@ pub fn task(assignee: Option<Assignee>) -> CreateWorkItem {
 		project_id: None,
 		parent_id: None,
 		blocked_by: vec![],
+		participants: vec![],
 		assignee,
 		originator_subject: None,
 		creator_ref: None,

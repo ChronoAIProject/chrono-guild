@@ -48,6 +48,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Long list for a caller who may see little | Each call ends after a bounded number of records. Following `next_cursor` gives everything once |
 | Work that an agent gave away | Its creator gets every move and each new assignee. Without `creator_ref` they start nobody |
 | Comment | People and the holder add it, and people also after the end. It starts nobody, and the next briefing has the latest 50 |
+| Agent that takes part in a conversation | It reads the open work and comments without a run. The others hear it live, and nobody is started. It cannot name itself. When it is off, removed or no longer in the named department, or the work is closed, it is refused. Comment 61 of an agent in an hour and comment 201 of all are refused with the time when there is room again, also if they arrive at two replicas at once |
 | Artifact during the work | Only the holder and people add it, and nobody after the end |
 | Work item that is full | Comment 10,001 and artifact 1,001 are refused by the name of their limit, also when the artifact comes with a result. The run goes on |
 | Very large results behind one work item | The briefing stays small and says which results are not whole. The worker reads those in full, and nothing else of that work |

@@ -160,6 +160,8 @@ operations! {
 	"shelveWorkItem" => plan::shelve_work_item,
 	"declineWorkItem" => plan::decline_work_item,
 	"putBlocker" => plan::put_blocker,
+	"putParticipant" => talk::put_participant,
+	"removeParticipant" => talk::remove_participant,
 	"removeBlocker" => plan::remove_blocker,
 	"listWorkItemHistory" => plan::list_history,
 	"handOffRun" => plan::hand_off_run,

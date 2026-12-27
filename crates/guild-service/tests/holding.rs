@@ -155,7 +155,15 @@ fn said(limit: UsedUpLimit) -> (UsedUpLimit, bool) {
 }
 
 fn of(reason: StopReason, limit: u64, used: u64) -> UsedUpLimit {
-	UsedUpLimit { reason, department_id: None, work_item_id: None, limit, used: Some(used), resets_at: None }
+	UsedUpLimit {
+		reason,
+		department_id: None,
+		work_item_id: None,
+		agent_id: None,
+		limit,
+		used: Some(used),
+		resets_at: None,
+	}
 }
 
 #[tokio::test(flavor = "multi_thread")]

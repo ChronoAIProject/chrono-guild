@@ -224,6 +224,16 @@
         },
         {
           "type": "string",
+          "const": "comments_per_hour",
+          "description": "An agent that only takes part in a conversation wrote 60 comments there within an hour, or all such agents\ntogether wrote 200. It refuses the next one until the hour is over, and stops no work."
+        },
+        {
+          "type": "string",
+          "const": "participants_per_work_item",
+          "description": "The work item has 20 participants. It refuses the next one until one is removed."
+        },
+        {
+          "type": "string",
           "const": "artifacts_per_work_item",
           "description": "The work item has 1,000 artifacts. It refuses more, also those of a result, and stops no work."
         },

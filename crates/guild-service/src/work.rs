@@ -130,7 +130,7 @@ impl Cx<'_> {
 	}
 
 	async fn seen_by(&mut self, own: &BTreeSet<String>, doc: &ItemDoc) -> Result<bool, Fault> {
-		if doc.concerns(own) {
+		if doc.concerns(own) || self.agents_that_speak(doc).await?.iter().any(|id| own.contains(id)) {
 			return Ok(true);
 		}
 		Ok(self.parent_holder(&doc.item).await?.is_some_and(|id| own.contains(&id)))
@@ -231,6 +231,7 @@ impl Cx<'_> {
 		body: EventBody,
 	) -> Result<Sequence, Fault> {
 		let mut visible: BTreeSet<String> = doc.parties().into_iter().map(str::to_owned).collect();
+		visible.extend(self.agents_that_speak(doc).await?);
 		visible.extend(self.parent_holder(&doc.item).await?);
 		visible.extend(also);
 		self.emit_with(doc.item.id.as_str(), visible, doc.place.clone(), body).await
@@ -1024,6 +1025,7 @@ impl Cx<'_> {
 			depth: parent.map_or(0, |p| p.item.depth + 1),
 			blocked_by: wanted.blocked_by,
 			assignee: wanted.assignee,
+			participants: wanted.participants,
 			originator,
 			created_by: self.actor.clone(),
 			creator_ref: None,
@@ -1084,6 +1086,7 @@ impl Cx<'_> {
 			agent_blockers,
 			continuations: Default::default(),
 			label_marks: None,
+			said: Said::default(),
 		};
 		mark_labels(&mut self.tx, &mut doc).await?;
 		self.tx.put(&doc).await?;
@@ -1123,21 +1126,25 @@ impl Cx<'_> {
 		assignee: &Assignee,
 		field: &str,
 	) -> Result<(), Fault> {
-		let missing = || Fault::field(field, "is not an active agent or member of this workspace");
 		let id = match assignee {
 			Assignee::Department(id) => return self.open_department(id, field).await,
 			Assignee::Member(id) => {
-				return if self.able(id).await? { Ok(()) } else { Err(missing()) };
+				return if self.able(id).await? { Ok(()) } else { Err(nobody(field)) };
 			}
 			Assignee::Agent(id) => id,
 		};
-		let doc: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
-		let agent = doc.map(|d| d.agent).filter(|a| a.state != AgentState::Archived).ok_or_else(missing)?;
+		let agent = self.active_agent(id, field).await?;
 		self.can_be_chosen(&agent, field).await?;
 		self.check_access(&agent, who, originator).await
 	}
 
-	async fn check_access(&mut self, agent: &Agent, who: &Who, originator: &MemberId) -> Result<(), Fault> {
+	/// The agent that a request names in this field.
+	pub async fn active_agent(&mut self, id: &AgentId, field: &str) -> Result<Agent, Fault> {
+		let doc: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
+		doc.map(|d| d.agent).filter(|agent| agent.state != AgentState::Archived).ok_or_else(|| nobody(field))
+	}
+
+	pub async fn check_access(&mut self, agent: &Agent, who: &Who, originator: &MemberId) -> Result<(), Fault> {
 		if self.may_start(agent, &who.actor(), originator).await? {
 			return Ok(());
 		}
@@ -1442,6 +1449,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let subject = wanted.originator_subject.as_deref();
 	let originator = cx.originator(&who, parent.as_ref(), subject, "/originator_subject").await?;
 	cx.check_people(&who, &originator, &wanted, None).await?;
+	cx.check_participants(&who, &originator, &wanted).await?;
 	if let Some(parent) = &parent {
 		if parent.item.status.is_terminal() {
 			return Err(refuse(ErrorCode::InvalidState, "The parent is closed.").is(parent.item.status));
@@ -1490,6 +1498,10 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	let id = cx.create(wanted, originator, parent.as_ref(), first_id, place).await?.item.id.clone();
 	cx.item_reply(201, &who, &id).await
+}
+
+fn nobody(field: &str) -> Fault {
+	Fault::field(field, "is not an active agent or member of this workspace")
 }
 
 pub fn at_limit(detail: &str, limit: StopReason) -> Box<Refusal> {
@@ -1565,7 +1577,9 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let all = who.connection().is_none_or(|c| c.scopes.contains(&Scope::WorkspaceRead));
 	let runtime = who.connection().map(|c| c.runtime_id.clone());
 	let mut held = BTreeSet::new();
+	let mut departments = BTreeSet::new();
 	if !all {
+		departments = cx.departments_with(&own).await?;
 		let runs = Query::default().one_of("active_holder", own.iter().map(String::as_str));
 		let runs: Vec<RunDoc> = cx.tx.find(runs).await?;
 		held.extend(runs.into_iter().map(|doc| doc.run.work_item_id.to_string()));
@@ -1574,7 +1588,8 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let words: Vec<String> = query.q.iter().flat_map(|q| q.split_whitespace()).map(str::to_lowercase).collect();
 	let fits = |doc: &ItemDoc| {
 		let child_of_held = doc.item.parent_id.as_ref().is_some_and(|id| held.contains(id.as_str()));
-		let seen = all || child_of_held || doc.concerns(&own);
+		let speaks = doc.speaking_departments().any(|id| departments.contains(id));
+		let seen = all || child_of_held || speaks || doc.concerns(&own);
 		let title = doc.item.title.to_lowercase();
 		let found = words.iter().all(|w| title.contains(w)) || query.q.as_deref() == Some(doc.item.key.as_str());
 		seen && found

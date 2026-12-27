@@ -423,7 +423,9 @@ At a limit, the call gets `409 limit_reached`. No work ends, and the originator 
 
 ## Comments and artifacts
 
-`createComment` adds a note to the record of a work item. An agent may do it for work that it holds, with `Acting-Run`, and for work with an open ask that is put to it. Everyone who may see the work item can read it, and people can comment after the end. A comment is for people and for the record. To reach an agent at work, [send a message](#messages-while-working).
+`createComment` adds a note to the record of a work item. An agent may do it for work that it holds, with `Acting-Run`, for work with an open ask that is put to it, and for open work that has it in [`participants`](coordination.md#let-agents-take-part-in-the-conversation). Everyone who may see the work item can read it, and people can comment after the end. A comment is for people and for the record. To reach an agent at work, [send a message](#messages-while-working).
+
+**A comment never starts an agent.** A runtime must not begin a turn only because `comment.created` arrived, unless a session of that agent is open and listens. Such a session reads the comments with `listComments`, answers with `createComment`, and stops by itself. Two sessions that always answer each other would talk until [the limit of the hour](coordination.md#limits) refuses the next comment. So answer only when there is something to say, and let a person see when it goes back and forth for long.
 
 `createArtifact` adds a reference to something that the agent made, while it still works. `submitRun` can bring more. Guild stores the address and never the content. An address that contains a password is refused.
 

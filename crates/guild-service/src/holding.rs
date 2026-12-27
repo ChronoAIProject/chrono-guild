@@ -70,7 +70,8 @@ impl Cx<'_> {
 		};
 		let used = Some(spent.min(HIGHEST));
 		let reason = StopReason::SpendPerRoot;
-		let limit = UsedUpLimit { reason, department_id, work_item_id, limit: most, used, resets_at: None };
+		let limit =
+			UsedUpLimit { reason, department_id, work_item_id, agent_id: None, limit: most, used, resets_at: None };
 		Ok(Some(UsedUp { limit, until_ms: None }))
 	}
 

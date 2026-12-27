@@ -102,7 +102,8 @@ pub enum Hold {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct UsedUpLimit {
 	/// `runs_per_period`, `spend_per_period`, `spend_per_root`, `runs_per_day` or `spend_per_day`. The last two are
-	/// limits of the deployment, and nobody in the workspace can raise them.
+	/// limits of the deployment, and nobody in the workspace can raise them. A refused comment can have
+	/// `comments_per_hour`, which nobody can raise either.
 	pub reason: StopReason,
 	/// Present for a limit of a department.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,7 +112,10 @@ pub struct UsedUpLimit {
 	/// and `department_id`, it is a limit of the workspace, or of the deployment.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub work_item_id: Option<WorkItemId>,
-	/// Runs, or spend in millionths of the workspace's `spend_unit`.
+	/// Present for a limit of one agent on that work item.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub agent_id: Option<AgentId>,
+	/// Runs, comments, or spend in millionths of the workspace's `spend_unit`.
 	pub limit: u64,
 	/// What counts now, in the same unit. Absent for spend unless the caller is an owner or admin of the
 	/// workspace.
@@ -164,6 +168,10 @@ pub struct WorkItem {
 	pub depth: u32,
 	pub blocked_by: Vec<WorkItemId>,
 	pub assignee: Option<Assignee>,
+	/// The agents that take part in the conversation without holding the work item. They read it and comment on it
+	/// while it is open.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub participants: Vec<Participant>,
 	/// The person this work is ultimately for. Children inherit it. Agent access is checked against it.
 	pub originator: MemberId,
 	pub created_by: Actor,
@@ -241,6 +249,11 @@ pub struct CreateWorkItem {
 	pub blocked_by: Vec<WorkItemId>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub assignee: Option<Assignee>,
+	/// Agents that take part in the conversation without holding the work item. Only a person or the leader of the
+	/// department that the work is in can name them here. `putParticipant` adds one later.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(length(max = 20))]
+	pub participants: Vec<Participant>,
 	/// The NyxID subject id of the member this work is for. Required when a runtime creates a root work
 	/// item for itself or for an agent that the workspace owns. Refused elsewhere. A person is their
 	/// own originator, an agent's owner is the originator of its roots, and a child inherits.
@@ -331,7 +344,8 @@ pub struct WorkItemQuery {
 	pub root_id: Option<WorkItemId>,
 	#[schemars(length(max = 64))]
 	pub assignee_id: Option<String>,
-	/// Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on.
+	/// Work items that this agent or member created, is or was assigned, offered or holding, or had an ask on, or that
+	/// name it in `participants`. A department has its own id there.
 	/// An agent finds its own past work with its own id. For a trigger with the source `github`, its id finds what it
 	/// created, and its id with `/` and the number of an issue finds the work of that issue.
 	#[schemars(length(max = 64))]

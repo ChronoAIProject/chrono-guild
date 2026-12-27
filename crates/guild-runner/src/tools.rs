@@ -803,6 +803,7 @@ fn part(
 		project_id: None,
 		parent_id: Some(parent.clone()),
 		blocked_by: vec![],
+		participants: vec![],
 		assignee: Some(to),
 		originator_subject: None,
 		creator_ref: None,

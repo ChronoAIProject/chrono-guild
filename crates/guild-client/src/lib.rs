@@ -754,6 +754,15 @@ impl Client {
 		self.call("putBlocker", &[id.as_str(), item.as_str(), blocker.as_str()]).json().await
 	}
 
+	/// `participant` is the id of an agent or of a department.
+	pub async fn put_participant(&self, id: &WorkspaceId, item: &WorkItemId, participant: &str) -> Reply<WorkItem> {
+		self.call("putParticipant", &[id.as_str(), item.as_str(), participant]).json().await
+	}
+
+	pub async fn remove_participant(&self, id: &WorkspaceId, item: &WorkItemId, participant: &str) -> Reply<WorkItem> {
+		self.call("removeParticipant", &[id.as_str(), item.as_str(), participant]).json().await
+	}
+
 	pub async fn remove_blocker(&self, id: &WorkspaceId, item: &WorkItemId, blocker: &WorkItemId) -> Reply<WorkItem> {
 		self.call("removeBlocker", &[id.as_str(), item.as_str(), blocker.as_str()]).json().await
 	}

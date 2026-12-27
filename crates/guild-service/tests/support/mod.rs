@@ -1125,6 +1125,7 @@ impl Office {
 			project_id: None,
 			parent_id: None,
 			blocked_by: vec![],
+			participants: vec![],
 			assignee: Some(Assignee::Agent(self.agents[agent].id.clone())),
 			originator_subject: None,
 			creator_ref: None,

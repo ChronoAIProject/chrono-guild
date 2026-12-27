@@ -418,6 +418,23 @@ pub struct ItemDoc {
 	/// Stands for the labels in the search fields. None if an older version wrote this.
 	#[serde(default)]
 	pub label_marks: Option<Vec<String>>,
+	#[serde(default)]
+	pub said: Said,
+}
+
+/// How much the participants of a conversation wrote within the hour. See [`crate::talk`].
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Said {
+	pub together: Hour,
+	/// By the id of the agent. Only hours that are not over.
+	pub each: BTreeMap<String, Hour>,
+}
+
+/// It begins with the first comment after the last one is over.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Hour {
+	pub since_ms: i64,
+	pub comments: u32,
 }
 
 /// A person let work go on past a limit on spend. From then on, it can use the whole limit once more.
@@ -462,9 +479,21 @@ impl ItemDoc {
 		self.item.due_at.filter(|due| !self.item.status.is_terminal() && self.overdue != Some(*due))
 	}
 
-	/// Whoever created it or was ever part of it.
+	/// Whoever created it or was ever part of it, and what its `participants` name.
 	pub fn parties(&self) -> BTreeSet<&str> {
-		self.involved.iter().map(String::as_str).chain(actor_id(&self.item.created_by)).collect()
+		let speakers = self.item.participants.iter().map(|participant| match participant {
+			Participant::Agent(id) => id.as_str(),
+			Participant::Department(id) => id.as_str(),
+		});
+		self.involved.iter().map(String::as_str).chain(actor_id(&self.item.created_by)).chain(speakers).collect()
+	}
+
+	/// The departments whose agents take part in its conversation.
+	pub fn speaking_departments(&self) -> impl Iterator<Item = &DepartmentId> {
+		self.item.participants.iter().filter_map(|participant| match participant {
+			Participant::Department(id) => Some(id),
+			Participant::Agent(_) => None,
+		})
 	}
 
 	/// Remembers who can have caused spend here.

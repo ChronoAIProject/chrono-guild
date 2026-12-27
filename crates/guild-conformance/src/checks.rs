@@ -103,6 +103,7 @@ checks! {
 	a_person_answers_elsewhere
 	pauses
 	comments_and_artifacts
+	agents_talk_about_work_of_others
 	plans_change
 	a_patch_changes_the_keys_it_names
 	hand_offs
@@ -1745,6 +1746,40 @@ async fn comments_and_artifacts(kit: Arc<Kit>) -> Outcome {
 	worker.submit_run(&held, &submit("Done"), &key()).await?;
 	is("after the end", person.create_artifact(id, &item.id, &good, &key()).await, E::InvalidState, "completed")?;
 	person.create_comment(id, &item.id, &say("Thanks", None), &key()).await?;
+	Ok(())
+}
+
+async fn agents_talk_about_work_of_others(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person, desk) = (&office.workspace.id, office.person(), &office.desk);
+	let guest = desk.hire("guest", &kit.person.0).await?;
+	let as_guest = desk.client.as_agent(&guest.id);
+	let item = office.assign(&office.task()).await?;
+	let note = |text: &str| CreateComment { text: text.into(), reply_to: None, mentions: vec![] };
+	let say = async |text: &str| as_guest.create_comment(id, &item.id, &note(text), &key()).await;
+	refused("a comment of an agent with no part in it", say("Hello").await, E::NotFound)?;
+	refused("naming itself", as_guest.put_participant(id, &item.id, guest.id.as_str()).await, E::NotFound)?;
+
+	let named = person.put_participant(id, &item.id, guest.id.as_str()).await?;
+	ensure!(named.participants == [Participant::Agent(guest.id.clone())], "it has {:?}", named.participants);
+	let again = person.put_participant(id, &item.id, guest.id.as_str()).await?;
+	ensure!(again.revision == named.revision, "the same call again changed {again:?}");
+	let said = say("Hello").await?;
+	ensure!(said.author == Actor::Agent(guest.id.clone()), "the comment is from {:?}", said.author);
+	let read = as_guest.get_work_item(id, item.id.as_str()).await?;
+	ensure!(read.status == item.status && read.run_id.is_none(), "the comment changed {read:?}");
+	let person_said = person.create_comment(id, &item.id, &note("Hello you"), &key()).await?;
+	let comments = as_guest.list_comments(id, &item.id, &CommentQuery::default()).await?.items;
+	ensure!(comments == [said, person_said], "it reads {comments:?}");
+
+	let out = person.remove_participant(id, &item.id, guest.id.as_str()).await?;
+	ensure!(out.participants.is_empty(), "it still has {:?}", out.participants);
+	refused("a comment after that", say("Bye").await, E::NotFound)?;
+	person.put_participant(id, &item.id, guest.id.as_str()).await?;
+	let close = Close { outcome: CloseAs::Canceled, reason: String::new() };
+	person.close_work_item(id, &item.id, &close, &key()).await?;
+	let status = conflict("a comment on closed work", say("Bye").await, E::InvalidState)?.status;
+	ensure!(status.as_deref() == Some("canceled"), "the refusal has the status {status:?}");
 	Ok(())
 }
 
