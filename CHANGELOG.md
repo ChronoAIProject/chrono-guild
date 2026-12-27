@@ -27,6 +27,7 @@ This version is not out yet. It adds to v1 and takes nothing away. The operation
 
 **What acts differently**
 
+- **Held work goes on within 10 minutes after a higher limit of the deployment.** That is `GUILD_MAX_RUNS_PER_DAY` or `GUILD_MAX_SPEND_PER_DAY`. Before, it waited until its first hold ended, which could take 24 hours
 - **A claim that the spend of a root stops names that limit.** Its `limit` is `spend_per_root`, and before it had none. If a limit on a period is used up too, the refusal has no `resets_at` any more, because the end of the period alone does not let the work go on
 
 ## 1.0.0

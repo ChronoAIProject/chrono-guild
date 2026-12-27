@@ -619,7 +619,7 @@ impl Cx<'_> {
 		let wake = if holds.contains(&Hold::NotBefore) {
 			Some(not_before)
 		} else if let Some(used_up) = used_up {
-			used_up.until_ms
+			used_up.look_again_at(now)
 		} else if agents == 0 {
 			on_the_clock.then_some(if unclaimed_until > now { unclaimed_until } else { look_again })
 		} else {
