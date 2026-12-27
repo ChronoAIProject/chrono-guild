@@ -56,6 +56,15 @@ async fn take(worker: &Client, id: &WorkspaceId, item: &WorkItem) -> Outcome<Hel
 	Ok(Held::from(&worker.claim_work_item(id, &item.id, &claim(None), &random()).await?))
 }
 
+/// After a release, once it is on offer again.
+async fn take_again(worker: &Client, id: &WorkspaceId, item: &WorkItem) -> Outcome<Held> {
+	until("it is on offer again", 30, async || {
+		Ok(worker.get_work_item(id, item.id.as_str()).await?.holds.is_empty().then_some(()))
+	})
+	.await?;
+	take(worker, id, item).await
+}
+
 async fn report(worker: &Client, held: &Held, usage: Option<Usage>) -> Outcome<Run> {
 	Ok(worker.heartbeat_run(held, &Heartbeat { usage, ..Default::default() }).await?)
 }
@@ -194,6 +203,110 @@ async fn the_rows_say_what_was_used_and_agree_with_the_limits_and_the_work() -> 
 	let one = UsageQuery { id: Some(own.id.to_string()), ..by(UsageBy::Root) };
 	assert_eq!(alice.get_usage(id, &one).await?.items, report.items[1..]);
 	assert_eq!(rows(alice, id, UsageQuery { id: Some(part.id.to_string()), ..by(UsageBy::Root) }).await?, [].into());
+	guild.clean().await
+}
+
+/// Each work item counts its own runs and the asks about it, and what the root and its part count is what the row of
+/// the root says.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_work_item_says_how_many_of_its_runs_have_an_unknown_cost() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let place = place(&guild).await?;
+	let Place { office, bob, vera, root, part, own, runs, .. } = &place;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let counts = async || {
+		let listed = alice.list_work_items(id, &WorkItemQuery::default()).await?.items;
+		let mut counts = vec![];
+		for item in [root, part, own] {
+			let usage = alice.get_work_item(id, item.id.as_str()).await?.usage;
+			assert_eq!(listed.iter().find(|one| one.id == item.id).ok_or("not listed")?.usage, usage);
+			counts.push(usage.runs_of_unknown_cost.ok_or("it is not counted")?);
+		}
+		let of_roots = rows(alice, id, by(UsageBy::Root)).await?;
+		assert_eq!(counts[0] + counts[1], of_roots[root.id.as_str()].1, "the root and its part");
+		assert_eq!(counts[2], of_roots[own.id.as_str()].1);
+		Outcome::Ok(counts)
+	};
+	let new = alice.create_work_item(id, &office.task(0), &random()).await?;
+	assert_eq!(new.usage.runs_of_unknown_cost, Some(0), "nothing ran yet");
+	assert_eq!(counts().await?, [1, 1, 1]);
+	// Everyone who reads the work item reads it, also without the spend.
+	for who in [bob, vera, &office.worker(1)] {
+		let usage = who.get_work_item(id, part.id.as_str()).await?.usage;
+		assert_eq!((usage.runs_of_unknown_cost, usage.spend_micros.is_some()), (Some(1), false));
+	}
+
+	// Tokens say nothing of the cost, and the first spend does.
+	report(&office.worker(1), &runs[0], used(1, 2, 0)).await?;
+	assert_eq!(counts().await?, [1, 1, 1]);
+	for spend in [30, 50] {
+		report(&office.worker(1), &runs[0], used(1, 2, spend)).await?;
+		assert_eq!(counts().await?, [0, 1, 1]);
+	}
+
+	// A run that ends without a report stays counted, and the next one counts too.
+	let (worker, no) =
+		(office.worker(0), Release { reason: String::new(), counts: false, continuation: None, usage: None });
+	worker.release_run(&runs[1], &no, &random()).await?;
+	assert_eq!(counts().await?, [0, 1, 1]);
+	let again = take_again(&worker, id, part).await?;
+	assert_eq!(counts().await?, [0, 2, 1]);
+	let result = Submission { summary: "Done".into(), output: None };
+	let done = Submit { result, artifacts: vec![], model: None, usage: used(1, 1, 7), continuation: None };
+	worker.submit_run(&again, &done, &random()).await?;
+	assert_eq!(counts().await?, [0, 1, 1]);
+
+	// An ask to an agent counts until it is answered with a spend. One to a person never does.
+	let about = |to: Party| CreateAsk { to, text: "Why?".into(), choices: vec![], escalate_after_seconds: None };
+	let answer = |spend| AnswerAsk { answer: Answer::Question { text: "So".into() }, usage: used(1, 1, spend) };
+	let first = Party::Agent(office.agents[0].id.clone());
+	let asks = [
+		alice.create_ask(id, &own.id, &about(first.clone()), &random()).await?,
+		alice.create_ask(id, &own.id, &about(first), &random()).await?,
+	];
+	assert_eq!(counts().await?, [0, 1, 3]);
+	let person = Party::Member(office.workspace.escalation_contact.clone());
+	bob.create_ask(id, &own.id, &about(person), &random()).await?;
+	assert_eq!(counts().await?, [0, 1, 3]);
+	worker.answer_ask(id, &asks[0].id, &answer(4), &random()).await?;
+	assert_eq!(counts().await?, [0, 1, 2]);
+	worker.answer_ask(id, &asks[1].id, &answer(0), &random()).await?;
+	assert_eq!(counts().await?, [0, 1, 2], "nobody said what it cost");
+
+	// A person's work costs nothing that somebody has to report.
+	let mine = CreateWorkItem {
+		assignee: Some(Assignee::Member(office.workspace.escalation_contact.clone())),
+		..office.task(0)
+	};
+	let mine = alice.create_work_item(id, &mine, &random()).await?;
+	alice.claim_work_item(id, &mine.id, &claim(None), &random()).await?;
+	assert_eq!(alice.get_work_item(id, mine.id.as_str()).await?.usage.runs_of_unknown_cost, Some(0));
+	guild.clean().await
+}
+
+/// An older version stores no such count, and drops it from a work item that it changes. Then nobody knows all of it
+/// any more, whatever comes later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_work_item_of_an_older_version_is_never_counted() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let Place { office, own, runs, .. } = place(&guild).await?;
+	let (id, alice, worker) = (&office.workspace.id, &office.person, office.worker(1));
+	let key = format!("{id}/{}", own.id);
+	guild
+		.edit("work_items", &key, |doc| {
+			let usage = doc["item"]["usage"].as_object_mut().unwrap();
+			assert_eq!(usage.remove("runs_of_unknown_cost"), Some(1.into()));
+		})
+		.await?;
+	let usage = async || Outcome::Ok(alice.get_work_item(id, own.id.as_str()).await?.usage);
+	assert_eq!(usage().await?.runs_of_unknown_cost, None);
+	report(&worker, &runs[2], used(1, 1, 9)).await?;
+	assert_eq!((usage().await?.runs_of_unknown_cost, usage().await?.spend_micros), (None, Some(9)));
+	let no = Release { reason: String::new(), counts: false, continuation: None, usage: None };
+	worker.release_run(&runs[2], &no, &random()).await?;
+	take_again(&worker, id, &own).await?;
+	assert_eq!(usage().await?.runs_of_unknown_cost, None);
+	assert_eq!(rows(alice, id, by(UsageBy::Root)).await?[own.id.as_str()].1, 1, "the totals still know");
 	guild.clean().await
 }
 

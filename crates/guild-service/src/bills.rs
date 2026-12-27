@@ -115,9 +115,9 @@ impl Cx<'_> {
 			doc.item.spend = plus(doc.item.spend, more);
 			doc.note_spender(by);
 		}
-		let item = doc.map(|doc| &*doc.item);
+		let mut item = doc.map(|doc| &mut *doc.item);
 		if first {
-			self.cost_is_known(item, by, counted).await?;
+			self.cost_is_known(item.as_deref_mut(), by, counted).await?;
 		}
 		self.count_use(item, by, Usage { spend_micros: more, ..Usage::default() }, counted).await
 	}

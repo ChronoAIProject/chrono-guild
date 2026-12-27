@@ -191,7 +191,8 @@ pub struct WorkItem {
 	pub returns: u32,
 	/// How often this work item was handed on. `max_handoffs` counts those of the whole tree.
 	pub handoffs: u32,
-	/// Totals over every run of this work item, not its children.
+	/// Totals over every run of this work item and every answer of an agent to an ask about it. The parts of the
+	/// work item have their own.
 	pub usage: Used,
 	/// The accepted or latest submitted result.
 	#[serde(default, skip_serializing_if = "Option::is_none")]

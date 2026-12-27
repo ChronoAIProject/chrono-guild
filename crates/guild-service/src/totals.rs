@@ -85,12 +85,17 @@ impl Cx<'_> {
 		Date(jiff::tz::TimeZone::UTC.to_datetime(self.time().0).date())
 	}
 
-	/// Counts a run, or an ask that starts an agent. Keep what it returns until the cost is known.
-	pub async fn count_start(&mut self, item: Option<&WorkItem>, by: &Party) -> Result<Counted, Fault> {
-		self.charge(item, 1, 0).await?;
-		let counted = Counted { on: self.today(), department_id: item.and_then(|item| item.department_id.clone()) };
+	/// Counts a run, or an ask that starts an agent. Keep what it returns until the cost is known. The caller stores
+	/// the work item.
+	pub async fn count_start(&mut self, mut item: Option<&mut WorkItem>, by: &Party) -> Result<Counted, Fault> {
+		self.charge(item.as_deref(), 1, 0).await?;
+		let department_id = item.as_ref().and_then(|item| item.department_id.clone());
+		let counted = Counted { on: self.today(), department_id };
 		let unknown = u64::from(matches!(by, Party::Agent(_)));
-		self.tally(&counted, item, by, unknown > 0, |day| {
+		if let Some(here) = item.as_mut().and_then(|item| item.usage.runs_of_unknown_cost.as_mut()) {
+			*here = here.saturating_add(unknown);
+		}
+		self.tally(&counted, item.as_deref(), by, unknown > 0, |day| {
 			day.runs = day.runs.saturating_add(1);
 			day.unknown = day.unknown.saturating_add(unknown);
 		})
@@ -98,10 +103,11 @@ impl Cx<'_> {
 		Ok(counted)
 	}
 
-	/// Counts what someone used since the last report. The first spend makes the cost of a run known.
+	/// Counts what someone used since the last report. The first spend makes the cost of a run known. The caller
+	/// stores the work item.
 	pub async fn count_use(
 		&mut self,
-		item: Option<&WorkItem>,
+		mut item: Option<&mut WorkItem>,
 		by: &Party,
 		used: Usage,
 		started: &mut Option<Counted>,
@@ -109,12 +115,13 @@ impl Cx<'_> {
 		if used == Usage::default() {
 			return Ok(());
 		}
-		self.charge(item, 0, used.spend_micros).await?;
+		self.charge(item.as_deref(), 0, used.spend_micros).await?;
 		if used.spend_micros > 0 {
-			self.cost_is_known(item, by, started).await?;
+			self.cost_is_known(item.as_deref_mut(), by, started).await?;
 		}
-		let now = Counted { on: self.today(), department_id: item.and_then(|item| item.department_id.clone()) };
-		self.tally(&now, item, by, used.spend_micros > 0, |day| {
+		let department_id = item.as_ref().and_then(|item| item.department_id.clone());
+		let now = Counted { on: self.today(), department_id };
+		self.tally(&now, item.as_deref(), by, used.spend_micros > 0, |day| {
 			day.input = plus(day.input, used.input_tokens);
 			day.output = plus(day.output, used.output_tokens);
 			day.spend = plus(day.spend, used.spend_micros);
@@ -124,12 +131,15 @@ impl Cx<'_> {
 
 	pub async fn cost_is_known(
 		&mut self,
-		item: Option<&WorkItem>,
+		mut item: Option<&mut WorkItem>,
 		by: &Party,
 		started: &mut Option<Counted>,
 	) -> Result<(), Fault> {
 		let Some(started) = started.take() else { return Ok(()) };
-		self.tally(&started, item, by, true, |day| day.unknown = day.unknown.saturating_sub(1)).await
+		if let Some(here) = item.as_mut().and_then(|item| item.usage.runs_of_unknown_cost.as_mut()) {
+			*here = here.saturating_sub(1);
+		}
+		self.tally(&started, item.as_deref(), by, true, |day| day.unknown = day.unknown.saturating_sub(1)).await
 	}
 
 	async fn tally(

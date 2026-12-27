@@ -1032,7 +1032,8 @@ impl Cx<'_> {
 			revisions_requested: 0,
 			returns: 0,
 			handoffs: 0,
-			usage: Used::default(),
+			// Guild counts it from the first run on, so a work item from before this field never has it.
+			usage: Used { runs_of_unknown_cost: Some(0), ..Default::default() },
 			result: None,
 			failure: None,
 			extensions: wanted.extensions,
@@ -1162,7 +1163,7 @@ impl Cx<'_> {
 		if spend > 0 {
 			doc.note_spender(&run.holder);
 		}
-		self.count_use(Some(&doc.item), &run.holder, more, counted).await?;
+		self.count_use(Some(&mut doc.item), &run.holder, more, counted).await?;
 		if self.spent(doc).await? {
 			return Ok(Some(StopReason::SpendPerRoot));
 		}
@@ -1910,7 +1911,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let next_work = next_step(&doc.item, Cause::Claim)?;
 	let bills = cx.bill_run(&party).await?;
-	let counted = cx.count_start(Some(&doc.item), &party).await?;
+	let counted = cx.count_start(Some(&mut doc.item), &party).await?;
 	if matches!(party, Party::Agent(_)) {
 		doc.note_spender(&party);
 	}

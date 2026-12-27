@@ -78,6 +78,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Limit on the runs of a period * | 20 claims at once through both replicas start exactly 5 runs. New replicas and an emptied Valkey know the count. Work goes on by itself when there is room |
 | Limit on the spend of a period | Only the run that reports too much ends. A person can let one work item go on |
 | Work that a limit holds | It names the limit, whose it is, its numbers and when there is room, and the refusal of a claim names the same. A caller who may not read limits learns only that there is one. A higher limit lets the work go on by itself |
+| Cost that nobody reported | A work item counts its runs and asks of unknown cost, and the usage report has the same number. The first spend takes it down, also long after the run. Work from before the count has none, also after new runs |
 | Department with agents of several owners | Each gets only offers that its `access` allows for the originator and for whoever gave the work. A named reviewer gets no part of what they review |
 | Worker of a department who goes away * | Someone else in the department goes on. If nobody can, a person decides |
 | Offer that nobody takes | It repeats, reaches a candidate that has room, and then reaches a person |

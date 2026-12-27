@@ -502,7 +502,12 @@ async fn a_cost_in_dollars_is_reported_only_where_guild_counts_in_dollars() -> O
 	.await?;
 	let here = setup.runs(&here).await?.pop().ok_or("no run")?;
 	let far = person.list_runs(&dollars, &far, &Default::default()).await?.items.pop().ok_or("no run")?;
-	let used = |spend_micros| Used { input_tokens: 100, output_tokens: 10, spend_micros: Some(spend_micros) };
+	let used = |spend_micros| Used {
+		input_tokens: 100,
+		output_tokens: 10,
+		spend_micros: Some(spend_micros),
+		runs_of_unknown_cost: None,
+	};
 	assert_eq!((here.usage, here.spend_source), (used(0), SpendSource::Unknown));
 	assert_eq!((far.usage, far.spend_source), (used(250_000), SpendSource::Holder));
 	setup.clean().await

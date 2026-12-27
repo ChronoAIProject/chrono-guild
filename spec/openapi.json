@@ -16651,7 +16651,7 @@
           },
           "usage": {
             "$ref": "#/components/schemas/Used",
-            "description": "Totals over every run of this work item, not its children."
+            "description": "Totals over every run of this work item and every answer of an agent to an ask about it. The parts of the\nwork item have their own."
           },
           "result": {
             "anyOf": [
@@ -16975,6 +16975,16 @@
             "format": "uint64",
             "minimum": 0,
             "description": "Millionths of the workspace's `spend_unit`. Only owners and admins of the workspace see it, and whoever\nowns the agents that caused all of it. For everyone else it is absent, which does not mean zero.",
+            "maximum": 9007199254740991
+          },
+          "runs_of_unknown_cost": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "How many runs in these totals are of an agent and have reported no spend, as in `UsageRow`. An ask that\nstarted an agent counts as a run. While it is above zero, `spend_micros` can be too low, and a `spend_micros`\nof 0 does not mean that the work was free. Everyone who can read the work item sees it.\n\nAbsent if Guild has not counted it here, which never means zero. That is so for a work item from before\nversion 1.1.0, and for a run, where `spend_source` says it.",
             "maximum": 9007199254740991
           }
         },

@@ -8,7 +8,7 @@ use guild_client::{
 	Client, Error, Held,
 	contract::{
 		ask::*,
-		common::{Limits, Party, Timestamp, Usage},
+		common::{Limits, Party, Timestamp, Usage, Used},
 		error::ErrorCode,
 		event::{EventBody, WorkMoved},
 		ids::RunId,
@@ -408,7 +408,8 @@ async fn a_pause_over_the_spend_limit_stops() -> Outcome {
 	let stopped = office.worker(0).pause_run(&held, &wanted, &random()).await?;
 	assert!(matches!(stopped.waiting_for, Some(WaitFor::Decision { .. })), "{:?}", stopped.waiting_for);
 	let run = office.person.get_run(id, &held.run_id).await?;
-	assert_eq!((stopped.usage, run.usage, run.state), (usage.into(), usage.into(), RunState::Paused));
+	let of_item = Used { runs_of_unknown_cost: Some(0), ..usage.into() };
+	assert_eq!((stopped.usage, run.usage, run.state), (of_item, usage.into(), RunState::Paused));
 	guild.clean().await
 }
 
