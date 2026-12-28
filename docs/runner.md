@@ -152,6 +152,8 @@ An agent is the same on every machine. Its program uses your sign-in, and otherw
 
 What `instructions` says reaches both programs. If the agent should follow a file of its repository, say it there, for example "Read `AGENTS.md` first". Skills have [a setting of their own](#give-an-agent-skills). The rest goes through `arguments`. Write full paths there, because the program starts in the folder of the work item.
 
+**Work can ask for less than `instructions`.** If it says to push nothing or to open no pull request, the runner tells the agent to leave that out, even if its `instructions` ask for it. No work can ask for more than the agent may do.
+
 | What | Claude Code | Codex |
 | --- | --- | --- |
 | MCP servers | `--mcp-config` and a file | `-c` and a setting such as `mcp_servers.search.url="https://search.example.com/mcp"` |

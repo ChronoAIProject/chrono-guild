@@ -131,6 +131,8 @@ kill $!
 
 This is not yet a worker. It shows what the calls look like. [What you build](../spec/workers.md#what-you-build) has the parts of one, such as the check of pushed events and the outbox.
 
+**Work can ask for less than its agent may do,** for example to push nothing or to open no pull request. What your runtime itself says to the agent must not overrule that. The other way round, [no text from others](../spec/workers.md#start-work) gives an agent more.
+
 ## Use the client
 
 ```toml
