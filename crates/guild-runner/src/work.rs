@@ -261,7 +261,11 @@ impl Working<'_> {
 			}
 		}
 		self.send_lines().await;
-		Ok(self.machine.folder.done_run(&run)?)
+		self.machine.folder.done_run(&run)?;
+		// Before that, another process could go on with the run and its program use more. An older runner would leave
+		// the sum as it is.
+		self.keep_sum();
+		Ok(())
 	}
 
 	/// All that a program needs to begin, and more than one needs that has its session.
@@ -336,7 +340,6 @@ impl Working<'_> {
 		if stopped || self.run.session_used.is_some() {
 			self.hear_out(said, stopped).await;
 		}
-		self.keep_sum();
 		self.used_before = self.run.used;
 		end
 	}
@@ -670,8 +673,8 @@ impl Working<'_> {
 		self.knows_sum = true;
 	}
 
-	/// For the next run in this session, once the program has ended. If something of it can be missing, there is no
-	/// sum, and the next run asks for the history.
+	/// For the next run in this session, once this one is gone from the disk. If something of it can be missing, there
+	/// is no sum, and the next run asks for the history.
 	fn keep_sum(&self) {
 		if !self.knows_sum || !self.heard_all {
 			return;

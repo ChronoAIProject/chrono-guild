@@ -2490,6 +2490,38 @@ async fn a_request_that_nobody_read_does_not_count_for_the_next_run() -> Outcome
 	setup.clean().await
 }
 
+/// Guild is silent, so the last lines of the log hold up a stop. An older runner could still go on with the run then, and
+/// it would leave the sum as it is. So the sum comes only after the run is gone from the disk.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sum_is_there_only_once_nobody_can_go_on_with_the_run() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let [no_sum, go, said] = ["no_sum_at_first", "go", "said"].map(|name| setup.folder.join(name));
+	fs::write(&no_sum, "")?;
+	let goal = json!({
+		"first": [["use"], ["say", "Begun"], ["wait_for_file", go], ["say", "More"], ["write", said, "x"], ["sleep", 600]],
+		"again": [["use_nothing"], ["last", "Better"]],
+	});
+	let item = setup.give(1, goal).await?;
+	setup.begins(&item.id).await?;
+	setup.line.hold(Stall::Everything);
+	fs::write(&go, "")?;
+	until("the agent said more", 20, async || Ok(said.exists().then_some(()))).await?;
+	let mut runner = setup.runner.take().unwrap();
+	signal(&runner, "TERM").await?;
+	setup.keeps_a_result().await?;
+	let sum = setup.sum_of(&item.id);
+	let (sum_first, run) = (sum.exists(), setup.kept()?);
+	setup.line.hold(Stall::Nothing);
+	assert!(tokio::time::timeout(Duration::from_secs(60), runner.wait()).await??.success());
+	assert!(!sum_first, "the sum was there before the run was gone");
+	let kept: Value = serde_json::from_slice(&fs::read(&sum)?)?;
+	assert_eq!((&kept["run"], &kept["used"]["input_tokens"]), (&run["held"]["run_id"], &json!(100)));
+	setup.run()?;
+	setup.reach(&item.id, Status::Completed, 60).await?;
+	assert_eq!(setup.used(&item.id).await?, [100, 100]);
+	setup.clean().await
+}
+
 /// The agent gave up for good, and Guild is silent for longer than the runner takes to stop.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_while_guild_is_silent_does_not_lose_that_an_agent_gave_up() -> Outcome {
