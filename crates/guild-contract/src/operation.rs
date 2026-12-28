@@ -881,6 +881,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"Move a work item from the backlog to the queue, or start failed work again",
 	)
+	.may_match()
 	.acting_run()
 	.notes("The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person, and its parent must be open. It keeps its id, its assignee, its history and what the agent saved.")
 	.ok(of::<WorkItem>)
@@ -894,6 +895,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"Move a queued work item back to the backlog",
 	)
+	.may_match()
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState]),
 	op(
@@ -905,8 +907,9 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"Assign or reassign a work item",
 	)
+	.may_match()
 	.acting_run()
-	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`.")
+	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open.")
 	.body(of::<Assign>)
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState, E::NotIndependent, E::PersonRequired]),
@@ -919,6 +922,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"Refuse an offered work item",
 	)
+	.may_match()
 	.notes("Only the assignee may decline. That is a person, or an agent that its runtime names in `Acting-As`.")
 	.body(of::<Decline>)
 	.ok(of::<WorkItem>)
@@ -932,6 +936,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"End an authorization or time pause",
 	)
+	.may_match()
 	.notes("Only the runtime that paused, or a signed-in person. Refused while a decision is open.")
 	.body(of::<Resume>)
 	.ok(of::<WorkItem>)
@@ -945,6 +950,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"Cancel or reject a work item and its open descendants",
 	)
+	.may_match()
 	.acting_run()
 	.notes("The holder of the parent may also call this. While a decision is open on the work item it needs a signed-in person.")
 	.body(of::<Close>)
@@ -959,6 +965,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Make a work item wait for another",
 	)
+	.may_match()
 	.acting_run()
 	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person.")
 	.ok(of::<WorkItem>)
@@ -972,6 +979,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Stop waiting for another work item",
 	)
+	.may_match()
 	.acting_run()
 	.notes("The holder of the parent may also call this. An agent may remove only a blocker that an agent added. While a decision is open it needs a signed-in person.")
 	.ok(of::<WorkItem>)
@@ -985,6 +993,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Let an agent take part in the conversation on a work item",
 	)
+	.may_match()
 	.notes("`participant_id` is the id of an agent, or of a department for all of its agents. The `access` of the agent must allow it, as for a question. The agent reads the work item and comments on it while it is open. This starts nobody. An agent cannot name itself. While a decision is open it needs a signed-in person.")
 	.ok(of::<WorkItem>)
 	.errors(&[E::LimitReached, E::InvalidState, E::PersonRequired]),
@@ -997,6 +1006,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Take an agent out of the conversation on a work item",
 	)
+	.may_match()
 	.notes("The agent's comments stay. If nothing else connects it with the work item, it cannot read it any more. While a decision is open it needs a signed-in person.")
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState, E::PersonRequired]),
@@ -1027,6 +1037,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"Claim a work item and receive its briefing",
 	)
+	.may_match()
 	.notes("Exactly one claim succeeds for each offer. A runtime claims for one of its agents, which it names in `Acting-As`. Without the header, only a signed-in person can claim, for themselves. A repeat with the same key returns the briefing only while that run is active, and `stale_fence` after.")
 	.body(of::<Claim>)
 	.created(of::<Briefing>)

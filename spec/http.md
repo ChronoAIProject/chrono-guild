@@ -32,7 +32,7 @@ Some operations need a person, and answer `person_required` without the second k
 | Header | Use |
 | --- | --- |
 | `Idempotency-Key` | Required on every `POST` that creates or moves something, and on every `PATCH` |
-| `If-Match` | Required on every `PATCH` and on `passAsk`. The resource's `revision` in double quotes. `answerAsk` checks it if you send it, and [an agent should](workers.md#ask-answer-and-review) |
+| `If-Match` | Required on every `PATCH` and on `passAsk`. The resource's `revision` in double quotes. Optional on [changes of a work item](#change-without-overwriting) and on `answerAsk`, where [an agent should send it](workers.md#ask-answer-and-review) |
 | `Fencing-Token` | Required on every call about a run. The run's `fence` |
 | `Acting-Run` | Required when an agent does something else because it holds a work item, such as creating a child. The run's id |
 | `Acting-As` | The agent or runtime a call is for |
@@ -104,7 +104,18 @@ A version before `1.0.0-draft.10` refuses the field with `invalid_request`. Work
 
 ## Change without overwriting
 
-Each resource has a `revision`. A `PATCH` with an old one is refused with `revision_mismatch`. Read, decide again and repeat with a new `Idempotency-Key`. A `revision` rises with every change, also with one that Guild makes itself. A [stop](security.md#stop-a-workspace) of a workspace and its end each raise the workspace's.
+Each resource has a `revision`. It rises with every change, also with one that Guild makes itself. A [stop](security.md#stop-a-workspace) of a workspace and its end each raise the workspace's. Send the revision that you read in `If-Match`, for example `If-Match: "2"`. Every `PATCH` needs it.
+
+**When a person confirms a change on a page**, send the revision of the work item that the page showed. These calls check it if you send it and work at any revision if you leave it out.
+
+- `assignWorkItem`, also to give work back to a department
+- `startWorkItem`, also to try failed work again, `shelveWorkItem` and `closeWorkItem`
+- `declineWorkItem`, `claimWorkItem` and `resumeWorkItem`
+- `putBlocker`, `removeBlocker`, `putParticipant` and `removeParticipant`. Use the revision of the work item you change
+
+Guild compares that revision in the same step as the change. If it differs, you get `412 revision_mismatch` and the current revision in `conflict.revision`. Nothing changes. Read the work item again and let the person decide again. For a new choice use a new `Idempotency-Key` where the call takes one.
+
+After a lost response, [repeat](#repeat-a-request-safely) with the same key and the same header to get the first answer. On a call without a key the first change can itself make the repeat get `412`. Read again to see what took effect.
 
 In a request, a field that is absent stays as it is. Null clears a field where the schema allows null, and is refused elsewhere. A list replaces the whole old list, and an object the whole old object, for example `template` in `updateTrigger`.
 

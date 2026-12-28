@@ -5338,6 +5338,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          },
+          {
             "name": "Acting-Run",
             "in": "header",
             "required": false,
@@ -5388,6 +5398,10 @@
           "409": {
             "$ref": "#/components/responses/Problem",
             "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `stale_fence`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -5449,6 +5463,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          },
+          {
             "name": "Acting-As",
             "in": "header",
             "required": false,
@@ -5490,6 +5514,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
+          },
           "428": {
             "$ref": "#/components/responses/Problem",
             "description": "`precondition_required`"
@@ -5516,7 +5544,7 @@
           "Work items"
         ],
         "summary": "Assign or reassign a work item",
-        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. The work item's originator, its department leader, or an admin.",
+        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open. The work item's originator, its department leader, or an admin.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5546,6 +5574,16 @@
             "schema": {
               "type": "string",
               "pattern": "^[!-~]{1,255}$"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
             }
           },
           {
@@ -5599,6 +5637,10 @@
           "409": {
             "$ref": "#/components/responses/Problem",
             "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`, `stale_fence`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -5674,6 +5716,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          },
+          {
             "name": "Acting-As",
             "in": "header",
             "required": false,
@@ -5714,6 +5766,10 @@
           "409": {
             "$ref": "#/components/responses/Problem",
             "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -5788,6 +5844,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          },
+          {
             "name": "Acting-As",
             "in": "header",
             "required": false,
@@ -5828,6 +5894,10 @@
           "409": {
             "$ref": "#/components/responses/Problem",
             "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `stale_fence`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -5903,6 +5973,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          },
+          {
             "name": "Acting-Run",
             "in": "header",
             "required": false,
@@ -5953,6 +6033,10 @@
           "409": {
             "$ref": "#/components/responses/Problem",
             "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `stale_fence`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -6028,6 +6112,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          },
+          {
             "name": "Acting-Run",
             "in": "header",
             "required": false,
@@ -6078,6 +6172,10 @@
           "409": {
             "$ref": "#/components/responses/Problem",
             "description": "`dependency_cycle`, `invalid_state`, `limit_reached`, `stale_fence`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -6136,6 +6234,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          },
+          {
             "name": "Acting-Run",
             "in": "header",
             "required": false,
@@ -6186,6 +6294,10 @@
           "409": {
             "$ref": "#/components/responses/Problem",
             "description": "`invalid_state`, `limit_reached`, `stale_fence`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
           },
           "428": {
             "$ref": "#/components/responses/Problem",
@@ -6246,6 +6358,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          },
+          {
             "name": "Acting-As",
             "in": "header",
             "required": false,
@@ -6286,6 +6408,10 @@
           "409": {
             "$ref": "#/components/responses/Problem",
             "description": "`invalid_state`, `limit_reached`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -6340,6 +6466,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          },
+          {
             "name": "Acting-As",
             "in": "header",
             "required": false,
@@ -6380,6 +6516,10 @@
           "409": {
             "$ref": "#/components/responses/Problem",
             "description": "`invalid_state`, `limit_reached`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -6592,6 +6732,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The resource's `revision` in double quotes. Without it, the request counts for any revision.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          },
+          {
             "name": "Acting-As",
             "in": "header",
             "required": false,
@@ -6632,6 +6782,10 @@
           "409": {
             "$ref": "#/components/responses/Problem",
             "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_claimable`, `stale_fence`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",

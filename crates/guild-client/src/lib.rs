@@ -729,6 +729,20 @@ impl Client {
 		}
 	}
 
+	/// Like [`Client::assign_work_item`], but only if the work item is still at this revision.
+	/// On `revision_mismatch`, read it again before deciding who should take it.
+	pub async fn assign_work_item_at(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		revision: Revision,
+		body: &Assign,
+		key: &str,
+	) -> Reply<WorkItem> {
+		self.call("assignWorkItem", &[id.as_str(), item.as_str()]).revision(revision).body(body).key(key).json().await
+	}
+
+	/// Assign at any revision. For a choice on a page, use [`Client::assign_work_item_at`].
 	pub async fn assign_work_item(
 		&self,
 		id: &WorkspaceId,

@@ -256,6 +256,34 @@ fn an_empty_assignment_is_refused() {
 }
 
 #[test]
+fn work_item_changes_accept_an_optional_revision() {
+	let document = openapi::document();
+	for id in [
+		"assignWorkItem",
+		"startWorkItem",
+		"shelveWorkItem",
+		"declineWorkItem",
+		"resumeWorkItem",
+		"closeWorkItem",
+		"putBlocker",
+		"removeBlocker",
+		"putParticipant",
+		"removeParticipant",
+		"claimWorkItem",
+	] {
+		let op = OPERATIONS.iter().find(|op| op.id == id).unwrap();
+		let method = format!("{:?}", op.method).to_lowercase();
+		let described = &document["paths"][op.path][method];
+		let headers = described["parameters"].as_array().unwrap();
+		let header = headers.iter().find(|p| p["name"] == "If-Match").unwrap_or_else(|| panic!("{id}"));
+		assert_eq!(header["in"], "header", "{id}");
+		assert_eq!(header["required"], false, "{id}");
+		assert!(described["responses"]["412"].is_object(), "{id}");
+		assert!(op.all_errors().contains(&ErrorCode::RevisionMismatch), "{id}");
+	}
+}
+
+#[test]
 fn every_write_by_a_holder_names_its_run() {
 	let document = openapi::document();
 	for operation in OPERATIONS {

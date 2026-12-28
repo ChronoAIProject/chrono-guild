@@ -945,7 +945,13 @@ async fn children(kit: Arc<Kit>) -> Outcome {
 	desk.offer(&child, 1, 15).await?;
 	refused("a result before the child", worker.submit_run(&held, &submit("Early"), &key()).await, E::OpenChildren)?;
 	let to = Assign { assignee: Some(Assignee::Agent(office.agent.id.clone())), note: String::new() };
-	let moved_child = holding.assign_work_item(id, &child.id, &to, &key()).await?;
+	let first = key();
+	let moved_child = holding.assign_work_item_at(id, &child.id, child.revision, &to, &first).await?;
+	let replay = holding.assign_work_item_at(id, &child.id, child.revision, &to, &first).await?;
+	ensure!(replay == moved_child, "the repeated assignment gave another answer");
+	let late = Assign { assignee: child.assignee.clone(), note: String::new() };
+	let answer = holding.assign_work_item_at(id, &child.id, child.revision, &late, &key()).await;
+	refused("assigning an earlier revision", answer, E::RevisionMismatch)?;
 	ensure!(moved_child.assignee == to.assignee, "the child did not move");
 	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
 	let closed = holding.close_work_item(id, &child.id, &close, &key()).await?;

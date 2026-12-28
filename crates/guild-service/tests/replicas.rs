@@ -599,3 +599,147 @@ async fn heartbeats_hold_up_nobody_who_ends_the_run() -> Outcome {
 	check_records(&guild).await?;
 	guild.clean().await
 }
+
+/// Send the header even to a server that does not know the option yet.
+fn at_revision(url: &str, revision: Revision) -> guild_client::Client {
+	let mut headers = reqwest::header::HeaderMap::new();
+	headers.insert("if-match", format!("\"{}\"", revision.0).parse().unwrap());
+	let http = reqwest::Client::builder().default_headers(headers).build().unwrap();
+	guild_client::Client::new(http, url, Some(guild_client::Credential::Bearer("dev-person-alice".into())))
+}
+
+fn mismatch<T: std::fmt::Debug>(answer: Result<T, Error>, now: Revision) {
+	let error = answer.unwrap_err();
+	assert_eq!(error.status().unwrap().as_u16(), 412);
+	assert_eq!(error.code(), Some(ErrorCode::RevisionMismatch));
+	let Error::Refused(refusal) = error else { unreachable!() };
+	assert_eq!(refusal.problem.conflict.unwrap().revision, Some(now));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revision_keeps_a_result_and_the_open_spending_decision() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 2, 4).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let mut root = office.task(0);
+	root.limits.max_spend_micros_per_root = Some(100);
+	let root = person.create_work_item(id, &root, &random()).await?;
+	let part = CreateWorkItem { parent_id: Some(root.id), ..office.task(0) };
+	let part = person.create_work_item(id, &part, &random()).await?;
+	let run = worker.claim_work_item(id, &part.id, &claim(None), &random()).await?;
+	let read = run.work_item.revision;
+	let mut failed = submission();
+	failed.result.summary = "Failed the check".into();
+	failed.result.output = Some(serde_json::json!({"verdict":"fail"}));
+	failed.usage = spent(100);
+	let waiting = worker.submit_run(&Held::from(&run), &failed, &random()).await?;
+	assert_eq!((read, waiting.revision, waiting.status), (Revision(2), Revision(3), Status::Waiting));
+	assert_eq!(waiting.result.as_ref(), Some(&failed.result));
+	let Some(WaitFor::Decision { ask_id }) = &waiting.waiting_for else { panic!("no decision") };
+	let ask = person.get_ask(id, ask_id).await?;
+	assert!(matches!(ask.body, AskBody::Decision { reason: StopReason::SpendPerRoot, .. }));
+	assert_eq!(ask.state, AskState::Open);
+	let events = async || person.list_events(id, &Default::default()).await;
+	let before = events().await?;
+	assert!(!before.more);
+	let page = person.get_work_item(id, part.id.as_str()).await?;
+	let to = Assign { assignee: office.task(1).assignee, note: String::new() };
+	let old = at_revision(&guild.replicas[0].url, read);
+	mismatch(old.assign_work_item(id, &part.id, &to, &random()).await, waiting.revision);
+	let other = client(&guild.replicas[1].url, "dev-person-alice");
+	assert_eq!(other.get_work_item(id, part.id.as_str()).await?, page);
+	assert_eq!(other.get_ask(id, ask_id).await?, ask);
+	assert_eq!(events().await?, before);
+
+	// Without a precondition the same request still answers the decision.
+	let next = person.assign_work_item(id, &part.id, &to, &random()).await?;
+	assert_eq!((next.assignee, next.status), (to.assignee, Status::Queued));
+	assert_eq!(person.get_ask(id, ask_id).await?.state, AskState::Answered);
+	let second = office.worker(1);
+	let held = second.claim_work_item(id, &part.id, &claim(None), &random()).await?;
+	let mut passed = submission();
+	passed.result.output = Some(serde_json::json!({"verdict":"pass"}));
+	let done = second.submit_run(&Held::from(&held), &passed, &random()).await?;
+	assert_eq!((done.revision, done.status), (Revision(6), Status::Completed));
+	assert_eq!(done.result, Some(passed.result));
+	assert_eq!(person.get_run(id, &run.run.id).await?.result, Some(failed.result));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_revision_allows_one_handoff_and_its_replay() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 3, 4).await?;
+	let id = &office.workspace.id;
+	let parent = office.assign(0).await?;
+	let part = CreateWorkItem { parent_id: Some(parent.id), ..office.task(0) };
+	let to = |n| Assign { assignee: office.task(n).assignee, note: String::new() };
+	for race in [false, true, true, true] {
+		let item = office.person.create_work_item(id, &part, &random()).await?;
+		let send = async |n: usize, key: &str| {
+			at_revision(&guild.replicas[n - 1].url, item.revision).assign_work_item(id, &item.id, &to(n), key).await
+		};
+		let (a, b) = (random(), random());
+		let (first, second) =
+			if race { tokio::join!(send(1, &a), send(2, &b)) } else { (send(1, &a).await, send(2, &b).await) };
+		let (n, key, won, lost) = match (first, second) {
+			(Ok(item), other) => (1, &a, item, other),
+			(other, Ok(item)) if race => (2, &b, item, other),
+			answers => panic!("no winner {answers:?}"),
+		};
+		assert_eq!((won.revision, &won.assignee), (Revision(2), &to(n).assignee));
+		mismatch(lost, won.revision);
+		let stored = office.person.get_work_item(id, item.id.as_str()).await?;
+		assert_eq!((stored.revision, &stored.assignee), (won.revision, &won.assignee));
+		assert_eq!(send(n, key).await?, won);
+		let changed = office.person.assign_work_item(id, &item.id, &to(n), key).await;
+		assert_eq!(changed.unwrap_err().code(), Some(ErrorCode::IdempotencyConflict));
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revision_protects_the_plan_offer_and_pause() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 2, 4).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let blocker = office.assign(0).await?;
+	let member = office.workspace.escalation_contact.clone();
+	let task = CreateWorkItem { assignee: Some(Assignee::Member(member)), start: false, ..office.task(1) };
+	let item = person.create_work_item(id, &task, &random()).await?;
+	let w = &item.id;
+	let old = at_revision(&guild.url, item.revision);
+	let changed = UpdateWorkItem { title: Some("A new plan".into()), ..Default::default() };
+	let plan = person.update_work_item(id, w, item.revision, &changed, &random()).await?;
+	mismatch(old.start_work_item(id, w, &random()).await, plan.revision);
+	let queued = at_revision(&guild.url, plan.revision).start_work_item(id, w, &random()).await?;
+	let now = queued.revision;
+	let read = async || person.get_work_item(id, w.as_str()).await;
+	let page = read().await?;
+	let agent = office.agents[1].id.as_str();
+	let decline = Decline { reason: "Busy".into() };
+	let close = Close { outcome: CloseAs::Canceled, reason: "Done elsewhere".into() };
+	mismatch(old.shelve_work_item(id, w, &random()).await, now);
+	mismatch(old.decline_work_item(id, w, &decline, &random()).await, now);
+	mismatch(old.close_work_item(id, w, &close, &random()).await, now);
+	mismatch(old.put_blocker(id, w, &blocker.id).await, now);
+	mismatch(old.put_participant(id, w, agent).await, now);
+	mismatch(old.claim_work_item(id, w, &claim(None), &random()).await, now);
+	assert_eq!(read().await?, page);
+	let added = person.put_blocker(id, w, &blocker.id).await?;
+	mismatch(old.remove_blocker(id, w, &blocker.id).await, added.revision);
+	person.remove_blocker(id, w, &blocker.id).await?;
+	let joined = person.put_participant(id, w, agent).await?;
+	let page = read().await?;
+	mismatch(old.remove_participant(id, w, agent).await, joined.revision);
+	assert_eq!(read().await?, page);
+
+	let run = person.claim_work_item(id, w, &claim(None), &random()).await?;
+	let until = WaitFor::Authorization { reason: "Need approval".into(), url: None };
+	let pause = Pause { until, usage: None, continuation: None };
+	let paused = person.pause_run(&Held::from(&run), &pause, &random()).await?;
+	let page = read().await?;
+	mismatch(old.resume_work_item(id, w, &Resume::default(), &random()).await, paused.revision);
+	assert_eq!(read().await?, page);
+	guild.clean().await
+}

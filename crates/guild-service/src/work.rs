@@ -97,7 +97,14 @@ impl Cx<'_> {
 
 	pub async fn visible_item(&mut self, who: &Who) -> Result<ItemDoc, Fault> {
 		let doc = self.named_item().await?;
-		if self.may_see(who, &doc).await? { Ok(doc) } else { Err(not_found()) }
+		if !self.may_see(who, &doc).await? {
+			return Err(not_found());
+		}
+		// Compare the item in the transaction that will change it, also on a retry after a concurrent write.
+		if self.call().operation.may_match && self.call().headers.contains_key("if-match") {
+			self.if_match(doc.item.revision)?;
+		}
+		Ok(doc)
 	}
 
 	/// Like [`Cx::visible_item`]. An agent can also read what the work that it holds waits for, because its briefing
