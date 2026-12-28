@@ -845,7 +845,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.query(of::<PageQuery>)
 	.ok(of::<WorkTree>),
 	op("getWorkItem", Get, "/v1/workspaces/{workspace_id}/work-items/{work_item_id}", WORK, A::Viewer, R::Safe, "Read a work item")
-		.notes("`work_item_id` may also be the key, for example `OPS-42`.")
+		.notes("`work_item_id` may also be the key, for example `OPS-42`, also in small letters.")
 		.ok(of::<WorkItem>),
 	op(
 		"listWorkItemHistory",

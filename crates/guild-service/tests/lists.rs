@@ -5,7 +5,10 @@ mod support;
 use futures_util::TryStreamExt;
 use guild_client::{
 	Client,
-	contract::{ask::*, common::*, ids::*, lifecycle::Status, operation::EventOrder, org::*, runtime::*, work::*},
+	contract::{
+		ask::*, common::*, error::ErrorCode, ids::*, lifecycle::Status, operation::EventOrder, org::*, runtime::*,
+		work::*,
+	},
 };
 use mongodb::bson::{Bson, Document, doc};
 use serde_json::{Value, json};
@@ -104,6 +107,15 @@ async fn a_list_from_the_other_end_has_the_same_in_reverse() -> Outcome {
 		let query = WorkItemQuery { q: Some(q.clone()), ..Default::default() };
 		assert_eq!(work(person, id, query.clone()).await?, expected, "{q:?}");
 		assert_eq!(work(&agent, id, query).await?, [], "{q:?} finds the work of another agent");
+	}
+	for name in [&key, &small] {
+		assert_eq!(person.get_work_item(id, name).await?.id, made[3], "{name}");
+		let hidden = agent.get_work_item(id, name).await.expect_err("it is the work of another agent");
+		assert_eq!(hidden.code(), Some(ErrorCode::NotFound));
+	}
+	for name in [format!("{small}0"), format!("x{small}")] {
+		let missing = person.get_work_item(id, &name).await.expect_err("there is none");
+		assert_eq!(missing.code(), Some(ErrorCode::NotFound), "{name}");
 	}
 	// Whoever sees only its own work gets that, from either end.
 	for (order, expected) in ORDERS.into_iter().zip([of(&[1, 4, 6]), of(&[6, 4, 1])]) {

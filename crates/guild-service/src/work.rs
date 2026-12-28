@@ -90,7 +90,7 @@ impl Cx<'_> {
 		match WorkItemId::try_from(name.to_owned()) {
 			Ok(id) => self.item(&id).await,
 			Err(_) => {
-				let key = within(&self.workspace_id(), name);
+				let key = within(&self.workspace_id(), name.to_ascii_uppercase());
 				let found: Vec<ItemDoc> = self.tx.find(Query::default().is("key", key)).await?;
 				found.into_iter().next().ok_or_else(not_found)
 			}

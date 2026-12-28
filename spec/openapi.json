@@ -4976,7 +4976,7 @@
           "Work items"
         ],
         "summary": "Read a work item",
-        "description": "`work_item_id` may also be the key, for example `OPS-42`. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "description": "`work_item_id` may also be the key, for example `OPS-42`, also in small letters. Workspace viewers and above. A connected runtime sees what its scopes allow.",
         "parameters": [
           {
             "name": "workspace_id",

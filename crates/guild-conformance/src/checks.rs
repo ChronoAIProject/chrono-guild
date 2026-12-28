@@ -746,8 +746,8 @@ async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
 	ensure!(event.cause == Cause::Submit, "the cause is {:?}", event.cause);
 
 	let person = office.person();
-	ensure!(person.get_work_item(id, &item.key).await? == done, "reading by key gives something else");
 	for key in [item.key.clone(), item.key.to_lowercase()] {
+		ensure!(person.get_work_item(id, &key).await? == done, "reading by {key} gives something else");
 		let query = WorkItemQuery { q: Some(key.clone()), ..Default::default() };
 		let found: Vec<_> = person.list_work_items(id, &query).await?.items.into_iter().map(|item| item.id).collect();
 		ensure!(found == [item.id.clone()], "`q` with {key} finds {found:?}");
