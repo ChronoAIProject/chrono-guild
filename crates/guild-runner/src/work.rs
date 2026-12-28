@@ -28,7 +28,7 @@ use crate::{
 	prompt::{Voice, with_first},
 	results::{Answered, Results},
 	secrets,
-	settings::{Agent, Failure, Settings},
+	settings::{self, Agent, Failure, Settings},
 	state::{Folder, Run, Sum},
 	tools::{Decision, Desk, Task, Tools},
 	worktree::{Branch, Locks, Worktree},
@@ -118,7 +118,12 @@ pub struct Working<'a> {
 	knows_sum: bool,
 	/// The program has ended outside a turn, and all that it said was read.
 	heard_all: bool,
+	/// The first text, while the program must not begin a turn yet.
+	first: Option<String>,
 }
+
+/// Codex names the sum of a session right after it goes on with it. It may name none if the session used nothing.
+const LONGEST_WAIT_FOR_SUM: Duration = Duration::from_secs(5);
 
 /// Works until the run is over. `again` says that an earlier process began it. `claimed` is when the claim was
 /// first sent. `ended` says that the run is not valid any more.
@@ -199,6 +204,7 @@ pub async fn work(
 		settled: false,
 		knows_sum: false,
 		heard_all: false,
+		first: None,
 	};
 	working.all(again, &ended, &mut news).await
 }
@@ -297,6 +303,7 @@ impl Working<'_> {
 			tools: tools.place.clone(),
 			session: self.run.session.clone(),
 			session_used: self.run.session_used,
+			knows_sum: self.knows_sum,
 		})
 		.await?;
 		let (machine, desk) = (self.machine, self.desk.clone());
@@ -323,7 +330,13 @@ impl Working<'_> {
 					Ok(End::Halted)
 				}
 				end = async {
-					self.tell(&program, first);
+					self.sent += 1;
+					self.first = Some(first);
+					// If this process died in a turn before the sum is on the disk, nobody could tell what the turn used.
+					let codex = self.agent.program == settings::Program::Codex;
+					if !codex || self.run.session.is_none() || self.run.session_used.is_some() {
+						self.begin(&program);
+					}
 					self.stay(&mut program, news).await
 				} => end,
 			},
@@ -358,18 +371,26 @@ impl Working<'_> {
 		let mut refusals = 0;
 		// Why it could not begin. It ends then without a turn that has seen the work.
 		let mut early = None;
+		let mut no_sum = None;
 		loop {
+			// Until the first text is out, no other one may begin a turn, and no call to Guild may hold it up.
+			let begun = self.first.is_none();
 			let said = tokio::select! {
 				biased;
-				Some(news) = news.recv(), if self.settled => {
+				Some(news) = news.recv(), if self.settled && begun => {
 					self.pass_on(news, program).await;
 					continue;
 				}
-				_ = flush.tick(), if self.settled && !self.lines.is_empty() => {
+				_ = flush.tick(), if self.settled && begun && !self.lines.is_empty() => {
 					self.send_lines().await;
 					continue;
 				}
 				said = program.said.recv() => said,
+				() = tokio::time::sleep_until(no_sum.unwrap_or_else(tokio::time::Instant::now)), if !begun && no_sum.is_some() => {
+					tracing::info!(run = %self.run.held.run_id, "the program does not say what the session has used");
+					self.begin(program);
+					continue;
+				}
 			};
 			// A session that the program has not named by the end of a good turn does not come any more.
 			self.settled |= matches!(said, Some(Said::Turn(Ok(_))));
@@ -385,6 +406,7 @@ impl Working<'_> {
 					// If this machine dies, the next run can go on with the session.
 					self.lease.now();
 					self.settled = true;
+					no_sum = Some(tokio::time::Instant::now() + LONGEST_WAIT_FOR_SUM);
 					self.messages_taken().await;
 				}
 				Some(Said::New) => self.session_used(Usage::default()),
@@ -397,6 +419,7 @@ impl Working<'_> {
 					}
 					let usage = self.run.used;
 					self.lease.say(|said| said.usage = usage);
+					self.begin(program);
 				}
 				Some(Said::Line { kind, text, tool }) => {
 					if kind == LogKind::Message && !text.trim().is_empty() {
@@ -471,6 +494,13 @@ impl Working<'_> {
 		let Outcome::Kept(_, call) = self.outcome(decision, branch)? else { return Ok(false) };
 		self.machine.results.keep(&self.run, call).await?;
 		Ok(true)
+	}
+
+	/// Hands over the first text, unless the program has it.
+	fn begin(&mut self, program: &Program) {
+		if let Some(first) = self.first.take() {
+			let _ = program.tell.send(first);
+		}
 	}
 
 	fn tell(&mut self, program: &Program, text: String) {

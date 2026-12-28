@@ -38,6 +38,10 @@ def use(requests):
 	kept = kept_as("used")
 	requests += int(open(kept).read()) if os.path.exists(kept) else 0
 	open(kept, "w").write(str(requests))
+	# The test wants a Codex that counts and has not said it yet.
+	if os.path.exists("../../../hold_sums"):
+		open("../../../sum_is_held", "w").close()
+		return
 	total, last = ({"inputTokens": 100 * count, "outputTokens": 10 * count} for count in (requests, 1))
 	if requests:
 		update = {"threadId": session, "turnId": turn or "the-last-one", "tokenUsage": {"total": total, "last": last}}

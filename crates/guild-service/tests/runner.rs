@@ -1986,22 +1986,20 @@ async fn a_runner_that_dies_goes_on_with_the_same_run() -> Outcome {
 	setup.clean().await
 }
 
-/// It refuses the setting that leaves out the history of the session.
+/// It refuses the setting that leaves out the history of the session. The runner sends it only after a run that ended well
+/// enough to know the sum.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_older_codex_goes_on_in_its_session() -> Outcome {
-	let mut setup = Setup::new().await?;
+	let setup = Setup::new().await?;
 	let older = setup.folder.join("older_codex");
 	fs::write(&older, "")?;
 	let goal = json!({
-		"first": [["beat", "beat.txt"], ["sleep", 600]],
+		"first": [["tool", "fail", { "reason": "It was down", "another_try_may_help": true }]],
 		"again": [["tool", "finish", { "summary": "Went on" }]],
 	});
 	let item = setup.give(1, goal).await?;
-	setup.wait_for_file(&item.id, "beat.txt").await?;
-	setup.keeps_sessions().await?;
-	setup.runner.take().unwrap().kill().await?;
-	setup.run()?;
-	setup.ends_in_one_run(&item.id, "Went on").await?;
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
+	assert_eq!((done.result.unwrap().summary.as_str(), setup.used(&item.id).await?), ("Went on", vec![100, 100]));
 	assert_eq!(fs::read_to_string(&older)?, "refused\n");
 	setup.clean().await
 }
@@ -2405,6 +2403,53 @@ async fn a_run_that_goes_on_after_a_crash_reports_what_nobody_read() -> Outcome 
 	setup.reach(&item.id, Status::Completed, 40).await?;
 	// One request from before the crash, the one that nobody read, one after it and the end of the turn.
 	assert_eq!(setup.used(&item.id).await?, [400]);
+	setup.clean().await
+}
+
+/// The same, and the program ends in its next turn before it says a sum again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_fails_right_after_a_crash_reports_what_nobody_read() -> Outcome {
+	let mut setup = Setup::new().await?;
+	fs::write(setup.folder.join("no_sum_at_first"), "")?;
+	let item =
+		setup.give(1, json!({ "first": [["use"], ["say", "Begun"], ["sleep", 600]], "again": [["die"]] })).await?;
+	setup.begins(&item.id).await?;
+	setup.runner.take().unwrap().kill().await?;
+	setup.counts_unread(&setup.kept()?)?;
+	setup.run()?;
+	let failed = async || Ok((setup.runs(&item.id).await?[0].state != RunState::Active).then_some(()));
+	until("the run fails", 40, failed).await?;
+	assert_eq!(setup.used(&item.id).await?[0], 200);
+	setup.clean().await
+}
+
+/// The next run knows no sum, and the runner dies again before Codex has said it. Until the sum is on the disk, no turn may
+/// begin, because nobody could tell later what it used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_waits_for_a_sum_that_the_runner_does_not_know() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let [hold, held, go] = ["hold_sums", "sum_is_held", "go"].map(|name| setup.folder.join(name));
+	let goal = json!({
+		"first": [["use"], ["say", "Begun"], ["sleep", 600]],
+		"again": [["use"], ["wait_for_file", go], ["last", "Better"]],
+	});
+	let item = setup.give(1, goal).await?;
+	setup.begins(&item.id).await?;
+	let session = setup.kept()?["session"].as_str().unwrap().to_owned();
+	let counter = setup.folder.join(format!("state/codex/{}/used-{session}", setup.office.agents[1].id));
+	setup.stop().await?;
+	fs::write(&hold, "")?;
+	setup.run()?;
+	until("the session goes on", 40, async || Ok(held.exists().then_some(()))).await?;
+	// Long enough for a turn that does not wait.
+	seconds(1).await;
+	setup.runner.take().unwrap().kill().await?;
+	fs::remove_file(&hold)?;
+	fs::write(&go, "")?;
+	setup.run()?;
+	setup.reach(&item.id, Status::Completed, 60).await?;
+	let requests: u64 = fs::read_to_string(&counter)?.parse()?;
+	assert_eq!(setup.used(&item.id).await?, [100, 100 * (requests - 1)]);
 	setup.clean().await
 }
 

@@ -43,6 +43,8 @@ pub struct Start<'a> {
 	pub session: Option<String>,
 	/// The last sum that the program named for it.
 	pub session_used: Option<Usage>,
+	/// Whether the session has used no more than that. After a crash it can have.
+	pub knows_sum: bool,
 }
 
 #[derive(Debug, PartialEq)]

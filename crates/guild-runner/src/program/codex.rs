@@ -89,6 +89,7 @@ pub struct Begin {
 	session: Option<String>,
 	/// The last sum that Codex named for it before this process.
 	session_used: Option<Usage>,
+	knows_sum: bool,
 	settings: Value,
 	/// Whether the skills of the user count.
 	personal: bool,
@@ -125,6 +126,7 @@ impl Begin {
 		Ok(Self {
 			session: start.session.clone(),
 			session_used: start.session_used,
+			knows_sum: start.knows_sum,
 			settings,
 			personal: start.agent.personal_settings,
 			root: start.agent.skills.clone(),
@@ -343,7 +345,7 @@ impl Server {
 				self.begin.choose_skills(&message["result"]);
 				match self.begin.session.clone() {
 					// If the runner does not know the sum for certain, this once Codex has to say it.
-					Some(session) => self.resume(session, self.begin.session_used.is_some()).await,
+					Some(session) => self.resume(session, self.begin.knows_sum).await,
 					None => self.ask(Asked::Start, "thread/start", self.begin.settings.clone()).await,
 				}
 			}

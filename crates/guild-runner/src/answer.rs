@@ -89,6 +89,7 @@ pub async fn answer(
 		tools: tools.place.clone(),
 		session: None,
 		session_used: None,
+		knows_sum: false,
 	});
 	let mut used = None;
 	let decided = match program.await {
