@@ -474,6 +474,12 @@ pub async fn pass_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Some(on) => {
 			let mut doc = cx.item(on).await?;
 			cx.add_usage(&mut doc, &mut ask, wanted.usage).await?;
+			// A leader who passes a review on has decided that a person should take it.
+			// Guild moving it because the leader is off leaves it for the next leader.
+			if matches!(ask.ask.body, AskBody::Review { .. }) && !doc.keep_reviewer {
+				doc.keep_reviewer = true;
+				cx.tx.put(&doc).await?;
+			}
 		}
 		None => cx.add_usage_for_all(&mut ask, wanted.usage).await?,
 	}

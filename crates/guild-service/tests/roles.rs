@@ -791,6 +791,26 @@ async fn a_review_by_role_stays_with_the_contact_after_a_pass() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_leader_who_passes_a_review_is_different_from_one_who_was_switched_off() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	house.switch(3, false).await?;
+	let pass = house.handed_in(1, main, "Builder").await?;
+	let paused = house.handed_in(1, main, "Builder").await?;
+	let first = house.asks(&pass).await?.pop().unwrap();
+	let body = PassAsk { reason: PassReason::AgentStopped, note: None, usage: None };
+	let passed = office.worker(0).pass_ask(&office.workspace.id, &first.id, first.revision, &body, &random()).await?;
+	house.switch(0, false).await?;
+	let contact = Party::Member(office.workspace.escalation_contact.clone());
+	assert_eq!(passed.to, contact);
+	assert_eq!(house.asked(&paused).await?, [(contact.clone(), AskState::Open)]);
+	house.change(main, UpdateDepartment { leader: Some(leads(&agent(office, 7))), ..Default::default() }).await?;
+	assert_eq!(house.asks(&pass).await?, [passed]);
+	assert_eq!(house.asked(&paused).await?, [(contact, AskState::Canceled), (agent(office, 7), AskState::Open)]);
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_review_by_role_uses_membership_at_the_start_of_each_round() -> Outcome {
 	let house = House::open().await?;
 	let House { office, main, below, .. } = &house;

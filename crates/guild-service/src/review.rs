@@ -270,8 +270,6 @@ impl Cx<'_> {
 		let mut doc = self.item(on).await?;
 		let contact = Party::Member(self.workspace().workspace.escalation_contact.clone());
 		if self.may_review(&doc, &contact).await? {
-			doc.keep_reviewer = true;
-			self.tx.put(&doc).await?;
 			return Ok(true);
 		}
 		self.cancel(Some(&doc), ask).await?;
