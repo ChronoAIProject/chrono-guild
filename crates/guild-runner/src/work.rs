@@ -72,6 +72,9 @@ pub struct Machine {
 struct Continuation {
 	program: String,
 	session: String,
+	/// The run that wrote this, and what the session had used before it. What was used since then stands in Guild.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	since: Option<(RunId, Usage)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -211,8 +214,11 @@ impl Working<'_> {
 		let earlier = earlier.and_then(|text| serde_json::from_str::<Continuation>(text).ok());
 		// It becomes an argument.
 		let earlier = earlier.filter(|earlier| is_name(&earlier.session));
-		if self.run.session.is_none() {
-			self.run.session = earlier.filter(|earlier| earlier.program == same_program).map(|earlier| earlier.session);
+		if self.run.session.is_none()
+			&& let Some(earlier) = earlier.filter(|earlier| earlier.program == same_program)
+		{
+			self.run.session_used = self.used_since(earlier.since);
+			self.run.session = Some(earlier.session);
 		}
 		if again && self.run.session.is_some() {
 			self.desk.recall();
@@ -254,6 +260,16 @@ impl Working<'_> {
 		Ok(self.machine.folder.done_run(&run)?)
 	}
 
+	/// What an earlier session has used by now: what it had used before one run, and what Guild knows of each run of this
+	/// agent from there on. None if Guild does not list that run any more.
+	fn used_since(&self, since: Option<(RunId, Usage)>) -> Option<Usage> {
+		let (first, before) = since?;
+		let runs = &self.run.briefing.as_ref()?.earlier_runs;
+		let runs = &runs[runs.iter().position(|run| run.id == first)?..];
+		let own = runs.iter().filter(|run| run.holder == Party::Agent(self.run.agent.clone()));
+		Some(own.fold(before, |sum, run| tokens(sum, run.usage.input_tokens, run.usage.output_tokens)))
+	}
+
 	/// All that a program needs to begin, and more than one needs that has its session.
 	fn first(&mut self, again: bool) -> String {
 		let (briefing, knows) = (self.run.briefing.as_ref(), self.run.session.is_some());
@@ -271,6 +287,12 @@ impl Working<'_> {
 		news: &mut mpsc::UnboundedReceiver<News>,
 	) -> Result<End, Failure> {
 		self.settled = false;
+		let used = self.run.used;
+		if self.run.session.is_none() {
+			// A new session has used nothing. If this run used something in another one, the next run could not tell what
+			// belongs to which.
+			self.run.session_used = Some(Usage::default()).filter(|none| used == *none);
+		}
 		let instructions = self.voice.instructions(self.agent, false);
 		let tools = self.machine.tools.open(self.desk.clone());
 		let mut program = Program::start(Start {
@@ -282,6 +304,7 @@ impl Working<'_> {
 			instructions: &instructions,
 			tools: tools.place.clone(),
 			session: self.run.session.clone(),
+			session_used: self.run.session_used.map(|sum| tokens(sum, used.input_tokens, used.output_tokens)),
 		})
 		.await?;
 		let (machine, desk) = (self.machine, self.desk.clone());
@@ -643,7 +666,8 @@ impl Working<'_> {
 
 	fn continuation(&self) -> Option<String> {
 		let program = format!("{:?}", self.agent.program).to_lowercase();
-		let continuation = Continuation { program, session: self.run.session.clone()? };
+		let since = self.run.session_used.map(|used| (self.run.held.run_id.clone(), used));
+		let continuation = Continuation { program, session: self.run.session.clone()?, since };
 		serde_json::to_string(&continuation).ok()
 	}
 
@@ -693,6 +717,14 @@ impl Working<'_> {
 				}
 			}
 		}
+	}
+}
+
+fn tokens(sum: Usage, input: u64, output: u64) -> Usage {
+	Usage {
+		input_tokens: plus(sum.input_tokens, input),
+		output_tokens: plus(sum.output_tokens, output),
+		spend_micros: 0,
 	}
 }
 

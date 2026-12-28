@@ -326,6 +326,16 @@ impl Setup {
 		Ok(runs)
 	}
 
+	/// The tokens that each run read.
+	async fn used(&self, item: &WorkItemId) -> Outcome<Vec<u64>> {
+		Ok(self.runs(item).await?.iter().map(|run| run.usage.input_tokens).collect())
+	}
+
+	/// How Codex was asked to go on with a session, each time.
+	fn resumed(&self) -> Outcome<Vec<String>> {
+		Ok(fs::read_to_string(self.folder.join("resumed"))?.lines().map(Into::into).collect())
+	}
+
 	/// The log of the last run.
 	async fn said(&self, item: &WorkItemId) -> Outcome<Vec<String>> {
 		let Some(run) = self.runs(item).await?.pop() else { return Ok(vec![]) };
@@ -2191,19 +2201,24 @@ async fn a_runner_that_dies_early_in_a_later_run_still_knows_the_first_session()
 	setup.clean().await
 }
 
-/// Codex counts over a whole session, and a session outlives the run and the runner. Each run reports only its own part.
+/// Codex counts over a whole session, and a session outlives the run and the runner. Each run reports only its own part,
+/// also if Codex does not say before the first turn what the session has used.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_goes_on_with_a_session_reports_only_what_it_used_itself() -> Outcome {
 	let mut setup = Setup::new().await?;
 	let goal = json!({
 		"first": [["use"], ["say", "First"], ["sleep", 600]],
 		"again": [
-			["say", "Again"], ["wait_for_file", "../../../use"], ["use"], ["wait_for_file", "../../../go"], ["last", "Went on"]
+			["use", 0], ["say", "Again"], ["wait_for_file", "../../../use"], ["use"], ["wait_for_file", "../../../go"],
+			["last", "Went on"]
 		],
 	});
 	let [more, go] = ["use", "go"].map(|name| setup.folder.join(name));
 	// What an agent used in a turn that never ended is known only from Codex.
-	for (agent, used) in [(0, [0, 100]), (1, [100, 300])] {
+	for (agent, older_session, used) in [(0, false, [0, 100]), (1, false, [100, 300]), (1, true, [100, 300])] {
+		if older_session {
+			fs::write(setup.folder.join("older_session"), "")?;
+		}
 		let item = setup.give(agent, goal.clone()).await?;
 		let says = async |setup: &Setup, text: &str| {
 			until(text, 40, async || Ok((setup.said(&item.id).await? == [text]).then_some(()))).await
@@ -2220,11 +2235,81 @@ async fn a_run_that_goes_on_with_a_session_reports_only_what_it_used_itself() ->
 		fs::write(&go, "")?;
 		setup.run()?;
 		let done = setup.reach(&item.id, Status::Completed, 40).await?;
-		let runs: Vec<_> = setup.runs(&item.id).await?.iter().map(|run| run.usage.input_tokens).collect();
-		assert_eq!((runs, done.usage.input_tokens), (used.to_vec(), used.iter().sum()));
+		assert_eq!((setup.used(&item.id).await?, done.usage.input_tokens), (used.to_vec(), used.iter().sum()));
 		fs::remove_file(&more)?;
 		fs::remove_file(&go)?;
 	}
+	assert_eq!(setup.resumed()?, ["without its history"; 4]);
+	setup.clean().await
+}
+
+/// The runner lost all that it knew of the second run, and Guild has what that run used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_goes_on_after_a_run_that_was_lost() -> Outcome {
+	let mut setup = Setup::new().await?;
+	fs::write(setup.folder.join("older_session"), "")?;
+	let goal = json!({
+		"first": [["use"], ["beat", "beat.txt"], ["sleep", 600]],
+		"again": [["use", 0], ["use"], ["wait_for_file", "../../../go"], ["last", "Went on"]],
+	});
+	let item = setup.give(1, goal).await?;
+	setup.wait_for_file(&item.id, "beat.txt").await?;
+	until(
+		"the first run used something",
+		20,
+		async || Ok((setup.kept()?["used"]["input_tokens"] == 100).then_some(())),
+	)
+	.await?;
+	setup.stop().await?;
+	setup.run()?;
+	until("Guild has it", 40, async || Ok((setup.used(&item.id).await? == [100, 100]).then_some(()))).await?;
+	setup.runner.take().unwrap().kill().await?;
+	fs::remove_file(setup.kept_in()?)?;
+	fs::write(setup.folder.join("go"), "")?;
+	setup.run()?;
+	setup.reach(&item.id, Status::Completed, 90).await?;
+	assert_eq!(setup.used(&item.id).await?, [100, 100, 200]);
+	assert_eq!(setup.resumed()?, ["without its history"; 2]);
+	setup.clean().await
+}
+
+/// It refuses the setting that leaves out the history.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_codex_goes_on_in_its_session() -> Outcome {
+	let setup = Setup::new().await?;
+	fs::write(setup.folder.join("older_codex"), "")?;
+	let goal = json!({
+		"first": [["tool", "fail", { "reason": "It was down", "another_try_may_help": true }]],
+		"again": [["tool", "finish", { "summary": "Went on" }]],
+	});
+	let item = setup.give(1, goal).await?;
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
+	assert_eq!((done.result.unwrap().summary.as_str(), setup.used(&item.id).await?), ("Went on", vec![100, 100]));
+	assert_eq!(setup.resumed()?, ["without its history", "with its history"]);
+	setup.clean().await
+}
+
+/// An older runner did not keep what a session had used. So Codex has to say it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_of_an_older_runner_goes_on_in_its_session() -> Outcome {
+	let mut setup = Setup::new().await?;
+	fs::write(setup.folder.join("older_session"), "")?;
+	let goal = json!({
+		"first": [["use"], ["beat", "beat.txt"], ["sleep", 600]],
+		"again": [["use", 0], ["last", "Went on"]],
+	});
+	let item = setup.give(1, goal).await?;
+	setup.wait_for_file(&item.id, "beat.txt").await?;
+	let kept = async || Ok((setup.kept()?["used"]["input_tokens"] == 100).then_some(()));
+	until("what it used is on the disk", 20, kept).await?;
+	setup.runner.take().unwrap().kill().await?;
+	let mut run = setup.kept()?;
+	assert!(run.as_object_mut().unwrap().remove("session_used").is_some());
+	fs::write(setup.kept_in()?, serde_json::to_vec(&run)?)?;
+	setup.run()?;
+	setup.ends_in_one_run(&item.id, "Went on").await?;
+	assert_eq!(setup.used(&item.id).await?, [200]);
+	assert_eq!(setup.resumed()?, ["with its history"]);
 	setup.clean().await
 }
 

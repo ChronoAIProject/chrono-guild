@@ -46,6 +46,7 @@ def read_codex():
 		if "id" not in message:
 			continue
 		method, params, error = message["method"], message.get("params"), None
+		silent = False
 		result = {}
 		if method == "skills/list":
 			known = [{"path": "/%s/SKILL.md" % scope, "scope": scope} for scope in ("user", "repo", "system", "admin")]
@@ -65,7 +66,17 @@ def read_codex():
 			settings["again"] = "threadId" in params
 			if params["config"]["projects"][os.getcwd()]["trust_level"] != "untrusted":
 				sys.exit("it would read settings from its folder")
-			if session == "gone":
+			short = params.get("excludeTurns", False)
+			if "excludeTurns" in params and not (settings["again"] and short is True):
+				sys.exit("only a session that goes on has a history to leave out")
+			if settings["again"]:
+				open("../../../resumed", "a").write("without its history\n" if short else "with its history\n")
+			# Codex does not say then what a session has used that an older version began.
+			silent = short and os.path.exists("../../../older_session")
+			if short and os.path.exists("../../../older_codex"):
+				text = "thread/resume.excludeTurns requires experimentalApi capability"
+				error, session = {"code": -32600, "message": text}, None
+			elif session == "gone":
 				error, session = {"code": -1, "message": "no such thread"}, None
 			elif params.get("model") == "unknown":
 				error, session = {"code": -1, "message": "no such model"}, None
@@ -76,7 +87,7 @@ def read_codex():
 		elif method == "turn/steer" and params["expectedTurnId"] != turn:
 			error = {"code": -1, "message": "no active turn to steer"}
 		send({"id": message["id"], "error": error} if error else {"id": message["id"], "result": result})
-		if not error and method == "thread/resume":
+		if not error and method == "thread/resume" and not silent:
 			use(0)
 		if not error and method in ("turn/start", "turn/steer"):
 			for part in params["input"]:
@@ -159,9 +170,9 @@ def follow(steps):
 		elif what == "say":
 			say(rest[0])
 		elif what == "use":
-			# Claude Code says it only at the end of a turn.
+			# Claude Code says it only at the end of a turn. Codex says the old sum once more when a limit stops a turn.
 			if CODEX:
-				use(1)
+				use(rest[0] if rest else 1)
 		elif what == "last":
 			last = rest[0]
 		elif what == "tool":

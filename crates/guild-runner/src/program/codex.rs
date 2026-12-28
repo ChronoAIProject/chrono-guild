@@ -87,6 +87,8 @@ pub fn no_sign_in() -> Option<String> {
 /// How the session begins.
 pub struct Begin {
 	session: Option<String>,
+	/// What it has used, as far as the runner knows. Codex says it too, but not for each session.
+	used: Option<Usage>,
 	settings: Value,
 	/// Whether the skills of the user count.
 	personal: bool,
@@ -122,6 +124,7 @@ impl Begin {
 		let own = skills(start.agent)?.into_values().collect();
 		Ok(Self {
 			session: start.session.clone(),
+			used: start.session_used,
 			settings,
 			personal: start.agent.personal_settings,
 			root: start.agent.skills.clone(),
@@ -172,7 +175,9 @@ enum Asked {
 	/// To take the agent's own skills.
 	Take,
 	Skills,
-	Resume,
+	Resume {
+		without_history: bool,
+	},
 	Start,
 	/// With so many texts.
 	Turn(usize),
@@ -255,6 +260,20 @@ impl Server {
 		self.ask(Asked::Skills, "skills/list", here).await
 	}
 
+	/// Nobody reads the history that Codex would put into its answer, and it can be long. But without it, Codex does not
+	/// say what an older session has used, so the runner has to know.
+	async fn open(&mut self, without_history: bool) -> Option<()> {
+		let mut settings = self.begin.settings.clone();
+		let Some(session) = &self.begin.session else {
+			return self.ask(Asked::Start, "thread/start", settings).await;
+		};
+		settings["threadId"] = session.as_str().into();
+		if without_history {
+			settings["excludeTurns"] = true.into();
+		}
+		self.ask(Asked::Resume { without_history }, "thread/resume", settings).await
+	}
+
 	/// Hands over what waits, to the turn that is running or to a new one.
 	async fn go_on(&mut self) -> Option<()> {
 		let Some(thread) = self.thread.clone() else { return Some(()) };
@@ -316,16 +335,13 @@ impl Server {
 			}
 			(Asked::Skills, None) => {
 				self.begin.choose_skills(&message["result"]);
-				let mut settings = self.begin.settings.clone();
-				match self.begin.session.take() {
-					Some(session) => {
-						settings["threadId"] = session.into();
-						self.ask(Asked::Resume, "thread/resume", settings).await
-					}
-					None => self.ask(Asked::Start, "thread/start", settings).await,
-				}
+				self.open(self.begin.used.is_some()).await
 			}
-			(Asked::Resume | Asked::Start, None) => {
+			// An older Codex takes it only from a client that asks for its experiments.
+			(Asked::Resume { without_history: true }, Some(error)) if error.contains("excludeTurns") => {
+				self.open(false).await
+			}
+			(Asked::Resume { .. } | Asked::Start, None) => {
 				let thread = message["result"]["thread"]["id"].as_str()?.to_owned();
 				said.push(Said::Session(thread.clone()));
 				self.thread = Some(thread);
@@ -350,7 +366,7 @@ impl Server {
 				self.waiting.rotate_right(1);
 				if self.turn.is_none() { self.go_on().await } else { Some(()) }
 			}
-			(Asked::Initialize | Asked::Skills | Asked::Resume | Asked::Start | Asked::Turn(_), Some(error)) => {
+			(Asked::Initialize | Asked::Skills | Asked::Resume { .. } | Asked::Start | Asked::Turn(_), Some(error)) => {
 				said.push(Said::Turn(Err(error)));
 				None
 			}
@@ -370,10 +386,12 @@ impl Server {
 					output_tokens: count(what, "outputTokens"),
 					spend_micros: 0,
 				};
-				// It is the sum over the session, and Codex also says it when it goes on with one, before any turn.
+				// It is the sum over the session. Codex also says it when it goes on with one, before any turn, but not for
+				// a session of an older Codex without its history. And it says it once more when a limit stops a turn.
 				let (total, last) = (used("total"), used("last"));
 				let of_an_earlier_turn = params["turnId"].as_str() != self.turn.as_deref();
-				let first = if of_an_earlier_turn { total } else { less(total, last) };
+				let known = self.begin.used.unwrap_or(less(total, last));
+				let first = if of_an_earlier_turn { total } else { known };
 				said.push(Said::Used(less(total, *self.before.get_or_insert(first))));
 			}
 			"item/started" | "item/completed" => {

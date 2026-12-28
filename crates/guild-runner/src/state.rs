@@ -29,6 +29,9 @@ pub struct Run {
 	pub briefing: Option<Briefing>,
 	/// Of the program, so that it can go on.
 	pub session: Option<String>,
+	/// What the session had used before this run. None if nobody knows, because an older runner did not say it.
+	#[serde(default)]
+	pub session_used: Option<Usage>,
 	/// The last number in the log.
 	pub logged: u64,
 	/// By all its processes.

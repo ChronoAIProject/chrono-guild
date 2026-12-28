@@ -41,6 +41,8 @@ pub struct Start<'a> {
 	pub tools: Place,
 	/// Goes on with an earlier session.
 	pub session: Option<String>,
+	/// What that session has used, if somebody knows.
+	pub session_used: Option<Usage>,
 }
 
 #[derive(Debug, PartialEq)]
