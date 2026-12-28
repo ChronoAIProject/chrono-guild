@@ -703,6 +703,13 @@ async fn a_replica_without_valkey_keeps_its_calls() -> Outcome {
 	line.set(false);
 	assert!(!a_stranger_calls(&guild.replicas[1], &nyxid).await);
 	becomes(&guild, 45, &[WELL, OUT]).await?;
+	// One late answer does not bring it back.
+	valkey.hold(Stall::Everything);
+	let flows_again = async {
+		tokio::time::sleep(Duration::from_millis(130)).await;
+		valkey.hold(Stall::Nothing);
+	};
+	assert_eq!(tokio::join!(ready(&guild), flows_again).0?, [WELL, OUT]);
 	valkey.set(false);
 	becomes(&guild, 10, &[WELL, DEGRADED]).await?;
 	stays(&guild, 5, &[WELL, DEGRADED]).await?;

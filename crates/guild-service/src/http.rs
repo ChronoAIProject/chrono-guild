@@ -235,10 +235,10 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(unavailable("NyxID refuses Guild's own client, or has not answered this replica yet."));
 	}
 	let valkey = match &cx.app.valkey {
-		Some(valkey) => valkey.ping().await,
-		None => Ok(()),
+		Some(valkey) => valkey.answers().await,
+		None => true,
 	};
-	let others = valkey.is_ok() && outages.others_take_over(cx.app.identity.nyxid().and_then(NyxId::contact));
+	let others = valkey && outages.others_take_over(cx.app.identity.nyxid().and_then(NyxId::contact));
 	match (cx.app.left_to_others.swap(others, Ordering::Relaxed), others) {
 		(false, true) => {
 			tracing::warn!("another replica reaches NyxID and this one does not, so it takes no new calls");
@@ -249,8 +249,7 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if others {
 		return Err(unavailable("This replica has not reached NyxID for a while, and another one does."));
 	}
-	let status =
-		if valkey.is_ok() && cx.app.identity.answers() { ReadinessStatus::Ready } else { ReadinessStatus::Degraded };
+	let status = if valkey && cx.app.identity.answers() { ReadinessStatus::Ready } else { ReadinessStatus::Degraded };
 	Reply::json(200, &Readiness { status, version: Some(CONTRACT_VERSION.to_owned()) })
 }
 

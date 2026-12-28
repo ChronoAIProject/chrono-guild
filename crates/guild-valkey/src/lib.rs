@@ -32,6 +32,8 @@ pub use shards::{SHARDS, Shards, shard_of};
 
 /// How long one command may take.
 const LIMIT: Duration = Duration::from_millis(100);
+/// How many commands in a row must fail before a health check says so.
+const TRIES: usize = 3;
 
 pub struct Settings {
 	/// `rediss://host:port` with TLS, or `redis://host:port` for a test on this machine.
@@ -157,6 +159,17 @@ impl Valkey {
 
 	pub async fn ping(&self) -> Result<(), Down> {
 		self.ask(LIMIT, async |c| redis::cmd("PING").query_async::<()>(c).await).await
+	}
+
+	/// Whether it works, for a health check. One late answer does not say that it does not, because the caller itself can
+	/// have had no time to take it.
+	pub async fn answers(&self) -> bool {
+		for _ in 0..TRIES {
+			if self.ping().await.is_ok() {
+				return true;
+			}
+		}
+		false
 	}
 
 	/// The part in braces picks the hash slot, so keys that one script touches share it.
