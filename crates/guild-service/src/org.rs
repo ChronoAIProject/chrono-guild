@@ -891,6 +891,8 @@ pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		// Whoever takes themselves out may have lost the answer, and then gets the same one again.
 		Some(doc) if !doc.member.active => return Ok(Reply::empty()),
 		Some(doc) => {
+			// Passing on open questions must not make this person wait for another member's role.
+			cx.asks = false;
 			cx.actor = Actor::Member(doc.member.id.clone());
 			(doc.member.clone(), doc)
 		}

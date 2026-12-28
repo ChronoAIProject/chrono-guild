@@ -1248,6 +1248,57 @@ impl Reviewed {
 	}
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leads_owner_can_leave_while_a_question_waits_for_somebody_else() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let (id, ann, bob) = (&setup.workspace.id, setup.person("ann"), setup.person("bob"));
+	let team = Reviewed::new(&setup).await?;
+	let policy = UpdateWorkspace { questions_to_people: Some(QuestionsToPeople::ThroughLead), ..Default::default() };
+	ann.update_workspace(id, ann.get_workspace(id).await?.revision, &policy, &random()).await?;
+	let run = team.start(&setup, &team.worker).await?;
+	let worker = team.robot.as_agent(&team.worker).during(&run);
+	let item = ann.get_run(id, &run.run_id).await?.work_item_id;
+	let ask = async |name: &str| {
+		setup.nyxid.set_role(ORG, name, Some("member"));
+		let to = ann.put_member(id, name, &member(Role::Member)).await?.id;
+		let question = CreateAsk {
+			to: Party::Member(to.clone()),
+			text: "Which way?".into(),
+			choices: vec![],
+			escalate_after_seconds: None,
+			extensions: Default::default(),
+		};
+		let asked = worker.create_ask(id, &item, &question, &random()).await?;
+		assert_eq!(asked.to, Party::Agent(team.leader.clone()));
+		Outcome::Ok((asked.id, to))
+	};
+	let (first, cat) = ask("cat").await?;
+	let (second, _) = ask("dan").await?;
+	ann.remove_member(id, "dan").await?;
+	setup.nyxid.silence_organizations(true);
+	setup.change("cat", Some("member")).await?;
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	let asked = setup.nyxid.checks().len();
+	bob.remove_member(id, "bob").await?;
+	assert_eq!(setup.nyxid.checks().len(), asked);
+	setup.nyxid.silence_organizations(false);
+
+	assert_eq!(setup.role_of("bob").await?, None);
+	assert_eq!(ann.get_agent(id, &team.leader, &Default::default()).await?.state, AgentState::Archived);
+	let answer = AnswerAsk { answer: Answer::Question { text: "Go on".into() }, usage: None };
+	for (ask, who, to) in [(first, "cat", cat), (second, "ann", setup.workspace.escalation_contact.clone())] {
+		let open = ann.get_ask(id, &ask).await?;
+		assert_eq!((open.state, open.to), (AskState::Open, Party::Member(to.clone())));
+		let done = setup.person(who).answer_ask(id, &ask, &answer, &random()).await?;
+		assert_eq!(done.answered_by, Some(Party::Member(to)));
+	}
+	let about = AskQuery { work_item_id: Some(item), ..Default::default() };
+	let asks = ann.list_asks(id, &about).await?.items;
+	assert_eq!(asks.len(), 2);
+	assert!(asks.iter().all(|one| one.state == AskState::Answered));
+	setup.clean().await
+}
+
 /// Guild learns only from the first answer whom it has to ask about next. Each answer takes longer than the one
 /// before it counts.
 #[tokio::test(flavor = "multi_thread")]

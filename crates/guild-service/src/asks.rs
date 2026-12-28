@@ -98,7 +98,7 @@ impl Cx<'_> {
 			return Ok(());
 		}
 		let to = match &ask.ask.meant_for {
-			Some(id) if self.able(id).await? => id.clone(),
+			Some(id) if self.works_here(id).await? => id.clone(),
 			_ => self.workspace().workspace.escalation_contact.clone(),
 		};
 		let mut doc = match &ask.ask.work_item_id {
