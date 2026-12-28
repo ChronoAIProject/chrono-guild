@@ -163,7 +163,13 @@ Open streams have a limit too, because each one takes memory of its replica. One
 
 If `guild_open_streams` comes near this number, run one more replica. A higher number needs [more memory](#resources).
 
-An answer stays in the memory of its replica until its reader has taken it, so what nobody has read yet has a limit too. One person can leave an eighth of the number below on each replica, together with their agent keys. A service account in `GUILD_NYXID_SERVICE_ACCOUNTS` can leave half of it, and each of its agent keys an eighth. When there is no room for another large answer, the next request of the same caller gets `503` with `Retry-After` before Guild does its work, and all others go on. One answer alone always fits. An event stream stays open and waits until there is room. Heartbeats, and what the readers of streams acknowledge, always go on.
+An answer stays in the memory of its replica until its reader has taken it, so what nobody has read yet has a limit too. One person can leave an eighth of the number below on each replica, together with their agent keys. A service account in `GUILD_NYXID_SERVICE_ACCOUNTS` can leave half of it, and each of its agent keys an eighth. When there is no room for another large answer, the next request of the same caller gets `503` with `Retry-After` before Guild does its work, and all others go on. One answer alone always fits. An event stream stays open and waits until there is room. These always go on:
+
+- Health checks, heartbeats, and what the readers of streams acknowledge.
+- Signed calls, such as those of NyxID and of webhooks.
+- What a platform administrator changes, and every request whose answer has no body, for example to remove a member.
+
+The reports of a run, such as `submitRun`, have as much room again. So a worker can hand in its result while everything else waits.
 
 | Limit | Name | Default |
 | --- | --- | --- |

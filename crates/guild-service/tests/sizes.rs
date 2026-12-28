@@ -350,7 +350,7 @@ async fn a_caller_leaves_only_so_much_unread() -> Outcome {
 	guild.clean().await
 }
 
-/// All callers together have a limit too. A run goes on then as well.
+/// All callers together have a limit too. The replica stays in service then, and a worker can finish its run.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replica_keeps_only_so_much_unread() -> Outcome {
 	let (guild, office, page) = little_room().await?;
@@ -368,7 +368,14 @@ async fn a_replica_keeps_only_so_much_unread() -> Outcome {
 	}
 	let refused = person.get_workspace(id).await.expect_err("there is no room for anyone");
 	assert_eq!((refused.code(), refused.repeat()), (Some(ErrorCode::Unavailable), Some(Duration::from_secs(1))));
+	// Without these, the platform would end the replica, or send its callers to the others.
+	for (path, status) in [("healthz", 204), ("readyz", 200)] {
+		assert_eq!(reqwest::get(format!("{}/{path}", guild.replicas[0].url)).await?.status(), status, "{path}");
+	}
 	person.heartbeat_run(&held, &Heartbeat::default()).await?;
+	let result = Submission { summary: "Done".into(), output: None };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
+	assert_eq!(person.submit_run(&held, &submit, &random()).await?.status, Status::Completed);
 	unread.pop();
 	until("there is room again", 10, async || Ok(person.get_workspace(id).await.ok())).await?;
 	guild.clean().await

@@ -8,7 +8,7 @@ use std::{
 };
 
 use axum::body::Bytes;
-use guild_contract::operation::Operation;
+use guild_contract::operation::{Access, Method, Operation, Output};
 
 use crate::{
 	auth::Caller,
@@ -28,13 +28,27 @@ const TO_BEGIN: usize = 4;
 /// How long a reader may take nothing. In front of a slow one there can be a proxy that takes a lot at once and
 /// then nothing for a while.
 pub const LONGEST: Duration = Duration::from_secs(300);
-/// These have small answers, and without them a run ends or a stream closes.
-const ALWAYS: [&str; 3] = ["heartbeatRun", "acknowledgeEvents", "confirmStream"];
 
 pub struct Unread {
 	/// In bytes, for everyone on this replica.
 	most: usize,
 	now: Arc<Mutex<Tally>>,
+}
+
+/// How often a request can use the whole room, or the whole share of its caller. None if it needs no room, because
+/// without it a replica, a run or a stream ends, or somebody keeps access who should have none. All of those have a
+/// small answer.
+fn times(operation: &Operation) -> Option<usize> {
+	match operation.access {
+		// Health checks, and calls of others that may never come again.
+		Access::Public | Access::Signed => None,
+		Access::Operator if operation.method != Method::Get => None,
+		_ if matches!(operation.output, Output::NoContent) => None,
+		_ if ["heartbeatRun", "acknowledgeEvents"].contains(&operation.id) => None,
+		// What a run has done must get in. The answer can have the whole work item, so this has an end too.
+		Access::Holder => Some(2),
+		_ => Some(1),
+	}
 }
 
 /// Whose room is used up.
@@ -82,8 +96,9 @@ impl Unread {
 
 	/// Whether this replica takes another request at all. For the time before it knows who asks.
 	pub fn takes(&self, operation: &Operation) -> Result<(), Full> {
-		let full = self.now.lock().expect("no holder panics").all >= self.most;
-		if full && !ALWAYS.contains(&operation.id) { Err(Full::Replica) } else { Ok(()) }
+		let Some(times) = times(operation) else { return Ok(()) };
+		let full = self.now.lock().expect("no holder panics").all >= times * self.most;
+		if full { Err(Full::Replica) } else { Ok(()) }
 	}
 
 	fn share(&self, caller: &Caller) -> usize {
@@ -98,9 +113,10 @@ impl Unread {
 	/// Whether this caller can leave so many bytes more here. An answer always fits if it is their only one.
 	pub fn has_room(&self, call: &Call, bytes: usize) -> Result<(), Full> {
 		self.takes(call.operation)?;
+		let Some(times) = times(call.operation) else { return Ok(()) };
 		let own = self.now.lock().expect("no holder panics").of(call.caller.shares_as());
-		let full = own > 0 && own + bytes > self.share(&call.caller);
-		if full && !ALWAYS.contains(&call.operation.id) { Err(Full::Caller) } else { Ok(()) }
+		let full = own > 0 && own + bytes > times * self.share(&call.caller);
+		if full { Err(Full::Caller) } else { Ok(()) }
 	}
 
 	pub fn keep(&self, caller: &Caller, mut text: String) -> Bytes {
@@ -110,5 +126,51 @@ impl Unread {
 		self.now.lock().expect("no holder panics").add(&who, text.len());
 		metrics::gauge!("guild_unread_bytes").increment(text.len() as f64);
 		Bytes::from_owner(Kept { text, who, now: self.now.clone() })
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::collections::BTreeSet;
+
+	use guild_contract::operation::OPERATIONS;
+
+	use super::*;
+
+	/// Whoever adds an operation sees here whether it goes on while a replica is full.
+	#[test]
+	fn what_keeps_others_going_needs_no_room() {
+		let with = |wanted: Option<usize>| -> BTreeSet<&str> {
+			OPERATIONS.iter().filter(|operation| times(operation) == wanted).map(|operation| operation.id).collect()
+		};
+		let always = [
+			// The replica, NyxID and webhooks.
+			"getHealth",
+			"getReadiness",
+			"receiveHook",
+			"receiveIdentityEvent",
+			// Runs and streams that are open.
+			"acknowledgeEvents",
+			"confirmStream",
+			"heartbeatRun",
+			// Platform administrators.
+			"clearIdentity",
+			"createErasure",
+			"findPersonRecords",
+			"resumeWorkspace",
+			"stopWorkspace",
+			// Their answers have no body.
+			"archiveAgent",
+			"deleteTrigger",
+			"removeAgentKey",
+			"removeConnection",
+			"removeMember",
+			"revokeInvitation",
+			"unwatchWorkItem",
+			"watchWorkItem",
+		];
+		assert_eq!(with(None), BTreeSet::from(always));
+		let reports = ["appendRunLog", "failRun", "handOffRun", "pauseRun", "releaseRun", "submitRun"];
+		assert_eq!(with(Some(2)), BTreeSet::from(reports));
 	}
 }
