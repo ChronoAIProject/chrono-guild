@@ -326,6 +326,11 @@ impl Setup {
 		Ok(runs)
 	}
 
+	/// The input tokens of each run.
+	async fn used(&self, item: &WorkItemId) -> Outcome<Vec<u64>> {
+		Ok(self.runs(item).await?.iter().map(|run| run.usage.input_tokens).collect())
+	}
+
 	/// The log of the last run.
 	async fn said(&self, item: &WorkItemId) -> Outcome<Vec<String>> {
 		let Some(run) = self.runs(item).await?.pop() else { return Ok(vec![]) };
@@ -2310,8 +2315,7 @@ async fn a_session_from_an_older_runner_counts_nothing_twice() -> Outcome {
 		fs::write(&go, "")?;
 		setup.run()?;
 		setup.reach(&item.id, Status::Completed, 40).await?;
-		let runs: Vec<_> = setup.runs(&item.id).await?.iter().map(|run| run.usage.input_tokens).collect();
-		assert_eq!(runs, used);
+		assert_eq!(setup.used(&item.id).await?, used);
 		fs::remove_file(&go)?;
 	}
 	setup.clean().await
@@ -2325,13 +2329,113 @@ async fn a_run_after_a_failure_counts_from_all_that_was_reported() -> Outcome {
 	fs::write(setup.folder.join("no_sum_at_first"), "")?;
 	let gives_up = json!(["tool", "fail", { "reason": "It was down", "another_try_may_help": true }]);
 	// The end of a turn uses something too.
-	for (end, used) in [(json!(["die"]), [200, 100]), (gives_up, [300, 100])] {
+	for (end, used) in [(json!(["die"]), [200, 100]), (gives_up.clone(), [300, 100])] {
 		let goal = json!({ "first": [["use"], ["use"], end], "again": [["use_nothing"], ["last", "Better"]] });
 		let item = setup.give(1, goal).await?;
 		let done = setup.reach(&item.id, Status::Completed, 60).await?;
-		let runs: Vec<_> = setup.runs(&item.id).await?.iter().map(|run| run.usage.input_tokens).collect();
-		assert_eq!((runs, done.attempts), (used.to_vec(), 1));
+		assert_eq!((setup.used(&item.id).await?, done.attempts), (used.to_vec(), 1));
 	}
+
+	// The work goes to a person and comes back.
+	let (person, id) = (&setup.office.person, &setup.office.workspace.id);
+	let me = person.list_members(id, &Default::default()).await?.items.remove(0).id;
+	let hands_off = json!(["tool", "hand_off", { "to": me, "note": "Look at it" }]);
+	let goal = json!({ "first": [["use"], ["use"], hands_off], "again": [["use_nothing"], ["last", "Better"]] });
+	let item = setup.give(1, goal).await?;
+	let handed = async || {
+		Ok((setup.runs(&item.id).await?[..].first().map(|run| run.state) == Some(RunState::HandedOff)).then_some(()))
+	};
+	until("the agent hands it off", 40, handed).await?;
+	let back = Assign { assignee: Some(Assignee::Agent(setup.office.agents[1].id.clone())), note: String::new() };
+	person.assign_work_item(id, &item.id, &back, &random()).await?;
+	setup.reach(&item.id, Status::Completed, 60).await?;
+	assert_eq!(setup.used(&item.id).await?, [300, 100]);
+
+	// A stop of the workspace comes after the agent gave up and before the end of its turn. The failure still counts.
+	let first = json!([["use"], gives_up, ["write", "ready.txt", "x"], ["sleep", 600]]);
+	let item = setup.give(1, json!({ "first": first, "again": [["use_nothing"], ["last", "Better"]] })).await?;
+	setup.wait_for_file(&item.id, "ready.txt").await?;
+	let root = client(&setup.guild.url, "dev-person-root");
+	root.stop_workspace(id, &StopWorkspace { reason: "Too much".into() }).await?;
+	let ended = async || Ok(setup.runs(&item.id).await?.remove(0).failure);
+	assert_eq!(until("the run fails", 30, ended).await?.message, "It was down");
+	root.resume_workspace(id).await?;
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
+	assert_eq!((setup.used(&item.id).await?, done.attempts), (vec![100, 100], 1));
+	setup.clean().await
+}
+
+/// Guild hears neither what the program used last nor that it died, and the lease ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_after_an_outage_counts_nothing_twice() -> Outcome {
+	let setup = Setup::new().await?;
+	fs::write(setup.folder.join("no_sum_at_first"), "")?;
+	let goal = json!({
+		"first": [["use"], ["say", "Begun"], ["wait_for_file", "../../../go"], ["use"], ["die"]],
+		"again": [["use_nothing"], ["last", "Better"]],
+	});
+	let item = setup.give(1, goal).await?;
+	setup.begins(&item.id).await?;
+	setup.line.hold(Stall::Everything);
+	fs::write(setup.folder.join("go"), "")?;
+	seconds(35).await;
+	setup.line.hold(Stall::Nothing);
+	setup.reach(&item.id, Status::Completed, 90).await?;
+	assert_eq!(setup.used(&item.id).await?.last(), Some(&100));
+	setup.clean().await
+}
+
+/// The next process sends heartbeats before its program says anything, and dies too. Then the lease ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_after_two_crashes_counts_nothing_twice() -> Outcome {
+	let mut setup = Setup::new().await?;
+	fs::write(setup.folder.join("no_sum_at_first"), "")?;
+	let [hold, held] = ["hold_programs", "program_is_held"].map(|name| setup.folder.join(name));
+	let goal = json!({
+		"first": [["use"], ["use"], ["say", "Begun"], ["sleep", 600]],
+		"again": [["use_nothing"], ["last", "Better"]],
+	});
+	let item = setup.give(1, goal).await?;
+	setup.begins(&item.id).await?;
+	setup.runner.take().unwrap().kill().await?;
+	fs::write(&hold, "")?;
+	setup.run()?;
+	until("the next program has started", 40, async || Ok(held.exists().then_some(()))).await?;
+	let told = async || Ok((setup.used(&item.id).await? == [200]).then_some(()));
+	until("a heartbeat says what was used", 20, told).await?;
+	setup.runner.take().unwrap().kill().await?;
+	let over = async || Ok((setup.runs(&item.id).await?[0].state != RunState::Active).then_some(()));
+	until("the lease is over", 60, over).await?;
+	fs::remove_file(&hold)?;
+	setup.run()?;
+	setup.reach(&item.id, Status::Completed, 60).await?;
+	assert_eq!(setup.used(&item.id).await?, [200, 100]);
+	setup.clean().await
+}
+
+/// The agent gave up for good, and Guild is silent for longer than the runner takes to stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_while_guild_is_silent_does_not_lose_that_an_agent_gave_up() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let [go, ended] = ["go", "ended"].map(|name| setup.folder.join(name));
+	let gives_up = json!(["tool", "fail", { "reason": "It cannot be done", "another_try_may_help": false }]);
+	let steps = json!([["use"], ["mark_end", ended], ["say", "Begun"], ["wait_for_file", go], ["use"], gives_up]);
+	let item = setup.give(1, steps).await?;
+	setup.begins(&item.id).await?;
+	setup.line.hold(Stall::Everything);
+	fs::write(&go, "")?;
+	until("the agent has finished", 20, async || Ok(ended.exists().then_some(()))).await?;
+	let mut runner = setup.runner.take().unwrap();
+	signal(&runner, "TERM").await?;
+	seconds(8).await;
+	setup.line.hold(Stall::Nothing);
+	assert!(tokio::time::timeout(Duration::from_secs(60), runner.wait()).await??.success());
+	setup.run()?;
+	let failed = setup.reach(&item.id, Status::Failed, 40).await?;
+	assert_eq!(
+		(failed.failure.unwrap().message.as_str(), setup.used(&item.id).await?),
+		("It cannot be done", vec![300])
+	);
 	setup.clean().await
 }
 

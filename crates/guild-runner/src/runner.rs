@@ -797,5 +797,9 @@ impl Runner {
 				tracing::warn!(work_item = %item, %error, "the folder stays");
 			}
 		}
+		// If the work is opened again, the next run asks the program for the sum.
+		if let Err(error) = self.machine.folder.drop_sums(item) {
+			tracing::warn!(work_item = %item, %error, "what its sessions used stays on the disk");
+		}
 	}
 }
