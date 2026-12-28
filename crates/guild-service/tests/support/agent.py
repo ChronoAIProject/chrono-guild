@@ -149,7 +149,7 @@ def told(text):
 
 def follow(steps):
 	global mark
-	last, results = "Done", {"work": json.dumps(found.get("work_item")), "told": json.dumps(found)}
+	last, results = "Done", {"work": json.dumps(found.get("work_item")), "told": json.dumps(found), "text": text}
 
 	def fill(value):
 		if isinstance(value, dict):
@@ -230,7 +230,8 @@ if not CODEX:
 		sys.exit("No conversation found with session ID: gone")
 	send({"type": "system", "subtype": "init", "session_id": session})
 # Without the work it could only guess, so a text that does not say it ends the program here.
-found = told(hear())
+text = hear()
+found = told(text)
 goal = found.get("work_item", {}).get("goal", "")
 if "ask" in found:
 	body = found["ask"]["body"]

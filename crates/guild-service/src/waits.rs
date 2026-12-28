@@ -40,13 +40,27 @@ impl Cx<'_> {
 				}
 				true
 			}
-			Some(WaitFor::Children) => {
-				let open = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
-				self.tx.keys_of::<ItemDoc>(open.limit(1)).await?.is_empty()
+			Some(WaitFor::Children { or_failed }) => {
+				let or_failed = *or_failed;
+				!self.has_open_child(doc).await? || or_failed && self.child_failed(doc).await?
 			}
 			Some(WaitFor::Time { until }) => until.0 <= self.now,
 			_ => false,
 		})
+	}
+
+	async fn has_open_child(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
+		let open = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
+		Ok(!self.tx.keys_of::<ItemDoc>(open.limit(1)).await?.is_empty())
+	}
+
+	/// Whether a child failed after the paused run began. The next run reads of it at its start.
+	async fn child_failed(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
+		let Some(run) = &doc.paused_run else { return Ok(false) };
+		let began = self.run(run).await?.run.started_at;
+		let failed = Query::default().is("parent", doc.item.id.as_str()).is("status", word(Status::Failed));
+		let since = |child: ItemDoc| child.item.closed_at.is_some_and(|at| at > began).then_some(());
+		Ok(!self.tx.sift(failed, since).await?.is_empty())
 	}
 
 	/// Ends the pause if its time has come. Whatever happened last was done by `self.actor`.
@@ -55,7 +69,7 @@ impl Cx<'_> {
 			return Ok(());
 		}
 		let by_person = matches!(self.actor, Actor::Member(_));
-		let counts = !by_person && doc.item.waiting_for != Some(WaitFor::Children);
+		let counts = !by_person && !matches!(doc.item.waiting_for, Some(WaitFor::Children { .. }));
 		self.end_wait(doc, by_person, counts, None).await
 	}
 
@@ -95,7 +109,7 @@ pub async fn pause_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			}
 		}
 		WaitFor::Authorization { url: Some(url), .. } => sign_in_page("/until/url", url)?,
-		WaitFor::Children | WaitFor::Authorization { .. } | WaitFor::Time { .. } => {}
+		WaitFor::Children { .. } | WaitFor::Authorization { .. } | WaitFor::Time { .. } => {}
 		WaitFor::Decision { .. } | WaitFor::Unknown => {
 			return Err(Fault::field("/until/type", "is not something that a pause can wait for"));
 		}
@@ -113,7 +127,7 @@ pub async fn pause_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let second_look = cx.now_ms() + SECOND_LOOK_MS;
 	let wake = match &wanted.until {
 		WaitFor::Time { until } => Some(until.0.as_millisecond()),
-		WaitFor::Asks { .. } | WaitFor::Children => Some(second_look),
+		WaitFor::Asks { .. } | WaitFor::Children { .. } => Some(second_look),
 		_ => None,
 	};
 	let remembered = resumed.filter(|_| matches!(wanted.until, WaitFor::Authorization { .. } | WaitFor::Time { .. }));
@@ -128,8 +142,10 @@ pub async fn pause_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.end_wait(&mut doc, by_person, !by_person, note).await?;
 		cx.actor = holder;
 	} else if cx.is_over(&doc).await? {
-		// Nothing was waited for, so it counts, whatever it named.
-		cx.end_wait(&mut doc, false, true, None).await?;
+		// If nothing was waited for, it counts, whatever it named. A child that failed during the run ends one pause.
+		let or_failed = matches!(doc.item.waiting_for, Some(WaitFor::Children { or_failed: true }));
+		let failed = or_failed && cx.has_open_child(&doc).await?;
+		cx.end_wait(&mut doc, false, !failed, None).await?;
 	} else {
 		doc.wake_ms = wake;
 		cx.tx.put(&doc).await?;

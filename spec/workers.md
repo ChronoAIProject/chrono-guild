@@ -246,7 +246,7 @@ The list can change during the run, and the one at the end counts. So read the w
 | `until` | Ends when |
 | --- | --- |
 | `asks` | Every listed ask is answered or canceled |
-| `children` | Every child is closed |
+| `children` | Every child is closed. With `or_failed`, also [when one fails](#when-one-child-fails) |
 | `authorization` | The runtime that paused, or a signed-in originator, leader or admin, calls `resumeWorkItem` |
 | `time` | The time arrives |
 
@@ -259,6 +259,16 @@ Use `authorization` when your product waits for an approval or a sign-in that it
 When the pause ends, Guild offers the work again at once. Only from the third short pause in a row does the offer [wait 10 seconds](coordination.md#failures).
 
 **You can also wait without a pause.** Guild ends no run because of its length. Keep sending heartbeats, and say in `progress` what the agent waits for. The agent gets no other work meanwhile, because [the run keeps its place](#how-long-a-run-may-wait). That fits a wait of some minutes. A question to a person has no time limit, so pause unless the answer comes soon.
+
+### When one child fails
+
+An agent that waits for ten children often has something to do when the first one fails. Send `or_failed` as `true` with `children`, and the pause also ends when a child fails for good, while the others go on. Without it, or with `false`, only the last child to close ends the pause.
+
+- Only a child whose status becomes `failed` ends the pause early. One that is completed, canceled or rejected does not, and neither does an attempt after which Guild offers the child again
+- The next claim names the child in `related`, with its `failure`. The ones that go on are not `closed` there
+- Pause again to wait for the others. A child that failed before your run began does not end that pause, because you have read about it. One that failed during your run ends it at once
+- It counts as little as any [wait for children](coordination.md#failures), so it adds nothing to `returns`
+- A Guild from before `1.0.0-draft.10` refuses the field with `invalid_request`. Pause without it then, with a new `Idempotency-Key`
 
 ### Wait for an approval
 

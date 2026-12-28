@@ -9,7 +9,7 @@ use std::{
 use anstream::adapter::strip_str;
 use guild_client::{
 	Client, Held,
-	contract::{common::*, ids::*, work::*},
+	contract::{common::*, error::ErrorCode, ids::*, work::*},
 	outbox::Call,
 };
 use serde::{Deserialize, Serialize};
@@ -749,7 +749,17 @@ enum Direct {
 impl Direct {
 	async fn send(&self, client: &Client, run: &Held, key: &str) -> Result<WorkItem, guild_client::Error> {
 		match self {
-			Self::Pause(pause) => client.pause_run(run, pause, key).await,
+			Self::Pause(pause) => match client.pause_run(run, pause, key).await {
+				// A Guild from before 1.0.0-draft.10 waits for all parts. During an update, some of its replicas do.
+				Err(error)
+					if matches!(pause.until, WaitFor::Children { or_failed: true })
+						&& error.code() == Some(ErrorCode::InvalidRequest) =>
+				{
+					let all = Pause { until: WaitFor::Children { or_failed: false }, ..pause.clone() };
+					client.pause_run(run, &all, &format!("{key}-all")).await
+				}
+				sent => sent,
+			},
 			Self::HandOff(hand_off) => client.hand_off_run(run, hand_off, key).await,
 		}
 	}

@@ -1246,6 +1246,84 @@ async fn a_part_waits_for_another_one_and_gets_its_result() -> Outcome {
 	setup.clean().await
 }
 
+/// What the runner says at the start of a run if other parts go on.
+const STILL_OPEN: &str = "Some parts that you gave away have not ended yet";
+
+/// Gives two parts to the second agent. One gives up when the file `fail` is there, and the other ends when `go` is.
+async fn two_parts(setup: &Setup, again: Value) -> Outcome<WorkItem> {
+	let second = setup.office.agents[1].id.to_string();
+	let part = |title: &str, file: &str, end: Value| {
+		let goal = json!([["wait_for_file", setup.folder.join(file)], end]).to_string();
+		json!(["tool", "give_work", { "title": title, "goal": goal, "to": second }])
+	};
+	let gives_up = json!(["tool", "fail", { "reason": "No access", "another_try_may_help": false }]);
+	let goal = json!({
+		"first": [
+			part("Ship", "fail", gives_up),
+			part("Paint", "go", json!(["tool", "finish", { "summary": "Painted" }])),
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": again,
+	});
+	let item = setup.give(0, goal).await?;
+	setup.reach(&item.id, Status::Waiting, 60).await
+}
+
+/// What the agent was told of a part at the start of its second run, by the title of the part.
+fn told_of(setup: &Setup, done: &WorkItem, title: &str) -> Outcome<Value> {
+	let told: Value = serde_json::from_str(&setup.committed(done, "told.json"))?;
+	let part = told["related"].as_array().unwrap().iter().find(|part| part["title"] == title);
+	Ok(part.unwrap().clone())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_goes_on_as_soon_as_one_part_has_failed() -> Outcome {
+	let setup = Setup::new().await?;
+	let again = json!([
+		["write", "told.json", "$told"],
+		["write", "text.txt", "$text"],
+		["write", setup.folder.join("go"), "x"],
+		["hear"],
+		["write", "heard.json", "$heard"],
+		["tool", "finish", { "summary": "Done without the first" }],
+	]);
+	let item = two_parts(&setup, again).await?;
+	assert_eq!(item.waiting_for, Some(WaitFor::Children { or_failed: true }));
+	fs::write(setup.folder.join("fail"), "")?;
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
+	assert_eq!((setup.runs(&item.id).await?.len(), done.returns), (2, 0));
+	let ship = told_of(&setup, &done, "Ship")?;
+	assert_eq!((&ship["status"], &ship["failure"]["message"]), (&json!("failed"), &json!("No access")));
+	assert_eq!(told_of(&setup, &done, "Paint")?["closed"], Value::Null, "the other one went on");
+	assert!(setup.committed(&done, "text.txt").contains(STILL_OPEN));
+	let heard: Value = serde_json::from_str(&setup.committed(&done, "heard.json"))?;
+	assert_eq!((&heard["status"], &heard["result"]["summary"]), (&json!("completed"), &json!("Painted")));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_of_an_older_guild_waits_for_all_parts() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	*busy.unknown.lock().unwrap() = Some(0);
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	let finish = json!(["tool", "finish", { "summary": "Both have ended" }]);
+	let again = json!([["write", "told.json", "$told"], ["write", "text.txt", "$text"], finish]);
+	let item = two_parts(&setup, again).await?;
+	assert_eq!(item.waiting_for, Some(WaitFor::Children { or_failed: false }));
+	for file in ["fail", "go"] {
+		fs::write(setup.folder.join(file), "")?;
+	}
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
+	assert_eq!((setup.runs(&item.id).await?.len(), done.returns), (2, 0));
+	assert_eq!(told_of(&setup, &done, "Ship")?["status"], "failed");
+	assert_eq!(told_of(&setup, &done, "Paint")?["result"]["summary"], "Painted");
+	assert!(!setup.committed(&done, "text.txt").contains(STILL_OPEN));
+	setup.clean().await
+}
+
 /// The one that gave the work away has no run now, so the message to it still waits beside the one for the worker.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_hears_only_the_messages_that_are_for_it() -> Outcome {
@@ -1468,6 +1546,12 @@ impl Busy {
 					seen.supports.lock().unwrap().push(agent.supports);
 					if new && seen.unknown.lock().unwrap().is_some() {
 						return unknown_field("/supports");
+					}
+				}
+				if parts.uri.path().ends_with("/pause") && seen.unknown.lock().unwrap().is_some() {
+					let pause: Pause = serde_json::from_slice(&body).unwrap();
+					if matches!(pause.until, WaitFor::Children { or_failed: true }) {
+						return unknown_field("/until/or_failed");
 					}
 				}
 				if parts.uri.path().ends_with("/pass") && seen.unknown.lock().unwrap().is_some() {

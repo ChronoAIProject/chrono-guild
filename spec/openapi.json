@@ -17448,12 +17448,16 @@
               "type": {
                 "type": "string",
                 "const": "children"
+              },
+              "or_failed": {
+                "type": "boolean",
+                "description": "The pause also ends when a child fails for good, while others go on. Only one that failed after the paused\nrun began counts, so nobody is started twice for the same failure. A Guild from before `1.0.0-draft.10`\nrefuses this with `invalid_request`. Pause without it then."
               }
             },
             "required": [
               "type"
             ],
-            "description": "Every child is terminal."
+            "description": "Every child is closed."
           },
           {
             "type": "object",

@@ -155,7 +155,7 @@ async fn narrower_access_takes_away_what_it_no_longer_allows() -> Outcome {
 	let (his, his_run) = shared.start(bob, shared.itself()).await?;
 	let (theirs, their_run) = shared.start(bob, team.clone()).await?;
 	let (paused, paused_run) = shared.start(bob, shared.itself()).await?;
-	let wait = Pause { until: WaitFor::Children, continuation: None, usage: None };
+	let wait = Pause { until: WaitFor::Children { or_failed: false }, continuation: None, usage: None };
 	let part = CreateWorkItem { parent_id: Some(paused.id.clone()), assignee: None, ..shared.office.task(0) };
 	let part = shared.worker.during(&paused_run).create_work_item(id, &part, &random()).await?;
 	shared.worker.pause_run(&paused_run, &wait, &random()).await?;

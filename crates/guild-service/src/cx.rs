@@ -309,6 +309,11 @@ impl<'a> Cx<'a> {
 		new_id(self.ids_at())
 	}
 
+	/// Later than the same of every earlier change to this workspace, whichever replica made it.
+	pub fn time_in_order(&self) -> Timestamp {
+		Timestamp(self.ids_at())
+	}
+
 	/// Two changes can fall into one millisecond, and the clock of the replica before this one can be ahead.
 	fn ids_at(&self) -> jiff::Timestamp {
 		let last = self.workspace.as_ref().and_then(|workspace| workspace.last_ids_at);

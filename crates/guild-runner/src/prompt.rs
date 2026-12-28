@@ -137,7 +137,15 @@ impl Voice {
 				item."
 			}
 		};
-		let mut text = format!("{begin}\n\n{}", self.others(&told));
+		let open =
+			briefing.is_some_and(|told| told.related.iter().any(|part| !part.closed && !part.status.is_terminal()));
+		let open = if open {
+			" Some parts that you gave away have not ended yet, and Guild accepts `finish` only after all of them have. So do \
+			what you can do now, such as about a part that failed. Then call `wait` for `children`."
+		} else {
+			""
+		};
+		let mut text = format!("{begin}{open}\n\n{}", self.others(&told));
 		for message in with_first(briefing, again, knows) {
 			text += &format!("\n\n{}", self.message(message));
 		}

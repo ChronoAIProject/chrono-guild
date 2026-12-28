@@ -50,8 +50,14 @@ pub enum WaitFor {
 		#[schemars(length(min = 1, max = 20))]
 		ask_ids: Vec<AskId>,
 	},
-	/// Every child is terminal.
-	Children,
+	/// Every child is closed.
+	Children {
+		/// The pause also ends when a child fails for good, while others go on. Only one that failed after the paused
+		/// run began counts, so nobody is started twice for the same failure. A Guild from before `1.0.0-draft.10`
+		/// refuses this with `invalid_request`. Pause without it then.
+		#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+		or_failed: bool,
+	},
 	/// Someone grants access outside Guild, then resumes the work item. Guild grants nothing itself.
 	Authorization {
 		/// Shown to a person. Must not contain credentials.

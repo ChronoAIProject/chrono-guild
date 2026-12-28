@@ -91,6 +91,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Department with agents of several owners | Each gets only offers that its `access` allows for the originator and for whoever gave the work. A named reviewer gets no part of what they review |
 | Worker of a department who goes away * | Someone else in the department goes on. If nobody can, a person decides |
 | Offer that nobody takes | It repeats, reaches a candidate that has room, and then reaches a person |
+| Pause that ends when a child fails * | The parent is offered once for each failure in its run, also when two children fail at once and when the clocks of the replicas differ by minutes. The other children go on |
 | Work that goes in circles, by short pauses, long pauses and questions between agents | It stops at `max_returns`, and other work continues |
 | Revoked and downgraded in NyxID, with the event * | Both replicas refuse within 5 seconds |
 | The same with the event lost * | Both replicas refuse within the limit |

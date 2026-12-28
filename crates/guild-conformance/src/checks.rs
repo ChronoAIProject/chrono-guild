@@ -1710,12 +1710,34 @@ async fn pauses(kit: Arc<Kit>) -> Outcome {
 	let mut wanted = office.task();
 	wanted.parent_id = Some(item.id.clone());
 	let child = worker.during(&held).create_work_item(id, &wanted, &key()).await?;
-	worker.pause_run(&held, &pause(WaitFor::Children), &key()).await?;
+	worker.pause_run(&held, &pause(WaitFor::Children { or_failed: false }), &key()).await?;
 	let run = Held::from(&worker.claim_work_item(id, &child.id, &claim(), &key()).await?);
 	worker.submit_run(&run, &submit("Done"), &key()).await?;
 	let back = office.person().get_work_item(id, item.id.as_str()).await?;
 	ensure!(back.status == Status::Queued, "its last child closed and it is {:?}", back.status);
 	ensure!(back.returns == 0, "it counted {} returns", back.returns);
+
+	// It also ends when one child fails for good, and the others go on.
+	let held = Held::from(&worker.claim_work_item(id, &item.id, &claim(), &key()).await?);
+	let [fails, goes_on] = [
+		worker.during(&held).create_work_item(id, &wanted, &key()).await?,
+		worker.during(&held).create_work_item(id, &wanted, &key()).await?,
+	];
+	let or_failed = pause(WaitFor::Children { or_failed: true });
+	let waits = worker.pause_run(&held, &or_failed, &key()).await?;
+	ensure!(waits.status == Status::Waiting, "both children are open and it is {:?}", waits.status);
+	ensure!(waits.waiting_for == Some(or_failed.until), "it waits for {:?}", waits.waiting_for);
+	let run = Held::from(&worker.claim_work_item(id, &fails.id, &claim(), &key()).await?);
+	let failure = Failure { code: "agent_gave_up".into(), message: "No way in".into() };
+	worker.fail_run(&run, &Fail { failure, retryable: false, usage: None }, &key()).await?;
+	let back = office.person().get_work_item(id, item.id.as_str()).await?;
+	ensure!(back.status == Status::Queued, "a child failed and it is {:?}", back.status);
+	ensure!(back.returns == 0, "it counted {} returns", back.returns);
+	let other = office.person().get_work_item(id, goes_on.id.as_str()).await?;
+	ensure!(other.status == Status::Queued, "the other child is {:?}", other.status);
+	let briefing = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	let told = briefing.related.iter().find(|one| one.work_item_id == fails.id);
+	ensure!(told.is_some_and(|one| one.failure.is_some()), "the next run is told {told:?}");
 	Ok(())
 }
 

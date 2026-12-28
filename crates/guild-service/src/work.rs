@@ -345,12 +345,13 @@ impl Cx<'_> {
 		if holds != next_work.held || (holds && run.as_ref().is_some_and(|run| run.fence.0 != next_work.fence)) {
 			return Err(Fault::Internal("the run does not fit the next step of its work item".into()));
 		}
+		let closed_at = self.time_in_order();
 		let item = &mut doc.item;
 		item.status = to;
 		item.fence = Some(next_work.fence).filter(|fence| *fence > 0).map(Fence);
 		item.revision = next(item.revision);
 		item.updated_at = Timestamp(self.now);
-		item.closed_at = to.is_terminal().then_some(Timestamp(self.now));
+		item.closed_at = to.is_terminal().then_some(closed_at);
 		if to != Status::Waiting {
 			item.waiting_for = None;
 		}
@@ -370,7 +371,7 @@ impl Cx<'_> {
 			run: run.as_ref().map(summary),
 			waiting_for: doc.item.waiting_for.as_ref().map(|w| match w {
 				WaitFor::Asks { .. } => WaitKind::Asks,
-				WaitFor::Children => WaitKind::Children,
+				WaitFor::Children { .. } => WaitKind::Children,
 				WaitFor::Authorization { .. } => WaitKind::Authorization,
 				WaitFor::Time { .. } => WaitKind::Time,
 				WaitFor::Decision { .. } => WaitKind::Decision,
@@ -2000,7 +2001,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		failure: None,
 		result: None,
 		note: None,
-		started_at: cx.time(),
+		started_at: cx.time_in_order(),
 		ended_at: None,
 	};
 	let stored = RunDoc {

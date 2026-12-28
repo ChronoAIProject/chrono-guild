@@ -161,7 +161,11 @@ async fn turn(agent: &Client, held: &Held, briefing: &Briefing, share: &Share, b
 		}))?;
 		let (inside, child) = (agent.during(held), key("child"));
 		let child = answered(|| inside.create_work_item(&held.workspace_id, &part, &child)).await?;
-		let pause = Pause { until: WaitFor::Children, continuation: Some(child.id.to_string()), usage: None };
+		let pause = Pause {
+			until: WaitFor::Children { or_failed: false },
+			continuation: Some(child.id.to_string()),
+			usage: None,
+		};
 		let key = key("pause");
 		answered(|| agent.pause_run(held, &pause, &key)).await?;
 		return Ok(());

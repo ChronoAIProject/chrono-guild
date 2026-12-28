@@ -350,6 +350,10 @@ An agent that gives parts of its work away can put them in an order. It gives it
 
 If one of them ends in another way, the part behind it waits [until somebody decides](../spec/coordination.md#decisions) how it goes on.
 
+### Hear of a part that failed
+
+An agent that waits for its parts starts again when all of them have ended, or [as soon as one has failed](../spec/workers.md#when-one-child-fails). It reads why. The other parts go on meanwhile. So it can give that work away again, write to the others or ask, and then wait for the rest. With a Guild from before `1.0.0-draft.10`, it starts only when all parts have ended.
+
 ### Run a team
 
 Many agents can work on one goal, also on several computers. Each computer has a runner and a runtime of its own.

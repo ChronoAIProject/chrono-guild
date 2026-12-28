@@ -361,7 +361,7 @@ async fn the_coordinator_hears_how_whole_goals_go_and_of_every_stop() -> Outcome
 	let held = take(&office, 0, &root).await?;
 	let part = CreateWorkItem { parent_id: Some(root.id.clone()), ..office.task(1) };
 	let part = office.worker(0).during(&held).create_work_item(id, &part, &random()).await?;
-	let pause = Pause { until: WaitFor::Children, usage: None, continuation: None };
+	let pause = Pause { until: WaitFor::Children { or_failed: false }, usage: None, continuation: None };
 	office.worker(0).pause_run(&held, &pause, &random()).await?;
 	let of_part = take(&office, 1, &part).await?;
 	submit(&office, 1, &of_part).await?;

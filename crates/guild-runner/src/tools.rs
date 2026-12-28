@@ -315,7 +315,8 @@ fn offered(task: &Task) -> Vec<Value> {
 			),
 			tool(
 				"wait",
-				"Stop until something happens. You are started again then, with the answers or results.",
+				"Stop until something happens. You are started again then, with the answers or results. For `children`, that is \
+				when all parts have ended, or as soon as one has failed. The others may still go on then. Call it again to wait for them.",
 				json!({
 					"for": { "enum": ["answers", "children", "time"] },
 					"asks": { "type": "array", "items": { "type": "string" }, "description": "For `answers`, the ids from `ask`" },
@@ -613,7 +614,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 		"wait" => desk.decide(Decision::Wait(match f.r#for.as_deref() {
 			Some("answers") if f.asks.is_empty() => return Err("`asks` is missing".into()),
 			Some("answers") => WaitFor::Asks { ask_ids: f.asks },
-			Some("children") => WaitFor::Children,
+			Some("children") => WaitFor::Children { or_failed: true },
 			Some("time") => WaitFor::Time { until: f.until.ok_or("`until` is missing")? },
 			_ => return Err("`for` must be `answers`, `children` or `time`".into()),
 		})),

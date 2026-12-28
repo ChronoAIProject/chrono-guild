@@ -19,6 +19,7 @@ use guild_client::{
 		work::*,
 	},
 };
+use serde_json::{Value, json};
 use support::*;
 
 async fn open(guild: &Guild, agents: usize, at_once: u32) -> Outcome<Office> {
@@ -192,7 +193,7 @@ async fn a_pause_ends_when_the_last_child_closes() -> Outcome {
 		let child = worker.during(&held).create_work_item(id, &task, &random()).await?;
 		children.push((take(&office, 0, &child).await?.1, child));
 	}
-	worker.pause_run(&held, &pause(WaitFor::Children), &random()).await?;
+	worker.pause_run(&held, &pause(WaitFor::Children { or_failed: false }), &random()).await?;
 	assert_eq!(paused_run(&office, &item).await?.as_ref(), Some(&held.run_id));
 
 	// They all end at once, through both replicas, in three ways. The parent comes back once.
@@ -223,29 +224,173 @@ async fn a_pause_ends_when_the_last_child_closes() -> Outcome {
 	let (_, held) = until("the next offer", 15, async || Ok(take(&office, 0, &item).await.ok())).await?;
 	let last = worker.during(&held).create_work_item(id, &task, &random()).await?;
 	let below = take(&office, 0, &last).await?.1;
-	worker.pause_run(&held, &pause(WaitFor::Children), &random()).await?;
+	worker.pause_run(&held, &pause(WaitFor::Children { or_failed: false }), &random()).await?;
 	done(&below).await?;
 	let back = read(&office, &item).await?;
 	assert_eq!((back.status, back.returns), (Status::Queued, 0));
 
 	// With no open child there is nothing to wait for. That counts, or the work would go round for ever.
 	let (_, held) = until("the next offer", 15, async || Ok(take(&office, 0, &item).await.ok())).await?;
-	let back = worker.pause_run(&held, &pause(WaitFor::Children), &random()).await?;
+	let back = worker.pause_run(&held, &pause(WaitFor::Children { or_failed: false }), &random()).await?;
 	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 1, vec![]));
 
 	// Work that was slowed down for such pauses still comes back at once after its children.
 	for holds in [vec![], vec![Hold::NotBefore]] {
 		let (_, held) = take(&office, 0, &item).await?;
-		let back = worker.pause_run(&held, &pause(WaitFor::Children), &random()).await?;
+		let back = worker.pause_run(&held, &pause(WaitFor::Children { or_failed: false }), &random()).await?;
 		assert_eq!((back.status, back.holds), (Status::Queued, holds));
 	}
 	let (_, held) = until("the next offer", 15, async || Ok(take(&office, 0, &item).await.ok())).await?;
 	let last = worker.during(&held).create_work_item(id, &task, &random()).await?;
 	let below = take(&office, 0, &last).await?.1;
-	worker.pause_run(&held, &pause(WaitFor::Children), &random()).await?;
+	worker.pause_run(&held, &pause(WaitFor::Children { or_failed: false }), &random()).await?;
 	done(&below).await?;
 	let back = read(&office, &item).await?;
 	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 3, vec![]));
+	guild.clean().await
+}
+
+/// Fails for good.
+fn gives_up() -> Fail {
+	Fail { failure: Failure { code: "stuck".into(), message: "No way".into() }, usage: None, retryable: false }
+}
+
+/// The parts of this work, which its agent has already.
+async fn parts(office: &Office, item: &WorkItem, held: &Held, count: usize) -> Outcome<Vec<(WorkItem, Held)>> {
+	let mut task = office.task(0);
+	task.parent_id = Some(item.id.clone());
+	let mut parts = vec![];
+	for _ in 0..count {
+		let part = office.worker(0).during(held).create_work_item(&office.workspace.id, &task, &random()).await?;
+		let (_, held) = take(office, 0, &part).await?;
+		parts.push((part, held));
+	}
+	Ok(parts)
+}
+
+const OR_FAILED: WaitFor = WaitFor::Children { or_failed: true };
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_can_end_when_a_child_fails() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, 9).await?;
+	let id = &office.workspace.id;
+	let worker = office.worker(0);
+	let (item, other) = (office.assign(0).await?, office.assign(0).await?);
+	let (_, held) = take(&office, 0, &item).await?;
+	let parts = parts(&office, &item, &held, 7).await?;
+	let fail = async |n: usize| worker.fail_run(&parts[n].1, &gives_up(), &random()).await;
+	let done = Submit {
+		result: Submission { summary: "Done".into(), output: None },
+		artifacts: vec![],
+		model: None,
+		usage: None,
+		continuation: None,
+	};
+	let wait = async |held: &Held| worker.pause_run(held, &pause(OR_FAILED), &random()).await;
+
+	// Another end of a part changes nothing.
+	wait(&held).await?;
+	worker.submit_run(&parts[0].1, &done, &random()).await?;
+	office.person.close_work_item(id, &parts[1].0.id, &close(), &random()).await?;
+	let still = read(&office, &item).await?;
+	assert_eq!((still.status, still.waiting_for), (Status::Waiting, Some(OR_FAILED)));
+	fail(2).await?;
+	let back = read(&office, &item).await?;
+	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 0, vec![]));
+
+	// The next run reads of it, and the same failure does not end its pause.
+	let (told, held) = take(&office, 0, &item).await?;
+	let failed = told.related.iter().find(|part| part.work_item_id == parts[2].0.id).ok_or("it is not told")?;
+	assert_eq!((failed.status, &failed.failure), (Status::Failed, &Some(gives_up().failure)));
+	assert_eq!(wait(&held).await?.status, Status::Waiting);
+
+	// Two at once bring it back once.
+	let (one, two) = tokio::join!(fail(3), fail(4));
+	one?;
+	two?;
+	assert_eq!(read(&office, &item).await?.status, Status::Queued);
+	assert_eq!(resumes(&office, &item).await?.len(), 2);
+	let (_, held) = take(&office, 0, &item).await?;
+	assert_eq!(wait(&held).await?.status, Status::Waiting);
+	assert_eq!(resumes(&office, &item).await?.len(), 2);
+	fail(5).await?;
+
+	// A pause without it goes on until every part is closed, also for a part that failed in the run.
+	let (_, held) = take(&office, 0, &item).await?;
+	worker.pause_run(&held, &pause(WaitFor::Children { or_failed: false }), &random()).await?;
+	fail(6).await?;
+	let back = read(&office, &item).await?;
+	assert_eq!((back.status, back.returns), (Status::Queued, 0));
+
+	let (_, held) = take(&office, 0, &other).await?;
+	let below = self::parts(&office, &other, &held, 3).await?;
+	let fail = async |n: usize| worker.fail_run(&below[n].1, &gives_up(), &random()).await;
+	// One that fails in the run ends the pause after it, once. It waited for the others, so it does not count.
+	fail(0).await?;
+	let back = wait(&held).await?;
+	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 0, vec![]));
+	let (_, held) = take(&office, 0, &other).await?;
+	worker.pause_run(&held, &pause(WaitFor::Children { or_failed: false }), &random()).await?;
+	fail(1).await?;
+	assert_eq!(read(&office, &other).await?.status, Status::Waiting);
+	fail(2).await?;
+	assert_eq!(read(&office, &other).await?.status, Status::Queued);
+	// With no open part there is nothing to wait for, whatever failed before.
+	let (_, held) = take(&office, 0, &other).await?;
+	assert_eq!(wait(&held).await?.returns, 1);
+	guild.clean().await
+}
+
+/// Whether a part failed before or after the run began is clear, whatever the clocks of the replicas say.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_child_ends_one_pause_whatever_the_clocks_say() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1, 9).await?;
+	let id = &office.workspace.id;
+	let worker = office.worker(0);
+	let item = office.assign(0).await?;
+	let (_, held) = take(&office, 0, &item).await?;
+	let parts = parts(&office, &item, &held, 4).await?;
+	let fail = async |n: usize| worker.fail_run(&parts[n].1, &gives_up(), &random()).await;
+	let wait = async |held: &Held| worker.pause_run(held, &pause(OR_FAILED), &random()).await;
+	assert_eq!(wait(&held).await?.status, Status::Waiting);
+	fail(0).await?;
+
+	// A replica whose clock is a minute ahead takes the next claim, and this one ends a part right after it.
+	let ahead = |seconds| jiff::Timestamp::now() + jiff::SignedDuration::from_secs(seconds);
+	let set_clock =
+		async |at: String| guild.edit("workspaces", id.as_str(), |doc| doc["last_ids_at"] = at.into()).await;
+	let (_, held) = take(&office, 0, &item).await?;
+	let at = ahead(60).to_string();
+	guild.edit("runs", &format!("{id}/{}", held.run_id), |doc| doc["run"]["started_at"] = at.clone().into()).await?;
+	set_clock(at).await?;
+	fail(1).await?;
+	assert_eq!(wait(&held).await?.status, Status::Queued);
+
+	// It ends a part, and then this one takes the claim.
+	let at = ahead(120).to_string();
+	let ended = format!("{id}/{}", parts[1].0.id);
+	guild.edit("work_items", &ended, |doc| doc["item"]["closed_at"] = at.clone().into()).await?;
+	set_clock(at).await?;
+	let (_, held) = take(&office, 0, &item).await?;
+	assert_eq!(wait(&held).await?.status, Status::Waiting);
+
+	// An older version waits for every part. This one looks again some minutes after the pause.
+	let key = format!("{id}/{}", item.id);
+	guild.edit("work_items", &key, |doc| doc["item"]["waiting_for"] = json!({ "type": "children" })).await?;
+	fail(2).await?;
+	assert_eq!(read(&office, &item).await?.status, Status::Waiting);
+	let due = jiff::Timestamp::now();
+	let look = |doc: &mut Value| {
+		doc["item"]["waiting_for"] = json!(OR_FAILED);
+		doc["wake_ms"] = due.as_millisecond().into();
+	};
+	guild.edit_due(("work_items", "i.wake"), &key, due, look).await?;
+	let back = until("the pause ends", 40, async || {
+		Ok(Some(read(&office, &item).await?).filter(|now| now.status == Status::Queued))
+	});
+	assert_eq!(back.await?.returns, 0);
 	guild.clean().await
 }
 
@@ -348,7 +493,7 @@ async fn a_pause_outlives_its_replica() -> Outcome {
 	guild.edit("asks", &format!("{id}/{}", ask.id), |doc| doc["ask"]["state"] = "canceled".into()).await?;
 	let key = format!("{id}/{}", other.id);
 	let due = jiff::Timestamp::now();
-	let wake = |doc: &mut serde_json::Value| doc["wake_ms"] = due.as_millisecond().into();
+	let wake = |doc: &mut Value| doc["wake_ms"] = due.as_millisecond().into();
 	guild.edit_due(("work_items", "i.wake"), &key, due, wake).await?;
 
 	let person = client(&guild.replicas[1].url, "dev-person-alice");
