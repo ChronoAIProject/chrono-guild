@@ -14,6 +14,9 @@ use support::*;
 
 const MANY: usize = 260;
 
+/// Only the search for a closed work item that has not told all of those that wait for it.
+const NEXT_PART: Stall = Stall::With(b"i.telling\0");
+
 struct Setup {
 	guild: Guild,
 	office: Office,
@@ -134,6 +137,9 @@ async fn the_rest_of_a_queue_goes_with_its_workspace() -> Outcome {
 
 /// Many work items that wait for the same ones, in the order of their ids.
 struct Waiting {
+	/// The way of all replicas to MongoDB. A test that looks between two parts holds the search for the next one, because
+	/// all of them can be over before its next request.
+	line: Line,
 	guild: Guild,
 	office: Office,
 	blockers: Vec<WorkItem>,
@@ -151,7 +157,9 @@ enum Heard {
 impl Waiting {
 	/// The first of two agents has the blockers.
 	async fn new(blockers: usize, items: usize, size: usize) -> Outcome<Self> {
-		let guild = Guild::start(2).await?;
+		let line = Line::to(mongodb_port()).await?;
+		let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+		let guild = Guild::with(2, vec![("GUILD_MONGODB_URL", url)]).await?;
 		let people = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 		let office = Office::open_as(people, Delivery::Stream, 2, 9).await?;
 		let blockers = few_at_a_time((0..blockers).map(|_| office.assign(0))).await?;
@@ -163,7 +171,7 @@ impl Waiting {
 		let create = async || office.person.create_work_item(&office.workspace.id, &task, &random()).await;
 		let mut items = few_at_a_time((0..items).map(|_| create())).await?;
 		items.sort_by(|one, other| one.id.cmp(&other.id));
-		Ok(Self { guild, office, blockers, items })
+		Ok(Self { line, guild, office, blockers, items })
 	}
 
 	async fn hold(&self, blocker: usize) -> Outcome<Held> {
@@ -224,6 +232,7 @@ async fn many_that_wait_for_one_start_part_after_part() -> Outcome {
 		let Waiting { office, items, .. } = &waiting;
 		let (id, last) = (&office.workspace.id, items.last().unwrap());
 		let held = waiting.hold(0).await?;
+		waiting.line.hold(NEXT_PART);
 		waiting.complete(&held).await?;
 		let change = UpdateWorkItem { title: Some("Another".into()), ..Default::default() };
 		let changed = office.person.update_work_item(id, &last.id, last.revision, &change, &random()).await?;
@@ -231,6 +240,7 @@ async fn many_that_wait_for_one_start_part_after_part() -> Outcome {
 		let early = office.worker(1).claim_work_item(id, &last.id, &claim(None), &random()).await.unwrap_err();
 		assert_eq!(early.code(), Some(ErrorCode::NotClaimable));
 
+		waiting.line.hold(Stall::Nothing);
 		waiting.all_heard().await?;
 		assert_eq!(waiting.last().await?, []);
 		let by = Some(office.agents[0].id.to_string());
@@ -248,6 +258,7 @@ async fn many_that_wait_for_one_start_part_after_part() -> Outcome {
 async fn those_who_still_wait_after_a_crash_start_once() -> Outcome {
 	let mut waiting = Waiting::new(1, MANY, 0).await?;
 	let held = waiting.hold(0).await?;
+	waiting.line.hold(NEXT_PART);
 	waiting.complete(&held).await?;
 	for replica in &mut waiting.guild.replicas {
 		replica.kill().await;
@@ -255,6 +266,7 @@ async fn those_who_still_wait_after_a_crash_start_once() -> Outcome {
 	let left = |docs: &[Value]| docs.iter().filter(|doc| doc["item"]["holds"] == json!(["blocked"])).count();
 	let left = left(&waiting.guild.all("work_items").await?);
 	assert!((1..MANY).contains(&left), "{left} still wait");
+	waiting.line.hold(Stall::Nothing);
 	waiting.guild.add().await?;
 	waiting.guild.add().await?;
 	waiting.all_heard().await?;
@@ -270,9 +282,11 @@ async fn those_who_still_wait_after_a_crash_start_once() -> Outcome {
 async fn each_hears_of_two_blockers_one_after_the_other() -> Outcome {
 	let waiting = Waiting::new(2, MANY, 0).await?;
 	let held = [waiting.hold(0).await?, waiting.hold(1).await?];
+	waiting.line.hold(NEXT_PART);
 	waiting.complete(&held[0]).await?;
 	waiting.complete(&held[1]).await?;
 	assert_eq!(waiting.last().await?, [Hold::Blocked]);
+	waiting.line.hold(Stall::Nothing);
 	waiting.all_heard().await?;
 	for (item, heard) in waiting.heard().await? {
 		assert!(matches!(heard[..], [Heard::Left(1, _), Heard::Left(0, _), Heard::Offered]), "{item}: {heard:?}");
@@ -287,8 +301,10 @@ async fn many_that_wait_in_vain_each_get_one_decision() -> Outcome {
 	let waiting = Waiting::new(1, MANY, 0).await?;
 	let (id, person) = (&waiting.office.workspace.id, &waiting.office.person);
 	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
+	waiting.line.hold(NEXT_PART);
 	person.close_work_item(id, &waiting.blockers[0].id, &close, &random()).await?;
 	assert_eq!(waiting.last().await?, [Hold::Blocked]);
+	waiting.line.hold(Stall::Nothing);
 	waiting.all_heard().await?;
 	for (item, heard) in waiting.heard().await? {
 		assert_eq!(heard, [Heard::Stopped], "{item}");
