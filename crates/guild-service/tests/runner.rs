@@ -2260,6 +2260,81 @@ async fn a_turn_that_used_nothing_counts_nothing_without_a_sum_at_first() -> Out
 	setup.clean().await
 }
 
+/// The run on the disk, or the continuation in Guild, is from a runner that did not keep the sum. The first turn after
+/// that uses nothing, and Codex says the old sum in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_from_an_older_runner_counts_nothing_twice() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let names = ["no_sum_at_first", "unknown_sum", "hold_programs", "program_is_held", "go"];
+	let [no_sum, unknown, hold, held, go] = names.map(|name| setup.folder.join(name));
+	fs::write(&no_sum, "")?;
+	let goal = json!({
+		"first": [["use"], ["say", "First"], ["sleep", 600]],
+		"again": [["use_nothing"], ["say", "Again"], ["wait_for_file", "../../../go"], ["last", "Went on"]],
+	});
+	let forget = |kept: &mut Value| {
+		let sum = kept.as_object_mut().unwrap().remove("session_used");
+		assert_eq!(sum.unwrap()["input_tokens"], 100);
+	};
+	for (later_run, used) in [(false, vec![200]), (true, vec![100, 100])] {
+		let item = setup.give(1, goal.clone()).await?;
+		let says = async |setup: &Setup, text: &str| {
+			until(text, 40, async || Ok(setup.said(&item.id).await?.contains(&text.into()).then_some(()))).await
+		};
+		says(&setup, "First").await?;
+		if later_run {
+			setup.stop().await?;
+			fs::write(&hold, "")?;
+			setup.run()?;
+			until("the next program has started", 40, async || Ok(held.exists().then_some(()))).await?;
+		}
+		setup.runner.take().unwrap().kill().await?;
+		let mut run = setup.kept()?;
+		if later_run {
+			assert!(run["session"].is_null());
+			let mut continuation = serde_json::from_str(run["briefing"]["continuation"].as_str().unwrap())?;
+			forget(&mut continuation);
+			run["briefing"]["continuation"] = continuation.to_string().into();
+			fs::remove_file(&hold)?;
+			fs::remove_file(&held)?;
+		} else {
+			forget(&mut run);
+		}
+		fs::write(setup.kept_in()?, run.to_string())?;
+		fs::write(&unknown, "")?;
+		setup.run()?;
+		says(&setup, "Again").await?;
+		// Now the sum is on the disk, and the next process does without the history.
+		setup.runner.take().unwrap().kill().await?;
+		fs::remove_file(&unknown)?;
+		fs::write(&go, "")?;
+		setup.run()?;
+		setup.reach(&item.id, Status::Completed, 40).await?;
+		let runs: Vec<_> = setup.runs(&item.id).await?.iter().map(|run| run.usage.input_tokens).collect();
+		assert_eq!(runs, used);
+		fs::remove_file(&go)?;
+	}
+	setup.clean().await
+}
+
+/// No heartbeat falls between the last use and the failure, and a failure brings no continuation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_after_a_failure_counts_from_all_that_was_reported() -> Outcome {
+	let mut setup = Setup::new().await?;
+	setup.again(|settings| settings.replace("lease_seconds = 30", "lease_seconds = 600")).await?;
+	fs::write(setup.folder.join("no_sum_at_first"), "")?;
+	let gives_up = json!(["tool", "fail", { "reason": "It was down", "another_try_may_help": true }]);
+	// The end of a turn uses something too.
+	for (end, used) in [(json!(["die"]), [200, 100]), (gives_up, [300, 100])] {
+		let goal = json!({ "first": [["use"], ["use"], end], "again": [["use_nothing"], ["last", "Better"]] });
+		let item = setup.give(1, goal).await?;
+		let done = setup.reach(&item.id, Status::Completed, 60).await?;
+		let runs: Vec<_> = setup.runs(&item.id).await?.iter().map(|run| run.usage.input_tokens).collect();
+		assert_eq!((runs, done.attempts), (used.to_vec(), 1));
+	}
+	setup.clean().await
+}
+
 /// Guild gave the work, and the runner never heard of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_runner_that_dies_before_it_knows_of_its_claim_gets_the_work_again() -> Outcome {

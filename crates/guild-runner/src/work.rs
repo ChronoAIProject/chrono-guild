@@ -241,22 +241,56 @@ impl Working<'_> {
 			End::Stopping | End::Halted if self.kept || self.keep_decided().await? => {}
 			End::Stopping | End::Halted => {
 				let who = if matches!(end, End::Halted) { "workspace" } else { "machine" };
-				let reason = format!("The {who} was stopped");
-				let release =
-					Release { reason, counts: false, continuation: self.continuation(), usage: Some(self.run.used) };
 				self.save_files().await;
-				self.machine.results.keep(&self.run, Call::Release(release)).await?;
+				self.release(who).await?;
 			}
 			End::Broken(why) => {
 				self.save_files().await;
 				self.line(LogKind::Error, &why, None);
-				let failure = failure("program_failed", &why);
-				let fail = Fail { failure, retryable: true, usage: Some(self.run.used) };
-				self.machine.results.keep(&self.run, Call::Fail(fail)).await?;
+				if self.saved().await {
+					let failure = failure("program_failed", &why);
+					let fail = Fail { failure, retryable: true, usage: Some(self.run.used) };
+					self.machine.results.keep(&self.run, Call::Fail(fail)).await?;
+				} else {
+					self.release("machine").await?;
+				}
 			}
 		}
 		self.send_lines().await;
 		Ok(self.machine.folder.done_run(&run)?)
+	}
+
+	async fn release(&self, who: &str) -> Result<(), Failure> {
+		let (reason, continuation) = (format!("The {who} was stopped"), self.continuation());
+		let release = Release { reason, counts: false, continuation, usage: Some(self.run.used) };
+		self.machine.results.keep(&self.run, Call::Release(release)).await?;
+		Ok(())
+	}
+
+	/// A failure and a hand-off tell Guild what the run used, and bring no continuation. So the sum of the session goes
+	/// before them, or a later run would count from an older one. False if this process must end before Guild has it.
+	async fn saved(&self) -> bool {
+		// Only Codex names a sum.
+		let Some(continuation) = self.continuation().filter(|_| self.run.session_used.is_some()) else { return true };
+		let usage = self.run.used;
+		self.lease.say(|said| (said.usage, said.continuation) = (usage, Some(continuation)));
+		let save = async {
+			while !self.lease.save().await {
+				tokio::time::sleep(Duration::from_secs(2)).await;
+			}
+		};
+		let mut stopping = self.machine.stopping.clone();
+		let stopped = async {
+			stop(&mut stopping).await;
+			tokio::time::sleep(Duration::from_secs(5)).await;
+		};
+		tokio::select! {
+			biased;
+			() = save => true,
+			() = stopped => false,
+			// The lease is over by then, and Guild takes no more of this run.
+			() = tokio::time::sleep(Duration::from_secs(self.machine.settings.lease_seconds.into())) => true,
+		}
 	}
 
 	/// All that a program needs to begin, and more than one needs that has its session.
@@ -379,8 +413,6 @@ impl Working<'_> {
 				}
 				Some(Said::SessionUsed(used)) => {
 					self.run.session_used = Some(used);
-					let continuation = self.continuation();
-					self.lease.say(|said| said.continuation = continuation);
 				}
 				Some(Said::Used(used)) => {
 					self.count(used);
@@ -388,8 +420,9 @@ impl Working<'_> {
 					if let Err(error) = self.machine.folder.put_run(&self.run) {
 						tracing::warn!(%error, "what the run used could not be stored");
 					}
-					let usage = self.run.used;
-					self.lease.say(|said| said.usage = usage);
+					// Both at once, because the next run counts from the sum in the continuation.
+					let (usage, continuation) = (self.run.used, self.continuation());
+					self.lease.say(|said| (said.usage, said.continuation) = (usage, continuation));
 				}
 				Some(Said::Line { kind, text, tool }) => {
 					if kind == LogKind::Message && !text.trim().is_empty() {
@@ -459,6 +492,10 @@ impl Working<'_> {
 				return Ok(false);
 			}
 		};
+		// Without this the run is released, and that brings the sum.
+		if matches!(decision, Decision::Fail { .. }) && !self.saved().await {
+			return Ok(false);
+		}
 		let Outcome::Kept(_, call) = self.outcome(decision, branch)? else { return Ok(false) };
 		self.machine.results.keep(&self.run, call).await?;
 		Ok(true)
@@ -554,6 +591,9 @@ impl Working<'_> {
 			}
 		};
 		self.send_lines().await;
+		if matches!(decision, Decision::Fail { .. } | Decision::HandOff { .. }) {
+			self.saved().await;
+		}
 		let (what, sent) = match self.outcome(decision, branch)? {
 			Outcome::Kept(what, call) => (what, self.call(call).await?),
 			Outcome::Direct(what, call) => (what, self.directly(&call).await),
