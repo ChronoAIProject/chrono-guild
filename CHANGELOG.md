@@ -10,8 +10,10 @@ This version is not out yet. It adds to `1.0.0` and takes nothing away.
 
 **You can go back** to `1.0.0-draft.5`, as from `1.0.0`. An older version does not know these, and drops them from what it changes:
 
-- **That questions to people go through a lead.** They then go to the person at once. A workspace loses the setting as soon as something happens there, so set it again afterwards. For the same reason, set it only when all replicas have this version
+- **That questions to people go through a lead.** They then go to the person at once. A workspace loses the setting as soon as something happens there, so set it again afterwards
 - **For whom a question is meant that a lead has.** If the lead does not answer, the escalation contact gets it
+
+**When to use these fields.** Ask the operator to check `X-Guild-Version` on `/readyz` directly on every replica. It gives the contract version and build commit. Wait until the last replica runs a build that includes the feature. Several builds can report `1.1.0`. One reply through a shared address cannot tell a caller that the update has finished. If a commit is `unknown`, confirm the deployed build with the operator.
 
 **What you must change**
 
