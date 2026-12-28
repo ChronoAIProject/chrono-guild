@@ -53,7 +53,7 @@ pub enum Said {
 		text: String,
 		tool: Option<String>,
 	},
-	/// By the whole session. `Used` follows.
+	/// By the whole session. `Used` or `Session` follows.
 	SessionUsed(Usage),
 	/// By this process so far.
 	Used(Usage),
