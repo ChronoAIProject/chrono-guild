@@ -192,6 +192,8 @@ struct Server {
 	steering: Option<String>,
 	took: usize,
 	last: String,
+	/// What the session had used before this process, once Codex has named a sum.
+	before: Option<Usage>,
 }
 
 pub async fn drive(
@@ -212,6 +214,7 @@ pub async fn drive(
 		steering: None,
 		took: 0,
 		last: String::new(),
+		before: None,
 	};
 	let client = json!({ "clientInfo": { "name": "guild-runner", "version": env!("CARGO_PKG_VERSION") } });
 	let mut going = server.ask(Asked::Initialize, "initialize", client).await;
@@ -361,10 +364,17 @@ impl Server {
 		}
 		match method {
 			"thread/tokenUsage/updated" => {
-				let total = &params["tokenUsage"]["total"];
-				let count = |name| total[name].as_u64().unwrap_or_default();
-				let (input_tokens, output_tokens) = (count("inputTokens"), count("outputTokens"));
-				said.push(Said::Used(Usage { input_tokens, output_tokens, spend_micros: 0 }));
+				let count = |what: &str, name: &str| params["tokenUsage"][what][name].as_u64().unwrap_or_default();
+				let used = |what| Usage {
+					input_tokens: count(what, "inputTokens"),
+					output_tokens: count(what, "outputTokens"),
+					spend_micros: 0,
+				};
+				// It is the sum over the session, and Codex also says it when it goes on with one, before any turn.
+				let (total, last) = (used("total"), used("last"));
+				let of_an_earlier_turn = params["turnId"].as_str() != self.turn.as_deref();
+				let first = if of_an_earlier_turn { total } else { less(total, last) };
+				said.push(Said::Used(less(total, *self.before.get_or_insert(first))));
 			}
 			"item/started" | "item/completed" => {
 				if params["item"]["type"] == "agentMessage" && method == "item/completed" {
@@ -389,6 +399,14 @@ impl Server {
 			_ => {}
 		}
 		Some(())
+	}
+}
+
+fn less(all: Usage, part: Usage) -> Usage {
+	Usage {
+		input_tokens: all.input_tokens.saturating_sub(part.input_tokens),
+		output_tokens: all.output_tokens.saturating_sub(part.output_tokens),
+		spend_micros: 0,
 	}
 }
 

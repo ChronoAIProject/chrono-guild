@@ -8,7 +8,7 @@ import json, os, queue, re, subprocess, sys, threading, time, urllib.request
 
 CODEX = "app-server" in sys.argv
 heard, waiting, session = queue.Queue(), queue.Queue(), None
-settings, turn, turns = {}, None, 0
+settings, turn = {}, None
 roots = []
 mark = None
 
@@ -28,8 +28,19 @@ def read_claude():
 	os._exit(0)
 
 
+def use(requests):
+	"""Codex counts over the whole session. It keeps the sum, and says it again when the session goes on."""
+	kept = os.path.join(os.environ.get("CODEX_HOME") or os.environ["TMPDIR"], "used-" + session)
+	requests += int(open(kept).read()) if os.path.exists(kept) else 0
+	open(kept, "w").write(str(requests))
+	total, last = ({"inputTokens": 100 * count, "outputTokens": 10 * count} for count in (requests, 1))
+	if requests:
+		update = {"threadId": session, "turnId": turn or "the-last-one", "tokenUsage": {"total": total, "last": last}}
+		send({"method": "thread/tokenUsage/updated", "params": update})
+
+
 def read_codex():
-	global session, turn, turns
+	global session, turn
 	for line in sys.stdin:
 		message = json.loads(line)
 		if "id" not in message:
@@ -60,12 +71,13 @@ def read_codex():
 				error, session = {"code": -1, "message": "no such model"}, None
 			result = {"thread": {"id": session}}
 		elif method == "turn/start":
-			turns += 1
-			turn = "turn-%d" % turns
+			turn = "turn-" + os.urandom(4).hex()
 			result = {"turn": {"id": turn}}
 		elif method == "turn/steer" and params["expectedTurnId"] != turn:
 			error = {"code": -1, "message": "no active turn to steer"}
 		send({"id": message["id"], "error": error} if error else {"id": message["id"], "result": result})
+		if not error and method == "thread/resume":
+			use(0)
 		if not error and method in ("turn/start", "turn/steer"):
 			for part in params["input"]:
 				heard.put(part["text"])
@@ -92,8 +104,7 @@ def end(last):
 	global turn
 	if CODEX:
 		say(last)
-		total = {"inputTokens": 100 * turns, "outputTokens": 10 * turns}
-		send({"method": "thread/tokenUsage/updated", "params": {"threadId": session, "tokenUsage": {"total": total}}})
+		use(1)
 		turn = None
 		send({"method": "turn/completed", "params": {"threadId": session, "turn": {"id": "t", "status": "completed"}}})
 	else:
@@ -147,6 +158,10 @@ def follow(steps):
 			time.sleep(rest[0])
 		elif what == "say":
 			say(rest[0])
+		elif what == "use":
+			# Claude Code says it only at the end of a turn.
+			if CODEX:
+				use(1)
 		elif what == "last":
 			last = rest[0]
 		elif what == "tool":

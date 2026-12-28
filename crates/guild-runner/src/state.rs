@@ -31,7 +31,7 @@ pub struct Run {
 	pub session: Option<String>,
 	/// The last number in the log.
 	pub logged: u64,
-	/// By processes that have ended.
+	/// By all its processes.
 	pub used: Usage,
 }
 

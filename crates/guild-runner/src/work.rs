@@ -94,8 +94,8 @@ pub struct Working<'a> {
 	voice: Voice,
 	desk: Arc<Desk>,
 	worktree: Worktree,
-	/// By the process that runs now.
-	used: Usage,
+	/// By the processes that ended.
+	used_before: Usage,
 	/// Whether the workspace counts money in the unit in which a program names it.
 	in_dollars: bool,
 	lines: VecDeque<LogEntry>,
@@ -175,12 +175,12 @@ pub async fn work(
 	let mut working = Working {
 		machine,
 		agent,
+		used_before: run.used,
 		run,
 		item,
 		voice: Voice::new(),
 		desk,
 		worktree,
-		used: Usage::default(),
 		in_dollars,
 		lines: VecDeque::new(),
 		log_is_full: false,
@@ -235,7 +235,7 @@ impl Working<'_> {
 				let who = if matches!(end, End::Halted) { "workspace" } else { "machine" };
 				let reason = format!("The {who} was stopped");
 				let release =
-					Release { reason, counts: false, continuation: self.continuation(), usage: Some(self.usage()) };
+					Release { reason, counts: false, continuation: self.continuation(), usage: Some(self.run.used) };
 				self.save_files().await;
 				self.machine.results.keep(&self.run, Call::Release(release)).await?;
 			}
@@ -243,7 +243,7 @@ impl Working<'_> {
 				self.save_files().await;
 				self.line(LogKind::Error, &why, None);
 				let failure = failure("program_failed", &why);
-				let fail = Fail { failure, retryable: true, usage: Some(self.usage()) };
+				let fail = Fail { failure, retryable: true, usage: Some(self.run.used) };
 				self.machine.results.keep(&self.run, Call::Fail(fail)).await?;
 			}
 		}
@@ -320,8 +320,7 @@ impl Working<'_> {
 		if matches!(end, Ok(End::Stopping | End::Halted)) {
 			self.hear_out(said).await;
 		}
-		self.run.used = self.usage();
-		self.used = Usage::default();
+		self.used_before = self.run.used;
 		end
 	}
 
@@ -370,8 +369,12 @@ impl Working<'_> {
 					self.messages_taken().await;
 				}
 				Some(Said::Used(used)) => {
-					self.used = used;
-					let usage = self.usage();
+					self.count(used);
+					// If this process dies, the next one counts from here.
+					if let Err(error) = self.machine.folder.put_run(&self.run) {
+						tracing::warn!(%error, "what the run used could not be stored");
+					}
+					let usage = self.run.used;
 					self.lease.say(|said| said.usage = usage);
 				}
 				Some(Said::Line { kind, text, tool }) => {
@@ -415,7 +418,7 @@ impl Working<'_> {
 			while let Some(said) = said.recv().await {
 				match said {
 					Said::Session(session) => self.run.session = Some(session),
-					Said::Used(used) => self.used = used,
+					Said::Used(used) => self.count(used),
 					Said::Line { kind, text, tool } => self.line(kind, &text, tool),
 					Said::Took(took) => self.took = took,
 					Said::Turn(Ok(last)) if self.took >= self.sent => self.decided = self.decision(&last),
@@ -548,7 +551,7 @@ impl Working<'_> {
 	}
 
 	fn outcome(&self, decision: Decision, branch: Option<Branch>) -> Result<Outcome, Failure> {
-		let (usage, continuation) = (Some(self.usage()), self.continuation());
+		let (usage, continuation) = (Some(self.run.used), self.continuation());
 		Ok(match decision {
 			Decision::Finish { summary, values } => {
 				let branch = branch.map(|branch| [("branch", branch.name.into()), ("commit", branch.commit.into())]);
@@ -621,17 +624,17 @@ impl Working<'_> {
 		}
 	}
 
-	fn usage(&self) -> Usage {
+	/// Adds what the process that runs now has used so far.
+	fn count(&mut self, used: Usage) {
 		// Then a service tells Guild what the run cost, and spend from here is refused.
 		let reported = self.run.briefing.as_ref().is_some_and(|briefing| briefing.run.spend_reporter.is_some());
-		let spend =
-			if self.in_dollars && !reported { plus(self.run.used.spend_micros, self.used.spend_micros) } else { 0 };
-		Usage {
-			input_tokens: plus(self.run.used.input_tokens, self.used.input_tokens),
-			output_tokens: plus(self.run.used.output_tokens, self.used.output_tokens),
+		let before = self.used_before;
+		self.run.used = Usage {
+			input_tokens: plus(before.input_tokens, used.input_tokens),
+			output_tokens: plus(before.output_tokens, used.output_tokens),
 			// 0 stands for an unknown cost.
-			spend_micros: spend,
-		}
+			spend_micros: if self.in_dollars && !reported { plus(before.spend_micros, used.spend_micros) } else { 0 },
+		};
 	}
 
 	fn continuation(&self) -> Option<String> {

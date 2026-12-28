@@ -2175,6 +2175,43 @@ async fn a_runner_that_dies_early_in_a_later_run_still_knows_the_first_session()
 	setup.clean().await
 }
 
+/// Codex counts over a whole session, and a session outlives the run and the runner. Each run reports only its own part.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_goes_on_with_a_session_reports_only_what_it_used_itself() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let goal = json!({
+		"first": [["use"], ["say", "First"], ["sleep", 600]],
+		"again": [
+			["say", "Again"], ["wait_for_file", "../../../use"], ["use"], ["wait_for_file", "../../../go"], ["last", "Went on"]
+		],
+	});
+	let [more, go] = ["use", "go"].map(|name| setup.folder.join(name));
+	// What an agent used in a turn that never ended is known only from Codex.
+	for (agent, used) in [(0, [0, 100]), (1, [100, 300])] {
+		let item = setup.give(agent, goal.clone()).await?;
+		let says = async |setup: &Setup, text: &str| {
+			until(text, 40, async || Ok((setup.said(&item.id).await? == [text]).then_some(()))).await
+		};
+		says(&setup, "First").await?;
+		setup.stop().await?;
+		setup.run()?;
+		says(&setup, "Again").await?;
+		fs::write(&more, "")?;
+		// The first program of the second run uses as much as that of the first.
+		let kept = async || Ok((setup.kept()?["used"]["input_tokens"] == used[0]).then_some(()));
+		until("what it used is on the disk", 20, kept).await?;
+		setup.runner.take().unwrap().kill().await?;
+		fs::write(&go, "")?;
+		setup.run()?;
+		let done = setup.reach(&item.id, Status::Completed, 40).await?;
+		let runs: Vec<_> = setup.runs(&item.id).await?.iter().map(|run| run.usage.input_tokens).collect();
+		assert_eq!((runs, done.usage.input_tokens), (used.to_vec(), used.iter().sum()));
+		fs::remove_file(&more)?;
+		fs::remove_file(&go)?;
+	}
+	setup.clean().await
+}
+
 /// Guild gave the work, and the runner never heard of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_runner_that_dies_before_it_knows_of_its_claim_gets_the_work_again() -> Outcome {
