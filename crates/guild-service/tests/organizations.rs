@@ -1334,6 +1334,65 @@ async fn a_leads_owner_can_leave_while_a_question_waits_for_somebody_else() -> O
 	setup.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_by_role_goes_to_a_person_who_can_answer() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let team = Reviewed::new(&setup).await?;
+	let (id, ann) = (&setup.workspace.id, setup.person("ann"));
+	let add = async |name: &str| {
+		setup.nyxid.set_role(ORG, name, Some("member"));
+		Outcome::Ok(Party::Member(ann.put_member(id, name, &member(Role::Member)).await?.id))
+	};
+	let (first, next) = (add("cat").await?, add("dan").await?);
+	let choose = async |people: Vec<Party>| {
+		let mut old = ann.get_department(id, &team.department).await?;
+		old.members.extend(people.clone());
+		let testers = DepartmentRole { name: "Tester".into(), description: String::new(), members: people };
+		let change = UpdateDepartment { members: Some(old.members), roles: Some(vec![testers]), ..Default::default() };
+		ann.update_department(id, &team.department, old.revision, &change, &random()).await
+	};
+	choose(vec![first.clone()]).await?;
+	let start = async || {
+		let wanted = CreateWorkItem {
+			review: ReviewPolicy::Leader { role: Some("Tester".into()) },
+			department_id: Some(team.department.clone()),
+			..task(Some(Assignee::Agent(team.worker.clone())))
+		};
+		let item = ann.create_work_item(id, &wanted, &random()).await?.id;
+		Outcome::Ok(Held::from(
+			&team.robot.as_agent(&team.worker).claim_work_item(id, &item, &claim(None), &random()).await?,
+		))
+	};
+	let finish = async |run: Held| {
+		let item = team.submit(&team.worker, &run).await?;
+		let about = AskQuery { work_item_id: Some(item.id), ..Default::default() };
+		let [ask]: [_; 1] = ann.list_asks(id, &about).await?.items.try_into().expect("one review");
+		assert_eq!(ask.state, AskState::Open);
+		Outcome::Ok(ask)
+	};
+	let run = start().await?;
+	setup.change("cat", None).await?;
+	setup.has_role("cat", None).await?;
+	choose(vec![first.clone(), next.clone()]).await?;
+	let open = finish(run).await?;
+	assert_eq!(open.to, next);
+	setup.change("dan", Some("viewer")).await?;
+	setup.has_role("dan", Some(Role::Viewer)).await?;
+	assert_eq!(ann.get_ask(id, &open.id).await?.to, next);
+	assert_eq!(finish(start().await?).await?.to, Party::Agent(team.leader.clone()));
+
+	// With no answer for either reviewer, the local roles count.
+	let run = start().await?;
+	setup.change("cat", Some("member")).await?;
+	setup.change("dan", Some("member")).await?;
+	ann.get_workspace(id).await?;
+	tokio::time::sleep(Duration::from_secs(3)).await;
+	setup.nyxid.silence_organizations(true);
+	assert_eq!(finish(run).await?.to, first);
+	setup.nyxid.silence_organizations(false);
+	setup.clean().await
+}
+
 /// Guild learns only from the first answer whom it has to ask about next. Each answer takes longer than the one
 /// before it counts.
 #[tokio::test(flavor = "multi_thread")]

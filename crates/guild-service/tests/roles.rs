@@ -723,6 +723,83 @@ async fn only_members_have_roles_and_who_leaves_loses_them() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_review_by_role_counts_a_persons_active_work_and_open_asks() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let a = office.workspace.escalation_contact.clone();
+	let b = alice.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?.id;
+	let bob = client(&house.guild.url, "dev-person-bob");
+	let (first, next) = (Party::Member(a.clone()), Party::Member(b.clone()));
+	let mut members = main.members.clone();
+	members.extend([first.clone(), next.clone()]);
+	let roles =
+		vec![role("Reader", vec![first.clone(), next.clone()]), role("Pair", vec![first.clone(), agent(office, 0)])];
+	house.change(main, UpdateDepartment { members: Some(members), roles: Some(roles), ..Default::default() }).await?;
+	let take = async |person: &Client, who| {
+		let item = house.create(|task| task.assignee = Some(Assignee::Member(who))).await?;
+		Outcome::Ok(Held::from(&person.claim_work_item(id, &item.id, &claim(None), &random()).await?))
+	};
+	let held = take(alice, a.clone()).await?;
+	let reading = house.handed_in(1, main, "Reader").await?;
+	assert_eq!(house.asked(&reading).await?, [(next.clone(), AskState::Open)]);
+	let pair = house.handed_in(1, main, "Pair").await?;
+	assert_eq!(house.asked(&pair).await?, [(agent(office, 0), AskState::Open)]);
+	alice.submit_run(&held, &done(), &random()).await?;
+	let other = house.handed_in(1, main, "Reader").await?;
+	assert_eq!(house.asked(&other).await?, [(first, AskState::Open)]);
+	let held = take(&bob, b).await?;
+	let ask = house.asks(&reading).await?.pop().unwrap();
+	let again = Answer::Review { verdict: Verdict::RequestChanges, feedback: "Try again".into() };
+	bob.answer_ask(id, &ask.id, &AnswerAsk { answer: again, usage: None }, &random()).await?;
+	house.submit(1, &house.claim(1, &reading).await?).await?;
+	assert_eq!(house.asked(&reading).await?.last(), Some(&(next, AskState::Open)));
+	bob.submit_run(&held, &done(), &random()).await?;
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_by_role_stays_with_the_contact_after_a_pass() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let item = house.handed_in(1, main, "Tester").await?;
+	let first = house.asks(&item).await?.pop().unwrap();
+	let pass = PassAsk { reason: PassReason::NeedsPerson, note: None, usage: None };
+	let id = &office.workspace.id;
+	let passed = office.worker(4).pass_ask(id, &first.id, first.revision, &pass, &random()).await?;
+	assert_eq!(passed.to, Party::Member(office.workspace.escalation_contact.clone()));
+	for change in [
+		UpdateDepartment { routing: Some(Routing::Leader), ..Default::default() },
+		UpdateDepartment { leader: Some(leads(&agent(office, 7))), ..Default::default() },
+	] {
+		house.change(main, change).await?;
+		let [still]: [_; 1] = house.asks(&item).await?.try_into().expect("one ask in this round");
+		assert_eq!(
+			(&still.id, still.revision, still.state, &still.to),
+			(&passed.id, passed.revision, AskState::Open, &passed.to)
+		);
+	}
+	let change = UpdateWorkItem { review: Some(by_role("Builder")), ..Default::default() };
+	office.person.update_work_item(id, &item.id, house.read(&item).await?.revision, &change, &random()).await?;
+	assert_eq!(house.asked(&item).await?, [(passed.to, AskState::Canceled), (agent(office, 3), AskState::Open)]);
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_by_role_uses_membership_at_the_start_of_each_round() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, below, .. } = &house;
+	let item = house.handed_in(1, main, "Tester").await?;
+	house.change(below, UpdateDepartment { roles: Some(vec![]), ..Default::default() }).await?;
+	house.change(main, UpdateDepartment { leader: Some(leads(&agent(office, 7))), ..Default::default() }).await?;
+	assert_eq!(house.asked(&item).await?, [(agent(office, 4), AskState::Open)]);
+	house.review(4, &item, Verdict::RequestChanges).await?;
+	house.submit(1, &house.claim(1, &item).await?).await?;
+	assert_eq!(house.asked(&item).await?, [(agent(office, 4), AskState::Answered), (agent(office, 6), AskState::Open)]);
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn somebody_with_the_role_reviews_who_did_not_do_the_work() -> Outcome {
 	let house = House::open().await?;
 	let House { office, main, .. } = &house;
@@ -798,6 +875,9 @@ async fn the_leader_reviews_only_while_nobody_with_the_role_can() -> Outcome {
 	bob.submit_run(&run, &done(), &random()).await?;
 	assert_eq!(house.asked(&his).await?, contact);
 
+	// The leader also keeps the default for work stored before reviews by role.
+	let key = format!("{id}/{}", built.id);
+	house.guild.edit("work_items", &key, |doc| drop(doc.as_object_mut().unwrap().remove("keep_reviewer"))).await?;
 	// A new leader gets what the old one had, and takes nothing from whoever has the role.
 	let leader = Some(leads(&agent(office, 1)));
 	house.change(main, UpdateDepartment { leader, ..Default::default() }).await?;

@@ -1148,6 +1148,7 @@ impl Cx<'_> {
 			assignee_gone: false,
 			back: None,
 			route_ask: None,
+			keep_reviewer: false,
 			given_by: Some(self.actor.clone()),
 			passes: Default::default(),
 			yes: Default::default(),

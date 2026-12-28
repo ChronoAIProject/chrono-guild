@@ -688,7 +688,7 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.recheck_queue_of(id.as_str()).await?;
 		cx.recheck_above(&[before, doc.clone()]).await?;
 		if fields.contains(&"leader") || fields.contains(&"routing") {
-			cx.new_leader(&doc).await?;
+			cx.new_leader(&doc, fields.contains(&"leader")).await?;
 		}
 		if fields.contains(&"limits") {
 			// Its limits also hold for whatever is below its work.

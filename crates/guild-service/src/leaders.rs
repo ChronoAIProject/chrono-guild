@@ -279,7 +279,7 @@ impl Cx<'_> {
 
 	/// The department has another leader or another way to route. Whoever leads it now is asked, and sees
 	/// its open work.
-	pub async fn new_leader(&mut self, department: &DepartmentDoc) -> Result<(), Fault> {
+	pub async fn new_leader(&mut self, department: &DepartmentDoc, changed: bool) -> Result<(), Fault> {
 		let open = Query::default().is("department", department.department.id.as_str()).is("open", 1);
 		let open = self.tx.keys_of::<ItemDoc>(open).await?;
 		self.tx.load::<ItemDoc>(open.clone()).await?;
@@ -288,7 +288,11 @@ impl Cx<'_> {
 			self.withdraw_route(&mut doc).await?;
 			doc.involved.extend(department.leader().map(ToString::to_string));
 			self.tx.put(&doc).await?;
-			if doc.item.status == Status::InReview && self.leader_reviews(&doc).await? {
+			if changed
+				&& doc.item.status == Status::InReview
+				&& !doc.keep_reviewer
+				&& matches!(doc.item.review, ReviewPolicy::Leader { .. })
+			{
 				self.replace_reviewer(&mut doc).await?;
 			}
 			self.recheck.insert(crate::store::Doc::key(&doc));

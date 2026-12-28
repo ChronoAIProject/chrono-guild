@@ -414,6 +414,9 @@ pub struct ItemDoc {
 	/// The open ask that says who does it.
 	#[serde(default)]
 	pub route_ask: Option<AskId>,
+	/// A reviewer was chosen by role or the review was passed on. A new leader leaves this round with them.
+	#[serde(default)]
+	pub keep_reviewer: bool,
 	/// Who gave it to its assignee. A department looks at the `access` of its agents with this.
 	#[serde(default)]
 	pub given_by: Option<Actor>,

@@ -1,8 +1,8 @@
 //! Who checks a result. A review is an ask, and nobody reviews what they worked on.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use guild_contract::{ask::*, common::*, error::ErrorCode, ids::*, lifecycle::*, org::*, runtime::*, work::*};
+use guild_contract::{ask::*, common::*, error::ErrorCode, ids::*, lifecycle::*, runtime::*, work::*};
 
 use crate::{
 	cx::{Cx, Who},
@@ -174,10 +174,7 @@ impl Cx<'_> {
 					None => Some(PassReason::Gone),
 				}
 			}
-			Party::Member(id) => {
-				let works = self.member(id).await?.is_some_and(|m| m.active && m.role >= Role::Member);
-				(!works).then_some(PassReason::Gone)
-			}
+			Party::Member(id) => (!self.works_here(id).await?).then_some(PassReason::Gone),
 		})
 	}
 
@@ -197,32 +194,39 @@ impl Cx<'_> {
 			doc.ask.answered_by.filter(|_| verdict)
 		};
 		let before = self.tx.sift(Query::default().is("item", doc.item.id.as_str()), sent_back).await?.pop();
-		let mut found: Option<(usize, Party)> = None;
+		if able.is_empty() {
+			return Ok(None);
+		}
+		// Read both kinds of work for the whole pool, including changes in this transaction.
+		let pool = |field| Query::default().one_of(field, able.iter().map(party_id));
+		let asks = self.tx.fields_of::<AskDoc>(pool("open_to"), "open_to").await?;
+		let runs = self.tx.fields_of::<RunDoc>(pool("active_holder"), "active_holder").await?;
+		let mut load = BTreeMap::<String, usize>::new();
+		for who in asks.into_values().chain(runs.into_values()).flatten() {
+			*load.entry(who).or_default() += 1;
+		}
+		able.sort_by_key(|party| {
+			(before.as_ref() != Some(party), load.get(party_id(party)).copied().unwrap_or_default())
+		});
 		for party in able {
 			if self.why_away_now(&party).await?.is_some() {
 				continue;
 			}
-			let mut has = self.tx.keys_of::<AskDoc>(Query::default().is("open_to", party_id(&party))).await?.len();
-			if let Party::Agent(id) = &party {
-				if !self.can_lead(doc, id).await? {
-					continue;
-				}
-				has += self.agent(id).await?.agent.active_runs as usize;
+			if let Party::Agent(id) = &party
+				&& !self.can_lead(doc, id).await?
+			{
+				continue;
 			}
-			if before.as_ref() == Some(&party) {
-				return Ok(before);
-			}
-			if found.as_ref().is_none_or(|(least, _)| has < *least) {
-				found = Some((has, party));
-			}
+			return Ok(Some(party));
 		}
-		Ok(found.map(|(_, party)| party))
+		Ok(None)
 	}
 
 	/// The work item is `in_review`. Puts the result to its reviewer. For a leader who cannot, the
 	/// coordinator does it, and else the escalation contact.
 	pub async fn ask_reviewer(&mut self, doc: &mut ItemDoc, run_id: RunId) -> Result<(), Fault> {
 		let with_role = self.with_role(doc).await?;
+		doc.keep_reviewer = with_role.is_some();
 		let (reviewer, mut why) = match (doc.item.review.clone(), self.leader_of(&doc.item).await?) {
 			(ReviewPolicy::Reviewer { reviewer }, _) => (Some(reviewer), None),
 			(ReviewPolicy::Leader { .. }, _) if with_role.is_some() => (with_role, None),
@@ -266,6 +270,8 @@ impl Cx<'_> {
 		let mut doc = self.item(on).await?;
 		let contact = Party::Member(self.workspace().workspace.escalation_contact.clone());
 		if self.may_review(&doc, &contact).await? {
+			doc.keep_reviewer = true;
+			self.tx.put(&doc).await?;
 			return Ok(true);
 		}
 		self.cancel(Some(&doc), ask).await?;
@@ -282,14 +288,6 @@ impl Cx<'_> {
 		let open = self.tx.sift(Query::default().is("item", doc.item.id.as_str()), open).await?;
 		let none = || Fault::Internal("a work item in review has no open ask for it".into());
 		open.into_iter().next().ok_or_else(none)
-	}
-
-	/// Whether a new leader of the department gets the open review. Somebody with the role for it keeps it.
-	pub async fn leader_reviews(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
-		let ReviewPolicy::Leader { role } = &doc.item.review else { return Ok(false) };
-		let (Some(role), Some(department)) = (role, &doc.item.department_id) else { return Ok(true) };
-		let (_, ask) = self.open_review(doc).await?;
-		Ok(!self.who_has(department, role).await?.contains(&ask.ask.to))
 	}
 
 	/// A person named another reviewer during the review.
