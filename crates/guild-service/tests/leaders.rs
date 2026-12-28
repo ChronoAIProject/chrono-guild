@@ -277,6 +277,70 @@ async fn someone_can_always_answer() -> Outcome {
 	guild.clean().await
 }
 
+/// Nobody waits an hour for a leader on a computer that is switched off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_chooses_at_once_when_the_leader_is_offline() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3, Limits::default()).await?;
+	let (id, alice, leader) = (&office.workspace.id, &office.person, agent(&office, 0));
+	let research = led_by(&office, &leader, Routing::Leader).await?;
+	let to = |task: &mut CreateWorkItem| {
+		task.department_id = Some(research.id.clone());
+		task.assignee = Some(Assignee::Agent(office.agents[1].id.clone()));
+	};
+	let instead = (contact(&office), Some(leader.clone()), Some(PassReason::Disconnected));
+	let whom = async |item: &WorkItem| {
+		let ask = asked(&office, item).await?;
+		Outcome::Ok((ask.to, ask.escalated_from, ask.pass_reason))
+	};
+	let before = work_for(&office, &research).await?;
+	let unclaimed = create(&office, to).await?;
+
+	// A short cut does not count.
+	guild.silent_for(id, &office.runtime_id, 150).await?;
+	assert_eq!(whom(&work_for(&office, &research).await?).await?, (leader.clone(), None, None));
+	guild.silent_for(id, &office.runtime_id, 200).await?;
+	let routed = work_for(&office, &research).await?;
+	assert_eq!(whom(&routed).await?, instead);
+	let key = format!("{id}/{}", unclaimed.id);
+	guild.edit("work_items", &key, |doc| doc["offered_since_ms"] = 1.into()).await?;
+	let urgent = UpdateWorkItem { priority: Some(Priority::Urgent), ..Default::default() };
+	alice.update_work_item(id, &unclaimed.id, unclaimed.revision, &urgent, &random()).await?;
+	assert_eq!(whom(&unclaimed).await?, instead);
+	assert_eq!(asked(&office, &unclaimed).await?.body, route(None, true));
+	let declined = create(&office, to).await?;
+	decline(&office, 1, &declined).await?;
+	assert_eq!(whom(&declined).await?, instead);
+	// The leader has the choice that it was asked for while it was there, and its time runs.
+	assert_eq!(whom(&before).await?, (leader.clone(), None, None));
+	// Whoever asks this agent itself waits for it.
+	let question = CreateAsk {
+		to: leader.clone(),
+		text: "Which one?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
+	let direct = alice.create_ask(id, &before.id, &question, &random()).await?;
+	assert_eq!((direct.to, direct.escalated_from), (leader.clone(), None));
+	assert!(direct.escalates_at.is_some());
+
+	// It comes back. The person keeps what they were asked, can give it back, and new work goes to the leader.
+	guild.silent_for(id, &office.runtime_id, 0).await?;
+	alice.update_work_item(id, &routed.id, routed.revision, &urgent, &random()).await?;
+	for item in [&routed, &unclaimed, &declined] {
+		assert_eq!(whom(item).await?, instead);
+	}
+	let ask = asked(&office, &routed).await?;
+	assert_eq!(code(name(&office, &office.worker(0), &ask, agent(&office, 2)).await), Some(ErrorCode::Forbidden));
+	name(&office, alice, &ask, agent(&office, 2)).await?;
+	take(&office, 2, &routed).await?;
+	assign(&office, alice, &unclaimed, Some(Assignee::Department(research.id.clone()))).await?;
+	assert_eq!(whom(&unclaimed).await?, (leader.clone(), None, None));
+	assert_eq!(whom(&work_for(&office, &research).await?).await?, (leader, None, None));
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_ask_ends_when_the_work_moves_on() -> Outcome {
 	let guild = Guild::start(2).await?;

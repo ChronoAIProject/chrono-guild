@@ -380,7 +380,7 @@ If the connection names a `spend_reporter`, the runner sends no cost, and that s
 | What | What the runner does |
 | --- | --- |
 | Guild cannot be reached until the lease ends | It stops the processes of the agent just before, and lets them go on once a heartbeat was accepted |
-| The runner ends or the computer is shut down | After 3 minutes, its agents show as [`offline`](../spec/coordination.md#who-may-start-an-agent) to whoever chooses an agent, and new work waits for them. Everyone in the workspace can see when Guild last reached the runner |
+| The runner ends or the computer is shut down | After 3 minutes, its agents show as [`offline`](../spec/coordination.md#who-may-start-an-agent) to whoever chooses an agent, and new work waits for them. If one of them [leads a department](../spec/coordination.md#assign) or is the coordinator, a person is asked in its place, and nobody waits an hour for it. Everyone in the workspace can see when Guild last reached the runner |
 | The stream of events is cut off | It opens the next one at once and misses nothing. Its log says after how many seconds. If that is always the same number, something in front of Guild ends long responses, such as a load balancer |
 | The computer sleeps or loses its network | The same. The runner tells Guild once a minute that it hears it, and Guild counts the 3 minutes from the last time. When the computer is back, the runner connects again by itself and starts what waits. A Guild from before draft.6 does not know this and can notice it much later |
 | The run belongs to someone else now | It ends the processes. The folder stays for a later run |

@@ -115,9 +115,11 @@ impl Cx<'_> {
 
 	/// Whether somebody takes work that is given to this agent. With a runtime, the work can wait for it.
 	pub async fn listens(&mut self, agent: &Agent) -> Result<bool, Fault> {
-		if !agent.calls_by_itself {
-			return Ok(true);
-		}
+		Ok(!agent.calls_by_itself || self.in_reach(agent).await?)
+	}
+
+	/// Whether the agent would show without `offline` and `not_listening` now.
+	pub async fn in_reach(&mut self, agent: &Agent) -> Result<bool, Fault> {
 		let agents = std::slice::from_ref(agent);
 		let reached = self.reached(agents).await?;
 		Ok(self.away(agents, &reached).await?.is_empty())

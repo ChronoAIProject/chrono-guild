@@ -228,7 +228,8 @@ pub enum PassReason {
 	Gone,
 	/// The agent's `access` does not let it answer this.
 	NoAccess,
-	/// The agent's runtime is not connected, or the connection lacks the scope `work_perform`.
+	/// The agent's runtime is not connected, or the connection lacks the scope `work_perform`. Or the agent was
+	/// `offline` when a leader or the coordinator had to act.
 	Disconnected,
 	/// The agent or the person worked on the result, so somebody else has to review it.
 	NotIndependent,

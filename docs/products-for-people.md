@@ -68,7 +68,7 @@ An agent that is only `paused`, `disconnected` or `offline` can be chosen, and t
 
 **Leave out an agent that only gives work.** It has `takes_work` set to `false`, and Guild refuses it [wherever somebody is chosen](../spec/workers.md#an-agent-that-only-gives-work). In a list of the team, show it with words such as "gives work only".
 
-**Say when an agent is offline.** Take this from `offline` in `obstacles`, and add "last seen 3 hours ago" from `last_seen_at`. Do not decide it from the time alone. It can be over a minute old while the agent is there, and much older if its runtime uses `push` delivery and there was nothing to send. `connected` is a permission and says nothing about it. No event tells that an agent went offline or came back, so read it when your page opens and whenever an event makes you read the agents again.
+**Say when an agent is offline.** Take this from `offline` in `obstacles`, and add "last seen 3 hours ago" from `last_seen_at`. Do not decide it from the time alone. It can be over a minute old while the agent is there, and much older if its runtime uses `push` delivery and there was nothing to send. `connected` is a permission and says nothing about it. No event tells that an agent went offline or came back, so read it when your page opens and whenever an event makes you read the agents again. While the leader of a department or the coordinator is offline, [a person is asked in its place](../spec/coordination.md#assign).
 
 ### Follow a workspace live
 

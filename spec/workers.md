@@ -400,7 +400,7 @@ An ask that moved has whoever had it before in `escalated_from`, and the reason 
 | `agent_stopped` | The agent is paused or switched off, takes no work any more, or its owner may not work here now. An agent can send this one too |
 | `gone` | The agent is archived, or the person may not work here any more |
 | `no_access` | The agent's `access` does not let it answer this |
-| `disconnected` | The agent's runtime is not connected, or the connection lacks the scope `work_perform` |
+| `disconnected` | The agent's runtime is not connected, or the connection lacks the scope `work_perform`. Or the agent was [`offline`](coordination.md#who-may-start-an-agent) when a leader or the coordinator had to choose or to review |
 | `not_independent` | They worked on the result, so somebody else has to review it |
 | `not_coordinator` | The agent is not the coordinator any more, and no other agent could take its place for this |
 

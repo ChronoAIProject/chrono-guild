@@ -314,13 +314,9 @@ async fn a_coordinator_that_goes_leaves_its_asks_to_a_person() -> Outcome {
 	guild.clean().await
 }
 
-/// Its own runtime runs no other agent, so it is told only because of what the coordinator is.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_coordinator_hears_how_whole_goals_go_and_of_every_stop() -> Outcome {
-	let guild = Guild::start(2).await?;
-	let office = open(&guild, 2).await?;
+/// An agent of another runtime, which `dev-service-other` runs.
+async fn agent_of(office: &Office, other: &Client) -> Outcome<Agent> {
 	let (id, person) = (&office.workspace.id, &office.person);
-	let other = client(&guild.url, "dev-service-other");
 	let wanted = CreateRuntime {
 		name: "Other".into(),
 		principal: Some("other".into()),
@@ -347,9 +343,19 @@ async fn the_coordinator_hears_how_whole_goals_go_and_of_every_stop() -> Outcome
 		resources: vec![],
 		extensions: Default::default(),
 	};
-	let coordinator = other.put_agent(id, &runtime.id, "one", &wanted).await?;
+	Ok(other.put_agent(id, &runtime.id, "one", &wanted).await?)
+}
+
+/// Its own runtime runs no other agent, so it is told only because of what the coordinator is.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_coordinator_hears_how_whole_goals_go_and_of_every_stop() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let other = client(&guild.url, "dev-service-other");
+	let coordinator = agent_of(&office, &other).await?;
 	appoint(&office, Some(&coordinator)).await?;
-	let mut stream = other.stream_runtime_events(&runtime.id).await?;
+	let mut stream = other.stream_runtime_events(&coordinator.runtime_id).await?;
 
 	let root = office.assign(0).await?;
 	let held = take(&office, 0, &root).await?;
@@ -551,5 +557,65 @@ async fn a_runtime_archives_only_its_own_agents() -> Outcome {
 	connect(vec![Scope::AgentsManage]).await?;
 	other.archive_agent(id, &theirs, "w0").await?;
 	assert_eq!(states().await?, (2, Some(AgentState::Active), Some(AgentState::Archived)));
+	guild.clean().await
+}
+
+/// The leader runs on one computer and the coordinator on another one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offline_leader_or_coordinator_is_passed_over() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let chief = agent_of(&office, &client(&guild.url, "dev-service-other")).await?;
+	let everyone = Party::Agent(chief.id.clone());
+	appoint(&office, Some(&chief)).await?;
+	let research = department(&office, 1, 2, Routing::Open).await?;
+	let reviewed = async |review: ReviewPolicy| {
+		let item = create(&office, |task| {
+			task.department_id = Some(research.id.clone());
+			(task.assignee, task.review) = (Some(to_agent(&office, 2)), review);
+		})
+		.await?;
+		let held = take(&office, 2, &item).await?;
+		submit(&office, 2, &held).await?;
+		let ask = asked(&office, &item).await?.ok_or("nobody reviews")?;
+		assert!(matches!(ask.body, AskBody::Review { .. }), "{ask:?}");
+		Outcome::Ok((item, (ask.to, ask.escalated_from, ask.pass_reason)))
+	};
+	let leader = agent(&office, 1);
+	let instead_of = |away: &Party| (Some(away.clone()), Some(PassReason::Disconnected));
+	assert_eq!(reviewed(ReviewPolicy::Leader).await?.1, (leader.clone(), None, None));
+
+	guild.silent_for(id, &office.runtime_id, 200).await?;
+	let (first, asked_now) = reviewed(ReviewPolicy::Leader).await?;
+	let (from, why) = instead_of(&leader);
+	assert_eq!(asked_now, (everyone.clone(), from.clone(), why));
+	// Whoever named this reviewer waits for it.
+	let named = ReviewPolicy::Reviewer { reviewer: leader.clone() };
+	assert_eq!(reviewed(named).await?.1, (leader.clone(), None, None));
+	let loose = create(&office, |task| task.assignee = None).await?;
+	assert_eq!(asked(&office, &loose).await?.ok_or("nobody is asked")?.to, everyone);
+
+	// The coordinator is away too.
+	guild.silent_for(id, &chief.runtime_id, 200).await?;
+	let (second, asked_now) = reviewed(ReviewPolicy::Leader).await?;
+	assert_eq!(asked_now, (contact(&office), from, why));
+	let loose = create(&office, |task| task.assignee = None).await?;
+	let ask = asked(&office, &loose).await?.ok_or("nobody is asked")?;
+	let (from, why) = instead_of(&everyone);
+	assert_eq!((ask.to, ask.escalated_from, ask.pass_reason), (contact(&office), from, why));
+
+	// Both come back, and what others were asked stays with them.
+	guild.silent_for(id, &office.runtime_id, 0).await?;
+	guild.silent_for(id, &chief.runtime_id, 0).await?;
+	for (item, whom) in [(&first, &everyone), (&second, &contact(&office)), (&loose, &contact(&office))] {
+		assert_eq!(&asked(&office, item).await?.ok_or("nobody is asked")?.to, whom);
+	}
+	let good = Answer::Review { verdict: Verdict::Approve, feedback: String::new() };
+	let good = AnswerAsk { answer: good, usage: None };
+	let ask = asked(&office, &second).await?.ok_or("nobody reviews")?;
+	alice.answer_ask(id, &ask.id, &good, &random()).await?;
+	assert_eq!(read(&office, &second).await?.status, Status::Completed);
+	assert_eq!(reviewed(ReviewPolicy::Leader).await?.1, (leader, None, None));
 	guild.clean().await
 }

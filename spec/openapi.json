@@ -18173,7 +18173,7 @@
           {
             "type": "string",
             "const": "disconnected",
-            "description": "The agent's runtime is not connected, or the connection lacks the scope `work_perform`."
+            "description": "The agent's runtime is not connected, or the connection lacks the scope `work_perform`. Or the agent was\n`offline` when a leader or the coordinator had to act."
           },
           {
             "type": "string",

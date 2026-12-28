@@ -50,11 +50,13 @@ impl Cx<'_> {
 		Ok(self.why_not_lead(doc, id).await?.is_none())
 	}
 
-	/// Why no ask can go to this leader. Its agent must be at work, and `access` must allow to start it.
+	/// Why no ask can go to this leader. Its agent must be at work and in reach, and `access` must allow to start it.
+	/// Whoever named an agent for a question or a review chose to wait for it, so this is not for them.
 	pub async fn why_not_lead(&mut self, doc: &ItemDoc, id: &AgentId) -> Result<Option<PassReason>, Fault> {
 		let agent = self.agent(id).await?.agent;
 		match self.why_away(&agent).await? {
 			None if !self.may_do(&agent, doc).await? => Ok(Some(PassReason::NoAccess)),
+			None if !self.in_reach(&agent).await? => Ok(Some(PassReason::Disconnected)),
 			away => Ok(away),
 		}
 	}

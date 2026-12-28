@@ -756,6 +756,15 @@ impl Guild {
 		self.edit_with(name, key, doc! {}, change).await
 	}
 
+	/// As if nothing had come from this runtime for so long.
+	pub async fn silent_for(&self, workspace: &WorkspaceId, runtime: &RuntimeId, seconds: i64) -> Outcome {
+		let last = (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(seconds)).to_string();
+		self.edit("connections", &format!("{workspace}/{runtime}"), |doc| {
+			doc["connection"]["last_seen_at"] = last.into();
+		})
+		.await
+	}
+
 	/// The same for work that is due since then. `field` is where a replica looks for it. No replica can come in
 	/// between, because all of it is stored at once.
 	pub async fn edit_due(

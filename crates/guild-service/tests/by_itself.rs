@@ -7,6 +7,7 @@ use std::time::Duration;
 use guild_client::{
 	Client, Error, Held,
 	contract::{
+		ask::{AskQuery, PassReason},
 		common::*,
 		error::ErrorCode,
 		event::EventBody,
@@ -255,6 +256,30 @@ async fn it_gets_work_once_something_comes_with_its_key() -> Outcome {
 	own[1].during(&held).create_work_item(id, &part, &random()).await?;
 	until("it is there again", 90, there).await?;
 	assert_eq!(setup.key(&agent.id, &key_id).await?, since, "one that works goes on doing so");
+	check_records(&setup.guild).await?;
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_chooses_while_the_leader_does_not_listen() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, alice) = (&setup.id, &setup.alice);
+	let (key, key_id) = setup.nyxid.agent_key("bob");
+	let mut leader = wanted(of("bob"), &key_id);
+	leader.agent.access = Some(AgentAccess::Workspace);
+	let leader = Party::Agent(setup.bob.create_agent(id, &leader, &random()).await?.id);
+	let team = json!({ "name": "Test", "leader": leader, "members": [leader], "routing": "leader" });
+	let team = alice.create_department(id, &serde_json::from_value(team)?, &random()).await?.id;
+	let task = json!({ "title": "Test", "goal": "Do", "start": true, "assignee": Assignee::Department(team) });
+	let asked = async || {
+		let item = alice.create_work_item(id, &serde_json::from_value(task.clone())?, &random()).await?;
+		let query = AskQuery { work_item_id: Some(item.id), ..Default::default() };
+		let ask = alice.list_asks(id, &query).await?.items.pop().ok_or("nobody is asked")?;
+		Outcome::Ok((ask.to == leader, ask.pass_reason))
+	};
+	assert_eq!(asked().await?, (false, Some(PassReason::Disconnected)));
+	client(&setup.guild.url, &key).get_workspace(id).await?;
+	until("the leader is asked", 10, async || Ok((asked().await? == (true, None)).then_some(()))).await?;
 	check_records(&setup.guild).await?;
 	setup.guild.clean().await
 }
