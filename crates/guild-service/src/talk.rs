@@ -16,7 +16,7 @@ use guild_contract::{
 use crate::{
 	cx::{Cx, Reply, Who},
 	docs::*,
-	fault::{Fault, refuse},
+	fault::{Fault, not_found, refuse},
 	org::forbidden,
 	store::{Doc, Query},
 	texts::Clean,
@@ -346,6 +346,15 @@ pub async fn list_comments(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let doc = cx.visible_item(&who).await?;
 	let comments = Query::default().is("item", doc.item.id.as_str()).in_order(query.order);
 	cx.page(comments, query.limit, query.cursor, |doc: CommentDoc| Some(doc.comment)).await
+}
+
+pub async fn get_comment(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let who = cx.enter().await?;
+	let item = cx.visible_item(&who).await?.item.id.clone();
+	let id: CommentId = cx.path_id("comment_id")?;
+	let found: Option<CommentDoc> = cx.tx.get(&within(&cx.workspace_id(), &id)).await?;
+	let found = found.filter(|doc| doc.comment.work_item_id == item).ok_or_else(not_found)?;
+	Reply::json(200, &found.comment)
 }
 
 pub async fn create_artifact(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

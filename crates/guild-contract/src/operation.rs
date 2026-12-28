@@ -366,6 +366,7 @@ pub const PEOPLE_OPERATIONS: &[&str] = &[
 	"listAsks",
 	"listComments",
 	"createComment",
+	"getComment",
 	"listInbox",
 	"updateInboxEntry",
 	"listTriggers",
@@ -1191,6 +1192,17 @@ pub const OPERATIONS: &[Operation] = &[
 	.body(of::<CreateComment>)
 	.created(of::<Comment>)
 	.errors(&[E::LimitReached]),
+	op(
+		"getComment",
+		Get,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/comments/{comment_id}",
+		TALK,
+		A::Viewer,
+		R::Safe,
+		"Read a comment",
+	)
+	.notes("For whoever has only its id, from an inbox entry or an event. Whoever may read the work item may read it.")
+	.ok(of::<Comment>),
 	op(
 		"listArtifacts",
 		Get,

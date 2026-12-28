@@ -245,7 +245,8 @@ async fn full(guild: &Guild, person: &str, service: &str) -> Outcome<Ids> {
 	post(Method::POST, format!("{here}/runs/{run}/log"), holding, entries).await?;
 	let ask = json!({ "to": { "type": "agent", "id": second }, "text": WORD });
 	ids.insert("ask_id", id(&post(Method::POST, format!("{there}/asks"), holding, ask).await?));
-	post(Method::POST, format!("{there}/comments"), None, json!({ "text": WORD })).await?;
+	let made = post(Method::POST, format!("{there}/comments"), None, json!({ "text": WORD })).await?;
+	ids.insert("comment_id", id(&made));
 	let file = json!({ "name": WORD, "uri": "https://example.com/zanzibar" });
 	post(Method::POST, format!("{there}/artifacts"), holding, file).await?;
 	let message = json!({ "text": WORD });

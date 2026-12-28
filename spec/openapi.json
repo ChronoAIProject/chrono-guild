@@ -9326,6 +9326,103 @@
         }
       }
     },
+    "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/comments/{comment_id}": {
+      "get": {
+        "operationId": "getComment",
+        "tags": [
+          "Comments and artifacts"
+        ],
+        "summary": "Read a comment",
+        "description": "For whoever has only its id, from an inbox entry or an event. Whoever may read the work item may read it. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "work_item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "comment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Comment"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "x-people": true
+      }
+    },
     "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/artifacts": {
       "get": {
         "operationId": "listArtifacts",
@@ -12875,6 +12972,17 @@
               }
             ]
           },
+          "comment_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The comment that `mentioned` is about. `getComment` reads it. Absent on an entry from before `1.0.0-draft.10`."
+          },
           "runtime_id": {
             "anyOf": [
               {
@@ -12909,14 +13017,18 @@
           {
             "type": "string",
             "enum": [
-              "assigned",
-              "mentioned"
+              "assigned"
             ]
           },
           {
             "type": "string",
             "const": "ask",
             "description": "An ask is waiting for this member."
+          },
+          {
+            "type": "string",
+            "const": "mentioned",
+            "description": "A comment names this member. `comment_id` says which."
           },
           {
             "type": "string",
@@ -12965,6 +13077,11 @@
           }
         ],
         "description": "This list can grow in v1."
+      },
+      "CommentId": {
+        "type": "string",
+        "description": "Identifies a comment.",
+        "pattern": "^cmt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "UpdateInboxEntry": {
         "type": "object",
@@ -19130,11 +19247,6 @@
           "created_at"
         ],
         "description": "A comment never starts, wakes or steers an agent."
-      },
-      "CommentId": {
-        "type": "string",
-        "description": "Identifies a comment.",
-        "pattern": "^cmt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "Guidance": {
         "type": "object",

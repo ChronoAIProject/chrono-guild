@@ -20,6 +20,7 @@ use crate::{
 struct About {
 	work_item_id: Option<WorkItemId>,
 	ask_id: Option<AskId>,
+	comment_id: Option<CommentId>,
 	runtime_id: Option<RuntimeId>,
 }
 
@@ -67,8 +68,9 @@ impl Cx<'_> {
 				self.tell_originator(&item.originator, InboxReason::Unclaimed, on(&item.id)).await
 			}
 			EventBody::CommentCreated(comment) => {
+				let about = About { comment_id: Some(comment.id.clone()), ..on(&comment.work_item_id) };
 				for id in &comment.mentions {
-					self.tell(id, InboxReason::Mentioned, on(&comment.work_item_id)).await?;
+					self.tell(id, InboxReason::Mentioned, about.clone()).await?;
 				}
 				Ok(())
 			}
@@ -101,7 +103,8 @@ impl Cx<'_> {
 
 	async fn tell_of_ask(&mut self, ask: &AskChanged) -> Result<(), Fault> {
 		let Party::Member(id) = &ask.to else { return Ok(()) };
-		let about = About { work_item_id: ask.work_item_id.clone(), ask_id: Some(ask.id.clone()), runtime_id: None };
+		let about =
+			About { work_item_id: ask.work_item_id.clone(), ask_id: Some(ask.id.clone()), ..Default::default() };
 		self.tell(id, InboxReason::Ask, about).await
 	}
 
@@ -145,6 +148,7 @@ impl Cx<'_> {
 			state: InboxState::Unread,
 			work_item_id: about.work_item_id,
 			ask_id: about.ask_id,
+			comment_id: about.comment_id,
 			runtime_id: about.runtime_id,
 			created_at: self.time(),
 		};

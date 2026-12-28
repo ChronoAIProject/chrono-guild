@@ -21,8 +21,8 @@ use guild_contract::{
 	event::{EventSlice, EventsGone},
 	identity::ClearIdentity,
 	ids::{
-		AgentId, AskId, DepartmentId, ErasureId, GuidanceId, InboxEntryId, InvitationId, ProjectId, RunId, RuntimeId,
-		StreamId, TriggerId, WorkItemId, WorkspaceId,
+		AgentId, AskId, CommentId, DepartmentId, ErasureId, GuidanceId, InboxEntryId, InvitationId, ProjectId, RunId,
+		RuntimeId, StreamId, TriggerId, WorkItemId, WorkspaceId,
 	},
 	inbox::{AuditRecord, InboxEntry, InboxQuery, InboxState, Me, Readiness, UpdateInboxEntry},
 	operation::{EventQuery, Method, OPERATIONS, StreamQuery},
@@ -841,6 +841,11 @@ impl Client {
 		query: &CommentQuery,
 	) -> Reply<Page<Comment>> {
 		self.call("listComments", &[id.as_str(), item.as_str()]).query(query).json().await
+	}
+
+	/// The one that an inbox entry or an event names.
+	pub async fn get_comment(&self, id: &WorkspaceId, item: &WorkItemId, comment: &CommentId) -> Reply<Comment> {
+		self.call("getComment", &[id.as_str(), item.as_str(), comment.as_str()]).json().await
 	}
 
 	/// An agent needs [`Client::during`] with the run.

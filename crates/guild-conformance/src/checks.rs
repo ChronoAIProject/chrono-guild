@@ -1732,6 +1732,10 @@ async fn comments_and_artifacts(kit: Arc<Kit>) -> Outcome {
 		back.cursor = page.next_cursor;
 	}
 	ensure!(back.cursor.is_none(), "there is one more page after all comments");
+	let read = worker.get_comment(id, &item.id, &listed[1].id).await?;
+	ensure!(read == listed[1], "one comment by its id is {read:?}");
+	let astray = office.assign(&office.task()).await?.id;
+	refused("a comment on other work", person.get_comment(id, &astray, &read.id).await, E::NotFound)?;
 
 	let artifact = |uri: &str| NewArtifact {
 		name: "Report".into(),
@@ -2031,7 +2035,7 @@ async fn inbox_and_audit(kit: Arc<Kit>) -> Outcome {
 	let me = person.get_me().await?.memberships.into_iter().find(|there| there.workspace_id == *id);
 	let me = me.context("the person is not a member")?.member_id;
 	let wanted = CreateAsk {
-		to: Party::Member(me),
+		to: Party::Member(me.clone()),
 		text: "Red or blue?".into(),
 		choices: vec![],
 		escalate_after_seconds: None,
@@ -2049,11 +2053,23 @@ async fn inbox_and_audit(kit: Arc<Kit>) -> Outcome {
 	refused("another person's entry", theirs, E::NotFound)?;
 	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into() }, usage: None };
 	person.answer_ask(id, &ask.id, &answer, &key()).await?;
+	let note = CreateComment { text: "Red it is".into(), reply_to: None, mentions: vec![me] };
+	let note = worker.during(&held).create_comment(id, &item.id, &note, &key()).await?;
+	let [entry, _] = &entries().await?[..] else { bail!("the comment is not once in the inbox") };
+	ensure!(
+		(entry.reason, entry.comment_id.as_ref()) == (InboxReason::Mentioned, Some(&note.id)),
+		"the entry for the comment {} is {entry:?}",
+		note.id
+	);
 	person.watch_work_item(id, &item.id).await?;
 	refused("an agent that watches", worker.watch_work_item(id, &item.id).await, E::Forbidden)?;
 	worker.submit_run(&held, &submit("Done"), &key()).await?;
 	let now: Vec<_> = entries().await?.into_iter().map(|entry| (entry.reason, entry.state)).collect();
-	let expected = [(InboxReason::Finished, InboxState::Unread), (InboxReason::Ask, InboxState::Archived)];
+	let expected = [
+		(InboxReason::Finished, InboxState::Unread),
+		(InboxReason::Mentioned, InboxState::Unread),
+		(InboxReason::Ask, InboxState::Archived),
+	];
 	ensure!(now == expected, "the inbox is {now:?}");
 
 	refused("an agent that reads the audit", worker.list_audit(id, &first_page()).await, E::Forbidden)?;

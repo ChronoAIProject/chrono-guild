@@ -2,7 +2,7 @@
 
 # Set for people
 
-What a product needs that shows Guild to people, beyond the [core set](core.md). It has 33 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
+What a product needs that shows Guild to people, beyond the [core set](core.md). It has 34 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
 
 | Operation | Call | Does | Rules and who may call |
 | --- | --- | --- | --- |
@@ -32,6 +32,7 @@ What a product needs that shows Guild to people, beyond the [core set](core.md).
 | `askCoordinator` | `POST /v1/workspaces/{workspace_id}/coordinator/asks` | Ask the coordinator about the workspace | For questions such as how things are. The ask belongs to no work item, and `answerAsk` answers it. An agent needs `workspace_read`, because the answer can tell about all work. The coordinator itself cannot ask. Each caller can have one such question open, and a workspace 20. Workspace members and above, and connected runtimes for an agent or for themselves. |
 | `listComments` | `GET /v1/workspaces/{workspace_id}/work-items/{work_item_id}/comments` | List comments | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `createComment` | `POST /v1/workspaces/{workspace_id}/work-items/{work_item_id}/comments` | Add a comment | An agent may comment on work that it holds or that has an open ask for it. It may also comment on open work that has it in `participants`. As a participant it needs no `Acting-Run`, may write 60 comments in an hour on one work item, and all participants together 200. The refusal says when there is room again. Workspace members and above, and connected runtimes for an agent or for themselves. |
+| `getComment` | `GET /v1/workspaces/{workspace_id}/work-items/{work_item_id}/comments/{comment_id}` | Read a comment | For whoever has only its id, from an inbox entry or an event. Whoever may read the work item may read it. Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `listTriggers` | `GET /v1/workspaces/{workspace_id}/triggers` | List triggers | Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `createTrigger` | `POST /v1/workspaces/{workspace_id}/triggers` | Create a schedule, a webhook or a source of issues at GitHub | The caller becomes the originator of every work item it creates. Workspace members and above. Must be signed in as a person. |
 | `getTrigger` | `GET /v1/workspaces/{workspace_id}/triggers/{trigger_id}` | Read a trigger | Workspace viewers and above. A connected runtime sees what its scopes allow. |

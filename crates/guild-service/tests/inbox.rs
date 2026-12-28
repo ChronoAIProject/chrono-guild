@@ -80,8 +80,15 @@ async fn people_find_what_waits_for_them() -> Outcome {
 	task.assignee = Some(Assignee::Member(bob_id.clone()));
 	let his = alice.create_work_item(id, &task, &random()).await?;
 	let note = CreateComment { text: "See".into(), reply_to: None, mentions: vec![alice_id.clone(), bob_id.clone()] };
-	alice.create_comment(id, &his.id, &note, &random()).await?;
-	assert_eq!(reasons(&bob).await?, [(Assigned, Unread), (Mentioned, Unread)]);
+	for _ in 0..2 {
+		alice.create_comment(id, &his.id, &note, &random()).await?;
+	}
+	assert_eq!(reasons(&bob).await?, [(Assigned, Unread), (Mentioned, Unread), (Mentioned, Unread)]);
+	// Each mention leads to its own comment, and nothing else names one.
+	let named: Vec<_> = inbox(&bob).await?.into_iter().map(|entry| entry.comment_id).collect();
+	let said = alice.list_comments(id, &his.id, &CommentQuery::default()).await?.items;
+	assert_eq!(named, [None, Some(said[0].id.clone()), Some(said[1].id.clone())]);
+	assert_eq!(bob.get_comment(id, &his.id, &said[1].id).await?, said[1]);
 	assert!(inbox(alice).await?.is_empty());
 
 	// A question stays until it is answered, also when it is read.
@@ -107,7 +114,7 @@ async fn people_find_what_waits_for_them() -> Outcome {
 	assert_eq!(reasons(alice).await?, [(Ask, Archived), (Ask, Archived)]);
 	let unread = InboxQuery { state: Some(Unread), ..Default::default() };
 	assert!(alice.list_inbox(&unread).await?.items.is_empty());
-	assert_eq!(bob.list_inbox(&unread).await?.items.len(), 2);
+	assert_eq!(bob.list_inbox(&unread).await?.items.len(), 3);
 
 	// Whoever watches hears of the end, once.
 	bob.watch_work_item(id, &item.id).await?;
@@ -116,7 +123,7 @@ async fn people_find_what_waits_for_them() -> Outcome {
 	alice.unwatch_work_item(id, &item.id).await?;
 	assert_eq!(code(office.worker(0).watch_work_item(id, &item.id).await), Some(ErrorCode::Forbidden));
 	office.worker(0).submit_run(&run, &done(), &random()).await?;
-	assert_eq!(reasons(&bob).await?[2..], [(Finished, Unread)]);
+	assert_eq!(reasons(&bob).await?[3..], [(Finished, Unread)]);
 	assert_eq!(inbox(alice).await?.len(), 2);
 
 	// Whoever left sees nothing of the workspace any more.

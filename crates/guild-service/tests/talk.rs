@@ -96,7 +96,7 @@ async fn people_and_workers_comment() -> Outcome {
 	// A reply and a mention name what is there.
 	let other = office.assign(2).await?;
 	let there = office.person.create_comment(id, &other.id, &comment("Elsewhere"), &random()).await?;
-	let astray = CreateComment { reply_to: Some(there.id), ..comment("Hi") };
+	let astray = CreateComment { reply_to: Some(there.id.clone()), ..comment("Hi") };
 	assert_eq!(code(say(&office.person, &astray).await), Some(ErrorCode::InvalidRequest));
 	let dan = PutMember::new("Dan", Role::Member);
 	let gone = office.person.put_member(id, "dan", &dan).await?.id;
@@ -128,6 +128,19 @@ async fn people_and_workers_comment() -> Outcome {
 	assert_eq!(listed(None).await?, all);
 	let refused = office.worker(2).list_comments(id, &item.id, &CommentQuery::default()).await;
 	assert_eq!(code(refused), Some(ErrorCode::NotFound));
+
+	// Whoever reads the list reads each one by its id, and only on its own work item.
+	let bob = client(&guild.url, "dev-person-bob");
+	for reader in [&office.person, &bob, &office.worker(0), &office.worker(1)] {
+		assert_eq!(reader.get_comment(id, &item.id, &all[1].id).await?, all[1]);
+	}
+	for (reader, item, comment) in [
+		(&office.worker(2), &item.id, &all[1].id),
+		(&office.person, &other.id, &all[1].id),
+		(&bob, &item.id, &there.id),
+	] {
+		assert_eq!(code(reader.get_comment(id, item, comment).await), Some(ErrorCode::NotFound));
+	}
 
 	// The worker hears of each one once. No comment gave anyone an offer.
 	let heard = bodies(&office.worker(0), &office).await?;

@@ -9,6 +9,7 @@ pub enum InboxReason {
 	/// An ask is waiting for this member.
 	Ask,
 	Assigned,
+	/// A comment names this member. `comment_id` says which.
 	Mentioned,
 	/// A watched work item completed, failed or was closed.
 	Finished,
@@ -58,6 +59,9 @@ pub struct InboxEntry {
 	pub work_item_id: Option<WorkItemId>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub ask_id: Option<AskId>,
+	/// The comment that `mentioned` is about. `getComment` reads it. Absent on an entry from before `1.0.0-draft.10`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub comment_id: Option<CommentId>,
 	/// Which runtime `delivery_suspended` and `events_held` are about.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub runtime_id: Option<RuntimeId>,

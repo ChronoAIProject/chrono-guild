@@ -188,6 +188,7 @@ operations! {
 	"answerAsk" => work::answer_ask,
 	"passAsk" => asks::pass_ask,
 	"listComments" => talk::list_comments,
+	"getComment" => talk::get_comment,
 	"createComment" => talk::create_comment,
 	"listArtifacts" => talk::list_artifacts,
 	"createArtifact" => talk::create_artifact,
