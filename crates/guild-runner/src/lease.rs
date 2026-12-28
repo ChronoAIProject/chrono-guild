@@ -41,8 +41,6 @@ struct Shared {
 	model: Option<String>,
 	seconds: u32,
 	said: Mutex<Said>,
-	/// The last continuation that Guild has from here. Held during a heartbeat, so that an older one never comes last.
-	saved: tokio::sync::Mutex<Option<String>>,
 	early: Notify,
 	/// True once the run is not valid any more. Rule W8.
 	over: watch::Sender<bool>,
@@ -78,11 +76,10 @@ impl Lease {
 		confirmed: Instant,
 		over: watch::Sender<bool>,
 	) -> Self {
-		let (said, saved, early, program) = Default::default();
+		let (said, early, program) = Default::default();
 		let (guild, halted) = (machine.guild.clone(), machine.halted.clone());
 		let (agent, held, seconds) = (run.agent.clone(), run.held.clone(), machine.settings.lease_seconds);
-		let shared =
-			Arc::new(Shared { guild, halted, desk, agent, held, model, seconds, said, saved, early, over, program });
+		let shared = Arc::new(Shared { guild, halted, desk, agent, held, model, seconds, said, early, over, program });
 		Self { task: tokio::spawn(shared.clone().keep(confirmed)), shared }
 	}
 
@@ -93,13 +90,6 @@ impl Lease {
 	/// The next heartbeat goes now, because it says something that must not be lost.
 	pub fn now(&self) {
 		self.shared.early.notify_one();
-	}
-
-	/// Sends a heartbeat unless Guild has this continuation. False if Guild did not answer.
-	pub async fn save(&self) -> bool {
-		let wanted = self.shared.said.lock().expect("nobody panics while it is held").continuation.clone();
-		let has_it = *self.shared.saved.lock().await == wanted;
-		has_it || self.shared.heartbeat().await.is_some()
 	}
 
 	/// No heartbeat from here on, and the program must end now. In a stopped workspace, the next heartbeat would
@@ -198,7 +188,6 @@ impl Shared {
 
 	/// None if Guild did not answer. False if the run is over.
 	async fn heartbeat(&self) -> Option<bool> {
-		let mut saved = self.saved.lock().await;
 		let said = self.said.lock().expect("nobody panics while it is held").clone();
 		let beat = Heartbeat {
 			lease_seconds: Some(self.seconds),
@@ -206,7 +195,7 @@ impl Shared {
 			percent: None,
 			model: self.model.clone(),
 			usage: Some(said.usage),
-			continuation: said.continuation.clone(),
+			continuation: said.continuation,
 		};
 		let client = match self.guild.client().await {
 			Ok(client) => client.as_agent(&self.agent),
@@ -216,10 +205,7 @@ impl Shared {
 			}
 		};
 		match client.heartbeat_run(&self.held, &beat).await {
-			Ok(run) => {
-				*saved = said.continuation;
-				Some(run.state == RunState::Active)
-			}
+			Ok(run) => Some(run.state == RunState::Active),
 			Err(error) if error.ends_run() => Some(false),
 			Err(error) => {
 				tracing::warn!(run = %self.held.run_id, %error, "a heartbeat did not work");
