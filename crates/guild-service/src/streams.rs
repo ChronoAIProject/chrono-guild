@@ -510,7 +510,7 @@ impl Stream {
 	fn frame(&self, event: &Event) -> Result<String, Fault> {
 		let data = serde_json::to_value(event).map_err(Fault::internal)?;
 		let kind = data["type"].as_str().unwrap_or_default();
-		let waited = jiff::Timestamp::now().as_millisecond().abs_diff(event.time.0.as_millisecond());
+		let waited = self.app.store.now().as_millisecond().abs_diff(event.time.0.as_millisecond());
 		metrics::histogram!("guild_commit_to_stream_seconds").record(Duration::from_millis(waited));
 		Ok(match &self.opening {
 			Opening::Workspace { .. } => sse(&String::from(event.sequence), kind, &data.to_string()),

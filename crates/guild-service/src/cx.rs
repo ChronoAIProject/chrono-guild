@@ -224,7 +224,7 @@ impl<'a> Cx<'a> {
 			call,
 			tx,
 			_entry: entry,
-			now: jiff::Timestamp::now().round(jiff::Unit::Millisecond).map_err(Fault::internal)?,
+			now: app.store.now().round(jiff::Unit::Millisecond).map_err(Fault::internal)?,
 			actor: Actor::System,
 			workspace: None,
 			workspace_changed: false,

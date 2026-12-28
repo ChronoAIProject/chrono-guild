@@ -252,6 +252,14 @@ impl Store {
 		Ok(Self::Mongo(mongo::Mongo::connect(url, database, ring).await?))
 	}
 
+	/// The time for everything that is stored. It is ahead of the real one only in memory, once a test has moved it.
+	pub fn now(&self) -> jiff::Timestamp {
+		match self {
+			Self::Mongo(_) => jiff::Timestamp::now(),
+			Self::Memory(store) => store.now(),
+		}
+	}
+
 	/// After this time, no transaction that began before can commit any more. A commit can reach MongoDB long
 	/// after its replica gave up. MongoDB ends transactions after 60 seconds unless it is told otherwise, and
 	/// looks for them only every 30. The rest is for clocks that differ.
@@ -303,6 +311,16 @@ impl Store {
 }
 
 impl Tx {
+	/// Moves the clock of the store, from the next transaction on. Returns false if it has none of its own.
+	#[cfg(feature = "mock")]
+	pub fn forward(&self, by_ms: i64) -> bool {
+		match &self.backend {
+			Backend::Memory(tx) => tx.forward(by_ms),
+			Backend::Mongo(_) => return false,
+		}
+		true
+	}
+
 	fn on(backend: Backend) -> Self {
 		let (read, searched) = (BTreeMap::new(), BTreeMap::new());
 		Self { backend, written: Tables::new(), read, searched, wrote_together: false }
@@ -344,7 +362,7 @@ impl Tx {
 	/// What is stored, not what this transaction wrote, and the time by the database's clock.
 	pub async fn get_dated<D: Doc>(&mut self, key: &str) -> Result<Option<(D, i64)>, Fault> {
 		let found = match &mut self.backend {
-			Backend::Memory(tx) => tx.get(D::NAME, key).map(|body| (body, jiff::Timestamp::now().as_millisecond())),
+			Backend::Memory(tx) => tx.get(D::NAME, key).map(|body| (body, tx.now().as_millisecond())),
 			Backend::Mongo(tx) => tx.get_dated(D::NAME, key).await?,
 		};
 		found.map(|(body, now)| Ok((decode(&body)?, now))).transpose()

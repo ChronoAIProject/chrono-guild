@@ -96,6 +96,13 @@ impl Feeds {
 		}
 	}
 
+	/// Whether a stream with this name is open in this process.
+	#[cfg(feature = "mock")]
+	pub fn is_open(&self, name: &str) -> bool {
+		let feeds = self.0.lock().expect("no holder panics");
+		feeds.get(name).is_some_and(|followed| followed.streams.iter().any(|bell| bell.strong_count() > 0))
+	}
+
 	/// In case a signal was lost. Also forgets what nobody follows any more.
 	pub fn tell_all(&self) {
 		self.0.lock().expect("no holder panics").retain(|name, followed| {

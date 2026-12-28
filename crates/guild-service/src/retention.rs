@@ -221,7 +221,7 @@ async fn audit(app: &Shared) -> Result<(), Fault> {
 }
 
 async fn some_audit(app: &Shared) -> Result<usize, Fault> {
-	let limit = jiff::Timestamp::now() - jiff::SignedDuration::from_millis(KEPT_MS);
+	let limit = app.store.now() - jiff::SignedDuration::from_millis(KEPT_MS);
 	let limit: AuditId = first_id(limit);
 	let mut tx = app.store.begin().await?;
 	let old: Vec<AuditDoc> = tx.find(Query::default().after(Some(limit.to_string())).newest(AT_ONCE)).await?;

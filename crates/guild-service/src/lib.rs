@@ -8,6 +8,8 @@ mod bills;
 pub mod board;
 pub mod bodies;
 mod boxed;
+#[cfg(feature = "mock")]
+mod clock;
 mod confirmed;
 mod costs;
 mod cx;

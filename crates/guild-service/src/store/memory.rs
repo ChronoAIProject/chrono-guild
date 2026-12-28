@@ -1,26 +1,58 @@
 //! A store that forgets everything on exit. It serves the local mock and fast tests.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+	collections::BTreeMap,
+	sync::{
+		Arc,
+		atomic::{AtomicI64, Ordering},
+	},
+};
 
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::{Query, Row, Tables};
 
 #[derive(Clone, Default)]
-pub struct Memory(Arc<Mutex<Stored>>);
+pub struct Memory {
+	stored: Arc<Mutex<Stored>>,
+	clock: Clock,
+}
+
+/// A test can move it forward, so that it does not have to wait.
+#[derive(Clone, Default)]
+struct Clock(Arc<AtomicI64>);
+
+impl Clock {
+	fn now(&self) -> jiff::Timestamp {
+		jiff::Timestamp::now() + jiff::SignedDuration::from_millis(self.0.load(Ordering::SeqCst))
+	}
+}
 
 type Stored = BTreeMap<&'static str, BTreeMap<String, Row>>;
 
 /// Holds the only lock on the data, so transactions run one after another.
-pub struct MemoryTx(OwnedMutexGuard<Stored>);
+pub struct MemoryTx(OwnedMutexGuard<Stored>, Clock);
 
 impl Memory {
 	pub async fn begin(&self) -> MemoryTx {
-		MemoryTx(self.0.clone().lock_owned().await)
+		MemoryTx(self.stored.clone().lock_owned().await, self.clock.clone())
+	}
+
+	pub fn now(&self) -> jiff::Timestamp {
+		self.clock.now()
 	}
 }
 
 impl MemoryTx {
+	pub fn now(&self) -> jiff::Timestamp {
+		self.1.now()
+	}
+
+	/// Nobody else begins before this transaction ends.
+	pub fn forward(&self, by_ms: i64) {
+		self.1.0.fetch_add(by_ms, Ordering::SeqCst);
+	}
+
 	pub fn get(&self, name: &str, key: &str) -> Option<String> {
 		Some(self.0.get(name)?.get(key)?.body.clone())
 	}

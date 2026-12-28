@@ -62,6 +62,19 @@ impl Outages {
 		}
 	}
 
+	/// Somebody moved the clock of the stand-in by this much, and that is no outage.
+	#[cfg(feature = "mock")]
+	pub fn moved(&mut self, by_ms: i64) {
+		let ends = self.latest.as_mut().map(|latest| {
+			latest.from_ms += by_ms;
+			&mut latest.to_ms
+		});
+		let known = [&mut self.reached_ms, &mut self.nyxid_ms, &mut self.earlier_to_ms, &mut self.silent_ms];
+		for time in known.into_iter().chain(ends).flatten() {
+			*time += by_ms;
+		}
+	}
+
 	/// Whether every replica should ask NyxID now.
 	fn in_doubt(&self, now: i64) -> bool {
 		leases::open(self.record().latest) || within(leases::GAP_MS, self.silent_ms, now)

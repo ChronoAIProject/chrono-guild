@@ -395,7 +395,7 @@ async fn look_at_all(app: &Shared) -> Result<usize, Fault> {
 /// when that has become impossible.
 fn is_settled(app: &Shared, erasure: &Erasure) -> bool {
 	let wait = app.store.longest_transaction_ms();
-	jiff::Timestamp::now().as_millisecond() >= erasure.created_at.0.as_millisecond() + wait
+	app.store.now().as_millisecond() >= erasure.created_at.0.as_millisecond() + wait
 }
 
 /// Every erasure that this version begins has a person.
@@ -925,7 +925,7 @@ fn forget_if_said(text: &mut Option<String>, said: &BTreeSet<String>) {
 
 /// Every erasure that this database knows, oldest first. A backup may be older than some of them.
 pub async fn list(app: &App) -> Result<ErasureList, String> {
-	let written_at = Timestamp(jiff::Timestamp::now());
+	let written_at = Timestamp(app.store.now());
 	let read = async { app.store.begin().await?.find::<ErasureDoc>(Query::default()).await };
 	let docs = in_time(read).await.map_err(|fault| format!("the erasures cannot be read: {fault:?}"))?;
 	Ok(ErasureList { erasures: docs.into_iter().map(|doc| doc.erasure).collect(), written_at })
@@ -946,7 +946,7 @@ async fn note_time(app: &App, written_ms: i64) -> Result<(), Fault> {
 
 /// Without any list, the age counts from the first look. So it also grows where nobody ever wrote one.
 async fn tell_age_of_list(app: &Shared) -> Result<(), Fault> {
-	let now = jiff::Timestamp::now().as_millisecond();
+	let now = app.store.now().as_millisecond();
 	let known = app.store.look().await?.get::<ErasureListDoc>(ErasureListDoc::KEY).await?;
 	let written_ms = match known {
 		Some(doc) => doc.written_ms,
@@ -1015,7 +1015,7 @@ async fn raise_all(app: &Shared) -> Result<usize, Fault> {
 async fn raise(cx: &mut Cx<'_>, mut doc: WorkspaceDoc) -> Result<(), Fault> {
 	let position = |number| Sequence::new(number).ok_or_else(|| Fault::Internal("the event order ran out".into()));
 	let from = position(doc.sequence)?;
-	doc.sequence = above(doc.sequence, jiff::Timestamp::now());
+	doc.sequence = above(doc.sequence, cx.app.store.now());
 	doc.writes += 1;
 	let to = position(doc.sequence)?;
 	let id = doc.workspace.id.clone();

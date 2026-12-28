@@ -266,7 +266,8 @@ pub fn router(app: Shared) -> Router {
 	#[cfg(feature = "mock")]
 	let router = match app.identity {
 		crate::auth::Identity::Development(_) => {
-			router.route("/mock/organization-memberships", axum::routing::put(pretend))
+			let router = router.route("/mock/organization-memberships", axum::routing::put(pretend));
+			router.route("/mock/clock", axum::routing::post(crate::clock::forward))
 		}
 		_ => router,
 	};
@@ -442,7 +443,7 @@ async fn run(
 		"getMyWorkspaces" if caller.person_present => app.identity.profile(&headers).await?,
 		_ => None,
 	};
-	let arrived = jiff::Timestamp::now().round(jiff::Unit::Millisecond).map_err(Fault::internal)?;
+	let arrived = app.store.now().round(jiff::Unit::Millisecond).map_err(Fault::internal)?;
 	let request_id = request_id.to_owned();
 	let call = Call {
 		operation,

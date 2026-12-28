@@ -61,7 +61,7 @@ impl KeyUses {
 pub async fn watch(app: Shared) {
 	// Until a moment ago, a replica of an older version may have run, which stores nothing here. So the start of a
 	// replica counts as a use by everyone.
-	app.key_uses.note(KeyUseDoc::EVERYONE.to_owned(), now());
+	app.key_uses.note(KeyUseDoc::EVERYONE.to_owned(), app.store.now().as_millisecond());
 	let mut draining = app.draining.subscribe();
 	let mut look = interval(LOOK);
 	loop {
@@ -73,7 +73,7 @@ pub async fn watch(app: Shared) {
 }
 
 async fn store(app: &Shared) -> Result<(), Fault> {
-	let due = app.key_uses.due(now());
+	let due = app.key_uses.due(app.store.now().as_millisecond());
 	if due.is_empty() {
 		return Ok(());
 	}
@@ -89,10 +89,6 @@ async fn store(app: &Shared) -> Result<(), Fault> {
 	tx.commit().await?;
 	app.key_uses.stored(due);
 	Ok(())
-}
-
-fn now() -> i64 {
-	jiff::Timestamp::now().as_millisecond()
 }
 
 #[cfg(test)]

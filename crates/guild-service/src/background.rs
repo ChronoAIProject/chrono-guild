@@ -260,7 +260,7 @@ impl Held {
 }
 
 async fn work_due(app: &Shared, sender: &Sender, timed: Timed, held: &mut Held) -> Result<(), Fault> {
-	let now = jiff::Timestamp::now().as_millisecond();
+	let now = app.store.now().as_millisecond();
 	let hears = app.shards.held().is_some() && app.valkey.as_ref().is_some_and(guild_valkey::Valkey::hears);
 	// Nobody else says when there is something new while it hears no signals. So it looks every time then.
 	if !app.due.take(timed, now) && hears {
