@@ -82,7 +82,7 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		if fields.contains(&"limits") {
 			cx.changed_fields.push("limits".into());
-			cx.recheck_tree(&doc.item.root_id).await?;
+			cx.recheck_line(&doc.item.root_id).await?;
 		}
 	}
 	cx.item_reply(200, &who, &doc.item.id).await

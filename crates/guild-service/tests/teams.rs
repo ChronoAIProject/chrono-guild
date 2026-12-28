@@ -646,8 +646,16 @@ async fn work_says_until_when_it_waits_for_an_agent() -> Outcome {
 	};
 	// In seconds after the wait began. Both the list and the work item say it.
 	let waits = async |item: &WorkItem| {
-		let now = read(&office, item).await?;
-		let all = alice.list_work_items(id, &WorkItemQuery { q: Some(item.key.clone()), ..Default::default() }).await?;
+		let query = WorkItemQuery { q: Some(item.key.clone()), ..Default::default() };
+		let mut now = read(&office, item).await?;
+		// A new limit of the workspace arrives a moment later, and that can be between two reads.
+		let all = loop {
+			let all = alice.list_work_items(id, &query).await?;
+			let before = std::mem::replace(&mut now, read(&office, item).await?);
+			if before.unclaimed_until == now.unclaimed_until {
+				break all;
+			}
+		};
 		assert_eq!(all.items.iter().map(|item| item.unclaimed_until).collect::<Vec<_>>(), [now.unclaimed_until]);
 		let since = stored(item).await?["offered_since_ms"].as_i64();
 		let until = now.unclaimed_until.map(|until| until.0.as_millisecond());
@@ -726,6 +734,40 @@ async fn work_says_until_when_it_waits_for_an_agent() -> Outcome {
 	assert!((0..15_000).contains(&late), "Guild acted {late} ms after the time that it named");
 	assert!(matches!(now.waiting_for, Some(WaitFor::Decision { .. })), "{now:?}");
 	assert_eq!(now.unclaimed_until, None);
+	guild.clean().await
+}
+
+/// The limits of a first root, and those of its department, hold for the whole line. A new one does so at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_limit_reaches_the_work_that_follows() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, 1).await?;
+	let (id, alice, agent) = (&office.workspace.id, &office.person, &office.worker(0));
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
+	alice.put_connection(id, &office.runtime_id, &scopes).await?;
+	let team = founded(&office, &team("Research", vec![self::agent(&office, 0)])).await?;
+	let first = create(&office, agent, |task| task.assignee = Some(Assignee::Department(team.id.clone()))).await?;
+	let follows = |task: &mut CreateWorkItem| {
+		(task.assignee, task.follows_id) = (office.task(0).assignee, Some(first.id.clone()));
+	};
+	let after = create(&office, agent, follows).await?;
+	let part = create(&office, alice, |task| {
+		(task.assignee, task.parent_id) = (office.task(0).assignee, Some(after.id.clone()));
+	});
+	let part = part.await?;
+	let wait = async |item: &WorkItem| {
+		let until = read(&office, item).await?.unclaimed_until.ok_or("no time runs")?;
+		Outcome::Ok(until.0.duration_since(item.created_at.0).as_secs())
+	};
+	let limited = |seconds| Limits { max_unclaimed_seconds: Some(seconds), ..Default::default() };
+	let all = async || Outcome::Ok([wait(&first).await?, wait(&after).await?, wait(&part).await?]);
+	assert_eq!(all().await?, [3600; 3]);
+	let change = UpdateWorkItem { limits: Some(limited(1800).into()), ..Default::default() };
+	alice.update_work_item(id, &first.id, first.revision, &change, &random()).await?;
+	assert_eq!(all().await?, [1800; 3]);
+	let change = UpdateDepartment { limits: Some(limited(900).into()), ..Default::default() };
+	alice.update_department(id, &team.id, team.revision, &change, &random()).await?;
+	assert_eq!(all().await?, [900; 3]);
 	guild.clean().await
 }
 

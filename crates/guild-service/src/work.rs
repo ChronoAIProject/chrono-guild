@@ -753,6 +753,16 @@ impl Cx<'_> {
 		Ok(())
 	}
 
+	/// After a limit changed. That of the first root of a line also holds for every root that follows from it.
+	pub async fn recheck_line(&mut self, root: &WorkItemId) -> Result<(), Fault> {
+		self.recheck_tree(root).await?;
+		let after = Query::default().is("first", root.as_str()).is("open", 1);
+		for root in self.tx.find::<ItemDoc>(after).await? {
+			self.recheck_tree(&root.item.id).await?;
+		}
+		Ok(())
+	}
+
 	/// The root, unless the work item is one itself.
 	pub async fn other_root(&mut self, doc: &ItemDoc) -> Result<Option<ItemDoc>, Fault> {
 		if doc.item.root_id == doc.item.id { Ok(None) } else { self.item(&doc.item.root_id).await.map(Some) }

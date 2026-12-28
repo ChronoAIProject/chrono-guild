@@ -534,7 +534,7 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			// Its limits also hold for whatever is below its work.
 			let filed: Vec<ItemDoc> = cx.tx.find(Query::default().is("department", id.as_str()).is("open", 1)).await?;
 			for root in filed.into_iter().map(|d| d.item.root_id.clone()).collect::<BTreeSet<_>>() {
-				cx.recheck_tree(&root).await?;
+				cx.recheck_line(&root).await?;
 			}
 		}
 	}
