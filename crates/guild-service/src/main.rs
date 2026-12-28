@@ -165,7 +165,9 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 const LAST_ANSWER: Duration = Duration::from_secs(12);
 const LAST_REQUEST: Duration = Duration::from_secs(13);
 const LAST_WORK: Duration = Duration::from_secs(17);
-const LAST_CLOSE: Duration = Duration::from_secs(19);
+/// A database that answers needs one round trip for this. One that is silent takes all of it, and then the process still
+/// needs a moment to end.
+const LAST_CLOSE: Duration = Duration::from_secs(18);
 
 /// Serves until a signal to stop, and `stop_delay` longer, because a load balancer needs a moment to send
 /// requests elsewhere. Then it finishes what has begun.
