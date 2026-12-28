@@ -144,6 +144,8 @@ The same holds when a work item closes for which many others wait. The request t
 
 **Work that waits for a time.** A replica looks for what is due in its share, and for what will be due within the next 5 seconds. So it knows when to look again, and an idle replica asks MongoDB for little. What a commit makes due earlier, the replica learns from its own commit or from the signal of another replica. If a signal is lost, the work waits for the next look, up to 5 seconds, and nothing is lost. A replica that hears no signals looks four times a second. These looks read without a transaction. Each step checks again in its own transaction what is still due.
 
+All that is due in one workspace goes in one step, up to 100 offers, waits, questions or deadlines at a time. So the timed work of the other workspaces starts in time, also beside a queue with thousands of offers that nobody takes. If one of the 100 cannot go on, each of them goes alone, and only that one waits.
+
 | Work | What makes it correct in MongoDB |
 | --- | --- |
 | Send push batches | The batch is stored before the first attempt. Each attempt is claimed in the connection for 12 seconds, which is longer than an attempt may take. So two replicas never send one batch at the same time, with or without Valkey. After a crash, another replica repeats the batch with the same `webhook-id` |

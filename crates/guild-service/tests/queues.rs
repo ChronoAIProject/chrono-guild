@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use guild_client::{
 	Held,
@@ -26,7 +26,10 @@ struct Setup {
 impl Setup {
 	/// One agent that takes one work item at a time, with a long queue.
 	async fn new() -> Outcome<Self> {
-		let guild = Guild::start(1).await?;
+		Self::on(Guild::start(1).await?).await
+	}
+
+	async fn on(guild: Guild) -> Outcome<Self> {
 		let people = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 		let office = Office::open_as(people, Delivery::Stream, 1, 1).await?;
 		let queue = few_at_a_time((0..MANY).map(|_| office.assign(0))).await?;
@@ -37,6 +40,27 @@ impl Setup {
 		let items = self.guild.all("work_items").await?;
 		let items = items.into_iter().map(|doc| serde_json::from_value::<WorkItem>(doc["item"].clone()));
 		Ok(items.collect::<Result<Vec<_>, _>>()?.iter().filter(|item| what(item)).count())
+	}
+
+	/// The offers of all these come again at this time, and not five minutes after the last one.
+	async fn repeat_at(&self, items: &[WorkItem], at: jiff::Timestamp) -> Outcome {
+		let again = |doc: &mut Value| doc["wake_ms"] = at.as_millisecond().into();
+		let edit = async |item: &WorkItem| {
+			let key = format!("{}/{}", item.workspace_id, item.id);
+			self.guild.edit_due(("work_items", "i.wake"), &key, at, again).await
+		};
+		few_at_a_time(items.iter().map(edit)).await.map(drop)
+	}
+
+	/// How often each of them was on offer.
+	async fn offers(&self) -> Outcome<BTreeMap<WorkItemId, usize>> {
+		let mut offers = BTreeMap::new();
+		for doc in self.guild.all("events").await? {
+			if let EventBody::WorkItemOffered(offered) = serde_json::from_value::<Event>(doc["event"].clone())?.body {
+				*offers.entry(offered.work_item.id).or_default() += 1;
+			}
+		}
+		Ok(offers)
 	}
 
 	async fn reach(&self, what: &str, wanted: usize, fits: impl Fn(&WorkItem) -> bool) -> Outcome {
@@ -133,6 +157,142 @@ async fn the_rest_of_a_queue_goes_with_its_workspace() -> Outcome {
 	.await?;
 	assert!(guild.all("queues").await?.is_empty());
 	setup.guild.clean().await
+}
+
+/// The database is far away here. One step for each offer would take half a minute, and the other workspace would wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_queue_does_not_hold_up_another_workspace() -> Outcome {
+	let line = Line::to(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let setup = Setup::on(Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?).await?;
+	let people = [client(&setup.guild.url, "dev-person-alice"), client(&setup.guild.url, "dev-service-svc")];
+	let other = Office::open_as(people, Delivery::Stream, 1, 1).await?;
+	assert!(setup.offers().await?.values().all(|times| *times == 1));
+
+	let at = jiff::Timestamp::now() + Duration::from_secs(15);
+	let later = Timestamp(at + Duration::from_millis(1));
+	let task = CreateWorkItem { not_before: Some(later), ..other.task(0) };
+	let item = other.person.create_work_item(&other.workspace.id, &task, &random()).await?;
+	assert_eq!(item.holds, [Hold::NotBefore]);
+	setup.repeat_at(&setup.queue, at).await?;
+	assert!(jiff::Timestamp::now() < at, "the computer is too slow for this test");
+	line.slow(Duration::from_millis(10));
+	until("the other workspace gets its offer", 15 + 12, async || {
+		let item = other.person.get_work_item(&other.workspace.id, item.id.as_str()).await?;
+		Ok(item.holds.is_empty().then_some(()))
+	})
+	.await?;
+	line.slow(Duration::ZERO);
+
+	let offers = until("each offer came again", 60, async || {
+		let offers = setup.offers().await?;
+		Ok(setup.queue.iter().all(|item| offers[&item.id] > 1).then_some(offers))
+	})
+	.await?;
+	assert!(setup.queue.iter().all(|item| offers[&item.id] == 2), "{offers:?}");
+	setup.guild.clean().await
+}
+
+/// The others go without it, and it holds up none of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_cannot_go_on_does_not_keep_those_that_are_due_with_it() -> Outcome {
+	let setup = Setup::new().await?;
+	let (few, at) = (&setup.queue[..5], jiff::Timestamp::now() + Duration::from_secs(4));
+	let broken = format!("{}/{}", few[2].workspace_id, few[2].id);
+	setup
+		.guild
+		.edit("work_items", &broken, |doc| doc["item"]["assignee"]["id"] = "agt_00000000000000000000000000".into())
+		.await?;
+	setup.repeat_at(few, at).await?;
+	until("the others are on offer again", 30, async || {
+		let offers = setup.offers().await?;
+		let again: Vec<_> = few.iter().map(|item| offers[&item.id]).collect();
+		Ok((again == [2, 2, 1, 2, 2]).then_some(()))
+	})
+	.await?;
+	setup.guild.clean().await
+}
+
+/// Nobody took any of them in time, so a person is asked about each. That is the longest way a timed step goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn offers_that_run_out_together_go_to_a_person_once_each() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let people = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(people, Delivery::Stream, 1, 5).await?;
+	let id = &office.workspace.id;
+	let limits = Limits { max_unclaimed_seconds: Some(60), ..Default::default() };
+	let task = CreateWorkItem { limits, ..office.task(0) };
+	let items = few_at_a_time(
+		(0..5).map(|_| async { Outcome::Ok(office.person.create_work_item(id, &task, &random()).await?) }),
+	)
+	.await?;
+	let at = jiff::Timestamp::now() + Duration::from_secs(6);
+	let runs_out = |doc: &mut Value| {
+		doc["offered_since_ms"] = (at.as_millisecond() - 60_000).into();
+		doc["wake_ms"] = at.as_millisecond().into();
+	};
+	for item in &items {
+		guild.edit_due(("work_items", "i.wake"), &format!("{id}/{}", item.id), at, runs_out).await?;
+	}
+	assert!(jiff::Timestamp::now() < at, "the computer is too slow for this test");
+	let asked = async || {
+		let mut asked = BTreeMap::new();
+		for doc in guild.all("asks").await? {
+			*asked.entry(doc["ask"]["work_item_id"].to_string()).or_insert(0) += 1;
+		}
+		Outcome::Ok(asked.into_values().collect::<Vec<_>>())
+	};
+	until("a person is asked about each", 30, async || Ok((asked().await?.len() == 5).then_some(()))).await?;
+	for item in &items {
+		assert_eq!(office.person.get_work_item(id, item.id.as_str()).await?.status, Status::Waiting);
+	}
+	// Another look finds nothing more.
+	tokio::time::sleep(Duration::from_secs(6)).await;
+	assert_eq!(asked().await?, [1; 5]);
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_and_questions_that_are_late_together_are_told_once_each() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let people = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(people, Delivery::Stream, 2, 5).await?;
+	let id = &office.workspace.id;
+	let mut both = vec![];
+	for _ in 0..5 {
+		let item = office.assign(0).await?;
+		let held = Held::from(&office.worker(0).claim_work_item(id, &item.id, &claim(None), &random()).await?);
+		let question = json!({ "to": { "type": "agent", "id": office.agents[1].id }, "text": "Which colour?" });
+		let question = serde_json::from_value(question)?;
+		let ask = office.worker(0).during(&held).create_ask(id, &item.id, &question, &random()).await?;
+		both.push((format!("{id}/{}", item.id), format!("{id}/{}", ask.id)));
+	}
+	let at = jiff::Timestamp::now() + Duration::from_secs(6);
+	for (item, ask) in &both {
+		guild.edit_due(("work_items", "i.due"), item, at, |doc| doc["item"]["due_at"] = at.to_string().into()).await?;
+		let late = |doc: &mut Value| doc["ask"]["escalates_at"] = at.to_string().into();
+		guild.edit_due(("asks", "i.late"), ask, at, late).await?;
+	}
+	assert!(jiff::Timestamp::now() < at, "the computer is too slow for this test");
+	let told = async || {
+		let (mut late, mut moved) = (BTreeMap::new(), BTreeMap::new());
+		for doc in guild.all("events").await? {
+			match serde_json::from_value::<Event>(doc["event"].clone())?.body {
+				EventBody::WorkItemOverdue(notice) => *late.entry(notice.work_item.id).or_insert(0) += 1,
+				EventBody::AskEscalated(changed) => *moved.entry(changed.id).or_insert(0) += 1,
+				_ => {}
+			}
+		}
+		Outcome::Ok([late.into_values().collect::<Vec<_>>(), moved.into_values().collect()])
+	};
+	until("all of them are told", 30, async || Ok(told().await?.iter().all(|told| told.len() == 5).then_some(())))
+		.await?;
+	// Another look finds nothing more.
+	tokio::time::sleep(Duration::from_secs(6)).await;
+	assert_eq!(told().await?, [[1; 5], [1; 5]]);
+	check_records(&guild).await?;
+	guild.clean().await
 }
 
 /// Many work items that wait for the same ones, in the order of their ids.

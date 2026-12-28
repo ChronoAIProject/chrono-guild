@@ -35,6 +35,7 @@ use tokio::{
 
 use crate::{
 	app::{PushPolicy, Shared},
+	boxed::boxed,
 	cx::Cx,
 	docs::*,
 	due::{AHEAD_MS, Timed},
@@ -212,11 +213,14 @@ async fn watch(app: Shared, sender: Sender, timed: Timed) {
 		if app.keys.waits_for().is_some() {
 			continue;
 		}
-		let done = work_due(&app, &sender, timed, &mut held).await;
-		if done.is_err() {
-			app.due.expect(timed, 0);
+		match work_due(&app, &sender, timed, &mut held).await {
+			Ok(true) => tick.reset_immediately(),
+			Ok(false) => {}
+			Err(fault) => {
+				app.due.expect(timed, 0);
+				report(timed.name(), Err(fault));
+			}
 		}
-		report(timed.name(), done);
 	}
 }
 
@@ -232,6 +236,8 @@ struct Held {
 	question: Option<JoinHandle<bool>>,
 	/// NyxID did not answer the last question, so the next round goes on without it.
 	unanswered: bool,
+	/// The one that was due first in the last round.
+	first: Option<String>,
 }
 
 impl Held {
@@ -259,12 +265,14 @@ impl Held {
 	}
 }
 
-async fn work_due(app: &Shared, sender: &Sender, timed: Timed, held: &mut Held) -> Result<(), Fault> {
+/// Whether there is more to do at once. A step that failed, or that has to wait for something else, is still the first
+/// one in the next round, and is not tried without a pause.
+async fn work_due(app: &Shared, sender: &Sender, timed: Timed, held: &mut Held) -> Result<bool, Fault> {
 	let now = jiff::Timestamp::now().as_millisecond();
 	let hears = app.shards.held().is_some() && app.valkey.as_ref().is_some_and(guild_valkey::Valkey::hears);
 	// Nobody else says when there is something new while it hears no signals. So it looks every time then.
 	if !app.due.take(timed, now) && hears {
-		return Ok(());
+		return Ok(false);
 	}
 	let mut look = app.store.look().await?;
 	let (kind, field) = timed.field();
@@ -283,33 +291,37 @@ async fn work_due(app: &Shared, sender: &Sender, timed: Timed, held: &mut Held) 
 		held.unanswered &= !held.needs.is_empty();
 	}
 	if found.is_empty() {
-		return Ok(());
+		return Ok(false);
 	}
+	let first = found.first().map(|(key, _)| key.clone());
+	let more = found.len() >= AT_ONCE && held.first != first;
+	held.first = first;
 	// There can be more, and a step that fails is still due.
 	app.due.expect(timed, 0);
 	if timed == Timed::Lease && !in_time(crate::outage::seen(&mut look)).await?.steady() {
-		return Ok(());
+		return Ok(false);
 	}
 	drop(look);
 	tracing::debug!(step = timed.name(), count = found.len(), "this is due");
 	held.locked.retain(|_, at| at.elapsed() < AFTER_LOCK);
 	// Only a schedule cannot do without the answer, so it asks again also while NyxID is silent.
 	let asks = !std::mem::take(&mut held.unanswered) && (timed == Timed::Schedule || !silent(app));
+	let mut found: Vec<String> = found.into_iter().map(|(key, _)| key).filter(|key| !held.waits(key)).collect();
+	if matches!(timed, Timed::Wake | Timed::LateAsk | Timed::Overdue) {
+		found = boxed(|| together(app, timed, found, held, asks)).await;
+	}
 	// One that cannot be done must not keep the others.
-	for (key, _) in found {
-		if held.waits(&key) {
-			continue;
-		}
+	for key in found {
 		let done = match timed {
 			Timed::Lease if held.locked.contains_key(&key) => Err(Fault::Conflict),
-			Timed::Lease => in_time(end_lease(app, &key, asks)).await,
-			Timed::Wake => in_time(wake(app, &key, asks)).await,
-			Timed::Telling => crate::blockers::go_on(app, &key, asks).await,
-			Timed::LateAsk => in_time(late_ask(app, &key, asks)).await,
-			Timed::Overdue => in_time(overdue(app, &key, asks)).await,
-			Timed::Sweep => in_time(sweep(app, &key, asks)).await,
-			Timed::Queue => in_time(crate::queues::go_on(app, &key, asks)).await,
-			Timed::Schedule => in_time(crate::triggers::fire(app, &key, asks)).await,
+			Timed::Lease => in_time(boxed(|| end_lease(app, &key, asks))).await,
+			Timed::Wake | Timed::LateAsk | Timed::Overdue => {
+				in_time(boxed(|| its_time_came(app, timed, std::slice::from_ref(&key), asks))).await
+			}
+			Timed::Telling => boxed(|| crate::blockers::go_on(app, &key, asks)).await,
+			Timed::Sweep => in_time(boxed(|| sweep(app, &key, asks))).await,
+			Timed::Queue => in_time(boxed(|| crate::queues::go_on(app, &key, asks))).await,
+			Timed::Schedule => in_time(boxed(|| crate::triggers::fire(app, &key, asks))).await,
 			// A stored batch whose next attempt is due. Once that starts, the batch is not due any more.
 			Timed::Retry => {
 				start(app, sender, &key);
@@ -329,7 +341,7 @@ async fn work_due(app: &Shared, sender: &Sender, timed: Timed, held: &mut Held) 
 		report(timed.name(), done);
 	}
 	held.ask(app);
-	Ok(())
+	Ok(more)
 }
 
 async fn next_signal(signals: &mut Option<UnboundedReceiver<Signal>>) -> Signal {
@@ -416,13 +428,47 @@ async fn end_lease(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
 	cx.commit().await
 }
 
-/// A work item waits for this moment.
-async fn wake(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
-	let _turn = app.turns.take(workspace_of(key)).await;
+/// Thousands of offers in one workspace can be due at the same moment. All that are due in a workspace go in one step, so
+/// that the other workspaces do not wait for each of them. Returns those that have to go alone.
+async fn together(app: &Shared, timed: Timed, found: Vec<String>, held: &mut Held, asks: bool) -> Vec<String> {
+	let mut of_each: BTreeMap<String, Vec<String>> = BTreeMap::new();
+	for key in found {
+		of_each.entry(workspace_of(&key).to_owned()).or_default().push(key);
+	}
+	let mut alone = vec![];
+	for keys in of_each.into_values() {
+		if keys.len() == 1 {
+			alone.extend(keys);
+			continue;
+		}
+		match in_time(boxed(|| its_time_came(app, timed, &keys, asks))).await {
+			Ok(()) => held.needs.retain(|key, _| !keys.contains(key)),
+			// Nothing of the step is stored. Whichever cannot be done says so when it goes alone.
+			Err(fault) => {
+				if matches!(fault, Fault::Unreachable) {
+					report(timed.name(), Err(fault));
+				}
+				alone.extend(keys);
+			}
+		}
+	}
+	alone
+}
+
+/// Work items or asks of one workspace waited for this moment.
+async fn its_time_came(app: &Shared, timed: Timed, keys: &[String], asks: bool) -> Result<(), Fault> {
+	let workspace = workspace_of(&keys[0]);
+	let _turn = app.turns.take(workspace).await;
 	let mut cx = Cx::begin(app, None).await?;
 	cx.asks = asks;
-	cx.load_workspace(workspace_of(key)).await?;
-	cx.recheck.insert(key.to_owned());
+	cx.load_workspace(workspace).await?;
+	for key in keys {
+		match timed {
+			Timed::LateAsk => cx.ask_is_late(key).await?,
+			Timed::Overdue => cx.is_overdue(key).await?,
+			_ => _ = cx.recheck.insert(key.clone()),
+		}
+	}
 	cx.commit().await
 }
 
@@ -444,24 +490,6 @@ async fn sweep(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
 	}
 	cx.tx.put(&meter).await?;
 	cx.recheck.extend(queued);
-	cx.commit().await
-}
-
-async fn overdue(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
-	let _turn = app.turns.take(workspace_of(key)).await;
-	let mut cx = Cx::begin(app, None).await?;
-	cx.asks = asks;
-	cx.load_workspace(workspace_of(key)).await?;
-	cx.is_overdue(key).await?;
-	cx.commit().await
-}
-
-async fn late_ask(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
-	let _turn = app.turns.take(workspace_of(key)).await;
-	let mut cx = Cx::begin(app, None).await?;
-	cx.asks = asks;
-	cx.load_workspace(workspace_of(key)).await?;
-	cx.ask_is_late(key).await?;
 	cx.commit().await
 }
 
