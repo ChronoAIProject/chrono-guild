@@ -116,6 +116,8 @@ async fn an_outage_is_recorded_when_every_replica_was_replaced() -> Outcome {
 		replica.kill().await;
 	}
 	seconds(u64::from(LEASE) + 5).await;
+	// The outage ends with the first of these, and the lease that it gives begins there.
+	let first = Instant::now();
 	// Some die at about the time at which they record it.
 	for _ in 0..4 {
 		guild.add().await?;
@@ -124,7 +126,6 @@ async fn an_outage_is_recorded_when_every_replica_was_replaced() -> Outcome {
 	}
 	guild.add().await?;
 	guild.add().await?;
-	let back = Instant::now();
 	assert_eq!(beat(&office, 0, &live).await?.state, RunState::Active);
 	// It is recorded when no promise of a dead replica counts any more, and no run ends before that. A
 	// heartbeat does not wait for it.
@@ -135,7 +136,7 @@ async fn an_outage_is_recorded_when_every_replica_was_replaced() -> Outcome {
 	let length = record["latest"]["to_ms"].as_i64().unwrap() - record["latest"]["from_ms"].as_i64().unwrap();
 	assert!((33_000..longest).contains(&length), "{record}");
 	assert_eq!(record["earlier_ms"], 0, "one outage was recorded as two: {record}");
-	tokio::time::sleep(Duration::from_secs(20).saturating_sub(back.elapsed())).await;
+	tokio::time::sleep(Duration::from_secs(20).saturating_sub(first.elapsed())).await;
 	assert_eq!(stored(&guild, &dead).await?["run"]["state"], "active");
 	guild.clean().await
 }
