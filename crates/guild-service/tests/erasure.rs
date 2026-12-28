@@ -6,7 +6,7 @@ use std::{
 	collections::{BTreeMap, BTreeSet},
 	process::Stdio,
 	sync::{Arc, Mutex},
-	time::Duration,
+	time::{Duration, Instant},
 };
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
@@ -746,6 +746,223 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 		|event: &Event| matches!(&event.body, EventBody::WorkItemUpdated(u) if u.fields.contains(&"goal".into()));
 	assert!(update(events.iter().rfind(|event| event.subject == first.to_string()).ok_or("no event")?));
 	check_records(&guild).await?;
+	guild.clean().await
+}
+
+/// One person can write more about a work item than fits into one transaction. So it goes in parts, and nobody may see
+/// that from outside: not when Guild stops between two of them, not when two replicas do it at once, and not when others
+/// go on with the work meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn very_much_text_goes_in_parts_whatever_happens_meanwhile() -> Outcome {
+	const COMMENTS: usize = 150;
+	let mut guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let (id, alice, bob) = (&office.workspace.id, &office.person, person(&guild, "bob"));
+	alice.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
+	let item = alice.create_work_item(id, &task(&office, THEIRS), &random()).await?;
+	// 9 MB of comments, and as much in the history.
+	let long = |what: &str| format!("{} {}", said(THEIRS, what), "字".repeat(19_900));
+	let comment = |text| CreateComment { text, reply_to: None, mentions: vec![], mentioned_agents: vec![] };
+	let write = async |_| alice.create_comment(id, &item.id, &comment(long("comment")), &random()).await;
+	few_at_a_time((0..COMMENTS).map(write)).await?;
+	let mut revision = item.revision;
+	for n in 0..70 {
+		let goal = UpdateWorkItem { goal: Some(long(&format!("goal {n}"))), ..Default::default() };
+		revision = alice.update_work_item(id, &item.id, revision, &goal, &random()).await?.revision;
+	}
+	let his = bob.create_comment(id, &item.id, &comment(said(OTHERS, "comment")), &random()).await?;
+	take_over(&office, &bob).await?;
+	let late = guild.all("comments").await?.into_iter().find(|doc| holds(doc.to_string().as_bytes(), THEIRS));
+	let mut late = late.ok_or("she wrote nothing")?;
+
+	let root = person(&guild, "root");
+	let wanted = CreateErasure { erase_text: true, ..erase(&office, "alice") };
+	let begun = root.create_erasure(&wanted, &random()).await?.id;
+	let hers = |docs: Vec<Value>| docs.iter().filter(|doc| doc.to_string().contains(THEIRS)).count();
+	// Without opening them, which takes longer than a part.
+	let data = guild.data().await?;
+	let long_ones = async || -> Outcome<usize> {
+		let is_long = doc! { "$expr": { "$gt": [{ "$bsonSize": "$$ROOT" }, 10_000] } };
+		Ok(data.collection::<Document>("comments").count_documents(is_long).await? as usize)
+	};
+	until("a part of it is gone", 30, async || Ok((long_ones().await? < COMMENTS).then_some(()))).await?;
+	guild.replicas[0].kill().await;
+	let left = long_ones().await?;
+	assert!((1..COMMENTS).contains(&left), "{left} comments are left, so it did not go in parts");
+	// From here on it stops anywhere, also in the parts that depend on each other.
+	for _ in 0..5 {
+		guild.add().await?;
+		tokio::time::sleep(Duration::from_millis(pick(600) as u64)).await;
+		guild.replicas.last_mut().unwrap().kill().await;
+	}
+
+	// Two replicas that have just started do it both, and Bob goes on with the work.
+	guild.add().await?;
+	guild.add().await?;
+	let url = guild.replicas.last().unwrap().url.clone();
+	let (bob, root) = (client(&url, "dev-person-bob"), client(&url, "dev-person-root"));
+	let running = async || Outcome::Ok(root.get_erasure(&begun).await?.state == ErasureState::Running);
+	let (began, mut goals) = (Instant::now(), vec![]);
+	while began.elapsed() < Duration::from_secs(2) {
+		let goal = said(OTHERS, &format!("goal {}", goals.len()));
+		let change = UpdateWorkItem { goal: Some(goal.clone()), ..Default::default() };
+		let revision = bob.get_work_item(id, item.id.as_str()).await?.revision;
+		match bob.update_work_item(id, &item.id, revision, &change, &random()).await {
+			Ok(_) => goals.push(goal),
+			// The erasure changed it between his look and his change.
+			Err(refused) => assert_eq!(refused.code(), Some(ErrorCode::RevisionMismatch), "{refused}"),
+		}
+		assert!(running().await?, "it says done while a request from before can still store something");
+	}
+	until("all was looked at", 60, async || {
+		let looked = guild.all("erasures").await?.iter().all(|doc| doc["looked"] == json!(true));
+		assert!(running().await?);
+		Ok(looked.then_some(()))
+	})
+	.await?;
+	for kind in ["asks", "comments", "history", "runs", "work_items"] {
+		assert_eq!(hers(guild.all(kind).await?), 0, "{kind}");
+	}
+
+	// A request of hers that began before the erasure ends only now.
+	let known = late["comment"]["id"].as_str().ok_or("no id")?;
+	let new = format!("{}{}", &known[..known.len() - 1], if known.ends_with('0') { '1' } else { '0' });
+	late["comment"]["id"] = new.as_str().into();
+	let row = doc! { "_id": format!("{id}/{new}"), "i": { "item": item.id.as_str() }, "b": late.to_string() };
+	guild.data().await?.collection::<Document>("comments").insert_one(row).await?;
+	assert!(running().await?);
+	guild.age_erasure(&begun).await?;
+	done(&root, &begun).await?;
+	assert_eq!(holding(&guild, THEIRS).await?, Vec::<String>::new());
+
+	let now = bob.get_work_item(id, item.id.as_str()).await?;
+	assert_eq!(Some(&now.goal), goals.last(), "his own goal went");
+	let history = guild.all("history").await?;
+	let changed = history.iter().map(|doc| &doc["entry"]["change"]).filter(|change| change["field"] == json!("goal"));
+	let kept: BTreeSet<&str> = changed.filter_map(|change| change["after"].as_str()).collect();
+	let kept: Vec<&str> = goals.iter().map(String::as_str).filter(|goal| kept.contains(goal)).collect();
+	assert_eq!(kept, goals, "his own words went from the history");
+	assert!(guild.all("comments").await?.iter().any(|doc| doc["comment"]["text"] == json!(his.text)));
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+/// Her agent declines a work item. Then Bob names another coordinator, so there is a second question that repeats what
+/// the agent said.
+async fn declined_twice(guild: &Guild, office: &Office, bob: &Client) -> Outcome<WorkItemId> {
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let item = alice.create_work_item(id, &office.task(0), &random()).await?;
+	appoint(office, &agent_of(office, bob).await?.0).await?;
+	let no = Decline { reason: said(THEIRS, "no") };
+	office.worker(0).decline_work_item(id, &item.id, &no, &random()).await?;
+	let other = json!({
+		"name": "Other", "description": "", "owner": { "type": "person", "id": "alice" }, "access": "workspace",
+	});
+	let other = office.runtime.put_agent(id, &office.runtime_id, "other", &serde_json::from_value(other)?).await?.id;
+	let other = UpdateWorkspace { coordinator: Some(Some(other)), coordinator_reads_all: true, ..Default::default() };
+	bob.update_workspace(id, bob.get_workspace(id).await?.revision, &other, &random()).await?;
+	let asks = guild.all("asks").await?;
+	assert_eq!(asks.iter().filter(|doc| doc.to_string().contains(&no.reason)).count(), 2);
+	Ok(item.id)
+}
+
+/// Everything was looked at once. It is not done before no request from before can store something.
+async fn looked(guild: &Guild) -> Outcome {
+	until("all was looked at", 60, async || {
+		Ok(guild.all("erasures").await?.iter().all(|doc| doc["looked"] == json!(true)).then_some(()))
+	})
+	.await
+}
+
+/// Bob changes the work item after the erasure has read who wrote what in it, and before it takes anything out.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changes_during_an_erasure_stays() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let (id, alice, bob) = (&office.workspace.id, &office.person, person(&guild, "bob"));
+	alice.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
+	let item = alice.create_work_item(id, &task(&office, THEIRS), &random()).await?;
+	// More than the erasure reads at a time.
+	let mut revision = item.revision;
+	for n in 0..40 {
+		let goal = format!("{} {}", said(THEIRS, &format!("goal {n}")), "字".repeat(19_900));
+		let goal = UpdateWorkItem { goal: Some(goal), ..Default::default() };
+		revision = alice.update_work_item(id, &item.id, revision, &goal, &random()).await?.revision;
+	}
+	take_over(&office, &bob).await?;
+	guild.replicas[0].kill().await;
+	let line = Line::listening(mongodb_port()).await?;
+	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
+	guild.add().await?;
+
+	let root = person(&guild, "root");
+	line.hold(Stall::With(SEARCH_ASKS));
+	let wanted = CreateErasure { erase_text: true, ..erase(&office, "alice") };
+	let begun = root.create_erasure(&wanted, &random()).await?.id;
+	// It reads the history first and then the asks.
+	let mut heard = vec![];
+	until("it has read the history", 30, async || {
+		heard.extend(line.heard().into_iter().filter(|asked| asked.transaction.is_some()).map(|asked| asked.what));
+		let history = heard.iter().position(|what| what == "find history");
+		Ok(history.filter(|from| heard[*from..].iter().any(|what| what == "find asks")).map(drop))
+	})
+	.await?;
+	let his = UpdateWorkItem { goal: Some(said(OTHERS, "goal")), ..Default::default() };
+	let revision = bob.get_work_item(id, item.id.as_str()).await?.revision;
+	bob.update_work_item(id, &item.id, revision, &his, &random()).await?;
+	line.hold(Stall::Nothing);
+	looked(&guild).await?;
+	assert_eq!(Some(bob.get_work_item(id, item.id.as_str()).await?.goal), his.goal);
+	guild.age_erasure(&begun).await?;
+	done(&root, &begun).await?;
+	assert_eq!(holding(&guild, THEIRS).await?, Vec::<String>::new());
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+/// Two questions repeat what her agent said, and many others lie between them. If the entry in the history went first, a
+/// replica that stops there would leave words that nobody knows as hers any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_repeated_word_stays_if_an_erasure_stops_halfway() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let (id, alice, bob) = (&office.workspace.id, &office.person, person(&guild, "bob"));
+	alice.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
+	let item = declined_twice(&guild, &office, &bob).await?;
+	let asks = guild.all("asks").await?;
+	let first = asks[0]["ask"]["id"].as_str().ok_or("no id")?;
+	// These have no text of hers.
+	let others = (0..60).map(|n| {
+		let (mut ask, other) = (asks[0].clone(), format!("{}zzzzzzzzzzzz{:0>4}", &first[..14], n));
+		(ask["ask"]["id"], ask["ask"]["state"]) = (other.as_str().into(), "canceled".into());
+		let long = AskBody::Question { text: "字".repeat(20_000), choices: vec![] };
+		ask["ask"]["body"] = serde_json::to_value(long).unwrap();
+		doc! { "_id": format!("{id}/{other}"), "i": { "item": item.as_str() }, "b": ask.to_string() }
+	});
+	let stored = guild.data().await?.collection::<Document>("asks");
+	stored.insert_many(others).await?;
+	take_over(&office, &bob).await?;
+
+	guild.replicas[0].kill().await;
+	let line = Line::to(mongodb_port()).await?;
+	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
+	guild.add().await?;
+	line.slow(Duration::from_millis(10));
+	let root = person(&guild, "root");
+	let wanted = CreateErasure { erase_text: true, ..erase(&office, "alice") };
+	let begun = root.create_erasure(&wanted, &random()).await?.id;
+	let entries = async || {
+		let history = guild.all("history").await?;
+		Outcome::Ok(history.iter().filter(|doc| doc["entry"]["note"] == json!(said(THEIRS, "no"))).count())
+	};
+	assert_eq!(entries().await?, 1);
+	until("her words are gone from the history", 60, async || Ok((entries().await? == 0).then_some(()))).await?;
+	guild.replicas[1].kill().await;
+	guild.settings.clear();
+	guild.add().await?;
+	guild.age_erasure(&begun).await?;
+	done(&root, &begun).await?;
+	assert_eq!(holding(&guild, THEIRS).await?, Vec::<String>::new());
 	guild.clean().await
 }
 

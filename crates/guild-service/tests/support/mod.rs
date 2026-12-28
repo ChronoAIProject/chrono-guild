@@ -181,10 +181,17 @@ pub enum Stall {
 	Commits,
 	/// Only what the server says.
 	Answers,
+	/// Only commands with these bytes, such as [`SEARCH_ASKS`].
+	With(&'static [u8]),
 }
 
 /// How the protocol of MongoDB names it.
 const COMMIT: &[u8] = b"commitTransaction";
+pub const SEARCH_ASKS: &[u8] = b"\x02find\0\x05\0\0\0asks\0";
+
+fn has(sent: &[u8], wanted: &[u8]) -> bool {
+	sent.windows(wanted.len()).any(|part| part == wanted)
+}
 
 impl Stall {
 	fn holds(self, connection: usize, answer: bool, sent: &[u8]) -> bool {
@@ -194,7 +201,8 @@ impl Stall {
 			Self::Connection(held) => connection == held,
 			Self::Before(first) => connection < first,
 			Self::Answers => answer,
-			Self::Commits => sent.windows(COMMIT.len()).any(|part| part == COMMIT),
+			Self::Commits => has(sent, COMMIT),
+			Self::With(wanted) => has(sent, wanted),
 		}
 	}
 }

@@ -200,7 +200,7 @@ The command uses the clock of the machine that it runs on, so check that this cl
 
 ### Erasures that are not done
 
-`guild_erasures_open` shows the erasures that are not done. Each replica looks for new ones every 5 seconds, and once a second while one is open. A replica that finds an error tries again after 10 seconds. An erasure looks at everything a second time after two minutes, because a transaction that began before it can still store something until then.
+`guild_erasures_open` shows the erasures that are not done. Each replica looks for new ones every 5 seconds, and once a second while one is open. A replica that finds an error tries again after 10 seconds. An erasure looks at everything a second time after two minutes, because a transaction that began before it can still store something until then. If a work item has more than 2 MiB of records, [they go in parts](decisions/0008-erase-a-person.md), so an erasure needs little memory however much a person wrote. After a restart it goes on with what is left.
 
 ## Stop a workspace
 

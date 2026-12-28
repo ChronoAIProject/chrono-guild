@@ -10,7 +10,7 @@ use std::{
 };
 
 use guild_contract::{
-	ask::{Answer, AskBody},
+	ask::{Answer, Ask, AskBody},
 	common::*,
 	erasure::*,
 	error::ErrorCode,
@@ -29,13 +29,13 @@ use crate::{
 	app::{App, Shared},
 	background::{ATTEMPT_MS, drained, elsewhere, in_time, interval, report},
 	boxed::boxed,
-	cx::{Cx, Pages, Reply},
+	cx::{Cx, ENOUGH_BYTES, Pages, Reply},
 	docs::*,
 	erasure_list::ErasureList,
 	fault::{Fault, not_found, refuse, unavailable},
 	kept_out::keep_out,
 	org::{disconnect, forbidden, leave, member_changed, next, workspace_changed},
-	store::{Doc, Query, Tx},
+	store::{Doc, Part, Query, Tx},
 };
 
 /// Stands before the member id in the place of a subject. No sign-in gives such a subject.
@@ -49,7 +49,7 @@ const REST: Duration = Duration::from_secs(10);
 /// What Guild remembers of a sign-in ends by itself before this, also if nobody could clear it.
 const CLEARED_MS: i64 = 90_000;
 const AT_ONCE: usize = 100;
-/// One work item brings all its records along, and one workspace its connections.
+/// One workspace brings its connections along.
 const ITEMS_AT_ONCE: usize = 10;
 /// Parts of a log can hold a lot of text.
 const LOGS_AT_ONCE: usize = 4;
@@ -88,24 +88,57 @@ macro_rules! step {
 	}};
 }
 
-/// Does this with every document that the query finds, a few in each transaction.
+/// Does this with every document that the query finds, a few in each transaction, and fewer if they are large.
 macro_rules! each {
 	($job:expr, $workspace:expr, $query:expr, $at_once:expr, |$cx:ident, $doc:ident: $kind:ty| $work:expr) => {{
 		let query: Query = $query.limit($at_once);
 		let mut after: Option<String> = None;
 		loop {
-			let last = step!($job, $workspace, |cx| {
-				let docs: Vec<$kind> = cx.tx.find(query.clone().after(after.clone())).await?;
-				let last = docs.last().filter(|_| docs.len() == $at_once).map(Doc::key);
-				for $doc in docs {
+			let next = step!($job, $workspace, |cx| {
+				let part = cx.tx.find_part::<$kind>(query.clone().after(after.clone()), ENOUGH_BYTES).await?;
+				for $doc in part.docs {
 					let $cx = &mut *cx;
 					$work;
 				}
-				Ok(last)
+				Ok(part.next)
 			});
-			match last? {
+			match next? {
 				None => break,
-				last => after = last,
+				next => after = next,
+			}
+			tokio::time::sleep(BREATH).await;
+		}
+	}};
+}
+
+/// Does this with every record of one kind that a work item has, a part in each transaction. `$state` goes from one
+/// record to the next. If the work item no longer has the revision `$seen`, the function ends with false.
+macro_rules! records {
+	($job:expr, $key:expr, $seen:expr, $state:ident, |$cx:ident, $doc:ident: $kind:ty| $work:expr) => {{
+		let mut after: Option<String> = None;
+		loop {
+			let done = step!($job, Some(&$job.erasure.workspace_id), |cx| {
+				if as_seen(cx, $key, $seen).await?.is_none() {
+					return Ok(None);
+				}
+				#[allow(unused_mut)]
+				let mut $state = $state.clone();
+				let part = cx.tx.find_part::<$kind>(about($key).after(after.clone()), ENOUGH_BYTES).await?;
+				for $doc in part.docs {
+					let $cx = &mut *cx;
+					$work;
+				}
+				if cx.tx.wrote() {
+					// Whoever changes the workspace at the same moment then has to begin again, or this does.
+					cx.change_workspace();
+				}
+				Ok(Some(($state, part.next)))
+			});
+			let Some((state, next)) = done? else { return Ok(false) };
+			$state = state;
+			after = next;
+			if after.is_none() {
+				break;
 			}
 			tokio::time::sleep(BREATH).await;
 		}
@@ -317,8 +350,8 @@ async fn begin(cx: &mut Cx<'_>, erasure: &Erasure, doc: MemberDoc) -> Result<(),
 	cx.tx.put(&ErasureDoc { erasure: erasure.clone(), subject, looked: false, waits: false }).await?;
 	if erasure.erase_workspace {
 		let here = Query::default().is("workspace", erasure.workspace_id.as_str());
-		for connection in cx.tx.find::<ConnectionDoc>(here).await? {
-			cx.told.insert(connection.connection.runtime_id.to_string());
+		for connection in cx.tx.keys_of::<ConnectionDoc>(here).await? {
+			cx.told.insert(id_of(&connection).to_owned());
 		}
 		cx.tx.delete::<MemberDoc>(&doc.key());
 		cx.delete_workspace();
@@ -621,14 +654,26 @@ impl Job<'_> {
 	async fn text(&self, runtimes: &[RuntimeId]) -> Result<(), Fault> {
 		let (here, id) = (&self.erasure.workspace_id, self.member);
 		let theirs = Query::default().is("owner", id.as_str());
-		let agents: Vec<AgentDoc> = step!(self, None, |cx| cx.tx.find(theirs.clone()).await)?;
-		let agents = agents.into_iter().map(|doc| doc.agent.id.to_string());
+		let agents = step!(self, None, |cx| cx.tx.keys_of::<AgentDoc>(theirs.clone()).await)?;
+		let agents = agents.iter().map(|key| id_of(key).to_owned());
 		let own = Own(agents.chain(runtimes.iter().map(ToString::to_string)).chain([id.to_string()]).collect());
 		let items = Query::default().is("workspace", here.as_str());
-		each!(self, Some(here), items, ITEMS_AT_ONCE, |cx, doc: ItemDoc| boxed(|| own.forget_item(cx, doc)).await?);
+		let mut after = None;
+		loop {
+			let some = items.clone().after(after).limit(ITEMS_AT_ONCE);
+			let keys = step!(self, None, |cx| cx.tx.keys_of::<ItemDoc>(some.clone()).await)?;
+			for key in &keys {
+				boxed(|| own.forget_item(self, key)).await?;
+			}
+			after = keys.into_iter().nth(ITEMS_AT_ONCE - 1);
+			if after.is_none() {
+				break;
+			}
+			tokio::time::sleep(BREATH).await;
+		}
 		let questions = Query::default().is("item", here.as_str());
 		each!(self, Some(here), questions, AT_ONCE, |cx, doc: AskDoc| {
-			own.forget_ask(cx, doc, &BTreeSet::new()).await?;
+			own.forget_ask(cx, doc, &Traces::default()).await?;
 		});
 		for id in &own.0 {
 			let logs = Query::default().is("holder", id.as_str()).starting(format!("{here}/"));
@@ -731,8 +776,8 @@ impl Own {
 		actor_id(actor).is_some_and(|id| self.has(id))
 	}
 
-	/// `said` is their text that the ask can repeat.
-	async fn forget_ask(&self, cx: &mut Cx<'_>, ask: AskDoc, said: &BTreeSet<String>) -> Result<(), Fault> {
+	/// Takes out what they wrote in the ask and what it repeats of theirs.
+	async fn forget_ask(&self, cx: &mut Cx<'_>, ask: AskDoc, traces: &Traces) -> Result<(), Fault> {
 		let (asked, answered) =
 			(self.did(&ask.ask.from), ask.ask.answered_by.as_ref().is_some_and(|by| self.has(party_id(by))));
 		// Only agents pass on. If nobody else could answer, the ask ended there and is still put to the agent.
@@ -750,7 +795,7 @@ impl Own {
 					choices.clear();
 				}
 				AskBody::Routing { declined_reason: said_before, .. }
-				| AskBody::Decision { detail: said_before, .. } => forget_if_said(said_before, said),
+				| AskBody::Decision { detail: said_before, .. } => traces.forget(said_before),
 				_ => {}
 			}
 			if let Some(answer) = doc.ask.answer.as_mut().filter(|_| answered) {
@@ -766,105 +811,164 @@ impl Own {
 		.await
 	}
 
-	/// Removes their text from a work item and all its records. Text of others stays, also in a record
-	/// that both changed.
-	async fn forget_item(&self, cx: &mut Cx<'_>, mut doc: ItemDoc) -> Result<(), Fault> {
-		let id = doc.item.id.clone();
-		let about = || Query::default().is("item", id.as_str());
-		// Guild repeats some of what people say in the records of others.
-		let mut said = BTreeSet::new();
-		let mut results = Vec::new();
-
-		let runs: Vec<RunDoc> = cx.tx.find(about()).await?;
-		for run in runs.iter().map(|doc| &doc.run).filter(|run| self.has(party_id(&run.holder))) {
-			said.extend(run.note.clone());
-			said.extend(run.failure.iter().map(|failure| failure.message.clone()));
-			results.extend(run.result.clone());
+	/// Removes their text from a work item and all its records. Text of others stays, also in a record that both
+	/// changed.
+	async fn forget_item(&self, job: &Job<'_>, key: &str) -> Result<(), Fault> {
+		// Nearly every work item is small.
+		if step!(job, Some(&job.erasure.workspace_id), |cx| self.forget_at_once(cx, key).await)? {
+			return Ok(());
 		}
-		let history: Vec<HistoryDoc> = cx.tx.find(about()).await?;
-		said.extend(history.iter().filter(|doc| self.did(&doc.entry.actor)).filter_map(|doc| doc.entry.note.clone()));
-		// The reason to decline can stand in nothing but the ask that came of it, at the same moment.
-		let asks: Vec<AskDoc> = cx.tx.find(about()).await?;
-		let acted: BTreeSet<Timestamp> =
-			history.iter().filter(|doc| self.did(&doc.entry.actor)).map(|doc| doc.entry.at).collect();
-		said.extend(asks.iter().filter(|doc| acted.contains(&doc.ask.created_at)).filter_map(
-			|doc| match &doc.ask.body {
-				AskBody::Decision { detail, .. } => detail.clone(),
-				_ => None,
-			},
-		));
-		said.remove("");
+		for _ in 0..TRIES {
+			if boxed(|| self.forget_in_parts(job, key)).await? {
+				return Ok(());
+			}
+		}
+		Err(Fault::Conflict)
+	}
 
-		let paused = doc.paused_run.clone();
-		let mut they_paused = false;
+	/// All of it in one transaction, or nothing if it is too much for one.
+	async fn forget_at_once(&self, cx: &mut Cx<'_>, key: &str) -> Result<bool, Fault> {
+		let Some(doc) = cx.tx.get::<ItemDoc>(key).await? else { return Ok(true) };
+		let mut few = Few { about: about(key), room: ENOUGH_BYTES };
+		let Some(runs) = few.all::<RunDoc>(cx).await? else { return Ok(false) };
+		let Some(history) = few.all::<HistoryDoc>(cx).await? else { return Ok(false) };
+		let Some(asks) = few.all::<AskDoc>(cx).await? else { return Ok(false) };
+		let Some(comments) = few.all::<CommentDoc>(cx).await? else { return Ok(false) };
+		let Some(guidance) = few.all::<GuidanceDoc>(cx).await? else { return Ok(false) };
+		let Some(artifacts) = few.all::<ArtifactDoc>(cx).await? else { return Ok(false) };
+
+		let mut traces = Traces::of(self, &doc);
+		let mut wrote = traces.wrote.clone();
+		runs.iter().for_each(|run| traces.see_run(self, &doc, run));
+		history.iter().for_each(|entry| traces.see_entry(self, entry));
+		asks.iter().for_each(|ask| traces.see_ask(ask));
+		self.forget_in_item(cx, doc, &traces).await?;
 		for run in runs {
-			let mine = self.has(party_id(&run.run.holder));
-			they_paused |= mine && paused.as_ref() == Some(&run.run.id);
-			change(cx, run, |doc| {
-				let run = &mut doc.run;
-				if mine {
-					run.note = None;
-					run.model = None;
-					run.progress.iter_mut().for_each(|progress| progress.message = GONE.into());
-					run.failure.iter_mut().for_each(|failure| failure.message = GONE.into());
-					run.result.iter_mut().for_each(forget_result);
-				}
-				doc.resumed.iter_mut().for_each(|resumed| forget_if_said(&mut resumed.note, &said));
-			})
-			.await?;
+			self.forget_run(cx, run, &traces).await?;
 		}
-
-		// Who wrote each field as it is now.
-		let created = self.did(&doc.item.created_by);
-		// The person who made the trigger wrote its template. The `input` is of whoever sent the message.
-		let by_trigger = matches!(doc.item.created_by, Actor::Trigger(_)) && self.has(doc.item.originator.as_str());
-		let mut wrote: BTreeMap<&str, bool> =
-			TEXT.map(|field| (field, created || by_trigger && field != "input")).into();
 		for entry in history {
-			let mine = self.did(&entry.entry.actor);
-			change(cx, entry, |doc| {
-				forget_if_said(&mut doc.entry.note, &said);
-				let HistoryChange::Edited { field, before, after } = &mut doc.entry.change else { return };
-				let Some(wrote) = wrote.get_mut(field.as_str()) else { return };
-				for (theirs, value) in [(*wrote, before), (mine, after)] {
-					if theirs && !value.is_null() {
-						*value = Value::from(GONE);
-					}
-				}
-				*wrote = mine;
-			})
-			.await?;
+			self.forget_entry(cx, entry, &traces, &mut wrote).await?;
 		}
-
 		for ask in asks {
-			self.forget_ask(cx, ask, &said).await?;
+			self.forget_ask(cx, ask, &traces).await?;
 		}
-		for comment in cx.tx.find::<CommentDoc>(about()).await? {
-			if self.did(&comment.comment.author) {
-				change(cx, comment, |doc| doc.comment.text = GONE.into()).await?;
-			}
+		for comment in comments {
+			self.forget_comment(cx, comment).await?;
 		}
-		for guidance in cx.tx.find::<GuidanceDoc>(about()).await? {
-			if self.did(&guidance.guidance.from) {
-				change(cx, guidance, |doc| doc.guidance.text = GONE.into()).await?;
-			}
+		for guidance in guidance {
+			self.forget_guidance(cx, guidance).await?;
 		}
-		for artifact in cx.tx.find::<ArtifactDoc>(about()).await? {
-			if self.did(&artifact.artifact.added_by) {
-				change(cx, artifact, |doc| {
-					let artifact = &mut doc.artifact;
-					artifact.name = GONE.into();
-					artifact.uri = "erased:artifact".into();
-					(artifact.media_type, artifact.sha256, artifact.size_bytes) = (None, None, None);
-					artifact.extensions = Extensions::default();
-				})
-				.await?;
-			}
+		for artifact in artifacts {
+			self.forget_artifact(cx, artifact).await?;
 		}
+		Ok(true)
+	}
 
+	/// The same in many small transactions. The work item and the asks repeat what the history and the runs say, and the
+	/// history repeats the runs. So they go in this order. Whatever is left when this stops halfway still says what else
+	/// has to go.
+	///
+	/// Returns false if someone changed the work item meanwhile. A change can repeat their words once more, and it
+	/// always raises the revision. So each of these transactions looks at that, and then all begins again.
+	async fn forget_in_parts(&self, job: &Job<'_>, key: &str) -> Result<bool, Fault> {
+		let here = Some(&job.erasure.workspace_id);
+		let item = step!(job, here, |cx| cx.tx.get::<ItemDoc>(key).await)?;
+		let Some(item) = item else { return Ok(true) };
+		let mut seen = item.item.revision;
+		let mut traces = Traces::of(self, &item);
+		let mut wrote = traces.wrote.clone();
+		records!(job, key, seen, traces, |_cx, run: RunDoc| traces.see_run(self, &item, &run));
+		records!(job, key, seen, traces, |_cx, entry: HistoryDoc| traces.see_entry(self, &entry));
+		records!(job, key, seen, traces, |_cx, ask: AskDoc| traces.see_ask(&ask));
+		let cleaned = step!(job, here, |cx| {
+			let Some(item) = as_seen(cx, key, seen).await? else { return Ok(None) };
+			self.forget_in_item(cx, item, &traces).await?;
+			Ok(cx.tx.get::<ItemDoc>(key).await?.map(|doc| doc.item.revision))
+		});
+		let Some(cleaned) = cleaned? else { return Ok(false) };
+		seen = cleaned;
+		records!(job, key, seen, wrote, |cx, ask: AskDoc| self.forget_ask(cx, ask, &traces).await?);
+		records!(job, key, seen, wrote, |cx, entry: HistoryDoc| {
+			self.forget_entry(cx, entry, &traces, &mut wrote).await?;
+		});
+		records!(job, key, seen, wrote, |cx, run: RunDoc| self.forget_run(cx, run, &traces).await?);
+		each!(job, None, about(key), AT_ONCE, |cx, doc: CommentDoc| self.forget_comment(cx, doc).await?);
+		each!(job, here, about(key), AT_ONCE, |cx, doc: GuidanceDoc| self.forget_guidance(cx, doc).await?);
+		each!(job, None, about(key), AT_ONCE, |cx, doc: ArtifactDoc| self.forget_artifact(cx, doc).await?);
+		Ok(true)
+	}
+
+	async fn forget_run(&self, cx: &mut Cx<'_>, run: RunDoc, traces: &Traces) -> Result<(), Fault> {
+		let mine = self.has(party_id(&run.run.holder));
+		change(cx, run, |doc| {
+			let run = &mut doc.run;
+			if mine {
+				run.note = None;
+				run.model = None;
+				run.progress.iter_mut().for_each(|progress| progress.message = GONE.into());
+				run.failure.iter_mut().for_each(|failure| failure.message = GONE.into());
+				run.result.iter_mut().for_each(forget_result);
+			}
+			doc.resumed.iter_mut().for_each(|resumed| traces.forget(&mut resumed.note));
+		})
+		.await
+	}
+
+	/// The entries come in their order, and `wrote` says for each field whether its value before this one is theirs.
+	async fn forget_entry(
+		&self,
+		cx: &mut Cx<'_>,
+		entry: HistoryDoc,
+		traces: &Traces,
+		wrote: &mut Wrote,
+	) -> Result<(), Fault> {
+		let mine = self.did(&entry.entry.actor);
+		change(cx, entry, |doc| {
+			traces.forget(&mut doc.entry.note);
+			let HistoryChange::Edited { field, before, after } = &mut doc.entry.change else { return };
+			let Some(wrote) = wrote.get_mut(field.as_str()) else { return };
+			for (theirs, value) in [(*wrote, before), (mine, after)] {
+				if theirs && !value.is_null() {
+					*value = Value::from(GONE);
+				}
+			}
+			*wrote = mine;
+		})
+		.await
+	}
+
+	async fn forget_comment(&self, cx: &mut Cx<'_>, comment: CommentDoc) -> Result<(), Fault> {
+		if !self.did(&comment.comment.author) {
+			return Ok(());
+		}
+		change(cx, comment, |doc| doc.comment.text = GONE.into()).await
+	}
+
+	async fn forget_guidance(&self, cx: &mut Cx<'_>, guidance: GuidanceDoc) -> Result<(), Fault> {
+		if !self.did(&guidance.guidance.from) {
+			return Ok(());
+		}
+		change(cx, guidance, |doc| doc.guidance.text = GONE.into()).await
+	}
+
+	async fn forget_artifact(&self, cx: &mut Cx<'_>, artifact: ArtifactDoc) -> Result<(), Fault> {
+		if !self.did(&artifact.artifact.added_by) {
+			return Ok(());
+		}
+		change(cx, artifact, |doc| {
+			let artifact = &mut doc.artifact;
+			artifact.name = GONE.into();
+			artifact.uri = "erased:artifact".into();
+			(artifact.media_type, artifact.sha256, artifact.size_bytes) = (None, None, None);
+			artifact.extensions = Extensions::default();
+		})
+		.await
+	}
+
+	async fn forget_in_item(&self, cx: &mut Cx<'_>, mut doc: ItemDoc, traces: &Traces) -> Result<(), Fault> {
 		let before = serde_json::to_value(&doc).map_err(Fault::internal)?;
 		let item = &mut doc.item;
-		let theirs = |field: &str| wrote[field];
+		let theirs = |field: &str| traces.wrote[field];
 		if theirs("title") {
 			item.title = GONE.into();
 		}
@@ -890,15 +994,15 @@ impl Own {
 		if theirs("extensions") {
 			item.extensions = Extensions::default();
 		}
-		item.result.iter_mut().filter(|result| results.contains(result)).for_each(forget_result);
-		if let Some(failure) = item.failure.as_mut().filter(|failure| said.contains(&failure.message)) {
+		item.result.iter_mut().filter(|result| traces.results.contains(&of_result(result))).for_each(forget_result);
+		if let Some(failure) = item.failure.as_mut().filter(|failure| traces.said.contains(&hashed(&failure.message))) {
 			failure.message = GONE.into();
 		}
-		if let Some(WaitFor::Authorization { reason, url }) = item.waiting_for.as_mut().filter(|_| they_paused) {
+		if let Some(WaitFor::Authorization { reason, url }) = item.waiting_for.as_mut().filter(|_| traces.they_paused) {
 			*reason = GONE.into();
 			*url = None;
 		}
-		doc.back.iter_mut().for_each(|back| forget_if_said(&mut back.declined_reason, &said));
+		doc.back.iter_mut().for_each(|back| traces.forget(&mut back.declined_reason));
 		doc.continuations.retain(|holder, _| !self.has(holder));
 		doc.place.take_if(|place| self.has(place.agent_id.as_str()));
 		let after = serde_json::to_value(&doc).map_err(Fault::internal)?;
@@ -920,12 +1024,113 @@ impl Own {
 	}
 }
 
+/// The records of the work item with this key.
+fn about(key: &str) -> Query {
+	Query::default().is("item", id_of(key))
+}
+
+/// Reads all records of a work item, as long as there is room for them.
+struct Few {
+	about: Query,
+	room: usize,
+}
+
+impl Few {
+	/// None if they are too large.
+	async fn all<D: Doc>(&mut self, cx: &mut Cx<'_>) -> Result<Option<Vec<D>>, Fault> {
+		let part: Part<D> = cx.tx.find_part(self.about.clone(), self.room.max(1)).await?;
+		self.room = self.room.saturating_sub(part.bytes);
+		Ok(part.next.is_none().then_some(part.docs))
+	}
+}
+
+/// The work item, if its revision is still this one.
+async fn as_seen(cx: &mut Cx<'_>, key: &str, revision: Revision) -> Result<Option<ItemDoc>, Fault> {
+	Ok(cx.tx.get::<ItemDoc>(key).await?.filter(|doc| doc.item.revision == revision))
+}
+
+type Hashed = [u8; 32];
+/// For each field with text, whether they wrote it as it is now.
+type Wrote = BTreeMap<&'static str, bool>;
+
+/// What a work item and its records say about them. Their words can be very many, so only the hashes are here.
+#[derive(Clone, Default)]
+struct Traces {
+	/// Guild repeats some of what people say in the records of others.
+	said: BTreeSet<Hashed>,
+	results: BTreeSet<Hashed>,
+	/// When they changed something.
+	acted: BTreeSet<Timestamp>,
+	they_paused: bool,
+	wrote: Wrote,
+}
+
+impl Traces {
+	fn of(own: &Own, doc: &ItemDoc) -> Self {
+		let created = own.did(&doc.item.created_by);
+		// The person who made the trigger wrote its template. The `input` is of whoever sent the message.
+		let by_trigger = matches!(doc.item.created_by, Actor::Trigger(_)) && own.has(doc.item.originator.as_str());
+		let wrote = TEXT.map(|field| (field, created || by_trigger && field != "input")).into();
+		Self { wrote, ..Self::default() }
+	}
+
+	fn say(&mut self, text: Option<&String>) {
+		self.said.extend(text.filter(|text| !text.is_empty()).map(|text| hashed(text)));
+	}
+
+	fn see_run(&mut self, own: &Own, item: &ItemDoc, doc: &RunDoc) {
+		let run = &doc.run;
+		if own.has(party_id(&run.holder)) {
+			self.they_paused |= item.paused_run.as_ref() == Some(&run.id);
+			self.say(run.note.as_ref());
+			self.say(run.failure.as_ref().map(|failure| &failure.message));
+			self.results.extend(run.result.as_ref().map(of_result));
+		}
+	}
+
+	/// The entries come in their order.
+	fn see_entry(&mut self, own: &Own, doc: &HistoryDoc) {
+		let mine = own.did(&doc.entry.actor);
+		if mine {
+			self.say(doc.entry.note.as_ref());
+			self.acted.insert(doc.entry.at);
+		}
+		if let HistoryChange::Edited { field, .. } = &doc.entry.change
+			&& let Some(wrote) = self.wrote.get_mut(field.as_str())
+		{
+			*wrote = mine;
+		}
+	}
+
+	/// Comes after all entries of the history.
+	fn see_ask(&mut self, doc: &AskDoc) {
+		if let AskBody::Decision { detail, .. } = &doc.ask.body
+			&& self.is_first(&doc.ask)
+		{
+			self.say(detail.as_ref());
+		}
+	}
+
+	/// The reason to decline can stand in nothing but the ask that came of it, at the same moment.
+	fn is_first(&self, ask: &Ask) -> bool {
+		self.acted.contains(&ask.created_at)
+	}
+
+	fn forget(&self, text: &mut Option<String>) {
+		text.take_if(|text| self.said.contains(&hashed(text)));
+	}
+}
+
+fn of_result(result: &Submission) -> Hashed {
+	hashed(&serde_json::to_string(result).expect("a result is JSON"))
+}
+
 fn forget_result(result: &mut Submission) {
 	*result = Submission { summary: GONE.into(), output: None };
 }
 
-fn forget_if_said(text: &mut Option<String>, said: &BTreeSet<String>) {
-	text.take_if(|text| said.contains(text));
+fn hashed(text: &str) -> Hashed {
+	Sha256::digest(text.as_bytes()).into()
 }
 
 /// Every erasure that this database knows, oldest first. A backup may be older than some of them.

@@ -41,6 +41,14 @@ A workspace of a person needs no mark, because nobody enters it without an admin
 
 While the erasure runs, it still removes what it finds of the person. So nobody can add them in that time, and an erasure never ends while the person has a new member record in the workspace.
 
+**In what order the text goes.** A person can have written more about one work item than fits into one transaction. Then its records go in parts, each in a transaction of its own. Guild repeats some of what people say in the records of others, for example why an agent declined some work. So the order matters:
+
+1. Guild reads all records and remembers a hash of what the person said.
+2. It takes these words out of the work item first, then out of the asks, the history and the runs. The first two repeat what the history and the runs say, and the history repeats what the runs say. If Guild stops before the end, the words that are left still say what else has to go.
+3. Comments, messages and artifacts go last. Nothing repeats them.
+
+If someone changes the work item meanwhile, their change could repeat the words once more. Each part of the first two steps looks at the revision of the work item for that, and then all of it begins again for this work item. The erasure is `done` only when nothing was left anywhere.
+
 **Who owns the text.** The owner of the workspace owns the text of the work in it: goals, inputs, comments, messages, answers and results. For a workspace of an organization, that is the organization. Whoever is named as the new owner in an erasure owns the text from then on. So an erasure removes who the person was, and removes the text only if the administrator asks for that too.
 
 **How long Guild keeps data.**
