@@ -672,6 +672,7 @@ impl Runner {
 			work_item: item.clone(),
 			briefing: Some(briefing),
 			session: None,
+			session_used: None,
 			logged: 0,
 			used: Usage::default(),
 		};
