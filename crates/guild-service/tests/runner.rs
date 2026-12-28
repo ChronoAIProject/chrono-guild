@@ -1995,6 +1995,35 @@ async fn a_runner_that_dies_while_guild_is_silent_goes_on_in_the_same_session() 
 	setup.clean().await
 }
 
+/// The runner counts the lines of a log before it sends them. It died before Guild had the last ones, and Guild takes no
+/// number after a gap.
+#[tokio::test(flavor = "multi_thread")]
+async fn lines_that_a_dead_runner_never_sent_do_not_hold_up_the_work() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let goal = json!({
+		"first": [["say", "I am here"], ["beat", "beat.txt"], ["sleep", 600]],
+		"again": [["say", "I am back"], ["tool", "finish", { "summary": "Went on" }]],
+	});
+	for agent in [0, 1] {
+		let item = setup.give(agent, goal.clone()).await?;
+		until(
+			"Guild has the first line",
+			30,
+			async || Ok((setup.said(&item.id).await? == ["I am here"]).then_some(())),
+		)
+		.await?;
+		setup.keeps_sessions().await?;
+		setup.runner.take().unwrap().kill().await?;
+		let mut run = setup.kept()?;
+		run["logged"] = (run["logged"].as_u64().ok_or("it counted nothing")? + 3).into();
+		fs::write(setup.kept_in()?, run.to_string())?;
+		setup.run()?;
+		setup.ends_in_one_run(&item.id, "Went on").await?;
+		assert_eq!(setup.said(&item.id).await?[..2], ["I am here", "I am back"]);
+	}
+	setup.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn work_that_ended_without_the_runner_leaves_its_agent_free() -> Outcome {
 	let mut setup = Setup::new().await?;

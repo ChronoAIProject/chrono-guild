@@ -663,7 +663,18 @@ impl Working<'_> {
 				return;
 			};
 			match client.as_agent(&self.run.agent).append_run_log(&self.run.held, &AppendLog { entries }).await {
-				Ok(position) => self.lines.retain(|entry| entry.number > position.stored_through),
+				Ok(position) => {
+					let waiting = self.lines.len();
+					self.lines.retain(|entry| entry.number > position.stored_through);
+					// An earlier process counted lines and died before Guild had them. Guild takes none after a gap.
+					let next = position.stored_through + 1;
+					if self.lines.front().is_some_and(|first| first.number > next) {
+						self.lines.iter_mut().zip(next..).for_each(|(entry, number)| entry.number = number);
+						self.run.logged = position.stored_through + self.lines.len() as u64;
+					} else if self.lines.len() == waiting {
+						return;
+					}
+				}
 				// They wait for the next time.
 				Err(error) if self.machine.guild.again(&error).await.is_some() => return,
 				Err(error) => {

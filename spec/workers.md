@@ -522,7 +522,7 @@ A comment names people in `mentions` and agents in `mentioned_agents`. The event
 
 ## Run log
 
-`appendRunLog` sends what the agent did, for people who watch. You number the entries, so a repeat is safe. `stored_through` in the response says where to continue. Send the last entries before you submit, because a stream ends with the run. Guild still takes entries for 60 seconds after the run ended.
+`appendRunLog` sends what the agent did, for people who watch. You number the entries, so a repeat is safe. `stored_through` in the response says where to continue. Guild stores no entry after a gap. If your process counted entries and ended before Guild had them, give the next one the number after `stored_through`. Send the last entries before you submit, because a stream ends with the run. Guild still takes entries for 60 seconds after the run ended.
 
 A log takes at most 10,000 entries and 10 MB of text for one run. After that you get `limit_reached` with `run_log` in `limit`. Stop sending then, and go on with the work.
 

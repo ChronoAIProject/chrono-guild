@@ -707,7 +707,9 @@ impl Runner {
 			tracing::info!(run = %run.held.run_id, "this run of an earlier process is over");
 			return Ok(self.machine.folder.done_run(&run.held.run_id)?);
 		};
-		tracing::info!(run = %run.held.run_id, "this run of an earlier process goes on");
+		let what =
+			if run.session.is_some() { "in its session" } else { "from the start, because it had no session yet" };
+		tracing::info!(run = %run.held.run_id, "this run of an earlier process goes on {what}");
 		let runner = self.clone();
 		self.spawn(async move {
 			let (agent, item) = (run.agent.clone(), run.work_item.clone());
