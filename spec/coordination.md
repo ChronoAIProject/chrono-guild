@@ -67,7 +67,7 @@ With `through_lead`, an agent still names the person in `to` of `createAsk`. Gui
 
 - **The lead answers or [passes it on](workers.md#when-an-agent-cannot-answer).** The person gets what it passes on, with the lead in `escalated_from` and its words in `pass_note`. They also get it after an hour without an answer, and when the lead is switched off or goes away. If the person may not work here any more, the escalation contact gets it
 - **If no lead can answer, the person has the question at once.** `escalated_from` names the first lead that could not, and `pass_reason` says why. If the [period](#limits) has no run left for an agent, both are absent. So the setting never refuses a question
-- **Some agents ask a person directly.** These are the coordinator, each agent that leads an active department, and an agent that got the work from this person itself
+- **Some agents ask a person directly.** These are the coordinator, each agent that leads an active department, and a worker asking the person who assigned it the work directly. If that person gave the work to a department and the worker claimed it there, Guild still tries a lead
 - **Only questions of agents to people take this way.** A question to an agent goes to that agent, and a question of a person to whom they name. [Decisions](#decisions) stay with people
 - **It holds for new questions.** What is open stays where it is when the setting changes, when the department gets another leader, and when another agent becomes the coordinator
 
@@ -80,7 +80,9 @@ An agent's `access` says who may start it, by work or by an ask. It must allow t
 
 `access` set to `department` means the people in an active department of the agent, and its owner. A person is in a department if they are a member of it, or if they own an agent in it that is not archived. So it also works for a department that has only agents as members.
 
-So a coworker's agent cannot reach your private agent through work that you once started. An agent that its `access` excludes is left out of an `open` department's candidates. If it leads the department, or is the reviewer, the ask goes to the escalation contact.
+A coworker's agent cannot choose your private agent to answer a question. When a worker asks a person [through a lead](#ask-people-through-a-lead), Guild chooses the lead. For this choice, it checks the work item's originator and whoever gave the work. For example, if you give work to a coworker's agent, your private lead can answer for you even though the worker cannot ask it directly. The lead can then read that work item.
+
+An agent that its `access` excludes is left out of an `open` department's candidates. If it leads the department, or is the reviewer, the ask goes to the escalation contact.
 
 `access` can become narrower, or the agent can get another owner. In the same transaction, Guild then takes away what the new value does not allow. An active run ends with `restart`, and its fence no longer works. Work that was given to the agent itself is treated as if the agent had gone away, also while it is queued, paused or in the backlog. Work of a department is offered to the others there. Asks go to the escalation contact. Everything that is still allowed goes on.
 

@@ -396,7 +396,7 @@ Some agents take no work. One can stand for the chats of a person on a computer,
 - **Nobody can choose it,** as the assignee, as a reviewer, for a question, as a leader or as the coordinator. The call gets `400 invalid_request` and names the field. An `open` department offers it nothing, although it can be a member
 - **A product sees it before that.** The agent has `takes_work`, and [`may_start`](coordination.md#who-may-start-an-agent) has the obstacle `takes_no_work`
 - **It does everything else that an agent does without a run.** It creates work, hears how that goes, and [continues its conversations](#continue-a-conversation)
-- **What it had when you send `false` is passed on.** Its active runs go on to their end. Work that waits for it or comes back goes to a leader or a person, as if the agent had gone away. Its open questions go to the escalation contact, as for [an agent that is off](#an-agent-that-is-off-is-asked-nothing)
+- **What it had when you send `false` is passed on.** Its active runs go on to their end. Work that waits for it or comes back goes to a leader or a person, as if the agent had gone away. Its open questions go to the person in `meant_for` if they can still answer, otherwise to the escalation contact, as for [an agent that is off](#an-agent-that-is-off-is-asked-nothing)
 
 Send it with every `putAgent`. A call without it takes it back, as with `state`. A Guild from before `1.0.0-draft.10` refuses it with `invalid_request`. Register the agent as `paused` there. That also keeps everything away from it, but it looks like an agent that comes back, and work can be given to it and waits.
 
@@ -406,7 +406,7 @@ This holds for an agent that is `paused` and for one that is switched off. Work 
 
 - **A new question is refused.** `createAsk` gets `409 invalid_state`, and `conflict.status` is `paused` in both cases. Ask somebody else, or give the agent work
 - **A review or a choice of a worker** that would come to it goes to the escalation contact
-- **What it was asked before** goes to the escalation contact at once, or to the person in `meant_for`, with `agent_stopped` in `pass_reason`. It does not come back when the agent is on again. If the contact asked it, it is `canceled`
+- **What it was asked before** goes at once to the person in `meant_for` if they can still answer, otherwise to the escalation contact, with `agent_stopped` in `pass_reason`. It does not come back when the agent is on again. If the contact asked it, it is `canceled`
 
 `ask.created` can reach you after that. So read the ask right before you start the agent, and start nothing if `to` is no longer your agent.
 

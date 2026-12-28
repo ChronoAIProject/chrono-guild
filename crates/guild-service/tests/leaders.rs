@@ -760,13 +760,71 @@ async fn whoever_leads_or_works_for_that_person_asks_them_at_once() -> Outcome {
 	guild.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn one_question_goes_through_at_most_one_lead() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 5, Limits::default()).await?;
+	let id = &office.workspace.id;
+	let alice = contact(&office);
+	let research = led_by(&office, &agent(&office, 1), Routing::Open).await?;
+	coordinated_by(&office, 2).await?;
+	through_a_lead(&office).await?;
+	let parent = office.assign(0).await?;
+	let above = hold(&office, 0, &parent).await?;
+	let task = CreateWorkItem {
+		parent_id: Some(parent.id.clone()),
+		department_id: Some(research.id.clone()),
+		..office.task(1)
+	};
+	let part = above.create_work_item(id, &task, &random()).await?;
+	let run = Held::from(&take(&office, 1, &part).await?);
+	let to = Assignee::Agent(office.agents[0].id.clone());
+	office.worker(1).hand_off_run(&run, &HandOff { to, note: "Go on".into(), usage: None }, &random()).await?;
+	let worker = hold(&office, 0, &part).await?;
+	let leader = async |n| {
+		let leader = Some(leads(&agent(&office, n)));
+		change(&office, &research, UpdateDepartment { leader, ..Default::default() }).await
+	};
+	for (round, n) in [1, 2, 1].into_iter().enumerate() {
+		leader(1).await?;
+		coordinated_by(&office, 2).await?;
+		set_state(&office, 1, if n == 2 { AgentState::Paused } else { AgentState::Active }).await?;
+		let first = question(&office, &worker, &part, &alice).await?;
+		assert_eq!(first.to, agent(&office, n));
+		if round == 2 {
+			let past = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
+			let key = format!("{id}/{}", first.id);
+			guild
+				.edit_due(("asks", "i.late"), &key, past, |doc| doc["ask"]["escalates_at"] = past.to_string().into())
+				.await?;
+			until("the person is asked", 30, async || Ok((asked(&office, &part).await?.to == alice).then_some(())))
+				.await?;
+		} else {
+			let pass = PassAsk { reason: PassReason::NeedsPerson, note: None, usage: None };
+			office.worker(n).pass_ask(id, &first.id, first.revision, &pass, &random()).await?;
+		}
+		leader(3).await?;
+		coordinated_by(&office, 4).await?;
+		let moved = asked(&office, &part).await?;
+		assert_eq!((&moved.id, moved.revision), (&first.id, Revision(first.revision.0 + 1)));
+		assert_eq!((moved.to, moved.escalated_from), (alice.clone(), Some(agent(&office, n))));
+		let answer = AnswerAsk { answer: Answer::Question { text: "Yes".into() }, usage: None };
+		office.person.answer_ask(id, &first.id, &answer, &random()).await?;
+		let all = asks(&office, &part).await?;
+		assert_eq!(all.len(), round + 1);
+		assert!(all.iter().all(|ask| ask.state == AskState::Answered && ask.answered_by.as_ref() == Some(&alice)));
+	}
+	guild.clean().await
+}
+
 /// The worker did not choose the lead, so its own person need not be one whom the lead works for.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lead_hears_questions_about_its_work_from_the_agents_of_others() -> Outcome {
 	let guild = Guild::start(2).await?;
-	let office = open(&guild, 1, Limits::default()).await?;
+	let office = open(&guild, 2, Limits::default()).await?;
 	let (id, alice, lead) = (&office.workspace.id, contact(&office), agent(&office, 0));
-	office.person.put_member(id, "bob", &PutMember::new("someone", Role::Member)).await?;
+	let bob = office.other_contact().await?;
+	assert_ne!(bob, alice);
 	let his = CreateRuntime {
 		name: "Bob's".into(),
 		principal: Some("svc".into()),
@@ -794,11 +852,24 @@ async fn a_lead_hears_questions_about_its_work_from_the_agents_of_others() -> Ou
 	assert_eq!(code(question(&office, &asks, &item, &lead).await), Some(ErrorCode::Forbidden));
 	let ask = question(&office, &asks, &item, &alice).await?;
 	assert_eq!(way(ask.clone()), (lead.clone(), Some(alice.clone()), None, None));
+	assert_eq!(code(office.worker(1).get_work_item(id, item.id.as_str()).await), Some(ErrorCode::NotFound));
+	let answer = AnswerAsk { answer: Answer::Question { text: "Yes".into() }, usage: None };
+	assert!(office.person.answer_ask(id, &ask.id, &answer, &random()).await.is_err());
 	// The rule is the same when its `access` changes meanwhile.
 	for access in [AgentAccess::Workspace, AgentAccess::Owner] {
 		let wanted = PutAgent { access: Some(access), ..unchanged(&office.agents[0]) };
 		office.runtime.put_agent(id, &office.runtime_id, &office.agents[0].external_id, &wanted).await?;
 		assert_eq!(office.person.get_ask(id, &ask.id).await?.to, lead);
 	}
+	let agent = &office.agents[0];
+	let wanted = PutAgent { takes_work: Some(false), ..unchanged(agent) };
+	office.runtime.put_agent(id, &office.runtime_id, &agent.external_id, &wanted).await?;
+	let moved = asked(&office, &item).await?;
+	assert_eq!(moved.id, ask.id);
+	assert_eq!(way(moved), (alice.clone(), Some(alice.clone()), Some(lead), Some(PassReason::AgentStopped)));
+	let inbox = office.person.list_inbox(&InboxQuery::default()).await?.items;
+	assert_eq!(inbox.iter().filter(|entry| entry.ask_id.as_ref() == Some(&ask.id)).count(), 1);
+	let done = office.person.answer_ask(id, &ask.id, &answer, &random()).await?;
+	assert_eq!(done.answered_by, Some(alice));
 	guild.clean().await
 }
