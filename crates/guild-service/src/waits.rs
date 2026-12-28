@@ -121,8 +121,12 @@ pub async fn pause_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	doc.paused_ms = cx.now_ms();
 	doc.paused_run = Some(run_id);
 	cx.go(&mut doc, Cause::Pause, None).await?;
-	if let Some(Resumed { by_person, note }) = remembered {
+	if let Some(Resumed { by_person, by, note }) = remembered {
+		// The history names whoever said it, and not the agent that pauses.
+		let holder = cx.actor.clone();
+		cx.actor = by.unwrap_or_else(|| holder.clone());
 		cx.end_wait(&mut doc, by_person, !by_person, note).await?;
+		cx.actor = holder;
 	} else if cx.is_over(&doc).await? {
 		// Nothing was waited for, so it counts, whatever it named.
 		cx.end_wait(&mut doc, false, true, None).await?;
@@ -164,7 +168,7 @@ pub async fn resume_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	match (doc.item.status, &wanted.run_id) {
 		(Status::Working, Some(id)) if doc.item.run_id.as_ref() == Some(id) => {
 			let mut run = cx.run(id).await?;
-			run.resumed = Some(Resumed { by_person, note });
+			run.resumed = Some(Resumed { by_person, by: Some(who.actor()), note });
 			cx.tx.put(&run).await?;
 			return cx.item_reply(200, &who, &doc.item.id).await;
 		}

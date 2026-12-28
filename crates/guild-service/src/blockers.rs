@@ -60,6 +60,10 @@ impl Cx<'_> {
 
 	/// The work item was closed a moment ago, or a step before this one did not reach all that wait for it.
 	pub async fn tell_waiting(&mut self, closed: &mut ItemDoc, after: Option<String>) -> Result<(), Fault> {
+		// Also one from an earlier end, if somebody started it again before all had heard of that.
+		if closed.telling.take().is_some() {
+			self.tx.put(closed).await?;
+		}
 		// Another one that closes in the same transaction may have used up the room. One more does no harm.
 		let room = AT_ONCE.saturating_sub(self.told_waiting).max(1);
 		let waiting = Query::default().is("blocker", closed.item.id.as_str()).after(after).limit(room);
@@ -121,9 +125,8 @@ async fn step(app: &Shared, key: &str, asks: bool) -> Result<bool, Fault> {
 	cx.asks = asks;
 	cx.load_workspace(workspace_of(key)).await?;
 	let Some(mut closed) = cx.tx.get::<ItemDoc>(key).await? else { return Ok(false) };
-	let Some(telling) = closed.telling.take() else { return Ok(false) };
+	let Some(telling) = closed.telling.clone() else { return Ok(false) };
 	cx.actor = telling.by;
-	cx.tx.put(&closed).await?;
 	cx.tell_waiting(&mut closed, Some(telling.after)).await?;
 	let more = closed.telling.is_some();
 	cx.commit().await?;

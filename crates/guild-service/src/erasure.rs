@@ -864,9 +864,9 @@ impl Own {
 		Ok(true)
 	}
 
-	/// The same in many small transactions. The work item and the asks repeat what the history and the runs say, and the
-	/// history repeats the runs. So they go in this order. Whatever is left when this stops halfway still says what else
-	/// has to go.
+	/// The same in many small transactions. Others repeat what they said, in the work item, in asks and in the history,
+	/// and only the record where it stands first says that it is theirs. So these go last. Whatever is left when this
+	/// stops halfway still says what else has to go.
 	///
 	/// Returns false if someone changed the work item meanwhile. A change can repeat their words once more, and it
 	/// always raises the revision. So each of these transactions looks at that, and then all begins again.
@@ -887,6 +887,16 @@ impl Own {
 		});
 		let Some(cleaned) = cleaned? else { return Ok(false) };
 		seen = cleaned;
+		records!(job, key, seen, wrote, |cx, ask: AskDoc| {
+			if !traces.is_first(&ask.ask) {
+				self.forget_ask(cx, ask, &traces).await?;
+			}
+		});
+		records!(job, key, seen, wrote, |cx, entry: HistoryDoc| {
+			if !self.did(&entry.entry.actor) {
+				change(cx, entry, |doc| traces.forget(&mut doc.entry.note)).await?;
+			}
+		});
 		records!(job, key, seen, wrote, |cx, ask: AskDoc| self.forget_ask(cx, ask, &traces).await?);
 		records!(job, key, seen, wrote, |cx, entry: HistoryDoc| {
 			self.forget_entry(cx, entry, &traces, &mut wrote).await?;
@@ -1086,6 +1096,12 @@ impl Traces {
 			self.say(run.failure.as_ref().map(|failure| &failure.message));
 			self.results.extend(run.result.as_ref().map(of_result));
 		}
+		// Without a name it can be theirs.
+		if let Some(Resumed { by, note, .. }) = &doc.resumed
+			&& by.as_ref().is_none_or(|by| own.did(by))
+		{
+			self.say(note.as_ref());
+		}
 	}
 
 	/// The entries come in their order.
@@ -1111,9 +1127,9 @@ impl Traces {
 		}
 	}
 
-	/// The reason to decline can stand in nothing but the ask that came of it, at the same moment.
+	/// The reason to decline can stand in nothing but the decision that came of it, at the same moment.
 	fn is_first(&self, ask: &Ask) -> bool {
-		self.acted.contains(&ask.created_at)
+		matches!(ask.body, AskBody::Decision { .. }) && self.acted.contains(&ask.created_at)
 	}
 
 	fn forget(&self, text: &mut Option<String>) {

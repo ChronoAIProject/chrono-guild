@@ -580,6 +580,9 @@ pub struct RunDoc {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Resumed {
 	pub by_person: bool,
+	/// Whoever said the note. An older version does not store it.
+	#[serde(default)]
+	pub by: Option<Actor>,
 	pub note: Option<String>,
 }
 

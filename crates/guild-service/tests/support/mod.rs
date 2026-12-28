@@ -740,7 +740,7 @@ impl Guild {
 	}
 
 	/// The data keys, unwrapped without the service.
-	async fn data_keys(&self) -> Outcome<HashMap<String, [u8; 32]>> {
+	pub async fn data_keys(&self) -> Outcome<HashMap<String, [u8; 32]>> {
 		let data = self.data().await?;
 		let mut found = data.collection::<Document>("data_keys").find(doc! {}).await?;
 		let mut keys = HashMap::new();
@@ -897,7 +897,7 @@ impl Guild {
 }
 
 /// Opens a stored document as the pages describe it, without the service's own code.
-fn opened(keys: &HashMap<String, [u8; 32]>, kind: &str, row: &Document) -> Outcome<Value> {
+pub fn opened(keys: &HashMap<String, [u8; 32]>, kind: &str, row: &Document) -> Outcome<Value> {
 	let Ok(sealed) = row.get_binary_generic("s") else { return Ok(serde_json::from_str(row.get_str("b")?)?) };
 	let (id, mut bound) = (row.get_str("k")?, vec![]);
 	for part in ["body v1", id, kind, row.get_str("_id")?] {

@@ -26,7 +26,7 @@ This draft is not out yet. The final version, `1.0.0`, gets its contents. It add
 - **Which comment an inbox entry is about, and which agents a comment names**
 - **That an agent calls by itself.** An older version does not let it in, and shows it as `disconnected`. It is the same agent again after the update. If the older version changed it, it has only `work_perform` then, and `keys` starts anew
 
-It does without three more, which are when the list of erasures was last written, when the last outage but one ended, and when something last came with the key of an agent. If `GUILD_NYXID_ISSUER` or `GUILD_NYXID_AUDIENCE` has several values, [leave one in each](docs/deployment.md#the-name-of-nyxid-in-its-tokens) before you go back, because an older version takes them for one long name.
+It does without four more, which are when the list of erasures was last written, when the last outage but one ended, when something last came with the key of an agent, and who ended a pause before it began. If `GUILD_NYXID_ISSUER` or `GUILD_NYXID_AUDIENCE` has several values, [leave one in each](docs/deployment.md#the-name-of-nyxid-in-its-tokens) before you go back, because an older version takes them for one long name.
 
 **What you must change**
 
@@ -108,7 +108,8 @@ It does without three more, which are when the list of erasures was last written
 - **Timed work starts in time beside a very long queue.** An offer that nobody takes comes again every 5 minutes. Thousands of them in one workspace now go [up to 100 at a time](docs/operations.md#several-replicas), so work with `not_before` in another workspace does not wait for each of them
 - **Large work trees stay fast.** To create a part, to report spend and to let the next part begin, Guild read every work item of the tree with its result. Now it reads only what it needs. In a tree with 456 of the largest results, creating a part took 0.7 seconds on a laptop, and now it takes 0.01
 - **`continue` always gives one more full allowance** when a [limit on spend](spec/coordination.md#limits) stopped the work, even if the work had gone far past the limit. For a limit on a period, this lasts one period
-- **An erasure with `erase_text` takes two texts more.** These are what the person wrote in the template of a trigger, in the work that it created, and why they or their agents declined work, in the question that came of it. This holds for [erasures](spec/security.md#erase-a-person) that start from this version on
+- **An erasure with `erase_text` takes three texts more.** These are what the person wrote in the template of a trigger, in the work that it created, why they or their agents declined work, in the question that came of it, and their note to a run that had not paused yet. If an older version stored such a note, nothing says whose it is, so every erasure of this kind takes it. This holds for [erasures](spec/security.md#erase-a-person) that start from this version on
+- **The history says who let work go on.** `resumeWorkItem` can come before the run [has paused](spec/workers.md#wait). When it then pauses, the history and the event name whoever called, and not the agent that paused
 - **The mock prints the signing secret before its first push.** Before, that push mostly came first, and a receiver could not check it yet
 - **`guild-conformance` runs at most 16 checks at a time.** So a Guild on a slow machine refuses none of them with `503`. It takes as long as before
 

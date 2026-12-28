@@ -474,3 +474,31 @@ async fn many_that_wait_in_vain_each_get_one_decision() -> Outcome {
 	assert_eq!((asks.len(), asked.len()), (MANY, MANY));
 	waiting.guild.clean().await
 }
+
+/// The blocker fails, and somebody starts it again before all have heard. When it completes, fewer wait for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn those_who_missed_the_first_end_hear_of_the_second_once() -> Outcome {
+	const FIRST_PART: usize = 100;
+	let waiting = Waiting::new(1, FIRST_PART + 10, 0).await?;
+	let Waiting { office, items, blockers, .. } = &waiting;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let held = waiting.hold(0).await?;
+	waiting.line.hold(NEXT_PART);
+	let failure = Failure { code: "broken".into(), message: "No".into() };
+	office.worker(0).fail_run(&held, &Fail { failure, retryable: false, usage: None }, &random()).await?;
+	assert_eq!(waiting.last().await?, [Hold::Blocked]);
+	person.start_work_item(id, &blockers[0].id, &random()).await?;
+	let no_longer = async |item: &WorkItem| person.remove_blocker(id, &item.id, &blockers[0].id).await;
+	few_at_a_time(items[..20].iter().map(no_longer)).await?;
+	let held = waiting.hold(0).await?;
+	waiting.complete(&held).await?;
+	waiting.line.hold(Stall::Nothing);
+	waiting.all_heard().await?;
+	let heard = waiting.heard().await?;
+	for item in &items[FIRST_PART..] {
+		let heard = &heard[&item.id];
+		assert!(matches!(heard[..], [Heard::Left(0, _), Heard::Offered]), "{}: {heard:?}", item.id);
+	}
+	check_records(&waiting.guild).await?;
+	waiting.guild.clean().await
+}

@@ -25,6 +25,7 @@ use guild_client::{
 		event::*,
 		ids::*,
 		inbox::*,
+		lifecycle::Cause,
 		operation::{EventQuery, StreamQuery},
 		org::*,
 		runtime::*,
@@ -929,9 +930,100 @@ async fn no_repeated_word_stays_if_an_erasure_stops_halfway() -> Outcome {
 	let (id, alice, bob) = (&office.workspace.id, &office.person, person(&guild, "bob"));
 	alice.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
 	let item = declined_twice(&guild, &office, &bob).await?;
+	ask_much_after_the_first(&guild, id, &item).await?;
+	take_over(&office, &bob).await?;
+	let [entry] = &with_her_reason(&guild, "history").await?[..] else { return Err("not one entry has it".into()) };
+	stops_after(&mut guild, &office, "history", entry).await?;
+	guild.clean().await
+}
+
+/// Work comes back because her agent declines it, and Guild repeats her reason in a later question. There it stands under
+/// the name of somebody else.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_repeated_word_stays_if_an_erasure_stops_between_two_questions() -> Outcome {
+	stops_within("asks").await
+}
+
+/// The same with two entries of the history.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_repeated_word_stays_if_an_erasure_stops_within_the_history() -> Outcome {
+	stops_within("history").await
+}
+
+async fn stops_within(kind: &str) -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let (id, bob) = (&office.workspace.id, person(&guild, "bob"));
+	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
+	let (his, _) = agent_of(&office, &bob).await?;
+	appoint(&office, &his).await?;
+	if kind == "asks" {
+		asked_twice(&guild, &office, &bob).await?
+	} else {
+		sent_twice(&office, &bob, his).await?
+	}
+	let two = async || Ok(Some(with_her_reason(&guild, kind).await?).filter(|places| places.len() == 2));
+	let first = &until("Guild repeats her reason", 30, two).await?[0];
+	take_over(&office, &bob).await?;
+	stops_after(&mut guild, &office, kind, first).await?;
+	guild.clean().await
+}
+
+/// A person is asked because it came back too often. When they let it go on, the coordinator is asked, too.
+async fn asked_twice(guild: &Guild, office: &Office, bob: &Client) -> Outcome {
+	let id = &office.workspace.id;
+	let limits = Limits { max_returns: Some(1), ..Default::default() };
+	let item = bob.create_work_item(id, &CreateWorkItem { limits, ..office.task(0) }, &random()).await?;
+	let no = Decline { reason: said(THEIRS, "no") };
+	let stopped = office.worker(0).decline_work_item(id, &item.id, &no, &random()).await?;
+	let Some(WaitFor::Decision { ask_id }) = stopped.waiting_for else { return Err("nobody was asked".into()) };
+	ask_much_after_the_first(guild, id, &item.id).await?;
+	let answer = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
+	bob.answer_ask(id, &ask_id, &AnswerAsk { answer, usage: None }, &random()).await?;
+	Ok(())
+}
+
+/// The department of the work is closed when she declines it, so it goes to the coordinator, who is asked when its time
+/// has come. Before that, the department is back and the coordinator goes.
+async fn sent_twice(office: &Office, bob: &Client, leader: AgentId) -> Outcome {
+	let id = &office.workspace.id;
+	let team = json!({ "name": "Site", "leader": Party::Agent(leader), "routing": "leader" });
+	let team = bob.create_department(id, &serde_json::from_value(team)?, &random()).await?;
+	let later = Timestamp(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1));
+	let task = CreateWorkItem { department_id: Some(team.id.clone()), not_before: Some(later), ..office.task(0) };
+	let item = bob.create_work_item(id, &task, &random()).await?;
+	let becomes = |state| UpdateDepartment { state: Some(state), ..Default::default() };
+	let team = bob.update_department(id, &team.id, team.revision, &becomes(Lifecycle::Archived), &random()).await?;
+	let no = Decline { reason: said(THEIRS, "no") };
+	let mut revision = office.worker(0).decline_work_item(id, &item.id, &no, &random()).await?.revision;
+	for n in 0..40 {
+		let goal = UpdateWorkItem { goal: Some(format!("{n} {}", "字".repeat(19_900))), ..Default::default() };
+		revision = bob.update_work_item(id, &item.id, revision, &goal, &random()).await?.revision;
+	}
+	bob.update_department(id, &team.id, team.revision, &becomes(Lifecycle::Active), &random()).await?;
+	let nobody = UpdateWorkspace { coordinator: Some(None), ..Default::default() };
+	bob.update_workspace(id, bob.get_workspace(id).await?.revision, &nobody, &random()).await?;
+	Ok(())
+}
+
+/// The keys of the records in which her agent's reason to decline stands, in their order.
+async fn with_her_reason(guild: &Guild, kind: &str) -> Outcome<Vec<String>> {
+	let (data, keys) = (guild.data().await?, guild.data_keys().await?);
+	let mut found = data.collection::<Document>(kind).find(doc! {}).sort(doc! { "_id": 1 }).await?;
+	let mut with = vec![];
+	while found.advance().await? {
+		let row = found.deserialize_current()?;
+		if opened(&keys, kind, &row)?.to_string().contains(&said(THEIRS, "no")) {
+			with.push(row.get_str("_id")?.to_owned());
+		}
+	}
+	Ok(with)
+}
+
+/// More questions than an erasure reads at a time, right behind the first one. They have no text of hers.
+async fn ask_much_after_the_first(guild: &Guild, id: &WorkspaceId, item: &WorkItemId) -> Outcome {
 	let asks = guild.all("asks").await?;
 	let first = asks[0]["ask"]["id"].as_str().ok_or("no id")?;
-	// These have no text of hers.
 	let others = (0..60).map(|n| {
 		let (mut ask, other) = (asks[0].clone(), format!("{}zzzzzzzzzzzz{:0>4}", &first[..14], n));
 		(ask["ask"]["id"], ask["ask"]["state"]) = (other.as_str().into(), "canceled".into());
@@ -939,30 +1031,97 @@ async fn no_repeated_word_stays_if_an_erasure_stops_halfway() -> Outcome {
 		ask["ask"]["body"] = serde_json::to_value(long).unwrap();
 		doc! { "_id": format!("{id}/{other}"), "i": { "item": item.as_str() }, "b": ask.to_string() }
 	});
-	let stored = guild.data().await?.collection::<Document>("asks");
-	stored.insert_many(others).await?;
-	take_over(&office, &bob).await?;
+	guild.data().await?.collection::<Document>("asks").insert_many(others).await?;
+	Ok(())
+}
 
+/// The replica that erases Alice dies as soon as it has changed this record. Another one goes on, and nothing of hers
+/// is left.
+async fn stops_after(guild: &mut Guild, office: &Office, kind: &str, record: &str) -> Outcome {
 	guild.replicas[0].kill().await;
 	let line = Line::to(mongodb_port()).await?;
 	guild.settings = vec![("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port))];
 	guild.add().await?;
-	line.slow(Duration::from_millis(10));
-	let root = person(&guild, "root");
-	let wanted = CreateErasure { erase_text: true, ..erase(&office, "alice") };
+	line.slow(Duration::from_millis(20));
+	let table = guild.data().await?.collection::<Document>(kind);
+	let stored = async || table.find_one(doc! { "_id": record }).await;
+	let before = stored().await?.ok_or("no such record")?;
+	let root = person(guild, "root");
+	let wanted = CreateErasure { erase_text: true, ..erase(office, "alice") };
 	let begun = root.create_erasure(&wanted, &random()).await?.id;
-	let entries = async || {
-		let history = guild.all("history").await?;
-		Outcome::Ok(history.iter().filter(|doc| doc["entry"]["note"] == json!(said(THEIRS, "no"))).count())
+	// The next step comes a few hundredths of a second later.
+	let changed = async {
+		while stored().await?.as_ref() == Some(&before) {
+			tokio::time::sleep(Duration::from_millis(1)).await;
+		}
+		Outcome::Ok(())
 	};
-	assert_eq!(entries().await?, 1);
-	until("her words are gone from the history", 60, async || Ok((entries().await? == 0).then_some(()))).await?;
+	tokio::time::timeout(Duration::from_secs(60), changed).await.map_err(|_| "it does not change the record")??;
 	guild.replicas[1].kill().await;
 	guild.settings.clear();
 	guild.add().await?;
 	guild.age_erasure(&begun).await?;
 	done(&root, &begun).await?;
-	assert_eq!(holding(&guild, THEIRS).await?, Vec::<String>::new());
+	assert_eq!(holding(guild, THEIRS).await?, Vec::<String>::new());
+	Ok(())
+}
+
+/// Alice ends the next pause of work that still runs. Her note is on the run, and only a pause brings it into the
+/// history.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_to_a_run_belongs_to_whoever_said_it() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let (id, alice, bob) = (&office.workspace.id, &office.person, person(&guild, "bob"));
+	let her = alice.get_me().await?.memberships[0].member_id.clone();
+	alice.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
+	let (agent, his) = agent_of(&office, &bob).await?;
+	let task = CreateWorkItem { assignee: Some(Assignee::Agent(agent)), ..office.task(0) };
+	let run_with = async |who: &Client, whose: &str, old: bool, pauses: bool| -> Outcome<WorkItemId> {
+		let item = bob.create_work_item(id, &task, &random()).await?.id;
+		let held = Held::from(&his.claim_work_item(id, &item, &claim(None), &random()).await?);
+		let note = said(whose, &format!("go on {old} {pauses}"));
+		let go_on = Resume { run_id: Some(held.run_id.clone()), note };
+		who.resume_work_item(id, &item, &go_on, &random()).await?;
+		if old {
+			// An older version does not store who said it.
+			let forget = |doc: &mut Value| drop(doc["resumed"].as_object_mut().unwrap().remove("by"));
+			guild.edit("runs", &format!("{id}/{}", held.run_id), forget).await?;
+		}
+		if pauses {
+			let until = WaitFor::Authorization { reason: "A sign-in".into(), url: None };
+			his.pause_run(&held, &Pause { until, continuation: None, usage: None }, &random()).await?;
+		} else {
+			let result = Submission { summary: "Done".into(), output: None };
+			let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
+			his.submit_run(&held, &submit, &random()).await?;
+		}
+		Ok(item)
+	};
+	let paused = run_with(alice, THEIRS, false, true).await?;
+	for (old, pauses) in [(true, true), (false, false), (true, false)] {
+		run_with(alice, THEIRS, old, pauses).await?;
+	}
+	run_with(&bob, OTHERS, false, true).await?;
+	run_with(&bob, OTHERS, false, false).await?;
+
+	let history = bob.list_work_item_history(id, &paused, &PageQuery::default()).await?.items;
+	let resumed = |entry: &&HistoryEntry| matches!(entry.change, HistoryChange::Moved { cause: Cause::Resume, .. });
+	let resumed = history.iter().find(resumed).ok_or("it did not go on")?;
+	assert_eq!((&resumed.actor, &resumed.note), (&Actor::Member(her), &Some(said(THEIRS, "go on false true"))));
+	take_over(&office, &bob).await?;
+	assert_eq!(holding(&guild, THEIRS).await?, ["history", "runs"]);
+	let his = async || {
+		let all = guild.snapshot(["history", "runs"]).await?;
+		Outcome::Ok(all.iter().flatten().filter(|doc| doc.to_string().contains(OTHERS)).count())
+	};
+	assert_eq!(his().await?, 3);
+	let root = person(&guild, "root");
+	let wanted = CreateErasure { erase_text: true, ..erase(&office, "alice") };
+	let begun = root.create_erasure(&wanted, &random()).await?.id;
+	guild.age_erasure(&begun).await?;
+	done(&root, &begun).await?;
+	assert_eq!((holding(&guild, THEIRS).await?, his().await?), (vec![], 3));
 	guild.clean().await
 }
 
