@@ -2408,6 +2408,51 @@ async fn a_run_that_goes_on_after_a_crash_reports_what_nobody_read() -> Outcome 
 	setup.clean().await
 }
 
+/// Guild is silent, so what the program says waits in the runner, and a line of the log comes right behind the last
+/// request. The runner stores the run for that line and dies. The sum of the session and the use of the run must then be
+/// on the disk together, because the same run goes on from there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_leaves_the_sum_of_the_session_and_the_use_of_the_run_together() -> Outcome {
+	// The runner keeps 256 things in its queue. When each request took two, the last one had to wait for a place, and the
+	// line came between its two parts.
+	const REQUESTS: usize = 129;
+	let mut setup = Setup::new().await?;
+	let names = ["no_sum_at_first", "go", "complained"];
+	let [no_sum, go, complained] = names.map(|name| setup.folder.join(name));
+	fs::write(&no_sum, "")?;
+	let mut first = vec![json!(["use"]), json!(["say", "Begun"]), json!(["wait_for_file", go]), json!(["say", "More"])];
+	first.extend(vec![json!(["use"]); REQUESTS]);
+	// The requests have to be in the queue before the line.
+	first.extend([json!(["sleep", 1]), json!(["complain", "Careful"]), json!(["write", complained, "x"])]);
+	first.push(json!(["sleep", 600]));
+	let item = setup.give(1, json!({ "first": first, "again": [["use"], ["last", "Better"]] })).await?;
+	setup.begins(&item.id).await?;
+	let run = setup.kept()?;
+	assert_eq!((&run["used"]["input_tokens"], &run["logged"]), (&json!(100), &json!(1)));
+	setup.line.hold(Stall::Everything);
+	fs::write(&go, "")?;
+	until("the line is there", 20, async || Ok(complained.exists().then_some(()))).await?;
+	seconds(1).await;
+	// The runner reads on, and Guild is silent again before the line. So the runner stores nothing after it.
+	setup.line.hold(Stall::Nothing);
+	let begun = tokio::time::Instant::now();
+	while setup.kept()?["used"]["input_tokens"] == 100 {
+		assert!(begun.elapsed() < Duration::from_secs(20), "the runner does not read on");
+		tokio::time::sleep(Duration::from_millis(1)).await;
+	}
+	setup.line.hold(Stall::Everything);
+	until("the run is stored for the line", 20, async || Ok((setup.kept()?["logged"] == 3).then_some(()))).await?;
+	setup.runner.take().unwrap().kill().await?;
+	let run = setup.kept()?;
+	setup.line.hold(Stall::Nothing);
+	setup.run()?;
+	setup.reach(&item.id, Status::Completed, 40).await?;
+	// The first request, those that waited, one after the crash and the end of the turn.
+	assert_eq!(setup.used(&item.id).await?, [100 * (REQUESTS as u64 + 3)], "the disk had {run}");
+	assert_eq!(run["session_used"], run["used"]);
+	setup.clean().await
+}
+
 /// No heartbeat falls between the last use and the failure, and a failure brings no continuation.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_after_a_failure_counts_from_all_that_was_reported() -> Outcome {

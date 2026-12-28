@@ -186,6 +186,9 @@ def follow(steps):
 			# Claude Code says it only at the end of a turn.
 			if CODEX:
 				use(1)
+		elif what == "complain":
+			# Beside what it says as an agent.
+			print(rest[0], file=sys.stderr, flush=True)
 		elif what == "use_nothing":
 			# As when a limit of the account stops the first request. Codex then says the old sum in the new turn.
 			use(0)
