@@ -71,7 +71,7 @@ pub struct Machine {
 struct Continuation {
 	program: String,
 	session: String,
-	/// Older runners do not write it, and pass over it.
+	/// Older runners do not write it, and pass over it. The one on the disk can be newer, and counts only with this.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	session_used: Option<Usage>,
 }
@@ -135,7 +135,7 @@ pub async fn work(
 	let expected = run.briefing.as_ref().map_or_else(Vec::new, |briefing| briefing.work_item.expected_values.clone());
 	let desk = Desk::new(&machine.folder, run.agent.clone(), id.clone(), Some(item_id.clone()), task, expected);
 	let lease = Lease::keep(machine, &run, desk.clone(), agent.shown_model(), claimed, ended.clone());
-	lease.say(|said| said.usage = run.used);
+	lease.say(|said| (said.usage, said.continuation) = (run.used, continuation(agent, &run)));
 	let path = machine.folder.work(&item_id, agent.repository.as_deref());
 	let worktree = Worktree::new(path, agent.repository.as_deref(), item_id.as_str());
 	let begin = async {
@@ -215,8 +215,11 @@ impl Working<'_> {
 		if self.run.session.is_none()
 			&& let Some(earlier) = earlier.filter(|earlier| earlier.program == same_program)
 		{
+			// If an older runner had the session in between, the sum on the disk is too old, and Guild has none.
+			let kept = self.machine.folder.sum(&self.run.work_item, &self.run.agent, &earlier.session);
+			let known = |kept: &Usage| earlier.session_used.is_some_and(|told| told.input_tokens <= kept.input_tokens);
+			self.run.session_used = kept.filter(known);
 			self.run.session = Some(earlier.session);
-			self.run.session_used = earlier.session_used;
 		}
 		if again && self.run.session.is_some() {
 			self.desk.recall();
@@ -241,56 +244,22 @@ impl Working<'_> {
 			End::Stopping | End::Halted if self.kept || self.keep_decided().await? => {}
 			End::Stopping | End::Halted => {
 				let who = if matches!(end, End::Halted) { "workspace" } else { "machine" };
+				let reason = format!("The {who} was stopped");
+				let release =
+					Release { reason, counts: false, continuation: self.continuation(), usage: Some(self.run.used) };
 				self.save_files().await;
-				self.release(who).await?;
+				self.machine.results.keep(&self.run, Call::Release(release)).await?;
 			}
 			End::Broken(why) => {
 				self.save_files().await;
 				self.line(LogKind::Error, &why, None);
-				if self.saved().await {
-					let failure = failure("program_failed", &why);
-					let fail = Fail { failure, retryable: true, usage: Some(self.run.used) };
-					self.machine.results.keep(&self.run, Call::Fail(fail)).await?;
-				} else {
-					self.release("machine").await?;
-				}
+				let failure = failure("program_failed", &why);
+				let fail = Fail { failure, retryable: true, usage: Some(self.run.used) };
+				self.machine.results.keep(&self.run, Call::Fail(fail)).await?;
 			}
 		}
 		self.send_lines().await;
 		Ok(self.machine.folder.done_run(&run)?)
-	}
-
-	async fn release(&self, who: &str) -> Result<(), Failure> {
-		let (reason, continuation) = (format!("The {who} was stopped"), self.continuation());
-		let release = Release { reason, counts: false, continuation, usage: Some(self.run.used) };
-		self.machine.results.keep(&self.run, Call::Release(release)).await?;
-		Ok(())
-	}
-
-	/// A failure and a hand-off tell Guild what the run used, and bring no continuation. So the sum of the session goes
-	/// before them, or a later run would count from an older one. False if this process must end before Guild has it.
-	async fn saved(&self) -> bool {
-		// Only Codex names a sum.
-		let Some(continuation) = self.continuation().filter(|_| self.run.session_used.is_some()) else { return true };
-		let usage = self.run.used;
-		self.lease.say(|said| (said.usage, said.continuation) = (usage, Some(continuation)));
-		let save = async {
-			while !self.lease.save().await {
-				tokio::time::sleep(Duration::from_secs(2)).await;
-			}
-		};
-		let mut stopping = self.machine.stopping.clone();
-		let stopped = async {
-			stop(&mut stopping).await;
-			tokio::time::sleep(Duration::from_secs(5)).await;
-		};
-		tokio::select! {
-			biased;
-			() = save => true,
-			() = stopped => false,
-			// The lease is over by then, and Guild takes no more of this run.
-			() = tokio::time::sleep(Duration::from_secs(self.machine.settings.lease_seconds.into())) => true,
-		}
 	}
 
 	/// All that a program needs to begin, and more than one needs that has its session.
@@ -403,6 +372,7 @@ impl Working<'_> {
 				}
 				Some(Said::Session(session)) => {
 					self.run.session = Some(session);
+					self.keep_sum();
 					self.machine.folder.put_run(&self.run)?;
 					let continuation = self.continuation();
 					self.lease.say(|said| said.continuation = continuation);
@@ -413,6 +383,7 @@ impl Working<'_> {
 				}
 				Some(Said::SessionUsed(used)) => {
 					self.run.session_used = Some(used);
+					self.keep_sum();
 				}
 				Some(Said::Used(used)) => {
 					self.count(used);
@@ -420,7 +391,6 @@ impl Working<'_> {
 					if let Err(error) = self.machine.folder.put_run(&self.run) {
 						tracing::warn!(%error, "what the run used could not be stored");
 					}
-					// Both at once, because the next run counts from the sum in the continuation.
 					let (usage, continuation) = (self.run.used, self.continuation());
 					self.lease.say(|said| (said.usage, said.continuation) = (usage, continuation));
 				}
@@ -465,7 +435,10 @@ impl Working<'_> {
 			while let Some(said) = said.recv().await {
 				match said {
 					Said::Session(session) => self.run.session = Some(session),
-					Said::SessionUsed(used) => self.run.session_used = Some(used),
+					Said::SessionUsed(used) => {
+						self.run.session_used = Some(used);
+						self.keep_sum();
+					}
 					Said::Used(used) => self.count(used),
 					Said::Line { kind, text, tool } => self.line(kind, &text, tool),
 					Said::Took(took) => self.took = took,
@@ -492,10 +465,6 @@ impl Working<'_> {
 				return Ok(false);
 			}
 		};
-		// Without this the run is released, and that brings the sum.
-		if matches!(decision, Decision::Fail { .. }) && !self.saved().await {
-			return Ok(false);
-		}
 		let Outcome::Kept(_, call) = self.outcome(decision, branch)? else { return Ok(false) };
 		self.machine.results.keep(&self.run, call).await?;
 		Ok(true)
@@ -591,9 +560,6 @@ impl Working<'_> {
 			}
 		};
 		self.send_lines().await;
-		if matches!(decision, Decision::Fail { .. } | Decision::HandOff { .. }) {
-			self.saved().await;
-		}
 		let (what, sent) = match self.outcome(decision, branch)? {
 			Outcome::Kept(what, call) => (what, self.call(call).await?),
 			Outcome::Direct(what, call) => (what, self.directly(&call).await),
@@ -693,10 +659,15 @@ impl Working<'_> {
 	}
 
 	fn continuation(&self) -> Option<String> {
-		let program = format!("{:?}", self.agent.program).to_lowercase();
-		let session = self.run.session.clone()?;
-		let continuation = Continuation { program, session, session_used: self.run.session_used };
-		serde_json::to_string(&continuation).ok()
+		continuation(self.agent, &self.run)
+	}
+
+	/// For the next run. A failure and a hand-off bring Guild no continuation, and a run can also end without a word.
+	fn keep_sum(&self) {
+		let Run { work_item, agent, session: Some(session), session_used: Some(used), .. } = &self.run else { return };
+		if let Err(error) = self.machine.folder.put_sum(work_item, agent, session, *used) {
+			tracing::warn!(%error, "what the session used could not be stored");
+		}
 	}
 
 	fn line(&mut self, kind: LogKind, text: &str, tool: Option<String>) {
@@ -788,6 +759,12 @@ fn is_for(message: &Guidance, agent: &AgentId, own: &WorkItemId) -> bool {
 		(Some(Party::Member(_)), _) => false,
 		(None, None) => message.work_item_id == *own,
 	}
+}
+
+fn continuation(agent: &Agent, run: &Run) -> Option<String> {
+	let program = format!("{:?}", agent.program).to_lowercase();
+	let continuation = Continuation { program, session: run.session.clone()?, session_used: run.session_used };
+	serde_json::to_string(&continuation).ok()
 }
 
 fn failure(code: &str, message: &str) -> guild_client::contract::work::Failure {
