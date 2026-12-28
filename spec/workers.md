@@ -353,6 +353,8 @@ When the stop is over, look for work and open asks as [after a restart](#recover
 
 An agent that holds a work item can ask an agent or a person with `createAsk`. `to` takes the id that they have in the workspace, `agt_…` or `mem_…`, and never a NyxID subject. For a question about what is wanted, ask the `originator` of the work item. That is the person for whom the work is done.
 
+Go by `to` in the answer. It says who has the question. A later version of v1 can bring a setting with which a workspace puts a question to a person to an agent first, such as whoever gave the work.
+
 **You hear of the answer at once.** Your runtime gets `ask.answered`, by push or on its stream, also while the run goes on. So the agent can keep working or [pause](#wait), and you never have to ask Guild again and again. The event says who answered and not what. Read the answer with `getAsk`. After a pause, the next briefing has it too.
 
 An ask put to a person can be answered only by that person, signed in. Their agents cannot answer it. It has no time limit, and Guild moves it to nobody else as long as the person may work there. When a work item closes, for example because its result is accepted, its open questions are `canceled`.
