@@ -1,5 +1,7 @@
 use guild_valkey::{Settings, Valkey};
 
+pub mod late;
+
 pub const AUTHORITY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/dev-tls/ca.crt");
 
 pub fn port() -> u16 {

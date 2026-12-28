@@ -21,7 +21,7 @@
 //! token that does not count from a NyxID that does not answer.
 
 use std::{
-	collections::{BTreeSet, HashMap},
+	collections::{BTreeSet, HashMap, VecDeque},
 	net::IpAddr,
 	sync::{
 		Arc, Mutex,
@@ -55,6 +55,7 @@ pub(crate) mod room;
 const QUESTION: Duration = Duration::from_secs(5);
 const ANSWER_LIVES: Duration = Duration::from_secs(30);
 const KNOWN_KEYS: usize = 10_000;
+const SEEN: usize = 8;
 
 pub struct Settings {
 	/// Guild's own service in NyxID, with the audience that is set there for the assertion.
@@ -77,10 +78,10 @@ pub struct NyxId {
 	/// It knows where NyxID is, and every name that NyxID has in its tokens. It keeps NyxID's public keys and
 	/// nothing else.
 	pub library: nyxid_client::NyxId,
-	answers: Option<Answers>,
+	answers: Option<Arc<Answers>>,
 	pub memberships: Memberships,
-	/// The public keys were asked for after this clear.
-	everything: Mutex<Option<Everything>>,
+	/// The public keys were asked for after the newest of these clears.
+	cleared: Mutex<VecDeque<Everything>>,
 	/// One question at a time about one token.
 	asking: Mutex<HashMap<String, Question>>,
 	/// Whose each agent key is, by its hash. This never changes, and it does not say that the key still counts.
@@ -120,6 +121,16 @@ impl Look {
 	fn is_fresh(&self) -> bool {
 		self.ended.elapsed() < LOOK
 	}
+}
+
+/// Whether this was not among the last few. Requests that run side by side can bring an older one after a newer one.
+fn is_new<T: Clone + PartialEq>(seen: &mut VecDeque<T>, this: &T) -> bool {
+	if seen.contains(this) {
+		return false;
+	}
+	seen.truncate(SEEN - 1);
+	seen.push_front(this.clone());
+	true
 }
 
 /// The two kinds of question. NyxID is needed for both.
@@ -204,13 +215,13 @@ fn not_counted(why: Refusal) -> Fault {
 
 impl NyxId {
 	pub fn new(library: nyxid_client::NyxId, settings: Settings, valkey: Option<Valkey>) -> Self {
-		let shared = valkey.clone().map(Answers::new);
+		let answers = valkey.map(|valkey| Arc::new(Answers::new(valkey)));
 		Self {
-			memberships: Memberships::new(library.clone(), settings.client.clone(), shared),
+			memberships: Memberships::new(library.clone(), settings.client.clone(), answers.clone()),
 			settings,
 			library,
-			answers: valkey.map(Answers::new),
-			everything: Mutex::default(),
+			answers,
+			cleared: Mutex::default(),
 			asking: Mutex::default(),
 			agent_keys: Mutex::default(),
 			refusals: Refusals::default(),
@@ -349,10 +360,7 @@ impl NyxId {
 
 	/// The public keys are in the memory of each replica, so each one drops them after a clear of everything.
 	fn follow(&self, everything: Option<&Everything>) {
-		let Some(everything) = everything else { return };
-		let mut last = self.everything.lock().expect("no holder panics");
-		if last.as_ref() != Some(everything) {
-			*last = Some(everything.clone());
+		if everything.is_some_and(|all| is_new(&mut self.cleared.lock().expect("no holder panics"), all)) {
 			self.forget();
 		}
 	}
@@ -812,6 +820,14 @@ mod tests {
 			operator_role: None,
 		};
 		NyxId::new(library, settings, None)
+	}
+
+	#[test]
+	fn an_older_clear_that_comes_late_is_nothing_new() {
+		let mut seen = VecDeque::new();
+		assert_eq!([1, 2, 1, 2, 3, 2].map(|clear| is_new(&mut seen, &clear)), [true, true, false, false, true, false]);
+		assert_eq!((4..100).filter(|clear| is_new(&mut seen, clear)).count(), 96);
+		assert_eq!(seen.len(), SEEN);
 	}
 
 	/// The library says that such a question was not sent. That is an outage, and a question that found no room is none.

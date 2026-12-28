@@ -7,6 +7,7 @@ use std::{
 };
 
 use redis::Script;
+use tokio::sync::Mutex;
 
 use crate::{Down, LIMIT, Valkey, digest};
 
@@ -51,6 +52,8 @@ pub struct Answers {
 	valkey: Valkey,
 	/// The epoch of the connection in which this replica last started a new generation for everything.
 	trusted: AtomicU64,
+	/// Whoever holds it starts that generation. Each new one makes every replica forget what it knows of NyxID.
+	renews: Mutex<()>,
 }
 
 /// The generation of everything. Read it before any question to NyxID.
@@ -78,18 +81,26 @@ impl Place {
 impl Answers {
 	pub fn new(valkey: Valkey) -> Self {
 		let trusted = AtomicU64::new(valkey.epoch());
-		Self { valkey, trusted }
+		Self { valkey, trusted, renews: Mutex::default() }
 	}
 
 	/// After an outage, Valkey may hold what a clear had removed. So nothing from before counts.
 	pub async fn everything(&self) -> Result<Everything, Down> {
-		let epoch = self.valkey.epoch();
-		if self.trusted.load(Ordering::Relaxed) != epoch {
-			self.clear_everything().await?;
-			self.trusted.store(epoch, Ordering::Relaxed);
+		if !self.is_trusted() {
+			// One for all who come at this moment. Nobody waits for it longer than for an answer.
+			let _alone = tokio::time::timeout(LIMIT, self.renews.lock()).await.map_err(|_| Down)?;
+			let epoch = self.valkey.epoch();
+			if !self.is_trusted() {
+				self.clear_everything().await?;
+				self.trusted.store(epoch, Ordering::Relaxed);
+			}
 		}
 		let (generation, ..) = self.read(&self.all(), None).await?;
 		Ok(Everything(generation))
+	}
+
+	fn is_trusted(&self) -> bool {
+		self.trusted.load(Ordering::Relaxed) == self.valkey.epoch()
 	}
 
 	/// The place of a token's answer, and the answer if there is one that counts.

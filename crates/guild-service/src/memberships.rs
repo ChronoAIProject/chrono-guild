@@ -170,7 +170,7 @@ struct Known {
 
 pub struct Memberships {
 	asker: Arc<Asker>,
-	answers: Option<Answers>,
+	answers: Option<Arc<Answers>>,
 	carried: Mutex<HashMap<Check, Known>>,
 	/// Who can still sign in, and when NyxID was asked for it.
 	people: Mutex<HashMap<String, (bool, Instant)>>,
@@ -178,11 +178,11 @@ pub struct Memberships {
 }
 
 impl Memberships {
-	pub fn new(nyxid: NyxId, client: Client, answers: Option<Answers>) -> Self {
+	pub fn new(nyxid: NyxId, client: Client, answers: Option<Arc<Answers>>) -> Self {
 		Self::of(Way::NyxId(nyxid, client), Source::Unread, answers)
 	}
 
-	fn of(way: Way, source: Source, answers: Option<Answers>) -> Self {
+	fn of(way: Way, source: Source, answers: Option<Arc<Answers>>) -> Self {
 		let asker = Asker { way, waiting: Mutex::default(), silent: Mutex::default() };
 		let source = AtomicU8::new(source as u8);
 		Self { asker: Arc::new(asker), answers, carried: Mutex::default(), people: Mutex::default(), source }

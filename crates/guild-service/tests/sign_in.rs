@@ -639,7 +639,7 @@ async fn whoever_is_over_their_limit_asks_nyxid_nothing() -> Outcome {
 	let limited = made["rate_limited"] + read["rate_limited"];
 	let had_room = 120 - limited;
 	assert!(guild.room(0, 20, started).await?.contains(&(1 + had_room)), "{made:?} {read:?}");
-	assert_eq!(nyxid.questions() - asked, had_room, "one for each request that had room");
+	assert_eq!(nyxid.questions() - asked, had_room, "one for each request that had room: {made:?} {read:?}");
 
 	// The same without anything that Guild remembers, and for her agent key too.
 	assert!(nyxid.tell(&guild.url, "user.sessions_revoked", json!({ "user_id": "alice" })).await?.is_success());
