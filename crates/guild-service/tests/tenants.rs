@@ -367,6 +367,7 @@ async fn a_filter_finds_nothing_of_another_workspace() -> Outcome {
 					"agent_id" => &["agent_id"],
 					"department_id" => &["department_id"],
 					"project_id" => &["project_id"],
+					"from_comment_id" => &["comment_id"],
 					"external_id" => &["department_external_id"],
 					other => return Err(format!("{}: say what `{other}` names", operation.id).into()),
 				};
