@@ -331,6 +331,11 @@ impl Setup {
 		Ok(self.runs(item).await?.iter().map(|run| run.usage.input_tokens).collect())
 	}
 
+	/// Where the runner keeps what the session of the agent with Codex has used.
+	fn sum_of(&self, item: &WorkItemId) -> PathBuf {
+		self.folder.join(format!("state/sums/{item}.{}.json", self.office.agents[1].id))
+	}
+
 	/// The log of the last run.
 	async fn said(&self, item: &WorkItemId) -> Outcome<Vec<String>> {
 		let Some(run) = self.runs(item).await?.pop() else { return Ok(vec![]) };
@@ -2265,47 +2270,42 @@ async fn a_turn_that_used_nothing_counts_nothing_without_a_sum_at_first() -> Out
 	setup.clean().await
 }
 
-/// The run on the disk, or the continuation in Guild, is from a runner that did not keep the sum. The first turn after
-/// that uses nothing, and Codex says the old sum in it.
+/// An older runner that did not keep the sum wrote the run on the disk, or had the run before, also after a newer one.
+/// The first turn after that uses nothing, and Codex says the old sum in it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_from_an_older_runner_counts_nothing_twice() -> Outcome {
 	let mut setup = Setup::new().await?;
-	let names = ["no_sum_at_first", "unknown_sum", "hold_programs", "program_is_held", "go"];
-	let [no_sum, unknown, hold, held, go] = names.map(|name| setup.folder.join(name));
+	let names = ["no_sum_at_first", "unknown_sum", "go"];
+	let [no_sum, unknown, go] = names.map(|name| setup.folder.join(name));
 	fs::write(&no_sum, "")?;
 	let goal = json!({
 		"first": [["use"], ["say", "First"], ["sleep", 600]],
 		"again": [["use_nothing"], ["say", "Again"], ["wait_for_file", "../../../go"], ["last", "Went on"]],
 	});
-	let forget = |kept: &mut Value| {
-		let sum = kept.as_object_mut().unwrap().remove("session_used");
-		assert_eq!(sum.unwrap()["input_tokens"], 100);
-	};
-	for (later_run, used) in [(false, vec![200]), (true, vec![100, 100])] {
+	for (what, used) in [("run", vec![200]), ("no sum", vec![100, 100]), ("sum of a run before", vec![100, 100])] {
 		let item = setup.give(1, goal.clone()).await?;
 		let says = async |setup: &Setup, text: &str| {
 			until(text, 40, async || Ok(setup.said(&item.id).await?.contains(&text.into()).then_some(()))).await
 		};
 		says(&setup, "First").await?;
-		if later_run {
-			setup.stop().await?;
-			fs::write(&hold, "")?;
-			setup.run()?;
-			until("the next program has started", 40, async || Ok(held.exists().then_some(()))).await?;
-		}
-		setup.runner.take().unwrap().kill().await?;
-		let mut run = setup.kept()?;
-		if later_run {
-			assert!(run["session"].is_null());
-			let mut continuation = serde_json::from_str(run["briefing"]["continuation"].as_str().unwrap())?;
-			forget(&mut continuation);
-			run["briefing"]["continuation"] = continuation.to_string().into();
-			fs::remove_file(&hold)?;
-			fs::remove_file(&held)?;
+		let file = setup.sum_of(&item.id);
+		if what == "run" {
+			setup.runner.take().unwrap().kill().await?;
+			let mut run = setup.kept()?;
+			let sum = run.as_object_mut().unwrap().remove("session_used");
+			assert_eq!(sum.unwrap()["input_tokens"], 100);
+			fs::write(setup.kept_in()?, run.to_string())?;
 		} else {
-			forget(&mut run);
+			setup.stop().await?;
+			let mut sum: Value = serde_json::from_slice(&fs::read(&file)?)?;
+			assert_eq!(sum["used"]["input_tokens"], 100);
+			fs::remove_file(&file)?;
+			if what == "sum of a run before" {
+				sum["run"] = "run_01k6z0000000000000000000aa".into();
+				sum["used"]["input_tokens"] = 50.into();
+				fs::write(&file, sum.to_string())?;
+			}
 		}
-		fs::write(setup.kept_in()?, run.to_string())?;
 		fs::write(&unknown, "")?;
 		setup.run()?;
 		says(&setup, "Again").await?;
@@ -2315,9 +2315,34 @@ async fn a_session_from_an_older_runner_counts_nothing_twice() -> Outcome {
 		fs::write(&go, "")?;
 		setup.run()?;
 		setup.reach(&item.id, Status::Completed, 40).await?;
-		assert_eq!(setup.used(&item.id).await?, used);
+		assert_eq!(setup.used(&item.id).await?, used, "{what}");
+		until("the sum goes with the work", 20, async || Ok((!file.exists()).then_some(()))).await?;
 		fs::remove_file(&go)?;
 	}
+	setup.clean().await
+}
+
+/// The disk takes the run and its result, and not the sum. So the sum that is still there is too old.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sum_that_could_not_be_stored_does_not_count() -> Outcome {
+	let mut setup = Setup::new().await?;
+	setup.again(|settings| settings.replace("lease_seconds = 30", "lease_seconds = 600")).await?;
+	let [no_sum, unknown, go] = ["no_sum_at_first", "unknown_sum", "go"].map(|name| setup.folder.join(name));
+	fs::write(&no_sum, "")?;
+	let goal = json!({
+		"first": [["use"], ["say", "Begun"], ["wait_for_file", go], ["use"], ["die"]],
+		"again": [["use_nothing"], ["last", "Better"]],
+	});
+	let item = setup.give(1, goal).await?;
+	setup.begins(&item.id).await?;
+	// The new text of the file cannot be written.
+	let new = setup.sum_of(&item.id).with_extension("new");
+	fs::create_dir(&new)?;
+	fs::write(&unknown, "")?;
+	fs::write(&go, "")?;
+	setup.reach(&item.id, Status::Completed, 60).await?;
+	assert_eq!(setup.used(&item.id).await?, [200, 100]);
+	assert!(setup.log()?.contains("what the session used could not be stored"));
 	setup.clean().await
 }
 

@@ -29,7 +29,7 @@ use crate::{
 	results::{Answered, Results},
 	secrets,
 	settings::{Agent, Failure, Settings},
-	state::{Folder, Run},
+	state::{Folder, Run, Sum},
 	tools::{Decision, Desk, Task, Tools},
 	worktree::{Branch, Locks, Worktree},
 };
@@ -71,9 +71,6 @@ pub struct Machine {
 struct Continuation {
 	program: String,
 	session: String,
-	/// Older runners do not write it, and pass over it. The one on the disk can be newer, and counts only with this.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	session_used: Option<Usage>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -135,7 +132,7 @@ pub async fn work(
 	let expected = run.briefing.as_ref().map_or_else(Vec::new, |briefing| briefing.work_item.expected_values.clone());
 	let desk = Desk::new(&machine.folder, run.agent.clone(), id.clone(), Some(item_id.clone()), task, expected);
 	let lease = Lease::keep(machine, &run, desk.clone(), agent.shown_model(), claimed, ended.clone());
-	lease.say(|said| (said.usage, said.continuation) = (run.used, continuation(agent, &run)));
+	lease.say(|said| said.usage = run.used);
 	let path = machine.folder.work(&item_id, agent.repository.as_deref());
 	let worktree = Worktree::new(path, agent.repository.as_deref(), item_id.as_str());
 	let begin = async {
@@ -215,10 +212,7 @@ impl Working<'_> {
 		if self.run.session.is_none()
 			&& let Some(earlier) = earlier.filter(|earlier| earlier.program == same_program)
 		{
-			// If an older runner had the session in between, the sum on the disk is too old, and Guild has none.
-			let kept = self.machine.folder.sum(&self.run.work_item, &self.run.agent, &earlier.session);
-			let known = |kept: &Usage| earlier.session_used.is_some_and(|told| told.input_tokens <= kept.input_tokens);
-			self.run.session_used = kept.filter(known);
+			self.run.session_used = self.sum_of(&earlier.session);
 			self.run.session = Some(earlier.session);
 		}
 		if again && self.run.session.is_some() {
@@ -372,8 +366,8 @@ impl Working<'_> {
 				}
 				Some(Said::Session(session)) => {
 					self.run.session = Some(session);
-					self.keep_sum();
 					self.machine.folder.put_run(&self.run)?;
+					self.keep_sum();
 					let continuation = self.continuation();
 					self.lease.say(|said| said.continuation = continuation);
 					// If this machine dies, the next run can go on with the session.
@@ -381,18 +375,16 @@ impl Working<'_> {
 					self.settled = true;
 					self.messages_taken().await;
 				}
-				Some(Said::SessionUsed(used)) => {
-					self.run.session_used = Some(used);
-					self.keep_sum();
-				}
+				Some(Said::SessionUsed(used)) => self.run.session_used = Some(used),
 				Some(Said::Used(used)) => {
 					self.count(used);
 					// If this process dies, the next one counts from here.
 					if let Err(error) = self.machine.folder.put_run(&self.run) {
 						tracing::warn!(%error, "what the run used could not be stored");
 					}
-					let (usage, continuation) = (self.run.used, self.continuation());
-					self.lease.say(|said| (said.usage, said.continuation) = (usage, continuation));
+					self.keep_sum();
+					let usage = self.run.used;
+					self.lease.say(|said| said.usage = usage);
 				}
 				Some(Said::Line { kind, text, tool }) => {
 					if kind == LogKind::Message && !text.trim().is_empty() {
@@ -435,11 +427,11 @@ impl Working<'_> {
 			while let Some(said) = said.recv().await {
 				match said {
 					Said::Session(session) => self.run.session = Some(session),
-					Said::SessionUsed(used) => {
-						self.run.session_used = Some(used);
+					Said::SessionUsed(used) => self.run.session_used = Some(used),
+					Said::Used(used) => {
+						self.count(used);
 						self.keep_sum();
 					}
-					Said::Used(used) => self.count(used),
 					Said::Line { kind, text, tool } => self.line(kind, &text, tool),
 					Said::Took(took) => self.took = took,
 					Said::Turn(Ok(last)) if self.took >= self.sent => self.decided = self.decision(&last),
@@ -659,15 +651,29 @@ impl Working<'_> {
 	}
 
 	fn continuation(&self) -> Option<String> {
-		continuation(self.agent, &self.run)
+		let program = format!("{:?}", self.agent.program).to_lowercase();
+		let continuation = Continuation { program, session: self.run.session.clone()? };
+		serde_json::to_string(&continuation).ok()
 	}
 
-	/// For the next run. A failure and a hand-off bring Guild no continuation, and a run can also end without a word.
+	/// For the next run in this session.
 	fn keep_sum(&self) {
-		let Run { work_item, agent, session: Some(session), session_used: Some(used), .. } = &self.run else { return };
-		if let Err(error) = self.machine.folder.put_sum(work_item, agent, session, *used) {
+		let Run { session: Some(session), session_used: Some(used), held, .. } = &self.run else { return };
+		let sum = Sum { session: session.clone(), used: *used, run: held.run_id.clone(), run_used: self.run.used };
+		if let Err(error) = self.machine.folder.put_sum(&self.run.work_item, &self.run.agent, &sum) {
 			tracing::warn!(%error, "what the session used could not be stored");
 		}
+	}
+
+	/// What the session had used at the end of the agent's last run. None if the disk does not know all that this run
+	/// told Guild, because an older runner had it or the disk was full.
+	fn sum_of(&self, session: &str) -> Option<Usage> {
+		let own = Party::Agent(self.run.agent.clone());
+		let last = self.run.briefing.as_ref()?.earlier_runs.iter().rfind(|run| run.holder == own)?;
+		let sum = self.machine.folder.sum(&self.run.work_item, &self.run.agent)?;
+		let (told, knows) = (&last.usage, &sum.run_used);
+		let all = told.input_tokens <= knows.input_tokens && told.output_tokens <= knows.output_tokens;
+		(all && sum.run == last.id && sum.session == session).then_some(sum.used)
 	}
 
 	fn line(&mut self, kind: LogKind, text: &str, tool: Option<String>) {
@@ -759,12 +765,6 @@ fn is_for(message: &Guidance, agent: &AgentId, own: &WorkItemId) -> bool {
 		(Some(Party::Member(_)), _) => false,
 		(None, None) => message.work_item_id == *own,
 	}
-}
-
-fn continuation(agent: &Agent, run: &Run) -> Option<String> {
-	let program = format!("{:?}", agent.program).to_lowercase();
-	let continuation = Continuation { program, session: run.session.clone()?, session_used: run.session_used };
-	serde_json::to_string(&continuation).ok()
 }
 
 fn failure(code: &str, message: &str) -> guild_client::contract::work::Failure {

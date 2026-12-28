@@ -38,12 +38,15 @@ pub struct Run {
 	pub used: Usage,
 }
 
-/// The last sum that a program named for a session. Guild can have an older one, because the end of a run does not
-/// always bring it there.
-#[derive(Serialize, Deserialize)]
-struct Sum {
-	session: String,
-	used: Usage,
+/// The last sum that a program named for a session. It is here and not in Guild, because the session is here too, and a
+/// run can end without a last word to Guild.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sum {
+	pub session: String,
+	pub used: Usage,
+	/// The last run in the session, and its own part by then.
+	pub run: RunId,
+	pub run_used: Usage,
 }
 
 /// A program that the last runner was about to start holds its lock too, until it runs.
@@ -203,14 +206,17 @@ impl Folder {
 		self.all("runs")
 	}
 
-	pub fn put_sum(&self, item: &WorkItemId, agent: &AgentId, session: &str, used: Usage) -> io::Result<()> {
-		put(&self.0.join("sums").join(format!("{item}.{agent}.json")), &Sum { session: session.into(), used })
+	pub fn put_sum(&self, item: &WorkItemId, agent: &AgentId, sum: &Sum) -> io::Result<()> {
+		put(&self.sum_file(item, agent), sum)
 	}
 
-	/// None if it is not known for this session.
-	pub fn sum(&self, item: &WorkItemId, agent: &AgentId, session: &str) -> Option<Usage> {
-		let text = fs::read(self.0.join("sums").join(format!("{item}.{agent}.json"))).ok()?;
-		serde_json::from_slice(&text).ok().filter(|sum: &Sum| sum.session == session).map(|sum| sum.used)
+	/// None also if it cannot be read, because the program can say it.
+	pub fn sum(&self, item: &WorkItemId, agent: &AgentId) -> Option<Sum> {
+		serde_json::from_slice(&fs::read(self.sum_file(item, agent)).ok()?).ok()
+	}
+
+	fn sum_file(&self, item: &WorkItemId, agent: &AgentId) -> PathBuf {
+		self.0.join("sums").join(format!("{item}.{agent}.json"))
 	}
 
 	/// Of every agent that worked on it.
@@ -369,18 +375,20 @@ mod tests {
 	}
 
 	#[test]
-	fn a_sum_is_for_one_session_and_goes_with_the_work() {
+	fn a_sum_goes_with_the_work() {
 		let path = std::env::temp_dir().join(format!("guild-runner-sums-{}", crate::guild::random()));
 		let (folder, _lock) = Folder::open(&path).unwrap();
 		let item = |last: char| WorkItemId::try_from(format!("wrk_01k6z0000000000000000000a{last}")).unwrap();
 		let agent = AgentId::try_from("agt_01k6z0000000000000000000aa".to_owned()).unwrap();
 		let used = Usage { input_tokens: 100, output_tokens: 10, spend_micros: 0 };
-		folder.put_sum(&item('a'), &agent, "one", used).unwrap();
-		folder.put_sum(&item('b'), &agent, "two", used).unwrap();
-		let sum = |last, session: &str| folder.sum(&item(last), &agent, session);
-		assert_eq!([sum('a', "one"), sum('a', "two"), sum('b', "two")], [Some(used), None, Some(used)]);
+		let run: RunId = "run_01k6z0000000000000000000aa".to_owned().try_into().unwrap();
+		let sum = |session: &str| Sum { session: session.into(), used, run: run.clone(), run_used: used };
+		folder.put_sum(&item('a'), &agent, &sum("one")).unwrap();
+		folder.put_sum(&item('b'), &agent, &sum("two")).unwrap();
+		let kept = |last| folder.sum(&item(last), &agent);
+		assert_eq!([kept('a'), kept('b')], [Some(sum("one")), Some(sum("two"))]);
 		folder.drop_sums(&item('a')).unwrap();
-		assert_eq!([sum('a', "one"), sum('b', "two")], [None, Some(used)]);
+		assert_eq!([kept('a'), kept('b')], [None, Some(sum("two"))]);
 		fs::remove_dir_all(path).unwrap();
 	}
 
