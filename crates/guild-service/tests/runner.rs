@@ -369,6 +369,22 @@ impl Setup {
 		until("the run is gone from the disk", 10, async || Ok(self.kept_in().is_err().then_some(()))).await
 	}
 
+	/// What the agent said when it gave up in the only run.
+	async fn gave_up(&self, item: &WorkItemId) -> Outcome<String> {
+		self.reach(item, Status::Failed, 60).await?;
+		let mut runs = self.runs(item).await?;
+		assert_eq!(runs.len(), 1);
+		let failure = runs.remove(0).failure.unwrap();
+		assert_eq!(failure.code, "agent_gave_up");
+		Ok(failure.message)
+	}
+
+	async fn comments(&self, item: &WorkItemId) -> Outcome<Vec<String>> {
+		let workspace = &self.office.workspace.id;
+		let comments = self.office.person.list_comments(workspace, item, &CommentQuery::default()).await?;
+		Ok(comments.items.into_iter().map(|comment| comment.text).collect())
+	}
+
 	async fn stop(&mut self) -> Outcome {
 		let Some(mut runner) = self.runner.take() else { return Ok(()) };
 		signal(&runner, "TERM").await?;
@@ -3034,6 +3050,67 @@ async fn a_program_that_cannot_begin_says_why() -> Outcome {
 	let failure = until("the first run fails", 40, failed).await?;
 	assert_eq!((failure.code.as_str(), failure.message.as_str()), ("program_failed", "no such model"));
 	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_reason_of_a_failure_is_whole_in_the_comments() -> Outcome {
+	let setup = Setup::new().await?;
+	for agent in [0, 1] {
+		// Two comments, one comment, and a message that has just enough room.
+		for (length, comments) in [(20_100, 2), (3_600, 1), (2_000, 0)] {
+			let item = setup.give(agent, gives_up_with(length)).await?;
+			let message = setup.gave_up(&item.id).await?;
+			let said = setup.comments(&item.id).await?;
+			assert_eq!(said.len(), comments, "{length}: {message}");
+			if comments == 0 {
+				assert_eq!(message, "x".repeat(length));
+				continue;
+			}
+			assert!(message.starts_with(&"x".repeat(1_800)) && message.chars().count() <= 2_000, "{message}");
+			assert!(message.ends_with("The whole reason is in a comment on this work item."), "{message}");
+			assert_eq!(said.concat().matches('x').count(), length);
+			assert_eq!(said[0].starts_with("Part 1 of 2\n\n"), comments == 2, "{}", said[0]);
+		}
+	}
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_arrives_without_the_comment_that_guild_refuses() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	*busy.trouble() = Trouble { with: "comments", times: usize::MAX, ..Default::default() };
+	let item = setup.give(0, gives_up_with(3_600)).await?;
+	assert_eq!(setup.gave_up(&item.id).await?, "x".repeat(1_999) + "…");
+	assert!(!busy.trouble().keys.is_empty() && setup.comments(&item.id).await?.is_empty());
+	setup.clean().await
+}
+
+/// Guild has the comment, and the runner dies before it can report the failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_reason_has_one_comment_also_after_a_crash() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	*busy.trouble() = Trouble { with: "comments", times: usize::MAX, done: true, keys: vec![] };
+	let item = setup.give(0, gives_up_with(3_600)).await?;
+	until("Guild has the comment", 30, async || Ok(setup.comments(&item.id).await?.first().map(drop))).await?;
+	setup.runner.take().unwrap().kill().await?;
+	assert_eq!((setup.read(&item.id).await?.status, setup.comments(&item.id).await?.len()), (Status::Working, 1));
+	busy.trouble().times = 0;
+	setup.run()?;
+	let message = setup.gave_up(&item.id).await?;
+	assert!(message.ends_with("The whole reason is in a comment on this work item."), "{message}");
+	assert_eq!(setup.comments(&item.id).await?, ["x".repeat(3_600)]);
+	setup.clean().await
+}
+
+fn gives_up_with(length: usize) -> Value {
+	let fail = json!(["tool", "fail", { "reason": "$long", "another_try_may_help": false }]);
+	json!([["repeat", "long", length], fail])
 }
 
 /// What the program of an agent was started with.

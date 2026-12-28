@@ -26,6 +26,7 @@ use crate::{
 	place::Place,
 	program::{Program, Said, Start},
 	prompt::{Voice, with_first},
+	reason::failure,
 	results::{Answered, Results},
 	secrets,
 	settings::{Agent, Failure, Settings},
@@ -167,7 +168,8 @@ pub async fn work(
 	let (item, _alone, in_dollars) = match begun {
 		Ok(begun) => begun,
 		Err(error) => {
-			let fail = Fail { failure: failure("no_worktree", &error.to_string()), retryable: true, usage: None };
+			let failure = failure(machine, &run, "no_worktree", &error.to_string()).await;
+			let fail = Fail { failure, retryable: true, usage: None };
 			machine.results.keep(&run, Call::Fail(fail)).await?;
 			machine.folder.done_run(&run.held.run_id)?;
 			return Err(error);
@@ -243,7 +245,7 @@ impl Working<'_> {
 			End::Broken(why) => {
 				self.save_files().await;
 				self.line(LogKind::Error, &why, None);
-				let failure = failure("program_failed", &why);
+				let failure = failure(self.machine, &self.run, "program_failed", &why).await;
 				let fail = Fail { failure, retryable: true, usage: Some(self.run.used) };
 				self.machine.results.keep(&self.run, Call::Fail(fail)).await?;
 			}
@@ -445,7 +447,7 @@ impl Working<'_> {
 				return Ok(false);
 			}
 		};
-		let Outcome::Kept(_, call) = self.outcome(decision, branch)? else { return Ok(false) };
+		let Outcome::Kept(_, call) = self.outcome(decision, branch).await? else { return Ok(false) };
 		self.machine.results.keep(&self.run, call).await?;
 		Ok(true)
 	}
@@ -540,7 +542,7 @@ impl Working<'_> {
 			}
 		};
 		self.send_lines().await;
-		let (what, sent) = match self.outcome(decision, branch)? {
+		let (what, sent) = match self.outcome(decision, branch).await? {
 			Outcome::Kept(what, call) => (what, self.call(call).await?),
 			Outcome::Direct(what, call) => (what, self.directly(&call).await),
 		};
@@ -551,7 +553,7 @@ impl Working<'_> {
 		})
 	}
 
-	fn outcome(&self, decision: Decision, branch: Option<Branch>) -> Result<Outcome, Failure> {
+	async fn outcome(&self, decision: Decision, branch: Option<Branch>) -> Result<Outcome, Failure> {
 		let (usage, continuation) = (Some(self.run.used), self.continuation());
 		Ok(match decision {
 			Decision::Finish { summary, values } => {
@@ -567,7 +569,8 @@ impl Working<'_> {
 				)
 			}
 			Decision::Fail { reason, another_try_may_help } => {
-				let fail = Fail { failure: failure("agent_gave_up", &reason), retryable: another_try_may_help, usage };
+				let failure = failure(self.machine, &self.run, "agent_gave_up", &reason).await;
+				let fail = Fail { failure, retryable: another_try_may_help, usage };
 				Outcome::Kept("fail", Call::Fail(fail))
 			}
 			Decision::Wait(until) => Outcome::Direct("wait", Direct::Pause(Pause { until, continuation, usage })),
@@ -735,10 +738,6 @@ fn is_for(message: &Guidance, agent: &AgentId, own: &WorkItemId) -> bool {
 	}
 }
 
-fn failure(code: &str, message: &str) -> guild_client::contract::work::Failure {
-	guild_client::contract::work::Failure { code: code.into(), message: cut(&secrets::remove(message), 1900) }
-}
-
 /// Waits until this process must end.
 pub async fn stop(stopping: &mut watch::Receiver<bool>) {
 	let _ = stopping.wait_for(|stopping| *stopping).await;
@@ -756,7 +755,7 @@ fn plain(text: &str) -> String {
 }
 
 /// The schema counts characters.
-fn cut(text: &str, most: usize) -> String {
+pub fn cut(text: &str, most: usize) -> String {
 	match text.char_indices().nth(most - 1) {
 		Some((at, _)) if text[at..].chars().nth(1).is_some() => format!("{}…", &text[..at]),
 		_ => text.into(),

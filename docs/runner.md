@@ -390,6 +390,7 @@ If the connection names a `spend_reporter`, the runner sends no cost, and that s
 | The runner crashes | Its next start ends what is left of the old processes, and goes on with the same run if its lease is still there. The agent goes on in its session. If there is none yet, or it is gone, a new one gets the whole work again. The log of the runner says whether there was one. What the agent did in the last moments before the crash can be missing in the log of the run. An agent that goes on and had called `finish` need not do it again. Its summary and values still count, unless it decides something else |
 | The runner is stopped with `SIGTERM` | It releases its runs, which counts as no failed try. If an agent has already finished or given up, the runner keeps that on the disk instead and tells Guild now or after its next start |
 | The program ends without a word | The run fails, and Guild offers the work again |
+| The reason of a failure has more than 2,000 characters | It writes the whole reason in a comment on the work item first, or in up to five if it is longer than one comment can be. The failure keeps the beginning and says so. If Guild does not take the comment, the failure arrives with the beginning alone, and the runner's log has a warning |
 | The answer to a result was lost | The result is on disk and is sent again, also after a restart |
 
 One folder serves one runner at a time.
