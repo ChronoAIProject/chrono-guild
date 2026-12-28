@@ -88,6 +88,11 @@ fn git(folder: &Path, words: &[&str]) -> String {
 	String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+/// Where the settings say that Guild is.
+fn address(port: impl std::fmt::Display) -> String {
+	format!("url = \"http://127.0.0.1:{port}\"")
+}
+
 impl Setup {
 	async fn new() -> Outcome<Self> {
 		Self::limited(2, WorkspaceLimits::default()).await
@@ -120,7 +125,9 @@ impl Setup {
 	/// `source` says where the runner gets its tokens.
 	async fn with(guild: Guild, office: Office, source: &str) -> Outcome<Self> {
 		let line = Line::to(guild.replicas[0].url.rsplit(':').next().unwrap().parse()?).await?;
-		let folder = std::env::temp_dir().canonicalize()?.join(format!("guild-runner-{}", random()));
+		// With the port, so that a test that changes more than the address fails each time, and not once in many.
+		let name = format!("guild-runner-{}-{}", line.port, random());
+		let folder = std::env::temp_dir().canonicalize()?.join(name);
 		let repository = folder.join("repository");
 		fs::create_dir_all(&repository)?;
 		git(&repository, &["init", "--quiet", "--initial-branch", "main"]);
@@ -142,9 +149,9 @@ impl Setup {
 			)
 		};
 		let settings = format!(
-			"url = \"http://127.0.0.1:{}\"\nruntime = \"{}\"\n\
+			"{}\nruntime = \"{}\"\n\
 			folder = \"state\"\nlease_seconds = 30\n{source}\n[programs]\nclaude = \"{program}\"\ncodex = \"{program}\"\n{}",
-			line.port,
+			address(line.port),
 			office.runtime_id,
 			(0..office.agents.len()).map(agent).collect::<String>(),
 			program = program.display(),
@@ -185,6 +192,12 @@ impl Setup {
 		let path = self.folder.join("guild-runner.toml");
 		fs::write(&path, change(fs::read_to_string(&path)?))?;
 		self.run()
+	}
+
+	/// Goes on with a new process that calls Guild at this port.
+	async fn again_at(&mut self, port: &str) -> Outcome {
+		let (now, then) = (address(self.line.port), address(port));
+		self.again(|settings| settings.replace(&now, &then)).await
 	}
 
 	/// What `--check` says to other settings, and whether it is content.
@@ -735,8 +748,7 @@ async fn a_guild_that_always_begins_with_the_oldest_comment_is_read_to_its_end()
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.over.store(true, Ordering::Relaxed);
 	*busy.unknown.lock().unwrap() = Some(0);
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	let steps =
 		json!([["tool", "look", {}], ["write", "look.json", "$look"], ["tool", "finish", { "summary": "Read" }]]);
 	let done = much_talk(&setup, steps).await?;
@@ -1155,8 +1167,7 @@ async fn a_guild_that_is_older_registers_the_agents_too() -> Outcome {
 	busy.over.store(true, Ordering::Relaxed);
 	*busy.unknown.lock().unwrap() = Some(0);
 	let line = Line::to(port.parse()?).await?;
-	let (direct, port) = (setup.line.port.to_string(), line.port.to_string());
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&line.port.to_string()).await?;
 	let item = setup.give(0, json!([["last", "As before"]])).await?;
 	setup.ends_in_one_run(&item.id, "As before").await?;
 	let supports = async || -> Outcome<Vec<usize>> {
@@ -1745,8 +1756,7 @@ async fn an_agent_hears_nothing_that_its_run_began_with() -> Outcome {
 	let mut setup = Setup::new().await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.over.store(true, Ordering::Relaxed);
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	let person = &setup.office.person;
 	let id = &setup.office.workspace.id;
 	let [first, second] = [0, 1].map(|n| setup.office.agents[n].id.to_string());
@@ -1804,8 +1814,7 @@ async fn an_agent_of_an_older_guild_waits_for_all_parts() -> Outcome {
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.over.store(true, Ordering::Relaxed);
 	*busy.unknown.lock().unwrap() = Some(0);
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	let finish = json!(["tool", "finish", { "summary": "Both have ended" }]);
 	let again = json!([["write", "told.json", "$told"], ["write", "text.txt", "$text"], finish]);
 	let item = two_parts(&setup, again).await?;
@@ -1864,8 +1873,7 @@ async fn a_new_word_for_the_end_of_work_changes_nothing() -> Outcome {
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.over.store(true, Ordering::Relaxed);
 	busy.later.store(true, Ordering::Relaxed);
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	let second = setup.office.agents[1].id.to_string();
 	let part = json!([["write", "made.txt", "x"], ["tool", "finish", { "summary": "Painted" }]]);
 	let item = setup.give(
@@ -2190,8 +2198,7 @@ async fn an_agent_that_is_registered_late_goes_on_with_its_run() -> Outcome {
 	setup.begins(&item.id).await?;
 	setup.keeps_sessions().await?;
 	*busy.trouble() = Trouble { with: "w1", times: 1, ..Default::default() };
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	setup.says("this agent is not registered").await?;
 	// The other one works meanwhile.
 	let other = setup.give(0, json!([["last", "Not held up"]])).await?;
@@ -2205,8 +2212,7 @@ async fn an_agent_that_is_registered_late_goes_on_with_its_run() -> Outcome {
 async fn a_claim_without_an_answer_is_repeated_and_gives_one_run() -> Outcome {
 	let mut setup = Setup::new().await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	*busy.trouble() = Trouble { with: "claim", times: 3, done: true, keys: vec![] };
 	let item = setup.give(0, json!([["tool", "finish", { "summary": "Claimed once" }]])).await?;
 	setup.ends_in_one_run(&item.id, "Claimed once").await?;
@@ -2221,8 +2227,7 @@ async fn a_claim_without_an_answer_is_repeated_and_gives_one_run() -> Outcome {
 async fn what_an_agent_says_again_after_no_answer_is_done_once() -> Outcome {
 	let mut setup = Setup::new().await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	*busy.trouble() = Trouble { with: "comments", times: usize::MAX, done: true, keys: vec![] };
 	let comment = json!(["tool", "comment", { "text": "The door is blue" }]);
 	let goal = json!([
@@ -2323,8 +2328,7 @@ async fn give_work_creates_no_part_until_the_agent_lookup_answers() -> Outcome {
 async fn a_busy_guild_keeps_the_stream_of_a_runner() -> Outcome {
 	let mut setup = Setup::new().await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	let goal = json!({ "first": [["tool", "finish", { "summary": "Done" }]] });
 	let first = setup.give(0, goal.clone()).await?;
 	let refused = async |times| {
@@ -2354,8 +2358,7 @@ async fn a_full_guild_says_when_the_runner_opens_its_stream_again() -> Outcome {
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.over.store(true, Ordering::Relaxed);
 	busy.full.store(true, Ordering::Relaxed);
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	until("a stream is refused", 30, async || Ok(busy.streams().first().copied())).await?;
 	busy.full.store(false, Ordering::Relaxed);
 	let item = setup.give(0, json!({ "first": [["tool", "finish", { "summary": "Done" }]] })).await?;
@@ -2372,8 +2375,7 @@ async fn a_runner_whose_streams_all_end_soon_opens_the_next_one_at_once() -> Out
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.over.store(true, Ordering::Relaxed);
 	*busy.short.lock().unwrap() = Some(Duration::from_secs(1));
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	let opened = async |times| {
 		until("one stream after the other", 60, async || Ok((busy.streams().len() >= times).then_some(()))).await
 	};
@@ -2399,8 +2401,7 @@ async fn a_runner_leaves_a_replica_that_cannot_check_who_it_is() -> Outcome {
 	busy.over.store(true, Ordering::Relaxed);
 	*busy.short.lock().unwrap() = Some(Duration::from_secs(1));
 	busy.unchecked.lock().unwrap().0 = true;
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	// With a wait that grows, eight would take more than a minute.
 	until("one stream after the other", 40, async || Ok((busy.streams().len() >= 8).then_some(()))).await?;
 	busy.unchecked.lock().unwrap().1 = 3;
@@ -2422,8 +2423,7 @@ async fn a_runner_that_cannot_store_an_event_waits_longer_each_time() -> Outcome
 	let mut setup = Setup::new().await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.over.store(true, Ordering::Relaxed);
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	let opened =
 		async |times| until("it opens a stream", 60, async || Ok((busy.streams().len() >= times).then_some(()))).await;
 	opened(1).await?;
@@ -2479,8 +2479,7 @@ async fn a_runner_confirms_its_stream_unless_guild_is_too_old_to_know() -> Outco
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.over.store(true, Ordering::Relaxed);
 	*busy.unknown.lock().unwrap() = Some(0);
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	until("it tries to confirm its stream", 30, async || Ok(busy.unknown.lock().unwrap().filter(|times| *times > 0)))
 		.await?;
 	let goal = json!({ "first": [["tool", "finish", { "summary": "Done" }]] });
@@ -2508,10 +2507,9 @@ async fn a_look_for_what_waits_asks_little_and_finds_everything() -> Outcome {
 	let item = person.create_work_item(me, &task, &random()).await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.over.store(true, Ordering::Relaxed);
-	let direct = setup.line.port.to_string();
 	let path = setup.folder.join("guild-runner.toml");
 	setup.runner.take().unwrap().kill().await?;
-	fs::write(&path, fs::read_to_string(&path)?.replace(&direct, &port))?;
+	fs::write(&path, fs::read_to_string(&path)?.replace(&address(setup.line.port), &address(&port)))?;
 	let text = json!([["tool", "answer", { "text": "Yes" }]]).to_string();
 	let put = |to: Party| CreateAsk {
 		to,
@@ -2605,8 +2603,7 @@ async fn work_from_before_a_runner_listens_is_done_by_the_agent_it_is_for() -> O
 	let mut setup = Setup::new().await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.over.store(true, Ordering::Relaxed);
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	let goal = json!({ "first": [["tool", "finish", { "summary": "Done" }]] });
 	for older in [None, Some(0)] {
 		setup.runner.take().unwrap().kill().await?;
@@ -3873,8 +3870,7 @@ async fn a_guild_that_knows_no_note_gets_the_question_passed_on_without_it() -> 
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.over.store(true, Ordering::Relaxed);
 	*busy.unknown.lock().unwrap() = Some(0);
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
 	let item = setup.give(1, json!([["sleep", 600]])).await?;
 	let contact = setup.office.other_contact().await?;
@@ -4502,8 +4498,7 @@ async fn a_long_reason_of_a_failure_is_whole_in_the_comments() -> Outcome {
 async fn a_failure_arrives_without_the_comment_that_guild_refuses() -> Outcome {
 	let mut setup = Setup::new().await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	*busy.trouble() = Trouble { with: "comments", times: usize::MAX, ..Default::default() };
 	let item = setup.give(0, gives_up_with(3_600)).await?;
 	assert_eq!(setup.gave_up(&item.id).await?, "x".repeat(1_999) + "…");
@@ -4516,8 +4511,7 @@ async fn a_failure_arrives_without_the_comment_that_guild_refuses() -> Outcome {
 async fn a_long_reason_has_one_comment_also_after_a_crash() -> Outcome {
 	let mut setup = Setup::new().await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	*busy.trouble() = Trouble { with: "comments", times: usize::MAX, done: true, keys: vec![] };
 	let item = setup.give(0, gives_up_with(3_600)).await?;
 	until("Guild has the comment", 30, async || Ok(setup.comments(&item.id).await?.first().map(drop))).await?;
