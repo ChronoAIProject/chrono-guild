@@ -2301,9 +2301,13 @@ async fn a_session_from_an_older_runner_counts_nothing_twice() -> Outcome {
 			assert_eq!(sum["used"]["input_tokens"], 100);
 			fs::remove_file(&file)?;
 			if what == "sum of a run before" {
+				// The last run was that of an older runner. It used something, and Guild and the disk have the sum from before.
 				sum["run"] = "run_01k6z0000000000000000000aa".into();
-				sum["used"]["input_tokens"] = 50.into();
 				fs::write(&file, sum.to_string())?;
+				let codex = setup.folder.join(format!("state/codex/{}", setup.office.agents[1].id));
+				let counter = codex.join(format!("used-{}", sum["session"].as_str().unwrap()));
+				assert_eq!(fs::read_to_string(&counter)?, "1");
+				fs::write(&counter, "2")?;
 			}
 		}
 		fs::write(&unknown, "")?;
