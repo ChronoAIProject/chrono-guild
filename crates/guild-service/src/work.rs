@@ -22,7 +22,7 @@ use crate::{
 	bills::no_spend_from_holder,
 	boxed::boxed,
 	costs::Costly,
-	cx::{Cx, Pages, Reply, Who, Words, same_revision},
+	cx::{Cx, ENOUGH_BYTES, Pages, Reply, Who, Words, same_revision},
 	docs::*,
 	fault::{Fault, Refusal, not_found, refuse, unavailable},
 	labels::{mark_labels, sought},
@@ -150,25 +150,31 @@ impl Cx<'_> {
 		Ok(self.parent_holder(&doc.item).await?.is_some_and(|id| own.contains(&id)))
 	}
 
-	/// Those of these work items that the caller may see. It reads all of them together, so many cost no more
-	/// round trips than one.
+	/// Those of these work items that the caller may see, by the same rule. It reads them together, so many cost few
+	/// round trips, and keeps only what decides, because each can be large.
 	pub async fn visible_among(&mut self, who: &Who, ids: BTreeSet<WorkItemId>) -> Result<BTreeSet<WorkItemId>, Fault> {
 		if ids.is_empty() || reads_all(who) {
 			return Ok(ids);
 		}
-		let own = self.own_ids(who).await?;
-		let docs: BTreeMap<String, ItemDoc> = self.load(ids.iter().map(ToString::to_string)).await?;
-		// What decides about the rest. After this, no work item needs a read of its own.
-		let rest = docs.values().filter(|doc| !doc.concerns(&own));
-		let parents: BTreeSet<String> =
-			rest.filter_map(|doc| doc.item.parent_id.as_ref()).map(ToString::to_string).collect();
-		let parents: BTreeMap<String, ItemDoc> = self.load(parents).await?;
-		let runs = parents.values().filter_map(|doc| doc.item.run_id.as_ref()).map(ToString::to_string);
-		self.load::<RunDoc>(runs.collect::<Vec<_>>()).await?;
+		let (own, workspace) = (self.own_ids(who).await?, self.workspace_id());
+		let decides = |doc: ItemDoc| {
+			let speaking: Vec<DepartmentId> = doc.speaking_departments().cloned().collect();
+			(doc.item.id.clone(), doc.concerns(&own), speaking, doc.item.parent_id.clone())
+		};
+		let items = ids.iter().map(|id| within(&workspace, id));
+		let items = self.tx.glance(items, ENOUGH_BYTES, decides).await?;
+		let parents = items.iter().filter(|(_, concerned, ..)| !concerned).filter_map(|(.., parent)| parent.as_ref());
+		let parents: BTreeSet<String> = parents.map(|id| within(&workspace, id)).collect();
+		let run = |doc: ItemDoc| doc.item.run_id.as_ref().map(|id| within(&workspace, id));
+		let runs = self.tx.glance(parents, ENOUGH_BYTES, run).await?;
+		let held = |doc: RunDoc| own.contains(party_id(&doc.run.holder)).then(|| doc.run.work_item_id.clone());
+		let held = self.tx.glance(runs.into_iter().flatten(), ENOUGH_BYTES, held).await?;
+		let worked_on: BTreeSet<WorkItemId> = held.into_iter().flatten().collect();
 		let mut visible = BTreeSet::new();
-		for doc in docs.into_values() {
-			if self.seen_by(&own, &doc).await? {
-				visible.insert(doc.item.id.clone());
+		for (id, concerned, speaking, parent) in items {
+			let of_own_work = parent.is_some_and(|parent| worked_on.contains(&parent));
+			if concerned || of_own_work || self.agents_in(&speaking).await?.iter().any(|agent| own.contains(agent)) {
+				visible.insert(id);
 			}
 		}
 		Ok(visible)

@@ -114,8 +114,16 @@ impl Cx<'_> {
 	/// The agents of the departments that take part in the conversation on this. Those that it names itself are in
 	/// [`ItemDoc::parties`].
 	pub async fn agents_that_speak(&mut self, doc: &ItemDoc) -> Result<Vec<String>, Fault> {
+		self.agents_in(doc.speaking_departments()).await
+	}
+
+	/// The agents of those departments that are active.
+	pub async fn agents_in(
+		&mut self,
+		departments: impl IntoIterator<Item = &DepartmentId>,
+	) -> Result<Vec<String>, Fault> {
 		let mut agents = vec![];
-		for id in doc.speaking_departments() {
+		for id in departments {
 			let department = self.department(id).await?.department;
 			if department.state != Lifecycle::Active {
 				continue;

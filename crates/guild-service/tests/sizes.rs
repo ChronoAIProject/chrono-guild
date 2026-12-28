@@ -7,9 +7,10 @@ use std::time::Duration;
 use guild_client::{
 	Error, Held,
 	contract::{
-		ask::StopReason,
+		ask::{AskQuery, CreateAsk, StopReason},
 		common::*,
 		error::{ErrorCode, Problem},
+		ids::AskId,
 		lifecycle::Status,
 		operation::*,
 		org::*,
@@ -501,6 +502,43 @@ async fn work_with_very_much_behind_it_can_still_be_claimed() -> Outcome {
 	}
 	let again = worker.claim_work_item(id, &whole.id, &claim(None), &key).await?;
 	assert_eq!((&again.run.id, again.related.len()), (&briefing.run.id, 100), "a repeat gives the same run");
+	guild.clean().await
+}
+
+/// What an agent may see can depend on the work above it. All of that is too large for one part here.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_sees_what_is_asked_below_each_of_its_large_items() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 3, 50).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let ask = CreateAsk {
+		to: Party::Agent(office.agents[2].id.clone()),
+		text: "Which one?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
+	let below_a_large_one = async |agent: usize| -> Outcome<AskId> {
+		let (goal, input) = ("\u{5b57}".repeat(20_000), Some(of_size(65_536)));
+		let whole = CreateWorkItem { goal, input, ..office.task(agent) };
+		let whole = person.create_work_item(id, &whole, &random()).await?.id;
+		let key = random();
+		patiently(async || office.worker(agent).claim_work_item(id, &whole, &claim(None), &key).await).await?;
+		let part = CreateWorkItem { parent_id: Some(whole), assignee: None, start: false, ..office.task(agent) };
+		let part = person.create_work_item(id, &part, &random()).await?.id;
+		Ok(person.create_ask(id, &part, &ask, &random()).await?.id)
+	};
+	let mut asked = [vec![], vec![]];
+	for _ in 0..30 {
+		let (first, second) = tokio::try_join!(below_a_large_one(0), below_a_large_one(1))?;
+		asked[0].push(first);
+		asked[1].push(second);
+	}
+	for (agent, asked) in asked.into_iter().enumerate() {
+		let query = AskQuery { limit: Some(200), ..Default::default() };
+		let seen = office.worker(agent).list_asks(id, &query).await?.items;
+		assert_eq!(seen.into_iter().map(|ask| ask.id).collect::<Vec<_>>(), asked, "agent {agent}");
+	}
 	guild.clean().await
 }
 

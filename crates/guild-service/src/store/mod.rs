@@ -351,6 +351,38 @@ impl Tx {
 		Ok(())
 	}
 
+	/// What `pick` takes from each of these documents. They can be large, so it holds few of them at a time and keeps none.
+	pub async fn glance<D: Doc, T>(
+		&mut self,
+		keys: impl IntoIterator<Item = String>,
+		bytes: usize,
+		mut pick: impl FnMut(D) -> T,
+	) -> Result<Vec<T>, Fault> {
+		let (read, written) = (self.read.get(D::NAME), self.written.get(D::NAME));
+		let is_here = |key: &String| {
+			read.is_some_and(|table| table.contains_key(key)) || written.is_some_and(|table| table.contains_key(key))
+		};
+		let (here, mut rest): (BTreeSet<_>, BTreeSet<_>) = keys.into_iter().partition(is_here);
+		let mut picked = vec![];
+		for key in here {
+			picked.extend(self.get(&key).await?.map(&mut pick));
+		}
+		while !rest.is_empty() {
+			let query = Query { bytes: Some(bytes), ..Query::default().among(rest.clone()) };
+			let stored = match &mut self.backend {
+				Backend::Memory(tx) => tx.find(D::NAME, &query),
+				Backend::Mongo(tx) => tx.find(D::NAME, &query).await?,
+			};
+			let ended_early = stored.iter().map(|(_, body)| body.len()).sum::<usize>() >= bytes;
+			let next = stored.last().filter(|_| ended_early).map(|(key, _)| format!("{key}\0"));
+			rest = next.map(|next| rest.split_off(&next)).unwrap_or_default();
+			for (_, body) in stored {
+				picked.push(pick(decode(&body)?));
+			}
+		}
+		Ok(picked)
+	}
+
 	/// What is stored, not what this transaction wrote, and the time by the database's clock.
 	pub async fn get_dated<D: Doc>(&mut self, key: &str) -> Result<Option<(D, i64)>, Fault> {
 		let found = match &mut self.backend {
