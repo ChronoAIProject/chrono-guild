@@ -148,7 +148,7 @@ async fn company(person: &Client, team: Client, id: &WorkspaceId) -> Result<Comp
 	submit(start(&design_lead, &look, "Comparing two sets", 80, 90_000).await?, "Blue and white, with one typeface")
 		.await?;
 	let mut reviewed = part(&design);
-	reviewed["review"] = json!(ReviewPolicy::Leader);
+	reviewed["review"] = json!(ReviewPolicy::Leader { role: None });
 	let text = give("Write the start page", "Say in 100 words what we do", &writer, reviewed).await?;
 	submit(start(&writer, &text, "Second draft", 90, 45_000).await?, "The page has 96 words and one picture").await?;
 	let form =

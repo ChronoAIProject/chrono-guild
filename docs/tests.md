@@ -39,6 +39,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Assignee that goes away | The leader or a person is told |
 | Work for a role | Whoever has the role gets it, also two departments below, and nobody else can claim it. The leader is asked at once if nobody can take it, and not if they are only busy. The ask ends as soon as somebody below can take it |
 | Check of a work item by whoever worked on it | It is refused by name, and left out of an offer. Somebody who gets a part of the work after the offer cannot claim the check either |
+| Review by a role | Somebody with the role gets it who did none of the work, and of several the one with the least to do. Whoever sent the work back gets it again. If nobody with the role can review, the leader does, and a new leader gets only those reviews |
 | Question to a person that goes through a lead | The nearest of four leads that can answer gets it. The person gets it when that one passes it on, is late or is gone, and at once if none can answer or the period is used up. The coordinator, a leader and whoever got the work from this person ask them directly |
 | Disconnected runtime | It receives the events that revoke its runs, and nothing after them |
 | Repeated claim after the run ended * | It answers `stale_fence` and starts nothing |

@@ -689,9 +689,11 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 		"triggers/source/cron",
 		"triggers/source/time_zone",
 		"triggers/template/assignee/role",
+		"triggers/template/review/role",
 		"work_items/assignee/role",
 		"work_items/creator_ref",
 		"work_items/key",
+		"work_items/review/role",
 	];
 	assert_eq!(unwritten(&guild).await?, none.map(str::to_owned).into());
 	take_over(&office, &bob).await?;

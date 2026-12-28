@@ -312,7 +312,7 @@ async fn a_new_review_goes_to_a_person_while_the_reviewer_is_off() -> Outcome {
 		let named = || ReviewPolicy::Reviewer { reviewer: place.agent(1) };
 		let led = place.led().await?;
 		place.turn(1, how, false).await?;
-		let mut handed_in = vec![place.handed_in(ReviewPolicy::Leader, Some(&led)).await?];
+		let mut handed_in = vec![place.handed_in(ReviewPolicy::Leader { role: None }, Some(&led)).await?];
 		if !matches!(how, Off::GivesOnly) {
 			handed_in.push(place.handed_in(named(), None).await?);
 		}
@@ -456,7 +456,7 @@ async fn an_answer_that_had_begun_needs_the_same_rights() -> Outcome {
 			}
 			"reviewer" | "leader" => {
 				let named = ReviewPolicy::Reviewer { reviewer: place.agent(1) };
-				let policy = if case == "leader" { ReviewPolicy::Leader } else { named };
+				let policy = if case == "leader" { ReviewPolicy::Leader { role: None } } else { named };
 				let item = place.handed_in(policy, Some(&led)).await?;
 				(place.open_asks(&item).await?.remove(0), verdict())
 			}

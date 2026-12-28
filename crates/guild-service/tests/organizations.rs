@@ -1232,7 +1232,7 @@ impl Reviewed {
 
 	async fn start(&self, setup: &Setup, worker: &AgentId) -> Outcome<Held> {
 		let wanted = CreateWorkItem {
-			review: ReviewPolicy::Leader,
+			review: ReviewPolicy::Leader { role: None },
 			department_id: Some(self.department.clone()),
 			..task(Some(Assignee::Agent(worker.clone())))
 		};

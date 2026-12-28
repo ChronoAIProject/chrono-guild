@@ -25,13 +25,18 @@ impl Cx<'_> {
 		originator: &MemberId,
 		review: &ReviewPolicy,
 		doc: Option<&ItemDoc>,
-		in_department: bool,
+		department: Option<&DepartmentId>,
 	) -> Result<(), Fault> {
 		let reviewer = match review {
 			ReviewPolicy::None => return Ok(()),
-			ReviewPolicy::Leader if in_department => return Ok(()),
-			ReviewPolicy::Leader => {
-				return Err(Fault::field("/review/type", "needs a work item in a department"));
+			ReviewPolicy::Leader { role } => {
+				let Some(id) = department else {
+					return Err(Fault::field("/review/type", "needs a work item in a department"));
+				};
+				return match role {
+					Some(role) => self.role_is_there(id, role, "/review/role").await,
+					None => Ok(()),
+				};
 			}
 			ReviewPolicy::Unknown => return Err(Fault::field("/review/type", "is not known")),
 			ReviewPolicy::Reviewer { reviewer } => reviewer,
@@ -148,38 +153,84 @@ impl Cx<'_> {
 		Ok(self.why_not_review(doc, party).await?.is_none())
 	}
 
-	/// Why this one cannot review the result now. An agent whose runtime is away can still come back in time.
+	/// Why this one cannot review the result now.
 	async fn why_not_review(&mut self, doc: &ItemDoc, party: &Party) -> Result<Option<PassReason>, Fault> {
-		match party {
-			Party::Agent(id) => {
-				let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
-				match found.map(|doc| doc.agent).filter(|agent| agent.state != AgentState::Archived) {
-					Some(agent) if is_up(&agent) && self.owner_works(&agent).await? => {}
-					Some(_) => return Ok(Some(PassReason::AgentStopped)),
-					None => return Ok(Some(PassReason::Gone)),
-				}
-			}
-			Party::Member(id) => {
-				if !self.member(id).await?.is_some_and(|m| m.active && m.role >= Role::Member) {
-					return Ok(Some(PassReason::Gone));
-				}
-			}
+		if let Some(why) = self.why_away_now(party).await? {
+			return Ok(Some(why));
 		}
 		let whole = self.whole(doc).await?;
 		let worked = self.workers(whole).await?.contains(party_id(party));
 		Ok(worked.then_some(PassReason::NotIndependent))
 	}
 
+	/// Why this one can review nothing now. An agent whose runtime is away can still come back in time.
+	async fn why_away_now(&mut self, party: &Party) -> Result<Option<PassReason>, Fault> {
+		Ok(match party {
+			Party::Agent(id) => {
+				let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
+				match found.map(|doc| doc.agent).filter(|agent| agent.state != AgentState::Archived) {
+					Some(agent) if is_up(&agent) && self.owner_works(&agent).await? => None,
+					Some(_) => Some(PassReason::AgentStopped),
+					None => Some(PassReason::Gone),
+				}
+			}
+			Party::Member(id) => {
+				let works = self.member(id).await?.is_some_and(|m| m.active && m.role >= Role::Member);
+				(!works).then_some(PassReason::Gone)
+			}
+		})
+	}
+
+	/// Whoever has the role that the review names and can review now. Whoever sent the work back looks at it again, and
+	/// otherwise it is the one with the least to do.
+	async fn with_role(&mut self, doc: &ItemDoc) -> Result<Option<Party>, Fault> {
+		let (ReviewPolicy::Leader { role: Some(role) }, Some(department)) = (&doc.item.review, &doc.item.department_id)
+		else {
+			return Ok(None);
+		};
+		let mut able = self.who_has(department, role).await?;
+		let whole = self.whole(doc).await?;
+		let worked = self.workers(whole).await?;
+		able.retain(|party| !worked.contains(party_id(party)));
+		let sent_back = |doc: AskDoc| {
+			let verdict = matches!(doc.ask.answer, Some(Answer::Review { .. }));
+			doc.ask.answered_by.filter(|_| verdict)
+		};
+		let before = self.tx.sift(Query::default().is("item", doc.item.id.as_str()), sent_back).await?.pop();
+		let mut found: Option<(usize, Party)> = None;
+		for party in able {
+			if self.why_away_now(&party).await?.is_some() {
+				continue;
+			}
+			let mut has = self.tx.keys_of::<AskDoc>(Query::default().is("open_to", party_id(&party))).await?.len();
+			if let Party::Agent(id) = &party {
+				if !self.can_lead(doc, id).await? {
+					continue;
+				}
+				has += self.agent(id).await?.agent.active_runs as usize;
+			}
+			if before.as_ref() == Some(&party) {
+				return Ok(before);
+			}
+			if found.as_ref().is_none_or(|(least, _)| has < *least) {
+				found = Some((has, party));
+			}
+		}
+		Ok(found.map(|(_, party)| party))
+	}
+
 	/// The work item is `in_review`. Puts the result to its reviewer. For a leader who cannot, the
 	/// coordinator does it, and else the escalation contact.
 	pub async fn ask_reviewer(&mut self, doc: &mut ItemDoc, run_id: RunId) -> Result<(), Fault> {
+		let with_role = self.with_role(doc).await?;
 		let (reviewer, mut why) = match (doc.item.review.clone(), self.leader_of(&doc.item).await?) {
 			(ReviewPolicy::Reviewer { reviewer }, _) => (Some(reviewer), None),
-			(ReviewPolicy::Leader, Some(leader)) => {
+			(ReviewPolicy::Leader { .. }, _) if with_role.is_some() => (with_role, None),
+			(ReviewPolicy::Leader { .. }, Some(leader)) => {
 				let why = self.why_not_lead(doc, &leader).await?;
 				(Some(Party::Agent(leader)), why)
 			}
-			(ReviewPolicy::Leader, None) => (None, None),
+			(ReviewPolicy::Leader { .. }, None) => (None, None),
 			_ => return Err(Fault::Internal("the work item has no reviewer".into())),
 		};
 		if let (Some(first), None) = (&reviewer, why) {
@@ -187,7 +238,7 @@ impl Cx<'_> {
 		}
 		let contact = Party::Member(self.workspace().workspace.escalation_contact.clone());
 		let coordinator = self.workspace().workspace.coordinator.clone();
-		let coordinator = coordinator.filter(|_| doc.item.review == ReviewPolicy::Leader);
+		let coordinator = coordinator.filter(|_| matches!(doc.item.review, ReviewPolicy::Leader { .. }));
 		let (to, instead_of) = if let (Some(first), None) = (&reviewer, why) {
 			(first.clone(), None)
 		} else if let Some(coordinator) = coordinator
@@ -222,16 +273,28 @@ impl Cx<'_> {
 		Ok(false)
 	}
 
-	/// A person named another reviewer during the review.
-	pub async fn replace_reviewer(&mut self, doc: &mut ItemDoc) -> Result<(), Fault> {
+	/// The open ask for the review, and the run that it is about.
+	async fn open_review(&mut self, doc: &ItemDoc) -> Result<(RunId, AskDoc), Fault> {
 		let open = |ask: AskDoc| match &ask.ask.body {
 			AskBody::Review { run_id, .. } if ask.ask.state == AskState::Open => Some((run_id.clone(), ask)),
 			_ => None,
 		};
 		let open = self.tx.sift(Query::default().is("item", doc.item.id.as_str()), open).await?;
-		let Some((run_id, mut ask)) = open.into_iter().next() else {
-			return Err(Fault::Internal("a work item in review has no open ask for it".into()));
-		};
+		let none = || Fault::Internal("a work item in review has no open ask for it".into());
+		open.into_iter().next().ok_or_else(none)
+	}
+
+	/// Whether a new leader of the department gets the open review. Somebody with the role for it keeps it.
+	pub async fn leader_reviews(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
+		let ReviewPolicy::Leader { role } = &doc.item.review else { return Ok(false) };
+		let (Some(role), Some(department)) = (role, &doc.item.department_id) else { return Ok(true) };
+		let (_, ask) = self.open_review(doc).await?;
+		Ok(!self.who_has(department, role).await?.contains(&ask.ask.to))
+	}
+
+	/// A person named another reviewer during the review.
+	pub async fn replace_reviewer(&mut self, doc: &mut ItemDoc) -> Result<(), Fault> {
+		let (run_id, mut ask) = self.open_review(doc).await?;
 		self.cancel(Some(doc), &mut ask).await?;
 		self.ask_reviewer(doc, run_id).await
 	}

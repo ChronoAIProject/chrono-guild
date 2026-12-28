@@ -1027,12 +1027,21 @@ impl Cx<'_> {
 			self.did_not_do_it(assignee, wanted.checks_id.as_ref()).await?;
 			self.can_return(assignee, &wanted.expected_values, "/assignee/id").await?;
 		}
-		if let ReviewPolicy::Reviewer { reviewer } = &wanted.review
-			&& old.is_some_and(|old| old.review == wanted.review)
-		{
-			return self.may_keep(who, originator, &assignee_of(reviewer)).await;
+		let place = |old: &WorkTemplate| match &old.assignee {
+			Some(Assignee::Department { id, .. }) => Some(id.clone()),
+			_ => old.department_id.clone(),
+		};
+		if let Some(old) = old.filter(|old| old.review == wanted.review) {
+			match &wanted.review {
+				ReviewPolicy::Reviewer { reviewer } => {
+					return self.may_keep(who, originator, &assignee_of(reviewer)).await;
+				}
+				// If nobody has the role any more, the leader reviews.
+				ReviewPolicy::Leader { .. } if place(old) == wanted.department_id => return Ok(()),
+				_ => {}
+			}
 		}
-		self.check_review(who, originator, &wanted.review, None, wanted.department_id.is_some()).await
+		self.check_review(who, originator, &wanted.review, None, wanted.department_id.as_ref()).await
 	}
 
 	/// The trigger gives work to this one already. The `access` of an agent must still let both of them in, because

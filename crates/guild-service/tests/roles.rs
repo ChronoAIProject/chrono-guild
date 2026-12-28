@@ -1,4 +1,4 @@
-//! Work for a role goes to whoever has it, in the department or below it, and nobody checks what they did.
+//! Work and reviews for a role go to whoever has it, in the department or below it, and nobody checks what they did.
 
 mod support;
 
@@ -30,6 +30,15 @@ fn agent(office: &Office, n: usize) -> Party {
 
 fn for_role(department: &Department, role: &str) -> Option<Assignee> {
 	Some(Assignee::Department { id: department.id.clone(), role: Some(role.into()) })
+}
+
+fn done() -> Submit {
+	let result = Submission { summary: "Done".into(), output: None };
+	Submit { result, artifacts: vec![], model: None, usage: None, continuation: None }
+}
+
+fn by_role(role: &str) -> ReviewPolicy {
+	ReviewPolicy::Leader { role: Some(role.into()) }
 }
 
 fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
@@ -136,9 +145,7 @@ impl House {
 	}
 
 	async fn submit(&self, n: usize, briefing: &Briefing) -> Result<WorkItem, Error> {
-		let result = Submission { summary: "Done".into(), output: None };
-		let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
-		self.office.worker(n).submit_run(&Held::from(briefing), &submit, &random()).await
+		self.office.worker(n).submit_run(&Held::from(briefing), &done(), &random()).await
 	}
 
 	async fn assign(&self, caller: &Client, item: &WorkItem, assignee: Option<Assignee>) -> Result<WorkItem, Error> {
@@ -157,6 +164,28 @@ impl House {
 		let now = self.office.person.get_agent(id, agent, &Default::default()).await?.revision;
 		self.office.person.update_agent(id, agent, now, &UpdateAgent { enabled }, &random()).await?;
 		Ok(())
+	}
+
+	/// This agent did the work, and somebody with the role reviews it.
+	async fn handed_in(&self, n: usize, department: &Department, role: &str) -> Outcome<WorkItem> {
+		let item = self.create(|task| {
+			task.assignee = Some(Assignee::Agent(self.office.agents[n].id.clone()));
+			task.department_id = Some(department.id.clone());
+			task.review = by_role(role);
+		});
+		let item = item.await?;
+		let done = self.submit(n, &self.claim(n, &item).await?).await?;
+		assert_eq!(done.status, Status::InReview);
+		Ok(done)
+	}
+
+	/// This agent answers the newest ask about it.
+	async fn review(&self, n: usize, item: &WorkItem, verdict: Verdict) -> Outcome<WorkItem> {
+		let ask = self.asks(item).await?.pop().expect("somebody is asked");
+		assert_eq!((&ask.to, ask.state), (&agent(&self.office, n), AskState::Open));
+		let answer = AnswerAsk { answer: Answer::Review { verdict, feedback: "The door is red".into() }, usage: None };
+		self.office.worker(n).answer_ask(&self.office.workspace.id, &ask.id, &answer, &random()).await?;
+		self.read(item).await
 	}
 
 	/// All asks about it, the oldest first.
@@ -690,5 +719,110 @@ async fn only_members_have_roles_and_who_leaves_loses_them() -> Outcome {
 		events.into_iter().filter_map(updated).next_back(),
 		Some(vec!["members".to_owned(), "roles".to_owned()])
 	);
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_with_the_role_reviews_who_did_not_do_the_work() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let open = |n| (agent(office, n), AskState::Open);
+	let over = |n| (agent(office, n), AskState::Answered);
+
+	// Both have nothing to do, then each has one review, and then agent 4 also has work.
+	let first = house.handed_in(1, main, "tester").await?;
+	let second = house.handed_in(1, main, "Tester").await?;
+	assert_eq!((house.asked(&first).await?, house.asked(&second).await?), (vec![open(4)], vec![open(6)]));
+	let own = house.create(|task| task.assignee = Some(Assignee::Agent(office.agents[4].id.clone()))).await?;
+	let run = house.claim(4, &own).await?;
+	let third = house.handed_in(1, main, "Tester").await?;
+	assert_eq!(house.asked(&third).await?, [open(6)]);
+
+	// Whoever sent it back looks at it again, although the other one has less to do now.
+	assert_eq!(house.review(4, &first, Verdict::RequestChanges).await?.status, Status::Queued);
+	for item in [&second, &third] {
+		assert_eq!(house.review(6, item, Verdict::Approve).await?.status, Status::Completed);
+	}
+	house.submit(1, &house.claim(1, &first).await?).await?;
+	assert_eq!(house.asked(&first).await?, [over(4), open(4)]);
+	let fourth = house.handed_in(1, main, "Tester").await?;
+	assert_eq!(house.asked(&fourth).await?, [open(6)]);
+	house.review(6, &fourth, Verdict::Approve).await?;
+	assert_eq!(house.review(4, &first, Verdict::Approve).await?.status, Status::Completed);
+	house.submit(4, &run).await?;
+
+	// Nobody reviews their own work. Here agent 4 did it, and agent 6 did a part of the next one.
+	let theirs = house.handed_in(4, main, "Tester").await?;
+	assert_eq!(house.asked(&theirs).await?, [open(6)]);
+	let whole = house.create(|task| {
+		task.assignee = Some(Assignee::Agent(office.agents[4].id.clone()));
+		(task.department_id, task.review) = (Some(main.id.clone()), by_role("Tester"));
+	});
+	let whole = whole.await?;
+	let run = house.claim(4, &whole).await?;
+	let part = CreateWorkItem { parent_id: Some(whole.id.clone()), ..office.task(6) };
+	let id = &office.workspace.id;
+	let part = office.worker(4).during(&Held::from(&run)).create_work_item(id, &part, &random()).await?;
+	house.submit(6, &house.claim(6, &part).await?).await?;
+	house.submit(4, &run).await?;
+	// Then the rules for a leader hold.
+	assert_eq!(house.asked(&whole).await?, [open(0)]);
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_leader_reviews_only_while_nobody_with_the_role_can() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let open = |n| (agent(office, n), AskState::Open);
+	let over = |n| (agent(office, n), AskState::Canceled);
+
+	let tested = house.handed_in(1, main, "Tester").await?;
+	house.switch(3, false).await?;
+	let built = house.handed_in(1, main, "Builder").await?;
+	assert_eq!((house.asked(&tested).await?, house.asked(&built).await?), (vec![open(4)], vec![open(0)]));
+	// If the leader did the work, the escalation contact is asked, as without a role.
+	let own = house.handed_in(0, main, "Builder").await?;
+	let contact = [(Party::Member(office.workspace.escalation_contact.clone()), AskState::Open)];
+	assert_eq!(house.asked(&own).await?, contact);
+
+	// These agents are for Alice's work only, and this is Bob's.
+	let wanted = PutMember { display_name: "Bob".into(), role: Role::Member, new_owner: None };
+	let him = alice.put_member(id, "bob", &wanted).await?.id;
+	let bob = client(&house.guild.url, "dev-person-bob");
+	let mut task = CreateWorkItem { assignee: Some(Assignee::Member(him)), ..office.task(0) };
+	(task.department_id, task.review) = (Some(main.id.clone()), by_role("Tester"));
+	let his = bob.create_work_item(id, &task, &random()).await?;
+	let run = Held::from(&bob.claim_work_item(id, &his.id, &claim(None), &random()).await?);
+	bob.submit_run(&run, &done(), &random()).await?;
+	assert_eq!(house.asked(&his).await?, contact);
+
+	// A new leader gets what the old one had, and takes nothing from whoever has the role.
+	let leader = Some(leads(&agent(office, 1)));
+	house.change(main, UpdateDepartment { leader, ..Default::default() }).await?;
+	assert_eq!(house.asked(&tested).await?, [open(4)]);
+	let leader = Some(leads(&agent(office, 7)));
+	house.change(main, UpdateDepartment { leader, ..Default::default() }).await?;
+	assert_eq!(house.asked(&built).await?.last(), Some(&open(7)));
+
+	// A person names another role during the review.
+	house.switch(3, true).await?;
+	let named = async |item: &WorkItem, role: &str| {
+		let review = UpdateWorkItem { review: Some(by_role(role)), ..Default::default() };
+		alice.update_work_item(id, &item.id, house.read(item).await.unwrap().revision, &review, &random()).await
+	};
+	named(&tested, "builder").await?;
+	assert_eq!(house.asked(&tested).await?, [over(4), open(3)]);
+	assert_eq!(wrong(named(&tested, "Writer").await)[0].0, "/review/role");
+	assert_eq!(house.asked(&tested).await?.last(), Some(&open(3)));
+
+	let nowhere = house.create(|task| task.review = by_role("Tester")).await;
+	assert_eq!(wrong(nowhere)[0].0, "/review/type");
+	let unknown = house.create(|task| {
+		(task.department_id, task.review) = (Some(house.lowest.id.clone()), by_role("Builder"));
+	});
+	let [(pointer, detail)]: [_; 1] = wrong(unknown.await).try_into().expect("one field is wrong");
+	assert!(pointer == "/review/role" && detail.ends_with("Those are: TESTER"), "{pointer} {detail}");
 	house.guild.clean().await
 }

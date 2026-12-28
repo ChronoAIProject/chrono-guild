@@ -536,10 +536,13 @@ async fn the_leader_chooses_when_the_role_of_a_trigger_is_gone() -> Outcome {
 	};
 	let department = alice.create_department(id, &wanted, &random()).await?;
 	let to = |role: &str| Some(Assignee::Department { id: department.id.clone(), role: Some(role.into()) });
-	let with =
-		|role| CreateTrigger { template: WorkTemplate { assignee: to(role), ..template(&office) }, ..hook(&office) };
-	assert_eq!(wrong(alice.create_trigger(id, &with("Writer"), &random()).await), "/template/assignee/role");
-	let made = alice.create_trigger(id, &with("Tester"), &random()).await?;
+	let by = |role: &str| ReviewPolicy::Leader { role: Some(role.into()) };
+	let work = |role, review| WorkTemplate { assignee: to(role), review: by(review), ..template(&office) };
+	let with = |role, review| CreateTrigger { template: work(role, review), ..hook(&office) };
+	assert_eq!(wrong(alice.create_trigger(id, &with("Writer", "Tester"), &random()).await), "/template/assignee/role");
+	assert_eq!(wrong(alice.create_trigger(id, &with("Tester", "Writer"), &random()).await), "/template/review/role");
+	let made = alice.create_trigger(id, &with("Tester", "tester"), &random()).await?;
+	let revision = made.trigger.revision;
 	let (trigger, secret) = (made.trigger.id, made.signing_secret.ok_or("no secret")?.secret);
 	let fired = async |message_id: &str| -> Outcome<WorkItem> {
 		let firing = send(&guild, message(&trigger, &secret, message_id)).await?.map_err(|e| format!("{e:?}"))?;
@@ -556,6 +559,19 @@ async fn the_leader_chooses_when_the_role_of_a_trigger_is_gone() -> Outcome {
 	let query = AskQuery { work_item_id: Some(item.id), ..Default::default() };
 	let asked = alice.list_asks(id, &query).await?.items;
 	assert_eq!(asked.iter().map(|ask| &ask.to).collect::<Vec<_>>(), [&is(0)]);
+
+	// The template can still change, but not to another role that is not there.
+	let change = |template| UpdateTrigger { template: Some(template), ..Default::default() };
+	let titled = |review| change(WorkTemplate { title: "Another".into(), ..work("Tester", review) });
+	assert_eq!(
+		wrong(alice.update_trigger(id, &trigger, revision, &titled("Writer"), &random()).await),
+		"/template/review/role"
+	);
+	let nowhere = change(WorkTemplate { review: by("tester"), ..template(&office) });
+	assert_eq!(wrong(alice.update_trigger(id, &trigger, revision, &nowhere, &random()).await), "/template/review/type");
+	alice.update_trigger(id, &trigger, revision, &titled("tester"), &random()).await?;
+	let item = fired("three").await?;
+	assert_eq!((&*item.title, item.review), ("Another", by("tester")));
 	guild.clean().await
 }
 

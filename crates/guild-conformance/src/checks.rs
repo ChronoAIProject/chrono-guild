@@ -123,6 +123,7 @@ checks! {
 	a_leader_routes
 	work_for_a_role_goes_to_whoever_has_it
 	nobody_checks_what_they_did
+	whoever_has_the_role_reviews
 	a_coordinator_routes_and_reads
 	an_agent_passes_an_ask_on
 	a_lead_hears_a_question_to_a_person_first
@@ -2365,7 +2366,7 @@ async fn a_leader_routes(kit: Arc<Kit>) -> Outcome {
 	refused("a new leader of a new kind", changed, E::InvalidRequest)?;
 	let task = CreateWorkItem {
 		assignee: Some(Assignee::from(department.id.clone())),
-		review: ReviewPolicy::Leader,
+		review: ReviewPolicy::Leader { role: None },
 		..office.task()
 	};
 	let item = person.create_work_item(id, &task, &key()).await?;
@@ -2483,6 +2484,56 @@ async fn nobody_checks_what_they_did(kit: Arc<Kit>) -> Outcome {
 		may.obstacles
 	);
 	office.desk.client.as_agent(&second.id).claim_work_item(id, &made.id, &claim(), &key()).await?;
+	Ok(())
+}
+
+async fn whoever_has_the_role_reviews(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let [leader, tester] = [
+		office.desk.hire("leader", &kit.person.0).await?, //
+		office.desk.hire("tester", &kit.person.0).await?,
+	];
+	let is = |agent: &Agent| Party::Agent(agent.id.clone());
+	let role = |members| DepartmentRole { name: "Tester".into(), description: "Tries it".into(), members };
+	let wanted = CreateDepartment {
+		name: "Product".into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: Leader::Agent(leader.id.clone()),
+		members: vec![is(&tester)],
+		roles: vec![role(vec![is(&tester)])],
+		routing: Routing::Leader,
+		max_concurrent_runs: None,
+		limits: Limits::default(),
+		external_id: None,
+		extensions: Default::default(),
+	};
+	let department = person.create_department(id, &wanted, &key()).await?;
+	let by = |role: &str| ReviewPolicy::Leader { role: Some(role.into()) };
+	let task = |review| CreateWorkItem { department_id: Some(department.id.clone()), review, ..office.task() };
+	let unknown = person.create_work_item(id, &task(by("Writer")), &key()).await;
+	refused("a review by a role that nobody can have", unknown, E::InvalidRequest)?;
+	let asked = async || {
+		let (item, held) = office.start(&task(by("Tester"))).await?;
+		ensure!(item.review == by("Tester"), "the review is {:?}", item.review);
+		office.worker().submit_run(&held, &submit("Built"), &key()).await?;
+		let query = AskQuery { work_item_id: Some(item.id.clone()), state: Some(AskState::Open), ..Default::default() };
+		person.list_asks(id, &query).await?.items.pop().context("nobody was asked for the review")
+	};
+	let ask = asked().await?;
+	ensure!(ask.to == is(&tester), "somebody without the role was asked: {ask:?}");
+	let good = Answer::Review { verdict: Verdict::Approve, feedback: String::new() };
+	let tester = office.desk.client.as_agent(&tester.id);
+	tester.answer_ask(id, &ask.id, &AnswerAsk { answer: good, usage: None }, &key()).await?;
+	let item = ask.work_item_id.context("the ask names no work item")?;
+	let done = person.get_work_item(id, item.as_str()).await?;
+	ensure!(done.status == Status::Completed, "after the review it is {:?}", done.status);
+
+	let nobody = UpdateDepartment { roles: Some(vec![role(vec![])]), ..Default::default() };
+	person.update_department(id, &department.id, department.revision, &nobody, &key()).await?;
+	let ask = asked().await?;
+	ensure!(ask.to == is(&leader), "nobody has the role, and the leader was not asked: {ask:?}");
 	Ok(())
 }
 

@@ -468,7 +468,7 @@ async fn a_department_that_a_person_led_goes_on_without_a_leader() -> Outcome {
 	// The escalation contact chooses who works, and reviews.
 	let item = create(&office, |task| {
 		task.assignee = Some(Assignee::from(research.id.clone()));
-		task.review = ReviewPolicy::Leader;
+		task.review = ReviewPolicy::Leader { role: None };
 	});
 	let item = item.await?;
 	let ask = asked(&office, &item).await?;
@@ -499,14 +499,14 @@ async fn the_leader_reviews_unless_they_did_the_work() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 3, Limits::default()).await?;
 	let id = &office.workspace.id;
-	let nowhere = create(&office, |task| task.review = ReviewPolicy::Leader).await;
+	let nowhere = create(&office, |task| task.review = ReviewPolicy::Leader { role: None }).await;
 	let Err(Error::Refused(refusal)) = nowhere else { panic!("{nowhere:?}") };
 	let named = (refusal.problem.code, refusal.problem.errors[0].field.as_str());
 	assert_eq!(named, (ErrorCode::InvalidRequest, "/review/type"));
 	let research = led_by(&office, &agent(&office, 0), Routing::Open).await?;
 	let reviewed = |task: &mut CreateWorkItem| {
 		task.assignee = Some(Assignee::from(research.id.clone()));
-		task.review = ReviewPolicy::Leader;
+		task.review = ReviewPolicy::Leader { role: None };
 	};
 	let item = create(&office, reviewed).await?;
 	let done = submit(&office, 1, &take(&office, 1, &item).await?).await?;

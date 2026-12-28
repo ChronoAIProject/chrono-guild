@@ -127,7 +127,14 @@ impl Cx<'_> {
 	/// The same, and with a role that somebody there or below can have.
 	pub async fn open_to_role(&mut self, id: &DepartmentId, role: Option<&str>, field: &str) -> Result<(), Fault> {
 		self.open_department(id, field).await?;
-		let Some(role) = role else { return Ok(()) };
+		let field = field.strip_suffix("id").map_or_else(|| field.to_owned(), |at| format!("{at}role"));
+		match role {
+			Some(role) => self.role_is_there(id, role, &field).await,
+			None => Ok(()),
+		}
+	}
+
+	pub async fn role_is_there(&mut self, id: &DepartmentId, role: &str, field: &str) -> Result<(), Fault> {
 		for id in self.with_those_below(id, &mut Teams::default()).await? {
 			for DepartmentRole { name, .. } in self.department(&id).await?.department.roles {
 				if same_role(&name, role) {
@@ -135,11 +142,21 @@ impl Cx<'_> {
 				}
 			}
 		}
-		let field = field.strip_suffix("id").map_or_else(|| field.to_owned(), |at| format!("{at}role"));
-		Err(Fault::field(
-			&field,
-			"is not a role in this department or below it. Look in the directory for the role name",
-		))
+		Err(Fault::field(field, "is not a role in this department or below it. Look in the directory for the role name"))
+	}
+
+	/// Whoever has the role in the department or below it.
+	pub async fn who_has(&mut self, id: &DepartmentId, role: &str) -> Result<Vec<Party>, Fault> {
+		let mut found = vec![];
+		for id in self.with_those_below(id, &mut Teams::default()).await? {
+			let roles = self.department(&id).await?.department.roles.into_iter();
+			for party in roles.filter(|other| same_role(&other.name, role)).flat_map(|role| role.members) {
+				if !found.contains(&party) {
+					found.push(party);
+				}
+			}
+		}
+		Ok(found)
 	}
 
 	/// The department and all below it. One is below another if its leader is a member there.

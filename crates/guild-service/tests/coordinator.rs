@@ -403,7 +403,7 @@ async fn the_coordinator_reviews_for_a_leader_who_cannot() -> Outcome {
 		let item = create(&office, |task| {
 			task.department_id = Some(research.id.clone());
 			task.assignee = Some(to_agent(&office, worker));
-			task.review = ReviewPolicy::Leader;
+			task.review = ReviewPolicy::Leader { role: None };
 		})
 		.await?;
 		let held = take(&office, worker, &item).await?;
@@ -429,7 +429,7 @@ async fn the_coordinator_reviews_for_a_leader_who_cannot() -> Outcome {
 	let shared = create(&office, |task| {
 		task.department_id = Some(research.id.clone());
 		task.assignee = Some(to_agent(&office, 1));
-		task.review = ReviewPolicy::Leader;
+		task.review = ReviewPolicy::Leader { role: None };
 	})
 	.await?;
 	let held = take(&office, 1, &shared).await?;
@@ -583,10 +583,10 @@ async fn an_offline_leader_or_coordinator_is_passed_over() -> Outcome {
 	};
 	let leader = agent(&office, 1);
 	let instead_of = |away: &Party| (Some(away.clone()), Some(PassReason::Disconnected));
-	assert_eq!(reviewed(ReviewPolicy::Leader).await?.1, (leader.clone(), None, None));
+	assert_eq!(reviewed(ReviewPolicy::Leader { role: None }).await?.1, (leader.clone(), None, None));
 
 	guild.silent_for(id, &office.runtime_id, 200).await?;
-	let (first, asked_now) = reviewed(ReviewPolicy::Leader).await?;
+	let (first, asked_now) = reviewed(ReviewPolicy::Leader { role: None }).await?;
 	let (from, why) = instead_of(&leader);
 	assert_eq!(asked_now, (everyone.clone(), from.clone(), why));
 	// Whoever named this reviewer waits for it.
@@ -597,7 +597,7 @@ async fn an_offline_leader_or_coordinator_is_passed_over() -> Outcome {
 
 	// The coordinator is away too.
 	guild.silent_for(id, &chief.runtime_id, 200).await?;
-	let (second, asked_now) = reviewed(ReviewPolicy::Leader).await?;
+	let (second, asked_now) = reviewed(ReviewPolicy::Leader { role: None }).await?;
 	assert_eq!(asked_now, (contact(&office), from, why));
 	let loose = create(&office, |task| task.assignee = None).await?;
 	let ask = asked(&office, &loose).await?.ok_or("nobody is asked")?;
@@ -615,7 +615,7 @@ async fn an_offline_leader_or_coordinator_is_passed_over() -> Outcome {
 	let ask = asked(&office, &second).await?.ok_or("nobody reviews")?;
 	alice.answer_ask(id, &ask.id, &good, &random()).await?;
 	assert_eq!(read(&office, &second).await?.status, Status::Completed);
-	assert_eq!(reviewed(ReviewPolicy::Leader).await?.1, (leader, None, None));
+	assert_eq!(reviewed(ReviewPolicy::Leader { role: None }).await?.1, (leader, None, None));
 	guild.clean().await
 }
 

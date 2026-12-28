@@ -18377,12 +18377,21 @@
               "type": {
                 "type": "string",
                 "const": "leader"
+              },
+              "role": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The name of one of the `roles` of the department or of a department below it. Whoever has it and did not\nwork on the result reviews. If nobody can, the leader does. A Guild from before `1.1.0` refuses this with\n`invalid_request`.",
+                "minLength": 1,
+                "maxLength": 200
               }
             },
             "required": [
               "type"
             ],
-            "description": "The department leader reviews. If the leader did the work, the escalation contact reviews."
+            "description": "The department leader reviews, or someone with a role. If the leader did the work, the escalation contact\nreviews."
           },
           {
             "type": "object",

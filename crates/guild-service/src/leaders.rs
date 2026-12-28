@@ -288,7 +288,7 @@ impl Cx<'_> {
 			self.withdraw_route(&mut doc).await?;
 			doc.involved.extend(department.leader().map(ToString::to_string));
 			self.tx.put(&doc).await?;
-			if doc.item.status == Status::InReview && doc.item.review == ReviewPolicy::Leader {
+			if doc.item.status == Status::InReview && self.leader_reviews(&doc).await? {
 				self.replace_reviewer(&mut doc).await?;
 			}
 			self.recheck.insert(crate::store::Doc::key(&doc));

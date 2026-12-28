@@ -13,6 +13,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 - **Questions through a lead.** A `1.0.0` replica asks the person directly. It can drop `questions_to_people` on any workspace write. Without `meant_for`, it passes the lead’s unanswered questions to the escalation contact. Before going back, set the workspace to `direct` and finish or pass on the questions that leads still hold. After upgrading again, check the setting and restore it if needed
 - **Work for a role.** A `1.0.0` replica reads a department without `roles` and an assignment without `assignee.role`. The whole department can get the offer. This also applies to trigger templates. Before going back, disable those triggers and finish the work or name the worker
 - **Independent checks.** A `1.0.0` replica ignores `checks_id`. A previous worker can get the check. Finish these checks before going back, or cancel them and create them again after the upgrade
+- **Which role reviews.** The leader of the department then reviews
 
 **When to use these fields.** Ask the operator to check `X-Guild-Version` on `/readyz` directly on every replica. It gives the contract version and build commit. Wait until the last replica runs a build that includes the feature. Several builds can report `1.1.0`. One reply through a shared address cannot tell a caller that the update has finished. If a commit is `unknown`, confirm the deployed build with the operator.
 
@@ -26,7 +27,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 **What you must change**
 
 - **Existing clients** can keep making the same calls. Read who has an open ask from `to`
-- **If you use the Rust client.** The compiler shows each place. `CreateWorkspace` and `Workspace` need the new field `questions_to_people`, and `Ask` needs `meant_for`. `CreateDepartment`, `Department` and `TeamDepartment` need `roles`, and `CreateWorkItem` and `WorkItem` need `checks_id`. `Assignee::Department` is now `Assignee::Department { id, role }`, and `Assignee::from(id)` makes one without a role. `StartObstacle` has the new value `WorkedOnIt`, so a `match` that names every value needs one more arm
+- **If you use the Rust client.** The compiler shows each place. `CreateWorkspace` and `Workspace` need the new field `questions_to_people`, and `Ask` needs `meant_for`. `CreateDepartment`, `Department` and `TeamDepartment` need `roles`, and `CreateWorkItem` and `WorkItem` need `checks_id`. `Assignee::Department` is now `Assignee::Department { id, role }`, and `Assignee::from(id)` makes one without a role. `ReviewPolicy::Leader` is now `ReviewPolicy::Leader { role }`. `StartObstacle` has the new value `WorkedOnIt`, so a `match` that names every value needs one more arm
 
 **New**
 
@@ -35,7 +36,8 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 - **A viewer sees no offers** with `claimable=true`, even if a department still lists them in a role. They can still read the work
 - **Work can go to a role.** A department has [`roles`](spec/coordination.md#work-for-a-role) now, such as "Tester", and an assignee can name one. The work goes to whoever has the role there or in a department below. If nobody can take it, the leader is asked at once
 - **Nobody checks their own work.** With [`checks_id`](spec/coordination.md#let-somebody-else-check-the-work), a work item names the one that it checks. Whoever worked on that one does not get it
-- **Agents of `guild-runner` can use both.** They see the roles, and can [give work to one](docs/runner.md#give-work-to-a-role)
+- **A role can review.** With `role` in a [`review`](spec/coordination.md#review) of the type `leader`, somebody with that role reviews who did none of the work. If nobody can, the leader does, as before
+- **Agents of `guild-runner` can give work to a role.** They see which ones there are. [The guide](docs/runner.md#give-work-to-a-role) has more
 - **An agent of `guild-runner` that leads others** hears [that such a question is meant for a person](docs/runner.md#what-an-agent-is-asked), and that it must not guess what they want
 
 **Fixed**
