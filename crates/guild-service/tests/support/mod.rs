@@ -1210,6 +1210,17 @@ pub fn full<T>(outcome: Result<T, guild_client::Error>, limit: StopReason) {
 	assert!(!refusal.problem.run_ended);
 }
 
+/// Asks, reads the status and leaves the rest of the answer where it is.
+pub async fn ask_only(url: &str, token: &str, path: &str) -> Outcome<(tokio::net::TcpStream, String)> {
+	let host = url.trim_start_matches("http://");
+	let mut caller = tokio::net::TcpStream::connect(host).await?;
+	let head = format!("GET {path} HTTP/1.1\r\nhost: {host}\r\nauthorization: Bearer {token}\r\n\r\n");
+	caller.write_all(head.as_bytes()).await?;
+	let mut answer = vec![0; 12];
+	caller.read_exact(&mut answer).await?;
+	Ok((caller, String::from_utf8(answer)?.split_off("HTTP/1.1 ".len())))
+}
+
 /// Sends until a limit refuses. Returns how many had room, and which limit it was. The limits give one back each
 /// second, so on a slow machine a single request after a refusal can have room again.
 pub async fn until_refused<T>(

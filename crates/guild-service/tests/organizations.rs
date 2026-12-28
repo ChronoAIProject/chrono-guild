@@ -1862,6 +1862,36 @@ async fn a_person_with_a_crowd_of_requests_leaves_room_for_others() -> Outcome {
 	setup.clean().await
 }
 
+/// Whoever runs Guild sees how much nobody has read yet, and how often that was too much.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_nobody_reads_is_measured() -> Outcome {
+	let setup = Setup::with(1, vec![("GUILD_MAX_UNREAD_MIB", "8".into())]).await?;
+	let (ann, id) = (setup.person("ann"), &setup.workspace.id);
+	let large = json!({ "title": "Large", "goal": "字".repeat(20_000), "start": false });
+	let large: CreateWorkItem = serde_json::from_value(large)?;
+	for _ in 0..20 {
+		ann.create_work_item(id, &large, &random()).await?;
+	}
+	let measured = async |name: &str| {
+		let page = reqwest::get(&setup.guild.replicas[0].metrics).await?.text().await?;
+		let value = page.lines().find_map(|line| line.strip_prefix(name)?.trim().parse::<i64>().ok());
+		Outcome::Ok(value.unwrap_or_default())
+	};
+	// More than one person can leave here, but one answer always fits.
+	let page = format!("/v1/workspaces/{id}/work-items?limit=200");
+	let (unread, status) = ask_only(&setup.guild.replicas[0].url, &setup.nyxid.person("ann"), &page).await?;
+	assert_eq!(status, "200");
+	assert!(measured("guild_unread_bytes").await? > 1 << 20);
+	let refused = ann.get_workspace(id).await.expect_err("there is no room");
+	assert_eq!(refused.code(), Some(ErrorCode::Unavailable));
+	assert_eq!(measured(r#"guild_limited_total{limit="unread_answers"}"#).await?, 1);
+	drop(unread);
+	let nothing = async || Ok((measured("guild_unread_bytes").await? == 0).then_some(()));
+	until("nothing is unread", 10, nothing).await?;
+	ann.get_workspace(id).await?;
+	setup.clean().await
+}
+
 /// Together, many people can take every place of a replica. Whoever then finds none may try again, and it is no
 /// outage of NyxID, which was never asked.
 #[tokio::test(flavor = "multi_thread")]

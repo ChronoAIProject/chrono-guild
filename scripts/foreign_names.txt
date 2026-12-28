@@ -1,3 +1,4 @@
+all_unread_answers
 apiKeyHelper
 api_key
 api_key_id
@@ -36,6 +37,7 @@ platform_administrator
 principal_kind
 questions_to_nyxid
 readWrite
+reader_takes_nothing
 serde_json
 service_account
 service_id
@@ -49,4 +51,5 @@ token_command
 token_type
 token_type_hint
 transactionLifetimeLimitSeconds
+unread_answers
 waiting_approval

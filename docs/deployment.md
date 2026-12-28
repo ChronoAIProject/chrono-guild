@@ -163,6 +163,14 @@ Open streams have a limit too, because each one takes memory of its replica. One
 
 If `guild_open_streams` comes near this number, run one more replica. A higher number needs [more memory](#resources).
 
+An answer stays in the memory of its replica until its reader has taken it, so what nobody has read yet has a limit too. One person can leave an eighth of the number below on each replica, together with their agent keys. A service account in `GUILD_NYXID_SERVICE_ACCOUNTS` can leave half of it, and each of its agent keys an eighth. When there is no room for another large answer, the next request of the same caller gets `503` with `Retry-After` before Guild does its work, and all others go on. One answer alone always fits. An event stream stays open and waits until there is room. Heartbeats, and what the readers of streams acknowledge, always go on.
+
+| Limit | Name | Default |
+| --- | --- | --- |
+| Answers of everyone on one replica that nobody has read yet, in MiB | `GUILD_MAX_UNREAD_MIB` | 64 |
+
+A connection ends when its reader takes nothing for 5 minutes while something waits for it. A slow reader that keeps reading gets everything, and a stream on which nothing happens stays open. No setting changes this time. If a proxy stands in front of Guild, it is the reader.
+
 The next limits are on what people keep and use. A refusal is `409 limit_reached` and names the limit.
 
 | Limit | Name | Default |
@@ -223,7 +231,7 @@ A start can take 30 seconds when Valkey does not answer, so give the start that 
 | Memory | 256 MiB | 512 MiB |
 | Processor | 0.1 core | 1 core |
 
-A replica that serves many runtimes uses up to about 250 MiB, and each open stream adds about 40 KB. So the 5,000 streams that a replica takes by default fit into 512 MiB. Add 40 MiB to the limit for each further 1,000 in `GUILD_MAX_STREAMS`. At 100 writes a second a replica used a third of a core. All of this was measured on a laptop. Large workspaces and long lists of events were not part of it, so watch the first weeks.
+A replica that serves many runtimes uses up to about 250 MiB, and each open stream adds about 40 KB. So the 5,000 streams that a replica takes by default fit into 512 MiB. Add 40 MiB to the limit for each further 1,000 in `GUILD_MAX_STREAMS`, and as much as you add to `GUILD_MAX_UNREAD_MIB`. At 100 writes a second a replica used a third of a core. All of this was measured on a laptop. Large workspaces and long lists of events were not part of it, so watch the first weeks.
 
 ### Room in MongoDB
 

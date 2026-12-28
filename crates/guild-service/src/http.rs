@@ -2,7 +2,7 @@
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
-	net::{IpAddr, SocketAddr},
+	net::IpAddr,
 	sync::{LazyLock, atomic::Ordering},
 	time::{Duration, Instant},
 };
@@ -35,6 +35,7 @@ use crate::{
 	bills, board,
 	boxed::boxed,
 	confirmed,
+	connections::Peer,
 	cx::{Call, Cx, Reply, Who},
 	docs::*,
 	erasure, events,
@@ -49,6 +50,7 @@ use crate::{
 	store::{Doc, Key},
 	streams::{self, Opening, Place},
 	talk, teams, totals, triggers,
+	unread::Full,
 	vault::{new_id, random, sha256},
 	views, waits, work,
 };
@@ -333,7 +335,7 @@ fn new_request_id() -> String {
 /// Where the request came from. None if the settings do not say how Guild can know that.
 pub(crate) fn address(app: &App, request: &Parts) -> Option<IpAddr> {
 	match app.address_position? {
-		0 => Some(request.extensions.get::<ConnectInfo<SocketAddr>>()?.ip()),
+		0 => Some(request.extensions.get::<ConnectInfo<Peer>>()?.0.0.ip()),
 		// A caller can put any address before those that the proxies add.
 		position => {
 			let all = request.headers.get_all("x-forwarded-for").iter().rev();
@@ -371,15 +373,12 @@ async fn serve(
 	if let Err(Fault::Internal(why)) = &outcome {
 		tracing::error!(operation = operation.id, request_id, why, "a request failed");
 	}
-	let mut opened = None;
-	let outcome = outcome.map(|(reply, stream)| {
-		opened = stream;
-		reply
-	});
+	let (outcome, content) = match outcome {
+		Ok((reply, content)) => (Ok(reply), content),
+		Err(fault) => (Err(fault), Content::Nothing),
+	};
 	let mut response = respond(outcome, &request_id);
-	if let Some(stream) = opened {
-		stream.answer(&mut response);
-	}
+	content.answer(&mut response);
 	if operation.id == "getReadiness"
 		&& let Ok(value) = HeaderValue::from_str(&VERSION)
 	{
@@ -406,7 +405,7 @@ async fn run(
 	parts: Parts,
 	body: Bytes,
 	request_id: &str,
-) -> Result<(Reply, Option<Opened>), Fault> {
+) -> Result<(Reply, Content), Fault> {
 	let received = Instant::now();
 	let streams = matches!(operation.output, Output::Stream(_));
 	let for_runtime = operation.id == "streamRuntimeEvents";
@@ -414,6 +413,7 @@ async fn run(
 		// Those who find no room ask again and again. Checked here, they use up no limit that others need.
 		return Err(Fault::Full);
 	}
+	app.unread.takes(operation).map_err(Full::refuse)?;
 	let from = address(app, &parts);
 	let query = parts.uri.query().unwrap_or_default().to_owned();
 	let mut headers = parts.headers;
@@ -483,29 +483,45 @@ async fn run(
 		return Err(no_database());
 	}
 	let mut reply = reply?;
-	let opened = reply.stream.take().zip(place).map(|(opening, place)| Opened {
-		id: match &opening {
-			Opening::Runtime { stream_id, .. } => Some(stream_id.to_string()),
-			Opening::Workspace { .. } | Opening::Log { .. } => None,
+	let content = match (reply.stream.take(), place, reply.body.take()) {
+		(Some(opening), Some(place), _) => Content::Stream {
+			id: match &opening {
+				Opening::Runtime { stream_id, .. } => Some(stream_id.to_string()),
+				Opening::Workspace { .. } | Opening::Log { .. } => None,
+			},
+			body: streams::start(app.clone(), call, opening, place),
 		},
-		body: streams::start(app.clone(), call, opening, place),
-	});
-	Ok((reply, opened))
+		(_, _, Some(text)) => {
+			// A change is made already, so its answer goes out.
+			if operation.method == Method::Get {
+				app.unread.has_room(&call, text.len()).map_err(Full::refuse)?;
+			}
+			Content::Text(app.unread.keep(&call.caller, text))
+		}
+		_ => Content::Nothing,
+	};
+	Ok((reply, content))
 }
 
-struct Opened {
-	id: Option<String>,
-	body: Body,
+enum Content {
+	Nothing,
+	Text(Bytes),
+	Stream { id: Option<String>, body: Body },
 }
 
-impl Opened {
+impl Content {
 	fn answer(self, response: &mut Response) {
-		*response.body_mut() = self.body;
+		let (id, body) = match self {
+			Self::Nothing => return,
+			Self::Text(text) => return *response.body_mut() = text.into(),
+			Self::Stream { id, body } => (id, body),
+		};
+		*response.body_mut() = body;
 		let headers = response.headers_mut();
 		headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
 		// Some proxies collect an answer before they pass it on, unless this says no.
 		headers.insert(HeaderName::from_static("x-accel-buffering"), HeaderValue::from_static("no"));
-		if let Some(id) = self.id.and_then(|id| HeaderValue::from_str(&id).ok()) {
+		if let Some(id) = id.and_then(|id| HeaderValue::from_str(&id).ok()) {
 			headers.insert(HeaderName::from_static("stream-id"), id);
 		}
 	}
@@ -683,6 +699,8 @@ async fn attempt(
 ) -> Result<Reply, Fault> {
 	let held: Vec<Key> = contested.iter().filter(|_| lost_before).cloned().collect();
 	let mut cx = Cx::begin_holding(app, Some(call), &held).await?;
+	// It may have waited long for its place.
+	app.unread.may_begin(call).map_err(Full::refuse)?;
 	cx.asks = asks;
 	if let Some(replay) = replay
 		&& let Some(stored) = cx.tx.get::<ReplayDoc>(&replay.key).await?
