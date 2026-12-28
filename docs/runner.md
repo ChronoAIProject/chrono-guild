@@ -401,11 +401,11 @@ If one of them ends in another way, the part behind it waits [until somebody dec
 
 ### Give work to a role
 
-If the departments of your workspace have [roles](../spec/coordination.md#work-for-a-role), an agent need not know who does what. Its tool `directory` shows the roles, and `give_work`, `hand_off` and `route` take a `role` beside the id of a department. The work then goes to whoever has the role and is free, there or below.
+If the departments of your workspace have [roles](../spec/coordination.md#work-for-a-role), an agent need not know who does what. Its tool `directory` shows the roles. Copy the name including any spaces. A blank name is refused. With `give_work` or `hand_off`, give the `role` beside the id of the department. A coordinator can do the same with `route` when the work has no assignee. The work then goes to whoever has the role and is free, there or below.
 
 With `checks` in `give_work`, the agent names the part that the new one checks. [Nobody who worked on that part](../spec/coordination.md#let-somebody-else-check-the-work) gets the check. The tool tells the agent to name the part in `blocked_by` too.
 
-An agent that leads a department is asked when nobody can take work for a role there. It hears which role it is, and chooses somebody with `route`.
+An agent that leads a department is asked when nobody can take work for a role there. It hears which role it is, and chooses an agent or person with `route`. The work already has a department.
 
 ### Hear of a part that failed
 

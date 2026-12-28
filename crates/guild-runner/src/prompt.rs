@@ -192,9 +192,12 @@ impl Voice {
 			}
 			AskBody::Routing { .. } if item.is_some_and(is_for_a_role) => {
 				"Choose who does this work item. It is for a role, which `assignee` names. Nobody who has that role can \
-				take it, or nobody did. Then call `route`."
+				take it, or nobody did. Choose an agent or person with `route`."
 			}
-			AskBody::Routing { .. } => "Choose who does this work item. Then call `route`.",
+			AskBody::Routing { .. } if item.is_some_and(|item| item.assignee.is_some()) => {
+				"Choose an agent or person to do this work item. Then call `route`."
+			}
+			AskBody::Routing { .. } => "Choose an agent, person or department. Then call `route`.",
 			_ if item.is_none() => {
 				"You are the coordinator of this workspace. Answer this question about the workspace. Find out how things are with `overview`, `list_work` and `look`. Then call `answer`."
 			}

@@ -64,6 +64,10 @@ pub async fn answer(
 		}
 		None => None,
 	};
+	let kind = match kind {
+		AskKind::Routing if item.as_ref().is_some_and(|item| item.assignee.is_some()) => AskKind::Department,
+		other => other,
+	};
 	let name = asked.work_item_id.as_ref().map_or(ask.as_str(), |on| on.as_str());
 	let worktree = Worktree::new(machine.folder.look(ask), agent.repository.as_deref(), name);
 	let result = item.as_ref().and_then(|item| item.result.as_ref()?.output.as_ref());

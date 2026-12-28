@@ -81,7 +81,10 @@ pub enum AskKind {
 	/// About the workspace as a whole.
 	Overview,
 	Review,
+	/// The coordinator chooses the first assignee.
 	Routing,
+	/// A department leader must name an agent or person.
+	Department,
 }
 
 /// One session of an agent.
@@ -281,7 +284,7 @@ fn list_work() -> Value {
 
 fn offered(task: &Task) -> Vec<Value> {
 	let who = "An id that begins with `agt_`, `mem_` or `dep_`. `directory` lists them";
-	let role = "Only if `to` is a department. The name of a role, as in `directory`. Then the work goes to whoever has it there or in a department that is led from there";
+	let role = "Only if `to` is a department. Copy the role name from `directory`, including spaces. Then the work goes to whoever has it there or in a department that is led from there";
 	let mut tools = vec![
 		tool(
 			"directory",
@@ -433,6 +436,12 @@ fn offered(task: &Task) -> Vec<Value> {
 			}),
 			&["approve"],
 		)),
+		Task::Answer(AskKind::Department) => tools.push(tool(
+			"route",
+			"Choose an agent or person for work already in your department.",
+			json!({ "to": text("An id that begins with `agt_` or `mem_`. `directory` lists them"), "note": text("What they should know") }),
+			&["to"],
+		)),
 		Task::Answer(AskKind::Routing) => tools.push(tool(
 			"route",
 			"Choose who does the work.",
@@ -575,7 +584,9 @@ fn clean(texts: Vec<String>) -> Vec<String> {
 fn assignee(id: Option<String>, role: Option<String>) -> Result<Assignee, Failure> {
 	let id = given(id, "to")?;
 	let unknown = || format!("`{id}` is not an id of an agent, a person or a department");
-	let role = role.map(|role| role.trim().to_owned()).filter(|role| !role.is_empty());
+	if let Some(problem) = role.as_deref().and_then(name_problem) {
+		return Err(format!("`role` {problem}").into());
+	}
 	let kind = id.split('_').next();
 	if role.is_some() && kind != Some("dep") {
 		return Err("`role` goes only with a department in `to`".into());
@@ -676,7 +687,12 @@ async fn call_once(
 		}
 		"route" => {
 			let note = given(f.note, "").unwrap_or_default();
-			desk.decide(Decision::Answer(Answer::Routing { assignee: assignee(f.to, f.role)?, note }))
+			let assignee = assignee(f.to, f.role)?;
+			if matches!(desk.task, Task::Answer(AskKind::Department)) && matches!(assignee, Assignee::Department { .. })
+			{
+				return Err("Choose an agent or person. The work already has a department.".into());
+			}
+			desk.decide(Decision::Answer(Answer::Routing { assignee, note }))
 		}
 		"pass_on" => match f.why {
 			Some(reason @ (PassReason::NeedsPerson | PassReason::CannotJudge)) => {
@@ -1123,6 +1139,14 @@ pub mod tests {
 		let mut request = make(&parent);
 		assert_eq!(decide_material(&parent, Some(true), false).unwrap().write(&mut request), None);
 		assert!(request.input.is_none() && request.extensions.is_empty());
+	}
+
+	#[test]
+	fn a_blank_role_cannot_assign_a_whole_department() {
+		for name in ["", "   ", "\u{200b}"] {
+			let team = "dep_01kd2yq6v8w3x5z7a9b1c2d3e4".to_owned();
+			assert!(assignee(Some(team), Some(name.to_owned())).is_err());
+		}
 	}
 
 	#[test]

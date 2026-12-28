@@ -1531,6 +1531,71 @@ async fn a_part_gets_the_largest_allowed_input() -> Outcome {
 	setup.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_runner_keeps_role_names_exact_for_work_and_for_the_coordinator() -> Outcome {
+	let setup = Setup::new().await?;
+	let (id, person) = (&setup.office.workspace.id, &setup.office.person);
+	let is = |n: usize| Party::Agent(setup.office.agents[n].id.clone());
+	let role = |name: &str, n| DepartmentRole { name: name.into(), members: vec![is(n)], ..Default::default() };
+	let wanted = json!({
+		"name": "Team", "leader": is(0), "members": [is(1)], "routing": "open",
+		"roles": [role("Tester", 0), role(" Tester ", 1)]
+	});
+	let team = person.create_department(id, &serde_json::from_value(wanted)?, &random()).await?;
+	let finish = json!([["tool", "finish", { "summary": "Done" }]]);
+	let part = |name: &str, title: &str| {
+		json!(["tool", "give_work", {
+			"title": title, "goal": finish.to_string(), "to": team.id, "role": name
+		}])
+	};
+	let steps = json!({
+		"first": [
+			["tool", "directory", {}],
+			["write", "roles.json", "$directory"],
+			part("Tester", "First"), part(" Tester ", "Second"), part("   ", "Blank"),
+			["write", "answer.txt", "$give_work"],
+			["tool", "wait", { "for": "children" }]
+		],
+		"again": finish
+	});
+	let item = setup.give(0, steps).await?;
+	let item = setup.reach(&item.id, Status::Completed, 60).await?;
+	let directory: Value = serde_json::from_str(&setup.committed(&item, "roles.json"))?;
+	assert_eq!(directory["departments"][0]["roles"], json!(team.roles));
+	let query = WorkItemQuery { parent_id: Some(item.id.clone()), ..Default::default() };
+	let parts = person.list_work_items(id, &query).await?.items;
+	let check = async |part: &WorkItem, n: usize| {
+		let role = Some(team.roles[n].name.clone());
+		assert_eq!(part.assignee, Some(Assignee::Department { id: team.id.clone(), role }));
+		let holders: Vec<_> = setup.runs(&part.id).await?.into_iter().map(|run| run.holder).collect();
+		assert_eq!(holders, [is(n)]);
+		Outcome::Ok(())
+	};
+	for (n, title) in ["First", "Second"].into_iter().enumerate() {
+		check(parts.iter().find(|one| one.title == title).unwrap(), n).await?;
+	}
+	assert_eq!(parts.len(), 2);
+	assert!(setup.committed(&item, "answer.txt").contains("`role`"));
+	let appoint = UpdateWorkspace {
+		coordinator: Some(Some(setup.office.agents[0].id.clone())),
+		coordinator_reads_all: true,
+		..Default::default()
+	};
+	person.update_workspace(id, person.get_workspace(id).await?.revision, &appoint, &random()).await?;
+	let offered = setup.folder.join("coordinator.json");
+	let route = json!([
+		["tool", "list_tools", {}], ["write", offered, "$list_tools"],
+		["tool", "route", { "to": team.id, "role": " Tester " }]
+	]);
+	let goal = json!({ "first": finish, "route": route }).to_string();
+	let task = CreateWorkItem { goal, assignee: None, ..setup.office.task(0) };
+	let item = person.create_work_item(id, &task, &random()).await?;
+	check(&setup.reach(&item.id, Status::Completed, 60).await?, 1).await?;
+	let tools: Value = serde_json::from_slice(&fs::read(offered)?)?;
+	assert!(tools["route"].get("role").is_some());
+	setup.clean().await
+}
+
 /// Each program leads the department here. Both have the role, so whoever built it is left out of the check.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lead_gives_work_to_a_role_and_chooses_when_nobody_has_it() -> Outcome {
@@ -1581,7 +1646,7 @@ async fn a_lead_gives_work_to_a_role_and_chooses_when_nobody_has_it() -> Outcome
 		assert_eq!((&shown["leader"], &shown["roles"]), (&json!(made.leader), &json!(made.roles)));
 		let refused = setup.committed(&item, "refused.txt");
 		assert!(refused.contains("`role` goes only with a department"), "{refused}");
-		assert!(refused.contains("Those are: Tester, Writer"), "{refused}");
+		assert!(refused.contains("directory") && !refused.contains("Writer"), "{refused}");
 		let query = WorkItemQuery { parent_id: Some(item.id.clone()), ..Default::default() };
 		let parts = person.list_work_items(me, &query).await?.items;
 		let find = |title: &str| parts.iter().find(|part| part.title == title).unwrap();
@@ -1593,9 +1658,13 @@ async fn a_lead_gives_work_to_a_role_and_chooses_when_nobody_has_it() -> Outcome
 
 		// Nobody writes, so the lead is asked, and hears that the work is for a role.
 		let text = setup.folder.join(format!("{lead}-text"));
+		let heard = setup.folder.join(format!("{lead}-heard"));
+		let offered = setup.folder.join(format!("{lead}-tools"));
 		let route = json!([
 			["write", text, "$text"],
+			["tool", "list_tools", {}], ["write", offered, "$list_tools"],
 			["tool", "route", { "to": made.id, "role": "Tester", "note": "Whoever tests can write it" }],
+			["write", heard, "$route"],
 			["tool", "route", { "to": setup.office.agents[other].id, "note": "Write it" }],
 		]);
 		let goal = json!({ "first": [["tool", "finish", { "summary": "Written" }]], "route": route }).to_string();
@@ -1605,7 +1674,12 @@ async fn a_lead_gives_work_to_a_role_and_chooses_when_nobody_has_it() -> Outcome
 		let item = setup.reach(&item.id, Status::Completed, 60).await?;
 		let held: Vec<_> = setup.runs(&item.id).await?.into_iter().map(|run| run.holder).collect();
 		assert_eq!(held, [is(other)]);
-		assert!(fs::read_to_string(text)?.contains("It is for a role, which `assignee` names"));
+		let prompt = fs::read_to_string(text)?;
+		assert!(prompt.contains("It is for a role, which `assignee` names"));
+		let tools: Value = serde_json::from_slice(&fs::read(offered)?)?;
+		assert!(tools["route"].get("role").is_none());
+		assert!(prompt.contains("agent or person"));
+		assert!(fs::read_to_string(heard)?.contains("agent or person"));
 	}
 	setup.clean().await
 }

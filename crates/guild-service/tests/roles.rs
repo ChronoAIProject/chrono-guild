@@ -149,6 +149,28 @@ impl House {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_role_points_to_the_directory() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let name = "Round table reader";
+	let roles = Some(vec![role(name, vec![agent(office, 1)])]);
+	house.change(main, UpdateDepartment { roles, ..Default::default() }).await?;
+	let team = office.person.get_team(&office.workspace.id, &AgentQuery::default()).await?;
+	let shown = team.departments.iter().find(|one| one.id == main.id).unwrap();
+	assert_eq!(shown.roles[0].name, name);
+	let check = |result: Result<WorkItem, Error>, field: &str| {
+		let Err(Error::Refused(refusal)) = result else { panic!("expected an unknown role") };
+		assert!(!serde_json::to_string(&refusal.problem).unwrap().contains(name));
+		let [problem]: [_; 1] = refusal.problem.errors.try_into().expect("one field");
+		assert_eq!(problem.field, field);
+		assert!(problem.message.contains("directory"));
+	};
+	check(house.give(main, "Reader").await, "/assignee/role");
+	assert_eq!(house.guild.logged(name), 0);
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn whoever_has_the_role_gets_the_work_also_far_below() -> Outcome {
 	let house = House::open().await?;
 	let House { office, main, below, lowest, .. } = &house;
@@ -177,8 +199,8 @@ async fn whoever_has_the_role_gets_the_work_also_far_below() -> Outcome {
 		assert_eq!(pointer, "/assignee/role");
 		detail
 	};
-	assert!(refused(house.give(main, "Writer").await).ends_with("Those are: Builder, TESTER, Tester"));
-	assert!(refused(house.give(lowest, "Builder").await).ends_with("Those are: TESTER"));
+	assert!(refused(house.give(main, "Writer").await).contains("directory"));
+	assert!(refused(house.give(lowest, "Builder").await).contains("directory"));
 	refused(house.assign(&office.person, &whole, for_role(main, "Writer")).await);
 	let moved = house.assign(&office.person, &whole, for_role(main, "Builder")).await?;
 	assert_eq!((moved.assignee, house.takers(&whole).await?), (for_role(main, "Builder"), vec![3]));

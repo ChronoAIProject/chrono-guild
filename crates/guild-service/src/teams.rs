@@ -128,19 +128,18 @@ impl Cx<'_> {
 	pub async fn open_to_role(&mut self, id: &DepartmentId, role: Option<&str>, field: &str) -> Result<(), Fault> {
 		self.open_department(id, field).await?;
 		let Some(role) = role else { return Ok(()) };
-		let mut names = BTreeSet::new();
 		for id in self.with_those_below(id, &mut Teams::default()).await? {
 			for DepartmentRole { name, .. } in self.department(&id).await?.department.roles {
 				if same_role(&name, role) {
 					return Ok(());
 				}
-				names.insert(name);
 			}
 		}
-		let names: Vec<String> = names.into_iter().take(20).collect();
-		let there = if names.is_empty() { "none".to_owned() } else { names.join(", ") };
 		let field = field.strip_suffix("id").map_or_else(|| field.to_owned(), |at| format!("{at}role"));
-		Err(Fault::field(&field, format!("is not a role in this department or below it. Those are: {there}")))
+		Err(Fault::field(
+			&field,
+			"is not a role in this department or below it. Look in the directory for the role name",
+		))
 	}
 
 	/// The department and all below it. One is below another if its leader is a member there.

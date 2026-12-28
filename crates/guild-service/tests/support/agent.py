@@ -134,8 +134,12 @@ def server():
 def tool(name, arguments):
 	url, headers = server()
 	body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+	if name == "list_tools":
+		body.update(method="tools/list", params={})
 	request = urllib.request.Request(url, json.dumps(body).encode(), {**headers, "Content-Type": "application/json"})
 	result = json.load(urllib.request.urlopen(request, timeout=100))["result"]
+	if name == "list_tools":
+		return json.dumps({tool["name"]: tool["inputSchema"]["properties"] for tool in result["tools"]})
 	text = result["content"][0]["text"]
 	return ("refused: " if result["isError"] else "") + text
 

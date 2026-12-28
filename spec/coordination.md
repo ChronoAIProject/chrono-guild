@@ -45,7 +45,7 @@ Whoever may give work to a department can give it to a role there. The assignee 
 - **What comes back is for the leader to decide.** Work that was declined, or that [nobody took](#when-nobody-takes-it), stays with the leader, who can name anybody, also without the role. To offer it to the role again, assign it to the role again
 - **It is work of the department that you name.** The `limits`, the `instructions` and the leader of that one hold, also when somebody from below does it. It takes no place in a department below
 - **A role gives no rights.** [`access`](#who-may-start-an-agent) decides as for every other work. An agent that leads can still give work straight to an agent, however far below it is
-- Guild refuses a role that is in none of these departments with `invalid_request`. The error is about `/assignee/role`, and its text names the roles that are there
+- Guild refuses a role that is in none of these departments with `invalid_request`. The error points to `/assignee/role`. Look up the name in the directory with `getTeam` and copy it with any spaces
 
 Whoever leaves the member list of a department loses the roles there. A role that is gone from a trigger's department does not stop the trigger. The leader is asked about the work that it creates.
 
