@@ -1,11 +1,17 @@
 mod settings;
 
-use std::{net::SocketAddr, process::ExitCode, sync::Arc, time::Duration};
+use std::{process::ExitCode, sync::Arc, time::Duration};
 
 use clap::{Parser, Subcommand};
 #[cfg(feature = "mock")]
 use guild_contract::signing::Secret;
-use guild_service::{app::Shared, background, erasure::refuse_part_of_a_list, http};
+use guild_service::{
+	app::Shared,
+	background,
+	connections::{Listener, Peer},
+	erasure::refuse_part_of_a_list,
+	http,
+};
 #[cfg(feature = "mock")]
 use guild_service::{auth::Identity, sample};
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
@@ -93,7 +99,7 @@ async fn serve(settings: settings::Serve) -> Result<(), Failure> {
 	let page = axum::routing::get(move || std::future::ready(metrics.render()));
 	let metrics_listen = metrics_listener.local_addr()?;
 	tokio::spawn(async move { axum::serve(metrics_listener, axum::Router::new().route("/metrics", page)).await });
-	let listener = TcpListener::bind(listen).await?;
+	let listener = Listener::bind(listen)?;
 	tracing::info!(target: LISTENS, listen = %listener.local_addr()?, %metrics_listen, "ready for requests");
 	run(app, listener, stop_delay).await
 }
@@ -138,7 +144,7 @@ async fn mock(settings: settings::Mock) -> Result<(), Failure> {
 	app.fixed_signing_secret = settings.signing_secret;
 	let app = Arc::new(app);
 	refuse_part_of_a_list(&app).await?;
-	let listener = TcpListener::bind(settings.listen).await?;
+	let listener = Listener::bind(settings.listen)?;
 	let url = format!("http://{}", listener.local_addr()?);
 	println!("Guild mock on {url}");
 	tracing::info!(target: LISTENS, listen = %listener.local_addr()?, "ready for requests");
@@ -163,12 +169,12 @@ const LAST_CLOSE: Duration = Duration::from_secs(19);
 
 /// Serves until a signal to stop, and `stop_delay` longer, because a load balancer needs a moment to send
 /// requests elsewhere. Then it finishes what has begun.
-async fn run(app: Shared, listener: TcpListener, stop_delay: Duration) -> Result<(), Failure> {
+async fn run(app: Shared, listener: Listener, stop_delay: Duration) -> Result<(), Failure> {
 	let (served, last_request) = oneshot::channel();
 	let worker = tokio::spawn(background::work(app.clone(), last_request));
 	let (stop, store) = (app.clone(), app.store.clone());
 	let (asked, stopping) = watch::channel(None);
-	let server = axum::serve(listener, http::router(app).into_make_service_with_connect_info::<SocketAddr>())
+	let server = axum::serve(listener, http::router(app).into_make_service_with_connect_info::<Peer>())
 		.with_graceful_shutdown(async move {
 			stop_signal().await;
 			let now = Instant::now();

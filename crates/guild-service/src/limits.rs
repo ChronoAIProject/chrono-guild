@@ -1,5 +1,7 @@
 //! How much one caller and the whole deployment may use. The defaults are here and nowhere else.
 
+use std::collections::HashMap;
+
 use guild_contract::{
 	ask::StopReason,
 	common::WorkspaceLimits,
@@ -35,6 +37,8 @@ pub struct Limits {
 	pub webhook: Rate,
 	/// Open streams of everyone on one replica. Each takes about 40 KB of its memory.
 	pub streams: u32,
+	/// Answers of everyone on one replica that nobody has read yet, in MiB of its memory.
+	pub unread_mib: u32,
 	/// Active workspaces that a person owns.
 	pub workspaces_per_person: u32,
 	pub workspaces_per_organization: u32,
@@ -60,6 +64,7 @@ pub const DEFAULTS: Limits = Limits {
 	deployment: Rate { per_second: 2_000, burst: 4_000 },
 	webhook: Rate { per_second: 1, burst: 60 },
 	streams: 5_000,
+	unread_mib: 64,
 	workspaces_per_person: 20,
 	workspaces_per_organization: 100,
 	runtimes_per_person: 50,
@@ -149,8 +154,40 @@ fn said(limit: StopReason) -> &'static str {
 	}
 }
 
+pub fn count_refusal(limit: impl Into<metrics::SharedString>) {
+	metrics::counter!("guild_limited_total", "limit" => limit.into()).increment(1);
+}
+
+/// How much of something each caller has on this replica, and all together.
+#[derive(Default)]
+pub struct Tally {
+	pub all: usize,
+	callers: HashMap<String, usize>,
+}
+
+impl Tally {
+	pub fn of(&self, who: &str) -> usize {
+		self.callers.get(who).copied().unwrap_or_default()
+	}
+
+	pub fn add(&mut self, who: &str, more: usize) {
+		self.all += more;
+		*self.callers.entry(who.to_owned()).or_default() += more;
+	}
+
+	pub fn remove(&mut self, who: &str, less: usize) {
+		self.all -= less;
+		if let Some(has) = self.callers.get_mut(who) {
+			*has -= less;
+			if *has == 0 {
+				self.callers.remove(who);
+			}
+		}
+	}
+}
+
 pub fn too_many(limit: StopReason, wait: std::time::Duration) -> Fault {
-	metrics::counter!("guild_limited_total", "limit" => crate::docs::word(limit)).increment(1);
+	count_refusal(crate::docs::word(limit));
 	Fault::Limited { limit, wait, why: said(limit) }
 }
 
@@ -228,6 +265,7 @@ mod tests {
 		}
 		for (name, most) in [
 			("STREAMS", DEFAULTS.streams),
+			("UNREAD_MIB", DEFAULTS.unread_mib),
 			("WORKSPACES_PER_PERSON", DEFAULTS.workspaces_per_person),
 			("WORKSPACES_PER_ORGANIZATION", DEFAULTS.workspaces_per_organization),
 			("RUNTIMES_PER_PERSON", DEFAULTS.runtimes_per_person),

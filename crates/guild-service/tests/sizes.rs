@@ -10,6 +10,7 @@ use guild_client::{
 		ask::{AskQuery, CreateAsk, StopReason},
 		common::*,
 		error::{ErrorCode, Problem},
+		event::EventBody,
 		ids::AskId,
 		lifecycle::Status,
 		operation::*,
@@ -296,6 +297,87 @@ async fn a_replica_has_so_many_streams_open() -> Outcome {
 	until("there is room again", 20, async || Ok(person.stream_events(id, &StreamQuery::default()).await.ok())).await?;
 	// The server frees a place only after it has noticed that the caller is gone, also that of the stream just now.
 	until("it looks who asks", 20, async || Ok((unknown().await?.status() == 401).then_some(()))).await?;
+	guild.clean().await
+}
+
+/// A replica that keeps at most 8 MiB of what nobody has read yet, and the path of a page of about 2 MiB.
+async fn little_room() -> Outcome<(Guild, Office, String)> {
+	let mut guild = Guild::start(0).await?;
+	guild.settings.push(("GUILD_MAX_UNREAD_MIB", "8".into()));
+	guild.add().await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 9).await?;
+	let large =
+		CreateWorkItem { goal: "字".repeat(20_000), input: Some(of_size(65_536)), start: false, ..office.task(0) };
+	for _ in 0..20 {
+		office.person.create_work_item(&office.workspace.id, &large, &random()).await?;
+	}
+	let page = format!("/v1/workspaces/{}/work-items?limit=200", office.workspace.id);
+	Ok((guild, office, page))
+}
+
+/// What nobody reads takes memory of the replica. One caller can use up only their own share of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_leaves_only_so_much_unread() -> Outcome {
+	let (guild, office, page) = little_room().await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let alice = person.get_me().await?.memberships[0].member_id.clone();
+	let small = CreateWorkItem { assignee: Some(Assignee::Member(alice)), ..office.task(0) };
+	let small = person.create_work_item(id, &small, &random()).await?;
+	let held = Held::from(&person.claim_work_item(id, &small.id, &claim(None), &random()).await?);
+	person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	let only = StreamQuery { kind: Some("comment.created".into()), ..Default::default() };
+	let mut stream = person.stream_events(id, &only).await?;
+
+	// More than an eighth of the room, which is the share of one person. The first answer always fits.
+	let (unread, status) = ask_only(&guild.replicas[0].url, "dev-person-alice", &page).await?;
+	assert_eq!(status, "200");
+	let refused = person.list_work_items(id, &WorkItemQuery::default()).await.expect_err("there is no room");
+	assert_eq!((refused.code(), refused.repeat()), (Some(ErrorCode::Unavailable), Some(Duration::from_secs(1))));
+
+	// Others notice nothing, and a run goes on.
+	let bob = client(&guild.url, "dev-person-bob");
+	bob.list_work_items(id, &WorkItemQuery::default()).await?;
+	person.heartbeat_run(&held, &Heartbeat::default()).await?;
+
+	// An open stream waits, and loses nothing.
+	let remark: CreateComment = serde_json::from_value(json!({ "text": "Are you there?" }))?;
+	let remark = bob.create_comment(id, &small.id, &remark, &random()).await?.id;
+	assert!(next(&mut stream, 3).await.is_err(), "it came although there is no room");
+	drop(unread);
+	let event = next(&mut stream, 20).await?.ok_or("the stream ended")?;
+	assert!(matches!(event.body, EventBody::CommentCreated(said) if said.id == remark));
+	person.list_work_items(id, &WorkItemQuery::default()).await?;
+	guild.clean().await
+}
+
+/// All callers together have a limit too. The replica stays in service then, and a worker can finish its run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_keeps_only_so_much_unread() -> Outcome {
+	let (guild, office, page) = little_room().await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let alice = person.get_me().await?.memberships[0].member_id.clone();
+	let small = CreateWorkItem { assignee: Some(Assignee::Member(alice)), ..office.task(0) };
+	let small = person.create_work_item(id, &small, &random()).await?;
+	let held = Held::from(&person.claim_work_item(id, &small.id, &claim(None), &random()).await?);
+	let mut unread = vec![];
+	for name in ["bob", "cleo", "dan", "eve"] {
+		person.put_member(id, name, &PutMember::new(name, Role::Viewer)).await?;
+		let (page, status) = ask_only(&guild.replicas[0].url, &format!("dev-person-{name}"), &page).await?;
+		assert_eq!(status, "200", "{name}");
+		unread.push(page);
+	}
+	let refused = person.get_workspace(id).await.expect_err("there is no room for anyone");
+	assert_eq!((refused.code(), refused.repeat()), (Some(ErrorCode::Unavailable), Some(Duration::from_secs(1))));
+	// Without these, the platform would end the replica, or send its callers to the others.
+	for (path, status) in [("healthz", 204), ("readyz", 200)] {
+		assert_eq!(reqwest::get(format!("{}/{path}", guild.replicas[0].url)).await?.status(), status, "{path}");
+	}
+	person.heartbeat_run(&held, &Heartbeat::default()).await?;
+	let result = Submission { summary: "Done".into(), output: None };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
+	assert_eq!(person.submit_run(&held, &submit, &random()).await?.status, Status::Completed);
+	unread.pop();
+	until("there is room again", 10, async || Ok(person.get_workspace(id).await.ok())).await?;
 	guild.clean().await
 }
 

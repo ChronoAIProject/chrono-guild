@@ -27,6 +27,7 @@ use crate::{
 	store::Store,
 	streams::Places,
 	turns::Turns,
+	unread::Unread,
 	vault::{random, signing_secret},
 	wakes::Wakes,
 };
@@ -58,6 +59,7 @@ pub struct App {
 	pub due: Due,
 	pub feeds: Feeds,
 	pub places: Places,
+	pub unread: Unread,
 	pub key_uses: KeyUses,
 	/// Set at the signal to stop. Every request has its answer by then. Until `draining`, new ones are welcome,
 	/// but callers hear that they should go elsewhere.
@@ -128,12 +130,18 @@ impl App {
 			due: Due::default(),
 			feeds: Feeds::default(),
 			places: Places::default(),
+			unread: Unread::new(limits::DEFAULTS.unread_mib),
 			key_uses: KeyUses::default(),
 			answers_by: watch::Sender::new(None),
 			draining: watch::Sender::new(false),
 			left_to_others: AtomicBool::new(false),
 			turns: Turns::default(),
 		}
+	}
+
+	pub fn limit(&mut self, limits: Limits) {
+		self.unread = Unread::new(limits.unread_mib);
+		self.limits = limits;
 	}
 
 	/// `replicas` is the most that this deployment ever runs.

@@ -62,6 +62,12 @@ impl Caller {
 	pub fn counts_for(&self) -> &str {
 		self.agent_key.as_ref().map_or(&self.subject, |key| &key.owner)
 	}
+
+	/// The same for what takes memory of this replica. A product acts for many people, so each of its agent keys
+	/// counts for itself.
+	pub fn shares_as(&self) -> &str {
+		if self.product { &self.subject } else { self.counts_for() }
+	}
 }
 
 /// What NyxID calls a person, and when it was asked, in milliseconds since 1970.

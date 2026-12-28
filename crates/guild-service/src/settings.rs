@@ -99,6 +99,9 @@ struct LimitSettings {
 	/// Open streams of everyone on one replica.
 	#[arg(long, env = "GUILD_MAX_STREAMS", default_value_t = DEFAULTS.streams, value_parser = clap::value_parser!(u32).range(10..))]
 	max_streams: u32,
+	/// Answers of everyone on one replica that nobody has read yet, in MiB. One person can use an eighth of it.
+	#[arg(long, env = "GUILD_MAX_UNREAD_MIB", default_value_t = DEFAULTS.unread_mib, value_parser = clap::value_parser!(u32).range(8..=4096))]
+	max_unread_mib: u32,
 	/// Active workspaces that one person owns. The mock has none of the limits on what people keep unless
 	/// they are set.
 	#[arg(long, env = "GUILD_MAX_WORKSPACES_PER_PERSON")]
@@ -139,6 +142,7 @@ impl LimitSettings {
 			deployment: rate(self.total_rate_per_second, self.total_rate_burst),
 			webhook: usual.webhook,
 			streams: self.max_streams,
+			unread_mib: self.max_unread_mib,
 			workspaces_per_person: self.max_workspaces_per_person.unwrap_or(usual.workspaces_per_person),
 			workspaces_per_organization: self
 				.max_workspaces_per_organization
@@ -560,7 +564,7 @@ impl Serve {
 		app.board = board;
 		app.directory_accounts = directory_accounts;
 		app.spend_reporters = spend_reporters;
-		app.limits = self.shared.limits.limits(&DEFAULTS);
+		app.limit(self.shared.limits.limits(&DEFAULTS));
 		app.share(Some(valkey), self.shared.max_replicas);
 		Ok(app)
 	}
@@ -617,7 +621,7 @@ impl Shared {
 			projects_per_workspace: u32::MAX,
 			..DEFAULTS
 		};
-		app.limits = self.limits.limits(&endless);
+		app.limit(self.limits.limits(&endless));
 		app.share(valkey, self.max_replicas);
 		Ok(app)
 	}

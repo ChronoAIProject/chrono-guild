@@ -2,7 +2,7 @@
 //! hands it to the connection. It keeps only positions, so a stream can end at any moment without loss.
 
 use std::{
-	collections::{BTreeMap, HashMap},
+	collections::BTreeMap,
 	sync::{Arc, Mutex},
 	time::{Duration, Instant},
 };
@@ -19,9 +19,9 @@ use crate::{
 	cx::{Call, Cx},
 	docs::*,
 	events::{Filter, Sight, changes_rights},
-	fault::{Fault, not_found, refuse},
+	fault::{Fault, not_found, refuse, unavailable},
 	feeds::{AT_ONCE, Feed},
-	limits::too_many,
+	limits::{Tally, too_many},
 	memberships::Rounds,
 	starts::AWAY_MS,
 	store::Query,
@@ -34,13 +34,11 @@ const COMMENT: Duration = Duration::from_secs(15);
 const LOOK: Duration = Duration::from_secs(15);
 /// Nothing is sent on a check that is older. A withdrawn right ends within 5 seconds.
 const FRESH: Duration = Duration::from_secs(4);
-/// How long a reader may take nothing before its stream ends.
-const SLOWEST: Duration = Duration::from_secs(30);
 /// How often a connection notes that its stream is open.
 const SEEN: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(1);
-/// A stream takes whatever one read of the database finds.
-const NO_LIMIT: Room = Room { count: usize::MAX, bytes: usize::MAX };
+/// What a stream sends at once. A slow reader has taken it before the next look at whether the stream may stay open.
+const PART: Room = Room { count: AT_ONCE, bytes: 64 << 10 };
 /// For one person on one replica, together with their agent keys.
 const MOST: usize = 100;
 /// The part of a replica's streams that only runtimes can open, as one in so many. Without its stream, an agent
@@ -76,24 +74,16 @@ impl Opening {
 
 /// How many streams are open here.
 #[derive(Default)]
-pub struct Places(Mutex<Open>);
+pub struct Places(Mutex<Tally>);
 
-#[derive(Default)]
-struct Open {
-	all: usize,
-	callers: HashMap<String, usize>,
-}
-
-impl Open {
-	fn full(&self, most: u32, for_runtime: bool) -> bool {
-		let most = most as usize;
-		self.all >= if for_runtime { most } else { most - most / FOR_RUNTIMES }
-	}
+fn full(open: &Tally, most: u32, for_runtime: bool) -> bool {
+	let most = most as usize;
+	open.all >= if for_runtime { most } else { most - most / FOR_RUNTIMES }
 }
 
 impl Places {
 	pub fn full(&self, most: u32, for_runtime: bool) -> bool {
-		self.0.lock().expect("no holder panics").full(most, for_runtime)
+		full(&self.0.lock().expect("no holder panics"), most, for_runtime)
 	}
 }
 
@@ -104,17 +94,15 @@ pub struct Place {
 
 impl Place {
 	pub fn take(app: &Shared, caller: &Caller, for_runtime: bool) -> Result<Self, Fault> {
-		// A product acts for many people, so each of its agent keys counts for itself.
-		let who = if caller.product { &caller.subject } else { caller.counts_for() };
+		let who = caller.shares_as();
 		let mut open = app.places.0.lock().expect("no holder panics");
-		if open.callers.get(who).is_some_and(|count| *count >= MOST) {
+		if open.of(who) >= MOST {
 			return Err(too_many(StopReason::OpenStreams, Duration::from_secs(1)));
 		}
-		if open.full(app.limits.streams, for_runtime) {
+		if full(&open, app.limits.streams, for_runtime) {
 			return Err(Fault::Full);
 		}
-		*open.callers.entry(who.to_owned()).or_default() += 1;
-		open.all += 1;
+		open.add(who, 1);
 		metrics::gauge!("guild_open_streams").increment(1);
 		Ok(Self { app: app.clone(), who: who.to_owned() })
 	}
@@ -123,14 +111,7 @@ impl Place {
 impl Drop for Place {
 	fn drop(&mut self) {
 		metrics::gauge!("guild_open_streams").decrement(1);
-		let mut open = self.app.places.0.lock().expect("no holder panics");
-		open.all -= 1;
-		if let Some(count) = open.callers.get_mut(&self.who) {
-			*count -= 1;
-			if *count == 0 {
-				open.callers.remove(&self.who);
-			}
-		}
+		self.app.places.0.lock().expect("no holder panics").remove(&self.who, 1);
 	}
 }
 
@@ -197,7 +178,7 @@ pub fn start(app: Shared, call: Call, opening: Opening, place: Place) -> Body {
 			},
 			() = expiry(expires) => "expired",
 			() = drained(&mut draining) => "draining",
-			() = comments(&closed) => ErrorCode::InvalidState.as_str(),
+			() = comments(&closed) => "left",
 			() = closed.closed() => "left",
 		};
 		tracing::info!(operation, request_id, why, "a stream ended");
@@ -209,20 +190,15 @@ pub fn start(app: Shared, call: Call, opening: Opening, place: Place) -> Body {
 	Body::from_stream(chunks)
 }
 
-/// Until the reader takes nothing. No look at the database can hold it up, so an outage ends no stream.
+/// Until the reader is gone. No look at the database can hold it up, so an outage ends no stream.
 async fn comments(out: &mpsc::Sender<Bytes>) {
 	let mut due = interval(COMMENT);
 	loop {
 		due.tick().await;
-		if send(out, ": open\n\n".into()).await.is_err() {
+		if out.send(Bytes::from_static(b": open\n\n")).await.is_err() {
 			return;
 		}
 	}
-}
-
-async fn send(out: &mpsc::Sender<Bytes>, text: String) -> Result<(), Fault> {
-	let sent = tokio::time::timeout(SLOWEST, out.send(text.into())).await;
-	sent.ok().and_then(Result::ok).ok_or_else(|| refuse(ErrorCode::InvalidState, "The reader takes nothing."))
 }
 
 async fn expiry(at: Option<i64>) {
@@ -302,8 +278,20 @@ impl Stream {
 		Ok(false)
 	}
 
+	/// Waits until the reader took enough of what came before. The connection ends if they take nothing.
+	async fn send(&self, text: String) -> Result<(), Fault> {
+		let part = self.app.unread.keep(&self.call.caller, text);
+		self.out.send(part).await.map_err(|_| refuse(ErrorCode::InvalidState, "The reader is gone."))
+	}
+
+	/// The stream looks again in a moment if this caller has too much unread, here or elsewhere.
+	fn has_room(&self) -> Result<(), Fault> {
+		self.app.unread.has_room(&self.call, PART.bytes).map_err(|_| unavailable("This caller has too much unread."))
+	}
+
 	/// Sends the next entries of the log. Each read also checks that the caller may see the run.
 	async fn pass_on_log(&mut self, position: u64) -> Result<bool, Fault> {
+		self.has_room()?;
 		if self.checked.is_none_or(|at| at.elapsed() > FRESH) {
 			self.check().await?;
 		}
@@ -314,7 +302,7 @@ impl Stream {
 				let data = serde_json::to_string(entry).map_err(Fault::internal)?;
 				text.push_str(&sse(&entry.number.to_string(), "log", &data));
 			}
-			send(&self.out, text).await?;
+			self.send(text).await?;
 		}
 		if let Opening::Log { id, after } = &mut self.opening {
 			*after = slice.through;
@@ -453,8 +441,11 @@ impl Stream {
 	/// Sends the next events of one workspace.
 	async fn pass_on(&mut self, workspace: &str) -> Result<(), Fault> {
 		let Some(line) = self.lines.get(workspace) else { return Ok(()) };
+		self.has_room()?;
 		let found = line.feed.after(&self.app, workspace, line.position).await?;
-		let Some(newest) = found.last().map(|doc| doc.event.sequence.get()) else { return Ok(()) };
+		if found.is_empty() {
+			return Ok(());
+		}
 		if self.checked.is_none_or(|at| at.elapsed() > FRESH) {
 			self.check().await?;
 		}
@@ -475,6 +466,7 @@ impl Stream {
 		let Some(look) = line.look.as_ref() else { return Ok(()) };
 		let mut text = String::new();
 		let mut taken = Taken { through: line.position, count: 0, bytes: 0 };
+		let mut more = found.len() == AT_ONCE;
 		for doc in &found {
 			let sequence = doc.event.sequence.get();
 			let event = look.sight.of(doc).filter(|_| sequence > look.from);
@@ -483,16 +475,19 @@ impl Stream {
 				_ => None,
 			};
 			let size = frame.as_ref().map(String::len);
-			let Some(more) = positions::look(taken, sequence, size, NO_LIMIT, look.last) else { break };
-			taken = more;
+			let Some(next) = positions::look(taken, sequence, size, PART, look.last) else {
+				more = look.last.is_none_or(|last| sequence <= last);
+				break;
+			};
+			taken = next;
 			text.extend(frame);
 		}
 		if !text.is_empty() {
-			send(&self.out, text).await?;
+			self.send(text).await?;
 		}
 		if let Some(line) = self.lines.get_mut(workspace) {
 			line.position = taken.through;
-			if taken.through == newest && found.len() == AT_ONCE {
+			if more {
 				self.bell.add(workspace);
 			}
 		}
