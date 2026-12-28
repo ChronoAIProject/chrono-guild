@@ -341,7 +341,7 @@ fn offered(task: &Task) -> Vec<Value> {
 			),
 			tool(
 				"give_work",
-				"Create a part of this work for somebody else. You hear when it ends. Use `wait` for `children` before you finish.",
+				"Create a part of this work for somebody else. You hear when it ends. Use `wait` for `children` before you finish, and do not stay to look at it again and again. While your turn goes on, you may get no other work, also if that part needs you.",
 				json!({
 					"title": text("A short name, in one line"),
 					"goal": text("What must be true at the end. The reader knows only this text, your work item's title and the results of what is in `blocked_by`"),

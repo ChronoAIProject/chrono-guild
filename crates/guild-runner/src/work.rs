@@ -25,7 +25,7 @@ use crate::{
 	lease::{Lease, over},
 	place::Place,
 	program::{Program, Said, Start},
-	prompt::{Voice, with_first},
+	prompt::{Job, Voice, with_first},
 	reason::failure,
 	results::{Answered, Results},
 	secrets,
@@ -293,7 +293,7 @@ impl Working<'_> {
 			// belongs to which.
 			self.run.session_used = Some(Usage::default()).filter(|none| used == *none);
 		}
-		let instructions = self.voice.instructions(self.agent, false);
+		let instructions = self.voice.instructions(self.agent, Job::Work);
 		let tools = self.machine.tools.open(self.desk.clone());
 		let mut program = Program::start(Start {
 			programs: &self.machine.settings.programs,

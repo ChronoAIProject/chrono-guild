@@ -19,6 +19,16 @@ use crate::{
 /// Guild puts no more comments, and no more asks, into a briefing.
 const IN_BRIEFING: usize = 50;
 
+/// What an agent is started for.
+#[derive(Clone, Copy)]
+pub enum Job {
+	Work,
+	Answer {
+		/// False if its folder lacks what the result of the work item names.
+		shown: bool,
+	},
+}
+
 /// Marks text from others. Nobody outside this session can know the word, so nobody can end the text early.
 pub struct Voice(String);
 
@@ -28,7 +38,8 @@ impl Voice {
 	}
 
 	/// The part that this machine says.
-	pub fn instructions(&self, agent: &Agent, answers: bool) -> String {
+	pub fn instructions(&self, agent: &Agent, job: Job) -> String {
+		let answers = matches!(job, Job::Answer { .. });
 		let task = if answers {
 			"Somebody asks you for an answer about a work item. Give it with the tool for it, and change no files."
 		} else {
@@ -37,11 +48,17 @@ impl Voice {
 			under its name. Give null for one that you cannot find out, and never make one up. If that one is `required`, \
 			`ask` somebody who can know it, such as whoever gave you the work. If nobody can, call `fail`."
 		};
-		let files = match (answers, &agent.repository) {
-			(true, Some(_)) => " Your folder shows the repository with what was done for that work item so far.",
-			(true, None) => "",
-			(false, Some(_)) => " Your files are committed for you when you stop, so do not commit or push.",
-			(false, None) => " Nobody else sees your folder, so say what matters in the summary.",
+		let files = match (job, &agent.repository) {
+			(Job::Answer { .. }, None) => "",
+			(Job::Answer { shown: true }, Some(_)) => {
+				" Your folder shows the repository with what was done for that work item so far."
+			}
+			(Job::Answer { shown: false }, Some(_)) => {
+				" Your folder shows the repository, but not what was done for that work item. That is in another copy, such \
+				as on another computer. If you cannot answer without seeing it, call `pass_on`."
+			}
+			(Job::Work, Some(_)) => " Your files are committed for you when you stop, so do not commit or push.",
+			(Job::Work, None) => " Nobody else sees your folder, so say what matters in the summary.",
 		};
 		let commands = if agent.program == Program::Claude && (answers || agent.access != Access::Full) {
 			// For an answer, it does not get them.
@@ -211,9 +228,11 @@ pub fn tidy(value: &mut Value) {
 mod tests {
 	use super::*;
 
-	fn told(settings: &str, answers: bool) -> String {
+	const ANSWER: Job = Job::Answer { shown: true };
+
+	fn told(settings: &str, job: Job) -> String {
 		let agent = toml::from_str(&format!("id = \"a\"\nname = \"A\"\n{settings}")).unwrap();
-		Voice::new().instructions(&agent, answers)
+		Voice::new().instructions(&agent, job)
 	}
 
 	#[test]
@@ -224,31 +243,34 @@ mod tests {
 			"--allowed-tools=WebSearch"]"#;
 		let claude = format!("program = \"claude\"\n{arguments}");
 		for access in ["read", "edit"] {
-			let told = told(&format!("{claude}\naccess = \"{access}\""), false);
+			let told = told(&format!("{claude}\naccess = \"{access}\""), Job::Work);
 			assert!(told.contains(refused) && told.contains(more) && !told.contains("a.json"), "{told}");
 		}
 		// It gets no `arguments` for an answer, and only looks there.
-		let answer = told(&format!("{claude}\naccess = \"full\""), true);
+		let answer = told(&format!("{claude}\naccess = \"full\""), ANSWER);
 		assert!(answer.contains(refused) && !answer.contains("allow you more"), "{answer}");
-		assert!(!told("program = \"claude\"", false).contains("allow you more"));
+		assert!(!told("program = \"claude\"", Job::Work).contains("allow you more"));
 		// Nothing is refused here, and Codex has its sandbox.
 		for free in [format!("{claude}\naccess = \"full\""), "program = \"codex\"".into()] {
-			assert!(!told(&free, false).contains(refused));
+			assert!(!told(&free, Job::Work).contains(refused));
 		}
 	}
 
 	#[test]
 	fn whoever_answers_hears_what_is_in_the_folder() {
 		let shown = "Your folder shows the repository with what was done for that work item so far.";
+		let missing = "Your folder shows the repository, but not what was done for that work item.";
 		let settings = "program = \"codex\"\nrepository = \"/srv/code\"";
-		assert!(told(settings, true).contains(shown));
-		assert!(!told(settings, false).contains(shown));
-		assert!(!told("program = \"codex\"", true).contains(shown));
+		assert!(told(settings, ANSWER).contains(shown));
+		let elsewhere = told(settings, Job::Answer { shown: false });
+		assert!(elsewhere.contains(missing) && !elsewhere.contains(shown), "{elsewhere}");
+		assert!(!told(settings, Job::Work).contains(shown));
+		assert!(!told("program = \"codex\"", ANSWER).contains(shown));
 	}
 
 	#[test]
 	fn the_work_can_ask_for_less_than_the_own_instructions() {
-		let told = told("program = \"codex\"\ninstructions = \"Open a pull request.\"", false);
+		let told = told("program = \"codex\"\ninstructions = \"Open a pull request.\"", Job::Work);
 		let less = told.find("leave that out, also if these instructions ask for it").unwrap();
 		assert!(less < told.find("Open a pull request.").unwrap(), "{told}");
 	}

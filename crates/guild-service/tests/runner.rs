@@ -2008,6 +2008,47 @@ async fn a_reviewer_reads_the_branch_and_sends_it_back_once() -> Outcome {
 	setup.clean().await
 }
 
+/// Another copy of the repository stands for one on another computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reviewer_hears_that_the_work_is_in_another_copy() -> Outcome {
+	let mut setup = Setup::new().await?;
+	git(&setup.folder, &["clone", "--quiet", "repository", "copy"]);
+	let reviewer = Party::Agent(setup.office.agents[1].id.clone());
+	let heard = setup.folder.join("heard.json");
+	let id = setup.office.workspace.id.clone();
+	let give = async |setup: &Setup, review: Value| {
+		let goal = json!({
+			"first": [["write", "made.txt", "good"], ["tool", "finish", { "summary": "Made" }]],
+			"review": [[["environment", heard.display().to_string()], review]],
+		});
+		let review = ReviewPolicy::Reviewer { reviewer: reviewer.clone() };
+		let task = CreateWorkItem { goal: goal.to_string(), review, ..setup.office.task(0) };
+		Outcome::Ok(setup.office.person.create_work_item(&id, &task, &random()).await?.id)
+	};
+	let told = || -> Outcome<String> {
+		let heard: Value = serde_json::from_slice(&fs::read(&heard)?)?;
+		Ok(heard["settings"]["developerInstructions"].as_str().unwrap().to_owned())
+	};
+	let item = give(&setup, json!(["tool", "review", { "approve": true }])).await?;
+	setup.reach(&item, Status::Completed, 40).await?;
+	assert!(told()?.contains("Your folder shows the repository with what was done"));
+
+	setup
+		.again(|text| text.replace("\"codex\"\nrepository = \"repository\"", "\"codex\"\nrepository = \"copy\""))
+		.await?;
+	let item = give(&setup, json!(["tool", "pass_on", { "why": "cannot_judge", "note": "I cannot see it" }])).await?;
+	let asks = AskQuery { work_item_id: Some(item.clone()), ..Default::default() };
+	let ask = until("a person has the review", 40, async || {
+		let asks = setup.office.person.list_asks(&id, &asks).await?.items;
+		Ok(asks.into_iter().find(|ask| matches!(ask.to, Party::Member(_))))
+	})
+	.await?;
+	assert_eq!(ask.pass_note.as_deref(), Some("I cannot see it"));
+	let missing = "Your folder shows the repository, but not what was done for that work item. That is in another copy";
+	assert!(told()?.contains(missing), "{}", told()?);
+	setup.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_runner_that_dies_goes_on_with_the_same_run() -> Outcome {
 	let mut setup = Setup::new().await?;

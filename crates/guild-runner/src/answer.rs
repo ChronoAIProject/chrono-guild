@@ -18,7 +18,7 @@ use crate::{
 	earlier,
 	guild::{is_refused, random},
 	program::{Program, Said, Start},
-	prompt::Voice,
+	prompt::{Job, Voice},
 	secrets,
 	settings::{Access, Agent, Failure},
 	tools::{AskKind, Decision, Desk, Task},
@@ -66,7 +66,8 @@ pub async fn answer(
 	};
 	let name = asked.work_item_id.as_ref().map_or(ask.as_str(), |on| on.as_str());
 	let worktree = Worktree::new(machine.folder.look(ask), agent.repository.as_deref(), name);
-	worktree.look(&agent.base).await?;
+	let result = item.as_ref().and_then(|item| item.result.as_ref()?.output.as_ref());
+	let shown = worktree.look(&agent.base, result.and_then(|output| output["commit"].as_str())).await?;
 	let on = is_on(machine, workspace, id).await;
 	if !matches!(on, Ok(true)) {
 		worktree.forget().await?;
@@ -85,7 +86,7 @@ pub async fn answer(
 	let voice = Voice::new();
 	let tools = machine.tools.open(desk.clone());
 	let looks = Agent { access: Access::Read, arguments: vec![], ..agent.clone() };
-	let instructions = voice.instructions(agent, true);
+	let instructions = voice.instructions(agent, Job::Answer { shown });
 	let program = Program::start(Start {
 		programs: &machine.settings.programs,
 		known: &machine.folder,

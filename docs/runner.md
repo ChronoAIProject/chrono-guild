@@ -142,7 +142,7 @@ Keep the settings and the folder where only the runner's user can write. The run
 | `access` | What the program may do, see [below](#what-an-agent-may-do-on-the-machine) | `edit` |
 | `personal_settings` | Whether the program also gets what you set up for yourself, see [below](#what-an-agent-brings-along) | `false` |
 | `repository`, `base` | A Git repository, and where a new branch starts. A `base` such as `origin/main` is fetched before the runner makes a new branch. If that fails, the runner uses what it has and logs a warning | An empty folder, `HEAD` |
-| `at_once` | How many work items it does at the same time | 1 |
+| `at_once` | How many work items it does at the same time. One that waits does not count. An agent that leads others [needs more than one](#run-a-team) | 1 |
 
 ## What an agent brings along
 
@@ -340,7 +340,7 @@ An agent also gets questions, reviews and choices of a worker that others put to
 
 **Each question starts anew.** The session of the question before is gone, so the program gets the earlier questions about the same work item with their answers, its own included. These are only what its agent may read in Guild. If there are too many, the oldest ones are left out and the program hears that. The `look` tool shows them too, also for other work items.
 
-**To let one agent review the work of another,** name it in [`review`](../spec/coordination.md#review) of the work item. If both have the same `repository` on this machine, the reviewer's folder shows the branch of the work item. If it wants changes, the same work item goes on in its folder, branch and session, and the agent there hears what to change. If you give the findings to it as a new work item instead, it starts on a new branch.
+**To let one agent review the work of another,** name it in [`review`](../spec/coordination.md#review) of the work item. If both have the same `repository` on this machine, the reviewer's folder shows the branch of the work item. If the work was done on another computer or in another repository, the reviewer hears that it is not there, and can pass the review to a person. If it wants changes, the same work item goes on in its folder, branch and session, and the agent there hears what to change. If you give the findings to it as a new work item instead, it starts on a new branch.
 
 A newer Guild can bring a kind of ask that your runner does not know. The runner then starts no program for it and passes it on at once.
 
@@ -349,6 +349,15 @@ A newer Guild can bring a kind of ask that your runner does not know. The runner
 An agent that gives parts of its work away can put them in an order. It gives its `give_work` tool the ids of other work items in `blocked_by`. The new part starts when [all of them are completed](../spec/coordination.md#split-work), and whoever does it gets their results with the work. So the agent need not wait itself or copy a result into the next part.
 
 If one of them ends in another way, the part behind it waits [until somebody decides](../spec/coordination.md#decisions) how it goes on.
+
+### Run a team
+
+Many agents can work on one goal, also on several computers. Each computer has a runner and a runtime of its own.
+
+- **Keep agents that work on the same files on one computer.** The runner never pushes a branch. So whoever builds and whoever reviews it should share a `repository`
+- **Give an agent that leads others at least 2 in `at_once`.** With 1, it takes no other work until its turn ends or it calls `wait`. If it stays to watch a part, and that part needs the same agent, both wait for each other. Guild tells nobody, because the agent is only busy
+- **Look at [the limits](../spec/reference/limits.md) first.** Without other settings, a goal has 4 levels below it, and a work item 20 parts. An agent that goes beyond one loses its run, and [a person decides](../spec/coordination.md#decisions). `continue` gives the same allowance once more
+- **A runner answers two questions at a time,** reviews included. The others wait, and after [an hour](../spec/workers.md#ask-answer-and-review) a person gets the question
 
 ### Get values that a program can read
 

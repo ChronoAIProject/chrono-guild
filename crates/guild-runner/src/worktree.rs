@@ -198,15 +198,22 @@ impl Worktree {
 		}
 	}
 
-	/// The work as it is on its branch, for somebody who only looks at it.
-	pub async fn look(&self, base: &str) -> Result<(), Failure> {
-		let Some(repository) = &self.repository else { return Ok(tokio::fs::create_dir_all(&self.path).await?) };
+	/// The work as it is on its branch, for somebody who only looks at it. `done` is the commit that its result names.
+	/// Returns false if this repository does not have it, for example because another computer did the work.
+	pub async fn look(&self, base: &str, done: Option<&str>) -> Result<bool, Failure> {
+		let Some(repository) = &self.repository else {
+			tokio::fs::create_dir_all(&self.path).await?;
+			return Ok(true);
+		};
 		let _alone = REPOSITORIES.lock(repository).await;
 		let (path, name) = (self.text()?, self.reference());
 		let _ = self.remove(repository).await;
 		let known = git(repository, &["rev-parse", "--verify", "--quiet", &name]).await.is_ok();
 		let from = if known { &name } else { base };
-		git(repository, &["worktree", "add", "--quiet", "--detach", path, from]).await.map(drop)
+		git(repository, &["worktree", "add", "--quiet", "--detach", path, from]).await?;
+		// Another agent wrote it, so Git gets it only if it is a number.
+		let Some(done) = done.filter(|done| done.bytes().all(|byte| byte.is_ascii_hexdigit())) else { return Ok(true) };
+		Ok(git(repository, &["merge-base", "--is-ancestor", done, from]).await.is_ok())
 	}
 
 	/// Removes a folder in which somebody only looked.
@@ -666,13 +673,27 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn a_look_says_whether_the_result_is_there() {
+		let place = Place::new().await;
+		let made = place.worktree.commit("Made").await.unwrap().unwrap().commit;
+		let look = Worktree { path: place.folder.join("look"), ..place.worktree.clone() };
+		// A result names nothing if it did not come from a runner with a repository.
+		for done in [Some(made.as_str()), Some("a tag"), None] {
+			assert!(look.look("main", done).await.unwrap(), "{done:?}");
+			look.forget().await.unwrap();
+		}
+		// Another computer went on with the work and finished it.
+		assert!(!look.look("main", Some(&"5e".repeat(20))).await.unwrap());
+	}
+
+	#[tokio::test]
 	async fn what_was_interrupted_leaves_nothing() {
 		let place = Place::new().await;
 		let (state, _lock) = Folder::open(&place.folder.join("state")).unwrap();
 		let ask = "ask_01kd0000000000000000000000".to_owned().try_into().unwrap();
 		let item = "wrk_01kd0000000000000000000000";
 		let look = Worktree::new(state.look(&ask), Some(&place.repository), item);
-		look.look("main").await.unwrap();
+		look.look("main", None).await.unwrap();
 		let count = async || worktrees(&place.repository).await.unwrap().len();
 		assert_eq!(count().await, 2);
 		// This one died while it closed a work item.
