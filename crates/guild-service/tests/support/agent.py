@@ -84,7 +84,8 @@ def read_codex():
 		elif method == "turn/steer" and params["expectedTurnId"] != turn:
 			error = {"code": -1, "message": "no active turn to steer"}
 		send({"id": message["id"], "error": error} if error else {"id": message["id"], "result": result})
-		if not error and method == "thread/resume":
+		# Without the history, Codex can leave this out.
+		if not error and method == "thread/resume" and not os.path.exists("../../../no_sum_at_first"):
 			use(0)
 		if not error and method in ("turn/start", "turn/steer"):
 			for part in params["input"]:
@@ -170,6 +171,9 @@ def follow(steps):
 			# Claude Code says it only at the end of a turn.
 			if CODEX:
 				use(1)
+		elif what == "use_nothing":
+			# As when a limit of the account stops the first request. Codex then says the old sum in the new turn.
+			use(0)
 		elif what == "last":
 			last = rest[0]
 		elif what == "tool":

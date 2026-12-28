@@ -71,6 +71,9 @@ pub struct Machine {
 struct Continuation {
 	program: String,
 	session: String,
+	/// Older runners do not write it, and pass over it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	session_used: Option<Usage>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -209,8 +212,11 @@ impl Working<'_> {
 		let earlier = earlier.and_then(|text| serde_json::from_str::<Continuation>(text).ok());
 		// It becomes an argument.
 		let earlier = earlier.filter(|earlier| is_name(&earlier.session));
-		if self.run.session.is_none() {
-			self.run.session = earlier.filter(|earlier| earlier.program == same_program).map(|earlier| earlier.session);
+		if self.run.session.is_none()
+			&& let Some(earlier) = earlier.filter(|earlier| earlier.program == same_program)
+		{
+			self.run.session = Some(earlier.session);
+			self.run.session_used = earlier.session_used;
 		}
 		if again && self.run.session.is_some() {
 			self.desk.recall();
@@ -221,6 +227,7 @@ impl Working<'_> {
 		if self.run.session.is_some() && self.sent == 1 && self.took == 0 && matches!(end, Ok(End::Broken(_))) {
 			tracing::info!(run = %self.run.held.run_id, "the earlier session cannot go on, so a new one starts");
 			self.run.session = None;
+			self.run.session_used = None;
 			self.desk.forget()?;
 			self.sent = 0;
 			let first = self.first(again);
@@ -280,6 +287,7 @@ impl Working<'_> {
 			instructions: &instructions,
 			tools: tools.place.clone(),
 			session: self.run.session.clone(),
+			session_used: self.run.session_used,
 		})
 		.await?;
 		let (machine, desk) = (self.machine, self.desk.clone());
@@ -369,6 +377,11 @@ impl Working<'_> {
 					self.settled = true;
 					self.messages_taken().await;
 				}
+				Some(Said::SessionUsed(used)) => {
+					self.run.session_used = Some(used);
+					let continuation = self.continuation();
+					self.lease.say(|said| said.continuation = continuation);
+				}
 				Some(Said::Used(used)) => {
 					self.count(used);
 					// If this process dies, the next one counts from here.
@@ -419,6 +432,7 @@ impl Working<'_> {
 			while let Some(said) = said.recv().await {
 				match said {
 					Said::Session(session) => self.run.session = Some(session),
+					Said::SessionUsed(used) => self.run.session_used = Some(used),
 					Said::Used(used) => self.count(used),
 					Said::Line { kind, text, tool } => self.line(kind, &text, tool),
 					Said::Took(took) => self.took = took,
@@ -640,7 +654,8 @@ impl Working<'_> {
 
 	fn continuation(&self) -> Option<String> {
 		let program = format!("{:?}", self.agent.program).to_lowercase();
-		let continuation = Continuation { program, session: self.run.session.clone()? };
+		let session = self.run.session.clone()?;
+		let continuation = Continuation { program, session, session_used: self.run.session_used };
 		serde_json::to_string(&continuation).ok()
 	}
 
