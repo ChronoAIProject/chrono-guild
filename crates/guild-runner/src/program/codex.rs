@@ -87,6 +87,8 @@ pub fn no_sign_in() -> Option<String> {
 /// How the session begins.
 pub struct Begin {
 	session: Option<String>,
+	/// The last sum that Codex named for it before this process.
+	session_used: Option<Usage>,
 	settings: Value,
 	/// Whether the skills of the user count.
 	personal: bool,
@@ -122,6 +124,7 @@ impl Begin {
 		let own = skills(start.agent)?.into_values().collect();
 		Ok(Self {
 			session: start.session.clone(),
+			session_used: start.session_used,
 			settings,
 			personal: start.agent.personal_settings,
 			root: start.agent.skills.clone(),
@@ -381,10 +384,13 @@ impl Server {
 					output_tokens: count(what, "outputTokens"),
 					spend_micros: 0,
 				};
-				// It is the sum over the session, and Codex also says it when it goes on with one, before any turn.
+				// It is the sum over the session. Codex can also say it when it goes on with one, before any turn. If it
+				// does not, and the new turn uses nothing, it says the old sum in that turn.
 				let (total, last) = (used("total"), used("last"));
 				let of_an_earlier_turn = params["turnId"].as_str() != self.turn.as_deref();
-				let first = if of_an_earlier_turn { total } else { less(total, last) };
+				let is_old = of_an_earlier_turn || self.begin.session_used == Some(total);
+				let first = if is_old { total } else { less(total, last) };
+				said.push(Said::SessionUsed(total));
 				said.push(Said::Used(less(total, *self.before.get_or_insert(first))));
 			}
 			"item/started" | "item/completed" => {

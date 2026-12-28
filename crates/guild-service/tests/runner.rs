@@ -2232,6 +2232,34 @@ async fn a_run_that_goes_on_with_a_session_reports_only_what_it_used_itself() ->
 	setup.clean().await
 }
 
+/// Codex does not say the sum when the session goes on, and then says the old one in a turn that used nothing. The next
+/// run and the next process of the same run both know the sum from before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_used_nothing_counts_nothing_without_a_sum_at_first() -> Outcome {
+	let mut setup = Setup::new().await?;
+	fs::write(setup.folder.join("no_sum_at_first"), "")?;
+	let goal = json!({
+		"first": [["use"], ["say", "First"], ["sleep", 600]],
+		"again": [["use_nothing"], ["say", "Again"], ["wait_for_file", "../../../go"], ["last", "Went on"]],
+	});
+	let item = setup.give(1, goal).await?;
+	let says = async |setup: &Setup, text: &str| {
+		until(text, 40, async || Ok((setup.said(&item.id).await? == [text]).then_some(()))).await
+	};
+	says(&setup, "First").await?;
+	setup.stop().await?;
+	setup.run()?;
+	says(&setup, "Again").await?;
+	assert_eq!(setup.kept()?["used"]["input_tokens"], 0);
+	setup.runner.take().unwrap().kill().await?;
+	fs::write(setup.folder.join("go"), "")?;
+	setup.run()?;
+	let done = setup.reach(&item.id, Status::Completed, 40).await?;
+	let runs: Vec<_> = setup.runs(&item.id).await?.iter().map(|run| run.usage.input_tokens).collect();
+	assert_eq!((runs, done.usage.input_tokens), (vec![100, 100], 200));
+	setup.clean().await
+}
+
 /// Guild gave the work, and the runner never heard of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_runner_that_dies_before_it_knows_of_its_claim_gets_the_work_again() -> Outcome {

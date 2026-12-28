@@ -41,6 +41,8 @@ pub struct Start<'a> {
 	pub tools: Place,
 	/// Goes on with an earlier session.
 	pub session: Option<String>,
+	/// The last sum that the program named for it.
+	pub session_used: Option<Usage>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -51,6 +53,8 @@ pub enum Said {
 		text: String,
 		tool: Option<String>,
 	},
+	/// By the whole session. `Used` follows.
+	SessionUsed(Usage),
 	/// By this process so far.
 	Used(Usage),
 	/// The program has this many of the texts that it was sent.

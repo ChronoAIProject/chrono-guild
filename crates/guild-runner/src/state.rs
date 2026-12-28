@@ -29,6 +29,9 @@ pub struct Run {
 	pub briefing: Option<Briefing>,
 	/// Of the program, so that it can go on.
 	pub session: Option<String>,
+	/// The last sum over the whole session that the program named, also in earlier runs. Only Codex names one.
+	#[serde(default)]
+	pub session_used: Option<Usage>,
 	/// The last number in the log.
 	pub logged: u64,
 	/// By all its processes.
