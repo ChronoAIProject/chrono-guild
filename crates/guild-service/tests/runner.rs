@@ -2326,7 +2326,7 @@ async fn a_session_from_an_older_runner_counts_nothing_twice() -> Outcome {
 	setup.clean().await
 }
 
-/// The disk takes the run and its result, and not the sum. So the sum that is still there is too old.
+/// The disk takes the run and its result, and not the sum. So the next run asks Codex for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sum_that_could_not_be_stored_does_not_count() -> Outcome {
 	let mut setup = Setup::new().await?;
@@ -2436,9 +2436,57 @@ async fn a_run_after_two_crashes_counts_nothing_twice() -> Outcome {
 	let over = async || Ok((setup.runs(&item.id).await?[0].state != RunState::Active).then_some(()));
 	until("the lease is over", 60, over).await?;
 	fs::remove_file(&hold)?;
+	// Nobody read the end of either program, so Codex has to say the sum.
+	fs::write(setup.folder.join("unknown_sum"), "")?;
 	setup.run()?;
 	setup.reach(&item.id, Status::Completed, 60).await?;
 	assert_eq!(setup.used(&item.id).await?, [200, 100]);
+	setup.clean().await
+}
+
+/// Codex counted a request, and the runner died before it read that. Guild and the disk agree on the sum from before.
+/// The next run in the session leaves that request to the run that made it, also if a process in between heard nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_nobody_read_does_not_count_for_the_next_run() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let names = ["no_sum_at_first", "unknown_sum", "hold_programs", "program_is_held"];
+	let [no_sum, unknown, hold, held] = names.map(|name| setup.folder.join(name));
+	fs::write(&no_sum, "")?;
+	let goal = json!({
+		"first": [["use"], ["say", "Begun"], ["sleep", 600]],
+		"again": [["use_nothing"], ["last", "Better"]],
+	});
+	let mut used = vec![];
+	for silent_process in [false, true] {
+		let item = setup.give(1, goal.clone()).await?;
+		setup.begins(&item.id).await?;
+		let told = async || Ok((setup.used(&item.id).await? == [100]).then_some(()));
+		until("a heartbeat says what was used", 40, told).await?;
+		setup.runner.take().unwrap().kill().await?;
+		let run = setup.kept()?;
+		assert_eq!((&run["used"]["input_tokens"], &run["session_used"]["input_tokens"]), (&json!(100), &json!(100)));
+		let codex = setup.folder.join(format!("state/codex/{}", setup.office.agents[1].id));
+		let counter = codex.join(format!("used-{}", run["session"].as_str().unwrap()));
+		assert_eq!(fs::read_to_string(&counter)?, "1");
+		fs::write(&counter, "2")?;
+		if silent_process {
+			// It goes on with the same run, and its program ends before it says a sum.
+			fs::write(&hold, "")?;
+			setup.run()?;
+			until("the next program has started", 40, async || Ok(held.exists().then_some(()))).await?;
+			setup.stop().await?;
+			fs::remove_file(&hold)?;
+		} else {
+			let over = async || Ok((setup.runs(&item.id).await?[0].state != RunState::Active).then_some(()));
+			until("the lease is over", 60, over).await?;
+		}
+		fs::write(&unknown, "")?;
+		setup.run()?;
+		setup.reach(&item.id, Status::Completed, 60).await?;
+		used.push(setup.used(&item.id).await?);
+		fs::remove_file(&unknown)?;
+	}
+	assert_eq!(used, [[100, 100], [100, 100]]);
 	setup.clean().await
 }
 

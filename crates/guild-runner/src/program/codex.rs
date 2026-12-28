@@ -221,16 +221,26 @@ pub async fn drive(
 	};
 	let client = json!({ "clientInfo": { "name": "guild-runner", "version": env!("CARGO_PKG_VERSION") } });
 	let mut going = server.ask(Asked::Initialize, "initialize", client).await;
+	// Whether the last line was whole. The end of the program can cut it off.
+	let mut whole = true;
 	while going.is_some() {
 		tokio::select! {
-			text = texts.recv() => {
-				let Some(text) = text else { return };
+			// After the last text, the output is still read to its end.
+			Some(text) = texts.recv() => {
 				server.waiting.push_back(text);
 				going = server.go_on().await;
 			}
 			line = output.next_line() => {
-				let Ok(Some(line)) = line else { return };
-				let Ok(message) = serde_json::from_str(&line) else { continue };
+				let Ok(line) = line else { return };
+				let Some(line) = line else {
+					if whole {
+						let _ = say.send(Said::All).await;
+					}
+					return;
+				};
+				let message = serde_json::from_str(&line);
+				whole = message.is_ok();
+				let Ok(message) = message else { continue };
 				let mut said = vec![];
 				going = server.read(message, &mut said).await;
 				for said in said {
@@ -331,7 +341,7 @@ impl Server {
 			(Asked::Skills, None) => {
 				self.begin.choose_skills(&message["result"]);
 				match self.begin.session.clone() {
-					// An older runner did not keep the sum, so this once Codex has to say it.
+					// If the runner does not know the sum for certain, this once Codex has to say it.
 					Some(session) => self.resume(session, self.begin.session_used.is_some()).await,
 					None => self.ask(Asked::Start, "thread/start", self.begin.settings.clone()).await,
 				}
