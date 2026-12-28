@@ -542,11 +542,22 @@ impl ItemDoc {
 		self.paused_run.as_ref().filter(|_| paused)
 	}
 
-	/// Whose queue it is in. A department also limits work that it gave to one agent.
+	/// Whose queue it is in. A department also limits work that it gave to one agent. Work for a role is also in the
+	/// queue of the workspace, which says that there is some.
 	pub fn queued_for(&self) -> BTreeSet<&str> {
 		let assignee = self.item.assignee.as_ref().map(assignee_id);
 		let department = self.item.department_id.as_ref().map(|id| id.as_str());
-		assignee.into_iter().chain(department).filter(|_| self.item.status == Status::Queued).collect()
+		let everywhere = self.role().map(|_| self.item.workspace_id.as_str());
+		let queues = assignee.into_iter().chain(department).chain(everywhere);
+		queues.filter(|_| self.item.status == Status::Queued).collect()
+	}
+
+	/// The role that it is for, as long as nobody was named for it.
+	pub fn role(&self) -> Option<&str> {
+		match &self.item.assignee {
+			Some(Assignee::Department { role, .. }) => role.as_deref(),
+			_ => None,
+		}
 	}
 
 	/// When people must be told that it is late.
@@ -1166,7 +1177,7 @@ pub fn assignee_id(assignee: &Assignee) -> &str {
 	match assignee {
 		Assignee::Agent(id) => id.as_str(),
 		Assignee::Member(id) => id.as_str(),
-		Assignee::Department(id) => id.as_str(),
+		Assignee::Department { id, .. } => id.as_str(),
 	}
 }
 

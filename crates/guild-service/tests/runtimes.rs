@@ -611,6 +611,7 @@ async fn a_runtime_finds_the_work_of_all_its_agents_in_one_list() -> Outcome {
 		instructions: String::new(),
 		leader: leads(&Party::Agent(first.clone())),
 		members: agents.map(|agent| Party::Agent(agent.clone())).to_vec(),
+		roles: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Default::default(),
@@ -627,7 +628,7 @@ async fn a_runtime_finds_the_work_of_all_its_agents_in_one_list() -> Outcome {
 	let wanted: Vec<(WorkItemId, BTreeSet<&AgentId>)> = vec![
 		(give(agent(&first), true).await?, [&first].into()),
 		(give(agent(&second), true).await?, [&second].into()),
-		(give(Assignee::Department(team), true).await?, [&first, &second].into()),
+		(give(Assignee::from(team), true).await?, [&first, &second].into()),
 	];
 	let others = [
 		give(agent(&paused), true).await?,

@@ -2,7 +2,7 @@
 
 use guild_client::contract::{
 	ask::*,
-	common::Actor,
+	common::{Actor, Assignee},
 	ids::AgentId,
 	work::{Briefing, Guidance, WorkItem},
 };
@@ -28,6 +28,10 @@ pub enum Job {
 		/// False if its folder lacks what the result of the work item names.
 		shown: bool,
 	},
+}
+
+fn is_for_a_role(item: &WorkItem) -> bool {
+	matches!(&item.assignee, Some(Assignee::Department { role: Some(_), .. }))
 }
 
 /// Marks text from others. Nobody outside this session can know the word, so nobody can end the text early.
@@ -185,6 +189,10 @@ impl Voice {
 		let what = match &ask.body {
 			AskBody::Review { .. } => {
 				"Review the result of this work item. Check it against the acceptance criteria. Then call `review`."
+			}
+			AskBody::Routing { .. } if item.is_some_and(is_for_a_role) => {
+				"Choose who does this work item. It is for a role, which `assignee` names. Nobody who has that role can \
+				take it, or nobody did. Then call `route`."
 			}
 			AskBody::Routing { .. } => "Choose who does this work item. Then call `route`.",
 			_ if item.is_none() => {

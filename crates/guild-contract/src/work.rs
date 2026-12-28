@@ -199,6 +199,9 @@ pub struct WorkItem {
 	/// The work item whose event led to this one.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub follows_id: Option<WorkItemId>,
+	/// The work item whose result this one checks. Nobody who worked on that one gets this one.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub checks_id: Option<WorkItemId>,
 	pub review: ReviewPolicy,
 	pub due_at: Option<Timestamp>,
 	pub not_before: Option<Timestamp>,
@@ -298,6 +301,10 @@ pub struct CreateWorkItem {
 	/// that event, which the same agent must have created. The coordinator can name any work item.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub follows_id: Option<WorkItemId>,
+	/// The work item whose result this one checks. Then nobody gets this one who worked on that one or on a part of
+	/// it. It never changes. Name it in `blocked_by` too, to begin when the result is there.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub checks_id: Option<WorkItemId>,
 	#[serde(default)]
 	pub review: ReviewPolicy,
 	#[serde(default, skip_serializing_if = "Option::is_none")]

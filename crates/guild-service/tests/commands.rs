@@ -102,7 +102,7 @@ async fn work_for_a_large_department_asks_the_database_no_more_often() -> Outcom
 		let mut least = usize::MAX;
 		for _ in 0..3 {
 			line.heard();
-			let assignee = Some(Assignee::Department(team.id.clone()));
+			let assignee = Some(Assignee::from(team.id.clone()));
 			person.create_work_item(id, &CreateWorkItem { assignee, ..office.task(0) }, &random()).await?;
 			least = least.min(asked(&line)?.len());
 		}

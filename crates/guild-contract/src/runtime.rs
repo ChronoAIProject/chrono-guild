@@ -550,6 +550,9 @@ pub enum StartObstacle {
 	Originator,
 	/// It is named to review the work or something above it.
 	Reviewer,
+	/// It worked on what this work checks, by `checks_id`, or has a part of that. A new part of the work checks
+	/// nothing by itself, so this says nothing about a part.
+	WorkedOnIt,
 	/// The work requires a value, and the agent has no `expected_values` in `supports`. A new part of the work has a
 	/// list of its own, so this says nothing about a part.
 	Values,

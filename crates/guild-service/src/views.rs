@@ -172,6 +172,7 @@ fn team_department(department: guild_contract::org::Department) -> TeamDepartmen
 		led_by: department.leader,
 		person,
 		member_count: department.members.len() as u32,
+		roles: department.roles,
 		max_concurrent_runs: department.max_concurrent_runs,
 	}
 }

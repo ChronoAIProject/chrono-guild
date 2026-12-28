@@ -1420,7 +1420,7 @@ async fn what_can_do_without_nyxid_does_not_wait_while_it_is_silent() -> Outcome
 	setup.nyxid.slow_organizations(Duration::from_secs(30));
 	assert_eq!(code(setup.person("new").get_workspace(id).await), Some(ErrorCode::IdentityUnavailable));
 	let department = Some(reviewed.department.clone());
-	let led = task(Some(Assignee::Department(reviewed.department.clone())));
+	let led = task(Some(Assignee::from(reviewed.department.clone())));
 	let led = CreateWorkItem { department_id: department, ..led };
 	let since = Instant::now();
 	let made = ann.create_work_item(id, &led, &random()).await?;
@@ -1456,10 +1456,8 @@ async fn nobody_chooses_the_agent_of_a_viewer_in_the_organization() -> Outcome {
 	let coordinator = Some(Some(his.id.clone()));
 	let appoint = UpdateWorkspace { coordinator, coordinator_reads_all: true, ..Default::default() };
 	ann.update_workspace(id, ann.get_workspace(id).await?.revision, &appoint, &random()).await?;
-	let led = || CreateWorkItem {
-		department_id: Some(before.id.clone()),
-		..task(Some(Assignee::Department(before.id.clone())))
-	};
+	let led =
+		|| CreateWorkItem { department_id: Some(before.id.clone()), ..task(Some(Assignee::from(before.id.clone()))) };
 	// Whom Guild asks to choose who does this work, and who answers a question for everyone.
 	let asked = async |item: &WorkItemId| -> Outcome<Option<Ask>> {
 		let about = AskQuery { work_item_id: Some(item.clone()), ..Default::default() };
@@ -1596,7 +1594,7 @@ async fn a_large_department_needs_one_question() -> Outcome {
 	// A claim that fills the agent has other work looked at. Nobody took that in time, so the leader has to choose.
 	let one = PutAgent { max_concurrent_runs: Some(1), ..agent_of(&names[1]) };
 	robot.put_agent(id, &runtime.id, &names[1], &one).await?;
-	let old = ann.create_work_item(id, &task(Some(Assignee::Department(made.id.clone()))), &random()).await?.id;
+	let old = ann.create_work_item(id, &task(Some(Assignee::from(made.id.clone()))), &random()).await?.id;
 	let own = ann.create_work_item(id, &task(Some(Assignee::Agent(agents[1].clone()))), &random()).await?.id;
 	setup.change(&names[0], Some("member")).await?;
 	let worker = robot.as_agent(&agents[1]);

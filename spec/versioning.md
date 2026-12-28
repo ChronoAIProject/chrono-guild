@@ -89,6 +89,7 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | `pass_reason` of an ask | Show that the ask moved, and nothing about why |
 | `by` in the `confirmation` of an answer | Show that the person confirmed it, and nothing about how |
 | Kind of participant | Show that something else takes part in the conversation, and offer no way to remove it |
+| `role` of an assignee | The work is for this role in the department, or below it. Show the department, and send the `role` along when you give the same assignee again |
 | `questions_to_people` of a workspace | Go by `to` in each ask. It always names who has the question |
 | Kind of leader | Show that the department has a leader of another kind. Never treat it as a department without one |
 | Type of an expected value | Show its name and description. Pass on what the agent gives |

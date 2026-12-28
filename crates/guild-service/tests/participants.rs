@@ -93,6 +93,7 @@ impl Office {
 			instructions: String::new(),
 			leader,
 			members: agents.iter().map(|n| Party::Agent(self.agents[*n].id.clone())).collect(),
+			roles: vec![],
 			routing: Routing::Open,
 			max_concurrent_runs: None,
 			limits: Limits::default(),

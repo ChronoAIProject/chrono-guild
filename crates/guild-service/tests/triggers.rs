@@ -514,6 +514,51 @@ async fn a_trigger_has_only_the_rights_of_its_originator() -> Outcome {
 	guild.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_leader_chooses_when_the_role_of_a_trigger_is_gone() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let is = |n: usize| Party::Agent(office.agents[n].id.clone());
+	let tester = DepartmentRole { name: "Tester".into(), members: vec![is(1)], ..Default::default() };
+	let wanted = CreateDepartment {
+		name: "Quality".into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: leads(&is(0)),
+		members: vec![is(1)],
+		roles: vec![tester],
+		routing: Routing::Open,
+		max_concurrent_runs: None,
+		limits: Limits::default(),
+		external_id: None,
+		extensions: Default::default(),
+	};
+	let department = alice.create_department(id, &wanted, &random()).await?;
+	let to = |role: &str| Some(Assignee::Department { id: department.id.clone(), role: Some(role.into()) });
+	let with =
+		|role| CreateTrigger { template: WorkTemplate { assignee: to(role), ..template(&office) }, ..hook(&office) };
+	assert_eq!(wrong(alice.create_trigger(id, &with("Writer"), &random()).await), "/template/assignee/role");
+	let made = alice.create_trigger(id, &with("Tester"), &random()).await?;
+	let (trigger, secret) = (made.trigger.id, made.signing_secret.ok_or("no secret")?.secret);
+	let fired = async |message_id: &str| -> Outcome<WorkItem> {
+		let firing = send(&guild, message(&trigger, &secret, message_id)).await?.map_err(|e| format!("{e:?}"))?;
+		Ok(alice.get_work_item(id, firing.work_item_id.ok_or("it created nothing")?.as_str()).await?)
+	};
+	let item = fired("one").await?;
+	assert_eq!((&item.assignee, item.holds.as_slice()), (&to("Tester"), [].as_slice()));
+	office.worker(1).claim_work_item(id, &item.id, &claim(None), &random()).await?;
+
+	let none = UpdateDepartment { roles: Some(vec![]), ..Default::default() };
+	alice.update_department(id, &department.id, department.revision, &none, &random()).await?;
+	let item = fired("two").await?;
+	assert_eq!((item.assignee, item.holds), (to("Tester"), vec![Hold::Unrouted]));
+	let query = AskQuery { work_item_id: Some(item.id), ..Default::default() };
+	let asked = alice.list_asks(id, &query).await?.items;
+	assert_eq!(asked.iter().map(|ask| &ask.to).collect::<Vec<_>>(), [&is(0)]);
+	guild.clean().await
+}
+
 /// Alice's agent reviews what Bob's trigger creates, until its `access` leaves him out.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_reviewer_of_a_trigger_follows_the_rule_of_its_assignee() -> Outcome {

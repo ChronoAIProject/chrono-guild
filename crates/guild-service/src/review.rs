@@ -37,14 +37,34 @@ impl Cx<'_> {
 			ReviewPolicy::Reviewer { reviewer } => reviewer,
 		};
 		self.check_party(who, originator, &assignee_of(reviewer), "/review/reviewer/id").await?;
-		if let Some(doc) = doc {
-			let whole = self.whole(doc).await?;
-			let open = Query::default().among(whole.clone()).is("open", 1);
-			let mut busy = self.workers(whole).await?;
-			busy.extend(self.tx.fields_of::<ItemDoc>(open, "assignee").await?.into_values().flatten());
-			if busy.contains(party_id(reviewer)) {
-				return Err(not_independent("The reviewer has this work, or a part of it."));
-			}
+		if let Some(doc) = doc
+			&& self.busy_on(doc).await?.contains(party_id(reviewer))
+		{
+			return Err(not_independent("The reviewer has this work, or a part of it."));
+		}
+		Ok(())
+	}
+
+	/// Everyone who worked on it or on a part of it, or has one of these now.
+	async fn busy_on(&mut self, doc: &ItemDoc) -> Result<BTreeSet<String>, Fault> {
+		let whole = self.whole(doc).await?;
+		let open = Query::default().among(whole.clone()).is("open", 1);
+		let mut busy = self.workers(whole).await?;
+		busy.extend(self.tx.fields_of::<ItemDoc>(open, "assignee").await?.into_values().flatten());
+		Ok(busy)
+	}
+
+	/// The same for the work item that another one checks. None of them can get that one.
+	pub async fn who_did(&mut self, checked: Option<&WorkItemId>) -> Result<BTreeSet<String>, Fault> {
+		let Some(checked) = checked else { return Ok(BTreeSet::new()) };
+		let checked = self.item(checked).await?;
+		self.busy_on(&checked).await
+	}
+
+	/// Refuses to give work to whoever did what it checks.
+	pub async fn did_not_do_it(&mut self, assignee: &Assignee, checked: Option<&WorkItemId>) -> Result<(), Fault> {
+		if self.who_did(checked).await?.contains(assignee_id(assignee)) {
+			return Err(not_independent("The assignee worked on what this work checks, or has a part of it."));
 		}
 		Ok(())
 	}

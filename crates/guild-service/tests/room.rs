@@ -74,6 +74,7 @@ impl Place {
 			instructions: String::new(),
 			leader: self.leader.clone(),
 			members: vec![],
+			roles: vec![],
 			routing: Routing::Open,
 			max_concurrent_runs: None,
 			limits: Limits::default(),

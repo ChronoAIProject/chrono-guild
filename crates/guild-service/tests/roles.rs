@@ -1,0 +1,364 @@
+//! Work for a role goes to whoever has it, in the department or below it, and nobody checks what they did.
+
+mod support;
+
+use guild_client::{
+	Client, Error, Held,
+	contract::{
+		ask::*, common::*, error::ErrorCode, event::*, lifecycle::Status, operation::*, org::*, runtime::*, work::*,
+	},
+};
+use support::*;
+
+/// The main department and two below it, each led by a member of the one above. Agents 0, 2 and 5 lead, and nobody
+/// else is in more than one of them.
+struct House {
+	guild: Guild,
+	office: Office,
+	main: Department,
+	below: Department,
+	lowest: Department,
+}
+
+fn role(name: &str, members: Vec<Party>) -> DepartmentRole {
+	DepartmentRole { name: name.into(), description: format!("What a {name} does"), members }
+}
+
+fn agent(office: &Office, n: usize) -> Party {
+	Party::Agent(office.agents[n].id.clone())
+}
+
+fn for_role(department: &Department, role: &str) -> Option<Assignee> {
+	Some(Assignee::Department { id: department.id.clone(), role: Some(role.into()) })
+}
+
+fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
+	outcome.expect_err("it must be refused").code()
+}
+
+/// The fields that a refusal names, with what is wrong.
+fn wrong<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Vec<(String, String)> {
+	let Err(Error::Refused(refusal)) = outcome else { panic!("it must be refused: {outcome:?}") };
+	refusal.problem.errors.into_iter().map(|error| (error.field, error.message)).collect()
+}
+
+async fn department(
+	office: &Office,
+	name: &str,
+	members: &[usize],
+	routing: Routing,
+	roles: Vec<DepartmentRole>,
+) -> Result<Department, Error> {
+	let wanted = CreateDepartment {
+		name: name.into(),
+		description: String::new(),
+		instructions: String::new(),
+		leader: leads(&agent(office, members[0])),
+		members: members.iter().map(|n| agent(office, *n)).collect(),
+		roles,
+		routing,
+		max_concurrent_runs: None,
+		limits: Limits::default(),
+		external_id: None,
+		extensions: Default::default(),
+	};
+	office.person.create_department(&office.workspace.id, &wanted, &random()).await
+}
+
+impl House {
+	async fn open() -> Outcome<Self> {
+		let guild = Guild::start(2).await?;
+		let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+		let office = Office::open_as(callers, Delivery::Stream, 8, 1).await?;
+		let is = |n| agent(&office, n);
+		let open = vec![role("Builder", vec![]), role("Tester", vec![])];
+		let main = department(&office, "Product", &[0, 1, 2], Routing::Open, open).await?;
+		let staff = vec![role("Builder", vec![is(3)]), role("Tester", vec![is(4)])];
+		let below = department(&office, "Backend", &[2, 3, 4, 5], Routing::Leader, staff).await?;
+		let lowest = department(&office, "Storage", &[5, 6], Routing::Open, vec![role("TESTER", vec![is(6)])]).await?;
+		Ok(Self { guild, office, main, below, lowest })
+	}
+
+	async fn create(&self, change: impl FnOnce(&mut CreateWorkItem)) -> Result<WorkItem, Error> {
+		let mut task = self.office.task(0);
+		change(&mut task);
+		self.office.person.create_work_item(&self.office.workspace.id, &task, &random()).await
+	}
+
+	async fn give(&self, department: &Department, role: &str) -> Result<WorkItem, Error> {
+		self.create(|task| task.assignee = for_role(department, role)).await
+	}
+
+	async fn read(&self, item: &WorkItem) -> Outcome<WorkItem> {
+		Ok(self.office.person.get_work_item(&self.office.workspace.id, item.id.as_str()).await?)
+	}
+
+	/// The agents that can claim it now, each by its own list.
+	async fn takers(&self, item: &WorkItem) -> Outcome<Vec<usize>> {
+		let query = WorkItemQuery { claimable: Some(true), ..Default::default() };
+		let mut found = vec![];
+		for n in 0..self.office.agents.len() {
+			let theirs = self.office.worker(n).list_work_items(&self.office.workspace.id, &query).await?.items;
+			if theirs.iter().any(|one| one.id == item.id) {
+				found.push(n);
+			}
+		}
+		Ok(found)
+	}
+
+	async fn claim(&self, n: usize, item: &WorkItem) -> Result<Briefing, Error> {
+		self.office.worker(n).claim_work_item(&self.office.workspace.id, &item.id, &claim(None), &random()).await
+	}
+
+	async fn submit(&self, n: usize, briefing: &Briefing) -> Result<WorkItem, Error> {
+		let result = Submission { summary: "Done".into(), output: None };
+		let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
+		self.office.worker(n).submit_run(&Held::from(briefing), &submit, &random()).await
+	}
+
+	async fn assign(&self, caller: &Client, item: &WorkItem, assignee: Option<Assignee>) -> Result<WorkItem, Error> {
+		let wanted = Assign { assignee, note: String::new() };
+		caller.assign_work_item(&self.office.workspace.id, &item.id, &wanted, &random()).await
+	}
+
+	async fn change(&self, department: &Department, wanted: UpdateDepartment) -> Result<Department, Error> {
+		let (id, alice) = (&self.office.workspace.id, &self.office.person);
+		let now = alice.get_department(id, &department.id).await?.revision;
+		alice.update_department(id, &department.id, now, &wanted, &random()).await
+	}
+
+	async fn switch(&self, n: usize, enabled: bool) -> Outcome {
+		let (id, Agent { id: agent, .. }) = (&self.office.workspace.id, &self.office.agents[n]);
+		let now = self.office.person.get_agent(id, agent, &Default::default()).await?.revision;
+		self.office.person.update_agent(id, agent, now, &UpdateAgent { enabled }, &random()).await?;
+		Ok(())
+	}
+
+	/// All asks about it, the oldest first.
+	async fn asks(&self, item: &WorkItem) -> Outcome<Vec<Ask>> {
+		let query = AskQuery { work_item_id: Some(item.id.clone()), ..Default::default() };
+		let mut asks = self.office.person.list_asks(&self.office.workspace.id, &query).await?.items;
+		asks.sort_by(|a, b| (a.created_at.0, &a.id).cmp(&(b.created_at.0, &b.id)));
+		Ok(asks)
+	}
+
+	/// To whom each ask about it went, and how it is now.
+	async fn asked(&self, item: &WorkItem) -> Outcome<Vec<(Party, AskState)>> {
+		Ok(self.asks(item).await?.into_iter().map(|ask| (ask.to, ask.state)).collect())
+	}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_has_the_role_gets_the_work_also_far_below() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, below, lowest, .. } = &house;
+
+	let item = house.give(main, "tester").await?;
+	assert_eq!((&item.assignee, &item.department_id), (&for_role(main, "tester"), &Some(main.id.clone())));
+	assert_eq!((item.status, item.holds.as_slice()), (Status::Queued, [].as_slice()));
+	assert_eq!(house.takers(&item).await?, [4, 6]);
+	for n in [0, 1, 2, 3, 5, 7] {
+		assert!(matches!(code(house.claim(n, &item).await), Some(ErrorCode::NotClaimable | ErrorCode::NotFound)));
+	}
+	let briefing = house.claim(6, &item).await?;
+	assert_eq!(briefing.work_item.assignee, for_role(main, "tester"));
+	assert_eq!(briefing.department.as_ref().map(|department| &department.id), Some(&main.id));
+	assert_eq!(house.submit(6, &briefing).await?.status, Status::Completed);
+	assert!(house.asks(&item).await?.is_empty());
+
+	// A department looks below and never above, and without a role only at itself.
+	assert_eq!(house.takers(&house.give(below, "Tester").await?).await?, [4, 6]);
+	assert_eq!(house.takers(&house.give(lowest, "Tester").await?).await?, [6]);
+	let whole = house.create(|task| task.assignee = Some(main.id.clone().into())).await?;
+	assert_eq!(house.takers(&whole).await?, [0, 1, 2]);
+
+	let refused = |outcome| {
+		let [(pointer, detail)]: [_; 1] = wrong(outcome).try_into().expect("one field is wrong");
+		assert_eq!(pointer, "/assignee/role");
+		detail
+	};
+	assert!(refused(house.give(main, "Writer").await).ends_with("Those are: Builder, TESTER, Tester"));
+	assert!(refused(house.give(lowest, "Builder").await).ends_with("Those are: TESTER"));
+	refused(house.assign(&office.person, &whole, for_role(main, "Writer")).await);
+	let moved = house.assign(&office.person, &whole, for_role(main, "Builder")).await?;
+	assert_eq!((moved.assignee, house.takers(&whole).await?), (for_role(main, "Builder"), vec![3]));
+
+	// An archived department is not below any more.
+	house.change(lowest, UpdateDepartment { state: Some(Lifecycle::Archived), ..Default::default() }).await?;
+	assert_eq!(house.takers(&house.give(main, "Tester").await?).await?, [4]);
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_leader_is_asked_at_once_and_only_while_nobody_can_take_it() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, below, lowest, .. } = &house;
+	let open = |n| (agent(office, n), AskState::Open);
+	let over = |n| (agent(office, n), AskState::Canceled);
+
+	// Whoever is only busy is waited for, and nobody is asked, whatever the routing is.
+	let first = house.give(below, "Builder").await?;
+	let run = house.claim(3, &first).await?;
+	let second = house.give(below, "Builder").await?;
+	assert_eq!((second.holds.as_slice(), house.asked(&second).await?), ([Hold::Capacity].as_slice(), vec![]));
+	house.submit(3, &run).await?;
+	assert_eq!(house.takers(&second).await?, [3]);
+
+	// Nobody has it, so the leader of the department that got the work is asked, although its routing is `open`.
+	house.switch(4, false).await?;
+	house.switch(6, false).await?;
+	let test = house.give(main, "Tester").await?;
+	assert_eq!((test.holds.as_slice(), &test.assignee), ([Hold::Unrouted].as_slice(), &for_role(main, "Tester")));
+	assert_eq!(house.asked(&test).await?, [open(0)]);
+
+	// Two levels below, somebody has it again. Then the work goes there and nobody needs to choose.
+	house.switch(6, true).await?;
+	assert_eq!((house.asked(&test).await?, house.takers(&test).await?), (vec![over(0)], vec![6]));
+	assert_eq!(house.read(&test).await?.holds, []);
+
+	// The same when the department below loses them, and when another one is made.
+	house.change(lowest, UpdateDepartment { roles: Some(vec![]), ..Default::default() }).await?;
+	assert_eq!((house.asked(&test).await?, house.takers(&test).await?), (vec![over(0), open(0)], vec![]));
+	department(office, "Quality", &[1, 7], Routing::Leader, vec![role("Tester", vec![agent(office, 7)])]).await?;
+	assert_eq!((house.asked(&test).await?, house.takers(&test).await?), (vec![over(0), over(0)], vec![7]));
+
+	// Now its leader is no member of the main department any more, so it is not below it.
+	let members = Some(vec![agent(office, 0), agent(office, 2)]);
+	house.change(main, UpdateDepartment { members, ..Default::default() }).await?;
+	assert_eq!((house.asked(&test).await?.last(), house.takers(&test).await?), (Some(&open(0)), vec![]));
+
+	// The leader can name anybody, also without the role.
+	let ask = house.asks(&test).await?.pop().unwrap();
+	let answer = Answer::Routing { assignee: Assignee::Agent(office.agents[5].id.clone()), note: String::new() };
+	let answer = AnswerAsk { answer, usage: None };
+	office.worker(0).answer_ask(&office.workspace.id, &ask.id, &answer, &random()).await?;
+	house.claim(5, &test).await?;
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_for_a_role_that_nobody_takes_goes_to_the_leader_and_keeps_the_role() -> Outcome {
+	let house = House::open().await?;
+	let item = house.give(&house.main, "Tester").await?;
+	assert!(item.unclaimed_until.is_some());
+	let (id, alice) = (&house.office.workspace.id, &house.office.person);
+	let key = format!("{id}/{}", item.id);
+	house.guild.edit("work_items", &key, |doc| doc["offered_since_ms"] = 1.into()).await?;
+	let urgent = UpdateWorkItem { priority: Some(Priority::Urgent), ..Default::default() };
+	alice.update_work_item(id, &item.id, item.revision, &urgent, &random()).await?;
+	let ask = house.asks(&item).await?.pop().expect("the leader is asked");
+	assert_eq!(ask.to, agent(&house.office, 0));
+	assert_eq!(ask.body, AskBody::Routing { declined_reason: None, unclaimed: true });
+	let item = house.read(&item).await?;
+	assert_eq!((&item.assignee, item.returns), (&for_role(&house.main, "Tester"), 1));
+
+	// It is the leader's now, also if somebody new has the role.
+	let roles = Some(vec![role("Tester", vec![agent(&house.office, 1)])]);
+	house.change(&house.main, UpdateDepartment { roles, ..Default::default() }).await?;
+	assert_eq!((house.takers(&item).await?, house.asks(&item).await?.len()), (vec![], 1));
+	// Giving it to the role again puts it on offer again.
+	house.assign(alice, &item, for_role(&house.main, "Tester")).await?;
+	assert_eq!(house.takers(&item).await?, [1, 4, 6]);
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_checks_what_they_worked_on() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let is = |n: usize| Some(Assignee::Agent(office.agents[n].id.clone()));
+
+	// Agent 6 does a part of the work of agent 1.
+	let whole = house.create(|task| task.assignee = is(1)).await?;
+	let run = house.claim(1, &whole).await?;
+	let part = CreateWorkItem { parent_id: Some(whole.id.clone()), ..office.task(6) };
+	let part = office.worker(1).during(&Held::from(&run)).create_work_item(id, &part, &random()).await?;
+	house.submit(6, &house.claim(6, &part).await?).await?;
+	house.submit(1, &run).await?;
+
+	let check = |assignee| {
+		let checks_id = Some(whole.id.clone());
+		house.create(move |task| (task.assignee, task.checks_id) = (assignee, checks_id))
+	};
+	let test = check(for_role(main, "Tester")).await?;
+	assert_eq!((&test.checks_id, house.takers(&test).await?), (&Some(whole.id.clone()), vec![4]));
+	assert!(code(house.claim(6, &test).await).is_some());
+	for n in [1, 6] {
+		assert_eq!(code(check(is(n)).await), Some(ErrorCode::NotIndependent));
+		assert_eq!(code(house.assign(alice, &test, is(n)).await), Some(ErrorCode::NotIndependent));
+		let start = AgentQuery { may_start_for: Some(StartFor::WorkItem(test.id.clone())), ..Default::default() };
+		let start = alice.get_agent(id, &office.agents[n].id, &start).await?.may_start.unwrap();
+		assert_eq!((start.allowed, start.obstacles), (false, vec![StartObstacle::WorkedOnIt]));
+	}
+	assert_eq!(check(is(3)).await?.status, Status::Queued);
+
+	// Whoever gets a part of it later cannot check it either, although it was on offer to them before.
+	let later = house.create(|task| task.assignee = None).await?;
+	let checks = |assignee| {
+		let checks_id = Some(later.id.clone());
+		house.create(move |task| (task.assignee, task.checks_id) = (assignee, checks_id))
+	};
+	let (open, named) = (checks(for_role(main, "Tester")).await?, checks(is(6)).await?);
+	assert_eq!(house.takers(&open).await?, [4, 6]);
+	house.assign(alice, &later, is(6)).await?;
+	assert_eq!(code(house.claim(6, &open).await), Some(ErrorCode::NotClaimable));
+	assert_eq!(house.takers(&open).await?, [4]);
+	assert_eq!(code(house.claim(6, &named).await), Some(ErrorCode::NotClaimable));
+	// Nobody chooses for work in no department here, so a person does.
+	let named = house.read(&named).await?;
+	assert!(matches!(named.waiting_for, Some(WaitFor::Decision { .. })), "{named:?}");
+
+	// What is above it cannot be what it checks, and neither can what the caller does not see.
+	let within = |checks: &WorkItem| CreateWorkItem {
+		parent_id: Some(later.id.clone()),
+		checks_id: Some(checks.id.clone()),
+		..office.task(3)
+	};
+	let refused = wrong(alice.create_work_item(id, &within(&later), &random()).await);
+	assert_eq!(refused[0].0, "/checks_id");
+	let run = Held::from(&house.claim(6, &later).await?);
+	let refused = office.worker(6).during(&run).create_work_item(id, &within(&test), &random()).await;
+	assert_eq!(wrong(refused)[0].0, "/checks_id");
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_members_have_roles_and_who_leaves_loses_them() -> Outcome {
+	let house = House::open().await?;
+	let House { office, below, .. } = &house;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let is = |n| agent(office, n);
+
+	let with = |roles| UpdateDepartment { roles: Some(roles), ..Default::default() };
+	for (roles, pointer) in [
+		(vec![role("Tester", vec![]), role("tester", vec![])], "/roles/1/name"),
+		(vec![role("Two\nlines", vec![])], "/roles/0/name"),
+		(vec![role("Tester", vec![is(3), is(7)])], "/roles/0/members/1/id"),
+	] {
+		assert_eq!(wrong(house.change(below, with(roles.clone())).await)[0].0, pointer);
+		assert_eq!(wrong(department(office, "New", &[2, 3], Routing::Open, roles).await)[0].0, pointer);
+	}
+	let same = house.change(below, with(below.roles.clone())).await?;
+	assert_eq!(same.revision, below.revision);
+	let twice = house.change(below, with(vec![role("Tester", vec![is(4), is(2), is(4)])])).await?;
+	assert_eq!(twice.roles, [role("Tester", vec![is(4), is(2)])]);
+	let team = alice.get_team(id, &AgentQuery::default()).await?;
+	let shown = team.departments.iter().find(|department| department.id == below.id).unwrap();
+	assert_eq!(shown.roles, twice.roles);
+
+	// A client that does not know roles sends the members only, and whoever stays keeps theirs.
+	let members = Some(vec![is(2), is(3)]);
+	let fewer = house.change(below, UpdateDepartment { members, ..Default::default() }).await?;
+	assert_eq!(fewer.roles, [role("Tester", vec![is(2)])]);
+	let events = alice.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.items;
+	let updated = |event: Event| match event.body {
+		EventBody::DepartmentUpdated(changed) => Some(changed.change.fields),
+		_ => None,
+	};
+	assert_eq!(
+		events.into_iter().filter_map(updated).next_back(),
+		Some(vec!["members".to_owned(), "roles".to_owned()])
+	);
+	house.guild.clean().await
+}

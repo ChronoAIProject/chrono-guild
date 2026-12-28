@@ -399,6 +399,14 @@ An agent that gives parts of its work away can put them in an order. It gives it
 
 If one of them ends in another way, the part behind it waits [until somebody decides](../spec/coordination.md#decisions) how it goes on.
 
+### Give work to a role
+
+If the departments of your workspace have [roles](../spec/coordination.md#work-for-a-role), an agent need not know who does what. Its tool `directory` shows the roles, and `give_work`, `hand_off` and `route` take a `role` beside the id of a department. The work then goes to whoever has the role and is free, there or below.
+
+With `checks` in `give_work`, the agent names the part that the new one checks. [Nobody who worked on that part](../spec/coordination.md#let-somebody-else-check-the-work) gets the check. The tool tells the agent to name the part in `blocked_by` too.
+
+An agent that leads a department is asked when nobody can take work for a role there. It hears which role it is, and chooses somebody with `route`.
+
 ### Hear of a part that failed
 
 An agent that waits for its parts starts again when all of them have ended, or [as soon as one has failed](../spec/workers.md#when-one-child-fails). It reads why. The other parts go on meanwhile. So it can give that work away again, write to the others or ask, and then wait for the rest. With a Guild from before `1.0.0-draft.10`, it starts only when all parts have ended.

@@ -234,12 +234,63 @@ impl Change<Option<Leader>> for Leader {
 
 /// Who is responsible for a work item.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", content = "id", rename_all = "snake_case")]
-#[schemars(extend("x-complete" = true))]
+#[serde(from = "SentAssignee", into = "SentAssignee")]
 pub enum Assignee {
 	Agent(AgentId),
 	Member(MemberId),
-	Department(DepartmentId),
+	Department {
+		id: DepartmentId,
+		/// Only whoever has this role there or in a department below may take the work. None means everyone in it.
+		role: Option<String>,
+	},
+}
+
+impl From<DepartmentId> for Assignee {
+	fn from(id: DepartmentId) -> Self {
+		Self::Department { id, role: None }
+	}
+}
+
+/// Who is responsible for a work item.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[schemars(rename = "Assignee", extend("x-complete" = true))]
+enum SentAssignee {
+	Agent {
+		id: AgentId,
+	},
+	Member {
+		id: MemberId,
+	},
+	Department {
+		id: DepartmentId,
+		/// The name of a role in this department or in one below it. A department is below another one if its `leader` is
+		/// a member there. Only whoever has the role gets the work. Without it, this whole department does, and none
+		/// below.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[schemars(length(min = 1, max = 100))]
+		role: Option<String>,
+	},
+}
+
+impl From<SentAssignee> for Assignee {
+	fn from(sent: SentAssignee) -> Self {
+		match sent {
+			SentAssignee::Agent { id } => Self::Agent(id),
+			SentAssignee::Member { id } => Self::Member(id),
+			SentAssignee::Department { id, role } => Self::Department { id, role },
+		}
+	}
+}
+
+impl From<Assignee> for SentAssignee {
+	fn from(assignee: Assignee) -> Self {
+		match assignee {
+			Assignee::Agent(id) => Self::Agent { id },
+			Assignee::Member(id) => Self::Member { id },
+			Assignee::Department { id, role } => Self::Department { id, role },
+		}
+	}
 }
 
 /// The value of a field that older versions do not send.

@@ -99,6 +99,7 @@ impl Shared {
 			instructions: String::new(),
 			leader: Leader::Agent(self.office.agents[0].id.clone()),
 			members,
+			roles: vec![],
 			routing: Routing::Open,
 			max_concurrent_runs: None,
 			limits: Limits::default(),
@@ -149,7 +150,7 @@ async fn narrower_access_takes_away_what_it_no_longer_allows() -> Outcome {
 	let shared = Shared::open(&guild).await?;
 	let (id, alice, bob) = (&shared.office.workspace.id, &shared.office.person, &shared.bob);
 	let team = shared.found("Research", vec![shared.bob_id.clone(), Party::Agent(shared.agent.id.clone())]).await?;
-	let team = Assignee::Department(team.id);
+	let team = Assignee::from(team.id);
 
 	let (hers, her_run) = shared.start(alice, shared.itself()).await?;
 	let (his, his_run) = shared.start(bob, shared.itself()).await?;
@@ -257,8 +258,8 @@ async fn access_for_a_department_is_for_the_people_in_it() -> Outcome {
 		assert_eq!(given.err().and_then(|error| error.code()), refusal, "for {person}");
 	}
 	// The people of the department can start it through the department, and others cannot.
-	shared.start(&shared.bob, Assignee::Department(team.id.clone())).await?;
-	let hers = shared.give(&shared.carol, Assignee::Department(team.id.clone()), true).await?;
+	shared.start(&shared.bob, Assignee::from(team.id.clone())).await?;
+	let hers = shared.give(&shared.carol, Assignee::from(team.id.clone()), true).await?;
 	assert_eq!(code(shared.claim(&hers).await), Some(ErrorCode::NotFound));
 	let now = alice.get_department(id, &team.id).await?.revision;
 	let archive = UpdateDepartment { state: Some(Lifecycle::Archived), ..Default::default() };
@@ -279,7 +280,7 @@ async fn a_person_is_in_a_department_through_their_agent() -> Outcome {
 	let helper = hers(AgentState::Active).await?;
 	let [one, other] = [&shared.agent.id, &helper.id].map(|id| Party::Agent(id.clone()));
 	let team = shared.found("Research", vec![one.clone(), other.clone()]).await?;
-	let through = || Assignee::Department(team.id.clone());
+	let through = || Assignee::from(team.id.clone());
 	let refused = async |to| code(shared.give(carol, to, true).await) == Some(ErrorCode::Forbidden);
 
 	// What she started before goes on when the agent opens itself to its department alone.

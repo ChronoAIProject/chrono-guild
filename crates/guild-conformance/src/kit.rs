@@ -255,6 +255,7 @@ pub fn task(assignee: Option<Assignee>) -> CreateWorkItem {
 		originator_subject: None,
 		creator_ref: None,
 		follows_id: None,
+		checks_id: None,
 		review: Default::default(),
 		due_at: None,
 		not_before: None,

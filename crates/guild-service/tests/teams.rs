@@ -41,6 +41,7 @@ fn team(name: &str, members: Vec<Party>) -> CreateDepartment {
 		instructions: "Cite every source".into(),
 		leader: leads(members.iter().find(|m| matches!(m, Party::Agent(_))).unwrap()),
 		members,
+		roles: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
@@ -92,7 +93,7 @@ async fn create(office: &Office, caller: &Client, change: impl FnOnce(&mut Creat
 }
 
 fn given(department: &Department) -> Option<Assignee> {
-	Some(Assignee::Department(department.id.clone()))
+	Some(Assignee::from(department.id.clone()))
 }
 
 async fn work_for(office: &Office, department: &Department) -> Outcome<WorkItem> {
@@ -746,7 +747,7 @@ async fn a_new_limit_reaches_the_work_that_follows() -> Outcome {
 	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
 	alice.put_connection(id, &office.runtime_id, &scopes).await?;
 	let team = founded(&office, &team("Research", vec![self::agent(&office, 0)])).await?;
-	let first = create(&office, agent, |task| task.assignee = Some(Assignee::Department(team.id.clone()))).await?;
+	let first = create(&office, agent, |task| task.assignee = Some(Assignee::from(team.id.clone()))).await?;
 	let follows = |task: &mut CreateWorkItem| {
 		(task.assignee, task.follows_id) = (office.task(0).assignee, Some(first.id.clone()));
 	};

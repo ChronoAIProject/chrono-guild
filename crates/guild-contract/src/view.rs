@@ -9,6 +9,7 @@ use crate::{
 	event::AskKind,
 	ids::*,
 	lifecycle::*,
+	org::DepartmentRole,
 	runtime::{AgentState, MayStart},
 	work::{Hold, RunState, UsedUpLimit},
 };
@@ -47,6 +48,9 @@ pub struct TeamDepartment {
 	pub person: bool,
 	/// The agents and people in it, with the leader.
 	pub member_count: u32,
+	/// As in `getDepartment`. Absent if it has none.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub roles: Vec<DepartmentRole>,
 	/// Runs the department may have active at once.
 	pub max_concurrent_runs: u32,
 }

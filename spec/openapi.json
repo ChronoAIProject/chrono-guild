@@ -12828,6 +12828,15 @@
               },
               "id": {
                 "$ref": "#/components/schemas/DepartmentId"
+              },
+              "role": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The name of a role in this department or in one below it. A department is below another one if its `leader` is\na member there. Only whoever has the role gets the work. Without it, this whole department does, and none\nbelow.",
+                "minLength": 1,
+                "maxLength": 100
               }
             },
             "required": [
@@ -14802,6 +14811,13 @@
             "description": "The agents and people in it, with the leader.",
             "maximum": 4294967295
           },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DepartmentRole"
+            },
+            "description": "As in `getDepartment`. Absent if it has none."
+          },
           "max_concurrent_runs": {
             "type": "integer",
             "format": "uint32",
@@ -14839,6 +14855,74 @@
           }
         ],
         "description": "Who leads a department. It is always an agent or a person, and today always an agent. This list can grow in v1."
+      },
+      "DepartmentRole": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "One line with at least one character that people can see. No two roles of a department have the same name, and\nnames that differ only in upper and lower case are the same.",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "description": "What somebody with this role does.",
+            "maxLength": 2000,
+            "default": ""
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Party"
+            },
+            "description": "Each is a member of the department. Empty while nobody has the role.",
+            "maxItems": 200,
+            "default": []
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "description": "Something that a department needs somebody for, such as \"Tester\". Work can go to whoever has it."
+      },
+      "Party": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "agent"
+              },
+              "id": {
+                "$ref": "#/components/schemas/AgentId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "member"
+              },
+              "id": {
+                "$ref": "#/components/schemas/MemberId"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ]
+          }
+        ],
+        "x-complete": true,
+        "description": "This list is complete in v1."
       },
       "TeamAgent": {
         "type": "object",
@@ -15104,6 +15188,11 @@
             "type": "string",
             "const": "reviewer",
             "description": "It is named to review the work or something above it."
+          },
+          {
+            "type": "string",
+            "const": "worked_on_it",
+            "description": "It worked on what this work checks, by `checks_id`, or has a part of that. A new part of the work checks\nnothing by itself, so this says nothing about a part."
           },
           {
             "type": "string",
@@ -15718,6 +15807,13 @@
               "$ref": "#/components/schemas/Party"
             }
           },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DepartmentRole"
+            },
+            "description": "Absent if it has none."
+          },
           "routing": {
             "$ref": "#/components/schemas/Routing"
           },
@@ -15758,44 +15854,6 @@
           "created_at",
           "updated_at"
         ]
-      },
-      "Party": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "const": "agent"
-              },
-              "id": {
-                "$ref": "#/components/schemas/AgentId"
-              }
-            },
-            "required": [
-              "type",
-              "id"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "const": "member"
-              },
-              "id": {
-                "$ref": "#/components/schemas/MemberId"
-              }
-            },
-            "required": [
-              "type",
-              "id"
-            ]
-          }
-        ],
-        "x-complete": true,
-        "description": "This list is complete in v1."
       },
       "Routing": {
         "oneOf": [
@@ -15991,6 +16049,13 @@
             "maxItems": 200,
             "default": []
           },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DepartmentRole"
+            },
+            "maxItems": 20
+          },
           "routing": {
             "$ref": "#/components/schemas/Routing"
           },
@@ -16054,8 +16119,16 @@
             "items": {
               "$ref": "#/components/schemas/Party"
             },
-            "description": "Replaces the member list.",
+            "description": "Replaces the member list. Whoever is not in it any more loses their roles.",
             "maxItems": 200
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DepartmentRole"
+            },
+            "description": "Replaces the list of roles.",
+            "maxItems": 20
           },
           "routing": {
             "$ref": "#/components/schemas/Routing"
@@ -17891,6 +17964,17 @@
             ],
             "description": "The work item whose event led to this one."
           },
+          "checks_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The work item whose result this one checks. Nobody who worked on that one gets this one."
+          },
           "review": {
             "$ref": "#/components/schemas/ReviewPolicy"
           },
@@ -18535,6 +18619,17 @@
               }
             ],
             "description": "For a root that an agent creates in a conversation which an event continued. Names the work item of\nthat event, which the same agent must have created. The coordinator can name any work item."
+          },
+          "checks_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The work item whose result this one checks. Then nobody gets this one who worked on that one or on a part of\nit. It never changes. Name it in `blocked_by` too, to begin when the result is there."
           },
           "review": {
             "$ref": "#/components/schemas/ReviewPolicy",

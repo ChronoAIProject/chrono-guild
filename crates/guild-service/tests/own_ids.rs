@@ -91,6 +91,7 @@ async fn of_many_requests_at_once_one_gets_the_id() -> Outcome {
 		instructions: String::new(),
 		leader: Leader::Agent(office.agents[0].id.clone()),
 		members: vec![],
+		roles: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),

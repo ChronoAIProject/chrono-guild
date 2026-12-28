@@ -678,14 +678,18 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 		"external_id": "example.com:site",
 	});
 	let team = office.person.create_department(id, &serde_json::from_value(team)?, &random()).await?;
-	// No text of a person: names that Guild or a service gave, and words that have to be of a certain form.
+	// No text of a person: names that Guild or a service gave, the roles of a department, and words that have to be of
+	// a certain form.
 	let none = [
 		"artifacts/sha256",
+		"asks/answer/assignee/role",
 		"asks/spend_reporter",
 		"history/change/field",
 		"runs/spend_reporter",
 		"triggers/source/cron",
 		"triggers/source/time_zone",
+		"triggers/template/assignee/role",
+		"work_items/assignee/role",
 		"work_items/creator_ref",
 		"work_items/key",
 	];

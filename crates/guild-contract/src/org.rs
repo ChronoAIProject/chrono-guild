@@ -360,6 +360,23 @@ pub enum Routing {
 	Unknown,
 }
 
+/// Something that a department needs somebody for, such as "Tester". Work can go to whoever has it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DepartmentRole {
+	/// One line with at least one character that people can see. No two roles of a department have the same name, and
+	/// names that differ only in upper and lower case are the same.
+	#[schemars(length(min = 1, max = 100))]
+	pub name: String,
+	/// What somebody with this role does.
+	#[serde(default)]
+	#[schemars(length(max = 2000))]
+	pub description: String,
+	/// Each is a member of the department. Empty while nobody has the role.
+	#[serde(default)]
+	#[schemars(length(max = 200))]
+	pub members: Vec<Party>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Department {
 	pub id: DepartmentId,
@@ -375,6 +392,9 @@ pub struct Department {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub leader: Option<Leader>,
 	pub members: Vec<Party>,
+	/// Absent if it has none.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub roles: Vec<DepartmentRole>,
 	pub routing: Routing,
 	/// Runs the department may have active at once.
 	pub max_concurrent_runs: u32,
@@ -404,6 +424,9 @@ pub struct CreateDepartment {
 	#[serde(default)]
 	#[schemars(length(max = 200))]
 	pub members: Vec<Party>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(length(max = 20))]
+	pub roles: Vec<DepartmentRole>,
 	pub routing: Routing,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 1, max = 1000), extend("default" = 10))]
@@ -434,10 +457,14 @@ pub struct UpdateDepartment {
 	pub instructions: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub leader: Option<Leader>,
-	/// Replaces the member list.
+	/// Replaces the member list. Whoever is not in it any more loses their roles.
 	#[schemars(length(max = 200))]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub members: Option<Vec<Party>>,
+	/// Replaces the list of roles.
+	#[schemars(length(max = 20))]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub roles: Option<Vec<DepartmentRole>>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub routing: Option<Routing>,
 	#[schemars(range(min = 1, max = 1000))]

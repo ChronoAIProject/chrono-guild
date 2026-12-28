@@ -270,7 +270,7 @@ async fn a_person_chooses_while_the_leader_does_not_listen() -> Outcome {
 	let leader = Party::Agent(setup.bob.create_agent(id, &leader, &random()).await?.id);
 	let team = json!({ "name": "Test", "leader": leader, "members": [leader], "routing": "leader" });
 	let team = alice.create_department(id, &serde_json::from_value(team)?, &random()).await?.id;
-	let task = json!({ "title": "Test", "goal": "Do", "start": true, "assignee": Assignee::Department(team) });
+	let task = json!({ "title": "Test", "goal": "Do", "start": true, "assignee": Assignee::from(team) });
 	let asked = async || {
 		let item = alice.create_work_item(id, &serde_json::from_value(task.clone())?, &random()).await?;
 		let query = AskQuery { work_item_id: Some(item.id), ..Default::default() };

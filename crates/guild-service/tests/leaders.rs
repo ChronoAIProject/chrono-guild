@@ -35,6 +35,7 @@ async fn led_by(office: &Office, leader: &Party, routing: Routing) -> Outcome<De
 		instructions: String::new(),
 		leader: leads(leader),
 		members: (0..office.agents.len()).map(|n| agent(office, n)).collect(),
+		roles: vec![],
 		routing,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
@@ -51,7 +52,7 @@ async fn create(office: &Office, change: impl FnOnce(&mut CreateWorkItem)) -> Re
 }
 
 async fn work_for(office: &Office, department: &Department) -> Outcome<WorkItem> {
-	Ok(create(office, |task| task.assignee = Some(Assignee::Department(department.id.clone()))).await?)
+	Ok(create(office, |task| task.assignee = Some(Assignee::from(department.id.clone()))).await?)
 }
 
 async fn read(office: &Office, item: &WorkItem) -> Outcome<WorkItem> {
@@ -148,7 +149,7 @@ async fn the_leader_names_the_worker() -> Outcome {
 	let office = open(&guild, 3, Limits::default()).await?;
 	let research = led_by(&office, &agent(&office, 0), Routing::Leader).await?;
 	let reviewed = create(&office, |task| {
-		task.assignee = Some(Assignee::Department(research.id.clone()));
+		task.assignee = Some(Assignee::from(research.id.clone()));
 		task.review = ReviewPolicy::Reviewer { reviewer: agent(&office, 2) };
 	})
 	.await?;
@@ -269,7 +270,7 @@ async fn someone_can_always_answer() -> Outcome {
 	change(&office, &research, UpdateDepartment { routing: Some(Routing::Leader), ..Default::default() }).await?;
 	let id = &office.workspace.id;
 	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
-	let task = CreateWorkItem { assignee: Some(Assignee::Department(research.id.clone())), ..office.task(0) };
+	let task = CreateWorkItem { assignee: Some(Assignee::from(research.id.clone())), ..office.task(0) };
 	let his = client(&guild.url, "dev-person-bob").create_work_item(id, &task, &random()).await?;
 	let ask = asked(&office, &his).await?;
 	assert_eq!((&ask.to, &ask.escalated_from), (&contact(&office), &Some(agent(&office, 1))));
@@ -342,7 +343,7 @@ async fn a_person_chooses_at_once_when_the_leader_is_offline() -> Outcome {
 	assert_eq!(code(name(&office, &office.worker(0), &ask, agent(&office, 2)).await), Some(ErrorCode::Forbidden));
 	name(&office, alice, &ask, agent(&office, 2)).await?;
 	take(&office, 2, &routed).await?;
-	assign(&office, alice, &unclaimed, Some(Assignee::Department(research.id.clone()))).await?;
+	assign(&office, alice, &unclaimed, Some(Assignee::from(research.id.clone()))).await?;
 	assert_eq!(whom(&unclaimed).await?, (leader.clone(), None, None));
 	assert_eq!(whom(&work_for(&office, &research).await?).await?, (leader, None, None));
 	guild.clean().await
@@ -382,7 +383,7 @@ async fn a_leader_is_asked_when_work_can_start_and_that_counts() -> Outcome {
 	let research = led_by(&office, &agent(&office, 0), Routing::Leader).await?;
 	let blocker = office.assign(1).await?;
 	let blocked = create(&office, |task| {
-		task.assignee = Some(Assignee::Department(research.id.clone()));
+		task.assignee = Some(Assignee::from(research.id.clone()));
 		task.blocked_by = vec![blocker.id.clone()];
 	})
 	.await?;
@@ -466,7 +467,7 @@ async fn a_department_that_a_person_led_goes_on_without_a_leader() -> Outcome {
 
 	// The escalation contact chooses who works, and reviews.
 	let item = create(&office, |task| {
-		task.assignee = Some(Assignee::Department(research.id.clone()));
+		task.assignee = Some(Assignee::from(research.id.clone()));
 		task.review = ReviewPolicy::Leader;
 	});
 	let item = item.await?;
@@ -504,7 +505,7 @@ async fn the_leader_reviews_unless_they_did_the_work() -> Outcome {
 	assert_eq!(named, (ErrorCode::InvalidRequest, "/review/type"));
 	let research = led_by(&office, &agent(&office, 0), Routing::Open).await?;
 	let reviewed = |task: &mut CreateWorkItem| {
-		task.assignee = Some(Assignee::Department(research.id.clone()));
+		task.assignee = Some(Assignee::from(research.id.clone()));
 		task.review = ReviewPolicy::Leader;
 	};
 	let item = create(&office, reviewed).await?;

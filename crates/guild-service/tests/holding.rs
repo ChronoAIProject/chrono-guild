@@ -55,6 +55,7 @@ async fn department(office: &Office, limits: Limits) -> Outcome<Department> {
 		instructions: String::new(),
 		leader: leads(&Party::Agent(office.agents[0].id.clone())),
 		members: vec![],
+		roles: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits,

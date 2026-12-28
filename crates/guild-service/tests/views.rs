@@ -33,6 +33,7 @@ async fn founded(office: &Office, name: &str, leader: Party, members: Vec<Party>
 		instructions: String::new(),
 		leader: leads(&leader),
 		members,
+		roles: vec![],
 		routing: Routing::Leader,
 		max_concurrent_runs: Some(3),
 		limits: Limits::default(),
@@ -83,7 +84,7 @@ async fn the_team_shows_departments_agents_and_what_they_do() -> Outcome {
 	office.runtime.put_agent(id, &office.runtime_id, &gone.external_id, &wanted).await?;
 	let item = office.assign(1).await?;
 	let held = take(&office, 1, &item).await?;
-	let routed = CreateWorkItem { assignee: Some(Assignee::Department(research.id.clone())), ..office.task(0) };
+	let routed = CreateWorkItem { assignee: Some(Assignee::from(research.id.clone())), ..office.task(0) };
 	person.create_work_item(id, &routed, &random()).await?;
 
 	let team = person.get_team(id, &AgentQuery::default()).await?;

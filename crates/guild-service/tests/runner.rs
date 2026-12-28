@@ -30,7 +30,7 @@ use guild_client::contract::{
 	ids::*,
 	lifecycle::{Cause, Status},
 	operation::EventQuery,
-	org::{CreateWorkspace, Lifecycle, Owner, PutMember, QuestionsToPeople, Role, StopWorkspace, UpdateWorkspace},
+	org::*,
 	runtime::{
 		Acknowledge, AgentState, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, RuntimeVisibility,
 		Scope, UpdateAgent, UpdateRuntime,
@@ -1528,6 +1528,85 @@ async fn a_part_gets_the_largest_allowed_input() -> Outcome {
 	let root = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
 	setup.reach(&root.id, Status::Completed, 60).await?;
 	assert_eq!(only_part(&setup, &root).await?.input, task.input);
+	setup.clean().await
+}
+
+/// Each program leads the department here. Both have the role, so whoever built it is left out of the check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lead_gives_work_to_a_role_and_chooses_when_nobody_has_it() -> Outcome {
+	let setup = Setup::new().await?;
+	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
+	let is = |n: usize| Party::Agent(setup.office.agents[n].id.clone());
+	for (lead, other) in [(0, 1), (1, 0)] {
+		let role = |name: &str, members| DepartmentRole { name: name.into(), members, ..Default::default() };
+		let wanted = CreateDepartment {
+			name: format!("Product {lead}"),
+			description: String::new(),
+			instructions: String::new(),
+			leader: leads(&is(lead)),
+			members: vec![is(other)],
+			roles: vec![role("Tester", vec![is(0), is(1)]), role("Writer", vec![])],
+			routing: Routing::Leader,
+			max_concurrent_runs: None,
+			limits: Default::default(),
+			external_id: None,
+			extensions: Default::default(),
+		};
+		let made = person.create_department(me, &wanted, &random()).await?;
+		let mine = setup.office.agents[lead].id.to_string();
+		let done = |summary: &str| json!([["tool", "finish", { "summary": summary }]]).to_string();
+		let build = json!({ "title": "Build", "goal": done("Built"), "to": mine });
+		let check = json!({
+			"title": "Check", "goal": done("It works"), "to": made.id, "role": "tester",
+			"checks": "$give_work.work_item", "blocked_by": ["$give_work.work_item"],
+		});
+		let steps = json!({
+			"first": [
+				["tool", "directory", {}],
+				["write", "directory.json", "$directory"],
+				["tool", "give_work", { "title": "Build", "goal": "Do it", "to": mine, "role": "Tester" }],
+				["write", "refused.txt", "$give_work"],
+				["tool", "give_work", { "title": "Build", "goal": "Do it", "to": made.id, "role": "Painter" }],
+				["write", "refused.txt", "$give_work"],
+				["tool", "give_work", build],
+				["tool", "give_work", check],
+				["tool", "wait", { "for": "children" }],
+			],
+			"again": [["tool", "finish", { "summary": "Built and checked" }]],
+		});
+		let item = setup.give(lead, steps).await?;
+		let item = setup.reach(&item.id, Status::Completed, 60).await?;
+		let told: Value = serde_json::from_str(&setup.committed(&item, "directory.json"))?;
+		let shown = told["departments"].as_array().unwrap().iter().find(|one| one["id"] == json!(made.id)).unwrap();
+		assert_eq!((&shown["leader"], &shown["roles"]), (&json!(made.leader), &json!(made.roles)));
+		let refused = setup.committed(&item, "refused.txt");
+		assert!(refused.contains("`role` goes only with a department"), "{refused}");
+		assert!(refused.contains("Those are: Tester, Writer"), "{refused}");
+		let query = WorkItemQuery { parent_id: Some(item.id.clone()), ..Default::default() };
+		let parts = person.list_work_items(me, &query).await?.items;
+		let find = |title: &str| parts.iter().find(|part| part.title == title).unwrap();
+		let (build, check) = (find("Build"), find("Check"));
+		let tester = Assignee::Department { id: made.id.clone(), role: Some("tester".into()) };
+		assert_eq!((&check.checks_id, &check.assignee), (&Some(build.id.clone()), &Some(tester)));
+		let held: Vec<_> = setup.runs(&check.id).await?.into_iter().map(|run| run.holder).collect();
+		assert_eq!(held, [is(other)]);
+
+		// Nobody writes, so the lead is asked, and hears that the work is for a role.
+		let text = setup.folder.join(format!("{lead}-text"));
+		let route = json!([
+			["write", text, "$text"],
+			["tool", "route", { "to": made.id, "role": "Tester", "note": "Whoever tests can write it" }],
+			["tool", "route", { "to": setup.office.agents[other].id, "note": "Write it" }],
+		]);
+		let goal = json!({ "first": [["tool", "finish", { "summary": "Written" }]], "route": route }).to_string();
+		let writer = Some(Assignee::Department { id: made.id.clone(), role: Some("Writer".into()) });
+		let task = CreateWorkItem { goal, assignee: writer, ..setup.office.task(lead) };
+		let item = person.create_work_item(me, &task, &random()).await?;
+		let item = setup.reach(&item.id, Status::Completed, 60).await?;
+		let held: Vec<_> = setup.runs(&item.id).await?.into_iter().map(|run| run.holder).collect();
+		assert_eq!(held, [is(other)]);
+		assert!(fs::read_to_string(text)?.contains("It is for a role, which `assignee` names"));
+	}
 	setup.clean().await
 }
 

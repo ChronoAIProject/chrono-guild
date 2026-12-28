@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Stands in for Claude Code and for the app server of Codex. It does what the goal of the work item says.
 
-The goal is JSON, either a list of steps or {"first": steps, "again": steps, "review": [steps, ...]}. Any other goal
-needs no steps.
+The goal is JSON, either a list of steps or {"first": steps, "again": steps, "review": [steps, ...], "route": steps}.
+Any other goal needs no steps.
 """
 import json, os, queue, re, subprocess, sys, threading, time, urllib.request
 
@@ -240,7 +240,10 @@ found = told(text)
 goal = found.get("work_item", {}).get("goal", "")
 if "ask" in found:
 	body = found["ask"]["body"]
-	goal = json.dumps(json.loads(goal)["review"][body["round"] - 1]) if "round" in body else body["text"]
+	if body["kind"] == "routing":
+		goal = json.dumps(json.loads(goal)["route"])
+	else:
+		goal = json.dumps(json.loads(goal)["review"][body["round"] - 1]) if "round" in body else body["text"]
 steps = json.loads(goal) if goal[:1] in "[{" else []
 if isinstance(steps, dict):
 	steps = steps["again" if settings["again"] else "first"]

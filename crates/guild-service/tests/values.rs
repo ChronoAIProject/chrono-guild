@@ -301,6 +301,7 @@ fn department(office: &Office, name: &str, leader: usize, routing: Routing) -> C
 		instructions: String::new(),
 		leader: leads(&party(leader)),
 		members: vec![party(0), party(1)],
+		roles: vec![],
 		routing,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
@@ -318,7 +319,7 @@ async fn departments_leaders_and_triggers_keep_to_it() -> Outcome {
 	let led = person.create_department(id, &department(&office, "Led", 2, Routing::Leader), &random()).await?.id;
 
 	// Open to everyone, and then only to the one that returns values.
-	let shared = create(&office, |task| task.assignee = Some(Assignee::Department(pool.clone()))).await?;
+	let shared = create(&office, |task| task.assignee = Some(Assignee::from(pool.clone()))).await?;
 	let offered = async |n: usize| -> Outcome<Vec<WorkItemId>> {
 		let query = WorkItemQuery { claimable: Some(true), ..Default::default() };
 		Ok(office.worker(n).list_work_items(id, &query).await?.items.into_iter().map(|item| item.id).collect())
@@ -333,7 +334,7 @@ async fn departments_leaders_and_triggers_keep_to_it() -> Outcome {
 	let few = CreateDepartment { members: vec![], ..department(&office, "Few", 0, Routing::Open) };
 	let few = person.create_department(id, &few, &random()).await?.id;
 	let stuck = create(&office, |task| {
-		(task.assignee, task.expected_values) = (Some(Assignee::Department(few.clone())), amount().unwrap());
+		(task.assignee, task.expected_values) = (Some(Assignee::from(few.clone())), amount().unwrap());
 	})
 	.await?;
 	assert_eq!((stuck.status, &stuck.holds[..]), (Status::Queued, &[Hold::Capacity][..]));
@@ -347,7 +348,7 @@ async fn departments_leaders_and_triggers_keep_to_it() -> Outcome {
 		leader.answer_ask(id, &ask.id, &AnswerAsk { answer, usage: None }, &random()).await
 	};
 	let routed = create(&office, |task| {
-		(task.assignee, task.expected_values) = (Some(Assignee::Department(led.clone())), amount().unwrap());
+		(task.assignee, task.expected_values) = (Some(Assignee::from(led.clone())), amount().unwrap());
 	})
 	.await?;
 	let ask = open_ask(&office, &routed).await?;
@@ -422,7 +423,7 @@ async fn an_agent_that_can_no_longer_return_values_keeps_its_run() -> Outcome {
 	let ask = open_ask(&office, &in_led).await?;
 	assert_eq!(ask.to, Party::Agent(office.agents[2].id.clone()));
 	assert!(matches!(ask.body, AskBody::Routing { .. }), "{ask:?}");
-	assert_eq!(read(&office, &in_led).await?.assignee, Some(Assignee::Department(led)));
+	assert_eq!(read(&office, &in_led).await?.assignee, Some(Assignee::from(led)));
 	// The rest stays until it would be offered again.
 	for item in [&running, &released, &paused, &later, &free] {
 		assert_eq!(read(&office, item).await?.assignee, to(&office, 1), "{}", item.id);

@@ -543,7 +543,7 @@ impl Cx<'_> {
 			return self.stop(doc, Cause::BlockerFailed, StopReason::BlockerFailed, None).await;
 		}
 		let closed = match &doc.item.assignee {
-			Some(Assignee::Department(id)) => self.department(id).await?.department.state != Lifecycle::Active,
+			Some(Assignee::Department { id, .. }) => self.department(id).await?.department.state != Lifecycle::Active,
 			_ => false,
 		};
 		// Its runtime said so after it got the work. A run that had begun went on.
@@ -554,6 +554,9 @@ impl Cx<'_> {
 				}
 				_ if self.lacks_values(assignee, &doc.item.expected_values).await? => {
 					Some("The agent returns text only, and this work requires a value.")
+				}
+				_ if self.who_did(doc.item.checks_id.as_ref()).await?.contains(assignee_id(assignee)) => {
+					Some("The assignee worked on what this work checks.")
 				}
 				_ => None,
 			};
@@ -583,7 +586,16 @@ impl Cx<'_> {
 		if full {
 			holds.push(Hold::Capacity);
 		}
-		let led = self.led(doc).await?;
+		let for_role = match &doc.item.assignee {
+			Some(Assignee::Department { id, role: Some(_) }) => Some(self.takers(doc, id, &mut round.teams).await?),
+			_ => None,
+		};
+		let led = self.led(doc, for_role.as_ref()).await?;
+		if led.is_none() && for_role.is_some() && doc.route_ask.is_some() {
+			// Its leader was asked because nobody could take it, and now somebody can.
+			self.withdraw_route(doc).await?;
+			self.tx.put(doc).await?;
+		}
 		if doc.item.assignee.is_none()
 			&& led.is_none()
 			&& doc.route_ask.is_none()
@@ -594,10 +606,13 @@ impl Cx<'_> {
 		}
 		match &doc.item.assignee {
 			None => holds.push(Hold::Unrouted),
-			Some(Assignee::Department(_)) if led.is_some() => holds.push(Hold::Unrouted),
-			Some(Assignee::Department(_)) if full => {}
-			Some(Assignee::Department(id)) => {
-				let takers = self.takers(doc, id, &mut round.teams).await?;
+			Some(Assignee::Department { .. }) if led.is_some() => holds.push(Hold::Unrouted),
+			Some(Assignee::Department { .. }) if full => {}
+			Some(Assignee::Department { id, .. }) => {
+				let takers = match for_role {
+					Some(takers) => takers,
+					None => self.takers(doc, id, &mut round.teams).await?,
+				};
 				if takers.candidates.is_empty() {
 					switched_off = !takers.busy;
 					holds.push(Hold::Capacity);
@@ -935,7 +950,7 @@ impl Cx<'_> {
 		if let Some(id) = &wanted.department_id {
 			self.open_department(id, "/department_id").await?;
 		}
-		if let Some(Assignee::Department(id)) = &wanted.assignee {
+		if let Some(Assignee::Department { id, .. }) = &wanted.assignee {
 			if wanted.department_id.as_ref().is_some_and(|other| other != id) {
 				return Err(Fault::field("/department_id", "is not the department that gets the work"));
 			}
@@ -995,6 +1010,7 @@ impl Cx<'_> {
 				self.check_assignee(who, originator, assignee).await?;
 			}
 			self.not_the_reviewer(assignee, &wanted.review, wanted.parent_id.as_ref()).await?;
+			self.did_not_do_it(assignee, wanted.checks_id.as_ref()).await?;
 			self.can_return(assignee, &wanted.expected_values, "/assignee/id").await?;
 		}
 		if let ReviewPolicy::Reviewer { reviewer } = &wanted.review
@@ -1062,6 +1078,7 @@ impl Cx<'_> {
 			created_by: self.actor.clone(),
 			creator_ref: None,
 			follows_id: wanted.follows_id,
+			checks_id: wanted.checks_id,
 			review: wanted.review,
 			due_at: wanted.due_at,
 			not_before: wanted.not_before,
@@ -1151,6 +1168,7 @@ impl Cx<'_> {
 		self.check_party(who, &doc.item.originator, assignee, field).await?;
 		self.must_listen(who, assignee).await?;
 		self.not_the_reviewer(assignee, &doc.item.review, doc.item.parent_id.as_ref()).await?;
+		self.did_not_do_it(assignee, doc.item.checks_id.as_ref()).await?;
 		self.can_return(assignee, &doc.item.expected_values, field).await
 	}
 
@@ -1178,7 +1196,7 @@ impl Cx<'_> {
 		field: &str,
 	) -> Result<(), Fault> {
 		let id = match assignee {
-			Assignee::Department(id) => return self.open_department(id, field).await,
+			Assignee::Department { id, role } => return self.open_to_role(id, role.as_deref(), field).await,
 			Assignee::Member(id) => {
 				return if self.able(id).await? { Ok(()) } else { Err(nobody(field)) };
 			}
@@ -1339,7 +1357,7 @@ fn next_step(item: &WorkItem, cause: Cause) -> Result<Work, Fault> {
 
 /// Whether it is on offer to people of its department and to no agent.
 fn open_to_people(item: &WorkItem, candidates: &[Party]) -> bool {
-	matches!(item.assignee, Some(Assignee::Department(_)))
+	matches!(item.assignee, Some(Assignee::Department { .. }))
 		&& !candidates.is_empty()
 		&& candidates.iter().all(|candidate| matches!(candidate, Party::Member(_)))
 }
@@ -1500,6 +1518,19 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let subject = wanted.originator_subject.as_deref();
 	let originator = cx.originator(&who, parent.as_ref(), subject, "/originator_subject").await?;
+	if let Some(checked) = &wanted.checks_id {
+		let checked = cx.seen(&who, checked, "/checks_id").await?.item;
+		let mut above = parent.clone();
+		while let Some(doc) = above {
+			if doc.item.id == checked.id {
+				return Err(Fault::field("/checks_id", "is above this work item, so this one is a part of it"));
+			}
+			above = match &doc.item.parent_id {
+				Some(id) => Some(cx.item(id).await?),
+				None => None,
+			};
+		}
+	}
 	cx.check_people(&who, &originator, &wanted, None).await?;
 	if let Some(assignee) = &wanted.assignee {
 		cx.must_listen(&who, assignee).await?;
@@ -1768,7 +1799,7 @@ impl Cx<'_> {
 		self.withdraw_route(doc).await?;
 		doc.given_by = Some(self.actor.clone());
 		let to = match &assignee {
-			Some(Assignee::Department(id)) if doc.item.department_id.as_ref() != Some(id) => Some(id.clone()),
+			Some(Assignee::Department { id, .. }) if doc.item.department_id.as_ref() != Some(id) => Some(id.clone()),
 			_ => None,
 		};
 		doc.item.assignee = assignee;
@@ -1978,8 +2009,10 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if matches!(&who, Who::Member(member) if member.role < Role::Member) {
 		return Err(forbidden("This needs the role `member` or higher."));
 	}
-	// After the end of a stop, the sweep may not have come to it yet.
-	if doc.item.holds.contains(&Hold::Stopped) || cx.waits_for_a_look(&doc).await? {
+	// After the end of a stop, the sweep may not have come to it yet. Whoever may check something can have worked on it
+	// since the offer.
+	let checks = doc.item.checks_id.is_some();
+	if checks || doc.item.holds.contains(&Hold::Stopped) || cx.waits_for_a_look(&doc).await? {
 		cx.recheck.insert(crate::store::Doc::key(&doc));
 		boxed(|| cx.settle_all()).await?;
 		doc = cx.item(&doc.item.id).await?;
@@ -1987,6 +2020,10 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !guild_rules::may_claim(doc.item.status == Status::Queued, doc.candidates.contains(&party)) {
 		let used = cx.holding(&[&doc]).await?.remove(&doc.item.id);
 		let refusal = not_claimable("This work item is not on offer to you.", &doc.item, used.as_ref(), &who);
+		if checks {
+			// This stores what the look above found.
+			return Reply::json(409, &refusal.problem(&cx.call().request_id));
+		}
 		return Err(Fault::Refused(Box::new(refusal)));
 	}
 	if let Some(used) = cx.used_up(Some(&doc)).await? {

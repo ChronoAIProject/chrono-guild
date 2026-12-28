@@ -65,7 +65,7 @@ Name the agent's owner by NyxID subject id, as `principal` does. Work and questi
 
 A call with `Acting-As` set to an agent sees what that agent may see, which is only the work that this agent is or was part of. `workspace_read` widens both. The [coordinator](coordination.md#the-coordinator) of the workspace sees everything with `Acting-As`.
 
-The directory is the lists of members, departments, projects and agents, and `getTeam`. A leader agent needs it to route work, and a worker needs it to hand work off. So it takes `work_perform` or `workspace_read`. A runtime with neither gets `forbidden` there, and reads the workspace itself and its own agents.
+The directory is the lists of members, departments, projects and agents, and `getTeam`. A leader agent needs it to route work, and a worker needs it to hand work off. So it takes `work_perform` or `workspace_read`. A department shows its [roles](coordination.md#work-for-a-role) there too, so an agent can give work to a role and need not choose somebody. A runtime with neither gets `forbidden` there, and reads the workspace itself and its own agents.
 
 Without `workspace_read`, a runtime hears no change in this directory, except about its own agents and its own connection. Of the workspace it hears only that it was [stopped](#when-a-workspace-is-stopped) or goes on. It is not told that its agent became the leader of a department or the coordinator. The work and the asks that follow from it arrive as always. So read the directory when you need it. A later version of v1 can send more, and you must then ignore what you do not know.
 

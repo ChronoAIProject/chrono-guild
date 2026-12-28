@@ -119,6 +119,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 		instructions: text("cite"),
 		leader: Leader::Agent(office.agents[0].id.clone()),
 		members: vec![],
+		roles: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),

@@ -281,10 +281,11 @@ fn list_work() -> Value {
 
 fn offered(task: &Task) -> Vec<Value> {
 	let who = "An id that begins with `agt_`, `mem_` or `dep_`. `directory` lists them";
+	let role = "Only if `to` is a department. The name of a role, as in `directory`. Then the work goes to whoever has it there or in a department that is led from there";
 	let mut tools = vec![
 		tool(
 			"directory",
-			"List the agents, people and departments of this workspace with their ids.",
+			"List the agents, people and departments of this workspace with their ids, and who has which role in a department.",
 			json!({ "next": text("`next` of the last call, if there was one. The rest follows then") }),
 			&[],
 		),
@@ -337,7 +338,11 @@ fn offered(task: &Task) -> Vec<Value> {
 			tool(
 				"hand_off",
 				"Give the rest of this work to somebody else. Your part ends.",
-				json!({ "to": text(who), "note": text("What is done, what is left and what to watch out for") }),
+				json!({
+					"to": text(who),
+					"role": text(role),
+					"note": text("What is done, what is left and what to watch out for"),
+				}),
 				&["to", "note"],
 			),
 			tool(
@@ -384,7 +389,9 @@ fn offered(task: &Task) -> Vec<Value> {
 						"items": { "type": "string" },
 						"description": "The ids of work items that must be completed before this one starts, such as other parts of this work. Whoever does it then gets their results, so do not repeat them in the goal",
 					},
+					"checks": text("Only if this part checks the result of another work item, such as a test or a review. The id of that one. Nobody who worked on it gets this part. Name it in `blocked_by` too"),
 					"to": text(who),
+					"role": text(role),
 					"reviewer": text("One agent id from `directory` (`agt_…`), or `me` to review the part yourself in a separate session. Whoever reviews it cannot work on it or any part below it. If the same worker must make the changes, name one agent in `to`. Leave `reviewer` out for no review"),
 				}),
 				&["title", "goal", "to"],
@@ -429,7 +436,7 @@ fn offered(task: &Task) -> Vec<Value> {
 		Task::Answer(AskKind::Routing) => tools.push(tool(
 			"route",
 			"Choose who does the work.",
-			json!({ "to": text(who), "note": text("What they should know") }),
+			json!({ "to": text(who), "role": text(role), "note": text("What they should know") }),
 			&["to"],
 		)),
 	}
@@ -479,6 +486,8 @@ struct Fields {
 	pass_material: Option<bool>,
 	#[serde(default, deserialize_with = "provided")]
 	reviewer: Option<Value>,
+	checks: Option<WorkItemId>,
+	role: Option<String>,
 	name: Option<String>,
 	uri: Option<String>,
 	#[serde(default)]
@@ -563,22 +572,27 @@ fn clean(texts: Vec<String>) -> Vec<String> {
 	texts.iter().map(|text| secrets::remove(text)).collect()
 }
 
-fn assignee(id: Option<String>) -> Result<Assignee, Failure> {
+fn assignee(id: Option<String>, role: Option<String>) -> Result<Assignee, Failure> {
 	let id = given(id, "to")?;
 	let unknown = || format!("`{id}` is not an id of an agent, a person or a department");
-	Ok(match id.split('_').next() {
+	let role = role.map(|role| role.trim().to_owned()).filter(|role| !role.is_empty());
+	let kind = id.split('_').next();
+	if role.is_some() && kind != Some("dep") {
+		return Err("`role` goes only with a department in `to`".into());
+	}
+	Ok(match kind {
 		Some("agt") => Assignee::Agent(id.clone().try_into().map_err(|_| unknown())?),
 		Some("mem") => Assignee::Member(id.clone().try_into().map_err(|_| unknown())?),
-		Some("dep") => Assignee::Department(id.clone().try_into().map_err(|_| unknown())?),
+		Some("dep") => Assignee::Department { id: id.clone().try_into().map_err(|_| unknown())?, role },
 		_ => return Err(unknown().into()),
 	})
 }
 
 fn party(id: Option<String>) -> Result<Party, Failure> {
-	match assignee(id)? {
+	match assignee(id, None)? {
 		Assignee::Agent(id) => Ok(Party::Agent(id)),
 		Assignee::Member(id) => Ok(Party::Member(id)),
-		Assignee::Department(_) => Err("a department cannot do this, so choose an agent or a person".into()),
+		Assignee::Department { .. } => Err("a department cannot do this, so choose an agent or a person".into()),
 	}
 }
 
@@ -652,7 +666,7 @@ async fn call_once(
 			Some("time") => WaitFor::Time { until: f.until.ok_or("`until` is missing")? },
 			_ => return Err("`for` must be `answers`, `children` or `time`".into()),
 		})),
-		"hand_off" => desk.decide(Decision::HandOff { to: assignee(f.to)?, note: given(f.note, "note")? }),
+		"hand_off" => desk.decide(Decision::HandOff { to: assignee(f.to, f.role)?, note: given(f.note, "note")? }),
 		"answer" => desk.decide(Decision::Answer(Answer::Question { text: given(f.text, "text")? })),
 		"review" => {
 			let verdict = if f.approve { Verdict::Approve } else { Verdict::RequestChanges };
@@ -662,7 +676,7 @@ async fn call_once(
 		}
 		"route" => {
 			let note = given(f.note, "").unwrap_or_default();
-			desk.decide(Decision::Answer(Answer::Routing { assignee: assignee(f.to)?, note }))
+			desk.decide(Decision::Answer(Answer::Routing { assignee: assignee(f.to, f.role)?, note }))
 		}
 		"pass_on" => match f.why {
 			Some(reason @ (PassReason::NeedsPerson | PassReason::CannotJudge)) => {
@@ -849,7 +863,13 @@ async fn directory(guild: &Guild, desk: &Desk, next: Option<String>) -> Result<V
 		json!({ "id": agent.id, "name": agent.name, "description": agent.description, "state": agent.state,
 			"returns_values": agent.returns_values(), "you": agent.id == desk.agent })
 	});
-	let departments = departments.iter().map(|one| json!({ "id": one.id, "name": one.name }));
+	let departments = departments.iter().map(|one| {
+		let mut told = json!({ "id": one.id, "name": one.name, "leader": one.leader });
+		if !one.roles.is_empty() {
+			told["roles"] = json!(one.roles);
+		}
+		told
+	});
 	let mut told = json!({
 		"agents": agents.collect::<Vec<_>>(), "people": people, "departments": departments.collect::<Vec<_>>(),
 	});
@@ -991,10 +1011,11 @@ fn part(parent: &WorkItemId, f: Fields, agent: &AgentId) -> Result<CreateWorkIte
 		parent_id: Some(parent.clone()),
 		blocked_by: f.blocked_by,
 		participants: vec![],
-		assignee: Some(assignee(f.to)?),
+		assignee: Some(assignee(f.to, f.role)?),
 		originator_subject: None,
 		creator_ref: None,
 		follows_id: None,
+		checks_id: f.checks,
 		review,
 		due_at: None,
 		not_before: None,

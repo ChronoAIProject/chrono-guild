@@ -140,6 +140,7 @@ impl Place {
 			instructions: String::new(),
 			leader: leads(&self.agent(1)),
 			members: (0..3).map(|n| self.agent(n)).collect(),
+			roles: vec![],
 			routing: Routing::Leader,
 			max_concurrent_runs: None,
 			limits: Limits::default(),
@@ -358,7 +359,7 @@ async fn an_answer_that_had_begun_still_counts() -> Outcome {
 		let review = place.handed_in(ReviewPolicy::Reviewer { reviewer: place.agent(1) }, None).await?;
 		let review = place.open_asks(&review).await?.remove(0);
 		let mut task = place.office.task(0);
-		task.assignee = Some(Assignee::Department(place.led().await?.id));
+		task.assignee = Some(Assignee::from(place.led().await?.id));
 		let routed = alice.create_work_item(id, &task, &random()).await?;
 		let route = place.open_asks(&routed).await?.remove(0);
 		place.appoint(Some(1)).await?;

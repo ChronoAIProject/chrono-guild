@@ -59,6 +59,7 @@ fn department(office: &Office, leader: Leader, routing: Routing) -> CreateDepart
 		instructions: String::new(),
 		leader,
 		members: (0..office.agents.len()).map(|n| party(office, n)).collect(),
+		roles: vec![],
 		routing,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
@@ -123,7 +124,7 @@ async fn nobody_can_choose_it() -> Outcome {
 	};
 	let now = alice.get_workspace(id).await?.revision;
 	assert_eq!(wrong(alice.update_workspace(id, now, &coordinate, &random()).await), "/coordinator");
-	let routed = CreateWorkItem { assignee: Some(Assignee::Department(led.id.clone())), ..office.task(0) };
+	let routed = CreateWorkItem { assignee: Some(Assignee::from(led.id.clone())), ..office.task(0) };
 	let routed = alice.create_work_item(id, &routed, &random()).await?;
 	let open = AskQuery { work_item_id: Some(routed.id.clone()), ..Default::default() };
 	let choice = alice.list_asks(id, &open).await?.items.remove(0);
@@ -213,7 +214,7 @@ async fn its_work_goes_to_others_and_its_run_goes_on() -> Outcome {
 	// In an open department the others get the work, and it takes work again once it says so.
 	let open =
 		alice.create_department(id, &department(&office, leads(&party(&office, 2)), Routing::Open), &random()).await?;
-	let shared = CreateWorkItem { assignee: Some(Assignee::Department(open.id)), ..office.task(0) };
+	let shared = CreateWorkItem { assignee: Some(Assignee::from(open.id)), ..office.task(0) };
 	let shared = alice.create_work_item(id, &shared, &random()).await?;
 	let claimed = async |n: usize| office.worker(n).claim_work_item(id, &shared.id, &claim(None), &random()).await;
 	assert_eq!(claimed(1).await.err().and_then(|error| error.code()), Some(ErrorCode::NotFound));
@@ -231,7 +232,7 @@ async fn a_person_decides_where_it_leads() -> Outcome {
 	let (id, alice, contact) = (&office.workspace.id, &office.person, office.other_contact().await?);
 	let led = department(&office, leads(&party(&office, 1)), Routing::Leader);
 	let led = alice.create_department(id, &led, &random()).await?;
-	let task = CreateWorkItem { assignee: Some(Assignee::Department(led.id.clone())), ..office.task(0) };
+	let task = CreateWorkItem { assignee: Some(Assignee::from(led.id.clone())), ..office.task(0) };
 	let asked = async || {
 		let item = alice.create_work_item(id, &task, &random()).await?;
 		let open = AskQuery { work_item_id: Some(item.id), ..Default::default() };

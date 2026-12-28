@@ -118,6 +118,7 @@ async fn place(guild: &Guild) -> Outcome<Place> {
 		instructions: String::new(),
 		leader: leads(&theirs),
 		members: vec![theirs],
+		roles: vec![],
 		routing: Routing::Leader,
 		max_concurrent_runs: None,
 		limits: Limits::default(),

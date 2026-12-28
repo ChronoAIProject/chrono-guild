@@ -64,6 +64,7 @@ async fn department(office: &Office, leader: usize, member: usize, routing: Rout
 		instructions: String::new(),
 		leader: Leader::Agent(office.agents[leader].id.clone()),
 		members: vec![agent(office, member)],
+		roles: vec![],
 		routing,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
@@ -170,16 +171,16 @@ async fn the_coordinator_finds_someone_for_work_in_no_department() -> Outcome {
 	let ask = asked_of(&office, &early, &agent(&office, 0)).await?;
 	assert_eq!(ask.body, AskBody::Routing { declined_reason: None, unclaimed: false });
 	let research = department(&office, 1, 2, Routing::Open).await?;
-	name(&office, &coordinator, &ask, Assignee::Department(research.id.clone())).await?;
+	name(&office, &coordinator, &ask, Assignee::from(research.id.clone())).await?;
 	assert_eq!(read(&office, &early).await?.department_id, Some(research.id.clone()));
 	take(&office, 2, &early).await?;
 
 	// From then on, the work stays with the leader.
 	let law = department(&office, 1, 2, Routing::Leader).await?;
-	let led = create(&office, |task| task.assignee = Some(Assignee::Department(law.id.clone()))).await?;
+	let led = create(&office, |task| task.assignee = Some(Assignee::from(law.id.clone()))).await?;
 	let ask = asked(&office, &led).await?.ok_or("nobody was asked")?;
 	assert_eq!(ask.to, agent(&office, 1));
-	let on = name(&office, &office.worker(1), &ask, Assignee::Department(research.id.clone())).await;
+	let on = name(&office, &office.worker(1), &ask, Assignee::from(research.id.clone())).await;
 	assert_eq!(code(on), Some(ErrorCode::InvalidRequest));
 
 	// Work that is declined comes back to it, and so does what a part of the work leaves open.

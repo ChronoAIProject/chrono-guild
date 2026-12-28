@@ -88,6 +88,7 @@ fn work(template: WorkTemplate, input: Option<Value>) -> CreateWorkItem {
 		originator_subject: None,
 		creator_ref: None,
 		follows_id: None,
+		checks_id: None,
 		review: template.review,
 		due_at: None,
 		not_before: None,
@@ -212,11 +213,13 @@ impl Cx<'_> {
 		}
 		let originator = member.id.clone();
 		self.actor = Actor::Trigger(doc.trigger.id.clone());
-		if let Some(Assignee::Department(id)) = &wanted.assignee {
+		if let Some(Assignee::Department { id, .. }) = &wanted.assignee {
 			wanted.department_id = Some(id.clone());
 		}
 		let who = Who::Member(member);
 		let gone = match &wanted.assignee {
+			// If nobody can have the role any more, its leader is asked like for other work.
+			Some(Assignee::Department { id, .. }) => refused(self.open_department(id, "/assignee/id").await)?,
 			Some(assignee) => {
 				refused(self.check_assignee(&who, &originator, assignee).await)?
 					|| refused(self.must_listen(&who, assignee).await)?

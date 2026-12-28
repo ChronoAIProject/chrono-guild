@@ -311,6 +311,15 @@
             },
             "id": {
               "$ref": "#/$defs/DepartmentId"
+            },
+            "role": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The name of a role in this department or in one below it. A department is below another one if its `leader` is\na member there. Only whoever has the role gets the work. Without it, this whole department does, and none\nbelow.",
+              "minLength": 1,
+              "maxLength": 100
             }
           },
           "required": [

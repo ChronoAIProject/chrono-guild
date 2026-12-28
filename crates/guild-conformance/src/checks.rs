@@ -121,6 +121,8 @@ checks! {
 	an_agent_calls_by_itself
 	a_service_reports_the_spend
 	a_leader_routes
+	work_for_a_role_goes_to_whoever_has_it
+	nobody_checks_what_they_did
 	a_coordinator_routes_and_reads
 	an_agent_passes_an_ask_on
 	a_lead_hears_a_question_to_a_person_first
@@ -699,6 +701,7 @@ async fn a_product_finds_what_it_made(kit: Arc<Kit>) -> Outcome {
 		instructions: String::new(),
 		leader: Leader::Agent(office.agent.id.clone()),
 		members: vec![],
+		roles: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
@@ -2163,13 +2166,14 @@ async fn who_returns_text_only_gets_no_such_work(kit: Arc<Kit>) -> Outcome {
 		instructions: String::new(),
 		leader: Leader::Agent(office.agent.id.clone()),
 		members: vec![Party::Agent(second.id.clone())],
+		roles: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
 		external_id: None,
 		extensions: Default::default(),
 	};
-	let department = Some(Assignee::Department(person.create_department(id, &wanted, &key()).await?.id));
+	let department = Some(Assignee::from(person.create_department(id, &wanted, &key()).await?.id));
 	let shared = office.assign(&CreateWorkItem { assignee: department, ..task.clone() }).await?;
 	let candidates = |body: &EventBody| match body {
 		EventBody::WorkItemOffered(offer) => Some(offer.candidates.clone()),
@@ -2345,6 +2349,7 @@ async fn a_leader_routes(kit: Arc<Kit>) -> Outcome {
 		instructions: String::new(),
 		leader: Leader::Agent(office.agent.id.clone()),
 		members: vec![Party::Agent(second.id.clone())],
+		roles: vec![],
 		routing: Routing::Leader,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
@@ -2359,7 +2364,7 @@ async fn a_leader_routes(kit: Arc<Kit>) -> Outcome {
 	let changed = person.update_department(id, &department.id, department.revision, &to_other, &key()).await;
 	refused("a new leader of a new kind", changed, E::InvalidRequest)?;
 	let task = CreateWorkItem {
-		assignee: Some(Assignee::Department(department.id.clone())),
+		assignee: Some(Assignee::from(department.id.clone())),
 		review: ReviewPolicy::Leader,
 		..office.task()
 	};
@@ -2395,6 +2400,92 @@ async fn a_leader_routes(kit: Arc<Kit>) -> Outcome {
 	Ok(())
 }
 
+async fn work_for_a_role_goes_to_whoever_has_it(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let [below, tester] = [
+		office.desk.hire("below", &kit.person.0).await?, //
+		office.desk.hire("tester", &kit.person.0).await?,
+	];
+	let is = |agent: &Agent| Party::Agent(agent.id.clone());
+	let create = async |name: &str, leader: &Agent, member: &Agent, roles: Vec<DepartmentRole>| {
+		let wanted = CreateDepartment {
+			name: name.into(),
+			description: String::new(),
+			instructions: String::new(),
+			leader: Leader::Agent(leader.id.clone()),
+			members: vec![is(member)],
+			roles,
+			routing: Routing::Leader,
+			max_concurrent_runs: None,
+			limits: Limits::default(),
+			external_id: None,
+			extensions: Default::default(),
+		};
+		person.create_department(id, &wanted, &key()).await
+	};
+	let role = |members| DepartmentRole { name: "Tester".into(), description: "Tries it".into(), members };
+	let main = create("Product", &office.agent, &below, vec![]).await?;
+	let foreign = create("Quality", &below, &tester, vec![role(vec![is(&office.agent)])]).await;
+	refused("a role for somebody of another department", foreign, E::InvalidRequest)?;
+	let quality = create("Quality", &below, &tester, vec![role(vec![is(&tester)])]).await?;
+	ensure!(quality.roles == [role(vec![is(&tester)])], "the roles are {:?}", quality.roles);
+
+	let give = async |role: &str| {
+		let to = Assignee::Department { id: main.id.clone(), role: Some(role.into()) };
+		person.create_work_item(id, &CreateWorkItem { assignee: Some(to), ..office.task() }, &key()).await
+	};
+	refused("work for a role that nobody can have", give("Writer").await, E::InvalidRequest)?;
+	let item = give("Tester").await?;
+	let to = Assignee::Department { id: main.id.clone(), role: Some("Tester".into()) };
+	ensure!(item.assignee.as_ref() == Some(&to), "the work is for {:?}", item.assignee);
+	let worker = |agent: &Agent| office.desk.client.as_agent(&agent.id);
+	for (who, agent) in [("the leader", &office.agent), ("the leader below", &below)] {
+		let claimed = worker(agent).claim_work_item(id, &item.id, &claim(), &key()).await;
+		ensure!(claimed.is_err(), "{who} got work for a role of somebody else");
+	}
+	let held = Held::from(&worker(&tester).claim_work_item(id, &item.id, &claim(), &key()).await?);
+	worker(&tester).submit_run(&held, &submit("Tried"), &key()).await?;
+
+	let nobody = UpdateDepartment { roles: Some(vec![role(vec![])]), ..Default::default() };
+	person.update_department(id, &quality.id, quality.revision, &nobody, &key()).await?;
+	let item = give("Tester").await?;
+	ensure!(item.holds == [Hold::Unrouted], "nobody has the role, and the holds are {:?}", item.holds);
+	let query = AskQuery { work_item_id: Some(item.id.clone()), state: Some(AskState::Open), ..Default::default() };
+	let asks = person.list_asks(id, &query).await?.items;
+	ensure!(asks.len() == 1 && asks[0].to == is(&office.agent), "the leader was not asked: {asks:?}");
+	Ok(())
+}
+
+async fn nobody_checks_what_they_did(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let second = office.desk.hire("second", &kit.person.0).await?;
+	let (item, held) = office.start(&office.task()).await?;
+	office.worker().submit_run(&held, &submit("Built"), &key()).await?;
+	let check = |agent: &Agent| CreateWorkItem {
+		assignee: Some(Assignee::Agent(agent.id.clone())),
+		checks_id: Some(item.id.clone()),
+		..office.task()
+	};
+	let own = person.create_work_item(id, &check(&office.agent), &key()).await;
+	refused("a check of the agent's own work", own, E::NotIndependent)?;
+	let made = office.assign(&check(&second)).await?;
+	ensure!(made.checks_id.as_ref() == Some(&item.id), "it checks {:?}", made.checks_id);
+	let back = Assign { assignee: Some(Assignee::Agent(office.agent.id.clone())), note: String::new() };
+	let back = person.assign_work_item(id, &made.id, &back, &key()).await;
+	refused("the check given to whoever did the work", back, E::NotIndependent)?;
+	let may = AgentQuery { may_start_for: Some(StartFor::WorkItem(made.id.clone())), ..Default::default() };
+	let may = person.get_agent(id, &office.agent.id, &may).await?.may_start.context("it does not say who may")?;
+	ensure!(
+		!may.allowed && may.obstacles == [StartObstacle::WorkedOnIt],
+		"what is in the way of the agent is {:?}",
+		may.obstacles
+	);
+	office.desk.client.as_agent(&second.id).claim_work_item(id, &made.id, &claim(), &key()).await?;
+	Ok(())
+}
+
 async fn a_coordinator_routes_and_reads(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let (id, person, coordinator) = (&office.workspace.id, office.person(), office.worker());
@@ -2419,6 +2510,7 @@ async fn a_coordinator_routes_and_reads(kit: Arc<Kit>) -> Outcome {
 		instructions: String::new(),
 		leader: Leader::Agent(second.id.clone()),
 		members: vec![Party::Agent(second.id.clone())],
+		roles: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
@@ -2430,7 +2522,7 @@ async fn a_coordinator_routes_and_reads(kit: Arc<Kit>) -> Outcome {
 	let query = AskQuery { work_item_id: Some(item.id.clone()), state: Some(AskState::Open), ..Default::default() };
 	let ask = person.list_asks(id, &query).await?.items.pop().context("the coordinator was not asked")?;
 	ensure!(ask.to == Party::Agent(office.agent.id.clone()), "someone else was asked: {ask:?}");
-	let to = Answer::Routing { assignee: Assignee::Department(department.id.clone()), note: String::new() };
+	let to = Answer::Routing { assignee: Assignee::from(department.id.clone()), note: String::new() };
 	coordinator.answer_ask(id, &ask.id, &AnswerAsk { answer: to, usage: None }, &key()).await?;
 	let item = person.get_work_item(id, item.id.as_str()).await?;
 	ensure!(item.department_id == Some(department.id), "the work is in {:?}", item.department_id);
@@ -2657,6 +2749,7 @@ async fn a_map_can_be_drawn(kit: Arc<Kit>) -> Outcome {
 		instructions: String::new(),
 		leader: Leader::Agent(office.agent.id.clone()),
 		members: vec![Party::Agent(second.id.clone())],
+		roles: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
@@ -2866,6 +2959,7 @@ async fn departments_and_projects(kit: Arc<Kit>) -> Outcome {
 		instructions: "Cite every source".into(),
 		leader: Leader::Agent(office.agent.id.clone()),
 		members: vec![Party::Agent(second.id.clone())],
+		roles: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: Some(1),
 		limits: Limits::default(),
@@ -2880,7 +2974,7 @@ async fn departments_and_projects(kit: Arc<Kit>) -> Outcome {
 	let all = person.list_departments(id, &ExternalIdQuery::default()).await?.items;
 	ensure!(all == [department.clone()], "the departments are {all:?}");
 	let task = CreateWorkItem {
-		assignee: Some(Assignee::Department(department.id.clone())),
+		assignee: Some(Assignee::from(department.id.clone())),
 		project_id: Some(project.id.clone()),
 		..office.task()
 	};

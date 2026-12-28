@@ -172,6 +172,7 @@ async fn a_filter_shows_an_agent_nothing_that_it_does_not_see() -> Outcome {
 		instructions: String::new(),
 		leader: Leader::Agent(office.agents[0].id.clone()),
 		members: office.agents.iter().map(|agent| Party::Agent(agent.id.clone())).collect(),
+		roles: vec![],
 		routing: Routing::Open,
 		max_concurrent_runs: None,
 		limits: Limits::default(),
@@ -179,7 +180,7 @@ async fn a_filter_shows_an_agent_nothing_that_it_does_not_see() -> Outcome {
 		extensions: Default::default(),
 	};
 	let department = office.person.create_department(id, &department, &random()).await?;
-	let open = CreateWorkItem { assignee: Some(Assignee::Department(department.id)), ..office.task(0) };
+	let open = CreateWorkItem { assignee: Some(Assignee::from(department.id)), ..office.task(0) };
 	let open = office.person.create_work_item(id, &open, &random()).await?;
 
 	let worker = office.worker(1);

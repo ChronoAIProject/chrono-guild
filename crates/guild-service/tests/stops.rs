@@ -164,6 +164,7 @@ async fn what_a_result_starts_waits_for_the_end_of_the_stop() -> Outcome {
 		instructions: String::new(),
 		leader: leads(&agent(&office, 2)),
 		members: vec![agent(&office, 2), agent(&office, 3)],
+		roles: vec![],
 		routing: Routing::Leader,
 		max_concurrent_runs: None,
 		limits: Default::default(),
@@ -177,7 +178,7 @@ async fn what_a_result_starts_waits_for_the_end_of_the_stop() -> Outcome {
 	let next = create(&office, |task| task.blocked_by = vec![first.id.clone()]).await?;
 	let routed = create(&office, |task| {
 		task.blocked_by = vec![first.id.clone()];
-		task.assignee = Some(Assignee::Department(department.id.clone()));
+		task.assignee = Some(Assignee::from(department.id.clone()));
 	})
 	.await?;
 	let waiting = create(&office, |_| {}).await?;

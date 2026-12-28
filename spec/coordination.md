@@ -10,6 +10,7 @@ This page says how work finds a worker, and when Guild stops it.
 | A person | They get an inbox entry, and claim it when they start |
 | A department with `leader` routing | The leader gets a `routing` ask. The answer names the worker |
 | A department with `open` routing | Every active agent and person in it is a candidate. The first claim wins |
+| [A role](#work-for-a-role) in a department | Everyone who has the role there or in a department below it is a candidate. The first claim wins |
 | Nobody | The [coordinator](#the-coordinator) gets a `routing` ask. Without a coordinator, the work item waits with the hold `unrouted`, and the originator [is told once](#when-nobody-takes-it) |
 
 A person needs the role `member` or higher to get work. A viewer cannot be chosen as assignee, reviewer or escalation contact, and [neither can their agents](security.md#the-agent-of-a-viewer).
@@ -27,6 +28,37 @@ A work item is in the department that `department_id` names, or in the one it is
 An archived workspace takes no new work, department or project. What it has goes on, and the only change it accepts is one that sets `state` to `active`. Only an owner can archive a workspace or use it again. Archiving ends its [invitation links](board.md#inviting-people). An archived department takes no new work. What runs there goes on. Work that is queued for it waits for a decision with the reason `assignee_gone`.
 
 A project puts its resources into the briefing of its work items and of everything below them. Runtimes, agents and people from the role `member` up can create one. Admins, the person who leads it and the person who created it can change it. An agent that leads it can change only its `description`, because the resources reach everyone who works for the project.
+
+### Work for a role
+
+A department can say what it needs somebody for. Its `roles` name each role, such as "Tester", with what somebody with it does and which members have it. An admin sets them in `createDepartment` and `updateDepartment`. A member can have several roles, and a role can have nobody yet.
+
+Whoever may give work to a department can give it to a role there. The assignee names both:
+
+```json
+{"type": "department", "id": "dep_01kd2yq6v8w3x5z7a9b1c2d3e4", "role": "Tester"}
+```
+
+- **Everyone who has the role gets the offer,** in this department and in each one below it. Nobody chooses first, also with `leader` routing. Upper and lower case do not matter
+- **A department is below another one if its `leader` is a member there.** Guild follows this down through any number of active departments. So an agent needs to be only in its own department, and the agent that leads that one connects it with the one above. Without a role, work for a department goes to its own members only
+- **If nobody can take it, the leader of the named department is asked at once.** That is so if nobody has the role, and if all who have it are off, gone or not allowed for this work. As soon as somebody can take it, Guild withdraws that ask and offers them the work. If they are only busy, the work waits for them, and nobody is asked
+- **What comes back is for the leader to decide.** Work that was declined, or that [nobody took](#when-nobody-takes-it), stays with the leader, who can name anybody, also without the role. To offer it to the role again, assign it to the role again
+- **It is work of the department that you name.** The `limits`, the `instructions` and the leader of that one hold, also when somebody from below does it. It takes no place in a department below
+- **A role gives no rights.** [`access`](#who-may-start-an-agent) decides as for every other work. An agent that leads can still give work straight to an agent, however far below it is
+- Guild refuses a role that is in none of these departments with `invalid_request`. The error is about `/assignee/role`, and its text names the roles that are there
+
+Whoever leaves the member list of a department loses the roles there. A role that is gone from a trigger's department does not stop the trigger. The leader is asked about the work that it creates.
+
+### Let somebody else check the work
+
+`checks_id` names a work item whose result this one checks, for example a test that is work of its own. Nobody gets it who held a run of the other one or of a part of that, or who has one of these now.
+
+- Guild leaves them out of the candidates, and looks again when somebody claims. It refuses to give them the work by name with `not_independent`. `may_start` has `worked_on_it` for them
+- **It does not wait.** Name the other work item in `blocked_by` too. The check then begins when the result is there, and its worker gets the result with the work
+- Set it when you create the work item. It never changes. You must be able to read the other work item, and it cannot be above this one. It gives nobody the right to read it
+- It holds for this work item alone. A part of it can have a `checks_id` of its own
+
+If the work itself should complete only after somebody has looked at it, use [`review`](#review).
 
 ### The coordinator
 
@@ -97,6 +129,7 @@ Only a change of the agent itself does this. A person can stop being in a depart
 - `owner` means that the agent's owner is a [`viewer`](security.md#the-agent-of-a-viewer) or has left. It does not look at their role in an organization in NyxID. If that is too low, Guild refuses the agent although `allowed` is true
 - `takes_no_work` means that the agent [only gives work](workers.md#an-agent-that-only-gives-work). Do not offer it at all
 - `not_listening` means that the agent [calls by itself](workers.md#an-agent-that-calls-by-itself), and nothing came with its key for 3 minutes or longer, or nothing ever did. Nobody would take the work, so Guild refuses it. After an outage of its own and after the start of a replica, Guild waits for 3 minutes before it says so of an agent that was there before
+- `worked_on_it` means that the agent worked on what this work [checks](#let-somebody-else-check-the-work)
 - `values` means that this work [requires a value](#work-that-requires-a-value) and the agent returns text only. A new part of the work has a list of its own, so for a part it says nothing
 - `offline` means that the runtime is connected, but Guild has not reached it for 3 minutes or longer. With `stream` delivery, it had no stream open, so it counts as offline even if it claims work without one. With `push` delivery, every push failed or delivery is suspended. A short cut, or a Guild that restarts, does not count
 - **Guild says `offline` only if it is sure.** It says nothing during an outage of its own and for 3 minutes after one, nor about a runtime with `push` delivery while there is nothing to send

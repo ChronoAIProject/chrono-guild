@@ -11,6 +11,8 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 **You can go back** to `1.0.0-draft.5`, as from `1.0.0`. For versions before `1.0.0`, follow [its rollback steps](#100) too. A `1.0.0` replica refuses requests with the new fields. It ignores them on stored records and drops them when it writes those records again.
 
 - **Questions through a lead.** A `1.0.0` replica asks the person directly. It can drop `questions_to_people` on any workspace write. Without `meant_for`, it passes the lead’s unanswered questions to the escalation contact. Before going back, set the workspace to `direct` and finish or pass on the questions that leads still hold. After upgrading again, check the setting and restore it if needed
+- **The roles of a department, and for which role work is.** The work then goes to the department as if it had no role
+- **Which work item another one checks.** Whoever worked on that one can then get the check
 
 **When to use these fields.** Ask the operator to check `X-Guild-Version` on `/readyz` directly on every replica. It gives the contract version and build commit. Wait until the last replica runs a build that includes the feature. Several builds can report `1.1.0`. One reply through a shared address cannot tell a caller that the update has finished. If a commit is `unknown`, confirm the deployed build with the operator.
 
@@ -21,12 +23,15 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 **What you must change**
 
 - **Existing clients** can keep making the same calls. Read who has an open ask from `to`
-- **If you use the Rust client.** The compiler shows each place. `CreateWorkspace` and `Workspace` need the new field `questions_to_people`, and `Ask` needs `meant_for`
+- **If you use the Rust client.** The compiler shows each place. `CreateWorkspace` and `Workspace` need the new field `questions_to_people`, and `Ask` needs `meant_for`. `CreateDepartment`, `Department` and `TeamDepartment` need `roles`, and `CreateWorkItem` and `WorkItem` need `checks_id`. `Assignee::Department` is now `Assignee::Department { id, role }`, and `Assignee::from(id)` makes one without a role. `StartObstacle` has the new value `WorkedOnIt`, so a `match` that names every value needs one more arm
 
 **New**
 
 - **A person needs the role `member` or higher to answer an ask,** also on a repeat. When the workspace makes them a viewer, the escalation contact takes their open asks
 - **People can hear from a lead first.** With [`questions_to_people`](spec/coordination.md#ask-people-through-a-lead) set to `through_lead`, a question that an agent asks a person goes to the agent that leads it. That one answers, or passes it on with what it knows, and the person gets it then. The default is `direct`, as before
+- **Work can go to a role.** A department has [`roles`](spec/coordination.md#work-for-a-role) now, such as "Tester", and an assignee can name one. The work goes to whoever has the role there or in a department below. If nobody can take it, the leader is asked at once
+- **Nobody checks their own work.** With [`checks_id`](spec/coordination.md#let-somebody-else-check-the-work), a work item names the one that it checks. Whoever worked on that one does not get it
+- **Agents of `guild-runner` can use both.** They see the roles, and can [give work to one](docs/runner.md#give-work-to-a-role)
 - **An agent of `guild-runner` that leads others** hears [that such a question is meant for a person](docs/runner.md#what-an-agent-is-asked), and that it must not guess what they want
 
 **Fixed**

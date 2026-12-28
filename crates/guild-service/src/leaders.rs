@@ -8,6 +8,7 @@ use crate::{
 	docs::*,
 	fault::{Fault, refuse},
 	store::Query,
+	teams::Takers,
 	work::passes,
 };
 
@@ -21,7 +22,7 @@ impl Router {
 	/// Whom the work is given to while it waits for the choice.
 	pub fn assignee(&self) -> Option<Assignee> {
 		match self {
-			Self::Department(id) => Some(Assignee::Department(id.clone())),
+			Self::Department(id) => Some(id.clone().into()),
 			Self::Coordinator(_) => None,
 		}
 	}
@@ -176,12 +177,17 @@ impl Cx<'_> {
 		Ok(self.workspace().workspace.coordinator.clone().map(Router::Coordinator))
 	}
 
-	/// Whoever must say now who does the work.
-	pub async fn led(&mut self, doc: &ItemDoc) -> Result<Option<Router>, Fault> {
+	/// Whoever must say now who does the work. Work for a role goes to those who have it, whatever the `routing` is, so
+	/// the leader is asked only if none of them could ever take it.
+	pub async fn led(&mut self, doc: &ItemDoc, for_role: Option<&Takers>) -> Result<Option<Router>, Fault> {
 		match &doc.item.assignee {
 			None => Ok(self.workspace().workspace.coordinator.clone().map(Router::Coordinator)),
-			Some(Assignee::Department(id)) => {
-				let led = doc.back.is_some() || self.department(id).await?.department.routing == Routing::Leader;
+			Some(Assignee::Department { id, .. }) => {
+				let led = doc.back.is_some()
+					|| match for_role {
+						Some(takers) => takers.candidates.is_empty() && !takers.busy,
+						None => self.department(id).await?.department.routing == Routing::Leader,
+					};
 				Ok(led.then(|| Router::Department(id.clone())))
 			}
 			Some(_) => Ok(None),
@@ -203,7 +209,11 @@ impl Cx<'_> {
 		let note = back.declined_reason.clone();
 		// Whoever gave the work still answers for whom it starts.
 		let given_by = doc.given_by.take();
-		self.set_assignee(doc, router.assignee()).await?;
+		let mut to = router.assignee();
+		if let (Some(Assignee::Department { role, .. }), Some(was)) = (&mut to, doc.role()) {
+			*role = Some(was.to_owned());
+		}
+		self.set_assignee(doc, to).await?;
 		(doc.given_by, doc.back) = (given_by, Some(back));
 		if most.is_some_and(|most| doc.item.returns >= most.saturating_mul(1 + passes(doc, StopReason::Returns))) {
 			return self.stop(doc, Cause::LimitReached, StopReason::Returns, note).await;
@@ -225,7 +235,7 @@ impl Cx<'_> {
 		if doc.item.status != Status::Queued {
 			return Err(refuse(ErrorCode::InvalidState, "The work item is not in the queue.").is(doc.item.status));
 		}
-		if matches!(assignee, Assignee::Department(_)) && doc.item.assignee.is_some() {
+		if matches!(assignee, Assignee::Department { .. }) && doc.item.assignee.is_some() {
 			return Err(Fault::field("/answer/assignee/type", "must not be `department`, because the work is in one"));
 		}
 		self.may_give_as(who, doc, &assignee, "/answer/assignee/id").await?;

@@ -26,6 +26,8 @@ pub struct WorkToGive {
 	may_give: bool,
 	originator: MemberId,
 	reviewers: BTreeSet<String>,
+	/// Whoever did what the work checks.
+	did_it: BTreeSet<String>,
 	requires_values: bool,
 }
 
@@ -85,6 +87,7 @@ impl Cx<'_> {
 			Some(doc) => self.reviewers(&doc.item.review, doc.item.parent_id.as_ref()).await?,
 			None => BTreeSet::new(),
 		};
+		let did_it = self.who_did(item.as_ref().and_then(|doc| doc.item.checks_id.as_ref())).await?;
 		let requires_values = item.as_ref().is_some_and(|doc| requires_values(&doc.item.expected_values));
 		let may_give = match who {
 			Who::Member(member) => member.role >= Role::Member,
@@ -92,7 +95,7 @@ impl Cx<'_> {
 				item.is_some() || connection.scopes.contains(&Scope::WorkCreate)
 			}
 		};
-		Ok(Some(WorkToGive { may_give, originator, reviewers, requires_values }))
+		Ok(Some(WorkToGive { may_give, originator, reviewers, did_it, requires_values }))
 	}
 
 	/// All read at once.
@@ -162,6 +165,7 @@ impl Cx<'_> {
 				(out.giver || !work.may_give, StartObstacle::Giver),
 				(out.originator, StartObstacle::Originator),
 				(work.reviewers.contains(agent.id.as_str()), StartObstacle::Reviewer),
+				(work.did_it.contains(agent.id.as_str()), StartObstacle::WorkedOnIt),
 				(idle.contains(&agent.id), StartObstacle::Owner),
 				(work.requires_values && !agent.returns_values(), StartObstacle::Values),
 				(!agent.takes_work, StartObstacle::TakesNoWork),
