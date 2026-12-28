@@ -280,7 +280,7 @@ fn offered(task: &Task) -> Vec<Value> {
 		),
 		tool(
 			"look",
-			"Read a work item with its status, result and newest comments, and with the questions about it that have an answer.",
+			"Read a work item with its status, result and newest comments, and with the questions about it that have an answer. Where `for_you` is true, the comment names you.",
 			json!({
 				"work_item": text("Its id. Leave it out for the one that you work on"),
 				"comments_before": text("`comments_before` of the last call, if there was one. You then get only the comments before those"),
@@ -668,7 +668,12 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 		}
 		"comment" => {
 			let item = own()?;
-			let body = &CreateComment { text: given(f.text, "text")?, reply_to: None, mentions: vec![] };
+			let body = &CreateComment {
+				text: given(f.text, "text")?,
+				reply_to: None,
+				mentions: vec![],
+				mentioned_agents: vec![],
+			};
 			guild
 				.settle(patience, |c: Client| async move { desk.client(c).create_comment(id, item, body, key).await })
 				.await?;
@@ -693,14 +698,14 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			let at = f.work_item.as_ref().map_or_else(own, Ok)?;
 			let mut told = json!({});
 			if f.comments_before.is_some() {
-				comments::add(&mut told, guild, |c| desk.client(c), id, at, f.comments_before).await?;
+				comments::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent, f.comments_before).await?;
 				return Ok(told);
 			}
 			let found = guild
 				.settle(patience, |c: Client| async move { desk.client(c).get_work_item(id, at.as_str()).await })
 				.await?;
 			told["work_item"] = json!(found);
-			comments::add(&mut told, guild, |c| desk.client(c), id, at, None).await?;
+			comments::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent, None).await?;
 			earlier::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent).await?;
 			Ok(told)
 		}

@@ -27,6 +27,8 @@ use crate::{
 const MOST_COMMENTS: u64 = 10_000;
 const MOST_ARTIFACTS: u64 = 1_000;
 const MOST_PARTICIPANTS: usize = 20;
+/// In one comment, people and agents together.
+const MOST_MENTIONS: usize = 20;
 /// How much an agent may write in an hour on a work item that it does not hold, and how much all such agents may write
 /// there. Two that listen to each other would go on for ever.
 const COMMENTS_OF_ONE: u32 = 60;
@@ -286,6 +288,10 @@ pub async fn create_comment(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			return Err(Fault::field("/reply_to", "is not a comment on this work item"));
 		}
 	}
+	if wanted.mentions.len() + wanted.mentioned_agents.len() > MOST_MENTIONS {
+		let why = format!("has too many entries. Together with `mentions` it can have {MOST_MENTIONS}");
+		return Err(Fault::field("/mentioned_agents", why));
+	}
 	let mut mentions: Vec<MemberId> = vec![];
 	for (i, id) in wanted.mentions.into_iter().enumerate() {
 		if !cx.member(&id).await?.is_some_and(|member| member.active) {
@@ -293,6 +299,17 @@ pub async fn create_comment(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		if !mentions.contains(&id) {
 			mentions.push(id);
+		}
+	}
+	let mut mentioned_agents: Vec<AgentId> = vec![];
+	for (i, id) in wanted.mentioned_agents.into_iter().enumerate() {
+		if !cx.agent_may_see(&id, &doc).await? {
+			// One text for all of them, so that it says nothing about an agent.
+			let why = "is not an agent that can read this work item";
+			return Err(Fault::field(format!("/mentioned_agents/{i}"), why));
+		}
+		if !mentioned_agents.contains(&id) {
+			mentioned_agents.push(id);
 		}
 	}
 	cx.room_for::<CommentDoc>(&doc, 1).await?;
@@ -303,6 +320,7 @@ pub async fn create_comment(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		text: wanted.text,
 		reply_to: wanted.reply_to,
 		mentions,
+		mentioned_agents,
 		created_at: cx.time(),
 	};
 	cx.tx.put(&CommentDoc { workspace_id: cx.workspace_id(), comment: comment.clone() }).await?;
@@ -311,6 +329,7 @@ pub async fn create_comment(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		work_item_id: doc.item.id.clone(),
 		author: comment.author.clone(),
 		mentions: comment.mentions.clone(),
+		mentioned_agents: comment.mentioned_agents.clone(),
 	};
 	cx.emit_about(&doc, EventBody::CommentCreated(added)).await?;
 	Reply::json(201, &comment)

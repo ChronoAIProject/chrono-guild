@@ -174,6 +174,40 @@ async fn a_person_registers_an_agent_and_its_key_in_one_step() -> Outcome {
 	setup.guild.clean().await
 }
 
+/// Issue #286. The session has its key and the id of the workspace, and nobody tells it anything else.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_finds_itself_and_its_owner_among_the_agents() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let (id, alice) = (&setup.id, &setup.alice);
+	let new = async |owner: &str, by: &Client| {
+		by.create_agent(id, &wanted(of(owner), &setup.nyxid.agent_key(owner).1), &random()).await
+	};
+	new("alice", alice).await?;
+	new("bob", &setup.bob).await?;
+	let (agent, key_id, own) = setup.session().await?;
+	new("bob", &setup.bob).await?;
+
+	let mut page = AgentQuery { limit: Some(3), ..Default::default() };
+	let mut agents = vec![];
+	loop {
+		let found = own[0].list_agents(id, &page).await?;
+		agents.extend(found.items);
+		page.cursor = found.next_cursor;
+		if page.cursor.is_none() {
+			break;
+		}
+	}
+	assert_eq!(agents.len(), 4);
+	agents.retain(|agent| !agent.key_ids.is_empty());
+	let [me] = &agents[..] else { panic!("{agents:?}") };
+	assert_eq!((&me.id, &me.key_ids, &me.owner), (&agent.id, &vec![key_id], &agent.owner));
+	let AgentOwner::Member(owner) = &me.owner else { panic!("{me:?}") };
+	let members = own[0].list_members(id, &PageQuery::default()).await?.items;
+	assert_eq!(members.iter().find(|member| member.id == *owner).map(|member| &*member.subject), Some("bob"));
+	assert_eq!(own[0].get_agent(id, &me.id, &Default::default()).await?.owner, me.owner);
+	setup.guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn it_gets_work_once_something_comes_with_its_key() -> Outcome {
 	let setup = Setup::new(2).await?;

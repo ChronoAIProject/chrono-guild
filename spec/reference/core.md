@@ -6,7 +6,7 @@ The smallest set that lets a product take work, keep it, finish it and stop when
 
 | Operation | Call | Does | Rules and who may call |
 | --- | --- | --- | --- |
-| `getMe` | `GET /v1/me` | Show who the caller is | Has where the caller is a member, the runtimes that they own or authenticate as, and the version of the contract that this Guild serves. A key of an agent gets `forbidden`, and finds the version in `getReadiness`. Any verified caller. |
+| `getMe` | `GET /v1/me` | Show who the caller is | Has where the caller is a member, the runtimes that they own or authenticate as, and the version of the contract that this Guild serves. A key of an agent gets `forbidden`. It finds the version with `getReadiness`, and itself with `listAgents`. Any verified caller. |
 | `createWorkspace` | `POST /v1/workspaces` | Create a workspace | A person creates one for themselves. For an organization, the caller must be an admin of it in NyxID, or a platform administrator. An owner can have only one workspace with the same `key_prefix`, and archived ones count. The same holds for `external_id`. Any verified caller. Must be signed in as a person. |
 | `getWorkspace` | `GET /v1/workspaces/{workspace_id}` | Read a workspace | Workspace viewers and above, and every connected runtime. |
 | `listMembers` | `GET /v1/workspaces/{workspace_id}/members` | List members | Whoever left is there too, with `active` set to `false`. Workspace viewers and above, and runtimes connected with the scope `work_perform` or `workspace_read`. |

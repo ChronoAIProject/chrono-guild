@@ -9,7 +9,7 @@ use guild_client::{
 		common::*,
 		error::{Conflict, ErrorCode},
 		event::{CommentAdded, EventBody},
-		ids::DepartmentId,
+		ids::{AgentId, DepartmentId, MemberId},
 		lifecycle::Status,
 		operation::{EventQuery, StreamQuery},
 		org::*,
@@ -17,6 +17,7 @@ use guild_client::{
 		work::*,
 	},
 };
+use serde_json::json;
 use support::*;
 
 async fn open(guild: &Guild, agents: usize) -> Outcome<Office> {
@@ -36,8 +37,12 @@ fn why(refused: &Error) -> Option<&Conflict> {
 }
 
 async fn say(who: &Client, item: &WorkItem, text: &str) -> Result<Comment, Error> {
-	let body = CreateComment { text: text.into(), reply_to: None, mentions: vec![] };
+	let body = CreateComment { text: text.into(), reply_to: None, mentions: vec![], mentioned_agents: vec![] };
 	who.create_comment(&item.workspace_id, &item.id, &body, &random()).await
+}
+
+fn naming(agents: Vec<AgentId>, members: Vec<MemberId>) -> CreateComment {
+	CreateComment { text: "Look at this".into(), reply_to: None, mentions: members, mentioned_agents: agents }
 }
 
 async fn sees(who: &Client, item: &WorkItem) -> Result<WorkItem, Error> {
@@ -178,6 +183,149 @@ async fn two_open_sessions_talk_and_start_nobody() -> Outcome {
 	for talker in &talkers {
 		let offered = WorkItemQuery { claimable: Some(true), ..Default::default() };
 		assert!(talker.list_work_items(id, &offered).await?.items.is_empty());
+	}
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+/// Issue #286.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_that_names_an_agent_is_found_by_it_and_starts_nobody() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3).await?;
+	let id = &office.workspace.id;
+	let task = CreateWorkItem { participants: vec![office.named(1), office.named(2)], ..office.task(0) };
+	let item = office.person.create_work_item(id, &task, &random()).await?;
+	let [first, second] = [1, 2].map(|n| office.agents[n].id.clone());
+	let [ann, ben] = [office.worker(1), office.worker(2)];
+	let comments = Some("comment.created".to_owned());
+	let mine = StreamQuery { agent_id: Some(first.clone()), kind: comments.clone(), ..Default::default() };
+	let mut stream = ann.stream_events(id, &mine).await?;
+	let since = office.person.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?.through;
+
+	// The agent learns from Guild who its owner is.
+	let AgentOwner::Member(owner) = ann.get_agent(id, &first, &Default::default()).await?.owner else { panic!() };
+	let post = async |who: &Client, body: CreateComment| who.create_comment(id, &item.id, &body, &random()).await;
+	let plain = say(&office.person, &item, "For everyone").await?;
+	assert_eq!(serde_json::to_value(&plain)?.get("mentioned_agents"), None);
+	let for_first = post(&office.person, naming(vec![first.clone(); 2], vec![])).await?;
+	assert_eq!(for_first.mentioned_agents, std::slice::from_ref(&first));
+	let for_owner = post(&ben, naming(vec![], vec![owner.clone()])).await?;
+	let for_all = post(&ben, naming(vec![first.clone(), second.clone()], vec![owner.clone()])).await?;
+
+	for expected in [&for_first, &for_all] {
+		let heard = hears(&mut stream).await?;
+		assert_eq!((&heard.id, &heard.mentioned_agents), (&expected.id, &expected.mentioned_agents));
+	}
+	// Both replicas find the same. What an agent wrote itself is there too, as always with this filter.
+	let find = async |who: &Client, agent: Option<&AgentId>| {
+		let query =
+			EventQuery { after: Some(since), agent_id: agent.cloned(), kind: comments.clone(), ..Default::default() };
+		let found = who.list_events(id, &query).await?.items.into_iter().map(|event| match event.body {
+			EventBody::CommentCreated(comment) => comment,
+			other => panic!("{other:?}"),
+		});
+		Outcome::Ok(found.collect::<Vec<_>>())
+	};
+	let ids = |found: &[CommentAdded]| found.iter().map(|comment| comment.id.clone()).collect::<Vec<_>>();
+	for _ in 0..2 {
+		assert_eq!(ids(&find(&ann, Some(&first)).await?), [for_first.id.clone(), for_all.id.clone()]);
+		assert_eq!(ids(&find(&ben, Some(&second)).await?), [for_owner.id.clone(), for_all.id.clone()]);
+		// What names its owner, it finds among all comments, without the text of one.
+		let mut all = find(&ann, None).await?;
+		assert_eq!(all.len(), 4);
+		all.retain(|comment| comment.mentions.contains(&owner));
+		assert_eq!(ids(&all), [for_owner.id.clone(), for_all.id.clone()]);
+	}
+	assert_eq!(ann.get_comment(id, &item.id, &for_first.id).await?, for_first);
+
+	// Only the person has an inbox, and nobody has something to do because of it.
+	let entries = office.person.list_inbox(&Default::default()).await?.items;
+	assert_eq!(
+		entries.into_iter().rev().map(|entry| entry.comment_id).collect::<Vec<_>>(),
+		[Some(for_owner.id), Some(for_all.id)]
+	);
+	let after = sees(&office.person, &item).await?;
+	assert_eq!((after.revision, after.status, after.run_id), (item.revision, Status::Queued, None));
+	assert!(office.person.list_asks(id, &AskQuery::default()).await?.items.is_empty());
+	for talker in [&ann, &ben] {
+		let offered = WorkItemQuery { claimable: Some(true), ..Default::default() };
+		assert!(talker.list_work_items(id, &offered).await?.items.is_empty());
+	}
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_agent_that_can_read_the_work_is_named() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 4).await?;
+	let id = &office.workspace.id;
+	let item = office.assign(0).await?;
+	let post = async |body: CreateComment| office.person.create_comment(id, &item.id, &body, &random()).await;
+	let name = async |agent: &AgentId| post(naming(vec![agent.clone()], vec![])).await.map(drop);
+	let of = |n: usize| &office.agents[n].id;
+	let no = async |agent: &AgentId| {
+		let refused = name(agent).await.expect_err("it must be refused");
+		assert_eq!(refused.code(), Some(ErrorCode::InvalidRequest));
+		let Error::Refused(refusal) = refused else { panic!() };
+		assert_eq!(refusal.problem.errors[0].field, "/mentioned_agents/0");
+		refusal.problem.errors[0].message.clone()
+	};
+
+	// The answer is the same for one that has no part in it, for one of another workspace and for one that is not there.
+	let other = open(&guild, 1).await?;
+	let outside = no(of(1)).await;
+	for stranger in [&other.agents[0].id, &"agt_01hzzzzzzzzzzzzzzzzzzzzzzz".to_owned().try_into()?] {
+		assert_eq!(no(stranger).await, outside);
+	}
+	name(of(0)).await?;
+	office.name(&item, 1).await?;
+	name(of(1)).await?;
+	// One that is off can still read, and one that is archived cannot.
+	office.gives_only(1, AgentState::Paused, AgentAccess::Owner).await?;
+	name(of(1)).await?;
+	office.gives_only(1, AgentState::Archived, AgentAccess::Owner).await?;
+	assert_eq!(no(of(1)).await, outside);
+
+	// The coordinator reads everything while it is that, and so do the agents of a runtime with `workspace_read`.
+	let appoint = async |agent: Option<&AgentId>| {
+		let now = office.person.get_workspace(id).await?.revision;
+		let coordinator = Some(agent.cloned());
+		let wanted = UpdateWorkspace { coordinator, coordinator_reads_all: agent.is_some(), ..Default::default() };
+		office.person.update_workspace(id, now, &wanted, &random()).await
+	};
+	appoint(Some(of(2))).await?;
+	name(of(2)).await?;
+	appoint(None).await?;
+	assert_eq!(no(of(2)).await, outside);
+	let connect = async |scopes: &[Scope]| {
+		office.person.put_connection(id, &office.runtime_id, &PutConnection::new(scopes.to_vec())).await
+	};
+	connect(&[Scope::AgentsManage, Scope::WorkPerform, Scope::WorkspaceRead]).await?;
+	name(of(2)).await?;
+	connect(&[Scope::AgentsManage]).await?;
+	assert_eq!(no(of(0)).await, outside);
+	connect(&[Scope::AgentsManage, Scope::WorkPerform]).await?;
+
+	// The agent of somebody who may not work here any more can do nothing.
+	let put_bob = async |role| office.person.put_member(id, "bob", &PutMember::new("Bob", role)).await;
+	put_bob(Role::Member).await?;
+	let session = json!({ "name": "Session", "owner": NewAgentOwner::Person("bob".into()), "access": "workspace" });
+	let bobs = CreateAgent { agent: serde_json::from_value(session)?, key_id: random() };
+	let bobs = client(&guild.url, "dev-person-bob").create_agent(id, &bobs, &random()).await?.id;
+	office.person.put_participant(id, &item.id, bobs.as_str()).await?;
+	name(&bobs).await?;
+	put_bob(Role::Viewer).await?;
+	assert_eq!(no(&bobs).await, outside);
+
+	// People and agents share the room for names.
+	let alice = office.person.get_me().await?.memberships[0].member_id.clone();
+	post(naming(vec![of(0).clone(); 10], vec![alice.clone(); 10])).await?;
+	post(naming(vec![], vec![alice.clone(); 20])).await?;
+	for (agents, members) in [(11, 10), (1, 20), (21, 0)] {
+		let many = naming(vec![of(0).clone(); agents], vec![alice.clone(); members]);
+		assert_eq!(code(post(many).await), Some(ErrorCode::InvalidRequest));
 	}
 	check_records(&guild).await?;
 	guild.clean().await

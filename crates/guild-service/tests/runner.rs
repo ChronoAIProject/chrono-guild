@@ -608,7 +608,9 @@ async fn much_talk(setup: &Setup, steps: Value) -> Outcome<WorkItem> {
 	let short = (0..55).map(|n| format!("short {n}"));
 	let long = (0..3).map(|n| format!("long {n} {}", "x".repeat(15_000)));
 	for text in short.chain(long) {
-		let comment = CreateComment { text, reply_to: None, mentions: vec![] };
+		let mentioned_agents =
+			if text.starts_with("long 2") { vec![setup.office.agents[0].id.clone()] } else { vec![] };
+		let comment = CreateComment { text, reply_to: None, mentions: vec![], mentioned_agents };
 		person.create_comment(me, &item, &comment, &random()).await?;
 	}
 	person.start_work_item(me, &item, &random()).await?;
@@ -646,6 +648,12 @@ async fn an_agent_sees_the_newest_comments_and_can_ask_for_those_before_them() -
 	let shown = comments(&told);
 	assert_eq!((shown.len(), shown.last().unwrap().as_str()), (50, "long 2"));
 	assert_eq!(told["comments_note"], "These are only the newest 50. `look` shows more of this work item.");
+	// It sees which one names it.
+	for text in [&told, &newest] {
+		let mut comments = text["comments"].as_array().unwrap().iter().rev();
+		assert_eq!(comments.next().unwrap()["for_you"], json!(true));
+		assert!(comments.all(|comment| comment.get("for_you").is_none()));
+	}
 	setup.clean().await
 }
 

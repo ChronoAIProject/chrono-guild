@@ -366,12 +366,17 @@ impl Cx<'_> {
 
 	/// Whether the agent's runtime may still act for it here.
 	pub async fn has_runtime(&mut self, agent: &Agent) -> Result<bool, Fault> {
+		Ok(self.working_connection(agent).await?.is_some())
+	}
+
+	/// What the agent acts through, if it may.
+	pub async fn working_connection(&mut self, agent: &Agent) -> Result<Option<Connection>, Fault> {
 		let workspace = self.workspace_id();
 		let doc = match ConnectionDoc::of(&workspace, agent) {
 			None => self.tx.get(&within(&workspace, &agent.runtime_id)).await?,
 			own => own,
 		};
-		Ok(doc.is_some_and(|doc| doc.may_work()))
+		Ok(doc.filter(ConnectionDoc::may_work).map(|doc| doc.connection))
 	}
 
 	/// This person cannot work here any more. Whoever takes their place as the escalation contact gets what was

@@ -186,6 +186,7 @@ fn agents(event: &Event) -> BTreeSet<AgentId> {
 			}
 		}
 		B::GuidanceSent(e) | B::GuidanceTaken(e) => agents.extend(e.to.clone()),
+		B::CommentCreated(e) => agents.extend(e.mentioned_agents.iter().cloned()),
 		B::AgentUpdated(e) => drop(agents.insert(e.change.id.clone())),
 		_ => {}
 	}

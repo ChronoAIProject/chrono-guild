@@ -257,7 +257,7 @@ impl Working<'_> {
 		let messages = with_first(briefing, again, knows);
 		self.shown.extend(messages.iter().map(|message| message.id.clone()));
 		self.messages = messages.iter().map(|message| (1, message.work_item_id.clone(), message.id.clone())).collect();
-		self.voice.work(&self.item, briefing, again, knows)
+		self.voice.work(&self.run.agent, &self.item, briefing, again, knows)
 	}
 
 	/// Starts the program and stays with it until the run ends in some way. The program is gone after it.

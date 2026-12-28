@@ -1713,7 +1713,12 @@ async fn comments_and_artifacts(kit: Arc<Kit>) -> Outcome {
 	let office = kit.office().await?;
 	let (id, worker, person) = (&office.workspace.id, office.worker(), office.person());
 	let item = office.assign(&office.task()).await?;
-	let say = |text: &str, reply_to| CreateComment { text: text.into(), reply_to, mentions: vec![] };
+	let say = |text: &str, reply_to| CreateComment {
+		text: text.into(),
+		reply_to,
+		mentions: vec![],
+		mentioned_agents: vec![],
+	};
 	let first = person.create_comment(id, &item.id, &say("Look at page 2", None), &key()).await?;
 	office.desk.offer(&item, 1, 15).await?;
 	let briefing = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
@@ -1763,10 +1768,14 @@ async fn agents_talk_about_work_of_others(kit: Arc<Kit>) -> Outcome {
 	let guest = desk.hire("guest", &kit.person.0).await?;
 	let as_guest = desk.client.as_agent(&guest.id);
 	let item = office.assign(&office.task()).await?;
-	let note = |text: &str| CreateComment { text: text.into(), reply_to: None, mentions: vec![] };
+	let note =
+		|text: &str| CreateComment { text: text.into(), reply_to: None, mentions: vec![], mentioned_agents: vec![] };
 	let say = async |text: &str| as_guest.create_comment(id, &item.id, &note(text), &key()).await;
 	refused("a comment of an agent with no part in it", say("Hello").await, E::NotFound)?;
 	refused("naming itself", as_guest.put_participant(id, &item.id, guest.id.as_str()).await, E::NotFound)?;
+	let to_guest = CreateComment { mentioned_agents: vec![guest.id.clone()], ..note("For you") };
+	let to_guest = async || person.create_comment(id, &item.id, &to_guest, &key()).await;
+	refused("naming an agent that cannot read the work", to_guest().await, E::InvalidRequest)?;
 
 	let named = person.put_participant(id, &item.id, guest.id.as_str()).await?;
 	ensure!(named.participants == [Participant::Agent(guest.id.clone())], "it has {:?}", named.participants);
@@ -1778,7 +1787,20 @@ async fn agents_talk_about_work_of_others(kit: Arc<Kit>) -> Outcome {
 	ensure!(read.status == item.status && read.run_id.is_none(), "the comment changed {read:?}");
 	let person_said = person.create_comment(id, &item.id, &note("Hello you"), &key()).await?;
 	let comments = as_guest.list_comments(id, &item.id, &CommentQuery::default()).await?.items;
-	ensure!(comments == [said, person_said], "it reads {comments:?}");
+	ensure!(comments == [said.clone(), person_said], "it reads {comments:?}");
+
+	let named = to_guest().await?;
+	ensure!(named.mentioned_agents == [guest.id.clone()], "the comment names {:?}", named.mentioned_agents);
+	let agent_id = Some(guest.id.clone());
+	let query = EventQuery { agent_id, kind: Some("comment.created".into()), ..Default::default() };
+	let found = as_guest.list_events(id, &query).await?.items.into_iter().filter_map(|event| match event.body {
+		EventBody::CommentCreated(comment) => Some(comment.id),
+		_ => None,
+	});
+	let found: Vec<_> = found.collect();
+	ensure!(found == [said.id, named.id], "it finds the comments {found:?}");
+	let read = as_guest.get_work_item(id, item.id.as_str()).await?;
+	ensure!(read.status == item.status && read.run_id.is_none(), "the comment that names it changed {read:?}");
 
 	let out = person.remove_participant(id, &item.id, guest.id.as_str()).await?;
 	ensure!(out.participants.is_empty(), "it still has {:?}", out.participants);
@@ -2053,7 +2075,7 @@ async fn inbox_and_audit(kit: Arc<Kit>) -> Outcome {
 	refused("another person's entry", theirs, E::NotFound)?;
 	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into() }, usage: None };
 	person.answer_ask(id, &ask.id, &answer, &key()).await?;
-	let note = CreateComment { text: "Red it is".into(), reply_to: None, mentions: vec![me] };
+	let note = CreateComment { text: "Red it is".into(), reply_to: None, mentions: vec![me], mentioned_agents: vec![] };
 	let note = worker.during(&held).create_comment(id, &item.id, &note, &key()).await?;
 	let [entry, _] = &entries().await?[..] else { bail!("the comment is not once in the inbox") };
 	ensure!(

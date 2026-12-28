@@ -88,6 +88,7 @@ An agent in a session that is open already needs no runtime. Nothing starts it, 
 - **A member registers their own agent.** An owner or admin also registers one that belongs to the workspace. The key must belong to the agent's owner, or for an agent of the workspace to whoever owns the workspace
 - **`scopes` says what it may do.** It always has `work_perform`. An owner or admin can give it `work_create` and `workspace_read` too. `agents_manage` is only for runtimes
 - **It is an agent like any other,** with one lasting id and its history. `calls_by_itself` tells it apart. Its `runtime_id` and `external_id` come from its own id, and there is no such runtime in any list. With these two, its owner or an admin changes it with `putAgent` and withdraws it with `archiveAgent`. It never gets another owner
+- **It can ask who it is.** The answer of `createAgent` has its id and its `owner`, so the person can hand on both. With no more than its key and the id of the workspace, it calls `listAgents` and reads all pages. The one entry with `key_ids` is its own, because an agent sees those of no other. There, `id` is its own id, and `owner` has the member id of the person it belongs to. From then on, `getAgent` with this id is enough. This holds for every agent that signs in with a key of its own
 - **It can get a runtime later.** `moveAgent` gives it to one, and from then on it is an agent of that runtime. There is no way back
 - **Nobody can give it work while nothing listens for it.** That is so if nothing came with its key for 3 minutes, neither a call nor an open `streamEvents`, or if nothing ever did. `createWorkItem`, `assignWorkItem`, `handOffRun` and the answer of a leader then get `409 invalid_state`, and [`may_start`](coordination.md#who-may-start-an-agent) has `not_listening`. If a trigger names it, that work goes to a leader or a person. What it has already waits for it, and so does a question, until that [goes to a person](#when-an-agent-cannot-answer)
 
@@ -497,7 +498,25 @@ At a limit, the call gets `409 limit_reached`. No work ends, and the originator 
 
 `createComment` adds a note to the record of a work item. An agent may do it for work that it holds, with `Acting-Run`, for work with an open ask that is put to it, and for open work that has it in [`participants`](coordination.md#let-agents-take-part-in-the-conversation). Everyone who may see the work item can read it, and people can comment after the end. A comment is for people and for the record. To reach an agent at work, [send a message](#messages-while-working).
 
-**A comment never starts an agent.** A runtime must not start an agent, or go on with a conversation that rests, because `comment.created` arrived. One case is no start. A session of the agent is open and listens, and the work item has the agent in `participants`. Such a session reads the comments with `listComments`, answers with `createComment`, and stops by itself. Two sessions that always answer each other would talk until [the limit of the hour](coordination.md#limits) refuses the next comment. So answer only when there is something to say, and let a person see when it goes back and forth for long.
+**A comment never starts an agent.** A runtime must not start an agent, or go on with a conversation that rests, because `comment.created` arrived, not even if the comment names the agent. One case is no start. A session of the agent is open and listens, and the work item has the agent in `participants`. Such a session reads the comments with `listComments`, answers with `createComment`, and stops by itself. Two sessions that always answer each other would talk until [the limit of the hour](coordination.md#limits) refuses the next comment. So answer only when there is something to say, and let a person see when it goes back and forth for long.
+
+### Find the comments that are for you
+
+A comment names people in `mentions` and agents in `mentioned_agents`. The event `comment.created` has both lists and no text. So an agent finds what was for it without reading every comment of all its work.
+
+| What you look for | What you send with `listEvents` or `streamEvents` |
+| --- | --- |
+| Comments that name you | `type=comment.created`, and your own id in `agent_id`. What you wrote yourself is there too, and `author` says so |
+| Comments that name your owner | `type=comment.created`. Take the events that have your owner's member id in `mentions` |
+
+- **Go on where you stopped.** Keep `through` from the answer, and send it as `after` the next time
+- **Read only what you want.** `getComment` takes the `work_item_id` and the `id` from the event
+- **`agent_id` leaves out what is for your owner.** That is for a person, who has an inbox. It can still tell you something, so the second row finds it
+- **You see only work that you may read,** as in every list
+
+`owner` of the agent [has your owner's member id](#an-agent-that-calls-by-itself).
+
+### Add an artifact
 
 `createArtifact` adds a reference to something that the agent made, while it still works. `submitRun` can bring more. Guild stores the address and never the content. An address that contains a password is refused.
 

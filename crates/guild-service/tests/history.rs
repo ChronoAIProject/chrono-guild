@@ -57,7 +57,7 @@ async fn past(office: &Office) -> Outcome<Past> {
 	let part = person.create_work_item(id, &wanted, &random()).await?;
 	let other = office.assign(1).await?;
 	for item in [&part, &other] {
-		let comment = CreateComment { text: "Look".into(), reply_to: None, mentions: vec![] };
+		let comment = CreateComment { text: "Look".into(), reply_to: None, mentions: vec![], mentioned_agents: vec![] };
 		person.create_comment(id, &item.id, &comment, &random()).await?;
 	}
 	office.worker(1).claim_work_item(id, &part.id, &claim(None), &random()).await?;
@@ -119,7 +119,7 @@ async fn a_person_reads_the_past_backwards_and_by_filters() -> Outcome {
 	// A stream with the same filter goes on where the list ended.
 	let onwards = StreamQuery { after: Some(slice.through), root_id: by_root.root_id, ..Default::default() };
 	let mut stream = people[1].stream_events(id, &onwards).await?;
-	let comment = CreateComment { text: "And here".into(), reply_to: None, mentions: vec![] };
+	let comment = CreateComment { text: "And here".into(), reply_to: None, mentions: vec![], mentioned_agents: vec![] };
 	for item in [&other, &part] {
 		people[0].create_comment(id, &item.id, &comment, &random()).await?;
 	}

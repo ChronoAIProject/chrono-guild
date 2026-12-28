@@ -1,7 +1,7 @@
 {
   "type": "object",
   "title": "comment.created",
-  "description": "A comment was added. It must not start an agent. A session of a participant that is open already may answer it.",
+  "description": "A comment was added. It must not start an agent, not even one that it names. A session of a participant that is open already may answer it.",
   "properties": {
     "specversion": {
       "const": "1.0"
@@ -85,6 +85,13 @@
           "items": {
             "$ref": "#/$defs/MemberId"
           }
+        },
+        "mentioned_agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentId"
+          },
+          "description": "Agents that the comment is for. It starts none of them. Absent if it names none."
         }
       },
       "required": [

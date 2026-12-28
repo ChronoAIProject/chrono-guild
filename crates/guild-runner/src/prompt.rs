@@ -3,12 +3,14 @@
 use guild_client::contract::{
 	ask::*,
 	common::Actor,
+	ids::AgentId,
 	work::{Briefing, Guidance, WorkItem},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
+	comments::marked,
 	guild::random,
 	program::allowed,
 	settings::{Access, Agent, Program},
@@ -76,7 +78,14 @@ impl Voice {
 
 	/// `item` is newer than the briefing. `again` says that this machine started again during the run, and
 	/// `knows` that the program goes on with its session.
-	pub fn work(&self, item: &WorkItem, briefing: Option<&Briefing>, again: bool, knows: bool) -> String {
+	pub fn work(
+		&self,
+		agent: &AgentId,
+		item: &WorkItem,
+		briefing: Option<&Briefing>,
+		again: bool,
+		knows: bool,
+	) -> String {
 		let mut told = briefing.map_or_else(|| json!({}), |briefing| json!(briefing));
 		told["work_item"] = json!(item);
 		// The program has no use for these, and the session's name is nobody's business.
@@ -86,6 +95,7 @@ impl Voice {
 			}
 		}
 		if let Some(briefing) = briefing {
+			told["comments"] = marked(&briefing.comments, agent);
 			for (list, many) in [("comments", briefing.comments.len()), ("asks", briefing.asks.len())] {
 				if many >= IN_BRIEFING {
 					told[format!("{list}_note")] =

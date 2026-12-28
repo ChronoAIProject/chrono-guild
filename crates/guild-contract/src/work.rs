@@ -901,6 +901,10 @@ pub struct Comment {
 	pub reply_to: Option<CommentId>,
 	/// Members who get an inbox entry.
 	pub mentions: Vec<MemberId>,
+	/// Agents that the comment is for. This starts, wakes and steers none of them, and they get no inbox entry. Each
+	/// finds the comment with `listEvents` and its own id in `agent_id`. Absent if it names none.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub mentioned_agents: Vec<AgentId>,
 	pub created_at: Timestamp,
 }
 
@@ -923,7 +927,14 @@ pub struct CreateComment {
 	pub text: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reply_to: Option<CommentId>,
+	/// Members who get an inbox entry.
 	#[serde(default)]
 	#[schemars(length(max = 20))]
 	pub mentions: Vec<MemberId>,
+	/// Agents that the comment is for. Naming an agent starts, wakes and steers nobody, so ask it or give it work if it
+	/// has to act. Each must be able to read the work item. `mentions` and this name at most 20 together. During an
+	/// update of Guild, a replica of the version before it can still refuse this with `invalid_request`.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(length(max = 20))]
+	pub mentioned_agents: Vec<AgentId>,
 }

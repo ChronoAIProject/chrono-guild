@@ -24,7 +24,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Same agent, old run * | An old run of an agent that has claimed again cannot create a child, ask, withdraw an ask, comment, add an artifact or change a blocker |
 | An agent with its owner's identity * | It cannot answer an ask put to the owner, or switch itself on |
 | Token of another app * | A valid NyxID access token issued to a client that is not listed is refused. So are one with no `client_id`, a refresh token, and an assertion made for another service |
-| Agent that calls by itself | A person registers it with its key in one step, and it appears in no list of runtimes. Members register their own and give it no more than `work_perform`. Work for it is refused until something came with its key and again 3 minutes after the last time, on each replica. A question can wait. A trigger's work goes to somebody else. It stays the same agent after an older version changed it, and when it gets a runtime |
+| Agent that calls by itself | A person registers it with its key in one step, and it appears in no list of runtimes. Members register their own and give it no more than `work_perform`. Work for it is refused until something came with its key and again 3 minutes after the last time, on each replica. A question can wait. A trigger's work goes to somebody else. It stays the same agent after an older version changed it, and when it gets a runtime. With its key and the id of the workspace, it finds itself and its owner |
 | Key of an agent | The agent says that it is unused, works, belongs to someone else or has ended, on each replica and live. A key that has ended never works again |
 | Something that is not a person | A delegated token, a service account's token, a runner's token, an agent key and an assertion are each refused for every operation that needs a person |
 | Something new from a later version | The Rust client reads every answer and every event with a new field, a new word or a higher number in each place where [the rules](../spec/versioning.md#what-a-client-does-with-something-new) allow one. The runner still tells an agent that its part has ended |
@@ -51,6 +51,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Long list for a caller who may see little | Each call ends after a bounded number of records. Following `next_cursor` gives everything once |
 | Work that an agent gave away | Its creator gets every move and each new assignee. Without `creator_ref` they start nobody |
 | Comment | People and the holder add it, and people also after the end. It starts nobody, and the next briefing has the latest 50 |
+| Comment that names an agent | The agent finds it with its own id through both replicas, in the list and live, and nobody is started. Only an agent that can read the work can be named. For every other id, the refusal is the same |
 | Agent that takes part in a conversation | It reads the open work and comments without a run. The others hear it live, and nobody is started. It cannot name itself. When it is off, removed or no longer in the named department, or the work is closed, it is refused. Comment 61 of an agent in an hour and comment 201 of all are refused with the time when there is room again, also if they arrive at two replicas at once |
 | Artifact during the work | Only the holder and people add it, and nobody after the end |
 | Work item that is full | Comment 10,001 and artifact 1,001 are refused by the name of their limit, also when the artifact comes with a result. The run goes on |
@@ -76,7 +77,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Agent that raises a limit it was given | Refused. Only a signed-in person raises or removes a limit |
 | Blockers in a loop, also through a parent and its children, and two halves at once * | Refused |
 | Hand-off | The next holder reads the note. Hand-offs count over the whole tree. At the limit the run ends, its report is kept and a person decides |
-| Inbox | A question, new work, a mention, the end of watched work, a passed `due_at` and a used-up limit reach the right person once. An answered question archives itself. Whoever left sees nothing |
+| Inbox | A question, new work, a mention, the end of watched work, a passed `due_at` and a used-up limit reach the right person once. A mention leads to its comment. An answered question archives itself. Whoever left sees nothing |
 | Audit | Each change of access and each refusal is on record. Only admins read it |
 | Review | The reviewer sends work back with feedback and accepts it later. It stops at `max_revisions` |
 | Reviewer who is gone or late | The escalation contact reviews. If they did the work too, a person decides |

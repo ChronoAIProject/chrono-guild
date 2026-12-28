@@ -79,7 +79,12 @@ async fn people_find_what_waits_for_them() -> Outcome {
 	let mut task = office.task(0);
 	task.assignee = Some(Assignee::Member(bob_id.clone()));
 	let his = alice.create_work_item(id, &task, &random()).await?;
-	let note = CreateComment { text: "See".into(), reply_to: None, mentions: vec![alice_id.clone(), bob_id.clone()] };
+	let note = CreateComment {
+		text: "See".into(),
+		reply_to: None,
+		mentions: vec![alice_id.clone(), bob_id.clone()],
+		mentioned_agents: vec![],
+	};
 	for _ in 0..2 {
 		alice.create_comment(id, &his.id, &note, &random()).await?;
 	}

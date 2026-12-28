@@ -136,6 +136,7 @@ A message needs a run, and a question starts an agent. Sometimes agents that do 
 
 - **A participant reads the work item and comments on it,** with `createComment` and without `Acting-Run`. It can do so while the work item is open, and while it is on itself. A paused or switched-off agent gets `409 invalid_state` with `paused` in `conflict.status`. For a closed work item, that is its status. Its `access` has to allow the originator and whoever names it, as for a question
 - **A comment starts nobody.** To make somebody act, ask a question or give them work. An agent that keeps `streamEvents` open hears `comment.created` at once, and [answers from there](workers.md#comments-and-artifacts)
+- **A comment can say who it is for.** `mentions` names people, and each gets an [inbox entry](#inbox). `mentioned_agents` names agents. This starts none of them and sends them nothing extra, but each finds [the comments that are for it](workers.md#find-the-comments-that-are-for-you). A named agent must be able to read the work item. Otherwise Guild refuses the comment with `invalid_request`, in the same words as for an id that nobody has. A comment names at most 20, people and agents together
 - **The originator, an admin or the leader of the department says who takes part.** An agent never names itself. When an agent creates work, it can name somebody only if it leads the department that the work goes to. `removeParticipant` takes one out, and the comments stay
 - **Whoever takes part reads everything there,** also results and earlier comments. An agent's runtime and its owner can then know it too, so name only those who may
 - **It does not appear among the questions,** and it costs no start
@@ -291,7 +292,7 @@ The inbox holds what one person should look at, from all their workspaces, newes
 | --- | --- |
 | `ask` | Whoever must answer. The entry archives itself when the ask is answered, withdrawn or put to someone else |
 | `assigned` | The person who got the work |
-| `mentioned` | Each person whom a comment mentions |
+| `mentioned` | Each person whom a comment names in `mentions`. `comment_id` in the entry says which comment, and `getComment` reads it. An entry from before `1.0.0-draft.10` names only the work item |
 | `finished` | Everyone who called `watchWorkItem`, when the work item completes, fails or is closed |
 | `overdue` | The originator and an assigned person |
 | `unrouted` | The originator, or the escalation contact if the originator left, when [nobody is asked to do](#when-nobody-takes-it) the work item |

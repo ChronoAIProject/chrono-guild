@@ -148,7 +148,7 @@ Lists of events and log entries return `through` and `more`. Send `through` as `
 | --- | --- |
 | `work_item_id` | Events about one work item |
 | `root_id` | Events about a root and all work below it |
-| `agent_id` | What this agent did, and events about its work, runs, asks and messages |
+| `agent_id` | What this agent did, events about its work, runs, asks and messages, and [comments that name it](workers.md#find-the-comments-that-are-for-you) |
 | `type` | One type of event |
 
 Events hold no titles. The list adds `work_items` with the key, title and root of the work that the events on the page are about, as they are now. Work that you may not read is left out there. A filter never shows an event that you would not see without it.

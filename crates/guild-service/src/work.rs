@@ -129,6 +129,20 @@ impl Cx<'_> {
 		self.seen_by(&own, doc).await
 	}
 
+	/// The same for an agent that is not the caller.
+	pub async fn agent_may_see(&mut self, id: &AgentId, doc: &ItemDoc) -> Result<bool, Fault> {
+		let found: Option<AgentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
+		let Some(agent) = found.map(|doc| doc.agent).filter(|agent| agent.state != AgentState::Archived) else {
+			return Ok(false);
+		};
+		let Some(connection) = self.working_connection(&agent).await? else { return Ok(false) };
+		if !self.owner_works(&agent).await? {
+			return Ok(false);
+		}
+		let who = self.as_agent(agent, connection);
+		self.may_see(&who, doc).await
+	}
+
 	async fn seen_by(&mut self, own: &BTreeSet<String>, doc: &ItemDoc) -> Result<bool, Fault> {
 		if doc.concerns(own) || self.agents_that_speak(doc).await?.iter().any(|id| own.contains(id)) {
 			return Ok(true);

@@ -26,6 +26,7 @@ pub async fn add(
 	client: impl Fn(Client) -> Client,
 	workspace: &WorkspaceId,
 	item: &WorkItemId,
+	agent: &AgentId,
 	before: Option<String>,
 ) -> Result<(), Failure> {
 	let patience = Duration::from_secs(60);
@@ -56,7 +57,7 @@ pub async fn add(
 		}
 	};
 	comments.reverse();
-	told["comments"] = json!(comments);
+	told["comments"] = marked(&comments, agent);
 	if more {
 		let note = match &next {
 			Some(_) => "There are older comments. Call `look` with `comments_before` for them.",
@@ -68,6 +69,18 @@ pub async fn add(
 		told["comments_before"] = next.into();
 	}
 	Ok(())
+}
+
+/// The comments as this agent is told them. `for_you` stands at each one that names it.
+pub fn marked(comments: &[Comment], agent: &AgentId) -> Value {
+	let told = comments.iter().map(|comment| {
+		let mut told = json!(comment);
+		if comment.mentioned_agents.contains(agent) {
+			told["for_you"] = true.into();
+		}
+		told
+	});
+	told.collect()
 }
 
 /// How many of these have room, and one at least.

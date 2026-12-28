@@ -29,7 +29,7 @@ fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
 }
 
 fn comment(text: &str) -> CreateComment {
-	CreateComment { text: text.into(), reply_to: None, mentions: vec![] }
+	CreateComment { text: text.into(), reply_to: None, mentions: vec![], mentioned_agents: vec![] }
 }
 
 fn report(uri: &str) -> NewArtifact {

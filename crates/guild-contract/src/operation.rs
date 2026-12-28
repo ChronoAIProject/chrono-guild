@@ -380,7 +380,7 @@ pub const PEOPLE_OPERATIONS: &[&str] = &[
 
 pub const OPERATIONS: &[Operation] = &[
 	op("getMe", Get, "/v1/me", PEOPLE, A::Subject, R::Safe, "Show who the caller is")
-		.notes("Has where the caller is a member, the runtimes that they own or authenticate as, and the version of the contract that this Guild serves. A key of an agent gets `forbidden`, and finds the version in `getReadiness`.")
+		.notes("Has where the caller is a member, the runtimes that they own or authenticate as, and the version of the contract that this Guild serves. A key of an agent gets `forbidden`. It finds the version with `getReadiness`, and itself with `listAgents`.")
 		.ok(of::<Me>),
 	op("getMyWorkspaces", Get, "/v1/me/workspaces", PEOPLE, A::Subject, R::Safe, "List where the signed-in person can work")
 		.person()
@@ -1389,8 +1389,8 @@ pub struct EventQuery {
 	pub work_item_id: Option<crate::ids::WorkItemId>,
 	/// Only events about work in the tree of this root.
 	pub root_id: Option<crate::ids::WorkItemId>,
-	/// Only events that this agent caused, or about work, a run, an ask or a message of this agent. An offer to
-	/// a department's members is about none of them.
+	/// Only events that this agent caused, or about work, a run, an ask or a message of this agent, and
+	/// comments that name it. An offer to a department's members is about none of them.
 	pub agent_id: Option<crate::ids::AgentId>,
 	/// Only events of this type.
 	#[serde(rename = "type")]
@@ -1410,8 +1410,8 @@ pub struct StreamQuery {
 	pub work_item_id: Option<crate::ids::WorkItemId>,
 	/// Only events about work in the tree of this root.
 	pub root_id: Option<crate::ids::WorkItemId>,
-	/// Only events that this agent caused, or about work, a run, an ask or a message of this agent. An offer to
-	/// a department's members is about none of them.
+	/// Only events that this agent caused, or about work, a run, an ask or a message of this agent, and
+	/// comments that name it. An offer to a department's members is about none of them.
 	pub agent_id: Option<crate::ids::AgentId>,
 	/// Only events of this type.
 	#[serde(rename = "type")]

@@ -241,6 +241,9 @@ pub struct CommentAdded {
 	pub work_item_id: WorkItemId,
 	pub author: Actor,
 	pub mentions: Vec<MemberId>,
+	/// Agents that the comment is for. It starts none of them. Absent if it names none.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub mentioned_agents: Vec<AgentId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -447,7 +450,7 @@ events! {
 	AskEscalated(AskChanged) "ask.escalated" "An agent passed the ask on, did not answer in time or is gone, so the ask moved to a person.";
 	GuidanceSent(GuidanceChanged) "guidance.sent" "Someone sent a message about work that is under way. The worker with this `run_id` reads it now. It must not start an agent, except to continue the conversation in `creator_ref`.";
 	GuidanceTaken(GuidanceChanged) "guidance.taken" "The receiver has the message.";
-	CommentCreated(CommentAdded) "comment.created" "A comment was added. It must not start an agent. A session of a participant that is open already may answer it.";
+	CommentCreated(CommentAdded) "comment.created" "A comment was added. It must not start an agent, not even one that it names. A session of a participant that is open already may answer it.";
 	ArtifactCreated(ArtifactAdded) "artifact.created" "An artifact reference was added.";
 	LimitReached(LimitUsedUp) "limit.reached" "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages, questions and follow-ups stop only the next one.";
 	TriggerUpdated(TriggerChanged) "trigger.updated" "A trigger was created, changed, enabled, disabled or deleted.";

@@ -25,7 +25,7 @@ Some operations need a person, and answer `person_required` without the second k
 | --- | --- |
 | A person | `getMyWorkspaces` |
 | The program of a runtime | `listRuntimes`, and then `listRuntimeConnections` for its own runtime |
-| An agent with a key of its own | It cannot ask. Whoever [registers it](workers.md#an-agent-that-calls-by-itself) gives it the id |
+| An agent with a key of its own | It cannot ask. Whoever [registers it](workers.md#an-agent-that-calls-by-itself) gives it the id. With that, it finds its own id and its owner |
 
 ## Headers
 

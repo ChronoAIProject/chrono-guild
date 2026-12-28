@@ -145,7 +145,12 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 	let beat = Heartbeat { progress: Some(text("reading")), continuation: Some(text("saved")), ..Default::default() };
 	worker.heartbeat_run(&run, &beat).await?;
 	let holding = worker.during(&run);
-	let comment = CreateComment { text: text("comment"), reply_to: None, mentions: vec![bob.id.clone()] };
+	let comment = CreateComment {
+		text: text("comment"),
+		reply_to: None,
+		mentions: vec![bob.id.clone()],
+		mentioned_agents: vec![],
+	};
 	alice.create_comment(id, &item.id, &comment, &random()).await?;
 	let message = SendGuidance { text: text("message"), to: Recipient::Worker, restart: false };
 	alice.send_guidance(id, &item.id, &message, &random()).await?;

@@ -187,7 +187,12 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 		worker.append_run_log(&run, &AppendLog { entries: vec![entry] }).await?;
 		let holding = worker.during(&run);
 		for (caller, whose) in [(alice, THEIRS), (bob, OTHERS)] {
-			let comment = CreateComment { text: said(whose, "comment"), reply_to: None, mentions: vec![] };
+			let comment = CreateComment {
+				text: said(whose, "comment"),
+				reply_to: None,
+				mentions: vec![],
+				mentioned_agents: vec![],
+			};
 			caller.create_comment(id, &item.id, &comment, &random()).await?;
 			let message = SendGuidance { text: said(whose, "message"), to: Recipient::Worker, restart: false };
 			caller.send_guidance(id, &item.id, &message, &random()).await?;
@@ -472,10 +477,16 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	let named = person(&guild, "alice~Alice Liddell");
 	named.get_workspace(id).await?;
 	assert_eq!(holding(&guild, "Liddell").await?, ["members"]);
-	let to_her = CreateComment { text: "Look".into(), reply_to: None, mentions: vec![member.clone()] };
+	let to_her =
+		CreateComment { text: "Look".into(), reply_to: None, mentions: vec![member.clone()], mentioned_agents: vec![] };
 	bob.create_comment(id, &item, &to_her, &random()).await?;
 	alice
-		.create_comment(id, &item, &CreateComment { text: "Hi".into(), reply_to: None, mentions: vec![] }, "key")
+		.create_comment(
+			id,
+			&item,
+			&CreateComment { text: "Hi".into(), reply_to: None, mentions: vec![], mentioned_agents: vec![] },
+			"key",
+		)
 		.await?;
 
 	// What leads to her message in a chat goes with her too.

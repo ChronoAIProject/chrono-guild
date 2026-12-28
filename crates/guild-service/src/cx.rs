@@ -501,7 +501,7 @@ impl<'a> Cx<'a> {
 		})
 	}
 
-	async fn may_act(&mut self, agent: AgentDoc, mut connection: Connection) -> Result<Who, Fault> {
+	async fn may_act(&mut self, agent: AgentDoc, connection: Connection) -> Result<Who, Fault> {
 		// A run of an archived agent has ended, and its worker hears that from the check of the run.
 		if agent.agent.state == AgentState::Archived && self.call().operation.access != Access::Holder {
 			self.acting(&agent.agent).await?;
@@ -519,13 +519,17 @@ impl<'a> Cx<'a> {
 			let why = "The agent's owner may not work here, by their role in the organization.";
 			return Err(refuse(ErrorCode::Forbidden, why));
 		}
+		Ok(self.as_agent(agent.agent, connection))
+	}
+
+	/// The coordinator reads all of the workspace.
+	pub fn as_agent(&self, agent: Agent, mut connection: Connection) -> Who {
 		let scopes = &mut connection.scopes;
-		if self.workspace().workspace.coordinator.as_ref() == Some(&agent.agent.id)
-			&& !scopes.contains(&Scope::WorkspaceRead)
+		if self.workspace().workspace.coordinator.as_ref() == Some(&agent.id) && !scopes.contains(&Scope::WorkspaceRead)
 		{
 			scopes.push(Scope::WorkspaceRead);
 		}
-		Ok(Who::Agent(Box::new(agent.agent), Box::new(connection)))
+		Who::Agent(Box::new(agent), Box::new(connection))
 	}
 
 	async fn connection_of_caller(&mut self, runtime: &RuntimeId) -> Result<Connection, Fault> {

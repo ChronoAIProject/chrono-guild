@@ -72,7 +72,7 @@
           "Me"
         ],
         "summary": "Show who the caller is",
-        "description": "Has where the caller is a member, the runtimes that they own or authenticate as, and the version of the contract that this Guild serves. A key of an agent gets `forbidden`, and finds the version in `getReadiness`. Any verified caller.",
+        "description": "Has where the caller is a member, the runtimes that they own or authenticate as, and the version of the contract that this Guild serves. A key of an agent gets `forbidden`. It finds the version with `getReadiness`, and itself with `listAgents`. Any verified caller.",
         "parameters": [],
         "responses": {
           "200": {
@@ -10418,7 +10418,7 @@
             "schema": {
               "$ref": "#/components/schemas/AgentId"
             },
-            "description": "Only events that this agent caused, or about work, a run, an ask or a message of this agent. An offer to\na department's members is about none of them."
+            "description": "Only events that this agent caused, or about work, a run, an ask or a message of this agent, and\ncomments that name it. An offer to a department's members is about none of them."
           },
           {
             "name": "type",
@@ -10581,7 +10581,7 @@
             "schema": {
               "$ref": "#/components/schemas/AgentId"
             },
-            "description": "Only events that this agent caused, or about work, a run, an ask or a message of this agent. An offer to\na department's members is about none of them."
+            "description": "Only events that this agent caused, or about work, a run, an ask or a message of this agent, and\ncomments that name it. An offer to a department's members is about none of them."
           },
           {
             "name": "type",
@@ -19234,6 +19234,13 @@
             },
             "description": "Members who get an inbox entry."
           },
+          "mentioned_agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentId"
+            },
+            "description": "Agents that the comment is for. This starts, wakes and steers none of them, and they get no inbox entry. Each\nfinds the comment with `listEvents` and its own id in `agent_id`. Absent if it names none."
+          },
           "created_at": {
             "$ref": "#/components/schemas/Timestamp"
           }
@@ -20128,8 +20135,17 @@
             "items": {
               "$ref": "#/components/schemas/MemberId"
             },
+            "description": "Members who get an inbox entry.",
             "maxItems": 20,
             "default": []
+          },
+          "mentioned_agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentId"
+            },
+            "description": "Agents that the comment is for. Naming an agent starts, wakes and steers nobody, so ask it or give it work if it\nhas to act. Each must be able to read the work item. `mentions` and this name at most 20 together. During an\nupdate of Guild, a replica of the version before it can still refuse this with `invalid_request`.",
+            "maxItems": 20
           }
         },
         "required": [
@@ -22472,7 +22488,7 @@
           },
           {
             "title": "comment.created",
-            "description": "A comment was added. It must not start an agent. A session of a participant that is open already may answer it.",
+            "description": "A comment was added. It must not start an agent, not even one that it names. A session of a participant that is open already may answer it.",
             "type": "object",
             "properties": {
               "specversion": {
@@ -23468,6 +23484,13 @@
             "items": {
               "$ref": "#/components/schemas/MemberId"
             }
+          },
+          "mentioned_agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentId"
+            },
+            "description": "Agents that the comment is for. It starts none of them. Absent if it names none."
           }
         },
         "required": [
