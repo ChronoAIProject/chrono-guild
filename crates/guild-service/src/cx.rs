@@ -151,6 +151,8 @@ pub struct Cx<'a> {
 	pub(crate) recheck: BTreeSet<String>,
 	/// How many work items this transaction took away from those who are gone.
 	pub(crate) taken_away: usize,
+	/// How many heard in this transaction that what they wait for is closed.
+	pub(crate) told_waiting: usize,
 	/// The counts of the period that this transaction has read.
 	pub(crate) meters: BTreeMap<String, MeterDoc>,
 	/// Runs that end with this transaction.
@@ -238,6 +240,7 @@ impl<'a> Cx<'a> {
 			deleted: false,
 			recheck: BTreeSet::new(),
 			taken_away: 0,
+			told_waiting: 0,
 			meters: BTreeMap::new(),
 			ended: vec![],
 			events: vec![],
@@ -974,8 +977,8 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 			// The first may be the one that the page begins with.
 			let most = if self.looked <= 1 { self.limit + 1 } else { self.batch };
 			let query = self.query.clone().after(self.last.clone()).limit(most);
-			let Part { mut docs, bytes, more } = cx.tx.find_part(query, self.enough - self.bytes).await?;
-			(self.bytes, self.more) = (self.bytes + bytes, more);
+			let Part { mut docs, bytes, next } = cx.tx.find_part(query, self.enough - self.bytes).await?;
+			(self.bytes, self.more) = (self.bytes + bytes, next.is_some());
 			if self.query.newest {
 				docs.reverse();
 			}

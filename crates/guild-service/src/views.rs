@@ -29,8 +29,8 @@ const AGENTS: &str = "agents ";
 impl Cx<'_> {
 	/// Takes one document more than there is room for, to know whether there is another page. Large ones end it earlier.
 	async fn rows<D: Doc>(&mut self, query: Query, room: usize) -> Result<(Vec<D>, Option<String>), Fault> {
-		let Part { docs: mut found, more, .. } = self.tx.find_part(query.limit(room + 1), ENOUGH_BYTES).await?;
-		let more = more || found.len() > room;
+		let Part { docs: mut found, next, .. } = self.tx.find_part(query.limit(room + 1), ENOUGH_BYTES).await?;
+		let more = next.is_some() || found.len() > room;
 		found.truncate(room);
 		let last = found.last().filter(|_| more).map(Doc::key);
 		Ok((found, last))
@@ -46,7 +46,7 @@ impl Cx<'_> {
 	) -> Result<Vec<T>, Fault> {
 		let mut found = vec![];
 		loop {
-			let Part { mut docs, more, .. } =
+			let Part { mut docs, next, .. } =
 				self.tx.find_part(query.clone().limit(MOST - found.len()), ENOUGH_BYTES).await?;
 			self.tx.forget::<D>();
 			if query.newest {
@@ -55,7 +55,7 @@ impl Cx<'_> {
 			query.after_key = docs.last().map(Doc::key);
 			found.extend(docs.into_iter().map(&mut pick));
 			*partial |= found.len() == MOST;
-			if !more || found.len() == MOST {
+			if next.is_none() || found.len() == MOST {
 				break;
 			}
 		}
@@ -78,9 +78,9 @@ impl Cx<'_> {
 		let mut found = BTreeMap::new();
 		while !keys.is_empty() {
 			self.tx.forget::<ItemDoc>();
-			let Part::<ItemDoc> { docs, more, .. } =
+			let Part::<ItemDoc> { docs, next, .. } =
 				self.tx.find_part(Query::default().among(keys.clone()), ENOUGH_BYTES).await?;
-			match docs.last().map(Doc::key).filter(|_| more) {
+			match next {
 				Some(last) => keys = keys.split_off(&format!("{last}\0")),
 				None => keys.clear(),
 			}

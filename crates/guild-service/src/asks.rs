@@ -118,9 +118,17 @@ impl Cx<'_> {
 		self.emit_ask(doc.as_ref(), &ask.ask, EventBody::AskEscalated).await
 	}
 
+	/// The keys of what these have to answer. Each can be large, so whoever goes through them holds one at a time.
+	pub async fn asks_to(&mut self, them: impl IntoIterator<Item = &str>) -> Result<Vec<String>, Fault> {
+		let keys = self.tx.keys_of::<AskDoc>(Query::default().one_of("open_to", them)).await?;
+		self.tx.load::<AskDoc>(keys.clone()).await?;
+		Ok(keys)
+	}
+
 	/// The agent or person is gone and cannot answer any more.
 	pub async fn pass_on_asks(&mut self, gone: &str) -> Result<(), Fault> {
-		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", gone)).await? {
+		for key in self.asks_to([gone]).await? {
+			let Some(ask) = self.tx.get(&key).await? else { continue };
 			self.escalate(ask, PassReason::Gone, None).await?;
 		}
 		self.withdraw_questions(Some(gone)).await
@@ -128,7 +136,8 @@ impl Cx<'_> {
 
 	/// They answer nobody for now. What they asked themselves goes on.
 	pub async fn pass_on_asks_to(&mut self, them: Vec<String>, why: PassReason) -> Result<(), Fault> {
-		for ask in self.tx.find::<AskDoc>(Query::default().one_of("open_to", them)).await? {
+		for key in self.asks_to(them.iter().map(String::as_str)).await? {
+			let Some(ask) = self.tx.get(&key).await? else { continue };
 			self.escalate(ask, why, None).await?;
 		}
 		Ok(())
@@ -137,7 +146,8 @@ impl Cx<'_> {
 	/// The agent is paused or switched off, so nothing may start it. A person answers for it, unless it finishes an
 	/// answer that it has begun. After a new owner of the workspace it finishes none, as its runs end then too.
 	pub async fn pass_on_asks_of(&mut self, agent: &Agent) -> Result<(), Fault> {
-		for mut ask in self.tx.find::<AskDoc>(Query::default().is("open_to", agent.id.as_str())).await? {
+		for key in self.asks_to([agent.id.as_str()]).await? {
+			let Some(mut ask) = self.tx.get::<AskDoc>(&key).await? else { continue };
 			let begun = Begun { agent: agent.id.clone(), revision: ask.ask.revision };
 			ask.begun = (!ask.untold && !waits_for_owner(agent)).then_some(begun);
 			self.escalate(ask, PassReason::AgentStopped, None).await?;
@@ -147,7 +157,8 @@ impl Cx<'_> {
 
 	/// The agent's `access` changed, and does not allow some who wait for its answer.
 	pub async fn pass_on_asks_without_access(&mut self, agent: &Agent) -> Result<(), Fault> {
-		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", agent.id.as_str())).await? {
+		for key in self.asks_to([agent.id.as_str()]).await? {
+			let Some(ask) = self.tx.get::<AskDoc>(&key).await? else { continue };
 			if !self.may_answer(agent, &ask.ask).await? {
 				self.escalate(ask, PassReason::NoAccess, None).await?;
 			}

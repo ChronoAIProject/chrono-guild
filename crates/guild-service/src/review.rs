@@ -38,13 +38,10 @@ impl Cx<'_> {
 		};
 		self.check_party(who, originator, &assignee_of(reviewer), "/review/reviewer/id").await?;
 		if let Some(doc) = doc {
-			let (mut busy, below) = self.workers(doc).await?;
-			busy.extend(
-				below
-					.iter()
-					.filter(|d| !d.item.status.is_terminal())
-					.filter_map(|d| d.item.assignee.as_ref().map(|a| assignee_id(a).to_owned())),
-			);
+			let whole = self.whole(doc).await?;
+			let open = Query::default().among(whole.clone()).is("open", 1);
+			let mut busy = self.workers(whole).await?;
+			busy.extend(self.tx.fields_of::<ItemDoc>(open, "assignee").await?.into_values().flatten());
 			if busy.contains(party_id(reviewer)) {
 				return Err(not_independent("The reviewer has this work, or a part of it."));
 			}
@@ -83,17 +80,22 @@ impl Cx<'_> {
 		}
 	}
 
-	/// Everyone who held a run of the work item or of anything below it, and all those work items.
-	async fn workers(&mut self, doc: &ItemDoc) -> Result<(BTreeSet<String>, Vec<ItemDoc>), Fault> {
-		let (mut workers, mut all, mut left) = (BTreeSet::new(), vec![], vec![doc.clone()]);
-		while let Some(doc) = left.pop() {
-			let id = doc.item.id.as_str();
-			let runs: Vec<RunDoc> = self.tx.find(Query::default().is("item", id)).await?;
-			workers.extend(runs.iter().map(|d| party_id(&d.run.holder).to_owned()));
-			left.extend(self.tx.find::<ItemDoc>(Query::default().is("parent", id)).await?);
-			all.push(doc);
+	/// The keys of the work item and of everything below it.
+	async fn whole(&mut self, doc: &ItemDoc) -> Result<BTreeSet<String>, Fault> {
+		let (mut all, mut level) = (BTreeSet::new(), vec![crate::store::Doc::key(doc)]);
+		while !level.is_empty() {
+			let below = Query::default().one_of("parent", level.iter().map(|key| id_of(key)));
+			let below = self.tx.keys_of::<ItemDoc>(below).await?;
+			all.extend(std::mem::replace(&mut level, below));
 		}
-		Ok((workers, all))
+		Ok(all)
+	}
+
+	/// Everyone who held a run of one of these work items.
+	async fn workers(&mut self, items: BTreeSet<String>) -> Result<BTreeSet<String>, Fault> {
+		let runs = Query::default().one_of("item", items.iter().map(|key| id_of(key)));
+		let holder = |doc: RunDoc| Some(party_id(&doc.run.holder).to_owned());
+		Ok(self.tx.sift(runs, holder).await?.into_iter().collect())
 	}
 
 	/// Whether this one can review the result now.
@@ -118,7 +120,8 @@ impl Cx<'_> {
 				}
 			}
 		}
-		let worked = self.workers(doc).await?.0.contains(party_id(party));
+		let whole = self.whole(doc).await?;
+		let worked = self.workers(whole).await?.contains(party_id(party));
 		Ok(worked.then_some(PassReason::NotIndependent))
 	}
 
@@ -176,14 +179,16 @@ impl Cx<'_> {
 
 	/// A person named another reviewer during the review.
 	pub async fn replace_reviewer(&mut self, doc: &mut ItemDoc) -> Result<(), Fault> {
-		let asks: Vec<AskDoc> = self.tx.find(Query::default().is("item", doc.item.id.as_str())).await?;
-		for mut ask in asks.into_iter().filter(|ask| ask.ask.state == AskState::Open) {
-			if let AskBody::Review { run_id, .. } = ask.ask.body.clone() {
-				self.cancel(Some(doc), &mut ask).await?;
-				return self.ask_reviewer(doc, run_id).await;
-			}
-		}
-		Err(Fault::Internal("a work item in review has no open ask for it".into()))
+		let open = |ask: AskDoc| match &ask.ask.body {
+			AskBody::Review { run_id, .. } if ask.ask.state == AskState::Open => Some((run_id.clone(), ask)),
+			_ => None,
+		};
+		let open = self.tx.sift(Query::default().is("item", doc.item.id.as_str()), open).await?;
+		let Some((run_id, mut ask)) = open.into_iter().next() else {
+			return Err(Fault::Internal("a work item in review has no open ask for it".into()));
+		};
+		self.cancel(Some(doc), &mut ask).await?;
+		self.ask_reviewer(doc, run_id).await
 	}
 
 	pub async fn answer_review(
@@ -199,7 +204,8 @@ impl Cx<'_> {
 		if verdict == Verdict::RequestChanges && feedback.trim().is_empty() {
 			return Err(Fault::field("/answer/feedback", "is required for `request_changes`"));
 		}
-		if self.workers(doc).await?.0.contains(party_id(&ask.ask.to)) {
+		let whole = self.whole(doc).await?;
+		if self.workers(whole).await?.contains(party_id(&ask.ask.to)) {
 			return Err(not_independent("You worked on this, so you cannot review it."));
 		}
 		self.add_usage(doc, &mut ask, usage).await?;

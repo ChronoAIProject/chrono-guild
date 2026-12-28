@@ -235,7 +235,7 @@ impl Cx<'_> {
 		let id = item.item.id.clone();
 		if gone {
 			// As if it had been given before the assignee went away. A leader or a person hears of it.
-			self.take_away(vec![item], "The assignee of the trigger can no longer take the work.").await?;
+			self.take_away(item, "The assignee of the trigger can no longer take the work.").await?;
 		}
 		doc.last_item = Some(id.clone());
 		doc.trigger.last_fired_at = Some(fired_for);

@@ -48,8 +48,6 @@ fn retry_delay_seconds(attempts: u32) -> i64 {
 	}
 }
 
-/// How many work items one look for a loop may read.
-const MAX_CHAIN: usize = 1000;
 /// For the results of other work in one briefing.
 const RESULTS_BYTES: usize = 1 << 20;
 
@@ -113,8 +111,9 @@ impl Cx<'_> {
 	async fn waits_for(&mut self, who: &Who, blocker: &ItemDoc) -> Result<bool, Fault> {
 		let own = self.own_ids(who).await?;
 		let held = Query::default().is("blocker", blocker.item.id.as_str()).is("status", word(Status::Working));
-		for doc in self.tx.find::<ItemDoc>(held).await? {
-			if self.holder(&doc.item).await?.is_some_and(|holder| own.contains(party_id(&holder))) {
+		let runs = self.tx.sift(held, |doc: ItemDoc| doc.item.run_id.clone()).await?;
+		for run in runs {
+			if own.contains(party_id(&self.run(&run).await?.run.holder)) {
 				return Ok(true);
 			}
 		}
@@ -306,15 +305,6 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	/// How many blockers have not completed.
-	async fn open_blockers(&mut self, doc: &ItemDoc) -> Result<u32, Fault> {
-		let mut open = 0;
-		for id in &doc.item.blocked_by {
-			open += u32::from(self.item(id).await?.item.status != Status::Completed);
-		}
-		Ok(open)
-	}
-
 	pub async fn change_blockers(
 		&mut self,
 		doc: &mut ItemDoc,
@@ -415,26 +405,26 @@ impl Cx<'_> {
 				let mut parent = self.item(parent).await?;
 				self.look_at_wait(&mut parent).await?;
 			}
-			let waiting: Vec<ItemDoc> = self.tx.find(Query::default().is("blocker", doc.item.id.as_str())).await?;
-			self.recheck.extend(waiting.iter().map(crate::store::Doc::key));
-			for doc in waiting.iter().filter(|d| to == Status::Completed && !d.item.status.is_terminal()) {
-				let (work_item, open) = (Self::state_of(&doc.item), self.open_blockers(doc).await?);
-				let body = BlockersChanged { work_item, added: vec![], removed: vec![], open };
-				self.emit_about(doc, EventBody::WorkItemBlockersChanged(body)).await?;
-			}
+			self.tell_waiting(doc, None).await?;
 		}
 		Ok(())
 	}
 
 	/// Whatever closed the work item also ends its open asks and everything below it.
 	async fn close_rest(&mut self, doc: &ItemDoc, note: Option<String>) -> Result<(), Fault> {
-		let asks: Vec<AskDoc> = self.tx.find(Query::default().is("item", doc.item.id.as_str())).await?;
-		for mut ask in asks.into_iter().filter(|a| a.ask.state == AskState::Open) {
-			self.cancel(Some(doc), &mut ask).await?;
+		let open = |ask: AskDoc| (ask.ask.state == AskState::Open).then(|| crate::store::Doc::key(&ask));
+		for ask in self.tx.sift(Query::default().is("item", doc.item.id.as_str()), open).await? {
+			if let Some(mut ask) = self.tx.get(&ask).await? {
+				self.cancel(Some(doc), &mut ask).await?;
+			}
 		}
 		let children = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
-		for child in self.tx.find::<ItemDoc>(children).await? {
-			Box::pin(self.close(child, Cause::Cancel, note.clone())).await?;
+		let children = self.tx.keys_of::<ItemDoc>(children).await?;
+		self.tx.load::<ItemDoc>(children.clone()).await?;
+		for child in children {
+			if let Some(child) = self.tx.get(&child).await? {
+				Box::pin(self.close(child, Cause::Cancel, note.clone())).await?;
+			}
 		}
 		Ok(())
 	}
@@ -490,17 +480,25 @@ impl Cx<'_> {
 	pub async fn settle_all(&mut self) -> Result<(), Fault> {
 		let mut round = Round::default();
 		while !self.recheck.is_empty() {
-			let mut docs = Vec::new();
-			for key in std::mem::take(&mut self.recheck) {
-				docs.extend(self.tx.get::<ItemDoc>(&key).await?);
+			let keys = std::mem::take(&mut self.recheck);
+			self.tx.load::<ItemDoc>(keys.clone()).await?;
+			// Each can be large, so this keeps only what says who goes first.
+			let (mut order, mut roots) = (vec![], BTreeSet::new());
+			for key in keys {
+				let Some(doc) = self.tx.get::<ItemDoc>(&key).await? else { continue };
+				let queued = doc.item.status == Status::Queued;
+				if queued || self.is_awake(&doc) {
+					roots.extend(queued.then(|| doc.item.root_id.clone()));
+					order.push((std::cmp::Reverse(doc.item.priority), key));
+				}
 			}
-			docs.sort_by_key(|d| (std::cmp::Reverse(d.item.priority), d.item.id.clone()));
-			let queued = docs.iter().filter(|d| d.item.status == Status::Queued);
-			round.spent = self.spend_of_trees(queued.map(|d| d.item.root_id.clone()).collect()).await?;
-			for mut doc in docs {
+			order.sort();
+			round.spent = self.spend_of_trees(roots).await?;
+			for (_, key) in order {
+				let Some(mut doc) = self.tx.get::<ItemDoc>(&key).await? else { continue };
 				match doc.item.status {
 					Status::Queued => boxed(|| self.settle(&mut doc, &mut round)).await?,
-					Status::Waiting if doc.wake_ms.is_some_and(|wake| wake <= self.now_ms()) => {
+					_ if self.is_awake(&doc) => {
 						doc.wake_ms = None;
 						self.tx.put(&doc).await?;
 						self.look_at_wait(&mut doc).await?;
@@ -512,6 +510,11 @@ impl Cx<'_> {
 		Ok(())
 	}
 
+	/// Its wait has to be looked at now.
+	fn is_awake(&self, doc: &ItemDoc) -> bool {
+		doc.item.status == Status::Waiting && doc.wake_ms.is_some_and(|wake| wake <= self.now_ms())
+	}
+
 	async fn settle(&mut self, doc: &mut ItemDoc, round: &mut Round) -> Result<(), Fault> {
 		if self.is_stopped() {
 			return self.hold_for_stop(doc).await;
@@ -519,9 +522,9 @@ impl Cx<'_> {
 		let mut holds = Vec::new();
 		let mut failed = false;
 		for blocker in doc.item.blocked_by.clone() {
-			let status = self.item(&blocker).await?.item.status;
-			failed |= status.is_terminal() && status != Status::Completed;
-			if status != Status::Completed && !holds.contains(&Hold::Blocked) {
+			let end = self.item(&blocker).await?.end_for(doc);
+			failed |= end.is_some_and(|end| end != Status::Completed);
+			if end != Some(Status::Completed) && !holds.contains(&Hold::Blocked) {
 				holds.push(Hold::Blocked);
 			}
 		}
@@ -544,7 +547,7 @@ impl Cx<'_> {
 				_ => None,
 			};
 			if let Some(why) = why {
-				return self.take_away(vec![doc.clone()], why).await;
+				return self.take_away(doc.clone(), why).await;
 			}
 		}
 		if doc.assignee_gone || closed {
@@ -726,7 +729,7 @@ impl Cx<'_> {
 
 	/// The root's spend is used up, so nothing under it may start. People are told once.
 	pub async fn hold_tree(&mut self, doc: &mut ItemDoc) -> Result<(), Fault> {
-		self.recheck_tree(&doc.item.root_id).await?;
+		self.recheck_tree(doc.item.root_id.as_str()).await?;
 		let root = self.other_root(doc).await?;
 		let about = root.as_ref().unwrap_or(doc);
 		if about.spend_notices > passes(about, StopReason::SpendPerRoot) {
@@ -752,19 +755,19 @@ impl Cx<'_> {
 	}
 
 	/// Nothing changes for work that is closed, and its results can be large.
-	pub async fn recheck_tree(&mut self, root: &WorkItemId) -> Result<(), Fault> {
-		let open = Query::default().is("root", root.as_str()).is("open", 1);
-		let open: Vec<ItemDoc> = self.tx.find(open).await?;
-		self.recheck.extend(open.iter().map(crate::store::Doc::key));
+	pub async fn recheck_tree(&mut self, root: &str) -> Result<(), Fault> {
+		let open = Query::default().is("root", root).is("open", 1);
+		let open = self.tx.keys_of::<ItemDoc>(open).await?;
+		self.recheck.extend(open);
 		Ok(())
 	}
 
 	/// After a limit changed. That of the first root of a line also holds for every root that follows from it.
-	pub async fn recheck_line(&mut self, root: &WorkItemId) -> Result<(), Fault> {
+	pub async fn recheck_line(&mut self, root: &str) -> Result<(), Fault> {
 		self.recheck_tree(root).await?;
-		let after = Query::default().is("first", root.as_str()).is("open", 1);
-		for root in self.tx.find::<ItemDoc>(after).await? {
-			self.recheck_tree(&root.item.id).await?;
+		let after = Query::default().is("first", root).is("open", 1);
+		for root in self.tx.keys_of::<ItemDoc>(after).await? {
+			self.recheck_tree(id_of(&root)).await?;
 		}
 		Ok(())
 	}
@@ -802,8 +805,8 @@ impl Cx<'_> {
 	/// its limits.
 	async fn over_line_limit(&mut self, first: &ItemDoc) -> Result<Option<u32>, Fault> {
 		let limits = self.limits(&first.item).await?;
-		let line: Vec<ItemDoc> = self.tx.find(Query::default().is("first", first.item.id.as_str())).await?;
-		Ok(limits.max_follow_ups.filter(|most| line.len() as u64 >= u64::from(*most)))
+		let line = self.tx.count::<ItemDoc>(Query::default().is("first", first.item.id.as_str())).await?;
+		Ok(limits.max_follow_ups.filter(|most| line >= u64::from(*most)))
 	}
 
 	/// Tells people that a line or a work item is at a limit, once for each height of the limit. False if
@@ -850,30 +853,6 @@ impl Cx<'_> {
 			};
 		}
 		Ok(all)
-	}
-
-	/// Refuses `blocker` if it cannot complete before `waiting` does. A work item waits for its blockers and
-	/// for its open children.
-	pub async fn no_loop(&mut self, blocker: ItemDoc, waiting: &WorkItemId) -> Result<(), Fault> {
-		let mut seen = BTreeSet::new();
-		let mut next = vec![blocker];
-		while let Some(doc) = next.pop() {
-			if doc.item.id == *waiting {
-				return Err(refuse(ErrorCode::DependencyCycle, "The blocker itself waits for this work."));
-			}
-			if doc.item.status.is_terminal() || !seen.insert(doc.item.id.to_string()) {
-				continue;
-			}
-			if seen.len() > MAX_CHAIN {
-				return Err(refuse(ErrorCode::InvalidState, "Too many work items wait for each other here."));
-			}
-			let children = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
-			next.extend(self.tx.find::<ItemDoc>(children).await?);
-			for id in &doc.item.blocked_by {
-				next.push(self.item(id).await?);
-			}
-		}
-		Ok(())
 	}
 
 	/// The run that the caller names and holds, with its fence.
@@ -1129,6 +1108,7 @@ impl Cx<'_> {
 			continuations: Default::default(),
 			label_marks: None,
 			said: Said::default(),
+			telling: None,
 		};
 		mark_labels(&mut self.tx, &mut doc).await?;
 		self.tx.put(&doc).await?;
@@ -1270,9 +1250,10 @@ impl Cx<'_> {
 		roots.retain(|root| !all.contains_key(root));
 		if !roots.is_empty() {
 			let others = Query::default().one_of("root", roots.iter().map(WorkItemId::as_str));
-			for ItemDoc { item, .. } in self.tx.find(others).await? {
-				let spent = all.entry(item.root_id.clone()).or_default();
-				*spent = spent.saturating_add(item.spend);
+			let spends = |ItemDoc { item, .. }: ItemDoc| Some((item.root_id.clone(), item.spend));
+			for (root, spend) in self.tx.sift(others, spends).await? {
+				let spent = all.entry(root).or_default();
+				*spent = spent.saturating_add(spend);
 			}
 		}
 		Ok(all)
@@ -1283,9 +1264,9 @@ impl Cx<'_> {
 		if let Some(spent) = self.counted_spend(&[root.clone()].into()).await?.remove(root) {
 			return Ok(spent);
 		}
-		let tree: Vec<ItemDoc> = self.tx.find(Query::default().is("root", root.as_str())).await?;
-		let others = tree.iter().filter(|d| d.item.id != doc.item.id).map(|d| d.item.spend);
-		Ok(others.fold(doc.item.spend, u64::saturating_add))
+		let others = |other: ItemDoc| (other.item.id != doc.item.id).then_some(other.item.spend);
+		let others = self.tx.sift(Query::default().is("root", root.as_str()), others).await?;
+		Ok(others.into_iter().fold(doc.item.spend, u64::saturating_add))
 	}
 
 	/// Queues the next attempt, or stops when there were enough.
@@ -1489,10 +1470,10 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			if held.item.id != parent.item.id {
 				return Err(forbidden("An agent can create children only of the work item it holds."));
 			}
-			let siblings = Query::default().is("parent", parent.item.id.as_str()).is("open", 1);
-			let siblings: Vec<ItemDoc> = cx.tx.find(siblings).await?;
-			if let Some(stopped) = siblings.iter().find(|d| open_decision(&d.item).is_some()) {
-				let why = format!("{} waits for a person's decision.", stopped.item.key);
+			let siblings = Query::default().is("parent", parent.item.id.as_str()).is("status", word(Status::Waiting));
+			let stopped = |doc: ItemDoc| open_decision(&doc.item).map(|_| doc.item.key.clone());
+			if let Some(stopped) = cx.tx.sift(siblings, stopped).await?.first() {
+				let why = format!("{stopped} waits for a person's decision.");
 				return Err(refuse(ErrorCode::InvalidState, why));
 			}
 			holder = Some(held);
@@ -1548,7 +1529,7 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let field = format!("/blocked_by/{i}");
 		let blocker = cx.seen(&who, blocker, &field).await?;
 		if let Some(parent) = &parent {
-			cx.no_loop(blocker, &parent.item.id).await?;
+			cx.no_loop(&blocker.item.id, &parent.item.id).await?;
 		}
 	}
 	let place = match (&who, wanted.creator_ref.take()) {
@@ -1813,7 +1794,7 @@ impl Cx<'_> {
 			_ => *doc.passes.entry(word(reason)).or_default() += 1,
 		}
 		if per_root {
-			self.recheck_tree(&doc.item.root_id).await?;
+			self.recheck_tree(doc.item.root_id.as_str()).await?;
 		}
 		if *reason == StopReason::BlockerFailed {
 			let mut failed = Vec::new();
@@ -2247,7 +2228,7 @@ pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Clean::default().address(&format!("/artifacts/{i}/uri"), &artifact.uri)?;
 	}
 	let children = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
-	if !cx.tx.find::<ItemDoc>(children.limit(1)).await?.is_empty() {
+	if !cx.tx.keys_of::<ItemDoc>(children.limit(1)).await?.is_empty() {
 		return Err(refuse(ErrorCode::OpenChildren, "A child is still open."));
 	}
 	let run_id = run.run.id.clone();

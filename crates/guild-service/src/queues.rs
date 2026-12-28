@@ -3,13 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-	app::Shared,
-	cx::Cx,
-	docs::*,
-	fault::Fault,
-	store::{Doc, Query},
-};
+use crate::{app::Shared, cx::Cx, docs::*, fault::Fault, store::Query};
 use guild_contract::{ids::WorkspaceId, runtime::AgentState};
 
 /// So many work items at most are looked at in one transaction because of a queue.
@@ -36,16 +30,15 @@ impl Cx<'_> {
 	async fn recheck_queue_after(&mut self, whose: &str, after: Option<String>) -> Result<(), Fault> {
 		let room = AT_ONCE.saturating_sub(self.recheck.len());
 		let queued = Query::default().is("queued_for", whose).after(after.clone()).limit(room + 1);
-		let mut queued: Vec<ItemDoc> = self.tx.find(queued).await?;
+		let mut queued = self.tx.keys_of::<ItemDoc>(queued).await?;
 		let more = queued.len() > room;
 		queued.truncate(room);
-		self.recheck.extend(queued.iter().map(Doc::key));
 		if more {
-			let after = queued.last().map(Doc::key).or(after);
 			let mut doc = self.rest_of_queue(whose).await?;
-			doc.after = after;
+			doc.after = queued.last().cloned().or(after);
 			self.tx.put(&doc).await?;
 		}
+		self.recheck.extend(queued);
 		Ok(())
 	}
 
@@ -53,11 +46,11 @@ impl Cx<'_> {
 	pub async fn empty_queue_of(&mut self, whose: &str, why: &str) -> Result<(), Fault> {
 		let room = AT_ONCE.saturating_sub(self.taken_away);
 		let open = Query::default().is("assignee", whose).is("open", 1).limit(room + 1);
-		let mut open: Vec<ItemDoc> = self.tx.find(open).await?;
+		let mut open = self.tx.keys_of::<ItemDoc>(open).await?;
 		let more = open.len() > room;
 		open.truncate(room);
 		self.taken_away += open.len();
-		self.take_away(open, why).await?;
+		self.take_away_all(open, why).await?;
 		if more {
 			let mut doc = self.rest_of_queue(whose).await?;
 			doc.gone = Some(why.to_owned());

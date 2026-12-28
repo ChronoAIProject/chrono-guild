@@ -27,6 +27,7 @@ use zeroize::Zeroizing;
 use crate::{
 	auth::Named,
 	bills::Bill,
+	blockers::Telling,
 	costs::Costly,
 	keys::{Sealed, data_key},
 	meters::MeterDoc,
@@ -79,6 +80,11 @@ pub fn within(workspace: &WorkspaceId, rest: impl std::fmt::Display) -> String {
 /// The other way round.
 pub fn workspace_of(key: &str) -> &str {
 	key.split_once('/').map_or(key, |(workspace, _)| workspace)
+}
+
+/// The id in the key of something in a workspace.
+pub fn id_of(key: &str) -> &str {
+	key.rsplit_once('/').map_or(key, |(_, id)| id)
 }
 
 pub fn word(value: impl Serialize) -> String {
@@ -437,6 +443,9 @@ pub struct ItemDoc {
 	pub label_marks: Option<Vec<String>>,
 	#[serde(default)]
 	pub said: Said,
+	/// Set while work that waits for this one has not heard yet that it is closed.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub telling: Option<Telling>,
 }
 
 /// How much the participants of a conversation wrote within the hour. See [`crate::talk`].
@@ -1245,6 +1254,8 @@ docs! {
 		"involved" => d.parties(),
 		"first" => d.first_id.as_ref().map(|id| id.as_str()),
 		"wake" => d.wake_ms,
+		// No older document has one, so it needs no new version.
+		"telling" => d.telling.is_some().then_some(1),
 		"due" => d.due().map(|t| t.0.as_millisecond()),
 		"shard" => [shard(&d.item.workspace_id)],
 		"label" => d.label_marks.clone().unwrap_or_default(),

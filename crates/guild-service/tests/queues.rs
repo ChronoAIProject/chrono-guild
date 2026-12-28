@@ -1,12 +1,15 @@
-//! A queue that is too long to look at in one transaction.
+//! A queue that is too long to look at in one transaction, and work for which too many others wait.
 
 mod support;
 
+use std::collections::BTreeMap;
+
 use guild_client::{
 	Held,
-	contract::{common::*, erasure::*, error::ErrorCode, lifecycle::*, runtime::*, work::*},
+	contract::{common::*, erasure::*, error::ErrorCode, event::*, ids::WorkItemId, lifecycle::*, runtime::*, work::*},
 };
 use mongodb::bson::{Document, doc};
+use serde_json::{Value, json};
 use support::*;
 
 const MANY: usize = 260;
@@ -58,7 +61,7 @@ async fn a_full_agent_gets_nothing_more_from_a_long_queue() -> Outcome {
 	);
 	setup.reach("the queue waits for the agent", MANY - 1, |item| item.holds == [Hold::Capacity]).await?;
 
-	let release = serde_json::from_value(serde_json::json!({ "reason": "Later", "counts": false }))?;
+	let release = serde_json::from_value(json!({ "reason": "Later", "counts": false }))?;
 	worker.release_run(&held, &release, &random()).await?;
 	setup.reach("the queue is on offer again", MANY, offered).await?;
 	assert!(setup.guild.all("queues").await?.is_empty());
@@ -87,7 +90,7 @@ async fn an_agent_that_comes_back_keeps_what_was_not_taken_away_yet() -> Outcome
 	let office = &setup.office;
 	let (id, agent) = (&office.workspace.id, &office.agents[0]);
 	let put = async |state| {
-		let wanted = serde_json::json!({ "name": agent.name, "state": state,
+		let wanted = json!({ "name": agent.name, "state": state,
 			"owner": { "type": "person", "id": "alice" }, "max_concurrent_runs": 1 });
 		office.runtime.put_agent(id, &office.runtime_id, &agent.external_id, &serde_json::from_value(wanted)?).await?;
 		Outcome::Ok(())
@@ -127,4 +130,171 @@ async fn the_rest_of_a_queue_goes_with_its_workspace() -> Outcome {
 	.await?;
 	assert!(guild.all("queues").await?.is_empty());
 	setup.guild.clean().await
+}
+
+/// Many work items that wait for the same ones, in the order of their ids.
+struct Waiting {
+	guild: Guild,
+	office: Office,
+	blockers: Vec<WorkItem>,
+	items: Vec<WorkItem>,
+}
+
+/// What a work item heard, in order. An offer has no number, and a blocker that completed says how many are left.
+#[derive(Debug, PartialEq)]
+enum Heard {
+	Left(u32, Option<String>),
+	Offered,
+	Stopped,
+}
+
+impl Waiting {
+	/// The first of two agents has the blockers.
+	async fn new(blockers: usize, items: usize, size: usize) -> Outcome<Self> {
+		let guild = Guild::start(2).await?;
+		let people = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+		let office = Office::open_as(people, Delivery::Stream, 2, 9).await?;
+		let blockers = few_at_a_time((0..blockers).map(|_| office.assign(0))).await?;
+		let task = CreateWorkItem {
+			blocked_by: blockers.iter().map(|item| item.id.clone()).collect(),
+			input: (size > 0).then(|| json!("x".repeat(size))),
+			..office.task(1)
+		};
+		let create = async || office.person.create_work_item(&office.workspace.id, &task, &random()).await;
+		let mut items = few_at_a_time((0..items).map(|_| create())).await?;
+		items.sort_by(|one, other| one.id.cmp(&other.id));
+		Ok(Self { guild, office, blockers, items })
+	}
+
+	async fn hold(&self, blocker: usize) -> Outcome<Held> {
+		let (id, item) = (&self.office.workspace.id, &self.blockers[blocker].id);
+		Ok(Held::from(&self.office.worker(0).claim_work_item(id, item, &claim(None), &random()).await?))
+	}
+
+	async fn complete(&self, held: &Held) -> Outcome {
+		let result = Submission { summary: "Done".into(), output: None };
+		let done = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
+		assert_eq!(self.office.worker(0).submit_run(held, &done, &random()).await?.status, Status::Completed);
+		Ok(())
+	}
+
+	/// The holds of the last one, as a caller reads them.
+	async fn last(&self) -> Outcome<Vec<Hold>> {
+		let id = self.items.last().unwrap().id.as_str();
+		Ok(self.office.person.get_work_item(&self.office.workspace.id, id).await?.holds)
+	}
+
+	/// Waits until every one of them has heard.
+	async fn all_heard(&self) -> Outcome {
+		until("all of them heard", 60, async || {
+			let stored = self.guild.all("work_items").await?;
+			Ok(stored.iter().all(|doc| doc["telling"].is_null()).then_some(()))
+		})
+		.await
+	}
+
+	async fn heard(&self) -> Outcome<BTreeMap<WorkItemId, Vec<Heard>>> {
+		let mut events = self.guild.all("events").await?;
+		events.sort_by_key(|doc| doc["event"]["sequence"].to_string());
+		let mut heard: BTreeMap<_, _> = self.items.iter().map(|item| (item.id.clone(), vec![])).collect();
+		for doc in events {
+			let event: Event = serde_json::from_value(doc["event"].clone())?;
+			let (item, what) = match event.body {
+				EventBody::WorkItemBlockersChanged(changed) => {
+					(changed.work_item.id, Heard::Left(changed.open, event.actorid))
+				}
+				EventBody::WorkItemOffered(offered) => (offered.work_item.id, Heard::Offered),
+				EventBody::WorkItemMoved(moved) if moved.cause == Cause::BlockerFailed => {
+					(moved.work_item.id, Heard::Stopped)
+				}
+				_ => continue,
+			};
+			heard.entry(item).and_modify(|all| all.push(what));
+		}
+		Ok(heard)
+	}
+}
+
+/// The answer to the one that closes does not wait for them. Until its turn comes, each of them says that it still waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_that_wait_for_one_start_part_after_part() -> Outcome {
+	// The second time they are few, and each is large.
+	for (many, size) in [(MANY, 0), (40, 60_000)] {
+		let waiting = Waiting::new(1, many, size).await?;
+		let Waiting { office, items, .. } = &waiting;
+		let (id, last) = (&office.workspace.id, items.last().unwrap());
+		let held = waiting.hold(0).await?;
+		waiting.complete(&held).await?;
+		let change = UpdateWorkItem { title: Some("Another".into()), ..Default::default() };
+		let changed = office.person.update_work_item(id, &last.id, last.revision, &change, &random()).await?;
+		assert_eq!((changed.status, changed.holds), (Status::Queued, vec![Hold::Blocked]), "{many} of {size}");
+		let early = office.worker(1).claim_work_item(id, &last.id, &claim(None), &random()).await.unwrap_err();
+		assert_eq!(early.code(), Some(ErrorCode::NotClaimable));
+
+		waiting.all_heard().await?;
+		assert_eq!(waiting.last().await?, []);
+		let by = Some(office.agents[0].id.to_string());
+		for (item, heard) in waiting.heard().await? {
+			assert_eq!(heard, [Heard::Left(0, by.clone()), Heard::Offered], "{item}");
+		}
+		check_records(&waiting.guild).await?;
+		waiting.guild.clean().await?;
+	}
+	Ok(())
+}
+
+/// Nothing is lost and nothing comes twice if the replicas die between two parts, and it does not matter who goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn those_who_still_wait_after_a_crash_start_once() -> Outcome {
+	let mut waiting = Waiting::new(1, MANY, 0).await?;
+	let held = waiting.hold(0).await?;
+	waiting.complete(&held).await?;
+	for replica in &mut waiting.guild.replicas {
+		replica.kill().await;
+	}
+	let left = |docs: &[Value]| docs.iter().filter(|doc| doc["item"]["holds"] == json!(["blocked"])).count();
+	let left = left(&waiting.guild.all("work_items").await?);
+	assert!((1..MANY).contains(&left), "{left} still wait");
+	waiting.guild.add().await?;
+	waiting.guild.add().await?;
+	waiting.all_heard().await?;
+	for (item, heard) in waiting.heard().await? {
+		assert!(matches!(heard[..], [Heard::Left(0, _), Heard::Offered]), "{item}: {heard:?}");
+	}
+	check_records(&waiting.guild).await?;
+	waiting.guild.clean().await
+}
+
+/// The second blocker closes while many have not heard of the first one.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_hears_of_two_blockers_one_after_the_other() -> Outcome {
+	let waiting = Waiting::new(2, MANY, 0).await?;
+	let held = [waiting.hold(0).await?, waiting.hold(1).await?];
+	waiting.complete(&held[0]).await?;
+	waiting.complete(&held[1]).await?;
+	assert_eq!(waiting.last().await?, [Hold::Blocked]);
+	waiting.all_heard().await?;
+	for (item, heard) in waiting.heard().await? {
+		assert!(matches!(heard[..], [Heard::Left(1, _), Heard::Left(0, _), Heard::Offered]), "{item}: {heard:?}");
+	}
+	check_records(&waiting.guild).await?;
+	waiting.guild.clean().await
+}
+
+/// It ends without a result, so a person decides about each that waits for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_that_wait_in_vain_each_get_one_decision() -> Outcome {
+	let waiting = Waiting::new(1, MANY, 0).await?;
+	let (id, person) = (&waiting.office.workspace.id, &waiting.office.person);
+	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
+	person.close_work_item(id, &waiting.blockers[0].id, &close, &random()).await?;
+	assert_eq!(waiting.last().await?, [Hold::Blocked]);
+	waiting.all_heard().await?;
+	for (item, heard) in waiting.heard().await? {
+		assert_eq!(heard, [Heard::Stopped], "{item}");
+	}
+	let asks = waiting.guild.all("asks").await?;
+	let asked: BTreeMap<_, _> = asks.iter().map(|doc| (doc["ask"]["work_item_id"].to_string(), ())).collect();
+	assert_eq!((asks.len(), asked.len()), (MANY, MANY));
+	waiting.guild.clean().await
 }

@@ -78,11 +78,11 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		if fields.contains(&"review") {
 			// A department does not offer the work, or a part of it, to the new reviewer.
-			cx.recheck_tree(&doc.item.root_id).await?;
+			cx.recheck_tree(doc.item.root_id.as_str()).await?;
 		}
 		if fields.contains(&"limits") {
 			cx.changed_fields.push("limits".into());
-			cx.recheck_line(&doc.item.root_id).await?;
+			cx.recheck_line(doc.item.root_id.as_str()).await?;
 		}
 	}
 	cx.item_reply(200, &who, &doc.item.id).await
@@ -148,7 +148,7 @@ pub async fn put_blocker(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			let why = format!("A work item can wait for at most {MAX_BLOCKERS} others.");
 			return Err(Fault::Refused(at_limit(&why, StopReason::BlockersPerWorkItem)));
 		}
-		cx.no_loop(blocker, &doc.item.id).await?;
+		cx.no_loop(&id, &doc.item.id).await?;
 		if matches!(who, Who::Agent(..)) {
 			doc.agent_blockers.insert(id.to_string());
 		}
@@ -186,8 +186,8 @@ pub async fn hand_off_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: HandOff = cx.body()?;
 	cx.may_give_as(&who, &doc, &wanted.to, "/to/id").await?;
 	let most = cx.limits(&doc.item).await?.max_handoffs;
-	let tree: Vec<ItemDoc> = cx.tx.find(Query::default().is("root", doc.item.root_id.as_str())).await?;
-	let done: u64 = tree.iter().map(|d| u64::from(d.item.handoffs)).sum();
+	let tree = Query::default().is("root", doc.item.root_id.as_str());
+	let done: u64 = cx.tx.sift(tree, |doc: ItemDoc| Some(u64::from(doc.item.handoffs))).await?.into_iter().sum();
 	let allowed = 1 + u64::from(passes(&doc, StopReason::Handoffs));
 	let refusal = most
 		.filter(|most| done >= u64::from(*most) * allowed)

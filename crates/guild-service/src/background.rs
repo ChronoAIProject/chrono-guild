@@ -304,6 +304,7 @@ async fn work_due(app: &Shared, sender: &Sender, timed: Timed, held: &mut Held) 
 			Timed::Lease if held.locked.contains_key(&key) => Err(Fault::Conflict),
 			Timed::Lease => in_time(end_lease(app, &key, asks)).await,
 			Timed::Wake => in_time(wake(app, &key, asks)).await,
+			Timed::Telling => crate::blockers::go_on(app, &key, asks).await,
 			Timed::LateAsk => in_time(late_ask(app, &key, asks)).await,
 			Timed::Overdue => in_time(overdue(app, &key, asks)).await,
 			Timed::Sweep => in_time(sweep(app, &key, asks)).await,
@@ -436,13 +437,13 @@ async fn sweep(app: &Shared, key: &str, asks: bool) -> Result<(), Fault> {
 	let Some(mut meter) = cx.tx.get::<MeterDoc>(key).await? else { return Ok(()) };
 	let Some(last) = meter.sweep.take() else { return Ok(()) };
 	let queued = Query::default().is("queued", workspace).after(Some(last.clone())).limit(AT_ONCE);
-	let queued: Vec<ItemDoc> = cx.tx.find(queued).await?;
+	let queued = cx.tx.keys_of::<ItemDoc>(queued).await?;
 	let more = cx.tell_held_asks().await?;
 	if queued.len() == AT_ONCE || more {
-		meter.sweep = Some(queued.last().map_or(last, Doc::key));
+		meter.sweep = Some(queued.last().cloned().unwrap_or(last));
 	}
 	cx.tx.put(&meter).await?;
-	cx.recheck.extend(queued.iter().map(Doc::key));
+	cx.recheck.extend(queued);
 	cx.commit().await
 }
 

@@ -82,10 +82,12 @@ impl Cx<'_> {
 	/// Asks who should do the work. Settling calls this when nothing else holds it.
 	pub async fn ask_for_worker(&mut self, doc: &mut ItemDoc, router: Router) -> Result<(), Fault> {
 		// A replica that does not know this field yet may have dropped it.
-		let asks: Vec<AskDoc> = self.tx.find(Query::default().is("item", doc.item.id.as_str())).await?;
-		let open = |ask: &&AskDoc| ask.ask.state == AskState::Open && matches!(ask.ask.body, AskBody::Routing { .. });
-		if let Some(ask) = asks.iter().find(open) {
-			doc.route_ask = Some(ask.ask.id.clone());
+		let open = |AskDoc { ask, .. }: AskDoc| {
+			(ask.state == AskState::Open && matches!(ask.body, AskBody::Routing { .. })).then_some(ask.id)
+		};
+		let asks = self.tx.sift(Query::default().is("item", doc.item.id.as_str()), open).await?;
+		if let Some(ask) = asks.into_iter().next() {
+			doc.route_ask = Some(ask);
 			return self.tx.put(doc).await;
 		}
 		let leader = match router {
@@ -191,7 +193,8 @@ impl Cx<'_> {
 	/// coordinator goes to the new one, or to the escalation contact.
 	pub async fn new_coordinator(&mut self, old: &AgentId) -> Result<(), Fault> {
 		let another = self.workspace().workspace.coordinator.is_some();
-		for ask in self.tx.find::<AskDoc>(Query::default().is("open_to", old.as_str())).await? {
+		for key in self.asks_to([old.as_str()]).await? {
+			let Some(ask) = self.tx.get::<AskDoc>(&key).await? else { continue };
 			let Some(on) = &ask.ask.work_item_id else {
 				self.ask_new_coordinator(ask).await?;
 				continue;
@@ -220,7 +223,10 @@ impl Cx<'_> {
 	/// its open work.
 	pub async fn new_leader(&mut self, department: &DepartmentDoc) -> Result<(), Fault> {
 		let open = Query::default().is("department", department.department.id.as_str()).is("open", 1);
-		for mut doc in self.tx.find::<ItemDoc>(open).await? {
+		let open = self.tx.keys_of::<ItemDoc>(open).await?;
+		self.tx.load::<ItemDoc>(open.clone()).await?;
+		for key in open {
+			let Some(mut doc) = self.tx.get::<ItemDoc>(&key).await? else { continue };
 			self.withdraw_route(&mut doc).await?;
 			doc.involved.extend(department.leader().map(ToString::to_string));
 			self.tx.put(&doc).await?;

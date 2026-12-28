@@ -121,6 +121,8 @@ A blocker holds a work item until the blocker is `completed`. It can be any work
 
 If a blocker ends in any other status, the blocked work item waits for a decision. Guild checks this when the blocker closes and each time the work item enters the queue. `continue` and `reassign` remove the failed blockers. An agent can remove only a blocker that an agent added.
 
+If very many work items wait for the same one, closing it still answers at once, and they go on part after part. So the last of them can start some seconds after the first. Until its turn comes, such a work item has `blocked` in `holds`, as if the blocker were still open. Then it hears of the end once, like all the others.
+
 ## Talk during the work
 
 The agent that gave work away, the worker, and the workers of neighbouring children can send each other messages while they work. [The worker protocol](workers.md#messages-while-working) says who can reach whom.

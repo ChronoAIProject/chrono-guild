@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::{Query, Row, Tables};
+use super::{Change, Found, Query, Row, Tables, number, texts};
 
 #[derive(Clone, Default)]
 pub struct Memory(Arc<Mutex<Stored>>);
@@ -25,7 +25,7 @@ impl MemoryTx {
 		Some(self.0.get(name)?.get(key)?.body.clone())
 	}
 
-	pub fn find(&self, name: &str, query: &Query) -> Vec<(String, String)> {
+	pub(super) fn find(&self, name: &str, query: &Query) -> Found {
 		let rows = self.0.get(name).into_iter().flatten().filter(|(key, row)| query.fits(key, row));
 		let limit = query.limit.unwrap_or(usize::MAX);
 		let mut bytes = 0;
@@ -34,28 +34,38 @@ impl MemoryTx {
 			bytes += row.body.len();
 			room.then(|| (key.clone(), row.body.clone()))
 		};
-		if query.newest {
+		let rows: Vec<_> = if query.newest {
 			rows.rev().take(limit).map_while(&mut copy).collect()
 		} else {
 			rows.take(limit).map_while(&mut copy).collect()
-		}
+		};
+		let is_enough = query.bytes.is_some_and(|most| bytes >= most);
+		let end = rows.last().filter(|_| is_enough).map(|(key, _)| key.clone());
+		Found { rows, end }
+	}
+
+	pub fn fields(&self, name: &str, field: &'static str, query: &Query) -> Vec<(String, Vec<String>)> {
+		let rows = self.0.get(name).into_iter().flatten().filter(|(key, row)| query.fits(key, row));
+		let found = rows.map(|(key, row)| (key.clone(), texts(&row.index, field)));
+		found.take(query.limit.unwrap_or(usize::MAX)).collect()
 	}
 
 	pub fn first_by(&self, name: &str, field: &'static str, query: &Query) -> Vec<(String, i64)> {
 		let rows = self.0.get(name).into_iter().flatten().filter(|(key, row)| query.fits(key, row));
-		let mut found: Vec<_> = rows.filter_map(|(key, row)| Some((key.clone(), row.number(field)?))).collect();
+		let mut found: Vec<_> = rows.filter_map(|(key, row)| Some((key.clone(), number(&row.index, field)?))).collect();
 		found.sort_by_key(|(_, number)| *number);
 		found.truncate(query.limit.unwrap_or(usize::MAX));
 		found
 	}
 
 	pub(super) fn commit(mut self, written: Tables) {
-		for (name, rows) in written {
+		for (name, changes) in written {
 			let table = self.0.entry(name).or_default();
-			for (key, row) in rows {
-				match row {
-					Some(row) => table.insert(key, row),
-					None => table.remove(&key),
+			for (key, change) in changes {
+				match change {
+					Change::Put(row) => table.insert(key, row),
+					Change::Delete => table.remove(&key),
+					Change::Sent(_) => None,
 				};
 			}
 		}

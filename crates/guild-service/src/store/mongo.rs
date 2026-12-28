@@ -1,9 +1,14 @@
 //! The authority. Every transaction reads one snapshot and commits to a majority.
 
-use std::{fmt::Display, sync::Arc, time::Duration};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	fmt::Display,
+	sync::Arc,
+	time::Duration,
+};
 
 use mongodb::{
-	Client, ClientSession, Collection, Database, IndexModel,
+	Client, ClientSession, Collection, Database, IndexModel, SessionCursor,
 	bson::{Binary, Bson, DateTime, Document, doc, spec::BinarySubtype},
 	error::{Error, ErrorKind, TRANSIENT_TRANSACTION_ERROR, UNKNOWN_TRANSACTION_COMMIT_RESULT, WriteFailure},
 	options::{
@@ -12,7 +17,7 @@ use mongodb::{
 	},
 };
 
-use super::{Key, Query, Row, Scalar, Tables, Term};
+use super::{Change, Found, Key, Query, Row, Scalar, Table, Tables, Term};
 use crate::{
 	docs::{INDEX_VERSION, SEALED},
 	fault::Fault,
@@ -73,6 +78,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 			"involved",
 			"first",
 			"wake",
+			"telling",
 			"due",
 			"label",
 			INDEX_VERSION,
@@ -208,8 +214,11 @@ fn own_task<T: Send + 'static>(
 	}
 }
 
-/// Of documents that can be large, so many come in one round trip. It is a page of the usual length and one more.
-const AT_ONCE: u32 = 51;
+/// If documents have to stay below some bytes together, so many come in one round trip. It is a page of the usual
+/// length and one more, twice.
+const AT_ONCE: u32 = 102;
+/// Of those, a body with more bytes than this comes in a round trip of its own, after its size is known.
+const SMALL: i32 = 20_000;
 
 impl MongoTx {
 	fn table(&self, name: &str) -> Collection<Document> {
@@ -246,6 +255,25 @@ impl MongoTx {
 		Ok(keys)
 	}
 
+	pub async fn fields(
+		&mut self,
+		name: &str,
+		field: &'static str,
+		query: &Query,
+	) -> Result<Vec<(String, Vec<String>)>, Fault> {
+		let (limit, table) = (query.limit.map_or(0, |n| n as i64), self.table(name));
+		let find = table.find(filter(query)).projection(doc! { "_id": 1, format!("i.{field}"): 1 });
+		let find = find.sort(doc! { "_id": 1 }).limit(limit);
+		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
+		let mut found = Vec::new();
+		while let Some(row) = cursor.next(&mut self.session).await {
+			let row = row.map_err(fault)?;
+			let texts = row.get_document("i").ok().and_then(|i| i.get(field)).map(texts).unwrap_or_default();
+			found.push((row.get_str("_id").map_err(Fault::internal)?.to_owned(), texts));
+		}
+		Ok(found)
+	}
+
 	pub async fn first_by(
 		&mut self,
 		name: &str,
@@ -268,24 +296,67 @@ impl MongoTx {
 		Ok(found)
 	}
 
-	pub async fn find(&mut self, name: &str, query: &Query) -> Result<Vec<(String, String)>, Fault> {
-		let filter = filter(query);
-		let limit = query.limit.map_or(0, |n| n as i64);
-		let table = self.table(name);
-		let find =
-			table.find(filter).projection(body()).sort(doc! { "_id": if query.newest { -1 } else { 1 } }).limit(limit);
-		let find = if query.bytes.is_some() { find.batch_size(AT_ONCE) } else { find };
-		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
-		let (mut rows, mut bytes) = (Vec::new(), 0);
-		while let Some(found) = cursor.next(&mut self.session).await {
-			let row = self.read(name, found.map_err(fault)?)?;
-			bytes += row.1.len();
-			rows.push(row);
-			if query.bytes.is_some_and(|most| bytes >= most) {
+	pub(super) async fn find(&mut self, name: &str, query: &Query) -> Result<Found, Fault> {
+		let Some(most) = query.bytes else {
+			let mut cursor = self.search(name, query, body(), None).await?;
+			let mut rows = Vec::new();
+			while let Some(row) = cursor.next(&mut self.session).await {
+				rows.push(self.read(name, row.map_err(fault)?)?);
+			}
+			return Ok(Found { rows, end: None });
+		};
+		let size = doc! { "$binarySize": { "$ifNull": ["$s", "$b"] } };
+		let small = |body: &str| doc! { "$cond": [{ "$lte": [&size, SMALL] }, body, "$$REMOVE"] };
+		let bodies = doc! { "k": 1, "s": small("$s"), "b": small("$b"), "size": &size };
+		let mut cursor = self.search(name, query, bodies, Some(AT_ONCE)).await?;
+		let (mut rows, mut large, mut bytes, mut end) = (Vec::new(), BTreeSet::new(), 0, None);
+		while let Some(row) = cursor.next(&mut self.session).await {
+			let row = row.map_err(fault)?;
+			let size = row.get_i32("size").map_err(Fault::internal)?;
+			bytes += size as usize;
+			if size > SMALL {
+				let key = row.get_str("_id").map_err(Fault::internal)?;
+				large.insert(key.to_owned());
+				rows.push((key.to_owned(), None));
+			} else {
+				let (key, body) = self.read(name, row)?;
+				rows.push((key, Some(body)));
+			}
+			if bytes >= most {
+				end = rows.last().map(|(key, _)| key.clone());
 				break;
 			}
 		}
-		Ok(rows)
+		drop(cursor);
+		let mut bodies = BTreeMap::new();
+		if !large.is_empty() {
+			// The whole question again, because one of them may have changed if this is no transaction.
+			let query = Query { limit: None, ..query.clone() }.among(large);
+			let mut cursor = self.search(name, &query, body(), None).await?;
+			while let Some(row) = cursor.next(&mut self.session).await {
+				bodies.extend([self.read(name, row.map_err(fault)?)?]);
+			}
+		}
+		let with_body = |(key, body): (String, Option<String>)| {
+			let body = body.or_else(|| bodies.remove(&key))?;
+			Some((key, body))
+		};
+		Ok(Found { rows: rows.into_iter().filter_map(with_body).collect(), end })
+	}
+
+	async fn search(
+		&mut self,
+		name: &str,
+		query: &Query,
+		wanted: Document,
+		at_once: Option<u32>,
+	) -> Result<SessionCursor<Document>, Fault> {
+		let limit = query.limit.map_or(0, |n| n as i64);
+		let table = self.table(name);
+		let find = table.find(filter(query)).projection(wanted).limit(limit);
+		let find = find.sort(doc! { "_id": if query.newest { -1 } else { 1 } });
+		let find = if let Some(at_once) = at_once { find.batch_size(at_once) } else { find };
+		find.session(&mut self.session).await.map_err(fault)
 	}
 
 	fn read(&self, name: &str, row: Document) -> Result<(String, String), Fault> {
@@ -331,25 +402,35 @@ impl MongoTx {
 		own_task(self.send(written)).await
 	}
 
-	async fn send(mut self, written: Tables) -> Result<(), Fault> {
+	pub(super) async fn write(&mut self, tables: impl Iterator<Item = (&str, &Table)>) -> Result<(), Fault> {
 		let mut writes: Vec<WriteModel> = Vec::new();
-		for (name, table) in &written {
+		for (name, table) in tables {
 			let namespace = self.table(name).namespace();
-			for (key, row) in table {
-				let Some(row) = row else {
-					let delete = DeleteOneModel::builder().namespace(namespace.clone()).filter(doc! { "_id": key });
-					writes.push(delete.build().into());
-					continue;
-				};
-				let sealed = if row.plain { None } else { self.ring.seal_body(name, key, &row.body)? };
-				let write = ReplaceOneModel::builder().namespace(namespace.clone());
-				let write = write.filter(doc! { "_id": key }).replacement(stored(key, row, sealed)).upsert(true);
-				writes.push(write.build().into());
+			for (key, change) in table {
+				writes.push(match change {
+					Change::Put(row) => {
+						let sealed = if row.plain { None } else { self.ring.seal_body(name, key, &row.body)? };
+						let write = ReplaceOneModel::builder().namespace(namespace.clone());
+						let write = write.filter(doc! { "_id": key }).replacement(stored(key, row, sealed));
+						write.upsert(true).build().into()
+					}
+					Change::Delete => {
+						let delete = DeleteOneModel::builder().namespace(namespace.clone());
+						delete.filter(doc! { "_id": key }).build().into()
+					}
+					Change::Sent(_) => continue,
+				});
 			}
 		}
 		if !writes.is_empty() {
 			self.client.bulk_write(writes).session(&mut self.session).await.map_err(fault)?;
 		}
+		Ok(())
+	}
+
+	async fn send(mut self, written: Tables) -> Result<(), Fault> {
+		self.write(written.iter().map(|(name, table)| (*name, table))).await?;
+		drop(written);
 		for _ in 1..COMMIT_TRIES {
 			match self.session.commit_transaction().await {
 				Err(error) if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) => {}
@@ -360,6 +441,13 @@ impl MongoTx {
 		self.session.commit_transaction().await.map_err(|error| {
 			if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) { Fault::Conflict } else { fault(error) }
 		})
+	}
+}
+
+fn texts(value: &Bson) -> Vec<String> {
+	match value {
+		Bson::Array(values) => values.iter().flat_map(texts).collect(),
+		value => value.as_str().map(str::to_owned).into_iter().collect(),
 	}
 }
 

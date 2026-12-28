@@ -683,3 +683,89 @@ async fn a_tree_of_large_results_does_not_make_each_call_larger() -> Outcome {
 	}
 	guild.clean().await
 }
+
+/// A person can make a tree of many large work items, and one call may have to go through all of them. Whatever a
+/// replica has in its memory for it, it has for each of the calls that come at the same moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_goes_through_much_large_work_holds_little_of_it() -> Outcome {
+	const MANY: usize = 14;
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let gate = office.assign(0).await?;
+	let (small, open) = (office.task(0), CreateWorkItem { start: false, ..office.task(0) });
+	let whole = person.create_work_item(id, &open, &random()).await?;
+	let half = CreateWorkItem { parent_id: Some(whole.id.clone()), ..open.clone() };
+	let halves =
+		[person.create_work_item(id, &half, &random()).await?, person.create_work_item(id, &half, &random()).await?];
+	// Each has 345 KB.
+	let large = CreateWorkItem {
+		goal: "😀".repeat(20_000),
+		acceptance_criteria: vec!["😀".repeat(1000); 50],
+		input: Some(of_size(65_536)),
+		blocked_by: vec![gate.id.clone()],
+		..open.clone()
+	};
+	let part = async |n: usize| {
+		let part = CreateWorkItem { parent_id: Some(halves[n % 2].id.clone()), ..large.clone() };
+		person.create_work_item(id, &part, &random()).await
+	};
+	let parts = few_at_a_time((0..MANY).map(part)).await?;
+	let all = CreateWorkItem { blocked_by: parts.iter().map(|part| part.id.clone()).collect(), ..open.clone() };
+	let all = person.create_work_item(id, &all, &random()).await?;
+	let mine = CreateWorkItem { parent_id: Some(whole.id.clone()), ..small.clone() };
+	let mine = person.create_work_item(id, &mine, &random()).await?;
+	let held = Held::from(&worker.claim_work_item(id, &mine.id, &claim(None), &random()).await?);
+	let last = person.create_work_item(id, &open, &random()).await?;
+
+	let data = guild.data().await?;
+	let calls = data.collection::<Document>("system.profile");
+	let look = async |level: i32| data.run_command(doc! { "profile": level }).await;
+	// All bytes of work items that the database sent since the look began, the most in one answer, and the most that
+	// one command brought to it.
+	let moved = async || -> Outcome<(i32, i32, usize)> {
+		look(0).await?;
+		let mut found = calls.find(doc! { "ns": format!("{}.work_items", data.name()) }).await?;
+		let (mut bytes, mut most) = (0, 0);
+		while found.advance().await? {
+			let answer = found.deserialize_current()?.get_i32("responseLength").unwrap_or(0);
+			(bytes, most) = (bytes + answer, most.max(answer));
+		}
+		calls.drop().await?;
+		Ok((bytes, most, line.heard().iter().map(Asked::bytes).max().unwrap_or(0)))
+	};
+	let close = |outcome| Close { outcome, reason: "Not needed".into() };
+	look(2).await?;
+	person.put_blocker(id, &last.id, &all.id).await?;
+	let wait = moved().await?;
+	look(2).await?;
+	let on = HandOff { to: Assignee::Agent(office.agents[0].id.clone()), note: "Go on.".into(), usage: None };
+	worker.hand_off_run(&held, &on, &random()).await?;
+	let hand_off = moved().await?;
+	look(2).await?;
+	person.close_work_item(id, &gate.id, &close(CloseAs::Canceled), &random()).await?;
+	let waits = data.collection::<Document>("work_items");
+	until("all of them heard", 60, async || {
+		Ok((waits.count_documents(doc! { "i.telling": { "$exists": true } }).await? == 0).then_some(()))
+	})
+	.await?;
+	let tell = moved().await?;
+	look(2).await?;
+	let (canceled, key) = (close(CloseAs::Canceled), random());
+	patiently(async || person.close_work_item(id, &whole.id, &canceled, &key).await).await?;
+	let end = moved().await?;
+
+	assert!((1..80_000).contains(&wait.0), "it reads {} bytes to see who waits for whom", wait.0);
+	for (call, (_, answer, command)) in [("hand-off", hand_off), ("close", tell), ("close of the tree", end)] {
+		assert!((1..3_000_000).contains(&answer), "{call}: {answer} bytes in one answer");
+		assert!((1..4_800_000).contains(&command), "{call}: {command} bytes in one command");
+	}
+	for part in &parts {
+		assert_eq!(person.get_work_item(id, part.id.as_str()).await?.status, Status::Canceled);
+	}
+	check_records(&guild).await?;
+	guild.clean().await
+}

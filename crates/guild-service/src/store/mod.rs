@@ -13,7 +13,13 @@ use std::{
 use guild_contract::operation::EventOrder;
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{fault::Fault, ring::Ring};
+use crate::{docs::WorkspaceDoc, fault::Fault, ring::Ring};
+
+/// About so many bytes of what it read stay in the memory of a transaction, and as many of what it has to write. One
+/// document can have hundreds of kilobytes, and a replica runs many transactions at once.
+const MOST_KEPT: usize = 4 << 20;
+/// Of a search that can find any number of documents, so many bytes come at a time.
+const PART: usize = 2 << 20;
 
 pub trait Doc: Serialize + DeserializeOwned + Send + Sync {
 	const NAME: &'static str;
@@ -158,14 +164,21 @@ pub enum Store {
 }
 
 /// Writes stay here until the commit, which sends them all at once. So the database locks a document
-/// for one round trip only, and a replica that dies halfway almost never leaves one locked.
+/// for one round trip only, and a replica that dies halfway almost never leaves one locked. Only what is more than
+/// [`MOST_KEPT`] goes earlier.
 pub struct Tx {
 	backend: Backend,
 	written: Tables,
+	/// The bytes in `written` that the database does not have yet.
+	unsent: usize,
 	/// What was read before. A transaction sees one snapshot, so reading it again would find the same.
 	read: BTreeMap<&'static str, BTreeMap<String, Option<String>>>,
+	/// The bytes in `read`.
+	kept: usize,
 	/// What was searched before, without its limit. The documents are in `read`.
 	searched: BTreeMap<(&'static str, Query), Searched>,
+	/// The same for searches that read only keys.
+	listed: BTreeMap<(&'static str, Query), Searched>,
 	/// It wrote a document whose kind is [`Doc::TOGETHER`].
 	pub wrote_together: bool,
 }
@@ -174,14 +187,29 @@ pub struct Tx {
 pub struct Part<D> {
 	pub docs: Vec<D>,
 	pub bytes: usize,
-	/// There can be more.
-	pub more: bool,
+	/// If there can be more, it comes after this key.
+	pub next: Option<String>,
+}
+
+/// Stored documents with their keys.
+struct Found {
+	rows: Vec<(String, String)>,
+	/// They have enough bytes together, so it stopped after this key.
+	end: Option<String>,
 }
 
 struct Searched {
 	keys: Vec<String>,
 	/// Nothing else that is stored fits.
 	all: bool,
+	/// See [`Found::end`].
+	end: Option<String>,
+}
+
+impl Searched {
+	fn are_enough(&self, most: Option<usize>) -> bool {
+		self.all || most.is_some_and(|most| self.keys.len() >= most)
+	}
 }
 
 enum Backend {
@@ -191,8 +219,17 @@ enum Backend {
 
 struct Row {
 	plain: bool,
-	index: Vec<(&'static str, Scalar)>,
+	index: Index,
 	body: String,
+}
+
+type Index = Vec<(&'static str, Scalar)>;
+
+enum Change {
+	Put(Row),
+	/// The database has it already, for this transaction alone. Only the search fields are still here.
+	Sent(Index),
+	Delete,
 }
 
 /// Reads alone, without a transaction, so none has to be ended. It sees only what most of the database has.
@@ -217,8 +254,7 @@ impl DerefMut for Look {
 /// The kind and the key of a document.
 pub type Key = (&'static str, String);
 
-/// None deletes the document.
-type Table = BTreeMap<String, Option<Row>>;
+type Table = BTreeMap<String, Change>;
 type Tables = BTreeMap<&'static str, Table>;
 
 impl Row {
@@ -233,14 +269,29 @@ impl Row {
 			Term::Before(field, first) => !values(field).any(|v| matches!(v, Scalar::Int(i) if i >= first)),
 		}
 	}
+}
 
-	fn number(&self, field: &'static str) -> Option<i64> {
-		let numbers = self.index.iter().filter_map(|(name, value)| match value {
-			Scalar::Int(number) if *name == field => Some(*number),
-			_ => None,
-		});
-		numbers.min()
+fn texts(index: &Index, field: &'static str) -> Vec<String> {
+	let texts = index.iter().filter_map(|(name, value)| match value {
+		Scalar::Text(text) if *name == field => Some(text.clone()),
+		_ => None,
+	});
+	texts.collect()
+}
+
+impl Change {
+	/// The bytes that still have to go to the database.
+	fn unsent(&self) -> usize {
+		if let Self::Put(row) = self { row.body.len() } else { 0 }
 	}
+}
+
+fn number(index: &Index, field: &'static str) -> Option<i64> {
+	let numbers = index.iter().filter_map(|(name, value)| match value {
+		Scalar::Int(number) if *name == field => Some(*number),
+		_ => None,
+	});
+	numbers.min()
 }
 
 impl Query {
@@ -314,40 +365,61 @@ impl Store {
 
 impl Tx {
 	fn on(backend: Backend) -> Self {
-		let (read, searched) = (BTreeMap::new(), BTreeMap::new());
-		Self { backend, written: Tables::new(), read, searched, wrote_together: false }
+		let (written, read, searched, listed) = Default::default();
+		Self { backend, written, unsent: 0, read, kept: 0, searched, listed, wrote_together: false }
 	}
 
 	pub async fn get<D: Doc>(&mut self, key: &str) -> Result<Option<D>, Fault> {
-		if let Some(row) = self.written.get(D::NAME).and_then(|table| table.get(key)) {
-			return row.as_ref().map(|row| decode(&row.body)).transpose();
+		match self.written.get(D::NAME).and_then(|table| table.get(key)) {
+			Some(Change::Put(row)) => return decode(&row.body).map(Some),
+			Some(Change::Delete) => return Ok(None),
+			Some(Change::Sent(_)) | None => {}
 		}
-		let read = self.read.entry(D::NAME).or_default();
-		if !read.contains_key(key) {
+		if !self.read.get(D::NAME).is_some_and(|table| table.contains_key(key)) {
+			self.make_room();
 			let body = match &mut self.backend {
 				Backend::Memory(tx) => tx.get(D::NAME, key),
 				Backend::Mongo(tx) => tx.get(D::NAME, key).await?,
 			};
-			read.insert(key.to_owned(), body);
+			self.keep(D::NAME, [(key.to_owned(), body)]);
 		}
-		read[key].as_deref().map(decode).transpose()
+		self.read[D::NAME][key].as_deref().map(decode).transpose()
 	}
 
-	/// Reads all of these at once. After that, `get` knows each of them, also one that is not there.
+	fn keep(&mut self, kind: &'static str, stored: impl IntoIterator<Item = (String, Option<String>)>) {
+		let table = self.read.entry(kind).or_default();
+		for (key, body) in stored {
+			self.kept += body.as_ref().map_or(0, String::len);
+			self.kept -= table.insert(key, body).flatten().map_or(0, |old| old.len());
+		}
+	}
+
+	/// Comes before every read. Whoever needs again what goes here asks the database again.
+	fn make_room(&mut self) {
+		if self.kept > MOST_KEPT {
+			(self.read, self.searched, self.kept) = Default::default();
+		}
+	}
+
+	/// Reads all of these at once. After that, `get` knows each of them, also one that is not there. If they are large,
+	/// it reads only the first ones, and `get` asks for each of the others.
 	pub async fn load<D: Doc>(&mut self, keys: impl IntoIterator<Item = String>) -> Result<(), Fault> {
-		let (read, written) = (self.read.entry(D::NAME).or_default(), self.written.get(D::NAME));
-		let known = |key: &String| read.contains_key(key) || written.is_some_and(|table| table.contains_key(key));
-		let keys: BTreeSet<String> = keys.into_iter().filter(|key| !known(key)).collect();
+		let (read, written) = (self.read.get(D::NAME), self.written.get(D::NAME));
+		let known = |key: &String| {
+			read.is_some_and(|table| table.contains_key(key)) || written.is_some_and(|table| table.contains_key(key))
+		};
+		let mut keys: BTreeSet<String> = keys.into_iter().filter(|key| !known(key)).collect();
 		if keys.is_empty() {
 			return Ok(());
 		}
-		let query = Query::default().among(keys);
-		let stored = match &mut self.backend {
-			Backend::Memory(tx) => tx.find(D::NAME, &query),
-			Backend::Mongo(tx) => tx.find(D::NAME, &query).await?,
-		};
-		read.extend(query.keys.into_iter().flatten().map(|key| (key, None)));
-		read.extend(stored.into_iter().map(|(key, body)| (key, Some(body))));
+		self.make_room();
+		let query = Query { bytes: Some(PART), ..Query::default().among(keys.clone()) };
+		let Found { rows, end } = self.stored(D::NAME, &query).await?;
+		if let Some(end) = end {
+			keys.split_off(&end);
+		}
+		self.keep(D::NAME, keys.into_iter().map(|key| (key, None)));
+		self.keep(D::NAME, rows.into_iter().map(|(key, body)| (key, Some(body))));
 		Ok(())
 	}
 
@@ -369,14 +441,9 @@ impl Tx {
 		}
 		while !rest.is_empty() {
 			let query = Query { bytes: Some(bytes), ..Query::default().among(rest.clone()) };
-			let stored = match &mut self.backend {
-				Backend::Memory(tx) => tx.find(D::NAME, &query),
-				Backend::Mongo(tx) => tx.find(D::NAME, &query).await?,
-			};
-			let ended_early = stored.iter().map(|(_, body)| body.len()).sum::<usize>() >= bytes;
-			let next = stored.last().filter(|_| ended_early).map(|(key, _)| format!("{key}\0"));
-			rest = next.map(|next| rest.split_off(&next)).unwrap_or_default();
-			for (_, body) in stored {
+			let Found { rows, end } = self.stored(D::NAME, &query).await?;
+			rest = end.map(|end| rest.split_off(&format!("{end}\0"))).unwrap_or_default();
+			for (_, body) in rows {
 				picked.push(pick(decode(&body)?));
 			}
 		}
@@ -393,59 +460,145 @@ impl Tx {
 	}
 
 	/// The same search again asks the database only if it needs more than the first one brought.
-	pub async fn find<D: Doc>(&mut self, mut query: Query) -> Result<Vec<D>, Fault> {
-		let empty = Table::new();
-		let written = self.written.get(D::NAME).unwrap_or(&empty);
-		// A stored document may no longer fit after a write here, so ask for as many more.
-		let (limit, most) = (query.limit, query.limit.take().map(|limit| limit + written.len()));
-		let read = self.read.entry(D::NAME).or_default();
-		let search = (D::NAME, query);
-		let enough = |found: &Searched| found.all || most.is_some_and(|most| found.keys.len() >= most);
-		if !self.searched.get(&search).is_some_and(enough) {
-			let query = Query { limit: most, ..search.1.clone() };
-			let stored = match &mut self.backend {
-				Backend::Memory(tx) => tx.find(D::NAME, &query),
-				Backend::Mongo(tx) => tx.find(D::NAME, &query).await?,
+	pub async fn find<D: Doc>(&mut self, query: Query) -> Result<Vec<D>, Fault> {
+		Ok(self.search(query).await?.docs)
+	}
+
+	/// The same, and it stops when there is enough.
+	pub async fn find_part<D: Doc>(&mut self, query: Query, bytes: usize) -> Result<Part<D>, Fault> {
+		self.search(Query { bytes: Some(bytes), ..query }).await
+	}
+
+	/// What `pick` takes from each document that fits, in the order of their keys. There can be many and they can be
+	/// large, so it holds few of them at a time.
+	pub async fn sift<D: Doc, T>(
+		&mut self,
+		mut query: Query,
+		mut pick: impl FnMut(D) -> Option<T>,
+	) -> Result<Vec<T>, Fault> {
+		let mut picked = vec![];
+		loop {
+			let part = self.find_part(query.clone(), PART).await?;
+			picked.extend(part.docs.into_iter().filter_map(&mut pick));
+			match part.next {
+				Some(next) => query.after_key = Some(next),
+				None => return Ok(picked),
+			}
+		}
+	}
+
+	/// The keys of all that fits, like [`Tx::find`]. It reads no document, however large they are.
+	pub async fn keys_of<D: Doc>(&mut self, query: Query) -> Result<Vec<String>, Fault> {
+		let most = self.and_more::<D>(query.clone());
+		let search = (D::NAME, Query { limit: None, ..query.clone() });
+		if !self.listed.get(&search).is_some_and(|found| found.are_enough(most.limit)) {
+			let keys = self.keys(D::NAME, &most).await?;
+			let all = most.limit.is_none_or(|most| keys.len() < most);
+			self.listed.insert(search.clone(), Searched { keys, all, end: None });
+		}
+		let stored = self.listed[&search].keys.iter().map(|key| (key.clone(), ()));
+		let found = self.with_written::<D, _>(&query, stored, |_| ());
+		Ok(found.into_keys().take(query.limit.unwrap_or(usize::MAX)).collect())
+	}
+
+	/// The same, and the texts in this search field of each.
+	pub async fn fields_of<D: Doc>(
+		&mut self,
+		query: Query,
+		field: &'static str,
+	) -> Result<BTreeMap<String, Vec<String>>, Fault> {
+		let limit = query.limit;
+		let most = self.and_more::<D>(query.clone());
+		let stored = match &mut self.backend {
+			Backend::Memory(tx) => tx.fields(D::NAME, field, &most),
+			Backend::Mongo(tx) => tx.fields(D::NAME, field, &most).await?,
+		};
+		let found = self.with_written::<D, _>(&query, stored, |index| texts(index, field));
+		Ok(found.into_iter().take(limit.unwrap_or(usize::MAX)).collect())
+	}
+
+	/// A stored document may no longer fit after a write here, so this asks for as many more.
+	fn and_more<D: Doc>(&self, query: Query) -> Query {
+		let written = self.written.get(D::NAME).into_iter().flatten();
+		let unsent = written.filter(|(_, change)| !matches!(change, Change::Sent(_))).count();
+		Query { limit: query.limit.map(|limit| limit + unsent), ..query }
+	}
+
+	fn with_written<D: Doc, T>(
+		&self,
+		query: &Query,
+		stored: impl IntoIterator<Item = (String, T)>,
+		pick: impl Fn(&Index) -> T,
+	) -> BTreeMap<String, T> {
+		let mut found: BTreeMap<String, T> = stored.into_iter().collect();
+		for (key, change) in self.written.get(D::NAME).into_iter().flatten() {
+			match change {
+				Change::Put(row) if query.fits(key, row) => found.insert(key.clone(), pick(&row.index)),
+				Change::Put(_) | Change::Delete => found.remove(key),
+				Change::Sent(_) => None,
 			};
-			let bytes: usize = stored.iter().map(|(_, body)| body.len()).sum();
-			let all = most.is_none_or(|most| stored.len() < most) && query.bytes.is_none_or(|most| bytes < most);
-			let keys = stored.iter().map(|(key, _)| key.clone()).collect();
-			self.searched.insert(search.clone(), Searched { keys, all });
-			read.extend(stored.into_iter().map(|(key, body)| (key, Some(body))));
+		}
+		found
+	}
+
+	async fn search<D: Doc>(&mut self, mut query: Query) -> Result<Part<D>, Fault> {
+		let most = self.and_more::<D>(query.clone()).limit;
+		let limit = query.limit.take();
+		let search = (D::NAME, query);
+		if !self.searched.get(&search).is_some_and(|found| found.are_enough(most)) {
+			self.make_room();
+			let query = Query { limit: most, ..search.1.clone() };
+			let Found { rows, end } = self.stored(D::NAME, &query).await?;
+			let all = end.is_none() && most.is_none_or(|most| rows.len() < most);
+			let keys = rows.iter().map(|(key, _)| key.clone()).collect();
+			self.searched.insert(search.clone(), Searched { keys, all, end });
+			self.keep(D::NAME, rows.into_iter().map(|(key, body)| (key, Some(body))));
 		}
 		let (query, limit) = (&search.1, limit.unwrap_or(usize::MAX));
-		let body = |key: &'_ String| read.get(key)?.as_deref();
-		let stored = self.searched[&search].keys.iter();
-		let mut found: BTreeMap<&str, &str> = stored.filter_map(|key| Some((&**key, body(key)?))).collect();
-		for (key, row) in written {
-			match row.as_ref().filter(|row| query.fits(key, row)) {
-				Some(row) => found.insert(key, &row.body),
-				None => found.remove(&**key),
+		let (searched, read) = (&self.searched[&search], self.read.get(D::NAME));
+		let body = |key: &'_ String| read?.get(key)?.as_deref();
+		let mut found: BTreeMap<&str, &str> =
+			searched.keys.iter().filter_map(|key| Some((&**key, body(key)?))).collect();
+		let bytes = found.values().map(|body| body.len()).sum();
+		// Whatever lies after the end of this part belongs to the next one.
+		let end = searched.end.as_ref().or(searched.keys.last()).filter(|_| !searched.all);
+		let limits = |end: &String, key: &str| if query.newest { key >= &**end } else { key <= &**end };
+		let is_here = |key: &str| end.filter(|_| query.bytes.is_some()).is_none_or(|end| limits(end, key));
+		for (key, change) in self.written.get(D::NAME).into_iter().flatten() {
+			match change {
+				Change::Put(row) if query.fits(key, row) && is_here(key) => found.insert(key, &row.body),
+				Change::Put(_) | Change::Delete => found.remove(&**key),
+				Change::Sent(_) => None,
 			};
 		}
 		let skipped = if query.newest { found.len().saturating_sub(limit) } else { 0 };
-		found.into_values().skip(skipped).take(limit).map(decode).collect()
+		let cut = found.len() > limit;
+		let found: Vec<(&str, &str)> = found.into_iter().skip(skipped).take(limit).collect();
+		let last = if query.newest { found.first() } else { found.last() };
+		let last = last.filter(|_| cut).map(|(key, _)| (*key).to_owned());
+		let next = last.or_else(|| end.cloned());
+		let docs = found.into_iter().map(|(_, body)| decode(body)).collect::<Result<_, _>>()?;
+		Ok(Part { docs, bytes, next })
 	}
 
-	/// The same, and it stops when there is enough. Only for a transaction that wrote none of this kind.
-	pub async fn find_part<D: Doc>(&mut self, query: Query, bytes: usize) -> Result<Part<D>, Fault> {
-		let query = Query { bytes: Some(bytes), ..query };
-		let docs = self.find(query.clone()).await?;
-		let found = &self.searched[&(D::NAME, Query { limit: None, ..query })];
-		let size = |key| self.read[D::NAME].get(key).and_then(Option::as_ref).map_or(0, String::len);
-		Ok(Part { docs, bytes: found.keys.iter().map(size).sum(), more: !found.all })
+	async fn stored(&mut self, kind: &str, query: &Query) -> Result<Found, Fault> {
+		match &mut self.backend {
+			Backend::Memory(tx) => Ok(tx.find(kind, query)),
+			Backend::Mongo(tx) => tx.find(kind, query).await,
+		}
 	}
 
 	/// Lets go of what was read of this kind, so that it takes no memory any more. Another read finds the same.
 	pub fn forget<D: Doc>(&mut self) {
-		self.read.remove(D::NAME);
+		let gone = self.read.remove(D::NAME).into_iter().flatten();
+		self.kept -= gone.filter_map(|(_, body)| Some(body?.len())).sum::<usize>();
 		self.searched.retain(|(kind, _), _| *kind != D::NAME);
 	}
 
 	/// The keys alone, of stored documents. It opens none, so it also finds one that cannot be opened.
 	pub async fn keys(&mut self, kind: &str, query: &Query) -> Result<Vec<String>, Fault> {
 		match &mut self.backend {
-			Backend::Memory(tx) => Ok(tx.find(kind, query).into_iter().map(|(key, _)| key).collect()),
+			Backend::Memory(tx) => Ok(tx.find(kind, query).rows.into_iter().map(|(key, _)| key).collect()),
 			Backend::Mongo(tx) => tx.keys(kind, query).await,
 		}
 	}
@@ -466,14 +619,17 @@ impl Tx {
 
 	/// The numbers in this field of what this transaction wrote, each with its key.
 	pub fn written(&self, kind: &str, field: &'static str) -> impl Iterator<Item = (&str, i64)> {
-		let rows = self.written.get(kind).into_iter().flatten();
-		rows.filter_map(move |(key, row)| Some((&**key, row.as_ref()?.number(field)?)))
+		let changes = self.written.get(kind).into_iter().flatten();
+		changes.filter_map(move |(key, change)| match change {
+			Change::Put(Row { index, .. }) | Change::Sent(index) => Some((&**key, number(index, field)?)),
+			Change::Delete => None,
+		})
 	}
 
 	/// How many are stored, without what this transaction wrote.
 	pub async fn count<D: Doc>(&mut self, query: Query) -> Result<u64, Fault> {
 		match &mut self.backend {
-			Backend::Memory(tx) => Ok(tx.find(D::NAME, &query).len() as u64),
+			Backend::Memory(tx) => Ok(tx.find(D::NAME, &query).rows.len() as u64),
 			Backend::Mongo(tx) => tx.count(D::NAME, &query).await,
 		}
 	}
@@ -481,19 +637,48 @@ impl Tx {
 	pub async fn put<D: Doc>(&mut self, doc: &D) -> Result<(), Fault> {
 		let body = serde_json::to_string(doc).map_err(Fault::internal)?;
 		self.wrote_together |= D::TOGETHER;
-		let row = Row { plain: D::PLAIN, index: doc.index(), body };
-		self.written.entry(D::NAME).or_default().insert(doc.key(), Some(row));
-		Ok(())
+		self.change(D::NAME, doc.key(), Change::Put(Row { plain: D::PLAIN, index: doc.index(), body }));
+		if self.unsent > MOST_KEPT { self.send_early().await } else { Ok(()) }
 	}
 
 	pub fn delete<D: Doc>(&mut self, key: &str) {
 		self.wrote_together |= D::TOGETHER;
-		self.written.entry(D::NAME).or_default().insert(key.to_owned(), None);
+		self.remove(D::NAME, key.to_owned());
 	}
 
 	/// Deletes a document of any kind. This is for a workspace that is gone already.
 	pub fn remove(&mut self, kind: &'static str, key: String) {
-		self.written.entry(kind).or_default().insert(key, None);
+		self.change(kind, key, Change::Delete);
+	}
+
+	fn change(&mut self, kind: &'static str, key: String, change: Change) {
+		self.unsent += change.unsent();
+		let old = self.written.entry(kind).or_default().insert(key, change);
+		self.unsent -= old.map_or(0, |old| old.unsent());
+	}
+
+	/// Gives the database what waits here for the commit, so that it takes no memory any more. Nobody else sees it
+	/// before the commit, but nobody else can write these documents either. So the workspace itself never goes early.
+	/// Every change in it needs that one.
+	async fn send_early(&mut self) -> Result<(), Fault> {
+		let Backend::Mongo(tx) = &mut self.backend else { return Ok(()) };
+		let early = || |(kind, _): &(&&'static str, &mut Table)| **kind != WorkspaceDoc::NAME;
+		let tables = self.written.iter_mut().filter(early());
+		tx.write(tables.map(|(kind, table)| (*kind, &*table))).await?;
+		for (kind, table) in self.written.iter_mut().filter(early()) {
+			let mut read = self.read.get_mut(kind);
+			for (key, change) in table {
+				self.unsent -= change.unsent();
+				let Change::Put(row) = change else { continue };
+				*change = Change::Sent(std::mem::take(&mut row.index));
+				let old = read.as_mut().and_then(|table| table.remove(key)).flatten();
+				self.kept -= old.map_or(0, |old| old.len());
+			}
+		}
+		// The next search finds these documents as they are now.
+		self.searched.clear();
+		self.listed.clear();
+		Ok(())
 	}
 
 	/// The JSON of any document, for a person who has to look at one.
@@ -628,6 +813,124 @@ mod tests {
 		for gone in ["b", "d"] {
 			assert_eq!(tx.get::<Note>(gone).await.unwrap(), None);
 		}
+	}
+
+	#[derive(Serialize, Deserialize)]
+	struct Page {
+		name: String,
+		book: String,
+		text: String,
+	}
+
+	impl Doc for Page {
+		const NAME: &'static str = "pages";
+		const TOGETHER: bool = false;
+		const PLAIN: bool = false;
+
+		fn key(&self) -> String {
+			self.name.clone()
+		}
+
+		fn index(&self) -> Vec<(&'static str, Scalar)> {
+			vec![("book", self.book.as_str().into())]
+		}
+	}
+
+	fn page(name: &str, book: &str, bytes: usize) -> Page {
+		Page { name: name.into(), book: book.into(), text: "x".repeat(bytes) }
+	}
+
+	fn names(pages: &[Page]) -> String {
+		pages.iter().map(|page| &*page.name).collect()
+	}
+
+	#[tokio::test]
+	async fn parts_together_have_everything_once_also_what_was_written_here() {
+		let store = Store::memory();
+		let mut tx = store.begin().await.unwrap();
+		for name in ["b", "d", "f", "h"] {
+			tx.put(&page(name, "one", 1000)).await.unwrap();
+		}
+		tx.commit().await.unwrap();
+		let mut tx = store.begin().await.unwrap();
+		for name in ["a", "e", "i"] {
+			tx.put(&page(name, "one", 10)).await.unwrap();
+		}
+		tx.put(&page("d", "two", 10)).await.unwrap();
+		tx.delete::<Page>("f");
+		for (newest, wanted) in [(false, ["ab", "eh", "i"]), (true, ["hi", "be", "a"])] {
+			let query = Query { newest, ..Query::default().is("book", "one") };
+			let (mut parts, mut after) = (vec![], None);
+			loop {
+				let part = tx.find_part::<Page>(query.clone().after(after), 1500).await.unwrap();
+				parts.push(names(&part.docs));
+				after = part.next;
+				if after.is_none() {
+					break;
+				}
+			}
+			assert_eq!(parts, wanted);
+		}
+		let part = tx.find_part::<Page>(Query::default().is("book", "one").limit(3), 1500).await.unwrap();
+		assert_eq!((names(&part.docs), part.next.as_deref()), ("ab".into(), Some("d")));
+		let part = tx.find_part::<Page>(Query::default().is("book", "one").limit(1), 1500).await.unwrap();
+		assert_eq!((names(&part.docs), part.next.as_deref()), ("a".into(), Some("a")));
+	}
+
+	#[tokio::test]
+	async fn keys_and_fields_are_those_of_the_documents_that_a_search_finds() {
+		let store = Store::memory();
+		let mut tx = store.begin().await.unwrap();
+		for name in ["b", "d", "f", "h"] {
+			tx.put(&page(name, "one", 10)).await.unwrap();
+		}
+		tx.commit().await.unwrap();
+		let mut tx = store.begin().await.unwrap();
+		let one = Query::default().is("book", "one");
+		assert_eq!(tx.keys_of::<Page>(one.clone().limit(2)).await.unwrap(), ["b", "d"]);
+		tx.put(&page("a", "one", 10)).await.unwrap();
+		tx.put(&page("d", "two", 10)).await.unwrap();
+		tx.delete::<Page>("f");
+		for (limit, wanted) in [(1, "a"), (2, "ab"), (3, "abh"), (9, "abh")] {
+			let query = one.clone().limit(limit);
+			assert_eq!(tx.keys_of::<Page>(query.clone()).await.unwrap().concat(), wanted);
+			let fields = tx.fields_of::<Page>(query.clone(), "book").await.unwrap();
+			assert!(fields.values().all(|books| books == &["one"]));
+			assert_eq!(fields.into_keys().collect::<String>(), wanted);
+			assert_eq!(names(&tx.find(query).await.unwrap()), wanted);
+		}
+		let two = tx.fields_of::<Page>(Query::default().among(["d".into(), "h".into()].into()), "book").await.unwrap();
+		assert_eq!(two, BTreeMap::from([("d".into(), vec!["two".into()]), ("h".into(), vec!["one".into()])]));
+	}
+
+	#[tokio::test]
+	async fn a_transaction_that_reads_very_much_keeps_only_some_of_it() {
+		let store = Store::memory();
+		let mut tx = store.begin().await.unwrap();
+		let all: Vec<String> = (10..70).map(|n| n.to_string()).collect();
+		for name in &all {
+			tx.put(&page(name, "one", 300_000)).await.unwrap();
+		}
+		tx.commit().await.unwrap();
+		let bytes_in = |tx: &Tx| tx.read.values().flat_map(BTreeMap::values).flatten().map(String::len).sum::<usize>();
+		// What it had already may be a little below the limit when the next part comes.
+		let most = MOST_KEPT + PART + 400_000;
+
+		let mut tx = store.begin().await.unwrap();
+		let one = Query::default().is("book", "one");
+		let found = tx.sift(one.clone(), |page: Page| Some(page.name)).await.unwrap();
+		assert_eq!(found, all);
+		assert!((1..most).contains(&tx.kept), "{} are kept", tx.kept);
+		assert_eq!(bytes_in(&tx), tx.kept);
+
+		tx.load::<Page>(all.clone()).await.unwrap();
+		for name in all.iter().chain(&all[..3]) {
+			assert_eq!(tx.get::<Page>(name).await.unwrap().map(|page| page.name).as_ref(), Some(name));
+			assert!(tx.kept < most, "{} are kept", tx.kept);
+			assert_eq!(bytes_in(&tx), tx.kept);
+		}
+		tx.forget::<Page>();
+		assert_eq!((tx.kept, bytes_in(&tx)), (0, 0));
 	}
 
 	#[tokio::test]

@@ -17,6 +17,8 @@ pub const AHEAD_MS: i64 = 5_000;
 pub enum Timed {
 	Lease,
 	Wake,
+	/// Work that waits for one that was closed.
+	Telling,
 	LateAsk,
 	Overdue,
 	Sweep,
@@ -26,14 +28,24 @@ pub enum Timed {
 }
 
 impl Timed {
-	pub const ALL: [Self; 8] =
-		[Self::Lease, Self::Wake, Self::LateAsk, Self::Overdue, Self::Sweep, Self::Queue, Self::Schedule, Self::Retry];
+	pub const ALL: [Self; 9] = [
+		Self::Lease,
+		Self::Wake,
+		Self::Telling,
+		Self::LateAsk,
+		Self::Overdue,
+		Self::Sweep,
+		Self::Queue,
+		Self::Schedule,
+		Self::Retry,
+	];
 
 	/// The kind of document, and its search field with the time. Work that is due at once has a 1 there.
 	pub fn field(self) -> (&'static str, &'static str) {
 		match self {
 			Self::Lease => (RunDoc::NAME, "lease"),
 			Self::Wake => (ItemDoc::NAME, "wake"),
+			Self::Telling => (ItemDoc::NAME, "telling"),
 			Self::LateAsk => (AskDoc::NAME, "late"),
 			Self::Overdue => (ItemDoc::NAME, "due"),
 			Self::Sweep => (crate::meters::MeterDoc::NAME, "sweep"),
@@ -48,6 +60,7 @@ impl Timed {
 		match self {
 			Self::Lease => "lease",
 			Self::Wake => "wake",
+			Self::Telling => "blocker",
 			Self::LateAsk => "ask",
 			Self::Overdue => "overdue",
 			Self::Sweep => "sweep",

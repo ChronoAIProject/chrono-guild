@@ -245,6 +245,10 @@ impl Asked {
 		Some(Some(Self { what, transaction, limit, message }))
 	}
 
+	pub fn bytes(&self) -> usize {
+		self.message.len()
+	}
+
 	pub fn names(&self, collection: &str) -> bool {
 		let name = format!(".{collection}\0");
 		self.message.windows(name.len()).any(|part| part == name.as_bytes())

@@ -305,13 +305,17 @@ impl Cx<'_> {
 	async fn enforce_access(&mut self, agent: &Agent) -> Result<(), Fault> {
 		let id = agent.id.as_str();
 		let mut denied = Vec::new();
-		for item in self.tx.find::<ItemDoc>(Query::default().is("assignee", id).is("open", 1)).await? {
-			if !self.may_do(agent, &item).await? {
-				denied.push(item);
+		let theirs = self.tx.keys_of::<ItemDoc>(Query::default().is("assignee", id).is("open", 1)).await?;
+		self.tx.load::<ItemDoc>(theirs.clone()).await?;
+		for key in theirs {
+			if let Some(item) = self.tx.get(&key).await?
+				&& !self.may_do(agent, &item).await?
+			{
+				denied.push(key);
 			}
 		}
 		let why = "The agent's `access` does not allow this work any more.";
-		self.take_away(denied, why).await?;
+		self.take_away_all(denied, why).await?;
 		for run in self.tx.find::<RunDoc>(Query::default().is("active_holder", id)).await? {
 			let item = self.item(&run.run.work_item_id).await?;
 			if !self.may_do(agent, &item).await? {
@@ -327,7 +331,7 @@ impl Cx<'_> {
 		for run in self.tx.find::<RunDoc>(Query::default().is("active_holder", assignee)).await? {
 			let item = self.item(&run.run.work_item_id).await?;
 			if item.item.assignee.as_ref().map(assignee_id) == Some(assignee) {
-				self.take_away(vec![item], why).await?;
+				self.take_away(item, why).await?;
 			} else {
 				self.interrupt(item, why).await?;
 			}
@@ -337,25 +341,33 @@ impl Cx<'_> {
 		self.pass_on_asks(assignee).await
 	}
 
-	pub async fn take_away(&mut self, items: Vec<ItemDoc>, why: &str) -> Result<(), Fault> {
-		for mut item in items {
-			let router = self.router_for(&item.item).await?;
-			item.item.assignee = router.as_ref().and_then(|router| router.assignee());
-			if router.is_some() {
-				item.back = Some(Back { declined_reason: None, unclaimed: true });
-			} else {
-				item.assignee_gone = true;
-			}
-			if item.item.run_id.is_some() {
-				self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
-				// It goes to a leader or a person at once, so the wait of a normal return does not apply.
-				item.item.returns += 1;
-				self.go(&mut item, Cause::Restart, Some(why.to_owned())).await?;
-			} else {
-				self.edited(&mut item, &["assignee"]).await?;
+	/// The same for many, by their keys. Each can be large, so it holds one at a time.
+	pub async fn take_away_all(&mut self, items: Vec<String>, why: &str) -> Result<(), Fault> {
+		self.tx.load::<ItemDoc>(items.clone()).await?;
+		for key in items {
+			if let Some(item) = self.tx.get(&key).await? {
+				self.take_away(item, why).await?;
 			}
 		}
 		Ok(())
+	}
+
+	pub async fn take_away(&mut self, mut item: ItemDoc, why: &str) -> Result<(), Fault> {
+		let router = self.router_for(&item.item).await?;
+		item.item.assignee = router.as_ref().and_then(|router| router.assignee());
+		if router.is_some() {
+			item.back = Some(Back { declined_reason: None, unclaimed: true });
+		} else {
+			item.assignee_gone = true;
+		}
+		if item.item.run_id.is_some() {
+			self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
+			// It goes to a leader or a person at once, so the wait of a normal return does not apply.
+			item.item.returns += 1;
+			self.go(&mut item, Cause::Restart, Some(why.to_owned())).await
+		} else {
+			self.edited(&mut item, &["assignee"]).await
+		}
 	}
 
 	/// Ends a run on work that was given to a department, so someone else there can take it.

@@ -42,7 +42,7 @@ impl Cx<'_> {
 			}
 			Some(WaitFor::Children) => {
 				let open = Query::default().is("parent", doc.item.id.as_str()).is("open", 1);
-				self.tx.find::<ItemDoc>(open.limit(1)).await?.is_empty()
+				self.tx.keys_of::<ItemDoc>(open.limit(1)).await?.is_empty()
 			}
 			Some(WaitFor::Time { until }) => until.0 <= self.now,
 			_ => false,

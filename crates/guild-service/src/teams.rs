@@ -203,7 +203,7 @@ impl Cx<'_> {
 	/// Each work item with an active run is `working`, so this needs no counter that could go wrong.
 	pub async fn active_runs_in(&mut self, id: &DepartmentId) -> Result<usize, Fault> {
 		let working = Query::default().is("department", id.as_str()).is("status", word(Status::Working));
-		Ok(self.tx.find::<ItemDoc>(working).await?.len())
+		Ok(self.tx.keys_of::<ItemDoc>(working).await?.len())
 	}
 
 	async fn team<'t>(&mut self, id: &DepartmentId, teams: &'t mut Teams) -> Result<&'t Team, Fault> {
@@ -532,8 +532,9 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		if fields.contains(&"limits") {
 			// Its limits also hold for whatever is below its work.
-			let filed: Vec<ItemDoc> = cx.tx.find(Query::default().is("department", id.as_str()).is("open", 1)).await?;
-			for root in filed.into_iter().map(|d| d.item.root_id.clone()).collect::<BTreeSet<_>>() {
+			let filed = Query::default().is("department", id.as_str()).is("open", 1);
+			let filed = cx.tx.fields_of::<ItemDoc>(filed, "root").await?;
+			for root in filed.into_values().flatten().collect::<BTreeSet<_>>() {
 				cx.recheck_line(&root).await?;
 			}
 		}
