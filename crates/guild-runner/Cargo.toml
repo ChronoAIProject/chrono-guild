@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+anstream = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }

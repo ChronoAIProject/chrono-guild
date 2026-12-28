@@ -6,6 +6,7 @@ use std::{
 	time::Duration,
 };
 
+use anstream::adapter::strip_str;
 use guild_client::{
 	Client, Held,
 	contract::{common::*, ids::*, work::*},
@@ -644,6 +645,8 @@ impl Working<'_> {
 	}
 
 	fn line(&mut self, kind: LogKind, text: &str, tool: Option<String>) {
+		// Before the secrets, because a code can stand in the middle of one.
+		let text = &plain(text);
 		if self.log_is_full || text.trim().is_empty() || self.lines.len() >= MOST_LINES {
 			return;
 		}
@@ -746,6 +749,12 @@ fn is_name(text: &str) -> bool {
 	!text.starts_with('-') && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Without the codes that colour a text in a terminal. A code without its end takes at most the rest of its line.
+fn plain(text: &str) -> String {
+	let lines: Vec<_> = text.split('\n').map(|line| strip_str(line).to_string()).collect();
+	lines.join("\n")
+}
+
 /// The schema counts characters.
 fn cut(text: &str, most: usize) -> String {
 	match text.char_indices().nth(most - 1) {
@@ -791,6 +800,24 @@ mod tests {
 			let message: Guidance = serde_json::from_value(message).unwrap();
 			let (agent, own) = (me.clone().try_into().unwrap(), own.clone().try_into().unwrap());
 			assert_eq!(is_for(&message, &agent, &own), wanted, "{message:?}");
+		}
+	}
+
+	#[test]
+	fn a_text_loses_only_its_terminal_codes() {
+		for (text, left) in [
+			(
+				"\x1b[2m12:00\x1b[0m \x1b[1;31mERROR\x1b[0m grün: \x1b[38;5;4m错误\x1b[0m 🦀",
+				"12:00 ERROR grün: 错误 🦀",
+			),
+			("it ends here\x1b[3", "it ends here"),
+			("it ends here\x1b", "it ends here"),
+			("\x1b[0m", ""),
+			// The end of this code is missing, and the next line is still there.
+			("a \x1b]0;title\r\n\tb\n", "a \n\tb\n"),
+			("\tno code: [31m, a[0] und grün 🦀\r\n\n", "\tno code: [31m, a[0] und grün 🦀\r\n\n"),
+		] {
+			assert_eq!(plain(text), left, "{text:?}");
 		}
 	}
 
