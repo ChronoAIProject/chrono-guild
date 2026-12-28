@@ -22,7 +22,7 @@ use axum::{
 	http::{Method, StatusCode},
 	response::IntoResponse,
 };
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use guild_client::contract::{
 	ask::*,
 	common::*,
@@ -59,6 +59,18 @@ struct Setup {
 	/// The one that starts next.
 	program: PathBuf,
 	runner: Option<Child>,
+	_log: Log,
+}
+
+/// Shows what the runner said if the test ends before its folder is gone.
+struct Log(PathBuf);
+
+impl Drop for Log {
+	fn drop(&mut self) {
+		if let Ok(said) = fs::read_to_string(&self.0) {
+			println!("The log of the runner:\n{said}");
+		}
+	}
 }
 
 /// The runner that was built, or the one that this variable names. `scripts/runner_update.sh` names a published one.
@@ -137,7 +149,8 @@ impl Setup {
 		fs::create_dir_all(folder.join("home/.codex"))?;
 		let environment = vec![("CODEX_HOME", folder.join("home/.codex").display().to_string())];
 		let program = runner("GUILD_TEST_RUNNER_FIRST");
-		let mut setup = Self { guild, office, line, folder, _guard: guard, environment, program, runner: None };
+		let _log = Log(folder.join("log"));
+		let mut setup = Self { guild, office, line, folder, _guard: guard, environment, program, runner: None, _log };
 		setup.run()?;
 		Ok(setup)
 	}
@@ -287,14 +300,11 @@ impl Setup {
 	}
 
 	async fn reach(&self, item: &WorkItemId, status: Status, seconds: u64) -> Outcome<WorkItem> {
-		let what = format!("{item} is {status:?}");
-		let reached = until(&what, seconds, async || {
+		until(&format!("{item} is {status:?}"), seconds, async || {
 			let now = self.read(item).await?;
 			Ok((now.status == status).then_some(now))
-		});
-		reached
-			.await
-			.map_err(|error| format!("{error}\n{}", fs::read_to_string(self.folder.join("log")).unwrap()).into())
+		})
+		.await
 	}
 
 	/// A file in the folder of the work item.
@@ -1301,6 +1311,65 @@ async fn an_agent_goes_on_as_soon_as_one_part_has_failed() -> Outcome {
 	setup.clean().await
 }
 
+/// The end of other work also looks for what waits. So a run can begin before the events of what it already knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_hears_nothing_that_its_run_began_with() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.over.store(true, Ordering::Relaxed);
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	let person = &setup.office.person;
+	let id = &setup.office.workspace.id;
+	let [first, second] = [0, 1].map(|n| setup.office.agents[n].id.to_string());
+	let part = |title: &str, file: &str, end: Value| {
+		let goal = json!([["wait_for_file", setup.folder.join(file)], end]).to_string();
+		json!(["tool", "give_work", { "title": title, "goal": goal, "to": second }])
+	};
+	let answer = json!([["wait_for_file", setup.folder.join("answer")], ["tool", "answer", { "text": "blue" }]]);
+	let goal = json!({
+		"first": [
+			["tool", "ask", { "to": second, "text": answer.to_string() }],
+			part("Ship", "fail", json!(["tool", "fail", { "reason": "No access", "another_try_may_help": false }])),
+			part("Paint", "go", json!(["tool", "finish", { "summary": "Painted" }])),
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [
+			["write", "told.json", "$told"],
+			["hear"],
+			["write", "heard.json", "$heard"],
+			["tool", "finish", { "summary": "Done without the first" }],
+		],
+	});
+	let item = setup.give(0, goal).await?;
+	setup.reach(&item.id, Status::Waiting, 60).await?;
+	let other = json!([["write", "begun", "x"], ["wait_for_file", setup.folder.join("end")]]);
+	let other = setup.give(0, other).await?;
+	setup.wait_for_file(&other.id, "begun").await?;
+
+	busy.late.store(true, Ordering::Relaxed);
+	fs::write(setup.folder.join("answer"), "")?;
+	until("the question has its answer", 20, async || {
+		let asks = person.list_asks(id, &AskQuery { state: Some(AskState::Answered), ..Default::default() }).await?;
+		Ok((!asks.items.is_empty()).then_some(()))
+	})
+	.await?;
+	fs::write(setup.folder.join("fail"), "")?;
+	setup.reach(&item.id, Status::Queued, 20).await?;
+	fs::write(setup.folder.join("end"), "")?;
+	setup.wait_for_file(&item.id, "told.json").await?;
+	busy.late.store(false, Ordering::Relaxed);
+	fs::write(setup.folder.join("go"), "")?;
+
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
+	assert_eq!(told_of(&setup, &done, "Ship")?["failure"]["message"], "No access");
+	let told: Value = serde_json::from_str(&setup.committed(&done, "told.json"))?;
+	assert_eq!((&told["asks"][0]["from"]["id"], &told["asks"][0]["answer"]["text"]), (&json!(first), &json!("blue")));
+	let heard: Value = serde_json::from_str(&setup.committed(&done, "heard.json"))?;
+	assert_eq!((&heard["title"], &heard["result"]["summary"]), (&json!("Paint"), &json!("Painted")), "{heard}");
+	setup.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_of_an_older_guild_waits_for_all_parts() -> Outcome {
 	let mut setup = Setup::new().await?;
@@ -1447,6 +1516,8 @@ struct Busy {
 	over: Arc<AtomicBool>,
 	/// How long each stream lasts. Without it they end only when Guild or the runner ends them.
 	short: Arc<Mutex<Option<Duration>>>,
+	/// While it is set, the streams bring nothing. What they had comes after that.
+	late: Arc<AtomicBool>,
 	/// The last word of each path that the runner reads.
 	reads: Arc<Mutex<Vec<String>>>,
 	/// Set for a Guild that is older. How often it was asked to confirm a stream, which it does not know.
@@ -1590,6 +1661,7 @@ impl Busy {
 					Ok(answer) if seen.later.load(Ordering::Relaxed) => from_a_later_version(answer).await,
 					Ok(answer) if !lost => match short {
 						Some(lasts) => hand_on_for(answer, lasts),
+						None if stream => hand_on_late(answer, seen.late.clone()),
 						None => hand_on(answer),
 					},
 					_ => StatusCode::BAD_GATEWAY.into_response(),
@@ -1623,6 +1695,21 @@ impl Busy {
 	fn streams(&self) -> Vec<Instant> {
 		self.streams.lock().unwrap().clone()
 	}
+}
+
+/// The pieces of the answer wait while `late` is set.
+fn hand_on_late(answer: reqwest::Response, late: Arc<AtomicBool>) -> axum::response::Response {
+	let (parts, body) = hand_on(answer).into_parts();
+	let pieces = body.into_data_stream().then(move |piece| {
+		let late = late.clone();
+		async move {
+			while late.load(Ordering::Relaxed) {
+				tokio::time::sleep(Duration::from_millis(20)).await;
+			}
+			piece
+		}
+	});
+	axum::response::Response::from_parts(parts, Body::from_stream(pieces))
 }
 
 /// With a new word for work that is done, a new field in most places and new events.

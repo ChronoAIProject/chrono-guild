@@ -483,6 +483,7 @@ impl Working<'_> {
 	async fn pass_on(&mut self, news: News, program: &Program) {
 		let (id, agent, held) = (&self.run.held.workspace_id, &self.run.agent, &self.run.held);
 		let (guild, patience) = (&self.machine.guild, Duration::from_secs(10));
+		let start = self.run.briefing.as_ref();
 		let texts = match &news {
 			News::Message(item) => {
 				// Those that the agent has not taken yet are still in the list, before the new ones.
@@ -498,6 +499,7 @@ impl Working<'_> {
 					told.collect()
 				})
 			}
+			News::Answer(ask) if start.is_some_and(|start| has_answer(start, ask)) => return,
 			News::Answer(ask) => {
 				let read =
 					guild.settle(patience, |c: Client| async move { c.as_agent(agent).get_ask(id, ask).await }).await;
@@ -510,7 +512,10 @@ impl Working<'_> {
 						|c: Client| async move { c.as_agent(agent).get_work_item(id, part.as_str()).await },
 					)
 					.await;
-				read.map(|part| vec![(self.voice.moved(&part), None)])
+				read.map(|part| {
+					let new = !start.is_some_and(|start| has_end(start, &part));
+					new.then(|| (self.voice.moved(&part), None)).into_iter().collect()
+				})
 			}
 		};
 		// Messages stay in Guild, and the next briefing has them.
@@ -778,6 +783,18 @@ fn is_for(message: &Guidance, agent: &AgentId, own: &WorkItemId) -> bool {
 		(Some(Party::Member(_)), _) => false,
 		(None, None) => message.work_item_id == *own,
 	}
+}
+
+/// Whether the run began with this answer. Its event can arrive after that, because the end of other work also looks
+/// for what waits.
+fn has_answer(start: &Briefing, ask: &AskId) -> bool {
+	start.asks.iter().any(|told| told.id == *ask && told.answer.is_some())
+}
+
+/// The same for the end of a part. One that was started again since then can have another end.
+fn has_end(start: &Briefing, part: &WorkItem) -> bool {
+	start.related.iter().any(|told| told.work_item_id == part.id && told.closed)
+		&& part.closed_at.is_some_and(|at| at <= start.run.started_at)
 }
 
 /// Waits until this process must end.
