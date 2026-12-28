@@ -255,6 +255,11 @@ async fn an_unknown_role_points_to_the_directory() -> Outcome {
 		assert!(problem.message.contains("directory"));
 	};
 	check(house.give(main, "Reader").await, "/assignee/role");
+	let unknown = house.create(|task| {
+		task.department_id = Some(main.id.clone());
+		task.review = by_role("Reader");
+	});
+	check(unknown.await, "/review/role");
 	assert_eq!(house.guild.logged(name), 0);
 	house.guild.clean().await
 }
@@ -848,6 +853,29 @@ async fn somebody_with_the_role_reviews_who_did_not_do_the_work() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_coordinator_can_review_when_the_leader_did_the_work() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let (id, person) = (&office.workspace.id, &office.person);
+	house.switch(3, false).await?;
+	let change = UpdateWorkspace {
+		coordinator: Some(Some(office.agents[7].id.clone())),
+		coordinator_reads_all: true,
+		..Default::default()
+	};
+	person.update_workspace(id, person.get_workspace(id).await?.revision, &change, &random()).await?;
+	for who in [agent(office, 7), Party::Member(office.workspace.escalation_contact.clone())] {
+		let item = house.handed_in(0, main, "Builder").await?;
+		let [ask]: [_; 1] = house.asks(&item).await?.try_into().expect("one review");
+		assert_eq!(ask.to, who);
+		assert_eq!(ask.escalated_from, Some(agent(office, 0)));
+		assert_eq!(ask.pass_reason, Some(PassReason::NotIndependent));
+		house.switch(7, false).await?;
+	}
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_leader_reviews_only_while_nobody_with_the_role_can() -> Outcome {
 	let house = House::open().await?;
 	let House { office, main, .. } = &house;
@@ -903,6 +931,6 @@ async fn the_leader_reviews_only_while_nobody_with_the_role_can() -> Outcome {
 		(task.department_id, task.review) = (Some(house.lowest.id.clone()), by_role("Builder"));
 	});
 	let [(pointer, detail)]: [_; 1] = wrong(unknown.await).try_into().expect("one field is wrong");
-	assert!(pointer == "/review/role" && detail.ends_with("Those are: TESTER"), "{pointer} {detail}");
+	assert!(pointer == "/review/role" && detail.contains("directory"), "{pointer} {detail}");
 	house.guild.clean().await
 }

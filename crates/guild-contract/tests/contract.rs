@@ -126,6 +126,36 @@ fn round_trip<T: JsonSchema + Serialize + DeserializeOwned>() {
 }
 
 #[test]
+fn a_role_name_has_the_same_limit_wherever_it_is_used() {
+	let team = schema_for!(DepartmentRole).to_value();
+	let assign = schema_for!(guild_contract::common::Assignee).to_value();
+	let review = schema_for!(ReviewPolicy).to_value();
+	for (n, fits) in [(100, true), (101, false)] {
+		let name = "é".repeat(n);
+		for (schema, request) in [
+			(&team, json!({"name": name})),
+			(&assign, json!({"type": "department", "id": "dep_01kd2yq6v8w3x5z7a9b1c2d3e4", "role": name})),
+			(&review, json!({"type": "leader", "role": name})),
+		] {
+			assert_eq!(jsonschema::validator_for(schema).unwrap().is_valid(&request), fits, "{request}");
+		}
+	}
+}
+
+#[test]
+fn the_published_review_policy_names_the_coordinator() {
+	let schema = schema_for!(ReviewPolicy).to_value();
+	let leader = schema["oneOf"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.find(|entry| entry["properties"]["type"]["const"] == "leader")
+		.unwrap();
+	let rule = leader["description"].as_str().unwrap();
+	assert!(rule.contains("coordinator") && rule.contains("escalation contact"), "{rule}");
+}
+
+#[test]
 fn bodies_match_their_published_schemas() {
 	round_trip::<CreateWorkspace>();
 	round_trip::<CreateDepartment>();

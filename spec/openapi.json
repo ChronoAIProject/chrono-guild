@@ -18385,13 +18385,13 @@
                 ],
                 "description": "The name of one of the `roles` of the department or of a department below it. Whoever has it and did not\nwork on the result reviews. If nobody can, the leader does. A Guild from before `1.1.0` refuses this with\n`invalid_request`.",
                 "minLength": 1,
-                "maxLength": 200
+                "maxLength": 100
               }
             },
             "required": [
               "type"
             ],
-            "description": "The department leader reviews, or someone with a role. If the leader did the work, the escalation contact\nreviews."
+            "description": "Someone with the requested role reviews, or the department leader. If the leader worked on the item\nor cannot review, Guild asks the coordinator, then the escalation contact if the coordinator cannot."
           },
           {
             "type": "object",

@@ -31,14 +31,14 @@ pub enum ReviewPolicy {
 	/// A submitted result completes the work item.
 	#[default]
 	None,
-	/// The department leader reviews, or someone with a role. If the leader did the work, the escalation contact
-	/// reviews.
+	/// Someone with the requested role reviews, or the department leader. If the leader worked on the item
+	/// or cannot review, Guild asks the coordinator, then the escalation contact if the coordinator cannot.
 	Leader {
 		/// The name of one of the `roles` of the department or of a department below it. Whoever has it and did not
 		/// work on the result reviews. If nobody can, the leader does. A Guild from before `1.1.0` refuses this with
 		/// `invalid_request`.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		#[schemars(length(min = 1, max = 200))]
+		#[schemars(length(min = 1, max = 100))]
 		role: Option<String>,
 	},
 	/// This agent or person reviews, and cannot be given the work.

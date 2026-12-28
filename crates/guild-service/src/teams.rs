@@ -142,7 +142,10 @@ impl Cx<'_> {
 				}
 			}
 		}
-		Err(Fault::field(field, "is not a role in this department or below it. Look in the directory for the role name"))
+		Err(Fault::field(
+			field,
+			"is not a role in this department or below it. Look in the directory for the role name",
+		))
 	}
 
 	/// Whoever has the role in the department or below it.
