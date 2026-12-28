@@ -27,9 +27,18 @@ impl MemoryTx {
 
 	pub fn find(&self, name: &str, query: &Query) -> Vec<(String, String)> {
 		let rows = self.0.get(name).into_iter().flatten().filter(|(key, row)| query.fits(key, row));
-		let copy = |(key, row): (&String, &Row)| (key.clone(), row.body.clone());
 		let limit = query.limit.unwrap_or(usize::MAX);
-		if query.newest { rows.rev().take(limit).map(copy).collect() } else { rows.take(limit).map(copy).collect() }
+		let mut bytes = 0;
+		let mut copy = |(key, row): (&String, &Row)| {
+			let room = query.bytes.is_none_or(|most| bytes < most);
+			bytes += row.body.len();
+			room.then(|| (key.clone(), row.body.clone()))
+		};
+		if query.newest {
+			rows.rev().take(limit).map_while(&mut copy).collect()
+		} else {
+			rows.take(limit).map_while(&mut copy).collect()
+		}
 	}
 
 	pub fn first_by(&self, name: &str, field: &'static str, query: &Query) -> Vec<(String, i64)> {

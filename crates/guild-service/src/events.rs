@@ -1,6 +1,6 @@
 //! Who may see which event, and the operations that read events or move a position.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use guild_contract::{
 	common::*,
@@ -19,7 +19,6 @@ use crate::{
 	fault::{Fault, not_found, refuse},
 	store::{Doc, Query, Tx},
 	streams::Opening,
-	views::reads_all,
 };
 
 const DEFAULT_SLICE: usize = 50;
@@ -440,20 +439,10 @@ pub async fn list_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 /// The work items that these events are about, if the caller may read them.
 async fn named(cx: &mut Cx<'_>, who: &Who, events: &[Event]) -> Result<Vec<EventWorkItem>, Fault> {
 	let ids: BTreeSet<&WorkItemId> = events.iter().filter_map(|event| work_item(&event.body)).collect();
-	let docs: BTreeMap<String, ItemDoc> = cx.load(ids.iter().map(ToString::to_string)).await?;
-	if !reads_all(who) {
-		// Whoever holds a parent sees its parts.
-		let parents = docs.values().filter_map(|doc| doc.item.parent_id.as_ref().map(ToString::to_string));
-		cx.load::<ItemDoc>(parents.collect::<Vec<_>>()).await?;
-	}
-	let mut named = vec![];
-	for doc in docs.into_values() {
-		if cx.may_see(who, &doc).await? {
-			let WorkItem { id, key, title, root_id, .. } = doc.item.bare();
-			named.push(EventWorkItem { id, key, title, root_id });
-		}
-	}
-	Ok(named)
+	let named = |WorkItem { id, key, title, root_id, .. }: WorkItem, seen: bool| {
+		seen.then_some(EventWorkItem { id, key, title, root_id })
+	};
+	Ok(cx.each_item(who, ids, named).await?.into_values().flatten().collect())
 }
 
 pub async fn stream_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

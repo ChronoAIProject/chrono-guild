@@ -52,6 +52,8 @@ const CONFIRM: Duration = Duration::from_secs(60);
 /// How long one list may take.
 const PATIENCE: Duration = Duration::from_secs(60);
 const ANSWERS_AT_ONCE: usize = 2;
+/// More than an agent has room for.
+const ENOUGH_WORK: u32 = 50;
 
 struct Active {
 	agent: AgentId,
@@ -552,7 +554,7 @@ impl Runner {
 
 	async fn look_for_work(self: &Arc<Self>, workspace: &WorkspaceId, agents: &[AgentId]) {
 		let runtime = &self.machine.place.runtime;
-		let query = &WorkItemQuery { claimable: Some(true), limit: Some(50), ..Default::default() };
+		let query = &WorkItemQuery { claimable: Some(true), limit: Some(ENOUGH_WORK), ..Default::default() };
 		// An older Guild refuses it, and on a long list much work for one agent can hide that of the others.
 		let read = |c: Client| async move { c.as_runtime(runtime).list_work_items(workspace, query).await };
 		let all = if agents.len() > 1 { self.machine.guild.settle(PATIENCE, read).await.ok() } else { None };
@@ -565,12 +567,21 @@ impl Runner {
 		for agent in agents {
 			let (runner, workspace, query, agent) = (self.clone(), workspace.clone(), query.clone(), agent.clone());
 			self.spawn(async move {
-				let (id, query, who) = (&workspace, &query, &agent);
-				// One page has more than an agent has room for, and the end of each work looks again.
-				let read = |c: Client| async move { c.as_agent(who).list_work_items(id, query).await };
-				match runner.machine.guild.settle(PATIENCE, read).await {
-					Ok(page) => page.items.iter().for_each(|item| runner.start(who, id, &item.id)),
-					Err(error) => tracing::warn!(%agent, %error, "offers could not be listed"),
+				let (id, who, mut query, mut seen) = (&workspace, &agent, query, 0);
+				// The end of each work looks again. A page of large ones has fewer than its limit.
+				while seen < ENOUGH_WORK {
+					let asked = &query;
+					let read = |c: Client| async move { c.as_agent(who).list_work_items(id, asked).await };
+					let page = match runner.machine.guild.settle(PATIENCE, read).await {
+						Ok(page) => page,
+						Err(error) => return tracing::warn!(%agent, %error, "offers could not be listed"),
+					};
+					page.items.iter().for_each(|item| runner.start(who, id, &item.id));
+					seen += page.items.len() as u32;
+					query.cursor = page.next_cursor;
+					if query.cursor.is_none() {
+						return;
+					}
 				}
 			});
 		}

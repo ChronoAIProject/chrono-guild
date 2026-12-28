@@ -78,6 +78,8 @@ pub struct Query {
 	/// Only keys that start with this.
 	pub prefix: Option<String>,
 	pub limit: Option<usize>,
+	/// Stops after the document with which they have so many bytes together. So it finds at least one.
+	pub bytes: Option<usize>,
 	/// Goes from the last key down. The limit keeps the last keys, and `after_key` is the one above them.
 	pub newest: bool,
 }
@@ -166,6 +168,14 @@ pub struct Tx {
 	searched: BTreeMap<(&'static str, Query), Searched>,
 	/// It wrote a document whose kind is [`Doc::TOGETHER`].
 	pub wrote_together: bool,
+}
+
+/// What [`Tx::find_part`] found.
+pub struct Part<D> {
+	pub docs: Vec<D>,
+	pub bytes: usize,
+	/// There can be more.
+	pub more: bool,
 }
 
 struct Searched {
@@ -365,7 +375,8 @@ impl Tx {
 				Backend::Memory(tx) => tx.find(D::NAME, &query),
 				Backend::Mongo(tx) => tx.find(D::NAME, &query).await?,
 			};
-			let all = most.is_none_or(|most| stored.len() < most);
+			let bytes: usize = stored.iter().map(|(_, body)| body.len()).sum();
+			let all = most.is_none_or(|most| stored.len() < most) && query.bytes.is_none_or(|most| bytes < most);
 			let keys = stored.iter().map(|(key, _)| key.clone()).collect();
 			self.searched.insert(search.clone(), Searched { keys, all });
 			read.extend(stored.into_iter().map(|(key, body)| (key, Some(body))));
@@ -382,6 +393,21 @@ impl Tx {
 		}
 		let skipped = if query.newest { found.len().saturating_sub(limit) } else { 0 };
 		found.into_values().skip(skipped).take(limit).map(decode).collect()
+	}
+
+	/// The same, and it stops when there is enough. Only for a transaction that wrote none of this kind.
+	pub async fn find_part<D: Doc>(&mut self, query: Query, bytes: usize) -> Result<Part<D>, Fault> {
+		let query = Query { bytes: Some(bytes), ..query };
+		let docs = self.find(query.clone()).await?;
+		let found = &self.searched[&(D::NAME, Query { limit: None, ..query })];
+		let size = |key| self.read[D::NAME].get(key).and_then(Option::as_ref).map_or(0, String::len);
+		Ok(Part { docs, bytes: found.keys.iter().map(size).sum(), more: !found.all })
+	}
+
+	/// Lets go of what was read of this kind, so that it takes no memory any more. Another read finds the same.
+	pub fn forget<D: Doc>(&mut self) {
+		self.read.remove(D::NAME);
+		self.searched.retain(|(kind, _), _| *kind != D::NAME);
 	}
 
 	/// The keys alone, of stored documents. It opens none, so it also finds one that cannot be opened.

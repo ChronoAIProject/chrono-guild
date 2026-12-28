@@ -11,7 +11,9 @@ use guild_client::{
 	Client, Held,
 	contract::{ask::*, common::*, event::*, ids::*, runtime::*, work::*},
 };
-use guild_examples::{Acts, Outcome, Product, Refused, Settings, answered, claim, hold, person, random, shelf::Shelf};
+use guild_examples::{
+	Acts, Outcome, Product, Refused, Settings, answered, claim, every, hold, person, random, shelf::Shelf,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -140,7 +142,10 @@ async fn turn(agent: &Client, held: &Held, briefing: &Briefing, share: &Share, b
 	let child: Option<WorkItemId> = briefing.continuation.clone().map(TryInto::try_into).transpose()?;
 	let Some(child) = child else {
 		// It cannot write, so it gives that part to an agent of another product.
-		let agents = agent.list_agents(&held.workspace_id, &AgentQuery::default()).await?.items;
+		let page = |cursor| async move {
+			agent.list_agents(&held.workspace_id, &AgentQuery { cursor, ..Default::default() }).await
+		};
+		let agents = every(page).await?;
 		let writer = agents.into_iter().find(|agent| agent.capabilities.iter().any(|word| word == "writing"));
 		let Some(writer) = writer else {
 			let failure = json!({ "code": "no_writer", "message": "Nobody here can write.", "retryable": false });

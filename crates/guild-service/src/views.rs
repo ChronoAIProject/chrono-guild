@@ -7,11 +7,11 @@ use guild_contract::{ask::AskState, common::*, ids::*, org::Lifecycle, runtime::
 
 use crate::{
 	costs::Costly,
-	cx::{Cx, PAGE, Reply, Who, open_cursor, seal_cursor},
+	cx::{Cx, ENOUGH_BYTES, PAGE, Reply, Who, open_cursor, seal_cursor},
 	docs::*,
 	fault::Fault,
 	starts::Reached,
-	store::{Doc, Query},
+	store::{Doc, Part, Query},
 	work::ask_changed,
 };
 
@@ -27,19 +27,69 @@ const DEPARTMENTS: &str = "departments ";
 const AGENTS: &str = "agents ";
 
 impl Cx<'_> {
-	/// Takes one document more than there is room for, to know whether there is another page.
+	/// Takes one document more than there is room for, to know whether there is another page. Large ones end it earlier.
 	async fn rows<D: Doc>(&mut self, query: Query, room: usize) -> Result<(Vec<D>, Option<String>), Fault> {
-		let mut found: Vec<D> = self.tx.find(query.limit(room + 1)).await?;
-		let more = found.len() > room;
+		let Part { docs: mut found, more, .. } = self.tx.find_part(query.limit(room + 1), ENOUGH_BYTES).await?;
+		let more = more || found.len() > room;
 		found.truncate(room);
 		let last = found.last().filter(|_| more).map(Doc::key);
 		Ok((found, last))
 	}
 
-	/// All that fit, and whether there can be more.
-	async fn related<D: Doc>(&mut self, query: Query, partial: &mut bool) -> Result<Vec<D>, Fault> {
-		let found: Vec<D> = self.tx.find(query.limit(MOST)).await?;
-		*partial |= found.len() == MOST;
+	/// What `pick` takes from each document that fits, and whether there can be more. The documents can be large, so it
+	/// never holds many of them.
+	async fn related<D: Doc, T>(
+		&mut self,
+		mut query: Query,
+		partial: &mut bool,
+		mut pick: impl FnMut(D) -> T,
+	) -> Result<Vec<T>, Fault> {
+		let mut found = vec![];
+		loop {
+			let Part { mut docs, more, .. } =
+				self.tx.find_part(query.clone().limit(MOST - found.len()), ENOUGH_BYTES).await?;
+			self.tx.forget::<D>();
+			if query.newest {
+				docs.reverse();
+			}
+			query.after_key = docs.last().map(Doc::key);
+			found.extend(docs.into_iter().map(&mut pick));
+			*partial |= found.len() == MOST;
+			if !more || found.len() == MOST {
+				break;
+			}
+		}
+		if query.newest {
+			found.reverse();
+		}
+		Ok(found)
+	}
+
+	/// What `pick` takes from each of these work items, and from whether the caller may see it. They can be large, so
+	/// it never holds many of them.
+	pub async fn each_item<T>(
+		&mut self,
+		who: &Who,
+		ids: impl IntoIterator<Item = &WorkItemId>,
+		mut pick: impl FnMut(WorkItem, bool) -> T,
+	) -> Result<BTreeMap<WorkItemId, T>, Fault> {
+		let workspace = self.workspace_id();
+		let mut keys: BTreeSet<String> = ids.into_iter().map(|id| within(&workspace, id)).collect();
+		let mut found = BTreeMap::new();
+		while !keys.is_empty() {
+			self.tx.forget::<ItemDoc>();
+			let Part::<ItemDoc> { docs, more, .. } =
+				self.tx.find_part(Query::default().among(keys.clone()), ENOUGH_BYTES).await?;
+			match docs.last().map(Doc::key).filter(|_| more) {
+				Some(last) => keys = keys.split_off(&format!("{last}\0")),
+				None => keys.clear(),
+			}
+			let seen = self.visible_among(who, docs.iter().map(|doc| doc.item.id.clone()).collect()).await?;
+			for ItemDoc { item, .. } in docs {
+				let (id, seen) = (item.id.clone(), seen.contains(&item.id));
+				found.insert(id, pick(item.bare(), seen));
+			}
+		}
 		Ok(found)
 	}
 
@@ -145,27 +195,30 @@ impl Cx<'_> {
 
 		let mut departments: BTreeMap<String, Vec<DepartmentId>> = BTreeMap::new();
 		let mut found: Vec<DepartmentDoc> =
-			self.related(Query::default().one_of("member", ids.iter().copied()), partial).await?;
+			self.related(Query::default().one_of("member", ids.iter().copied()), partial, |doc| doc).await?;
 		found.retain(|doc| doc.department.state == Lifecycle::Active);
 		for DepartmentDoc { department, .. } in found {
 			for party in &department.members {
 				departments.entry(party_id(party).to_owned()).or_default().push(department.id.clone());
 			}
 		}
-		let mut runs: BTreeMap<String, Vec<Run>> = BTreeMap::new();
+		let mut runs: BTreeMap<String, Vec<(RunId, WorkItemId)>> = BTreeMap::new();
 		let working = Query::default().one_of("active_holder", theirs.iter().copied());
-		for RunDoc { run, .. } in self.related(working, partial).await? {
-			let runs = runs.entry(party_id(&run.holder).to_owned()).or_default();
+		let short =
+			|RunDoc { run, .. }: RunDoc| (party_id(&run.holder).to_owned(), (run.id.clone(), run.work_item_id.clone()));
+		for (holder, run) in self.related(working, partial, short).await? {
+			let runs = runs.entry(holder).or_default();
 			if runs.len() < SHOWN {
-				runs.push(run.bare());
+				runs.push(run);
 			}
 		}
-		let items: Vec<String> = runs.values().flatten().map(|run| run.work_item_id.to_string()).collect();
-		let items: BTreeMap<String, ItemDoc> = self.load(items).await?;
+		let named = |WorkItem { root_id, key, title, .. }: WorkItem, _| (root_id, key, title);
+		let items = self.each_item(who, runs.values().flatten().map(|(_, item)| item), named).await?;
 		let mut asks: BTreeMap<String, Vec<TeamAsks>> = BTreeMap::new();
 		let open = Query::default().one_of("open_to", theirs.iter().copied());
-		for AskDoc { ask, .. } in self.related(open, partial).await? {
-			let (kind, asks) = (ask_changed(&ask).kind, asks.entry(party_id(&ask.to).to_owned()).or_default());
+		let short = |AskDoc { ask, .. }: AskDoc| (ask_changed(&ask).kind, party_id(&ask.to).to_owned());
+		for (kind, to) in self.related(open, partial, short).await? {
+			let asks = asks.entry(to).or_default();
 			match asks.iter_mut().find(|asks| asks.kind == kind) {
 				Some(asks) => asks.count += 1,
 				None => asks.push(TeamAsks { kind, count: 1 }),
@@ -177,21 +230,14 @@ impl Cx<'_> {
 		let names: BTreeMap<RuntimeId, String> =
 			names.into_iter().map(|doc| (doc.runtime.id, doc.runtime.name)).collect();
 
-		let workspace = self.workspace_id();
 		let row = |agent: Agent| {
 			let id = agent.id.as_str();
 			let mut department_ids = departments.remove(id).unwrap_or_default();
 			let department_count = department_ids.len() as u32;
 			department_ids.truncate(SHOWN);
-			let work = |run: Run| {
-				let item = &items.get(&within(&workspace, &run.work_item_id))?.item;
-				Some(TeamWork {
-					run_id: run.id,
-					work_item_id: item.id.clone(),
-					root_id: item.root_id.clone(),
-					key: item.key.clone(),
-					title: item.title.clone(),
-				})
+			let work = |(run_id, work_item_id): (RunId, WorkItemId)| {
+				let (root_id, key, title) = items.get(&work_item_id)?.clone();
+				Some(TeamWork { run_id, work_item_id, root_id, key, title })
 			};
 			let may = shown(id);
 			TeamAgent {
@@ -241,48 +287,43 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let ids = || items.iter().map(|item| item.id.as_str());
 	let asked = Query::default().one_of("item", ids()).is("state", "open");
 	let mut asks: BTreeMap<WorkItemId, Vec<TreeAsk>> = BTreeMap::new();
-	for AskDoc { ask, .. } in cx.related(asked, &mut partial).await? {
+	let short = |AskDoc { ask, .. }: AskDoc| {
 		debug_assert_eq!(ask.state, AskState::Open);
 		let row = TreeAsk { kind: ask_changed(&ask).kind, id: ask.id, to: ask.to, pass_reason: ask.pass_reason };
-		if let Some(id) = ask.work_item_id {
+		(ask.work_item_id, row)
+	};
+	for (id, row) in cx.related(asked, &mut partial, short).await? {
+		if let Some(id) = id {
 			asks.entry(id).or_default().push(row);
 		}
 	}
-	let mut runs: BTreeMap<WorkItemId, TreeRun> = BTreeMap::new();
 	let claimed: Vec<&str> = items.iter().filter(|item| item.fence.is_some()).map(|item| item.id.as_str()).collect();
+	let short = |RunDoc { run, .. }: RunDoc| {
+		let Run { id, holder, state, work_item_id, .. } = run.bare();
+		(work_item_id, TreeRun { id, holder, state })
+	};
+	let claimed = Query::default().one_of("item", claimed).newest_first();
 	// In the order of their ids, so the last one stays.
-	for RunDoc { run, .. } in cx.related(Query::default().one_of("item", claimed).newest_first(), &mut partial).await? {
-		runs.insert(
-			run.work_item_id.clone(),
-			TreeRun { id: run.id.clone(), holder: run.holder.clone(), state: run.state },
-		);
-	}
+	let mut runs: BTreeMap<WorkItemId, TreeRun> = cx.related(claimed, &mut partial, short).await?.into_iter().collect();
 
 	let blockers: BTreeSet<&WorkItemId> = items.iter().flat_map(|item| &item.blocked_by).collect();
-	let blockers: BTreeSet<WorkItemId> = blockers.into_iter().cloned().collect();
 	partial |= blockers.len() > MOST;
-	let known: BTreeMap<String, ItemDoc> = cx.load(blockers.iter().take(MOST).map(ToString::to_string)).await?;
-	let elsewhere = known.values().map(|doc| &doc.item).filter(|item| item.root_id != root_id);
-	let seen = cx.visible_among(&who, elsewhere.map(|item| item.id.clone()).collect()).await?;
-	let workspace = cx.workspace_id();
-	let mut outside = vec![];
-	for id in blockers {
-		let found = known.get(&within(&workspace, &id)).map(|doc| &doc.item);
-		if found.is_some_and(|item| item.root_id == root_id) {
-			continue;
-		}
-		outside.push(match found.filter(|item| seen.contains(&item.id)) {
-			Some(item) => TreeBlocker {
-				id,
-				root_id: Some(item.root_id.clone()),
-				key: Some(item.key.clone()),
-				title: Some(item.title.clone()),
-				status: Some(item.status),
-				closed: item.is_over(),
-			},
-			None => TreeBlocker { id, root_id: None, key: None, title: None, status: None, closed: false },
-		});
-	}
+	let unknown = |id| TreeBlocker { id, root_id: None, key: None, title: None, status: None, closed: false };
+	let blocker = |item: WorkItem, seen| {
+		let elsewhere = item.root_id != root_id;
+		let shown = |item: WorkItem| TreeBlocker {
+			closed: item.is_over(),
+			id: item.id,
+			root_id: Some(item.root_id),
+			key: Some(item.key),
+			title: Some(item.title),
+			status: Some(item.status),
+		};
+		elsewhere.then(|| if seen { shown(item) } else { unknown(item.id) })
+	};
+	let mut known = cx.each_item(&who, blockers.iter().copied().take(MOST), blocker).await?;
+	let row = |id: &WorkItemId| known.remove(id).unwrap_or_else(|| Some(unknown(id.clone())));
+	let outside: Vec<TreeBlocker> = blockers.into_iter().filter_map(row).collect();
 
 	let mut named: BTreeSet<String> = BTreeSet::new();
 	let row = |item: WorkItem| {

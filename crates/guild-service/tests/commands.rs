@@ -186,10 +186,10 @@ async fn a_list_of_much_held_work_asks_the_database_no_more_often() -> Outcome {
 		let items = person.list_work_items(id, &query).await?.items;
 		assert_eq!(items.iter().filter(|item| item.used_up_limit.is_some()).count(), held);
 		let mut asked = asked_for_page(&line)?;
-		// MongoDB sends the first 101 documents, and then all others at once.
+		// MongoDB sends 51 documents of a page at once. Of what is above them, it sends the first 101 and then all others.
 		let whole = asked.len();
 		asked.retain(|what| what != "getMore");
-		assert!(whole - asked.len() <= 1, "more than one second part");
+		assert!(whole - asked.len() <= 2, "more than one second part of each");
 		Ok(asked)
 	};
 	let mut costs = vec![];

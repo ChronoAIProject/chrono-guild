@@ -387,16 +387,12 @@ pub async fn list_comments(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		pages.begin_with(cx.comment(&item, id).await?);
 	}
 	let words = Words::of(query.q.as_deref());
-	pages.until_enough(COMMENTS_AT_ONCE);
-	let mut text = 0;
+	if query.q.is_some() {
+		pages.look_through(COMMENTS_LOOKED_THROUGH, TEXT_LOOKED_THROUGH, COMMENTS_AT_ONCE);
+	}
 	while let Some(CommentDoc { comment, .. }) = pages.next(cx).await? {
-		text += comment.text.len();
 		if words.are_in(&comment.text) {
 			pages.add(comment);
-		}
-		let much = pages.looked >= COMMENTS_LOOKED_THROUGH || text >= TEXT_LOOKED_THROUGH;
-		if much && query.q.is_some() {
-			pages.enough();
 		}
 	}
 	pages.reply(cx)

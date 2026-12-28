@@ -361,6 +361,57 @@ async fn a_briefing_shows_every_summary_before_any_output() -> Outcome {
 	guild.clean().await
 }
 
+/// As much as Guild reads for one page, and what comes on top of it in an answer.
+const LARGEST_PAGE: usize = (2 << 20) + (1 << 18);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_of_large_items_ends_earlier() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 5).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let large =
+		CreateWorkItem { goal: "字".repeat(20_000), input: Some(of_size(65_536)), start: false, ..office.task(0) };
+	let mut made = vec![];
+	for _ in 0..40 {
+		made.push(person.create_work_item(id, &large, &random()).await?.id);
+	}
+	let remark: CreateComment = serde_json::from_value(json!({ "text": "字".repeat(20_000) }))?;
+	let mut said = vec![];
+	for _ in 0..70 {
+		said.push(person.create_comment(id, &made[0], &remark, &random()).await?.id);
+	}
+	let talk = made[0].clone();
+	for order in [EventOrder::Oldest, EventOrder::Newest] {
+		let (mut items, mut comments, mut pages) = (vec![], vec![], [0, 0]);
+		let mut query = WorkItemQuery { order: Some(order), limit: Some(200), ..Default::default() };
+		loop {
+			let page = person.list_work_items(id, &query).await?;
+			assert!(serde_json::to_vec(&page.items)?.len() <= LARGEST_PAGE, "it has {} items", page.items.len());
+			items.extend(page.items.into_iter().map(|item| item.id));
+			(query.cursor, pages[0]) = (page.next_cursor, pages[0] + 1);
+			if query.cursor.is_none() {
+				break;
+			}
+		}
+		let mut query = CommentQuery { order: Some(order), limit: Some(200), ..Default::default() };
+		loop {
+			let page = person.list_comments(id, &talk, &query).await?;
+			assert!(serde_json::to_vec(&page.items)?.len() <= LARGEST_PAGE, "it has {} comments", page.items.len());
+			comments.extend(page.items.into_iter().map(|comment| comment.id));
+			(query.cursor, pages[1]) = (page.next_cursor, pages[1] + 1);
+			if query.cursor.is_none() {
+				break;
+			}
+		}
+		assert_eq!((&items, &comments), (&made, &said), "{order:?}");
+		// 40 of 125 KB, and 70 of 60 KB.
+		assert_eq!(pages, [3, 3], "{order:?}");
+		made.reverse();
+		said.reverse();
+	}
+	guild.clean().await
+}
+
 /// Every result here is as large as it may be, and the work item brings many of them.
 #[tokio::test(flavor = "multi_thread")]
 async fn work_with_very_much_behind_it_can_still_be_claimed() -> Outcome {
@@ -397,13 +448,43 @@ async fn work_with_very_much_behind_it_can_still_be_claimed() -> Outcome {
 	for some in items.chunks(4) {
 		futures_util::future::try_join_all(some.iter().map(&finish)).await?;
 	}
+	// Other pages show little of this work, and all of what they show is there.
+	let (mut rows, mut outside, mut query) = (vec![], vec![], PageQuery { limit: Some(100), ..Default::default() });
+	loop {
+		let page = person.get_work_tree(id, whole.id.as_str(), &query).await?;
+		assert!(!page.partial);
+		rows.extend(page.items.into_iter().map(|row| (row.id, row.last_run.map(|run| run.state))));
+		outside.extend(page.outside.into_iter().map(|row| (row.id, row.title)));
+		query.cursor = page.next_cursor;
+		if query.cursor.is_none() {
+			break;
+		}
+	}
+	let children = items[..70].iter().map(|item| (item.id.clone(), Some(RunState::Submitted)));
+	assert_eq!(rows, [(whole.id.clone(), None)].into_iter().chain(children).collect::<Vec<_>>());
+	let blockers = items[70..].iter().map(|item| (item.id.clone(), Some(item.title.clone())));
+	assert_eq!(outside, blockers.collect::<Vec<_>>());
+	let created = Some("work_item.created".to_owned());
+	let query = EventQuery { kind: created, limit: Some(200), ..Default::default() };
+	let named = person.list_events(id, &query).await?.work_items;
+	let named: Vec<_> = named.into_iter().map(|named| (named.id, named.key)).collect();
+	let created = [&whole].into_iter().chain(&items).map(|item| (item.id.clone(), item.key.clone()));
+	assert_eq!(named, created.collect::<Vec<_>>());
+
 	person.start_work_item(id, &whole.id, &random()).await?;
 	let key = random();
 	let briefing = worker.claim_work_item(id, &whole.id, &claim(None), &key).await?;
 	assert_eq!(briefing.related.len(), 100);
 	// A summary has 80,000 bytes here, so 13 of them fit and no output does. The newest ones stay.
-	let mut newest =
-		office.person.list_work_items(id, &WorkItemQuery { limit: Some(200), ..Default::default() }).await?.items;
+	let (mut newest, mut query) = (vec![], WorkItemQuery { limit: Some(200), ..Default::default() });
+	loop {
+		let page = person.list_work_items(id, &query).await?;
+		newest.extend(page.items);
+		query.cursor = page.next_cursor;
+		if query.cursor.is_none() {
+			break;
+		}
+	}
 	newest.retain(|item| item.status == Status::Completed);
 	newest.sort_by_key(|item| std::cmp::Reverse(item.closed_at));
 	assert_eq!(newest.len(), 100);

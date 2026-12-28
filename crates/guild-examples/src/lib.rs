@@ -16,7 +16,8 @@ use axum::{
 use guild_client::{
 	Client, Credential, Error, Events, Heard, Held, Reconnect,
 	contract::{
-		error::ErrorCode, event::Event, ids::*, request::Received, runtime::Acknowledge, signing::Secret, work::*,
+		common::Page, error::ErrorCode, event::Event, ids::*, request::Received, runtime::Acknowledge, signing::Secret,
+		work::*,
 	},
 	receive,
 };
@@ -232,6 +233,21 @@ pub async fn answered<T, F: Future<Output = Result<T, Error>>>(mut call: impl Fn
 				wait = (wait * 2).min(Duration::from_secs(10));
 			}
 			answer => return answer,
+		}
+	}
+}
+
+/// Reads a list to its end. A page can have fewer rows than its limit, so only its cursor says whether more follow.
+pub async fn every<T, F: Future<Output = Result<Page<T>, Error>>>(
+	call: impl Fn(Option<String>) -> F,
+) -> Result<Vec<T>, Error> {
+	let (mut all, mut cursor) = (vec![], None);
+	loop {
+		let page = call(cursor).await?;
+		all.extend(page.items);
+		cursor = page.next_cursor;
+		if cursor.is_none() {
+			return Ok(all);
 		}
 	}
 }

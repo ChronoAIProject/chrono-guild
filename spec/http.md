@@ -119,7 +119,7 @@ Where `extensions` are not in a `PATCH`, they are stored as they are sent, and a
 
 ## Lists
 
-Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They return `items` and, if there is more, `next_cursor`. A cursor is opaque, and counts only for the same list with the same filters and the same `order`. Guild can refuse any other. One call looks at a bounded number of records and leaves out those that you may not see. So a page can have fewer items than `limit`, or none, and still have a `next_cursor`. Only a page without `next_cursor` is the last one. `as_of` is the workspace position from just before the page was read. Events and log entries use `after` and `through` instead, as [Delivery](delivery.md#streams) explains.
+Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They return `items` and, if there is more, `next_cursor`. A cursor is opaque, and counts only for the same list with the same filters and the same `order`. Guild can refuse any other. One call looks at a bounded number of records and at about 2 MiB of them, and leaves out those that you may not see. So a page can have fewer items than `limit`, or none, and still have a `next_cursor`. Only a page without `next_cursor` is the last one. `as_of` is the workspace position from just before the page was read. Events and log entries use `after` and `through` instead, as [Delivery](delivery.md#streams) explains.
 
 **The order.** A list is in the order of creation, with the oldest first. It also has what is archived or has left, so look at `state`, or at `active` of a member. These orders are different:
 

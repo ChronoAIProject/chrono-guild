@@ -17,7 +17,7 @@ use guild_client::{
 	Client, Held,
 	contract::{ask::*, common::*, event::*, ids::*, lifecycle::Status, runtime::*, work::*},
 };
-use guild_examples::{Acts, Outcome, Product, Refused, Settings, answered, claim, hold, person, random};
+use guild_examples::{Acts, Outcome, Product, Refused, Settings, answered, claim, every, hold, person, random};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
@@ -136,7 +136,10 @@ async fn say(
 	product.shelf.keep(&file, &talk)?;
 
 	let assistant = product.guild.as_agent(&shared.assistant);
-	let agents = assistant.list_agents(&shared.workspace, &AgentQuery::default()).await?.items;
+	let (assistant, workspace) = (&assistant, &shared.workspace);
+	let page =
+		|cursor| async move { assistant.list_agents(workspace, &AgentQuery { cursor, ..Default::default() }).await };
+	let agents = every(page).await?;
 	let owner = AgentOwner::Member(shared.member.clone());
 	let builder = agents.into_iter().find(|agent| {
 		agent.owner == owner
@@ -187,9 +190,11 @@ async fn approvals(State(product): Here, headers: HeaderMap) -> Result<Json<Vec<
 	let guild = person(&product, &headers)?;
 	let subject = guild.get_me().await?.subject;
 	let Some(shared) = product.own.people.lock().await.get(&subject).cloned() else { return Ok(Json(vec![])) };
-	let open = AskQuery { state: Some(AskState::Open), to_id: Some(shared.member.to_string()), ..Default::default() };
+	let open = &AskQuery { state: Some(AskState::Open), to_id: Some(shared.member.to_string()), ..Default::default() };
+	let (guild, workspace) = (&guild, &shared.workspace);
+	let page = |cursor| async move { guild.list_asks(workspace, &AskQuery { cursor, ..open.clone() }).await };
 	let mut found = vec![];
-	for ask in guild.list_asks(&shared.workspace, &open).await?.items {
+	for ask in every(page).await? {
 		if let (AskBody::Review { .. }, Some(on)) = (&ask.body, &ask.work_item_id) {
 			let item = guild.get_work_item(&shared.workspace, on.as_str()).await?;
 			let result = item.result.map(|result| result.summary).unwrap_or_default();

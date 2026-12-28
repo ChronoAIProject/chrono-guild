@@ -208,6 +208,9 @@ fn own_task<T: Send + 'static>(
 	}
 }
 
+/// Of documents that can be large, so many come in one round trip. It is a page of the usual length and one more.
+const AT_ONCE: u32 = 51;
+
 impl MongoTx {
 	fn table(&self, name: &str) -> Collection<Document> {
 		self.data.collection(name)
@@ -271,10 +274,16 @@ impl MongoTx {
 		let table = self.table(name);
 		let find =
 			table.find(filter).projection(body()).sort(doc! { "_id": if query.newest { -1 } else { 1 } }).limit(limit);
+		let find = if query.bytes.is_some() { find.batch_size(AT_ONCE) } else { find };
 		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
-		let mut rows = Vec::new();
+		let (mut rows, mut bytes) = (Vec::new(), 0);
 		while let Some(found) = cursor.next(&mut self.session).await {
-			rows.push(self.read(name, found.map_err(fault)?)?);
+			let row = self.read(name, found.map_err(fault)?)?;
+			bytes += row.1.len();
+			rows.push(row);
+			if query.bytes.is_some_and(|most| bytes >= most) {
+				break;
+			}
 		}
 		Ok(rows)
 	}

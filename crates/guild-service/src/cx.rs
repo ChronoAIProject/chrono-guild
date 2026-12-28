@@ -34,7 +34,7 @@ use crate::{
 	kept_out::closed_to,
 	memberships::{self, Check, Held, Missing, Source, can_work, highest, role_here},
 	meters::MeterDoc,
-	store::{Doc, Key, Query, Tx},
+	store::{Doc, Key, Part, Query, Tx},
 	streams::Opening,
 	vault::{new_id, sha256},
 };
@@ -44,6 +44,9 @@ pub const PAGE: usize = 50;
 /// not make it read a whole workspace. It is more than the longest page.
 const SCAN: usize = 250;
 const SCAN_BATCH: usize = 50;
+/// Nor does it read on after so much. A replica answers many callers at once, and each answer stays in its memory
+/// until it is sent.
+pub const ENOUGH_BYTES: usize = 2 << 20;
 
 /// The caller, as one workspace sees it.
 #[derive(Clone)]
@@ -914,9 +917,12 @@ pub struct Pages<D, T> {
 	query: Query,
 	limit: usize,
 	/// How many documents `next` gave.
-	pub looked: usize,
-	/// It ends the page after so many.
+	looked: usize,
+	/// How much was read for them.
+	bytes: usize,
+	/// It ends the page after so many documents, or after so much.
 	most: usize,
+	enough: usize,
 	/// After the first read, it reads so many at once.
 	batch: usize,
 	read: std::vec::IntoIter<D>,
@@ -935,7 +941,9 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 			query,
 			limit: limit.map_or(PAGE, |n| n as usize),
 			looked: 0,
+			bytes: 0,
 			most: SCAN,
+			enough: ENOUGH_BYTES,
 			batch: SCAN_BATCH,
 			read: vec![].into_iter(),
 			more: true,
@@ -953,34 +961,28 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 		}
 	}
 
-	/// Reads so many at once, until the caller says that it is enough.
-	pub fn until_enough(&mut self, batch: usize) {
-		(self.most, self.batch) = (usize::MAX, batch);
-	}
-
-	/// The next page goes on after the document that `next` gave last.
-	pub fn enough(&mut self) {
-		if self.next_cursor.is_none() && (self.read.len() > 0 || self.more) {
-			self.next_cursor = self.last.as_deref().map(seal_cursor);
-		}
+	/// For a page that shows only a few of many. It looks at up to `most`, or `enough` bytes, and reads `batch` at once.
+	pub fn look_through(&mut self, most: usize, enough: usize, batch: usize) {
+		(self.most, self.enough, self.batch) = (most, enough, batch);
 	}
 
 	pub async fn next(&mut self, cx: &mut Cx<'_>) -> Result<Option<D>, Fault> {
 		if self.next_cursor.is_some() {
 			return Ok(None);
 		}
-		if self.read.len() == 0 && self.more {
+		if self.read.len() == 0 && self.more && self.bytes < self.enough {
 			// The first may be the one that the page begins with.
 			let most = if self.looked <= 1 { self.limit + 1 } else { self.batch };
-			let docs = cx.tx.find(self.query.clone().after(self.last.clone()).limit(most)).await?;
-			self.more = docs.len() == most;
-			let mut docs = docs;
+			let query = self.query.clone().after(self.last.clone()).limit(most);
+			let Part { mut docs, bytes, more } = cx.tx.find_part(query, self.enough - self.bytes).await?;
+			(self.bytes, self.more) = (self.bytes + bytes, more);
 			if self.query.newest {
 				docs.reverse();
 			}
 			self.read = docs.into_iter();
 		}
-		if self.looked >= self.most && self.read.len() > 0 {
+		let looked = self.looked >= self.most && self.read.len() > 0;
+		if looked || (self.read.len() == 0 && self.more) {
 			self.next_cursor = self.last.as_deref().map(seal_cursor);
 			return Ok(None);
 		}
