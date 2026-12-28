@@ -30,7 +30,7 @@ use guild_client::contract::{
 	ids::*,
 	lifecycle::{Cause, Status},
 	operation::EventQuery,
-	org::{CreateWorkspace, Lifecycle, Owner, PutMember, Role, StopWorkspace, UpdateWorkspace},
+	org::{CreateWorkspace, Lifecycle, Owner, PutMember, QuestionsToPeople, Role, StopWorkspace, UpdateWorkspace},
 	runtime::{
 		Acknowledge, AgentState, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, RuntimeVisibility,
 		Scope, UpdateAgent, UpdateRuntime,
@@ -948,6 +948,7 @@ async fn guild_says_what_the_settings_leave_out() -> Outcome {
 
 	let other = CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner: Owner::Person("alice".into()),
 		name: "Other".into(),
 		key_prefix: format!("T{}", &random().to_uppercase()[..8]),
@@ -3619,6 +3620,65 @@ async fn an_agent_that_cannot_answer_passes_the_question_on() -> Outcome {
 	person
 		.close_work_item(me, &item.id, &Close { outcome: CloseAs::Canceled, reason: "Done".into() }, &random())
 		.await?;
+	setup.clean().await
+}
+
+/// Each program leads the other one here, as the coordinator.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lead_answers_for_a_person_or_tells_them_what_it_knows() -> Outcome {
+	let setup = Setup::new().await?;
+	let (me, person) = (&setup.office.workspace.id, &setup.office.person);
+	let Party::Member(bob) = setup.office.other_contact().await? else { panic!("it is a person") };
+	let ask = |text: Value| json!(["tool", "ask", { "to": bob, "text": text.to_string() }]);
+	for (worker, lead) in [(0, 1), (1, 0)] {
+		let coordinator = UpdateWorkspace {
+			coordinator: Some(Some(setup.office.agents[lead].id.clone())),
+			coordinator_reads_all: true,
+			questions_to_people: Some(QuestionsToPeople::ThroughLead),
+			..Default::default()
+		};
+		person.update_workspace(me, person.get_workspace(me).await?.revision, &coordinator, &random()).await?;
+		let [text, told] = ["text", "told"].map(|what| setup.folder.join(format!("{lead}-{what}")));
+		let knows = json!([
+			["write", text, "$text"],
+			["write", told, "$told"],
+			["tool", "answer", { "text": "Blue, as in the goal" }],
+		]);
+		let note = "Both sizes fit. I would take the small one";
+		let passes = json!([["tool", "pass_on", { "why": "needs_person", "note": note }]]);
+		let steps = json!([
+			ask(knows),
+			["write", "asked.json", "$ask"],
+			["hear"],
+			["write", "colour.json", "$heard"],
+			ask(passes),
+			["hear"],
+			["write", "size.json", "$heard"],
+			["tool", "finish", { "summary": "Painted" }],
+		]);
+		let item = setup.give(worker, steps).await?;
+		let query =
+			AskQuery { work_item_id: Some(item.id.clone()), to_id: Some(bob.to_string()), ..Default::default() };
+		let passed = until("the person has the second question", 60, async || {
+			Ok(person.list_asks(me, &query).await?.items.pop())
+		});
+		let passed = passed.await?;
+		assert_eq!((passed.pass_note.as_deref(), passed.meant_for.as_ref()), (Some(note), Some(&bob)));
+		let answer = AnswerAsk { answer: Answer::Question { text: "Large".into() }, usage: None };
+		client(&setup.guild.url, "dev-person-bob").answer_ask(me, &passed.id, &answer, &random()).await?;
+		let done = setup.reach(&item.id, Status::Completed, 60).await?;
+
+		let read = |name: &str| serde_json::from_str::<Value>(&setup.committed(&done, name));
+		assert!(read("asked.json")?["note"].as_str().unwrap().contains("hears it first"));
+		let (colour, size) = (read("colour.json")?, read("size.json")?);
+		let lead = json!(Party::Agent(setup.office.agents[lead].id.clone()));
+		assert_eq!((&colour["answer"]["text"], &colour["answered_by"]), (&json!("Blue, as in the goal"), &lead));
+		assert_eq!((&size["answer"]["text"], &size["answered_by"]["id"]), (&json!("Large"), &json!(bob)));
+		let text = fs::read_to_string(text)?;
+		assert!(text.contains("You lead its work, so you hear it first") && text.contains("Do not guess"), "{text}");
+		let told: Value = serde_json::from_str(&fs::read_to_string(told)?)?;
+		assert_eq!((&told["ask"]["meant_for"], &told["work_item"]["id"]), (&json!(bob), &json!(item.id)));
+	}
 	setup.clean().await
 }
 

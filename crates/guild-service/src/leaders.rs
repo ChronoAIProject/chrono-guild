@@ -61,6 +61,54 @@ impl Cx<'_> {
 		}
 	}
 
+	/// Who gets a question for this person, which is one of the leads if the workspace wants that. If none of them can
+	/// answer now, the person gets it, and the first of them is named with what is in its way.
+	pub async fn who_hears(
+		&mut self,
+		doc: &ItemDoc,
+		who: &Who,
+		person: &MemberId,
+	) -> Result<(Party, Option<(Party, PassReason)>), Fault> {
+		let them = Party::Member(person.clone());
+		let Who::Agent(asks, _) = who else { return Ok((them, None)) };
+		let Workspace { questions_to_people, coordinator, .. } = &self.workspace().workspace;
+		let coordinator = coordinator.clone();
+		if *questions_to_people != QuestionsToPeople::ThroughLead || coordinator.as_ref() == Some(&asks.id) {
+			return Ok((them, None));
+		}
+		let is_from_them = doc.given_by.as_ref() == Some(&Actor::Member(person.clone()));
+		let straight = matches!(doc.item.assignee, Some(Assignee::Agent(_))) && is_from_them;
+		if straight || self.leads_somewhere(&asks.id).await? || self.used_up(Some(doc)).await?.is_some() {
+			return Ok((them, None));
+		}
+		let giver = match &doc.given_by {
+			Some(Actor::Agent(id)) => Some(id.clone()),
+			_ => None,
+		};
+		let leader = match self.router_for(&doc.item).await? {
+			Some(Router::Department(id)) => self.department(&id).await?.leader().cloned(),
+			_ => None,
+		};
+		let above = match self.parent_holder(&doc.item).await? {
+			Some(Party::Agent(id)) => Some(id),
+			_ => None,
+		};
+		let mut missed = None;
+		for lead in [giver, leader, above, coordinator].into_iter().flatten().filter(|id| *id != asks.id) {
+			match self.why_not_lead(doc, &lead).await? {
+				None => return Ok((Party::Agent(lead), None)),
+				Some(why) => missed = missed.or(Some((Party::Agent(lead), why))),
+			}
+		}
+		Ok((them, missed))
+	}
+
+	/// Whether the agent leads a department that is in use.
+	async fn leads_somewhere(&mut self, id: &AgentId) -> Result<bool, Fault> {
+		let with_it: Vec<DepartmentDoc> = self.tx.find(Query::default().is("member", id.as_str())).await?;
+		Ok(with_it.iter().any(|doc| doc.department.state == Lifecycle::Active && doc.leader() == Some(id)))
+	}
+
 	/// Whether the agent can do something now, by what Guild stores. A claim also settles other work with this, and
 	/// must not ask NyxID for it.
 	pub async fn is_on(&mut self, agent: &Agent) -> Result<bool, Fault> {

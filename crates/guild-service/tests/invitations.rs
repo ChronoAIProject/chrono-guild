@@ -26,6 +26,7 @@ fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
 fn wanted(owner: Owner) -> CreateWorkspace {
 	CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner,
 		name: "Garden".into(),
 		key_prefix: "GARDEN".into(),

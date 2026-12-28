@@ -193,6 +193,7 @@ pub async fn ask_coordinator(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		work_item_id: None,
 		from,
 		to,
+		meant_for: None,
 		body: AskBody::Question { text: wanted.text, choices: vec![] },
 		state: AskState::Open,
 		answer: None,

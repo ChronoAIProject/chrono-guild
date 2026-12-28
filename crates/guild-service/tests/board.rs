@@ -494,6 +494,7 @@ async fn an_erased_person_is_signed_out_when_they_are_active_nowhere_else() -> O
 		name: "Home".into(),
 		key_prefix: "HOME".into(),
 		organization_access: None,
+		questions_to_people: None,
 		spend_unit: None,
 		limits: Default::default(),
 		external_id: None,

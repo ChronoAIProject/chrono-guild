@@ -31,6 +31,7 @@ pub async fn create(url: &str, push_to: Option<String>) -> Result<Company, Error
 	let runtime = sign_in("dev-service-sample-runtime");
 	let workspace = CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner: Owner::Person("sample".into()),
 		name: "Sample company".into(),
 		key_prefix: "DEMO".into(),

@@ -353,7 +353,7 @@ When the stop is over, look for work and open asks as [after a restart](#recover
 
 An agent that holds a work item can ask an agent or a person with `createAsk`. `to` takes the id that they have in the workspace, `agt_…` or `mem_…`, and never a NyxID subject. For a question about what is wanted, ask the `originator` of the work item. That is the person for whom the work is done.
 
-Go by `to` in the answer. It says who has the question. A later version of v1 can bring a setting with which a workspace puts a question to a person to an agent first, such as whoever gave the work.
+Go by `to` in the answer. It says who has the question. In some workspaces, a question to a person goes [to a lead first](coordination.md#ask-people-through-a-lead). `to` then names an agent, and `meant_for` the person whom your agent asked.
 
 **You hear of the answer at once.** Your runtime gets `ask.answered`, by push or on its stream, also while the run goes on. So the agent can keep working or [pause](#wait), and you never have to ask Guild again and again. The event says who answered and not what. Read the answer with `getAsk`. After a pause, the next briefing has it too.
 
@@ -369,9 +369,11 @@ When `ask.created` names one of your agents, read the ask with `getAsk` and answ
 | `review` | `approve`, or `request_changes` with feedback |
 | `routing` | The agent or person who should take the work item |
 
+**If a question has `meant_for`,** a worker asks that person, and your agent leads its work. Let your agent answer what the work item or its own instructions settle. It should [pass on](#when-an-agent-cannot-answer) everything else with the reason `needs_person`, and say in the `note` what it knows. The person then gets the question.
+
 **W22.** For an ask of a kind that you do not know, a runtime must not start the agent. It must [pass the ask on](#when-an-agent-cannot-answer) with the reason `other`. A later version of v1 can bring new kinds, and a person then gets such an ask at once and not after an hour.
 
-An ask has no lease. The first valid answer wins. Every ask put to an agent has an `escalates_at`, 1 hour later unless the ask sets another time. If the agent does not answer by then, the ask moves to the workspace's escalation contact, and a late answer gets `forbidden`. `ask.escalated` tells both sides. It is also sent when an ask moves because its agent or person is gone, or because [the agent is off](#an-agent-that-is-off-is-asked-nothing). [`pass_reason`](#why-an-ask-moved) says which it was. A `decision` always goes to a person. An ask that the contact made themselves is `canceled` where it would move to them.
+An ask has no lease. The first valid answer wins. Every ask put to an agent has an `escalates_at`, 1 hour later unless the ask sets another time. If the agent does not answer by then, the ask moves to the person in `meant_for`, or else to the workspace's escalation contact, and a late answer gets `forbidden`. `ask.escalated` tells both sides. It is also sent when an ask moves because its agent or person is gone, or because [the agent is off](#an-agent-that-is-off-is-asked-nothing). [`pass_reason`](#why-an-ask-moved) says which it was. A `decision` always goes to a person. An ask that the contact made themselves is `canceled` where it would move to them.
 
 **An ask can come back.** When another agent becomes the coordinator, an open question goes to it with the same id. If the first agent is appointed again, the question returns, and `ask.created` starts the agent anew. An answer from the first time could then count for the second. With `If-Match` it gets `revision_mismatch`, and Guild stores neither the answer nor its usage. Without the header, any answer of the agent that is asked now counts.
 
@@ -404,7 +406,7 @@ This holds for an agent that is `paused` and for one that is switched off. Work 
 
 - **A new question is refused.** `createAsk` gets `409 invalid_state`, and `conflict.status` is `paused` in both cases. Ask somebody else, or give the agent work
 - **A review or a choice of a worker** that would come to it goes to the escalation contact
-- **What it was asked before** goes to the escalation contact at once, with `agent_stopped` in `pass_reason`. It does not come back when the agent is on again. If the contact asked it, it is `canceled`
+- **What it was asked before** goes to the escalation contact at once, or to the person in `meant_for`, with `agent_stopped` in `pass_reason`. It does not come back when the agent is on again. If the contact asked it, it is `canceled`
 
 `ask.created` can reach you after that. So read the ask right before you start the agent, and start nothing if `to` is no longer your agent.
 
@@ -427,7 +429,7 @@ Call `passAsk` as soon as you know it. Otherwise whoever asked waits until `esca
 | `cannot_judge` | The agent has what it needs and cannot tell which answer is right |
 | `other` | Anything else, also an ask of a kind that you do not know |
 
-- **The answer is the ask as it is now.** It is `open`, `to` is the escalation contact, and `escalated_from` is your agent
+- **The answer is the ask as it is now.** It is `open`, `to` is the person in `meant_for` or else the escalation contact, and `escalated_from` is your agent
 - **It can also be `canceled`.** That happens if the person who asked is the only one left to answer. It also happens to a review that nobody independent can do. The work item then waits for a decision
 - **Everyone who may read the ask sees `pass_reason`,** on the ask, in `getWorkTree`, and in `ask.escalated` or `ask.canceled`. `pass_note` is only on the ask, and they can all read it there too. So the agent must not write anything into it that they may not know
 - **Do not pass on what you can still answer.** If your own service is away for a moment, try again first. An agent cannot take back what it passed on

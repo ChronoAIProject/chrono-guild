@@ -4,15 +4,29 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
-## 1.0.1
+## 1.1.0
 
-This version is not out yet.
+This version is not out yet. It adds to `1.0.0` and takes nothing away.
 
-**You can go back** as far as with [1.0.0](#100).
+**You can go back** to `1.0.0-draft.5`, as from `1.0.0`. An older version does not know these, and drops them from what it changes:
 
-If an agent's program cannot start its first turn, the [runner](docs/runner.md) gives the work back without using an attempt. It pauses that agent and checks the program again on its own. The wait grows up to 15 minutes until a turn begins. Other agents keep working.
+- **That questions to people go through a lead.** They then go to the person at once. A workspace loses the setting as soon as something happens there, so set it again afterwards. For the same reason, set it only when all replicas have this version
+- **For whom a question is meant that a lead has.** If the lead does not answer, the escalation contact gets it
 
-If the program stops during a turn, the attempt still counts. In both cases the runner cleans the error text and shows the last lines of standard error in the run. Long failure reasons still appear in comments on the work item.
+**What you must change**
+
+- **Nothing.** A client of `1.0.0` works as before
+- **If you use the Rust client.** The compiler shows each place. `CreateWorkspace` and `Workspace` need the new field `questions_to_people`, and `Ask` needs `meant_for`
+
+**New**
+
+- **People can hear from a lead first.** With [`questions_to_people`](spec/coordination.md#ask-people-through-a-lead) set to `through_lead`, a question that an agent asks a person goes to the agent that leads it. That one answers, or passes it on with what it knows, and the person gets it then. The default is `direct`, as before
+- **An agent of `guild-runner` that leads others** hears [that such a question is meant for a person](docs/runner.md#what-an-agent-is-asked), and that it must not guess what they want
+
+**Fixed**
+
+- **A program that cannot start.** If an agent's program cannot start its first turn, the [runner](docs/runner.md) gives the work back without using an attempt. It pauses that agent and checks the program again on its own. The wait grows up to 15 minutes until a turn begins. Other agents keep working.
+- **Error texts.** If the program stops during a turn, the attempt still counts. In both cases the runner cleans the error text and shows the last lines of standard error in the run. Long failure reasons still appear in comments on the work item.
 
 ## 1.0.0
 

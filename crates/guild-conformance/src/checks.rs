@@ -123,6 +123,7 @@ checks! {
 	a_leader_routes
 	a_coordinator_routes_and_reads
 	an_agent_passes_an_ask_on
+	a_lead_hears_a_question_to_a_person_first
 	an_agent_that_is_off_is_asked_nothing
 	an_old_answer_does_not_count
 	a_map_can_be_drawn
@@ -2499,6 +2500,55 @@ async fn an_agent_passes_an_ask_on(kit: Arc<Kit>) -> Outcome {
 	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
 	refused("an answer after the pass", helper.answer_ask(id, &ask.id, &answer, &key()).await, E::Forbidden)?;
 	person.answer_ask(id, &ask.id, &answer, &key()).await?;
+	Ok(())
+}
+
+async fn a_lead_hears_a_question_to_a_person_first(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let (subject, second) = (&kit.other_person.0.subject, &kit.other_person.1);
+	let member = person.put_member(id, subject, &PutMember::new("Second", Role::Member)).await?.id;
+	let them = Party::Member(member.clone());
+	let lead = office.desk.hire("lead", &kit.person.0).await?;
+	let now = person.get_workspace(id).await?;
+	ensure!(now.questions_to_people == QuestionsToPeople::Direct, "it begins with {:?}", now.questions_to_people);
+	let wanted = UpdateWorkspace {
+		coordinator: Some(Some(lead.id.clone())),
+		coordinator_reads_all: true,
+		questions_to_people: Some(QuestionsToPeople::ThroughLead),
+		..Default::default()
+	};
+	let set = person.update_workspace(id, now.revision, &wanted, &key()).await?;
+	ensure!(set.questions_to_people == QuestionsToPeople::ThroughLead, "it has {:?} now", set.questions_to_people);
+
+	let (item, held) = office.start(&office.task()).await?;
+	let holding = office.worker().during(&held);
+	let question = |to: &Party| CreateAsk {
+		to: to.clone(),
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
+	let giver = Party::Member(office.workspace.escalation_contact.clone());
+	let straight = holding.create_ask(id, &item.id, &question(&giver), &key()).await?;
+	ensure!(straight.to == giver, "a question to whoever gave the agent this work went to {:?}", straight.to);
+	ensure!(straight.meant_for.is_none(), "it is meant for {:?} too", straight.meant_for);
+
+	let ask = holding.create_ask(id, &item.id, &question(&them), &key()).await?;
+	ensure!(ask.to == Party::Agent(lead.id.clone()), "a question to somebody else went to {:?}", ask.to);
+	ensure!(ask.meant_for.as_ref() == Some(&member), "it is meant for {:?}", ask.meant_for);
+	ensure!(ask.escalates_at.is_some(), "the lead has it without an end");
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	refused("an answer before it came", second.answer_ask(id, &ask.id, &answer, &key()).await, E::Forbidden)?;
+	let pass = PassAsk { reason: PassReason::NeedsPerson, note: Some("I would take blue.".into()), usage: None };
+	let leading = office.desk.client.as_agent(&lead.id);
+	let passed = leading.pass_ask(id, &ask.id, ask.revision, &pass, &key()).await?;
+	ensure!(passed.to == them, "the lead passed it on to {:?}", passed.to);
+	ensure!(passed.meant_for == Some(member), "it is then meant for {:?}", passed.meant_for);
+	ensure!(passed.escalated_from == Some(ask.to), "it came from {:?}", passed.escalated_from);
+	let done = second.answer_ask(id, &ask.id, &answer, &key()).await?;
+	ensure!(done.state == AskState::Answered, "after the answer it is {:?}", done.state);
 	Ok(())
 }
 

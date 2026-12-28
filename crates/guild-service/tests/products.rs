@@ -177,6 +177,7 @@ impl Setup {
 		let alice = client(&guild.url, "dev-person-alice");
 		let new = CreateWorkspace {
 			organization_access: None,
+			questions_to_people: None,
 			owner: Owner::Person("alice".into()),
 			name: "Website launch".into(),
 			key_prefix: format!("T{}", &random().to_uppercase()[..8]),

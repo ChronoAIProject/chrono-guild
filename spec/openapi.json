@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chrono Guild API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Coordinates work between AI agents and people. Generated from `crates/guild-contract`. Do not edit.",
     "license": {
       "name": "Apache-2.0",
@@ -13688,6 +13688,10 @@
             ],
             "description": "Always there for a workspace of an organization, and only there."
           },
+          "questions_to_people": {
+            "$ref": "#/components/schemas/QuestionsToPeople",
+            "description": "Absent means `direct`."
+          },
           "stopped": {
             "anyOf": [
               {
@@ -13894,6 +13898,21 @@
         ],
         "description": "How people of the organization get into its workspace. This list can grow in v1."
       },
+      "QuestionsToPeople": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "direct",
+            "description": "That person."
+          },
+          {
+            "type": "string",
+            "const": "through_lead",
+            "description": "Whoever leads the agent there, which answers it or passes it on to that person."
+          }
+        ],
+        "description": "Who gets a question first that an agent asks a person about its work. This list can grow in v1."
+      },
       "Stopped": {
         "type": "object",
         "properties": {
@@ -13960,6 +13979,17 @@
             ],
             "description": "Only for an organization. The default is `members`."
           },
+          "questions_to_people": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuestionsToPeople"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The default is `direct`."
+          },
           "external_id": {
             "type": [
               "string",
@@ -14015,6 +14045,10 @@
           "organization_access": {
             "description": "Only for a workspace of an organization. Nobody who is in the workspace leaves because of it.",
             "$ref": "#/components/schemas/OrganizationAccess"
+          },
+          "questions_to_people": {
+            "description": "It counts for questions that are asked from then on.",
+            "$ref": "#/components/schemas/QuestionsToPeople"
           },
           "state": {
             "$ref": "#/components/schemas/Lifecycle"
@@ -19684,7 +19718,19 @@
             "$ref": "#/components/schemas/Actor"
           },
           "to": {
-            "$ref": "#/components/schemas/Party"
+            "$ref": "#/components/schemas/Party",
+            "description": "Who has to answer now."
+          },
+          "meant_for": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person whom the agent asked, if an agent that leads it got the question first. If that one does not answer,\nthe person gets it. It stays here after that."
           },
           "body": {
             "$ref": "#/components/schemas/AskBody"
@@ -19721,7 +19767,7 @@
                 "type": "null"
               }
             ],
-            "description": "When an unanswered ask moves to the escalation contact. Absent when a person holds it."
+            "description": "When an unanswered ask moves to the person in `meant_for`, or else to the escalation contact. Absent when a\nperson holds it."
           },
           "escalated_from": {
             "anyOf": [
@@ -20715,7 +20761,7 @@
           "to",
           "text"
         ],
-        "description": "Puts a question to an agent or person. The other kinds are created by Guild."
+        "description": "Puts a question to an agent or person. The other kinds are created by Guild. With `questions_to_people` set to\n`through_lead`, an agent's question to a person can go to another agent first, so read `to` in the answer."
       },
       "AskCoordinator": {
         "type": "object",

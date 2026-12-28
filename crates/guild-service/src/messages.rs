@@ -48,8 +48,7 @@ impl Cx<'_> {
 			}
 			let party = who.party();
 			let above = self.parent_holder(&doc.item).await?;
-			let holds = self.holder(&doc.item).await? == party
-				|| above.is_some() && above.as_deref() == party.as_ref().map(party_id);
+			let holds = self.holder(&doc.item).await? == party || above.is_some() && above == party;
 			if held.is_none() && party.is_some() && holds {
 				return Ok(refuse(ErrorCode::PreconditionRequired, "`Acting-Run` is required."));
 			}
@@ -61,14 +60,7 @@ impl Cx<'_> {
 	/// The agent that gave the work away: it holds the parent now, or else it created the work item.
 	async fn requester(&mut self, doc: &ItemDoc) -> Result<AgentId, Fault> {
 		let nobody = || refuse(ErrorCode::InvalidState, "No agent gave this work away that could get the message.");
-		let above = match &doc.item.parent_id {
-			Some(parent) => {
-				let parent = self.item(parent).await?.item;
-				self.holder(&parent).await?
-			}
-			None => None,
-		};
-		let id = match (above, &doc.item.created_by) {
+		let id = match (self.parent_holder(&doc.item).await?, &doc.item.created_by) {
 			(Some(Party::Agent(id)), _) => id,
 			(_, Actor::Agent(id)) => id.clone(),
 			_ => return Err(nobody()),

@@ -63,6 +63,7 @@ async fn connect(guild: &Guild, receiver: &Receiver, workspaces: usize) -> Outco
 	let made = (0..workspaces).map(async |n| {
 		let wanted = CreateWorkspace {
 			organization_access: None,
+			questions_to_people: None,
 			owner: Owner::Person("alice".into()),
 			name: "Test".into(),
 			key_prefix: format!("T{n}{}", &random().to_uppercase()[..5]),

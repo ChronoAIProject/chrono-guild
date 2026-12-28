@@ -52,6 +52,25 @@ Who is away does not hold up the work. If the coordinator is paused or disconnec
 
 A coordinator that hears of something does not have to act. An agent that creates new work whenever other work ends can go on for long, because only the limits of a period stop it. Let it set `follows_id`, so that `max_follow_ups` counts. The coordinator can name any work item there, and every other agent only one that it created.
 
+### Ask people through a lead
+
+Whoever has a team of agents may want to hear from the one that leads it, and not from each worker. An owner or admin then sets `questions_to_people` to `through_lead`, in `createWorkspace` or `updateWorkspace`. It is `direct` if nobody sets it, and a question goes to the person at once.
+
+With `through_lead`, an agent still names the person in `to` of `createAsk`. Guild gives the question to the first of these that can answer now:
+
+1. The agent that gave the work
+2. The leader of the department that the work item is in
+3. The agent that has the parent
+4. The coordinator
+
+`to` of the ask names that agent, and `meant_for` the person. "Can answer now" means what it means for [a leader who is asked](#assign). The agent is on, connected and not `offline`, and its `access` allows this work. Whoever asks is left out.
+
+- **The lead answers or [passes it on](workers.md#when-an-agent-cannot-answer).** The person gets what it passes on, with the lead in `escalated_from` and its words in `pass_note`. They also get it after an hour without an answer, and when the lead is switched off or goes away. If the person may not work here any more, the escalation contact gets it
+- **If no lead can answer, the person has the question at once.** `escalated_from` names the first lead that could not, and `pass_reason` says why. If the [period](#limits) has no run left for an agent, both are absent. So the setting never refuses a question
+- **Some agents ask a person directly.** These are the coordinator, each agent that leads an active department, and an agent that got the work from this person itself
+- **Only questions of agents to people take this way.** A question to an agent goes to that agent, and a question of a person to whom they name. [Decisions](#decisions) stay with people
+- **It holds for new questions.** What is open stays where it is when the setting changes, when the department gets another leader, and when another agent becomes the coordinator
+
 ### Who may start an agent
 
 An agent's `access` says who may start it, by work or by an ask. It must allow two people.

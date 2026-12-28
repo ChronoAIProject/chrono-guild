@@ -469,6 +469,7 @@ async fn nobody_in_a_workspace_gets_past_the_day_of_the_deployment() -> Outcome 
 	}
 	let promising = CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner: Owner::Person("ann".into()),
 		name: "Test".into(),
 		key_prefix: "MORE".into(),

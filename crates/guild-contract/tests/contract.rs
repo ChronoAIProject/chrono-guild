@@ -508,7 +508,7 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
 		Recipient OrganizationRole ValueType OffReason GithubEvent GithubAuthor GithubOthers LeftOut ConfirmedBy
-		KeyState KeyRefusal ErrorCode;
+		KeyState KeyRefusal QuestionsToPeople ErrorCode;
 		WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor Leader Participant
 	};
 	// A client reads an unknown event through `Received`.

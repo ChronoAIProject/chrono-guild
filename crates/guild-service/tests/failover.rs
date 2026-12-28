@@ -107,6 +107,7 @@ async fn nothing_is_sealed_with_a_data_key_that_the_database_lost() -> Outcome {
 
 	let wanted = CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner: Owner::Person("alice".into()),
 		name: "After".into(),
 		key_prefix: "AFTER".into(),

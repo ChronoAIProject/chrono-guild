@@ -53,6 +53,27 @@ pub enum OrganizationAccess {
 	Unknown,
 }
 
+/// Who gets a question first that an agent asks a person about its work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionsToPeople {
+	/// That person.
+	#[default]
+	Direct,
+	/// Whoever leads the agent there, which answers it or passes it on to that person.
+	ThroughLead,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+impl QuestionsToPeople {
+	fn is_direct(&self) -> bool {
+		*self == Self::Direct
+	}
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Lifecycle {
@@ -89,6 +110,9 @@ pub struct Workspace {
 	/// Always there for a workspace of an organization, and only there.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub organization_access: Option<OrganizationAccess>,
+	/// Absent means `direct`.
+	#[serde(default, skip_serializing_if = "QuestionsToPeople::is_direct")]
+	pub questions_to_people: QuestionsToPeople,
 	/// Present while a platform administrator has stopped the workspace. No work starts then, whatever `state` is.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub stopped: Option<Stopped>,
@@ -139,6 +163,9 @@ pub struct CreateWorkspace {
 	/// Only for an organization. The default is `members`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub organization_access: Option<OrganizationAccess>,
+	/// The default is `direct`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub questions_to_people: Option<QuestionsToPeople>,
 	/// Your own lasting id for it. `getMyWorkspaces` shows it, and a second one with the same id is refused.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(min = 1, max = 200))]
@@ -215,6 +242,9 @@ pub struct UpdateWorkspace {
 	/// Only for a workspace of an organization. Nobody who is in the workspace leaves because of it.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub organization_access: Option<OrganizationAccess>,
+	/// It counts for questions that are asked from then on.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub questions_to_people: Option<QuestionsToPeople>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub state: Option<Lifecycle>,
 	#[serde(skip_serializing_if = "Option::is_none")]

@@ -269,14 +269,20 @@ pub struct Ask {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub work_item_id: Option<WorkItemId>,
 	pub from: Actor,
+	/// Who has to answer now.
 	pub to: Party,
+	/// The person whom the agent asked, if an agent that leads it got the question first. If that one does not answer,
+	/// the person gets it. It stays here after that.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub meant_for: Option<MemberId>,
 	pub body: AskBody,
 	pub state: AskState,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub answer: Option<Answer>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub answered_by: Option<Party>,
-	/// When an unanswered ask moves to the escalation contact. Absent when a person holds it.
+	/// When an unanswered ask moves to the person in `meant_for`, or else to the escalation contact. Absent when a
+	/// person holds it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub escalates_at: Option<Timestamp>,
 	/// Who had it before, or who would have got it and could not. `pass_reason` says why.
@@ -301,7 +307,8 @@ pub struct Ask {
 	pub answered_at: Option<Timestamp>,
 }
 
-/// Puts a question to an agent or person. The other kinds are created by Guild.
+/// Puts a question to an agent or person. The other kinds are created by Guild. With `questions_to_people` set to
+/// `through_lead`, an agent's question to a person can go to another agent first, so read `to` in the answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateAsk {

@@ -580,6 +580,7 @@ pub async fn create_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		spend_unit: wanted.spend_unit.unwrap_or_else(|| "credit".into()),
 		limits: wanted.limits,
 		organization_access,
+		questions_to_people: wanted.questions_to_people.unwrap_or_default(),
 		stopped: None,
 		extensions: wanted.extensions,
 		created_at: cx.time(),
@@ -696,7 +697,10 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let had = had.coordinator;
 	let mut changed = cx.workspace().workspace.clone();
 	let access = wanted.organization_access.filter(|new| Some(*new) != changed.organization_access);
-	let mut fields = take!(wanted into changed, name escalation_contact coordinator limits state extensions);
+	let mut fields = take!(
+		wanted into changed,
+		name escalation_contact coordinator limits questions_to_people state extensions
+	);
 	fits(&changed.extensions)?;
 	if access.is_some() {
 		changed.organization_access = access;

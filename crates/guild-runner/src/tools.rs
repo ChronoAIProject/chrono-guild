@@ -683,7 +683,11 @@ async fn call_once(
 			let ask = guild
 				.settle(patience, |c: Client| async move { desk.client(c).create_ask(id, item, body, key).await })
 				.await?;
-			Ok(json!({ "ask": ask.id }))
+			let mut asked = json!({ "ask": ask.id });
+			if ask.meant_for.is_some() {
+				asked["note"] = "The agent that leads your work hears it first. It answers, or the person does.".into();
+			}
+			Ok(asked)
 		}
 		"give_work" => {
 			let prepare = async {

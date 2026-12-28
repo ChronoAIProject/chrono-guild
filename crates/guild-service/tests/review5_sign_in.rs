@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 fn wanted() -> CreateWorkspace {
 	CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner: Owner::Person("alice".into()),
 		name: "Test".into(),
 		key_prefix: format!("T{}", &random().to_uppercase()[..8]),

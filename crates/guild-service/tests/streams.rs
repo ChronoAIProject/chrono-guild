@@ -241,6 +241,7 @@ async fn an_open_stream_follows_every_change_of_rights() -> Outcome {
 	// A second workspace is connected while the stream is open.
 	let wanted = CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner: Owner::Person("alice".into()),
 		name: "Second".into(),
 		key_prefix: format!("S{}", &random().to_uppercase()[..8]),
@@ -527,6 +528,7 @@ async fn an_event_does_not_wait_for_the_signals_of_others() -> Outcome {
 		let person = client(&far, &format!("dev-person-other{n}"));
 		let wanted = CreateWorkspace {
 			organization_access: None,
+			questions_to_people: None,
 			owner: Owner::Person(format!("other{n}")),
 			name: "Other".into(),
 			key_prefix: "OTHER".into(),

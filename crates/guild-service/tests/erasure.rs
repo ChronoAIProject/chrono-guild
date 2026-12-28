@@ -1392,6 +1392,7 @@ async fn a_restored_backup_forgets_them_again() -> Outcome {
 	let [dora, svc] = [person(&guild, "dora"), client(&guild.url, "dev-service-svc")];
 	let hers = CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner: Owner::Person("dora".into()),
 		name: "Dora's".into(),
 		key_prefix: "DD".into(),
@@ -1721,6 +1722,7 @@ async fn open_to_all() -> Outcome<(nyxid::NyxId, Guild, WorkspaceId)> {
 	guild.add().await?;
 	let wanted = CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner: Owner::Organization(ORG.into()),
 		name: "North".into(),
 		key_prefix: "NORTH".into(),

@@ -47,6 +47,7 @@ impl Cx<'_> {
 			work_item_id: Some(doc.item.id.clone()),
 			from: Actor::System,
 			to,
+			meant_for: None,
 			body,
 			state: AskState::Open,
 			answer: None,
@@ -88,27 +89,30 @@ impl Cx<'_> {
 		self.emit_ask(doc, &ask.ask, EventBody::AskCanceled).await
 	}
 
-	/// Puts the ask to the person whom the workspace names for that. If they asked it themselves, nobody is left who
-	/// could tell them, and it is canceled. `note` is what an agent says that passes it on.
+	/// Puts the ask to the person whom it is meant for, or else to the one whom the workspace names for that. If they
+	/// asked it themselves, nobody is left who could tell them, and it is canceled. `note` is what an agent says that
+	/// passes it on.
 	pub async fn escalate(&mut self, mut ask: AskDoc, why: PassReason, note: Option<String>) -> Result<(), Fault> {
 		(ask.ask.pass_reason, ask.ask.pass_note) = (Some(why), note);
 		if matches!(ask.ask.body, AskBody::Review { .. }) && !self.contact_reviews(&mut ask).await? {
 			return Ok(());
 		}
-		let contact = self.workspace().workspace.escalation_contact.clone();
+		let to = match &ask.ask.meant_for {
+			Some(id) if self.able(id).await? => id.clone(),
+			_ => self.workspace().workspace.escalation_contact.clone(),
+		};
 		let mut doc = match &ask.ask.work_item_id {
 			Some(id) => Some(self.item(id).await?),
 			None => None,
 		};
-		if ask.ask.from == Actor::Member(contact.clone()) {
+		if ask.ask.from == Actor::Member(to.clone()) {
 			self.cancel(doc.as_ref(), &mut ask).await?;
 			return match &mut doc {
 				Some(doc) => self.look_at_wait(doc).await,
 				None => Ok(()),
 			};
 		}
-		let contact = Party::Member(contact);
-		ask.ask.escalated_from = Some(std::mem::replace(&mut ask.ask.to, contact));
+		ask.ask.escalated_from = Some(std::mem::replace(&mut ask.ask.to, Party::Member(to)));
 		ask.ask.escalates_at = None;
 		ask.ask.revision = next(ask.ask.revision);
 		self.tx.put(&ask).await?;
@@ -172,6 +176,8 @@ impl Cx<'_> {
 		let doc = self.item(id).await?;
 		match &ask.from {
 			Actor::System => self.may_do(agent, &doc).await,
+			// The worker did not choose this agent. Guild did, as for a review.
+			_ if ask.meant_for.is_some() => self.may_do(agent, &doc).await,
 			from => self.may_start(agent, from, &doc.item.originator).await,
 		}
 	}
@@ -350,15 +356,21 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Party::Agent(id) = &wanted.to {
 		need_on(&cx.agent(id).await?.agent)?;
 	}
-	let to = wanted.to;
-	let escalates_at = match (&to, wanted.escalate_after_seconds) {
-		(Party::Agent(_), seconds) => Some(cx.after(seconds.unwrap_or(DEFAULT_ESCALATION_SECONDS).into())),
-		(Party::Member(_), None) => None,
-		(Party::Member(_), Some(_)) => {
+	let (to, meant_for, instead_of) = match wanted.to {
+		Party::Member(_) if wanted.escalate_after_seconds.is_some() => {
 			return Err(Fault::field("/escalate_after_seconds", "is for asks that are put to an agent"));
 		}
+		Party::Member(person) => {
+			let (to, instead_of) = cx.who_hears(&doc, &who, &person).await?;
+			let meant_for = matches!(to, Party::Agent(_)).then_some(person);
+			(to, meant_for, instead_of)
+		}
+		agent => (agent, None, None),
 	};
 	let starts_agent = matches!(to, Party::Agent(_));
+	let seconds = wanted.escalate_after_seconds.unwrap_or(DEFAULT_ESCALATION_SECONDS);
+	let escalates_at = starts_agent.then(|| cx.after(seconds.into()));
+	let (escalated_from, pass_reason) = instead_of.unzip();
 	if starts_agent && let Some(used) = cx.used_up(Some(&doc)).await? {
 		// People heard of it when the limit was reached.
 		return Err(used.refusal("No more agents can start in this period.", &who));
@@ -381,19 +393,21 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	// Whoever must answer has to see the work.
 	doc.involved.insert(party_id(&to).to_owned());
+	doc.involved.extend(meant_for.iter().map(ToString::to_string));
 	let ask = Ask {
 		id: cx.id(),
 		revision: Revision(1),
 		work_item_id: Some(doc.item.id.clone()),
 		from: who.actor(),
 		to,
+		meant_for,
 		body: AskBody::Question { text: wanted.text, choices: wanted.choices },
 		state: AskState::Open,
 		answer: None,
 		answered_by: None,
 		escalates_at,
-		escalated_from: None,
-		pass_reason: None,
+		escalated_from,
+		pass_reason,
 		pass_note: None,
 		spend_reporter: None,
 		extensions: wanted.extensions,

@@ -4,7 +4,9 @@ mod support;
 
 use guild_client::{
 	Client, Error, Held,
-	contract::{ask::*, common::*, error::ErrorCode, lifecycle::Status, org::*, runtime::*, work::*},
+	contract::{
+		ask::*, common::*, error::ErrorCode, inbox::InboxQuery, lifecycle::Status, org::*, runtime::*, work::*,
+	},
 };
 use support::*;
 
@@ -107,15 +109,15 @@ async fn assign(
 	caller.assign_work_item(&office.workspace.id, &item.id, &wanted, &random()).await
 }
 
-async fn set_state(office: &Office, n: usize, state: AgentState) -> Outcome {
-	let agent = &office.agents[n];
-	let wanted = PutAgent {
+/// What the runtime says about this agent to change nothing.
+fn unchanged(agent: &Agent) -> PutAgent {
+	PutAgent {
 		name: agent.name.clone(),
 		description: agent.description.clone(),
 		model: None,
 		owner: NewAgentOwner::Person("alice".into()),
 		access: Some(agent.access),
-		state: Some(state),
+		state: None,
 		takes_work: None,
 		scopes: None,
 		max_concurrent_runs: Some(agent.max_concurrent_runs),
@@ -124,7 +126,12 @@ async fn set_state(office: &Office, n: usize, state: AgentState) -> Outcome {
 		skills: vec![],
 		resources: vec![],
 		extensions: Default::default(),
-	};
+	}
+}
+
+async fn set_state(office: &Office, n: usize, state: AgentState) -> Outcome {
+	let agent = &office.agents[n];
+	let wanted = PutAgent { state: Some(state), ..unchanged(agent) };
 	office.runtime.put_agent(&office.workspace.id, &office.runtime_id, &agent.external_id, &wanted).await?;
 	Ok(())
 }
@@ -523,5 +530,275 @@ async fn the_leader_reviews_unless_they_did_the_work() -> Outcome {
 	change(&office, &research, UpdateDepartment { leader: Some(leads(&agent(&office, 2))), ..Default::default() })
 		.await?;
 	assert_eq!(asked(&office, &waits).await?.to, agent(&office, 2));
+	guild.clean().await
+}
+
+/// From now on, an agent reaches people through whoever leads it.
+async fn through_a_lead(office: &Office) -> Outcome<Workspace> {
+	set(office, UpdateWorkspace { questions_to_people: Some(QuestionsToPeople::ThroughLead), ..Default::default() })
+		.await
+}
+
+async fn set(office: &Office, wanted: UpdateWorkspace) -> Outcome<Workspace> {
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let now = alice.get_workspace(id).await?.revision;
+	Ok(alice.update_workspace(id, now, &wanted, &random()).await?)
+}
+
+async fn coordinated_by(office: &Office, n: usize) -> Outcome<Workspace> {
+	let coordinator = Some(Some(office.agents[n].id.clone()));
+	set(office, UpdateWorkspace { coordinator, coordinator_reads_all: true, ..Default::default() }).await
+}
+
+/// Work that agent `n` holds, given to it by a person who is not asked anything.
+async fn hold(office: &Office, n: usize, item: &WorkItem) -> Outcome<Client> {
+	Ok(office.worker(n).during(&Held::from(&take(office, n, item).await?)))
+}
+
+async fn question(office: &Office, caller: &Client, item: &WorkItem, to: &Party) -> Result<Ask, Error> {
+	let question = CreateAsk {
+		to: to.clone(),
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
+	caller.create_ask(&office.workspace.id, &item.id, &question, &random()).await
+}
+
+/// Who has it, whom it is meant for, who had it or could not get it, and why.
+fn way(ask: Ask) -> (Party, Option<Party>, Option<Party>, Option<PassReason>) {
+	(ask.to, ask.meant_for.map(Party::Member), ask.escalated_from, ask.pass_reason)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_to_a_person_goes_to_the_nearest_lead_that_can_answer() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 5, Limits::default()).await?;
+	let id = &office.workspace.id;
+	let bob = office.other_contact().await?;
+	let alice = Party::Member(office.workspace.escalation_contact.clone());
+	let [worker, giver, leader, above, coordinator] = [0, 1, 2, 3, 4].map(|n| agent(&office, n));
+	let research = led_by(&office, &leader, Routing::Open).await?;
+	coordinated_by(&office, 4).await?;
+
+	// Four agents lead this work, each for another reason.
+	let parent = office.assign(3).await?;
+	let at_parent = hold(&office, 3, &parent).await?;
+	let part = CreateWorkItem {
+		parent_id: Some(parent.id.clone()),
+		department_id: Some(research.id.clone()),
+		..office.task(1)
+	};
+	let part = at_parent.create_work_item(id, &part, &random()).await?;
+	let held = Held::from(&take(&office, 1, &part).await?);
+	let to = Assignee::Agent(office.agents[0].id.clone());
+	office.worker(1).hand_off_run(&held, &HandOff { to, note: "Go on".into(), usage: None }, &random()).await?;
+	let asks = hold(&office, 0, &part).await?;
+
+	let direct = question(&office, &asks, &part, &alice).await?;
+	assert_eq!(way(direct), (alice.clone(), None, None, None));
+	assert!(!serde_json::to_string(&office.person.get_workspace(id).await?)?.contains("questions_to_people"));
+	let set = through_a_lead(&office).await?;
+	assert_eq!(set.questions_to_people, QuestionsToPeople::ThroughLead);
+
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	for (n, lead) in [(1, &giver), (2, &leader), (3, &above), (4, &coordinator)] {
+		let ask = question(&office, &asks, &part, &alice).await?;
+		assert_eq!(way(ask.clone()), (lead.clone(), Some(alice.clone()), None, None));
+		assert!(ask.escalates_at.is_some());
+		assert_eq!(office.worker(n).get_work_item(id, part.id.as_str()).await?.id, part.id);
+		let answered = office.worker(n).answer_ask(id, &ask.id, &answer, &random()).await?;
+		assert_eq!((answered.state, answered.answered_by), (AskState::Answered, Some(lead.clone())));
+		set_state(&office, n, AgentState::Paused).await?;
+	}
+	// Nobody leads it now, so the person hears it at once and sees who could not.
+	let left = question(&office, &asks, &part, &alice).await?;
+	assert!(left.escalates_at.is_none());
+	assert_eq!(way(left), (alice, None, Some(giver), Some(PassReason::AgentStopped)));
+
+	// The rule is for questions of agents to people.
+	set_state(&office, 4, AgentState::Active).await?;
+	assert_eq!(way(question(&office, &office.person, &part, &bob).await?), (bob, None, None, None));
+	assert_eq!(way(question(&office, &asks, &part, &coordinator).await?), (coordinator, None, None, None));
+	assert_ne!(worker, above);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_lead_does_not_answer_goes_to_the_person_it_is_meant_for() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3, Limits::default()).await?;
+	let id = &office.workspace.id;
+	let alice = contact(&office);
+	let bob = office.person.put_member(id, "bob", &PutMember::new("someone", Role::Member)).await?.id;
+	let bob = Party::Member(bob);
+	let lead = agent(&office, 0);
+	let research = led_by(&office, &lead, Routing::Open).await?;
+	through_a_lead(&office).await?;
+	let item = work_for(&office, &research).await?;
+	let asks = hold(&office, 1, &item).await?;
+	let next = async || question(&office, &asks, &item, &bob).await;
+	let now = async |ask: &Ask| Outcome::Ok(way(office.person.get_ask(id, &ask.id).await?));
+	let moved = |why| (bob.clone(), Some(bob.clone()), Some(lead.clone()), Some(why));
+	let bobs = client(&guild.url, "dev-person-bob");
+	let waits_for_bob = async || Outcome::Ok(bobs.list_inbox(&InboxQuery::default()).await?.items.len());
+
+	// The lead passes it on in its own words. Until then, the person has nothing to do.
+	let ask = next().await?;
+	assert_eq!(way(ask.clone()), (lead.clone(), Some(bob.clone()), None, None));
+	assert_eq!(waits_for_bob().await?, 0);
+	let note = "The colour is a matter of taste. I would take blue";
+	let pass = PassAsk { reason: PassReason::NeedsPerson, note: Some(note.into()), usage: None };
+	let passed = office.worker(0).pass_ask(id, &ask.id, ask.revision, &pass, &random()).await?;
+	assert_eq!((passed.pass_note.as_deref(), passed.escalates_at), (Some(note), None));
+	assert_eq!(way(passed), moved(PassReason::NeedsPerson));
+	assert_eq!(waits_for_bob().await?, 1);
+	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into() }, usage: None };
+	assert_eq!(bobs.answer_ask(id, &ask.id, &answer, &random()).await?.answered_by, Some(bob.clone()));
+
+	// Nor does it wait for a lead that says nothing or cannot answer any more.
+	let ask = next().await?;
+	let past = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
+	let key = format!("{id}/{}", ask.id);
+	guild.edit_due(("asks", "i.late"), &key, past, |doc| doc["ask"]["escalates_at"] = past.to_string().into()).await?;
+	until("the question to move", 30, async || {
+		Ok((now(&ask).await? == moved(PassReason::NoAnswerInTime)).then_some(()))
+	})
+	.await?;
+	let ask = next().await?;
+	set_state(&office, 0, AgentState::Paused).await?;
+	assert_eq!(now(&ask).await?, moved(PassReason::AgentStopped));
+	set_state(&office, 0, AgentState::Active).await?;
+	// An answer that the lead had begun before still counts.
+	let begun = next().await?;
+	set_state(&office, 0, AgentState::Paused).await?;
+	let late = office.worker(0).answer_ask_at(id, &begun.id, begun.revision, &answer, &random()).await?;
+	assert_eq!(way(late), (lead.clone(), Some(bob.clone()), None, None));
+	set_state(&office, 0, AgentState::Active).await?;
+
+	// Whoever left is asked nothing. The contact decides then, as for every other question.
+	let (with_lead, with_bob) = (next().await?, ask);
+	office.person.remove_member(id, "bob").await?;
+	let to_contact = |from: &Party| (alice.clone(), Some(bob.clone()), Some(from.clone()), Some(PassReason::Gone));
+	assert_eq!(now(&with_bob).await?, to_contact(&bob));
+	assert_eq!(now(&with_lead).await?, (lead.clone(), Some(bob.clone()), None, None));
+	set_state(&office, 0, AgentState::Archived).await?;
+	assert_eq!(now(&with_lead).await?, to_contact(&lead));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_leads_or_works_for_that_person_asks_them_at_once() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 4, Limits { max_runs_per_period: Some(99), ..Default::default() }).await?;
+	let (id, alice) = (&office.workspace.id, contact(&office));
+	let bob = office.other_contact().await?;
+	let [leader, coordinator] = [2, 3].map(|n| agent(&office, n));
+	let research = led_by(&office, &leader, Routing::Open).await?;
+	coordinated_by(&office, 3).await?;
+	through_a_lead(&office).await?;
+	let at_once = |to: &Party| (to.clone(), None, None, None);
+	let first = |lead: &Party, person: &Party| (lead.clone(), Some(person.clone()), None, None);
+
+	// Alice gave this to the agent itself. Nobody stands between them, but Bob is somebody else.
+	let own = office.assign(0).await?;
+	let asks = hold(&office, 0, &own).await?;
+	assert_eq!(way(question(&office, &asks, &own, &alice).await?), at_once(&alice));
+	let with_coordinator = question(&office, &asks, &own, &bob).await?;
+	assert_eq!(way(with_coordinator.clone()), first(&coordinator, &bob));
+	// It leads the part that it keeps for itself, and whoever asks is no lead for that.
+	let part = CreateWorkItem { parent_id: Some(own.id.clone()), ..office.task(0) };
+	let part = asks.create_work_item(id, &part, &random()).await?;
+	let at_part = hold(&office, 0, &part).await?;
+	assert_eq!(way(question(&office, &at_part, &part, &alice).await?), first(&coordinator, &alice));
+	// This one she gave to the department.
+	let shared = work_for(&office, &research).await?;
+	let asks = hold(&office, 1, &shared).await?;
+	let with_leader = question(&office, &asks, &shared, &alice).await?;
+	assert_eq!(way(with_leader.clone()), first(&leader, &alice));
+
+	// A leader and the coordinator are the ones who ask people, also about work that others lead.
+	for n in [2, 3] {
+		let item = create(&office, |task| {
+			task.department_id = Some(research.id.clone());
+			task.assignee = Some(Assignee::Agent(office.agents[n].id.clone()));
+		})
+		.await?;
+		let leads = hold(&office, n, &item).await?;
+		assert_eq!(way(question(&office, &leads, &item, &bob).await?), at_once(&bob));
+	}
+
+	// Whoever has a question keeps it when somebody else leads. A department that is archived has no lead.
+	coordinated_by(&office, 0).await?;
+	let another = UpdateDepartment { leader: Some(leads(&agent(&office, 3))), ..Default::default() };
+	change(&office, &research, another).await?;
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	for (n, ask, lead) in [(3, &with_coordinator, &coordinator), (2, &with_leader, &leader)] {
+		let answered = office.worker(n).answer_ask(id, &ask.id, &answer, &random()).await?;
+		assert_eq!(answered.answered_by.as_ref(), Some(lead));
+	}
+	assert_eq!(way(question(&office, &asks, &shared, &alice).await?), first(&agent(&office, 3), &alice));
+	change(&office, &research, UpdateDepartment { state: Some(Lifecycle::Archived), ..Default::default() }).await?;
+	assert_eq!(way(question(&office, &asks, &shared, &alice).await?), first(&agent(&office, 0), &alice));
+
+	// If no agent can start in this period, the question is not refused. The person has it.
+	let few = UpdateLimits { max_runs_per_period: Some(Some(1)), ..Default::default() };
+	let limits = Some(UpdateWorkspaceLimits { ceilings: few, ..Default::default() });
+	set(&office, UpdateWorkspace { limits, ..Default::default() }).await?;
+	assert_eq!(way(question(&office, &asks, &shared, &alice).await?), at_once(&alice));
+	assert_eq!(code(question(&office, &asks, &shared, &leader).await), Some(ErrorCode::LimitReached));
+
+	// As before the setting.
+	let limits = Some(UpdateWorkspaceLimits {
+		ceilings: UpdateLimits { max_runs_per_period: Some(None), ..Default::default() },
+		..Default::default()
+	});
+	let questions_to_people = Some(QuestionsToPeople::Direct);
+	set(&office, UpdateWorkspace { limits, questions_to_people, ..Default::default() }).await?;
+	assert_eq!(way(question(&office, &asks, &shared, &bob).await?), at_once(&bob));
+	guild.clean().await
+}
+
+/// The worker did not choose the lead, so its own person need not be one whom the lead works for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lead_hears_questions_about_its_work_from_the_agents_of_others() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, Limits::default()).await?;
+	let (id, alice, lead) = (&office.workspace.id, contact(&office), agent(&office, 0));
+	office.person.put_member(id, "bob", &PutMember::new("someone", Role::Member)).await?;
+	let his = CreateRuntime {
+		name: "Bob's".into(),
+		principal: Some("svc".into()),
+		visibility: None,
+		delivery: Delivery::Stream,
+		external_id: None,
+	};
+	let his = client(&guild.url, "dev-person-bob").create_runtime(&his, &random()).await?.runtime.id;
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
+	office.person.put_connection(id, &his, &scopes).await?;
+	let wanted = PutAgent {
+		name: "Bob's".into(),
+		owner: NewAgentOwner::Person("bob".into()),
+		access: Some(AgentAccess::Workspace),
+		..unchanged(&office.agents[0])
+	};
+	let bobs = office.runtime.put_agent(id, &his, "bobs", &wanted).await?.id;
+	coordinated_by(&office, 0).await?;
+	through_a_lead(&office).await?;
+	let item = create(&office, |task| task.assignee = None).await?;
+	name(&office, &office.worker(0), &asked(&office, &item).await?, Party::Agent(bobs.clone())).await?;
+	let worker = office.runtime.as_agent(&bobs);
+	let briefing = worker.claim_work_item(id, &item.id, &claim(None), &random()).await?;
+	let asks = worker.during(&Held::from(&briefing));
+	assert_eq!(code(question(&office, &asks, &item, &lead).await), Some(ErrorCode::Forbidden));
+	let ask = question(&office, &asks, &item, &alice).await?;
+	assert_eq!(way(ask.clone()), (lead.clone(), Some(alice.clone()), None, None));
+	// The rule is the same when its `access` changes meanwhile.
+	for access in [AgentAccess::Workspace, AgentAccess::Owner] {
+		let wanted = PutAgent { access: Some(access), ..unchanged(&office.agents[0]) };
+		office.runtime.put_agent(id, &office.runtime_id, &office.agents[0].external_id, &wanted).await?;
+		assert_eq!(office.person.get_ask(id, &ask.id).await?.to, lead);
+	}
 	guild.clean().await
 }

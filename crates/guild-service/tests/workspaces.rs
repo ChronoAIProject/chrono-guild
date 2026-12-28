@@ -260,6 +260,7 @@ async fn at_once<T: Send + 'static>(
 fn owned_by(owner: Owner) -> CreateWorkspace {
 	CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner,
 		name: "Test".into(),
 		key_prefix: format!("T{}", &random().to_uppercase()[..8]),

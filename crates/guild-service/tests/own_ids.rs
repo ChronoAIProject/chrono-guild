@@ -26,6 +26,7 @@ fn place(owner: &str, prefix: &str, external_id: &str) -> CreateWorkspace {
 		spend_unit: None,
 		limits: Default::default(),
 		organization_access: None,
+		questions_to_people: None,
 		external_id: Some(external_id.into()),
 		extensions: Extensions::default(),
 	}

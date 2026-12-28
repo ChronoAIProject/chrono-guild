@@ -22,6 +22,7 @@ fn role(role: Role) -> PutMember {
 fn home(owner: Owner, prefix: &str) -> CreateWorkspace {
 	CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner,
 		name: "Home".into(),
 		key_prefix: prefix.into(),

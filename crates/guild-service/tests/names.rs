@@ -20,6 +20,7 @@ fn code<T: std::fmt::Debug>(outcome: Result<T, guild_client::Error>) -> Option<E
 fn wanted(owner: Owner) -> CreateWorkspace {
 	CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner,
 		name: "North".into(),
 		key_prefix: format!("T{}", &random().to_uppercase()[..8]),

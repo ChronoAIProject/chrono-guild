@@ -181,6 +181,7 @@ impl Voice {
 
 	/// `before` has what was asked and answered on the work item until now.
 	pub fn ask(&self, ask: &Ask, item: Option<&WorkItem>, before: Value) -> String {
+		let led = ask.meant_for.is_some();
 		let what = match &ask.body {
 			AskBody::Review { .. } => {
 				"Review the result of this work item. Check it against the acceptance criteria. Then call `review`."
@@ -189,7 +190,18 @@ impl Voice {
 			_ if item.is_none() => {
 				"You are the coordinator of this workspace. Answer this question about the workspace. Find out how things are with `overview`, `list_work` and `look`. Then call `answer`."
 			}
+			_ if led => {
+				"The agent that does this work item asks a person this question. You lead its work, so you hear it first. \
+				Answer if the work item or your own instructions say what is right, and then call `answer`. Do not guess \
+				what the person wants."
+			}
 			_ => "Answer this question. Then call `answer`.",
+		};
+		let otherwise = if led {
+			" If you cannot, call `pass_on` instead. Then the person decides, so say in `note` what you know about it and \
+			what you would do."
+		} else {
+			" If you cannot, call `pass_on` instead."
 		};
 		let from = match &ask.from {
 			Actor::System | Actor::Unknown => Value::Null,
@@ -202,10 +214,10 @@ impl Voice {
 			`by_you` is true, the answer was yours. If you say something else now, say why."
 		};
 		let mut told = before;
-		told["ask"] = json!({ "from": from, "body": ask.body });
+		told["ask"] = json!({ "from": from, "meant_for": ask.meant_for, "body": ask.body });
 		told["work_item"] = json!(item);
 		tidy(&mut told);
-		format!("{what} If you cannot, call `pass_on` instead.{known}\n\n{}", self.others(&told))
+		format!("{what}{otherwise}{known}\n\n{}", self.others(&told))
 	}
 }
 

@@ -470,6 +470,7 @@ async fn the_owner_finds_out_where_a_runtime_is_still_connected() -> Outcome {
 		spend_unit: None,
 		limits: Default::default(),
 		organization_access: None,
+		questions_to_people: None,
 		external_id: None,
 		extensions: Default::default(),
 	};

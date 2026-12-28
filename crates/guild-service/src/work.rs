@@ -153,7 +153,7 @@ impl Cx<'_> {
 		if doc.concerns(own) || self.agents_that_speak(doc).await?.iter().any(|id| own.contains(id)) {
 			return Ok(true);
 		}
-		Ok(self.parent_holder(&doc.item).await?.is_some_and(|id| own.contains(&id)))
+		Ok(self.parent_holder(&doc.item).await?.is_some_and(|above| own.contains(party_id(&above))))
 	}
 
 	/// Those of these work items that the caller may see, by the same rule. It reads them together, so many cost few
@@ -221,10 +221,10 @@ impl Cx<'_> {
 		Ok(item)
 	}
 
-	pub async fn parent_holder(&mut self, item: &WorkItem) -> Result<Option<String>, Fault> {
+	pub async fn parent_holder(&mut self, item: &WorkItem) -> Result<Option<Party>, Fault> {
 		let Some(parent) = &item.parent_id else { return Ok(None) };
-		let Some(run) = self.item(parent).await?.item.run_id.clone() else { return Ok(None) };
-		Ok(Some(party_id(&self.run(&run).await?.run.holder).to_owned()))
+		let parent = self.item(parent).await?.item;
+		self.holder(&parent).await
 	}
 
 	pub fn state_of(item: &WorkItem) -> WorkState {
@@ -258,7 +258,7 @@ impl Cx<'_> {
 	) -> Result<Sequence, Fault> {
 		let mut visible: BTreeSet<String> = doc.parties().into_iter().map(str::to_owned).collect();
 		visible.extend(self.agents_that_speak(doc).await?);
-		visible.extend(self.parent_holder(&doc.item).await?);
+		visible.extend(self.parent_holder(&doc.item).await?.map(|above| party_id(&above).to_owned()));
 		visible.extend(also);
 		self.emit_with(doc.item.id.as_str(), visible, doc.place.clone(), body).await
 	}

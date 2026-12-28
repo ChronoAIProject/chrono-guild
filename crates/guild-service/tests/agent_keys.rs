@@ -29,6 +29,7 @@ fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
 fn new_workspace() -> CreateWorkspace {
 	CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner: Owner::Person("alice".into()),
 		name: "Test".into(),
 		key_prefix: format!("T{}", &random().to_uppercase()[..8]),

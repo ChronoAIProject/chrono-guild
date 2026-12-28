@@ -68,6 +68,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 	let limits = WorkspaceLimits::default();
 	let wanted = CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner: Owner::Person("alice".into()),
 		name: text("workspace"),
 		key_prefix: "ZZ".into(),
@@ -394,6 +395,7 @@ async fn support_can_open_one_document_and_leaves_a_record() -> Outcome {
 	let alice = client(&guild.url, &nyxid.person("alice"));
 	let wanted = CreateWorkspace {
 		organization_access: None,
+		questions_to_people: None,
 		owner: Owner::Person("alice".into()),
 		name: text("workspace"),
 		key_prefix: "ZZ".into(),
