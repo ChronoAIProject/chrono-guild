@@ -233,7 +233,8 @@ pub async fn drive(
 			line = output.next_line() => {
 				let Ok(line) = line else { return };
 				let Some(line) = line else {
-					if whole {
+					// In the middle of a turn, Codex can have counted a request that it did not say any more.
+					if whole && server.turn.is_none() && !server.starting {
 						let _ = say.send(Said::All).await;
 					}
 					return;
@@ -399,12 +400,12 @@ impl Server {
 					output_tokens: count(what, "outputTokens"),
 					spend_micros: 0,
 				};
-				// It is the sum over the session. Codex can also say it when it goes on with one, before any turn. If it
-				// does not, and the new turn uses nothing, it says the old sum in that turn.
+				// It is the sum over the session. What is above the sum that the runner knows belongs to this run, also
+				// if the runner died before it read that. If it knows none, Codex says the old sum before any turn.
 				let (total, last) = (used("total"), used("last"));
 				let of_an_earlier_turn = params["turnId"].as_str() != self.turn.as_deref();
-				let is_old = of_an_earlier_turn || self.begin.session_used == Some(total);
-				let first = if is_old { total } else { less(total, last) };
+				let old = if of_an_earlier_turn { total } else { less(total, last) };
+				let first = self.begin.session_used.unwrap_or(old);
 				said.push(Said::SessionUsed(total));
 				said.push(Said::Used(less(total, *self.before.get_or_insert(first))));
 			}

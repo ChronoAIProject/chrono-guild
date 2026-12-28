@@ -761,11 +761,11 @@ impl Runner {
 		});
 	}
 
-	/// Folders of work that ended while this program was not there.
+	/// Folders and sums of work that ended while this program was not there.
 	async fn tidy(self: &Arc<Self>) {
 		let items = self.machine.folder.works().unwrap_or_default();
 		for item in items {
-			for agent in self.agents_with_folder(&item) {
+			for agent in self.agents_with_traces(&item) {
 				let Some(workspace) = &self.workspace(&agent) else { continue };
 				let (agent, item) = (&agent, &item);
 				let read = |c: Client| async move { c.as_agent(agent).get_work_item(workspace, item.as_str()).await };
@@ -778,12 +778,14 @@ impl Runner {
 		}
 	}
 
-	fn agents_with_folder(&self, item: &WorkItemId) -> Vec<AgentId> {
+	fn agents_with_traces(&self, item: &WorkItemId) -> Vec<AgentId> {
 		let agents = lock(&self.agents);
-		let has = |place: usize| {
-			self.machine.folder.work(item, self.machine.settings.agents[place].repository.as_deref()).exists()
+		let folder = &self.machine.folder;
+		let has = |id: &AgentId, place: usize| {
+			folder.work(item, self.machine.settings.agents[place].repository.as_deref()).exists()
+				|| folder.has_sum(item, id)
 		};
-		agents.iter().filter(|(_, place)| has(**place)).map(|(id, _)| id.clone()).collect()
+		agents.iter().filter(|(id, place)| has(id, **place)).map(|(id, _)| id.clone()).collect()
 	}
 
 	async fn close(&self, item: &WorkItemId, key: &str) {

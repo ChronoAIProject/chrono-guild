@@ -336,6 +336,15 @@ impl Setup {
 		self.folder.join(format!("state/sums/{item}.{}.json", self.office.agents[1].id))
 	}
 
+	/// Codex counts one more request of 100 tokens in the session of this run, which had one, and the runner does not read it.
+	fn counts_unread(&self, run: &Value) -> Outcome {
+		assert_eq!((&run["used"]["input_tokens"], &run["session_used"]["input_tokens"]), (&json!(100), &json!(100)));
+		let codex = self.folder.join(format!("state/codex/{}", self.office.agents[1].id));
+		let counter = codex.join(format!("used-{}", run["session"].as_str().unwrap()));
+		assert_eq!(fs::read_to_string(&counter)?, "1");
+		Ok(fs::write(&counter, "2")?)
+	}
+
 	/// The log of the last run.
 	async fn said(&self, item: &WorkItemId) -> Outcome<Vec<String>> {
 		let Some(run) = self.runs(item).await?.pop() else { return Ok(vec![]) };
@@ -2296,16 +2305,19 @@ async fn a_session_from_an_older_runner_counts_nothing_twice() -> Outcome {
 			assert_eq!(sum.unwrap()["input_tokens"], 100);
 			fs::write(setup.kept_in()?, run.to_string())?;
 		} else {
+			let run = setup.kept()?;
+			assert_eq!(run["session_used"]["input_tokens"], 100);
 			setup.stop().await?;
-			let mut sum: Value = serde_json::from_slice(&fs::read(&file)?)?;
-			assert_eq!(sum["used"]["input_tokens"], 100);
-			fs::remove_file(&file)?;
+			assert!(!file.exists(), "there is a sum of a turn that was cut off");
 			if what == "sum of a run before" {
 				// The last run was that of an older runner. It used something, and Guild and the disk have the sum from before.
-				sum["run"] = "run_01k6z0000000000000000000aa".into();
+				let sum = json!({
+					"session": run["session"], "used": run["session_used"], "run": "run_01k6z0000000000000000000aa",
+					"run_used": run["used"],
+				});
 				fs::write(&file, sum.to_string())?;
 				let codex = setup.folder.join(format!("state/codex/{}", setup.office.agents[1].id));
-				let counter = codex.join(format!("used-{}", sum["session"].as_str().unwrap()));
+				let counter = codex.join(format!("used-{}", run["session"].as_str().unwrap()));
 				assert_eq!(fs::read_to_string(&counter)?, "1");
 				fs::write(&counter, "2")?;
 			}
@@ -2320,13 +2332,16 @@ async fn a_session_from_an_older_runner_counts_nothing_twice() -> Outcome {
 		setup.run()?;
 		setup.reach(&item.id, Status::Completed, 40).await?;
 		assert_eq!(setup.used(&item.id).await?, used, "{what}");
+		// The folder goes after the end of the run, and the sum after the folder.
+		until("the folder is gone", 20, async || Ok((!setup.file(&item.id, "").exists()).then_some(()))).await?;
 		until("the sum goes with the work", 20, async || Ok((!file.exists()).then_some(()))).await?;
 		fs::remove_file(&go)?;
 	}
 	setup.clean().await
 }
 
-/// The disk takes the run and its result, and not the sum. So the next run asks Codex for it.
+/// The disk takes the run and its result, and not the sum. So the next run asks Codex for it. What is left of the file
+/// does not keep the runner from its next start.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sum_that_could_not_be_stored_does_not_count() -> Outcome {
 	let mut setup = Setup::new().await?;
@@ -2334,7 +2349,10 @@ async fn a_sum_that_could_not_be_stored_does_not_count() -> Outcome {
 	let [no_sum, unknown, go] = ["no_sum_at_first", "unknown_sum", "go"].map(|name| setup.folder.join(name));
 	fs::write(&no_sum, "")?;
 	let goal = json!({
-		"first": [["use"], ["say", "Begun"], ["wait_for_file", go], ["use"], ["die"]],
+		"first": [
+			["use"], ["say", "Begun"], ["wait_for_file", go], ["use"],
+			["tool", "fail", { "reason": "It was down", "another_try_may_help": true }],
+		],
 		"again": [["use_nothing"], ["last", "Better"]],
 	});
 	let item = setup.give(1, goal).await?;
@@ -2345,8 +2363,48 @@ async fn a_sum_that_could_not_be_stored_does_not_count() -> Outcome {
 	fs::write(&unknown, "")?;
 	fs::write(&go, "")?;
 	setup.reach(&item.id, Status::Completed, 60).await?;
-	assert_eq!(setup.used(&item.id).await?, [200, 100]);
+	assert_eq!(setup.used(&item.id).await?, [300, 100]);
 	assert!(setup.log()?.contains("what the session used could not be stored"));
+	setup.stop().await?;
+	assert!(new.exists());
+	setup.run()?;
+	let next = setup.give(1, json!([["last", "Quick"]])).await?;
+	setup.reach(&next.id, Status::Completed, 40).await?;
+	setup.clean().await
+}
+
+/// The runner died after it removed the folder, or an older one removed it and knew of no sum.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sum_without_a_folder_goes_at_the_next_start() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let item = setup.give(1, json!([["last", "Quick"]])).await?;
+	setup.reach(&item.id, Status::Completed, 40).await?;
+	until("the folder is gone", 20, async || Ok((!setup.file(&item.id, "").exists()).then_some(()))).await?;
+	setup.stop().await?;
+	let sum = setup.sum_of(&item.id);
+	fs::write(&sum, "{}")?;
+	setup.run()?;
+	until("the sum is gone", 20, async || Ok((!sum.exists()).then_some(()))).await?;
+	setup.clean().await
+}
+
+/// Codex counted a request, and the runner died before it read that. The same run goes on, and reports it too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_goes_on_after_a_crash_reports_what_nobody_read() -> Outcome {
+	let mut setup = Setup::new().await?;
+	fs::write(setup.folder.join("no_sum_at_first"), "")?;
+	let goal = json!({
+		"first": [["use"], ["say", "Begun"], ["sleep", 600]],
+		"again": [["use"], ["last", "Better"]],
+	});
+	let item = setup.give(1, goal).await?;
+	setup.begins(&item.id).await?;
+	setup.runner.take().unwrap().kill().await?;
+	setup.counts_unread(&setup.kept()?)?;
+	setup.run()?;
+	setup.reach(&item.id, Status::Completed, 40).await?;
+	// One request from before the crash, the one that nobody read, one after it and the end of the turn.
+	assert_eq!(setup.used(&item.id).await?, [400]);
 	setup.clean().await
 }
 
@@ -2436,8 +2494,6 @@ async fn a_run_after_two_crashes_counts_nothing_twice() -> Outcome {
 	let over = async || Ok((setup.runs(&item.id).await?[0].state != RunState::Active).then_some(()));
 	until("the lease is over", 60, over).await?;
 	fs::remove_file(&hold)?;
-	// Nobody read the end of either program, so Codex has to say the sum.
-	fs::write(setup.folder.join("unknown_sum"), "")?;
 	setup.run()?;
 	setup.reach(&item.id, Status::Completed, 60).await?;
 	assert_eq!(setup.used(&item.id).await?, [200, 100]);
@@ -2445,48 +2501,48 @@ async fn a_run_after_two_crashes_counts_nothing_twice() -> Outcome {
 }
 
 /// Codex counted a request, and the runner died before it read that. Guild and the disk agree on the sum from before.
-/// The next run in the session leaves that request to the run that made it, also if a process in between heard nothing.
+/// The next run in the session leaves that request to the run that made it, also if a process in between heard nothing,
+/// or if the runner did not die and ended Codex in the middle of the turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_nobody_read_does_not_count_for_the_next_run() -> Outcome {
 	let mut setup = Setup::new().await?;
-	let names = ["no_sum_at_first", "unknown_sum", "hold_programs", "program_is_held"];
-	let [no_sum, unknown, hold, held] = names.map(|name| setup.folder.join(name));
+	let [no_sum, hold, held] =
+		["no_sum_at_first", "hold_programs", "program_is_held"].map(|name| setup.folder.join(name));
 	fs::write(&no_sum, "")?;
 	let goal = json!({
 		"first": [["use"], ["say", "Begun"], ["sleep", 600]],
 		"again": [["use_nothing"], ["last", "Better"]],
 	});
 	let mut used = vec![];
-	for silent_process in [false, true] {
+	for end in ["a stop", "a crash", "a crash and a process that hears nothing"] {
 		let item = setup.give(1, goal.clone()).await?;
 		setup.begins(&item.id).await?;
 		let told = async || Ok((setup.used(&item.id).await? == [100]).then_some(()));
 		until("a heartbeat says what was used", 40, told).await?;
-		setup.runner.take().unwrap().kill().await?;
 		let run = setup.kept()?;
-		assert_eq!((&run["used"]["input_tokens"], &run["session_used"]["input_tokens"]), (&json!(100), &json!(100)));
-		let codex = setup.folder.join(format!("state/codex/{}", setup.office.agents[1].id));
-		let counter = codex.join(format!("used-{}", run["session"].as_str().unwrap()));
-		assert_eq!(fs::read_to_string(&counter)?, "1");
-		fs::write(&counter, "2")?;
-		if silent_process {
+		if end == "a stop" {
+			setup.stop().await?;
+		} else {
+			setup.runner.take().unwrap().kill().await?;
+		}
+		setup.counts_unread(&run)?;
+		if end == "a crash and a process that hears nothing" {
 			// It goes on with the same run, and its program ends before it says a sum.
 			fs::write(&hold, "")?;
 			setup.run()?;
 			until("the next program has started", 40, async || Ok(held.exists().then_some(()))).await?;
 			setup.stop().await?;
 			fs::remove_file(&hold)?;
-		} else {
+		} else if end == "a crash" {
 			let over = async || Ok((setup.runs(&item.id).await?[0].state != RunState::Active).then_some(()));
 			until("the lease is over", 60, over).await?;
 		}
-		fs::write(&unknown, "")?;
 		setup.run()?;
 		setup.reach(&item.id, Status::Completed, 60).await?;
 		used.push(setup.used(&item.id).await?);
-		fs::remove_file(&unknown)?;
+		until("the run is gone from the disk", 20, async || Ok(setup.kept_in().is_err().then_some(()))).await?;
 	}
-	assert_eq!(used, [[100, 100], [100, 100]]);
+	assert_eq!(used, [[100, 100], [100, 100], [100, 100]]);
 	setup.clean().await
 }
 
@@ -2495,17 +2551,18 @@ async fn a_request_that_nobody_read_does_not_count_for_the_next_run() -> Outcome
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sum_is_there_only_once_nobody_can_go_on_with_the_run() -> Outcome {
 	let mut setup = Setup::new().await?;
-	let [no_sum, go, said] = ["no_sum_at_first", "go", "said"].map(|name| setup.folder.join(name));
+	let [no_sum, go, ended] = ["no_sum_at_first", "go", "ended"].map(|name| setup.folder.join(name));
 	fs::write(&no_sum, "")?;
+	let gives_up = json!(["tool", "fail", { "reason": "It was down", "another_try_may_help": true }]);
 	let goal = json!({
-		"first": [["use"], ["say", "Begun"], ["wait_for_file", go], ["say", "More"], ["write", said, "x"], ["sleep", 600]],
+		"first": [["use"], ["mark_end", ended], ["say", "Begun"], ["wait_for_file", go], ["say", "More"], gives_up],
 		"again": [["use_nothing"], ["last", "Better"]],
 	});
 	let item = setup.give(1, goal).await?;
 	setup.begins(&item.id).await?;
 	setup.line.hold(Stall::Everything);
 	fs::write(&go, "")?;
-	until("the agent said more", 20, async || Ok(said.exists().then_some(()))).await?;
+	until("the agent has finished", 20, async || Ok(ended.exists().then_some(()))).await?;
 	let mut runner = setup.runner.take().unwrap();
 	signal(&runner, "TERM").await?;
 	setup.keeps_a_result().await?;
@@ -2515,10 +2572,10 @@ async fn a_sum_is_there_only_once_nobody_can_go_on_with_the_run() -> Outcome {
 	assert!(tokio::time::timeout(Duration::from_secs(60), runner.wait()).await??.success());
 	assert!(!sum_first, "the sum was there before the run was gone");
 	let kept: Value = serde_json::from_slice(&fs::read(&sum)?)?;
-	assert_eq!((&kept["run"], &kept["used"]["input_tokens"]), (&run["held"]["run_id"], &json!(100)));
+	assert_eq!((&kept["run"], &kept["used"]["input_tokens"]), (&run["held"]["run_id"], &json!(200)));
 	setup.run()?;
 	setup.reach(&item.id, Status::Completed, 60).await?;
-	assert_eq!(setup.used(&item.id).await?, [100, 100]);
+	assert_eq!(setup.used(&item.id).await?, [200, 100]);
 	setup.clean().await
 }
 
