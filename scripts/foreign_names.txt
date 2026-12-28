@@ -15,6 +15,7 @@ conversation_output_gap
 data_keys
 developer_app_ids
 github_issue
+give_work
 guild_identity_events_ignored_total
 identity_include_principal
 in_progress

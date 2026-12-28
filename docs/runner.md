@@ -344,6 +344,12 @@ An agent also gets questions, reviews and choices of a worker that others put to
 
 A newer Guild can bring a kind of ask that your runner does not know. The runner then starts no program for it and passes it on at once.
 
+### Let one part wait for another
+
+An agent that gives parts of its work away can put them in an order. It gives its `give_work` tool the ids of other work items in `blocked_by`. The new part starts when [all of them are completed](../spec/coordination.md#split-work), and whoever does it gets their results with the work. So the agent need not wait itself or copy a result into the next part.
+
+If one of them ends in another way, the part behind it waits [until somebody decides](../spec/coordination.md#decisions) how it goes on.
+
 ### Get values that a program can read
 
 An agent ends its work with a summary, which is text for people. If a product must read something out of the result, give the work item [`expected_values`](products-for-people.md#read-values-from-a-result). The agent sees that list and gives the values to its `finish` tool. If a required one is missing or has the wrong type, the agent hears which one, and its run goes on.

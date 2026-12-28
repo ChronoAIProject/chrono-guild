@@ -344,7 +344,7 @@ fn offered(task: &Task) -> Vec<Value> {
 				"Create a part of this work for somebody else. You hear when it ends. Use `wait` for `children` before you finish.",
 				json!({
 					"title": text("A short name, in one line"),
-					"goal": text("What must be true at the end. The reader knows only this text and your work item's title"),
+					"goal": text("What must be true at the end. The reader knows only this text, your work item's title and the results of what is in `blocked_by`"),
 					"acceptance_criteria": { "type": "array", "items": { "type": "string" } },
 					"expected_values": {
 						"type": "array",
@@ -361,6 +361,11 @@ fn offered(task: &Task) -> Vec<Value> {
 							"required": ["name", "type"],
 							"additionalProperties": false,
 						},
+					},
+					"blocked_by": {
+						"type": "array",
+						"items": { "type": "string" },
+						"description": "The ids of work items that must be completed before this one starts, such as other parts of this work. Whoever does it then gets their results, so do not repeat them in the goal",
 					},
 					"to": text(who),
 				}),
@@ -451,6 +456,8 @@ struct Fields {
 	acceptance_criteria: Vec<String>,
 	#[serde(default)]
 	expected_values: Vec<ExpectedValue>,
+	#[serde(default)]
+	blocked_by: Vec<WorkItemId>,
 	name: Option<String>,
 	uri: Option<String>,
 	#[serde(default)]
@@ -650,6 +657,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 				given(f.goal, "goal")?,
 				clean(f.acceptance_criteria),
 				clean_values(f.expected_values),
+				f.blocked_by,
 				assignee(f.to)?,
 			);
 			let made = guild
@@ -795,6 +803,7 @@ fn part(
 	goal: String,
 	acceptance_criteria: Vec<String>,
 	expected_values: Vec<ExpectedValue>,
+	blocked_by: Vec<WorkItemId>,
 	to: Assignee,
 ) -> CreateWorkItem {
 	CreateWorkItem {
@@ -807,7 +816,7 @@ fn part(
 		department_id: None,
 		project_id: None,
 		parent_id: Some(parent.clone()),
-		blocked_by: vec![],
+		blocked_by,
 		participants: vec![],
 		assignee: Some(to),
 		originator_subject: None,

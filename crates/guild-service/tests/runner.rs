@@ -1206,6 +1206,46 @@ async fn agents_reach_each_other_while_they_work() -> Outcome {
 	setup.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_waits_for_another_one_and_gets_its_result() -> Outcome {
+	let setup = Setup::new().await?;
+	let (id, person) = (&setup.office.workspace.id, &setup.office.person);
+	let second = setup.office.agents[1].id.to_string();
+	let check = json!([
+		["wait_for_file", setup.folder.join("go")],
+		["tool", "finish", { "summary": "Two sources agree", "values": { "sources": ["a", "b"] } }],
+	]);
+	let write = json!([["write", "told.json", "$told"], ["tool", "finish", { "summary": "Written" }]]);
+	let part = |title: &str, goal: &Value, first: &str| json!(["tool", "give_work", { "title": title, "goal": goal.to_string(), "to": second, "blocked_by": [first] }]);
+	let goal = json!({
+		"first": [
+			part("Write", &write, "wrk_unknown"),
+			["write", "refused.txt", "$give_work"],
+			["tool", "give_work", { "title": "Check", "goal": check.to_string(), "to": second }],
+			part("Write", &write, "$give_work.work_item"),
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [["tool", "finish", { "summary": "Both are done" }]],
+	});
+	let item = setup.give(0, goal).await?;
+	setup.reach(&item.id, Status::Waiting, 60).await?;
+	let query = WorkItemQuery { parent_id: Some(item.id.clone()), ..Default::default() };
+	let parts = person.list_work_items(id, &query).await?.items;
+	let find = |title: &str| parts.iter().find(|part| part.title == title).unwrap();
+	let (check, write) = (find("Check"), find("Write"));
+	assert_eq!((parts.len(), &write.blocked_by, &write.holds), (2, &vec![check.id.clone()], &vec![Hold::Blocked]));
+	fs::write(setup.folder.join("go"), "")?;
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
+	assert!(setup.committed(&done, "refused.txt").starts_with("refused: "));
+	let write = setup.read(&write.id).await?;
+	let told: Value = serde_json::from_str(&setup.committed(&write, "told.json"))?;
+	let of_the_check =
+		told["related"].as_array().unwrap().iter().find(|one| one["work_item_id"] == json!(check.id)).unwrap();
+	assert_eq!(of_the_check["result"]["summary"], "Two sources agree", "{told}");
+	assert_eq!(of_the_check["result"]["output"]["values"]["sources"], json!(["a", "b"]));
+	setup.clean().await
+}
+
 /// The one that gave the work away has no run now, so the message to it still waits beside the one for the worker.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_hears_only_the_messages_that_are_for_it() -> Outcome {
