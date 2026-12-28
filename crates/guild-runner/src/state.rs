@@ -41,6 +41,9 @@ pub struct Run {
 /// A program that the last runner was about to start holds its lock too, until it runs.
 const LAST_RUNNER: Duration = Duration::from_secs(3);
 
+/// The sign-in has a folder of its own, because a sandbox on Linux hides a file only until another one takes its place.
+pub const SIGN_IN: &str = "sign-in";
+
 #[derive(Clone, Debug)]
 pub struct Folder(PathBuf);
 
@@ -90,6 +93,11 @@ impl Folder {
 	/// What Codex keeps for one agent.
 	pub fn codex(&self, agent: &AgentId) -> PathBuf {
 		self.0.join("codex").join(agent.as_str())
+	}
+
+	/// Where the sign-in of the person is.
+	pub fn sign_in(&self) -> PathBuf {
+		self.0.join(SIGN_IN)
 	}
 
 	/// What one program is started with.

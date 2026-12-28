@@ -41,6 +41,7 @@ def use(requests):
 
 def read_codex():
 	global session, turn
+	experiments = False
 	for line in sys.stdin:
 		message = json.loads(line)
 		if "id" not in message:
@@ -48,7 +49,13 @@ def read_codex():
 		method, params, error = message["method"], message.get("params"), None
 		silent = False
 		result = {}
-		if method == "skills/list":
+		if method == "initialize":
+			experiments = params.get("capabilities", {}).get("experimentalApi", False)
+			result = {"userAgent": "guild-runner/%s (a stand-in)" % ("0.133.2" if os.path.exists("../../../older_codex") else "0.134.0")}
+		elif method == "config/read":
+			kept = "../../../codex_settings"
+			result = {"config": json.load(open(kept)) if os.path.exists(kept) else {}}
+		elif method == "skills/list":
 			known = [{"path": "/%s/SKILL.md" % scope, "scope": scope} for scope in ("user", "repo", "system", "admin")]
 			for root in roots:
 				# Codex also looks into deeper folders.
@@ -73,14 +80,13 @@ def read_codex():
 				open("../../../resumed", "a").write("without its history\n" if short else "with its history\n")
 			# Codex does not say then what a session has used that an older version began.
 			silent = short and os.path.exists("../../../older_session")
-			if short and os.path.exists("../../../older_codex"):
-				text = "thread/resume.excludeTurns requires experimentalApi capability"
-				error, session = {"code": -32600, "message": text}, None
+			if "permissions" in params and not experiments:
+				error, session = {"code": -32600, "message": "thread/start.permissions requires experimentalApi capability"}, None
 			elif session == "gone":
 				error, session = {"code": -1, "message": "no such thread"}, None
 			elif params.get("model") == "unknown":
 				error, session = {"code": -1, "message": "no such model"}, None
-			result = {"thread": {"id": session}}
+			result = {"thread": {"id": session}, "activePermissionProfile": {"id": params["permissions"]} if "permissions" in params else None}
 		elif method == "turn/start":
 			turn = "turn-" + os.urandom(4).hex()
 			result = {"turn": {"id": turn}}

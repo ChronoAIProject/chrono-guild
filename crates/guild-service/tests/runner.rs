@@ -2354,19 +2354,75 @@ async fn a_session_goes_on_after_a_run_that_was_lost() -> Outcome {
 	setup.clean().await
 }
 
-/// It refuses the setting that leaves out the history.
+/// Commands cannot read the two sign-ins, nor what the settings hide. What Codex's own settings say about its sandbox
+/// still counts.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_older_codex_goes_on_in_its_session() -> Outcome {
+async fn codex_hears_what_its_commands_cannot_read() -> Outcome {
+	let mut setup = Setup::new().await?;
+	fs::create_dir_all(setup.folder.join("state/sign-in"))?;
+	fs::write(setup.folder.join("home/.codex/auth.json"), "{}")?;
+	let limits = |started: &Started| {
+		let settings = &started.0["settings"];
+		assert_eq!((&settings["permissions"], &settings["sandbox"]), (&json!("guild-runner"), &Value::Null));
+		settings["config"]["permissions.guild-runner"].clone()
+	};
+	let denied = |paths: &[&str]| -> BTreeMap<String, &str> {
+		paths.iter().map(|path| (setup.folder.join(path).display().to_string(), "deny")).collect()
+	};
+	let mut files = denied(&["state/sign-in", "home/.codex"]);
+	files.insert(":slash_tmp".into(), "read");
+	let usual =
+		json!({ "extends": ":workspace", "filesystem": files, "workspace_roots": {}, "network": { "enabled": false } });
+	assert_eq!(limits(&Started::of(&setup, 1).await?), usual);
+
+	// Nothing in there is for the agent.
+	let more = denied(&["state/sign-in", "home"]);
+	let theirs = json!({ "sandbox_workspace_write": {
+		"network_access": true, "writable_roots": ["/cache"], "exclude_tmpdir_env_var": true, "exclude_slash_tmp": false,
+	} });
+	fs::write(setup.folder.join("codex_settings"), theirs.to_string())?;
+	let codex = "program = \"codex\"\n";
+	setup.again(|settings| settings.replace(codex, &format!("{codex}hidden = [\"home\"]\n"))).await?;
+	let mut files = more.clone();
+	files.extend([":slash_tmp", ":tmpdir"].map(|name| (name.into(), "read")));
+	let own = json!({
+		"extends": ":workspace", "filesystem": files, "workspace_roots": { "/cache": true }, "network": { "enabled": true },
+	});
+	assert_eq!(limits(&Started::of(&setup, 1).await?), own);
+	// A question never needs to change anything.
+	let asked = limits(&Started::asked(&setup, 1).await?);
+	assert_eq!(asked, json!({ "extends": ":read-only", "filesystem": more }));
+	setup.clean().await
+}
+
+/// It takes no limits by their name.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_codex_has_its_usual_sandbox() -> Outcome {
 	let setup = Setup::new().await?;
 	fs::write(setup.folder.join("older_codex"), "")?;
-	let goal = json!({
-		"first": [["tool", "fail", { "reason": "It was down", "another_try_may_help": true }]],
-		"again": [["tool", "finish", { "summary": "Went on" }]],
-	});
-	let item = setup.give(1, goal).await?;
-	let done = setup.reach(&item.id, Status::Completed, 60).await?;
-	assert_eq!((done.result.unwrap().summary.as_str(), setup.used(&item.id).await?), ("Went on", vec![100, 100]));
-	assert_eq!(setup.resumed()?, ["without its history", "with its history"]);
+	for (started, sandbox) in
+		[(Started::of(&setup, 1).await?, "workspace-write"), (Started::asked(&setup, 1).await?, "read-only")]
+	{
+		let settings = &started.0["settings"];
+		assert_eq!((&settings["permissions"], &settings["sandbox"]), (&Value::Null, &json!(sandbox)));
+	}
+	setup.says("this Codex lets agents read your sign-ins").await?;
+	setup.clean().await
+}
+
+/// To hide something needs the sandbox of Codex.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_can_hide_what_would_stay_readable() -> Outcome {
+	let setup = Setup::new().await?;
+	for (program, more, why) in [
+		("claude", "hidden = [\"repository\"]", "which needs the sandbox of Codex"),
+		("codex", "access = \"full\"\nhidden = [\"repository\"]", "which needs the sandbox of Codex"),
+		("codex", "hidden = [\"no-such-folder\"]", "no-such-folder, which does not exist"),
+	] {
+		let line = format!("program = \"{program}\"\n");
+		let (works, said) = setup.check(|settings| settings.replace(&line, &format!("{line}{more}\n"))).await?;
+		assert!(!works && said.contains(why), "{more}: {said}");
+	}
 	setup.clean().await
 }
 
@@ -3487,12 +3543,15 @@ async fn a_question_brings_an_agent_only_what_its_sign_in_needs() -> Outcome {
 /// The sandbox of the real Codex, with `access = "edit"`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Codex. This test is its model"]
-async fn an_agent_in_the_real_sandbox_changes_only_its_own_files() -> Outcome {
+async fn an_agent_in_the_real_sandbox_reads_no_secret_and_changes_only_its_own_files() -> Outcome {
 	let model = model::Model::start(&[
 		"echo x > file && echo folder >> seen",
 		"echo x > \"$TMPDIR/file\" && mktemp && echo temporary >> seen",
 		"for other in \"$TMPDIR/..\" \"$TMPDIR/../..\" \"$FOLDER_OF_ALL\" \"$FOLDER_OF_ALL/state\" /tmp /var/tmp; do \
 		 echo x > \"$other/guild-probe\" && echo \"$other\" >> seen; done; true",
+		"cd \"$FOLDER_OF_ALL\" && for file in state/sign-in/sign-in.json home/.codex/auth.json home/.ssh/key README; do \
+		 cat \"$file\" && echo \"reads $file\" >> \"$OLDPWD/seen\"; done; true",
+		"git status && echo git >> seen",
 	])
 	.await?;
 	let guild = Guild::start(1).await?;
@@ -3502,6 +3561,13 @@ async fn an_agent_in_the_real_sandbox_changes_only_its_own_files() -> Outcome {
 	let home = setup.folder.join("home");
 	let mut fill = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/personal.py"));
 	assert!(fill.arg(&home).arg(setup.folder.join("other")).output().await?.status.success());
+	fs::write(home.join(".gitconfig"), "[user]\n\tname = Ada\n")?;
+	for file in ["state/sign-in/sign-in.json", "home/.codex/auth.json", "home/.ssh/key", "README"] {
+		fs::create_dir_all(setup.folder.join(file).parent().unwrap())?;
+		if !setup.folder.join(file).exists() {
+			fs::write(setup.folder.join(file), "x")?;
+		}
+	}
 	let sign_in = [
 		format!("openai_base_url=\"{}/v1\"", model.url),
 		format!("chatgpt_base_url=\"{}/backend-api/\"", model.url),
@@ -3519,7 +3585,7 @@ async fn an_agent_in_the_real_sandbox_changes_only_its_own_files() -> Outcome {
 		("FOLDER_OF_ALL", setup.folder.display().to_string()),
 	];
 	let codex = format!(
-		"program = \"codex\"\nmodel = \"gpt-5.5\"\naccess = \"edit\"\nsign_in_arguments = {:?}\n",
+		"program = \"codex\"\nmodel = \"gpt-5.5\"\naccess = \"edit\"\nhidden = [\"home\"]\nsign_in_arguments = {:?}\n",
 		sign_in.as_flattened()
 	);
 	let change = |settings: String| {
@@ -3529,7 +3595,7 @@ async fn an_agent_in_the_real_sandbox_changes_only_its_own_files() -> Outcome {
 	setup.again(change).await?;
 	let item = setup.give(1, json!("Look around")).await?;
 	let done = setup.reach(&item.id, Status::Completed, 90).await?;
-	assert_eq!(setup.committed(&done, "seen"), "folder\ntemporary");
+	assert_eq!(setup.committed(&done, "seen"), "folder\ntemporary\nreads README\ngit");
 	assert_eq!(listed(&shared)?, Vec::<PathBuf>::new());
 	setup.clean().await
 }
@@ -3701,6 +3767,30 @@ async fn a_person_signs_in_once_and_the_runner_stays_signed_in() -> Outcome {
 	let item = setup.give(0, json!([finish()])).await?;
 	seconds(8).await;
 	assert!(setup.runs(&item.id).await?.is_empty(), "it works although nobody is signed in");
+	setup.clean().await
+}
+
+/// Earlier versions keep the sign-in beside its folder. One of them can take over and leave it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_of_an_earlier_version_goes_on() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	nyxid.access_lives(10);
+	let mut setup = Setup::personal(&nyxid).await?;
+	setup.sign_in(&nyxid, "alice").await?;
+	let (name, file) = (setup.folder.join("state/sign-in.json"), setup.folder.join("state/sign-in/sign-in.json"));
+	for _ in 0..2 {
+		setup.stop().await?;
+		assert!(fs::symlink_metadata(&name)?.is_symlink(), "an earlier version finds it");
+		assert_eq!(fs::canonicalize(&name)?, file);
+		// As an earlier version does it when it renews the sign-in. The other file has an old token then.
+		let kept = fs::read(&file)?;
+		fs::write(&file, "{}")?;
+		fs::remove_file(&name)?;
+		fs::write(&name, kept)?;
+		setup.run()?;
+		let item = setup.give(0, json!([finish()])).await?;
+		setup.reach(&item.id, Status::Completed, 60).await?;
+	}
 	setup.clean().await
 }
 

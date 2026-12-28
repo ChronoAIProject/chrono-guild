@@ -2,7 +2,8 @@
 
 use std::{
 	env, fs, io, iter,
-	path::PathBuf,
+	os::unix::fs::symlink,
+	path::{Path, PathBuf},
 	process::Stdio,
 	sync::{Arc, OnceLock},
 	time::Duration,
@@ -129,7 +130,7 @@ impl SignIn {
 	}
 
 	pub fn is_there(&self) -> bool {
-		self.file().exists()
+		self.file().exists() || self.name().exists()
 	}
 
 	async fn renew(&self) -> Result<String, Failure> {
@@ -252,6 +253,12 @@ impl SignIn {
 	}
 
 	fn file(&self) -> PathBuf {
+		self.0.folder.join(state::SIGN_IN).join("sign-in.json")
+	}
+
+	/// Where earlier versions keep the file. It is a link now, so that one of them finds the sign-in too. It puts a
+	/// file of its own there when it renews the sign-in.
+	fn name(&self) -> PathBuf {
 		self.0.folder.join("sign-in.json")
 	}
 
@@ -259,7 +266,16 @@ impl SignIn {
 	async fn alone(&self) -> Result<fs::File, Failure> {
 		state::private(&self.0.folder)?;
 		let lock = fs::File::create(self.0.folder.join("sign-in.lock"))?;
-		Ok(tokio::task::spawn_blocking(move || lock.lock().map(|()| lock)).await??)
+		let lock = tokio::task::spawn_blocking(move || lock.lock().map(|()| lock)).await??;
+		state::private(&self.0.folder.join(state::SIGN_IN))?;
+		match fs::symlink_metadata(self.name()) {
+			Ok(about) if about.is_symlink() => return Ok(lock),
+			Ok(_) => fs::rename(self.name(), self.file())?,
+			Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+			Err(error) => return Err(error.into()),
+		}
+		symlink(Path::new(state::SIGN_IN).join("sign-in.json"), self.name())?;
+		Ok(lock)
 	}
 
 	fn kept(&self) -> Result<Option<Kept>, Failure> {

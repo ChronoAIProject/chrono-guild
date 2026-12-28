@@ -146,6 +146,9 @@ pub struct Agent {
 	/// Told to the program in addition to the work.
 	#[serde(default)]
 	pub instructions: String,
+	/// Files and folders that its commands cannot read. Only Codex can hide something, with its sandbox.
+	#[serde(default)]
+	pub hidden: Vec<PathBuf>,
 	/// The agent's own skills, with a folder for each one and a `SKILL.md` in it.
 	pub skills: Option<PathBuf>,
 	/// Each work item gets a worktree of its own. Without a repository it gets an empty folder.
@@ -184,7 +187,7 @@ impl Settings {
 		settings.path = std::path::absolute(path)?;
 		settings.folder = std::path::absolute(beside.join(&settings.folder))?;
 		for agent in &mut settings.agents {
-			for path in [&mut agent.repository, &mut agent.skills].into_iter().flatten() {
+			for path in [&mut agent.repository, &mut agent.skills].into_iter().flatten().chain(&mut agent.hidden) {
 				*path = std::path::absolute(beside.join(&*path))?;
 			}
 		}
@@ -216,6 +219,13 @@ impl Settings {
 				&& !repository.join(".git").exists()
 			{
 				return Err(format!("{} is not a Git repository", repository.display()).into());
+			}
+			if !agent.hidden.is_empty() && (agent.program != Program::Codex || agent.access == Access::Full) {
+				let why = "has `hidden`, which needs the sandbox of Codex and `access` = \"read\" or \"edit\"";
+				return Err(format!("the agent `{}` {why}", agent.id).into());
+			}
+			if let Some(path) = agent.hidden.iter().find(|path| !path.exists()) {
+				return Err(format!("the agent `{}` hides {}, which does not exist", agent.id, path.display()).into());
 			}
 			if let Some(skills) = agent.skills.as_ref().filter(|skills| !skills.is_dir()) {
 				return Err(

@@ -74,7 +74,7 @@ Every command reads `guild-runner.toml` in the current folder. `--settings` name
 - **If NyxID ends it,** the runner takes no more work and says how to sign in again. Agents that are at work go on until their lease ends. After `guild-runner sign-in`, the same runner goes on, without a new start
 - **`guild-runner sign-out`** ends it, here and at NyxID
 - **It never proves that you are there.** What only a person may do, such as inviting people or creating a runtime, stays impossible for the runner and its agents
-- **It is in `sign-in.json`** in the `folder` of the settings. No other user of the machine can read it. Your agents may be able to, and [the table below](#what-an-agent-may-do-on-the-machine) says which
+- **It is in `sign-in/sign-in.json`** in the `folder` of the settings. A link beside it, `sign-in.json`, is for earlier versions of the runner. No other user of the machine can read it. Your agents may be able to, and [the table below](#what-an-agent-may-do-on-the-machine) says which
 
 If the browser is on another computer than the runner, the command also shows the `ssh` line that connects the two.
 
@@ -140,6 +140,7 @@ Keep the settings and the folder where only the runner's user can write. The run
 | `sign_in_arguments` | Arguments that the program needs to [reach its model](#the-sign-in-of-the-program). It always gets them | None |
 | `show_model` | Whether the workspace sees the name in `model`, on the agent and on its work. It needs a Guild that knows the field `model` | `false` |
 | `access` | What the program may do, see [below](#what-an-agent-may-do-on-the-machine) | `edit` |
+| `hidden` | Files and folders that an agent with Codex cannot read, see [below](#hide-files-from-codex) | Only [the sign-ins](#what-an-agent-can-read) |
 | `personal_settings` | Whether the program also gets what you set up for yourself, see [below](#what-an-agent-brings-along) | `false` |
 | `repository`, `base` | A Git repository, and where a new branch starts. A `base` such as `origin/main` is fetched before the runner makes a new branch. If that fails, the runner uses what it has and logs a warning | An empty folder, `HEAD` |
 | `at_once` | How many work items it does at the same time. One that waits does not count. An agent that leads others [needs more than one](#run-a-team) | 1 |
@@ -221,7 +222,7 @@ Only the settings file decides this, together with your own settings of the prog
 | `edit` | Changes files in its folder and its temporary files, and runs commands in its sandbox | Changes files. It runs only commands that need no permission or that `arguments` allow |
 | `full` | Everything that this user may do | Everything that this user may do |
 
-Nobody is there to answer a question, so what would need one is refused. The runner tells Claude Code so when it starts, with the rules that follow `--allowedTools` in `arguments`. With `personal_settings`, your own permission rules count too. In Codex, a command that a rule allows runs outside the sandbox.
+Nobody is there to answer a question, so what would need one is refused. The runner tells Claude Code so when it starts, with the rules that follow `--allowedTools` in `arguments`. With `personal_settings`, your own permission rules count too. In Codex, a command that a rule allows runs outside the sandbox, unless the agent has `hidden`.
 
 Each program that the runner starts has a folder of its own for temporary files. It is in the variable `TMPDIR` and goes when the program ends. In its sandbox, Codex cannot write to `/tmp`. An agent that should keep a file for later puts it into its folder.
 
@@ -229,7 +230,7 @@ Keep the path of the runner's `folder` at 35 characters or less. `TMPDIR` is 33 
 
 ### What an agent can read
 
-A sandbox limits what an agent changes, and not what it reads. **Every agent, also one with `read`, may be able to read what this user can read.** This includes:
+**Every agent, also one with `read`, may be able to read what this user can read.** `read` and `edit` limit what an agent changes. What it can read includes:
 
 - the files of this user, also those of the runner and of its other agents, and what a keychain gives this user without a question
 - the variables of the runner. The runner leaves out those whose name begins with `GUILD_` when it starts a program. That protects no secret, because a program can look up the variables of another process of the same user
@@ -237,14 +238,38 @@ A sandbox limits what an agent changes, and not what it reads. **Every agent, al
 
 So run the agents as a user, in a container or on a machine that has no secrets besides their own sign-in.
 
-This holds for the runner's own sign-in as well:
+The sign-in of the runner and the one of Codex are an exception, as far as the program can hide them:
 
-| `access` | Can Codex read `sign-in.json`? | Can Claude Code read it? |
+| `access` | Can Codex read them? | Can Claude Code read the runner's? |
 | --- | --- | --- |
-| `read`, `edit` | Yes. Its sandbox limits what a command changes, not what it reads | No, unless `arguments` or, with `personal_settings`, your own rules allow it to read files or to run commands outside its folder |
+| `read`, `edit` | No, from Codex 0.134 on. An older one can, and the runner says so in its log. With `personal_settings` it can too, unless the agent has `hidden` | No, unless `arguments` or, with `personal_settings`, your own rules allow it to read files or to run commands outside its folder |
 | `full` | Yes | Yes |
 
-Whoever has this file can call Guild as you until you sign out. They cannot do what needs a person. The runner takes its tokens out of everything that it sends, but an agent that means harm can hide one. So give a runner with your sign-in only work from people whom you trust.
+Whoever has the sign-in of the runner can call Guild as you until you sign out. They cannot do what needs a person. The runner takes its tokens out of everything that it sends, but an agent that means harm can hide one. So give a runner with your sign-in only work from people whom you trust.
+
+### Hide files from Codex
+
+With `hidden`, the commands of an agent cannot read what you name, and neither can its tool for images:
+
+```toml
+[[agents]]
+id = "reader"
+name = "Reader"
+program = "codex"
+access = "read"
+hidden = ["/home/ada"]
+```
+
+A path that is not absolute begins at the settings file. The setting needs Codex 0.134 or later, and `access` must be `read` or `edit`.
+
+- **What the agent needs stays readable**, also inside a hidden folder. That is its own folder, its temporary files, its `repository`, its `skills`, the program, and the settings of Git in your home folder. The runner hides everything beside them, one by one. It looks at what is there when the program starts, so a file that appears later beside them is not hidden from a program that runs already
+- **The names stay visible** in a folder around something that the agent needs
+- **Tools in a hidden folder no longer run**, such as those in `~/.cargo`. If Git stops with `Operation not permitted`, your settings of Git name a file that is hidden. Name the folders to hide one by one then
+- **Hide folders, not single files.** On Linux, a command that runs already can read a hidden file when another one takes its place
+- **A link in a hidden folder hides itself, and not what it leads to.** Name that too if it is somewhere else
+- **Your own rules let no command out of the sandbox then.** This concerns an agent with `personal_settings`, for which `hidden` also hides both sign-ins
+
+This is no wall between people who do not trust each other. It hides files from commands, and not what a keychain or another program of this user tells them.
 
 ### Let an agent open a pull request
 

@@ -2,6 +2,7 @@
 
 mod claude;
 mod codex;
+mod hidden;
 
 pub use claude::allowed;
 
@@ -106,7 +107,7 @@ impl Program {
 	pub async fn start(start: Start<'_>) -> Result<Self, Failure> {
 		let tag = random();
 		let own = Own::new(start.known, &tag)?;
-		let begin = codex::Begin::new(&start)?;
+		let begin = codex::Begin::new(&start, &own)?;
 		let mut command = match start.agent.program {
 			settings::Program::Claude => claude::command(&start, &own)?,
 			settings::Program::Codex => codex::command(&start)?,

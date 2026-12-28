@@ -1,7 +1,7 @@
 //! Codex through its app server, because only that takes a text in the middle of a turn.
 
 use std::{
-	collections::{BTreeSet, VecDeque},
+	collections::{BTreeMap, BTreeSet, VecDeque},
 	fs, io,
 	os::unix::fs::symlink,
 	path::{Path, PathBuf},
@@ -15,7 +15,7 @@ use tokio::{
 	sync::mpsc,
 };
 
-use super::{Said, Start, program, skills, theirs};
+use super::{Own, Said, Start, hidden, program, skills, theirs};
 use crate::{
 	settings::{Access, Failure},
 	state,
@@ -39,6 +39,11 @@ pub fn command(start: &Start) -> Result<Command, Failure> {
 	}
 	Ok(command)
 }
+
+/// The name of what the runner allows a session, among those in the settings of Codex.
+const LIMITS: &str = "guild-runner";
+/// The first Codex that takes limits by their name.
+const TAKES_LIMITS: (u32, u32) = (0, 134);
 
 /// Where the user is signed in.
 fn sign_in() -> PathBuf {
@@ -96,10 +101,34 @@ pub struct Begin {
 	root: Option<PathBuf>,
 	/// The folder of each one.
 	own: BTreeSet<PathBuf>,
+	access: Access,
+	/// What commands cannot read, if they do not have all that the user has.
+	hidden: Option<BTreeSet<PathBuf>>,
+	/// Whether the settings ask for it. Otherwise the sign-ins are hidden only if this Codex can do it.
+	must_hide: bool,
+}
+
+/// Commands need neither of the two sign-ins.
+fn hide(start: &Start, own: &Own) -> Result<Option<BTreeSet<PathBuf>>, Failure> {
+	let personal = start.agent.personal_settings;
+	// While something is hidden, Codex lets no command out of its sandbox, also none that the user's rules allow.
+	if start.agent.access == Access::Full || personal && start.agent.hidden.is_empty() {
+		return Ok(None);
+	}
+	let usual = sign_in();
+	let home = if personal { theirs("CODEX_HOME", ".codex") } else { start.known.codex(start.id) };
+	let mut hidden = vec![start.known.sign_in(), home.join("auth.json")];
+	// It has more of the user in it, and an agent with a home of its own needs nothing from there.
+	hidden.extend(usual.parent().filter(|_| !personal).map(Into::into));
+	hidden.retain(|path| path.exists());
+	hidden.extend_from_slice(&start.agent.hidden);
+	let mut needed = vec![start.folder.into(), own.temporary(), home];
+	needed.extend([&start.agent.repository, &start.agent.skills].into_iter().flatten().cloned());
+	hidden::beside(&hidden, &needed, &start.programs.codex).map(Some)
 }
 
 impl Begin {
-	pub fn new(start: &Start) -> Result<Self, Failure> {
+	pub fn new(start: &Start, own: &Own) -> Result<Self, Failure> {
 		// The files in the folder can come from another agent, and Codex trusts a folder that it may change.
 		// Settings in there could then start programs.
 		let folder = start.folder.canonicalize().unwrap_or(start.folder.into());
@@ -107,11 +136,6 @@ impl Begin {
 			"cwd": start.folder,
 			"model": start.agent.model,
 			"approvalPolicy": "never",
-			"sandbox": match start.agent.access {
-				Access::Read => "read-only",
-				Access::Edit => "workspace-write",
-				Access::Full => "danger-full-access",
-			},
 			"developerInstructions": start.instructions,
 			// The path leaves servers in `arguments` as they are.
 			"config": { "projects": { folder.to_string_lossy(): { "trust_level": "untrusted" } }, "mcp_servers.guild": {
@@ -121,6 +145,7 @@ impl Begin {
 				"tool_timeout_sec": 120,
 			} },
 		});
+		let hidden = hide(start, own)?;
 		let own = skills(start.agent)?.into_values().collect();
 		Ok(Self {
 			session: start.session.clone(),
@@ -129,7 +154,63 @@ impl Begin {
 			personal: start.agent.personal_settings,
 			root: start.agent.skills.clone(),
 			own,
+			access: start.agent.access,
+			hidden,
+			must_hide: !start.agent.hidden.is_empty(),
 		})
+	}
+
+	/// Chooses the sandbox. `about` is what Codex says about itself, such as `guild-runner/0.180.0 (Mac OS)`.
+	fn choose_sandbox(&mut self, about: &Value) -> Result<(), String> {
+		let version = about["userAgent"].as_str().and_then(|text| text.split_once('/')).map(|(_, rest)| rest);
+		let mut numbers = version.unwrap_or_default().split('.').map_while(|part| part.parse().ok());
+		let old = numbers.next().zip(numbers.next()).is_some_and(|version| version < TAKES_LIMITS);
+		let (first, second) = TAKES_LIMITS;
+		if self.hidden.is_some() {
+			if !old {
+				self.settings["permissions"] = LIMITS.into();
+				return Ok(());
+			}
+			if self.must_hide {
+				return Err(format!("This Codex cannot hide files. Version {first}.{second} and later can"));
+			}
+			tracing::warn!("this Codex lets agents read your sign-ins. Version {first}.{second} and later hides them");
+		}
+		let sandbox = match self.access {
+			Access::Read => "read-only",
+			Access::Edit => "workspace-write",
+			Access::Full => "danger-full-access",
+		};
+		self.settings["sandbox"] = sandbox.into();
+		Ok(())
+	}
+
+	/// Whether the session has limits with a name.
+	fn is_limited(&self) -> bool {
+		self.settings["permissions"] == LIMITS
+	}
+
+	/// Without `sandbox`, Codex does not look at what the settings say about it, so they are taken over here.
+	fn limit(&mut self, theirs: &Value) {
+		let mut files: BTreeMap<_, _> =
+			self.hidden.iter().flatten().map(|path| (path.to_string_lossy(), "deny")).collect();
+		let limits = if self.access == Access::Edit {
+			// This folder belongs to everybody.
+			files.insert(":slash_tmp".into(), "read");
+			if theirs["exclude_tmpdir_env_var"] == true {
+				files.insert(":tmpdir".into(), "read");
+			}
+			let more = theirs["writable_roots"].as_array().into_iter().flatten().filter_map(Value::as_str);
+			json!({
+				"extends": ":workspace",
+				"filesystem": files,
+				"workspace_roots": more.map(|path| (path, true)).collect::<BTreeMap<_, _>>(),
+				"network": { "enabled": theirs["network_access"] == true },
+			})
+		} else {
+			json!({ "extends": ":read-only", "filesystem": files })
+		};
+		self.settings["config"][format!("permissions.{LIMITS}")] = limits;
 	}
 
 	/// Whether a file that Codex names belongs to one of the agent's own skills.
@@ -175,10 +256,10 @@ enum Asked {
 	/// To take the agent's own skills.
 	Take,
 	Skills,
-	Resume {
-		without_history: bool,
-	},
-	Start,
+	/// The settings of Codex, for what they say about its sandbox.
+	Settings,
+	/// To begin a session, or to go on with one.
+	Open,
 	/// With so many texts.
 	Turn(usize),
 	Steer,
@@ -221,7 +302,11 @@ pub async fn drive(
 		last: String::new(),
 		before: None,
 	};
-	let client = json!({ "clientInfo": { "name": "guild-runner", "version": env!("CARGO_PKG_VERSION") } });
+	// Codex counts limits with a name among its experiments.
+	let client = json!({
+		"clientInfo": { "name": "guild-runner", "version": env!("CARGO_PKG_VERSION") },
+		"capabilities": { "experimentalApi": true },
+	});
 	let mut going = server.ask(Asked::Initialize, "initialize", client).await;
 	while going.is_some() {
 		tokio::select! {
@@ -262,16 +347,16 @@ impl Server {
 
 	/// Nobody reads the history that Codex would put into its answer, and it can be long. But without it, Codex does not
 	/// say what an older session has used, so the runner has to know.
-	async fn open(&mut self, without_history: bool) -> Option<()> {
+	async fn open(&mut self) -> Option<()> {
 		let mut settings = self.begin.settings.clone();
 		let Some(session) = &self.begin.session else {
-			return self.ask(Asked::Start, "thread/start", settings).await;
+			return self.ask(Asked::Open, "thread/start", settings).await;
 		};
 		settings["threadId"] = session.as_str().into();
-		if without_history {
+		if self.begin.used.is_some() {
 			settings["excludeTurns"] = true.into();
 		}
-		self.ask(Asked::Resume { without_history }, "thread/resume", settings).await
+		self.ask(Asked::Open, "thread/resume", settings).await
 	}
 
 	/// Hands over what waits, to the turn that is running or to a new one.
@@ -317,6 +402,10 @@ impl Server {
 		let error = message.get("error").map(|error| error["message"].as_str().unwrap_or("it failed").to_owned());
 		match (asked, error) {
 			(Asked::Initialize, None) => {
+				if let Err(why) = self.begin.choose_sandbox(&message["result"]) {
+					said.push(Said::Turn(Err(why)));
+					return None;
+				}
 				self.write(json!({ "method": "initialized" })).await?;
 				match &self.begin.root {
 					Some(root) => {
@@ -335,13 +424,22 @@ impl Server {
 			}
 			(Asked::Skills, None) => {
 				self.begin.choose_skills(&message["result"]);
-				self.open(self.begin.used.is_some()).await
+				if self.begin.is_limited() {
+					return self
+						.ask(Asked::Settings, "config/read", json!({ "cwd": self.begin.settings["cwd"] }))
+						.await;
+				}
+				self.open().await
 			}
-			// An older Codex takes it only from a client that asks for its experiments.
-			(Asked::Resume { without_history: true }, Some(error)) if error.contains("excludeTurns") => {
-				self.open(false).await
+			(Asked::Settings, None) => {
+				self.begin.limit(&message["result"]["config"]["sandbox_workspace_write"]);
+				self.open().await
 			}
-			(Asked::Resume { .. } | Asked::Start, None) => {
+			(Asked::Open, None) => {
+				if self.begin.is_limited() && message["result"]["activePermissionProfile"]["id"] != LIMITS {
+					said.push(Said::Turn(Err("Codex did not take the limits for this agent".into())));
+					return None;
+				}
 				let thread = message["result"]["thread"]["id"].as_str()?.to_owned();
 				said.push(Said::Session(thread.clone()));
 				self.thread = Some(thread);
@@ -366,7 +464,7 @@ impl Server {
 				self.waiting.rotate_right(1);
 				if self.turn.is_none() { self.go_on().await } else { Some(()) }
 			}
-			(Asked::Initialize | Asked::Skills | Asked::Resume { .. } | Asked::Start | Asked::Turn(_), Some(error)) => {
+			(Asked::Initialize | Asked::Skills | Asked::Settings | Asked::Open | Asked::Turn(_), Some(error)) => {
 				said.push(Said::Turn(Err(error)));
 				None
 			}
@@ -469,5 +567,36 @@ mod tests {
 		prepare(&home, &first).unwrap();
 		assert_eq!(fs::read_to_string(&link).unwrap(), "its own");
 		fs::remove_dir_all(folder).unwrap();
+	}
+
+	#[test]
+	fn a_codex_that_cannot_hide_files_is_refused_only_if_it_has_to() {
+		let chosen = |version: &str, access, hides: bool, must_hide| {
+			let mut begin = Begin {
+				session: None,
+				used: None,
+				settings: json!({}),
+				personal: false,
+				root: None,
+				own: BTreeSet::new(),
+				access,
+				hidden: hides.then(BTreeSet::new),
+				must_hide,
+			};
+			let about = json!({ "userAgent": format!("guild-runner/{version} (Mac OS 27.2.1; arm64)") });
+			begin.choose_sandbox(&about).map(|()| begin.settings)
+		};
+		let sandbox = |name: &str| Ok(json!({ "sandbox": name }));
+		for new in ["0.134.0", "0.180.0-alpha.1", "1.0.0", "of-a-name-that-nobody-knows"] {
+			for must_hide in [false, true] {
+				assert_eq!(chosen(new, Access::Read, true, must_hide), Ok(json!({ "permissions": LIMITS })), "{new}");
+			}
+			assert_eq!(chosen(new, Access::Edit, false, false), sandbox("workspace-write"), "{new}");
+		}
+		for old in ["0.133.9", "0.99.0"] {
+			assert_eq!(chosen(old, Access::Read, true, false), sandbox("read-only"), "{old}");
+			assert!(chosen(old, Access::Read, true, true).unwrap_err().contains("0.134"), "{old}");
+			assert_eq!(chosen(old, Access::Full, false, false), sandbox("danger-full-access"), "{old}");
+		}
 	}
 }
