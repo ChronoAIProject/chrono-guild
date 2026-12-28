@@ -2889,7 +2889,9 @@ async fn a_question_that_moves_while_an_agent_answers_is_answered_anew() -> Outc
 		let done = done.await?;
 		let last = Party::Agent(setup.office.agents[*path.last().unwrap()].id.clone());
 		assert_eq!((moved.to, done.answered_by), (last.clone(), Some(last)));
-		assert_eq!(fs::read_to_string(&begun)?, "xx", "the first one read the question before it moved");
+		// If the question rests with one on its way, that one begins too.
+		let begun = fs::read_to_string(&begun)?;
+		assert!(begun.starts_with("xx"), "the first one read the question before it moved: {begun}");
 	}
 	// Only an answer that counts brings what it used, and for the agent that gave it.
 	let day = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date();
@@ -2899,6 +2901,86 @@ async fn a_question_that_moves_while_an_agent_answers_is_answered_anew() -> Outc
 	used.sort_by_key(|row| setup.office.agents.iter().position(|agent| agent.id.as_str() == row.id));
 	let used: Vec<_> = used.iter().map(|row| (row.id.as_str(), row.input_tokens, row.output_tokens)).collect();
 	assert_eq!(used, [0, 1].map(|n| (setup.office.agents[n].id.as_str(), 100, 10)));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_ends_when_nobody_waits_for_it_any_more() -> Outcome {
+	let setup = Setup::new().await?;
+	let (me, person, agents) = (&setup.office.workspace.id, &setup.office.person, &setup.office.agents);
+	let contact = setup.office.other_contact().await?;
+	let bob = client(&setup.guild.url, "dev-person-bob");
+	let later = CreateWorkItem { start: false, ..setup.office.task(0) };
+	let item = person.create_work_item(me, &later, &random()).await?.id;
+	let beat = |n: usize| setup.folder.join(format!("beat-{n}"));
+	// The agent of this question works on it until somebody ends that.
+	let steps = |n: usize| json!([["beat", beat(n).to_str().unwrap()], ["sleep", 600]]).to_string();
+	let begins = async |n: usize, ask: Ask| -> Outcome<Ask> {
+		until("the agent works on the question", 30, async || Ok(beat(n).exists().then_some(()))).await?;
+		assert!(grows(&beat(n)).await);
+		Ok(ask)
+	};
+	let ends = async |n: usize, ask: &Ask| -> Outcome<Ask> {
+		until("the agent ends", 30, async || Ok((setup.programs()? == 0 && !grows(&beat(n)).await).then_some(())))
+			.await?;
+		Ok(person.get_ask(me, &ask.id).await?)
+	};
+	let question = |n: usize| CreateAsk {
+		to: Party::Agent(agents[n % 2].id.clone()),
+		text: steps(n),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
+	let ask = async |n: usize| -> Outcome<Ask> {
+		begins(n, person.create_ask(me, &item, &question(n), &random()).await?).await
+	};
+
+	// The person who asked takes it back.
+	let first = ask(0).await?;
+	person.cancel_ask(me, &first.id, &random()).await?;
+	assert_eq!(ends(0, &first).await?.state, AskState::Canceled);
+
+	// The runner has no connection when that happens. It looks when it has one again.
+	let second = ask(1).await?;
+	setup.line.set(false);
+	person.cancel_ask(me, &second.id, &random()).await?;
+	assert!(grows(&beat(1)).await, "it cannot know yet");
+	setup.line.set(true);
+	assert_eq!(ends(1, &second).await?.state, AskState::Canceled);
+
+	// Another one has to answer it now.
+	let appoint = async |agent: Option<AgentId>| {
+		let wanted = UpdateWorkspace { coordinator: Some(agent), coordinator_reads_all: true, ..Default::default() };
+		let now = person.get_workspace(me).await?.revision;
+		Outcome::Ok(person.update_workspace(me, now, &wanted, &random()).await?)
+	};
+	appoint(Some(agents[0].id.clone())).await?;
+	let wanted = AskCoordinator { text: steps(2), extensions: Default::default() };
+	let third = begins(2, person.ask_coordinator(me, &wanted, &random()).await?).await?;
+	appoint(None).await?;
+	let third = ends(2, &third).await?;
+	assert_eq!((third.state, &third.to), (AskState::Open, &contact));
+
+	// An agent that is switched off may finish its answer, until somebody else gives one.
+	let fourth = ask(3).await?;
+	let off = UpdateAgent { enabled: false };
+	let now = person.get_agent(me, &agents[1].id, &Default::default()).await?.revision;
+	person.update_agent(me, &agents[1].id, now, &off, &random()).await?;
+	setup.has_every_event().await?;
+	seconds(2).await;
+	assert!(grows(&beat(3)).await);
+	let theirs = AnswerAsk { answer: Answer::Question { text: "Yes".into() }, usage: None };
+	bob.answer_ask(me, &fourth.id, &theirs, &random()).await?;
+	assert_eq!(ends(3, &fourth).await?.answered_by, Some(contact));
+
+	// The work closes.
+	let fifth = ask(4).await?;
+	let close = Close { outcome: CloseAs::Canceled, reason: String::new() };
+	person.close_work_item(me, &item, &close, &random()).await?;
+	let fifth = ends(4, &fifth).await?;
+	assert_eq!((fifth.state, fifth.answer), (AskState::Canceled, None));
+	assert!(!setup.log()?.contains("could not answer"));
 	setup.clean().await
 }
 

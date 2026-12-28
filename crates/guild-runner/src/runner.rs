@@ -25,7 +25,7 @@ use guild_client::{
 	},
 };
 use tokio::{
-	sync::{Semaphore, mpsc, watch},
+	sync::{Notify, Semaphore, mpsc, watch},
 	task::JoinSet,
 	time::Instant,
 };
@@ -62,6 +62,14 @@ struct Active {
 	over: watch::Sender<bool>,
 }
 
+/// A question that is being answered.
+#[derive(Default)]
+struct Answering {
+	/// Which agent was asked again meanwhile. A question can go to another agent and come back.
+	again: Option<AgentId>,
+	news: Arc<Notify>,
+}
+
 pub struct Runner {
 	machine: Machine,
 	/// By the id in Guild. The value is the place in the settings.
@@ -69,9 +77,7 @@ pub struct Runner {
 	active: Mutex<HashMap<RunId, Active>>,
 	/// Work that an agent has or tries to get.
 	busy: Mutex<HashSet<(AgentId, WorkItemId)>>,
-	/// The questions that are being answered, and which agent was asked again meanwhile. A question can go to another
-	/// agent and come back.
-	asks: Mutex<HashMap<AskId, Option<AgentId>>>,
+	asks: Mutex<HashMap<AskId, Answering>>,
 	answering: Semaphore,
 	tasks: Mutex<JoinSet<()>>,
 	/// Runs of an earlier process whose agents are not registered yet.
@@ -438,6 +444,14 @@ impl Runner {
 	/// Starts what the event asks for, and does not wait for it. Doing it twice changes nothing. Rule W3.
 	fn handle(self: &Arc<Self>, event: &Event) {
 		let workspace = &event.workspaceid;
+		if let EventBody::AskCreated(ask)
+		| EventBody::AskAnswered(ask)
+		| EventBody::AskCanceled(ask)
+		| EventBody::AskEscalated(ask) = &event.body
+			&& let Some(answering) = lock(&self.asks).get(&ask.id)
+		{
+			answering.news.notify_one();
+		}
 		match &event.body {
 			EventBody::WorkItemOffered(offered) => {
 				for candidate in &offered.candidates {
@@ -527,8 +541,10 @@ impl Runner {
 		Some(self.machine.place.agents[place].workspace.clone())
 	}
 
-	/// Looks for work and questions that wait for the agents.
+	/// Looks for work and questions that wait for the agents, and whether somebody still waits for the answers that
+	/// they work on.
 	fn look(self: &Arc<Self>) {
+		lock(&self.asks).values().for_each(|answering| answering.news.notify_one());
 		let mut ours = BTreeMap::<_, Vec<_>>::new();
 		for (agent, place) in lock(&self.agents).iter() {
 			ours.entry(self.machine.place.agents[*place].workspace.clone()).or_default().push(agent.clone());
@@ -734,12 +750,12 @@ impl Runner {
 		if self.settings(agent).is_none() {
 			return;
 		}
-		match lock(&self.asks).entry(ask.clone()) {
-			Entry::Occupied(mut again) => {
-				again.insert(Some(agent.clone()));
+		let news = match lock(&self.asks).entry(ask.clone()) {
+			Entry::Occupied(mut answering) => {
+				answering.get_mut().again = Some(agent.clone());
 				return;
 			}
-			Entry::Vacant(new) => new.insert(None),
+			Entry::Vacant(new) => new.insert(Answering::default()).news.clone(),
 		};
 		let (runner, agent, ask) = (self.clone(), agent.clone(), ask.clone());
 		self.spawn(async move {
@@ -747,12 +763,13 @@ impl Runner {
 			let mut next = Some(agent);
 			while let Some(agent) = next {
 				if let (Some(settings), Some(workspace)) = (runner.settings(&agent), runner.workspace(&agent))
-					&& let Err(error) = answer::answer(&runner.machine, &workspace, &settings, &agent, &ask).await
+					&& let Err(error) =
+						answer::answer(&runner.machine, &workspace, &settings, &agent, &ask, &news).await
 				{
 					tracing::warn!(%agent, %ask, %error, "no answer");
 				}
 				let mut asks = lock(&runner.asks);
-				next = asks.get_mut(&ask).and_then(Option::take);
+				next = asks.get_mut(&ask).and_then(|answering| answering.again.take());
 				if next.is_none() {
 					asks.remove(&ask);
 				}

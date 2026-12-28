@@ -4,10 +4,15 @@ use std::time::Duration;
 
 use guild_client::{
 	Client,
-	contract::{ask::*, common::Usage, ids::*, runtime::AgentState},
+	contract::{
+		ask::*,
+		common::{Party, Usage},
+		ids::*,
+		runtime::AgentState,
+	},
 };
-
 use serde_json::json;
+use tokio::sync::Notify;
 
 use crate::{
 	earlier,
@@ -24,18 +29,20 @@ use crate::{
 /// Guild gives the question to a person after an hour. The rest is for the call that passes it on before.
 const LONGEST: Duration = Duration::from_secs(50 * 60);
 
+/// `news` says that something has perhaps happened to the question.
 pub async fn answer(
 	machine: &Machine,
 	workspace: &WorkspaceId,
 	agent: &Agent,
 	id: &AgentId,
 	ask: &AskId,
+	news: &Notify,
 ) -> Result<(), Failure> {
 	let patience = Duration::from_secs(60);
 	let asked =
 		machine.guild.settle(patience, |c: Client| async move { c.as_agent(id).get_ask(workspace, ask).await }).await?;
 	let kind = match asked.body {
-		_ if asked.state != AskState::Open || asked.to != guild_client::contract::common::Party::Agent(id.clone()) => {
+		_ if asked.state != AskState::Open || asked.to != Party::Agent(id.clone()) => {
 			return Ok(());
 		}
 		AskBody::Question { .. } if asked.work_item_id.is_none() => AskKind::Overview,
@@ -96,6 +103,10 @@ pub async fn answer(
 			let decided = tokio::select! {
 				biased;
 				() = machine.halted.until(workspace, true) => None,
+				() = over(machine, workspace, id, &asked, news) => {
+					tracing::info!(agent = %id, %ask, "nobody waits for this answer any more, so the agent stops");
+					None
+				}
 				decided = tokio::time::timeout(LONGEST, decide(&mut program, &voice, &desk, kind, voice.ask(&asked, item.as_ref(), before), &mut used)) => {
 					Some(decided.unwrap_or(Ok(Err(only(PassReason::TookTooLong)))))
 				}
@@ -107,7 +118,7 @@ pub async fn answer(
 		Err(error) => Some(Err(error)),
 	};
 	worktree.forget().await?;
-	// Guild would refuse an answer. The question stays open and is found after the undo.
+	// Guild would refuse an answer. If the workspace is stopped, the question stays open and is found after the undo.
 	let Some(decided) = decided else { return Ok(()) };
 	let decided = match decided {
 		Ok(decided) => decided,
@@ -134,6 +145,25 @@ pub async fn answer(
 		}
 		Err(why) => pass_on(machine, workspace, id, &asked, PassAsk { usage, ..why }).await,
 	}
+}
+
+/// Ends when Guild would refuse an answer, because the question was withdrawn, or somebody else has it or answered it.
+async fn over(machine: &Machine, workspace: &WorkspaceId, id: &AgentId, asked: &Ask, news: &Notify) {
+	let read = |c: Client| async move { c.as_agent(id).get_ask(workspace, &asked.id).await };
+	let mut waits = true;
+	while waits {
+		news.notified().await;
+		// An event can be old, so it is only a reason to look. A refusal says that the agent has nothing to do with it.
+		waits = machine.guild.settle(Duration::MAX, read).await.is_ok_and(|now| still_counts(asked, &now, id));
+	}
+}
+
+/// Whether an answer to the question as the agent read it still counts. It does if the agent was switched off since
+/// then and nobody has answered.
+fn still_counts(read: &Ask, now: &Ask, id: &AgentId) -> bool {
+	let switched_off =
+		now.pass_reason == Some(PassReason::AgentStopped) && now.escalated_from == Some(Party::Agent(id.clone()));
+	now.state == AskState::Open && (now.revision == read.revision || switched_off)
 }
 
 /// An older Guild also asks an agent that is paused or switched off, and somebody can do that at any time.
