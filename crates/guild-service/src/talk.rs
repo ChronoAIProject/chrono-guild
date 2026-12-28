@@ -14,7 +14,7 @@ use guild_contract::{
 };
 
 use crate::{
-	cx::{Cx, Reply, Who},
+	cx::{Cx, Pages, Reply, Who, Words},
 	docs::*,
 	fault::{Fault, not_found, refuse},
 	org::forbidden,
@@ -25,6 +25,10 @@ use crate::{
 
 /// On one work item. More than any work needs, and an end for an agent in a loop.
 const MOST_COMMENTS: u64 = 10_000;
+/// One call that looks for words ends after so many, or after so many bytes of text.
+const COMMENTS_LOOKED_THROUGH: usize = 2_000;
+const TEXT_LOOKED_THROUGH: usize = 4 << 20;
+const COMMENTS_AT_ONCE: usize = 100;
 const MOST_ARTIFACTS: u64 = 1_000;
 const MOST_PARTICIPANTS: usize = 20;
 /// In one comment, people and agents together.
@@ -78,6 +82,20 @@ impl Cx<'_> {
 		}
 		let why = format!("A work item can have at most {most} {what}.");
 		Err(Fault::Refused(at_limit(&why, limit)))
+	}
+
+	/// How many there are, for whoever can read them. An agent can read what its work waits for without its comments.
+	pub async fn comments_on(&mut self, who: &Who, doc: &ItemDoc) -> Result<Option<u64>, Fault> {
+		if !self.may_see(who, doc).await? {
+			return Ok(None);
+		}
+		let there = Query::default().is("item", doc.item.id.as_str());
+		self.tx.count::<CommentDoc>(there).await.map(Some)
+	}
+
+	async fn comment(&mut self, item: &WorkItemId, id: &CommentId) -> Result<CommentDoc, Fault> {
+		let found: Option<CommentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
+		found.filter(|doc| doc.comment.work_item_id == *item).ok_or_else(not_found)
 	}
 
 	/// Whether the agent holds this work item now, and says so in `Acting-Run`.
@@ -362,18 +380,33 @@ pub async fn remove_participant(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn list_comments(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let query: CommentQuery = cx.query()?;
-	let doc = cx.visible_item(&who).await?;
-	let comments = Query::default().is("item", doc.item.id.as_str()).in_order(query.order);
-	cx.page(comments, query.limit, query.cursor, |doc: CommentDoc| Some(doc.comment)).await
+	let item = cx.visible_item(&who).await?.item.id.clone();
+	let comments = Query::default().is("item", item.as_str()).in_order(query.order);
+	let mut pages = Pages::new(comments, query.limit, query.cursor)?;
+	if let Some(id) = &query.from_comment_id {
+		pages.begin_with(cx.comment(&item, id).await?);
+	}
+	let words = Words::of(query.q.as_deref());
+	pages.until_enough(COMMENTS_AT_ONCE);
+	let mut text = 0;
+	while let Some(CommentDoc { comment, .. }) = pages.next(cx).await? {
+		text += comment.text.len();
+		if words.are_in(&comment.text) {
+			pages.add(comment);
+		}
+		let much = pages.looked >= COMMENTS_LOOKED_THROUGH || text >= TEXT_LOOKED_THROUGH;
+		if much && query.q.is_some() {
+			pages.enough();
+		}
+	}
+	pages.reply(cx)
 }
 
 pub async fn get_comment(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let item = cx.visible_item(&who).await?.item.id.clone();
 	let id: CommentId = cx.path_id("comment_id")?;
-	let found: Option<CommentDoc> = cx.tx.get(&within(&cx.workspace_id(), &id)).await?;
-	let found = found.filter(|doc| doc.comment.work_item_id == item).ok_or_else(not_found)?;
-	Reply::json(200, &found.comment)
+	Reply::json(200, &cx.comment(&item, &id).await?.comment)
 }
 
 pub async fn create_artifact(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

@@ -9127,6 +9127,23 @@
             "description": "By the time at which the comments were written. Defaults to `oldest`. During an update of Guild, a replica of the\nversion before it can still refuse this with `invalid_request`."
           },
           {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "Only comments whose text has all of these words. Small letters find capital letters too. One call looks through\na part of the comments, so a page can be short or empty and still have a `next_cursor`. A replica of the version\nbefore it refuses this in the same way."
+          },
+          {
+            "name": "from_comment_id",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/CommentId"
+            },
+            "description": "Begins with this comment, and `order` says in which direction the list goes on from there. One that is not on\nthis work item is `not_found`. A replica of the version before it refuses this in the same way."
+          },
+          {
             "name": "limit",
             "in": "query",
             "schema": {
@@ -17043,6 +17060,16 @@
               }
             ],
             "description": "The limit behind `limit` in `holds`. If several are used up, it is the one that lasts longest. Absent without\nthat hold, for a runtime without `workspace_read`, and when there is room again and the offer is about to come."
+          },
+          "comment_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "How many comments the work item has. Only in the answer of `getWorkItem`, and only for a caller that can read\nthem with `listComments`. Where it is absent, it means \"not counted here\" and never zero.",
+            "maximum": 9007199254740991
           },
           "claimable_by": {
             "type": "array",

@@ -9,6 +9,7 @@ use guild_client::{
 		common::{Actor, NewArtifact, PageQuery, Party},
 		error::ErrorCode,
 		event::EventBody,
+		ids::CommentId,
 		lifecycle::Status,
 		operation::{EventOrder, EventQuery},
 		org::{PutMember, Role},
@@ -110,7 +111,7 @@ async fn people_and_workers_comment() -> Outcome {
 	assert_eq!(code(say(&worker, &comment("Late")).await), Some(ErrorCode::StaleFence));
 	let listed = async |order| {
 		let mut listed = vec![];
-		let mut page = CommentQuery { order, limit: Some(3), cursor: None };
+		let mut page = CommentQuery { order, limit: Some(3), ..Default::default() };
 		loop {
 			let found = office.person.list_comments(id, &item.id, &page).await?;
 			listed.extend(found.items);
@@ -151,6 +152,184 @@ async fn people_and_workers_comment() -> Outcome {
 	assert_eq!(added.collect::<Vec<_>>(), all.map(|comment| comment.id));
 	let offers = heard.iter().filter(|b| matches!(b, EventBody::WorkItemOffered(o) if o.work_item.id == item.id));
 	assert_eq!(offers.count(), 1);
+	guild.clean().await
+}
+
+const ORDERS: [Option<EventOrder>; 3] = [None, Some(EventOrder::Oldest), Some(EventOrder::Newest)];
+
+/// The texts of each page, until there is no more.
+async fn pages(reader: &Client, item: &WorkItem, query: CommentQuery) -> Outcome<Vec<Vec<String>>> {
+	let (mut query, mut pages) = (query, vec![]);
+	loop {
+		let page = reader.list_comments(&item.workspace_id, &item.id, &query).await?;
+		pages.push(page.items.into_iter().map(|comment| comment.text).collect());
+		query.cursor = page.next_cursor;
+		if query.cursor.is_none() {
+			return Ok(pages);
+		}
+	}
+}
+
+/// Stores these at once, as if somebody had written them one after the other.
+async fn wrote(guild: &Guild, item: &WorkItem, texts: impl IntoIterator<Item = String>) -> Outcome {
+	let model = guild.all("comments").await?.pop().ok_or("write one comment first")?;
+	let docs = texts.into_iter().enumerate().map(|(n, text)| {
+		let (id, mut body) = (format!("cmt_7{n:025}"), model.clone());
+		body["comment"]["id"] = id.clone().into();
+		body["comment"]["work_item_id"] = item.id.to_string().into();
+		body["comment"]["text"] = text.into();
+		let key = format!("{}/{id}", item.workspace_id);
+		doc! { "_id": key, "b": body.to_string(), "i": { "item": [item.id.to_string()] } }
+	});
+	guild.data().await?.collection::<Document>("comments").insert_many(docs).await?;
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_finds_the_comments_that_have_it() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let id = &office.workspace.id;
+	let (item, other) = (office.assign(0).await?, office.assign(0).await?);
+	let said = ["Shall we keep the Index?", "It is too large", "KEEP\nthe large index", "Überfällig", "Index, again"];
+	for text in said {
+		office.person.create_comment(id, &item.id, &comment(text), &random()).await?;
+	}
+	office.person.create_comment(id, &other.id, &comment("An index elsewhere"), &random()).await?;
+	for (q, expected) in [
+		("index", vec![0, 2, 4]),
+		("INDEX keep", vec![0, 2]),
+		(" the\tlarge ", vec![2]),
+		("überfällig", vec![3]),
+		("ÜBERFÄLLIG", vec![3]),
+		("index nowhere", vec![]),
+		("elsewhere", vec![]),
+		(" ", vec![0, 1, 2, 3, 4]),
+	] {
+		for order in ORDERS {
+			let mut expected: Vec<String> = expected.iter().map(|&n: &usize| said[n].to_owned()).collect();
+			if order == Some(EventOrder::Newest) {
+				expected.reverse();
+			}
+			for limit in [None, Some(1), Some(2)] {
+				let query = CommentQuery { q: Some(q.into()), order, limit, ..Default::default() };
+				for reader in [&office.person, &office.worker(0)] {
+					let found = pages(reader, &item, query.clone()).await?;
+					assert!(
+						found.iter().all(|page| page.len() <= limit.unwrap_or(50) as usize),
+						"{query:?}: {found:?}"
+					);
+					assert_eq!(found.concat(), expected, "{query:?}");
+				}
+			}
+		}
+	}
+	let query = CommentQuery { q: Some("index".into()), ..Default::default() };
+	assert_eq!(code(office.worker(1).list_comments(id, &item.id, &query).await), Some(ErrorCode::NotFound));
+	let long = CommentQuery { q: Some("x".repeat(201)), ..Default::default() };
+	assert_eq!(code(office.person.list_comments(id, &item.id, &long).await), Some(ErrorCode::InvalidRequest));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_reads_a_long_discussion_in_parts() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let id = &office.workspace.id;
+	let (many, large) = (office.assign(0).await?, office.assign(0).await?);
+	office.person.create_comment(id, &many.id, &comment("The first"), &random()).await?;
+	let marked = |n: usize, text: String| if n % 1_000 == 7 { format!("{text} needle {n}") } else { text };
+	wrote(&guild, &many, (0..4_500).map(|n| marked(n, format!("Turn {n}")))).await?;
+	assert_eq!(office.person.get_work_item(id, many.id.as_str()).await?.comment_count, Some(4_501));
+	for (order, expected) in ORDERS.into_iter().zip([[7, 1_007, 2_007, 3_007, 4_007]; 3]) {
+		let mut expected = expected.map(|n| format!("Turn {n} needle {n}"));
+		if order == Some(EventOrder::Newest) {
+			expected.reverse();
+		}
+		let query = CommentQuery { q: Some("needle".into()), order, ..Default::default() };
+		let found = pages(&office.person, &many, query.clone()).await?;
+		assert_eq!(found.concat(), expected, "{order:?}");
+		assert_eq!(found.len(), 3, "{order:?} takes so many calls");
+		// A page without a hit still leads to the next one.
+		let none = pages(&office.person, &many, CommentQuery { q: Some("nowhere".into()), ..query }).await?;
+		assert_eq!(none, vec![Vec::<String>::new(); 3], "{order:?}");
+	}
+
+	// Long texts end a call earlier.
+	guild.data().await?.collection::<Document>("comments").delete_many(doc! {}).await?;
+	office.person.create_comment(id, &large.id, &comment("The first"), &random()).await?;
+	wrote(
+		&guild,
+		&large,
+		(0..150).map(|n| format!("{} {n}{}", "字".repeat(19_990), if n == 149 { " end" } else { "" })),
+	)
+	.await?;
+	let found = pages(&office.person, &large, CommentQuery { q: Some("end".into()), ..Default::default() }).await?;
+	assert_eq!((found.concat().len(), found.len()), (1, 3));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_begins_at_a_known_comment() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let id = &office.workspace.id;
+	let (item, other) = (office.assign(0).await?, office.assign(0).await?);
+	let mut ids = vec![];
+	for n in 0..8 {
+		let text = format!("Turn {n}{}", if n % 3 == 1 { " mark" } else { "" });
+		ids.push(office.person.create_comment(id, &item.id, &comment(&text), &random()).await?.id);
+	}
+	let there = office.person.create_comment(id, &other.id, &comment("Elsewhere"), &random()).await?;
+	for (start, first) in ids.iter().enumerate() {
+		for order in ORDERS {
+			let all: Vec<usize> =
+				if order == Some(EventOrder::Newest) { (0..=start).rev().collect() } else { (start..8).collect() };
+			for (q, limit) in [(None, 1), (None, 3), (None, 200), (Some("mark"), 1), (Some("mark"), 200)] {
+				let (from_comment_id, words) = (Some(first.clone()), q.map(str::to_owned));
+				let query = CommentQuery { from_comment_id, order, limit: Some(limit), q: words, cursor: None };
+				let found = pages(&office.worker(0), &item, query.clone()).await?;
+				let expected = all.iter().filter(|&n| q.is_none() || n % 3 == 1);
+				let expected: Vec<String> =
+					expected.map(|n| format!("Turn {n}{}", if n % 3 == 1 { " mark" } else { "" })).collect();
+				assert_eq!(found.concat(), expected, "{query:?}");
+				if q.is_none() {
+					let full = expected.chunks(limit as usize).map(<[String]>::to_vec).collect::<Vec<_>>();
+					assert_eq!(found, full, "{query:?}");
+				}
+			}
+		}
+	}
+	// One of another work item is as unknown as one that nobody wrote, also to whoever could read it there.
+	let unknown = CommentId::try_from("cmt_01jzzzzzzzzzzzzzzzzzzzzzzz".to_owned())?;
+	for (item, from) in [(&item, &there.id), (&other, &ids[0]), (&item, &unknown)] {
+		let query = CommentQuery { from_comment_id: Some(from.clone()), ..Default::default() };
+		assert_eq!(code(office.person.list_comments(id, &item.id, &query).await), Some(ErrorCode::NotFound));
+	}
+	let query = CommentQuery { from_comment_id: Some(ids[0].clone()), ..Default::default() };
+	assert_eq!(code(office.worker(1).list_comments(id, &item.id, &query).await), Some(ErrorCode::NotFound));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_work_item_says_how_many_comments_it_has() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let id = &office.workspace.id;
+	let item = office.assign(0).await?;
+	assert_eq!(item.comment_count, None);
+	let count = async |reader: &Client| Outcome::Ok(reader.get_work_item(id, item.id.as_str()).await?.comment_count);
+	assert_eq!(count(&office.person).await?, Some(0));
+	for n in 1..=3 {
+		office.person.create_comment(id, &item.id, &comment("Hi"), &random()).await?;
+		assert_eq!((count(&office.person).await?, count(&office.worker(0)).await?), (Some(n), Some(n)));
+	}
+	// The key leads to the same answer. The other answers leave it out, because they do not count.
+	assert_eq!(office.person.get_work_item(id, &item.key).await?.comment_count, Some(3));
+	let listed = office.person.list_work_items(id, &WorkItemQuery::default()).await?.items;
+	assert_eq!(listed.iter().map(|item| item.comment_count).collect::<Vec<_>>(), [None]);
+	let (briefing, _) = hold(&office, 0, &item).await?;
+	assert_eq!(briefing.work_item.comment_count, None);
 	guild.clean().await
 }
 

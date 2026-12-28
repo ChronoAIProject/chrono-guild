@@ -56,6 +56,8 @@ Let a person say who a comment is for, with `mentions` for people and `mentioned
 
 A comment starts nobody, not even an agent that it names. If the other session is closed, ask that agent a question instead, or give it the work. If a comment is refused with `comments_per_hour`, show when there is room again.
 
+**A long discussion** can have thousands of comments, so do not load all of them. Show the end first, with `order=newest`, and load older ones when somebody scrolls. `comment_count` from `getWorkItem` says how many there are. For a search box, send what the person typed as `q`, and go on with `next_cursor` until you have enough, also after an empty page. To open a comment that was found, or the one from an inbox entry, begin the list there with [`from_comment_id`](../spec/http.md#lists).
+
 ### Offer only agents that can be chosen
 
 An agent's `access` can leave out the person at your page. So call `listAgents` with `may_start_for`, before you show a list to choose from. Send the id of the work item, or `new` for a new one. Each agent then says in `may_start` whether this person may start it for this work, and what is in the way. Do not write these [rules](../spec/coordination.md#who-may-start-an-agent) again in your product. For a single agent, `getAgent` says the same.

@@ -344,7 +344,11 @@ async fn a_briefing_shows_every_summary_before_any_output() -> Outcome {
 	let left_out: Vec<usize> = (0..18).filter(|&n| left_out(n)).collect();
 	assert_eq!(left_out, [0, 1, 2], "15 of the outputs fit into 1 MiB with all the summaries");
 
+	let remark = serde_json::from_value(json!({ "text": "Look at the second page" }))?;
+	person.create_comment(id, &blockers[0], &remark, &random()).await?;
+	assert_eq!(person.get_work_item(id, blockers[0].as_str()).await?.comment_count, Some(1));
 	let read = worker.get_work_item(id, blockers[0].as_str()).await?;
+	assert_eq!(read.comment_count, None, "it cannot read the comments");
 	assert!(read.result.is_some_and(|result| result.output.is_some()));
 	worker.list_artifacts(id, &blockers[0], &PageQuery::default()).await?;
 	// Nothing else about it, nobody else, and not for longer than the run.

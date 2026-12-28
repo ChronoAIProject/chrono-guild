@@ -32,7 +32,8 @@ pub async fn add(
 	let patience = Duration::from_secs(60);
 	let list = |c: Client, order, limit, cursor| {
 		let c = client(c);
-		async move { c.list_comments(workspace, item, &CommentQuery { order, limit: Some(limit), cursor }).await }
+		let page = CommentQuery { order, limit: Some(limit), cursor, ..Default::default() };
+		async move { c.list_comments(workspace, item, &page).await }
 	};
 	let read = async |limit| guild.settle(patience, |c| list(c, Some(EventOrder::Newest), limit, before.clone())).await;
 	let (mut comments, next, more) = match read(A_PAGE).await {

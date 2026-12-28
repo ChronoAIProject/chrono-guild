@@ -894,12 +894,31 @@ impl<'a> Cx<'a> {
 	}
 }
 
+/// What somebody looks for. Capital letters make no difference.
+pub struct Words(pub Vec<String>);
+
+impl Words {
+	pub fn of(q: Option<&str>) -> Self {
+		Self(q.into_iter().flat_map(str::split_whitespace).map(str::to_lowercase).collect())
+	}
+
+	/// Whether the text has all of them, also as a part of longer words.
+	pub fn are_in(&self, text: &str) -> bool {
+		let text = if self.0.is_empty() { String::new() } else { text.to_lowercase() };
+		self.0.iter().all(|word| text.contains(word))
+	}
+}
+
 /// One page of a list. Take each document with `next` and `add` what the caller may see.
 pub struct Pages<D, T> {
 	query: Query,
 	limit: usize,
 	/// How many documents `next` gave.
-	looked: usize,
+	pub looked: usize,
+	/// It ends the page after so many.
+	most: usize,
+	/// After the first read, it reads so many at once.
+	batch: usize,
 	read: std::vec::IntoIter<D>,
 	/// Another read may find more.
 	more: bool,
@@ -916,6 +935,8 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 			query,
 			limit: limit.map_or(PAGE, |n| n as usize),
 			looked: 0,
+			most: SCAN,
+			batch: SCAN_BATCH,
 			read: vec![].into_iter(),
 			more: true,
 			last: cursor.map(|c| open_cursor(&c)).transpose()?,
@@ -925,12 +946,32 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 		})
 	}
 
+	/// The first page has this document first, and what comes after it.
+	pub fn begin_with(&mut self, doc: D) {
+		if self.last.is_none() {
+			self.read = vec![doc].into_iter();
+		}
+	}
+
+	/// Reads so many at once, until the caller says that it is enough.
+	pub fn until_enough(&mut self, batch: usize) {
+		(self.most, self.batch) = (usize::MAX, batch);
+	}
+
+	/// The next page goes on after the document that `next` gave last.
+	pub fn enough(&mut self) {
+		if self.next_cursor.is_none() && (self.read.len() > 0 || self.more) {
+			self.next_cursor = self.last.as_deref().map(seal_cursor);
+		}
+	}
+
 	pub async fn next(&mut self, cx: &mut Cx<'_>) -> Result<Option<D>, Fault> {
 		if self.next_cursor.is_some() {
 			return Ok(None);
 		}
 		if self.read.len() == 0 && self.more {
-			let most = if self.looked == 0 { self.limit + 1 } else { SCAN_BATCH };
+			// The first may be the one that the page begins with.
+			let most = if self.looked <= 1 { self.limit + 1 } else { self.batch };
 			let docs = cx.tx.find(self.query.clone().after(self.last.clone()).limit(most)).await?;
 			self.more = docs.len() == most;
 			let mut docs = docs;
@@ -939,7 +980,7 @@ impl<D: crate::store::Doc, T: Serialize> Pages<D, T> {
 			}
 			self.read = docs.into_iter();
 		}
-		if self.looked >= SCAN && self.read.len() > 0 {
+		if self.looked >= self.most && self.read.len() > 0 {
 			self.next_cursor = self.last.as_deref().map(seal_cursor);
 			return Ok(None);
 		}

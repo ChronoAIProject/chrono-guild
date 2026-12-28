@@ -22,7 +22,7 @@ use crate::{
 	bills::no_spend_from_holder,
 	boxed::boxed,
 	costs::Costly,
-	cx::{Cx, Pages, Reply, Who, same_revision},
+	cx::{Cx, Pages, Reply, Who, Words, same_revision},
 	docs::*,
 	fault::{Fault, Refusal, not_found, refuse, unavailable},
 	labels::{mark_labels, sought},
@@ -1048,6 +1048,7 @@ impl Cx<'_> {
 			holds: vec![],
 			unclaimed_until: None,
 			used_up_limit: None,
+			comment_count: None,
 			claimable_by: vec![],
 			waiting_for: None,
 			paused_run_id: None,
@@ -1589,7 +1590,8 @@ async fn over_tree_limit(cx: &mut Cx<'_>, doc: &ItemDoc) -> Result<Option<StopRe
 pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let doc = cx.readable_item(&who).await?;
-	Reply::json(200, &cx.shown(&who, doc).await?)
+	let comment_count = cx.comments_on(&who, &doc).await?;
+	Reply::json(200, &WorkItem { comment_count, ..cx.shown(&who, doc).await? })
 }
 
 pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -1639,14 +1641,12 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		held.extend(runs.into_iter().map(|doc| doc.run.work_item_id.to_string()));
 	}
 	let purse = cx.purse(&who).await?;
-	let words: Vec<String> = query.q.iter().flat_map(|q| q.split_whitespace()).map(str::to_lowercase).collect();
+	let words = Words::of(query.q.as_deref());
 	let fits = |doc: &ItemDoc| {
 		let child_of_held = doc.item.parent_id.as_ref().is_some_and(|id| held.contains(id.as_str()));
 		let speaks = doc.speaking_departments().any(|id| departments.contains(id));
 		let seen = all || child_of_held || speaks || doc.concerns(&own);
-		let title = doc.item.title.to_lowercase();
-		let found = words.iter().all(|w| title.contains(w)) || words == [doc.item.key.to_lowercase()];
-		seen && found
+		seen && (words.are_in(&doc.item.title) || words.0 == [doc.item.key.to_lowercase()])
 	};
 	let show = |mut doc: ItemDoc, used_up_limit| {
 		doc.item.used_up_limit = used_up_limit;

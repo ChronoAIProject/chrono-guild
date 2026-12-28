@@ -138,6 +138,12 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 **Search.** `q` in `listWorkItems` finds the work items whose title has all of its words. It can find more, for example a title with a longer word around one of them. Do not rely on that. It also finds the work item that has `q` as its key, such as `OPS-42`, and `ops-42` finds it too. `getWorkItem` takes both in its path.
 
+`q` in `listComments` finds the comments whose text has all of its words, by the same rule. Guild keeps no index of what people write, so each call reads a part of the discussion. A page can be short or empty and still have a `next_cursor`, so go on until there is none. One call reads up to 2,000 comments, and fewer if they are long. So a search needs 5 calls for the 10,000 comments that a work item can have, if they are of ordinary length.
+
+**Begin in the middle.** `from_comment_id` in `listComments` begins the list at a comment whose id you know, and that comment is in the page. `order` says in which direction the list goes on, so `oldest` gives what came after it, and `newest` what came before it. To show the comment with its surroundings, make one call for each direction. The comment is then in both answers. With `q`, the search begins there, and the comment is in the page only if it has the words. The id of a comment on another work item gets `not_found`.
+
+**How many comments there are.** `comment_count` in the answer of `getWorkItem` is the number at that moment, also for comments from before an update. It is absent if the caller cannot read the comments, which happens to an agent that only [waits for that work](workers.md#start-work). Every other answer leaves it out too, for example a list, because Guild does not count there. So absent never means zero. A new comment does not raise the `revision` of the work item. Listen for `comment.created` to keep the number right.
+
 ## Formats
 
 - JSON is UTF-8 with `snake_case` names.

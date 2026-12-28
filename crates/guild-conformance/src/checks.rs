@@ -747,7 +747,9 @@ async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
 
 	let person = office.person();
 	for key in [item.key.clone(), item.key.to_lowercase()] {
-		ensure!(person.get_work_item(id, &key).await? == done, "reading by {key} gives something else");
+		let read = person.get_work_item(id, &key).await?;
+		// Only this answer counts the comments.
+		ensure!(WorkItem { comment_count: None, ..read } == done, "reading by {key} gives something else");
 		let query = WorkItemQuery { q: Some(key.clone()), ..Default::default() };
 		let found: Vec<_> = person.list_work_items(id, &query).await?.items.into_iter().map(|item| item.id).collect();
 		ensure!(found == [item.id.clone()], "`q` with {key} finds {found:?}");
@@ -1738,7 +1740,7 @@ async fn comments_and_artifacts(kit: Arc<Kit>) -> Outcome {
 	let reply = holding.create_comment(id, &item.id, &say("Done", Some(first.id.clone())), &key()).await?;
 	let listed = person.list_comments(id, &item.id, &CommentQuery::default()).await?.items;
 	ensure!(listed == [first.clone(), reply.clone()], "the list of comments is {listed:?}");
-	let mut back = CommentQuery { order: Some(EventOrder::Newest), limit: Some(1), cursor: None };
+	let mut back = CommentQuery { order: Some(EventOrder::Newest), limit: Some(1), ..Default::default() };
 	for expected in [reply, first] {
 		let page = person.list_comments(id, &item.id, &back).await?;
 		ensure!(page.items == [expected], "from the newest on, a page has {:?}", page.items);
@@ -1749,6 +1751,39 @@ async fn comments_and_artifacts(kit: Arc<Kit>) -> Outcome {
 	ensure!(read == listed[1], "one comment by its id is {read:?}");
 	let astray = office.assign(&office.task()).await?.id;
 	refused("a comment on other work", person.get_comment(id, &astray, &read.id).await, E::NotFound)?;
+	for (q, expected) in [("PAGE look", &listed[..1]), ("done", &listed[1..]), ("done page", &[])] {
+		let (mut found, mut query) = (vec![], CommentQuery { q: Some(q.into()), ..Default::default() });
+		loop {
+			let page = worker.list_comments(id, &item.id, &query).await?;
+			found.extend(page.items);
+			query.cursor = page.next_cursor;
+			if query.cursor.is_none() {
+				break;
+			}
+		}
+		ensure!(found == expected, "the comments with {q:?} are {found:?}");
+	}
+	let from = |n: usize, order| CommentQuery {
+		from_comment_id: Some(listed[n].id.clone()),
+		order: Some(order),
+		..Default::default()
+	};
+	for (n, order, expected) in [
+		(0, EventOrder::Oldest, vec![0, 1]),
+		(1, EventOrder::Oldest, vec![1]),
+		(1, EventOrder::Newest, vec![1, 0]),
+		(0, EventOrder::Newest, vec![0]),
+	] {
+		let page = person.list_comments(id, &item.id, &from(n, order)).await?.items;
+		let expected: Vec<Comment> = expected.into_iter().map(|n: usize| listed[n].clone()).collect();
+		ensure!(page == expected, "the list that begins with comment {n}, {order:?}, is {page:?}");
+	}
+	let elsewhere = person.list_comments(id, &astray, &from(0, EventOrder::Oldest)).await;
+	refused("a list that begins with a comment on other work", elsewhere, E::NotFound)?;
+	for (item, expected) in [(&item.id, 2), (&astray, 0)] {
+		let count = person.get_work_item(id, item.as_str()).await?.comment_count;
+		ensure!(count == Some(expected), "it has {expected} comments and says {count:?}");
+	}
 
 	let artifact = |uri: &str| NewArtifact {
 		name: "Report".into(),

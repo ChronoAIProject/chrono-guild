@@ -154,6 +154,10 @@ pub struct WorkItem {
 	/// that hold, for a runtime without `workspace_read`, and when there is room again and the offer is about to come.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub used_up_limit: Option<UsedUpLimit>,
+	/// How many comments the work item has. Only in the answer of `getWorkItem`, and only for a caller that can read
+	/// them with `listComments`. Where it is absent, it means "not counted here" and never zero.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub comment_count: Option<u64>,
 	/// Which of the runtime's agents can claim it. The first claim gets it, and only the claim decides. Only in
 	/// `listWorkItems` with `claimable=true`, in a call for the runtime itself.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -920,6 +924,14 @@ pub struct CommentQuery {
 	/// By the time at which the comments were written. Defaults to `oldest`. During an update of Guild, a replica of the
 	/// version before it can still refuse this with `invalid_request`.
 	pub order: Option<EventOrder>,
+	/// Only comments whose text has all of these words. Small letters find capital letters too. One call looks through
+	/// a part of the comments, so a page can be short or empty and still have a `next_cursor`. A replica of the version
+	/// before it refuses this in the same way.
+	#[schemars(length(max = 200))]
+	pub q: Option<String>,
+	/// Begins with this comment, and `order` says in which direction the list goes on from there. One that is not on
+	/// this work item is `not_found`. A replica of the version before it refuses this in the same way.
+	pub from_comment_id: Option<CommentId>,
 	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
 	pub limit: Option<u32>,
 	#[schemars(length(max = 512))]
