@@ -28,9 +28,14 @@ def read_claude():
 	os._exit(0)
 
 
+def kept_as(what):
+	"""Where Codex keeps something about the session."""
+	return os.path.join(os.environ.get("CODEX_HOME") or os.environ["TMPDIR"], what + "-" + session)
+
+
 def use(requests):
 	"""Codex counts over the whole session. It keeps the sum, and says it again when the session goes on."""
-	kept = os.path.join(os.environ.get("CODEX_HOME") or os.environ["TMPDIR"], "used-" + session)
+	kept = kept_as("used")
 	requests += int(open(kept).read()) if os.path.exists(kept) else 0
 	open(kept, "w").write(str(requests))
 	total, last = ({"inputTokens": 100 * count, "outputTokens": 10 * count} for count in (requests, 1))
@@ -73,7 +78,8 @@ def read_codex():
 			elif "excludeTurns" in params:
 				right = params["excludeTurns"] is True
 			else:
-				right = older_codex or any(others)
+				# If its last turn was cut off, nobody but Codex knows the sum.
+				right = older_codex or any(others) or os.path.exists(kept_as("turn"))
 			if older_codex and right and "excludeTurns" in params:
 				open("../../../older_codex", "a").write("refused\n")
 				error, session = {"code": -32600, "message": "unknown field `excludeTurns`"}, None
@@ -86,6 +92,7 @@ def read_codex():
 			result = {"thread": {"id": session}}
 		elif method == "turn/start":
 			turn = "turn-" + os.urandom(4).hex()
+			open(kept_as("turn"), "w").close()
 			result = {"turn": {"id": turn}}
 		elif method == "turn/steer" and params["expectedTurnId"] != turn:
 			error = {"code": -1, "message": "no active turn to steer"}
@@ -122,6 +129,7 @@ def end(last):
 		say(last)
 		use(1)
 		turn = None
+		os.remove(kept_as("turn"))
 		send({"method": "turn/completed", "params": {"threadId": session, "turn": {"id": "t", "status": "completed"}}})
 	else:
 		usage = {"input_tokens": 100, "output_tokens": 10}

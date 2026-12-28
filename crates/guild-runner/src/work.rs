@@ -116,7 +116,7 @@ pub struct Working<'a> {
 	settled: bool,
 	/// `session_used` of the run is not older than the start of the program that runs now. After a crash it can be.
 	knows_sum: bool,
-	/// The program has ended, and all that it said was read.
+	/// The program has ended outside a turn, and all that it said was read.
 	heard_all: bool,
 }
 
@@ -285,7 +285,6 @@ impl Working<'_> {
 		news: &mut mpsc::UnboundedReceiver<News>,
 	) -> Result<End, Failure> {
 		(self.settled, self.heard_all) = (false, false);
-		self.machine.folder.drop_sum(&self.run.work_item, &self.run.agent, &self.run.held.run_id)?;
 		let instructions = self.voice.instructions(self.agent, false);
 		let tools = self.machine.tools.open(self.desk.clone());
 		let mut program = Program::start(Start {

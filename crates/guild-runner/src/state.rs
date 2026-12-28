@@ -39,9 +39,9 @@ pub struct Run {
 }
 
 /// What a session had used when its program ended. It is here and not in Guild, because the session is here too, and a
-/// run can end without a last word to Guild. A run writes it only once its program has ended, all that it said was
-/// read, and no other process can go on with the run. So there is none of a run that ended in a crash, because its
-/// program can have used more.
+/// run can end without a last word to Guild. A run writes it only once its program has ended outside a turn, all that it
+/// said was read, and no other process can go on with the run. So there is none of a run that ended in a crash or in the
+/// middle of a turn, because its program can have used more.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sum {
 	pub session: String,
@@ -79,7 +79,13 @@ impl Folder {
 			for entry in fs::read_dir(path.join(part))? {
 				let file = entry?.path();
 				if file.extension().is_some_and(|extension| extension == "new") {
-					remove(&file)?;
+					match remove(&file) {
+						// Work goes on without a new sum.
+						Err(error) if part == "sums" => {
+							tracing::warn!(path = %file.display(), %error, "this file cannot be removed");
+						}
+						removed => removed?,
+					}
 				}
 			}
 		}
@@ -123,10 +129,15 @@ impl Folder {
 		self.0.join("work").join(ask.as_str())
 	}
 
-	/// Work items that have a folder.
+	/// Work items that have a folder or a sum. A sum can be left without a folder after a crash or an older runner.
 	pub fn works(&self) -> io::Result<BTreeSet<WorkItemId>> {
 		let id = |name: OsString| name.to_str()?.split('.').next()?.to_owned().try_into().ok();
-		Ok(self.names()?.into_iter().filter_map(id).collect())
+		let sums = fs::read_dir(self.0.join("sums"))?.filter_map(|entry| Some(entry.ok()?.file_name()));
+		Ok(self.names()?.into_iter().chain(sums).filter_map(id).collect())
+	}
+
+	pub fn has_sum(&self, item: &WorkItemId, agent: &AgentId) -> bool {
+		self.sum_file(item, agent).exists()
 	}
 
 	/// Whether this is the folder of an agent, for its work or to look.
@@ -182,9 +193,11 @@ impl Folder {
 		put(&self.run(&run.held.run_id), run)
 	}
 
+	/// Its file does not come back after a power cut.
 	pub fn done_run(&self, run: &RunId) -> io::Result<()> {
 		self.done_decision(run)?;
-		remove(&self.run(run))
+		remove(&self.run(run))?;
+		fs::File::open(self.0.join("runs"))?.sync_all()
 	}
 
 	/// How the agent of a run wants to end it, until Guild has heard it.
@@ -215,16 +228,6 @@ impl Folder {
 	/// None also if it cannot be read, because the program can say it.
 	pub fn sum(&self, item: &WorkItemId, agent: &AgentId) -> Option<Sum> {
 		serde_json::from_slice(&fs::read(self.sum_file(item, agent)).ok()?).ok()
-	}
-
-	/// The run goes on, so its program can use more. There is a sum of it only if a power cut brought back its file. The
-	/// sum of a run before stays until this one ends, and does not count after it, because it names that run.
-	pub fn drop_sum(&self, item: &WorkItemId, agent: &AgentId, run: &RunId) -> io::Result<()> {
-		if self.sum(item, agent).is_some_and(|sum| sum.run == *run) {
-			remove(&self.sum_file(item, agent))
-		} else {
-			Ok(())
-		}
 	}
 
 	fn sum_file(&self, item: &WorkItemId, agent: &AgentId) -> PathBuf {
