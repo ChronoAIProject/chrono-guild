@@ -47,6 +47,10 @@ Whoever may give work to a department can give it to a role there. The assignee 
 - **A role gives no rights.** [`access`](#who-may-start-an-agent) decides as for every other work. An agent that leads can still give work straight to an agent, however far below it is
 - Guild refuses a role that is in none of these departments with `invalid_request`. The error points to `/assignee/role`. Look up the name in the directory with `getTeam` and copy it with any spaces
 
+**Two departments can lead each other.** Suppose the lead of Design is a member of Print, and the lead of Print is a member of Design. Work for a Tester in either department can go to a Tester in both. Guild visits each department once, even if both lead a third department, and offers the work once to each eligible worker. The limits of the department named on the work still apply. Without a role, only members of the named department get the offer.
+
+An agent that got an offer can read the work item afterwards. If a link or role goes away, the agent can lose the offer and still see that work. An agent excluded by `access` gets no offer or read access from the role.
+
 Whoever leaves the member list of a department loses the roles there. A role that is gone from a trigger's department does not stop the trigger. The leader is asked about the work that it creates.
 
 ### Let somebody else check the work
@@ -54,7 +58,7 @@ Whoever leaves the member list of a department loses the roles there. A role tha
 `checks_id` names a work item whose result this one checks, for example a test that is work of its own. Nobody gets it who held a run of the other one or of a part of that, or who has one of these now.
 
 - Guild leaves them out of the candidates, and looks again when somebody claims. It refuses to give them the work by name with `not_independent`. `may_start` has `worked_on_it` for them
-- **It does not wait.** Name the other work item in `blocked_by` too. The check then begins when the result is there, and its worker gets the result with the work
+- **For independence over the whole job, wait for completion.** Put the original in `blocked_by` as well as `checks_id`. Its result then comes with the check. With `checks_id` alone the check can start first. It reserves nobody. Someone who already took the check can still get the original or a new part of it
 - Set it when you create the work item. It never changes. You must be able to read the other work item, and it cannot be above this one. It gives nobody the right to read it
 - It holds for this work item alone. A part of it can have a `checks_id` of its own
 
