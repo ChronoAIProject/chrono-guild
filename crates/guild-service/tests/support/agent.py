@@ -65,7 +65,15 @@ def read_codex():
 			settings["again"] = "threadId" in params
 			if params["config"]["projects"][os.getcwd()]["trust_level"] != "untrusted":
 				sys.exit("it would read settings from its folder")
-			if session == "gone":
+			# The test wants a Codex that does not know the setting, or a runner that does not.
+			older_codex, older_runner = (os.path.exists("../../../" + name) for name in ("older_codex", "older_runner"))
+			without_history = params.get("excludeTurns")
+			if older_codex and "excludeTurns" in params:
+				open("../../../older_codex", "a").write("refused\n")
+				error, session = {"code": -32600, "message": "unknown field `excludeTurns`"}, None
+			elif without_history != (method == "thread/resume" or None) and not (older_codex or older_runner):
+				error, session = {"code": -1, "message": "only a session that goes on leaves out its history"}, None
+			elif session == "gone":
 				error, session = {"code": -1, "message": "no such thread"}, None
 			elif params.get("model") == "unknown":
 				error, session = {"code": -1, "message": "no such model"}, None

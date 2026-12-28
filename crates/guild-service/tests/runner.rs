@@ -1967,6 +1967,26 @@ async fn a_runner_that_dies_goes_on_with_the_same_run() -> Outcome {
 	setup.clean().await
 }
 
+/// It refuses the setting that leaves out the history of the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_codex_goes_on_in_its_session() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let older = setup.folder.join("older_codex");
+	fs::write(&older, "")?;
+	let goal = json!({
+		"first": [["beat", "beat.txt"], ["sleep", 600]],
+		"again": [["tool", "finish", { "summary": "Went on" }]],
+	});
+	let item = setup.give(1, goal).await?;
+	setup.wait_for_file(&item.id, "beat.txt").await?;
+	setup.keeps_sessions().await?;
+	setup.runner.take().unwrap().kill().await?;
+	setup.run()?;
+	setup.ends_in_one_run(&item.id, "Went on").await?;
+	assert_eq!(fs::read_to_string(&older)?, "refused\n");
+	setup.clean().await
+}
+
 /// Guild is silent from the moment when the runner has the work. What the agent works in must be on the disk anyway.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_runner_that_dies_while_guild_is_silent_goes_on_in_the_same_session() -> Outcome {
@@ -3503,6 +3523,8 @@ async fn a_runner_never_goes_on_as_another_person() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_keeps_the_work_and_the_settings() -> Outcome {
 	let mut setup = Setup::new().await?;
+	// `scripts/runner_update.sh` also goes back to a published runner, which resumes a session with its history.
+	fs::write(setup.folder.join("older_runner"), "")?;
 	let half = |n: usize| {
 		json!({
 			"first": [["write", "a.txt", format!("one {n} ")], ["write", "ready.txt", "x"], ["sleep", 600]],

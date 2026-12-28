@@ -255,6 +255,16 @@ impl Server {
 		self.ask(Asked::Skills, "skills/list", here).await
 	}
 
+	/// The runner reads only the id from the answer, so Codex need not load the history of the session into it.
+	async fn resume(&mut self, session: String, without_history: bool) -> Option<()> {
+		let mut settings = self.begin.settings.clone();
+		settings["threadId"] = session.into();
+		if without_history {
+			settings["excludeTurns"] = true.into();
+		}
+		self.ask(Asked::Resume, "thread/resume", settings).await
+	}
+
 	/// Hands over what waits, to the turn that is running or to a new one.
 	async fn go_on(&mut self) -> Option<()> {
 		let Some(thread) = self.thread.clone() else { return Some(()) };
@@ -316,14 +326,15 @@ impl Server {
 			}
 			(Asked::Skills, None) => {
 				self.begin.choose_skills(&message["result"]);
-				let mut settings = self.begin.settings.clone();
-				match self.begin.session.take() {
-					Some(session) => {
-						settings["threadId"] = session.into();
-						self.ask(Asked::Resume, "thread/resume", settings).await
-					}
-					None => self.ask(Asked::Start, "thread/start", settings).await,
+				match self.begin.session.clone() {
+					Some(session) => self.resume(session, true).await,
+					None => self.ask(Asked::Start, "thread/start", self.begin.settings.clone()).await,
 				}
+			}
+			// An older Codex may refuse what it does not know. The session is taken, so this happens once.
+			(Asked::Resume, Some(error)) if error.contains("excludeTurns") && self.begin.session.is_some() => {
+				let session = self.begin.session.take()?;
+				self.resume(session, false).await
 			}
 			(Asked::Resume | Asked::Start, None) => {
 				let thread = message["result"]["thread"]["id"].as_str()?.to_owned();
