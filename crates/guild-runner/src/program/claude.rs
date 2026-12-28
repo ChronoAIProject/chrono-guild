@@ -176,7 +176,7 @@ impl Heard {
 				} else {
 					Ok(text)
 				};
-				vec![Said::Used(self.used), Said::Turn(ended)]
+				vec![Said::Used { process: self.used, session: None }, Said::Turn(ended)]
 			}
 			_ => vec![],
 		}

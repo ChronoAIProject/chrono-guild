@@ -53,10 +53,14 @@ pub enum Said {
 		text: String,
 		tool: Option<String>,
 	},
-	/// By the whole session. `Used` or `Session` follows.
-	SessionUsed(Usage),
-	/// By this process so far.
-	Used(Usage),
+	/// The session that follows is new, so it has used nothing. Only Codex has this too.
+	New,
+	/// By this process so far, and by the whole session if the program names that. They come together, because a run
+	/// that goes on after a crash needs both from the same moment.
+	Used {
+		process: Usage,
+		session: Option<Usage>,
+	},
 	/// The program has this many of the texts that it was sent.
 	Took(usize),
 	/// The end of a turn, with the last thing that the agent said, or with what went wrong.

@@ -387,10 +387,10 @@ impl Working<'_> {
 					self.settled = true;
 					self.messages_taken().await;
 				}
-				Some(Said::SessionUsed(used)) => self.session_used(used),
+				Some(Said::New) => self.session_used(Usage::default()),
 				Some(Said::All) => self.heard_all = true,
-				Some(Said::Used(used)) => {
-					self.count(used);
+				Some(Said::Used { process, session }) => {
+					self.count(process, session);
 					// If this process dies, the next one counts from here.
 					if let Err(error) = self.machine.folder.put_run(&self.run) {
 						tracing::warn!(%error, "what the run used could not be stored");
@@ -438,8 +438,8 @@ impl Working<'_> {
 		let all = async {
 			while let Some(said) = said.recv().await {
 				match said {
-					Said::SessionUsed(used) => self.session_used(used),
-					Said::Used(used) => self.count(used),
+					Said::New => self.session_used(Usage::default()),
+					Said::Used { process, session } => self.count(process, session),
 					Said::All => self.heard_all = true,
 					_ if !stopped => {}
 					Said::Session(session) => self.run.session = Some(session),
@@ -648,8 +648,12 @@ impl Working<'_> {
 		}
 	}
 
-	/// Adds what the process that runs now has used so far.
-	fn count(&mut self, used: Usage) {
+	/// Adds what the process that runs now has used so far, and takes the sum of its session. Nothing may store the run
+	/// between the two.
+	fn count(&mut self, used: Usage, session: Option<Usage>) {
+		if let Some(session) = session {
+			self.session_used(session);
+		}
 		// Then a service tells Guild what the run cost, and spend from here is refused.
 		let reported = self.run.briefing.as_ref().is_some_and(|briefing| briefing.run.spend_reporter.is_some());
 		let before = self.used_before;

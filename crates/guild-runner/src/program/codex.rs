@@ -355,7 +355,7 @@ impl Server {
 			(Asked::Resume | Asked::Start, None) => {
 				let thread = message["result"]["thread"]["id"].as_str()?.to_owned();
 				if asked == Asked::Start {
-					said.push(Said::SessionUsed(Usage::default()));
+					said.push(Said::New);
 				}
 				said.push(Said::Session(thread.clone()));
 				self.thread = Some(thread);
@@ -406,8 +406,8 @@ impl Server {
 				let of_an_earlier_turn = params["turnId"].as_str() != self.turn.as_deref();
 				let old = if of_an_earlier_turn { total } else { less(total, last) };
 				let first = self.begin.session_used.unwrap_or(old);
-				said.push(Said::SessionUsed(total));
-				said.push(Said::Used(less(total, *self.before.get_or_insert(first))));
+				let process = less(total, *self.before.get_or_insert(first));
+				said.push(Said::Used { process, session: Some(total) });
 			}
 			"item/started" | "item/completed" => {
 				if params["item"]["type"] == "agentMessage" && method == "item/completed" {

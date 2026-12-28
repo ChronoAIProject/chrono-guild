@@ -188,8 +188,8 @@ async fn decide(
 	let mut reminded = false;
 	while let Some(said) = program.said.recv().await {
 		let last = match said {
-			Said::Used(so_far) => {
-				*used = Some(so_far);
+			Said::Used { process, .. } => {
+				*used = Some(process);
 				continue;
 			}
 			Said::Turn(ended) => ended?,

@@ -2429,10 +2429,14 @@ async fn a_crash_leaves_the_sum_of_the_session_and_the_use_of_the_run_together()
 	setup.begins(&item.id).await?;
 	let run = setup.kept()?;
 	assert_eq!((&run["used"]["input_tokens"], &run["logged"]), (&json!(100), &json!(1)));
+	// The runner sends lines at most once a second. After that time, the next one goes at once and holds it up.
+	seconds(2).await;
 	setup.line.hold(Stall::Everything);
 	fs::write(&go, "")?;
 	until("the line is there", 20, async || Ok(complained.exists().then_some(()))).await?;
 	seconds(1).await;
+	let run = setup.kept()?;
+	assert_eq!((&run["used"]["input_tokens"], &run["logged"]), (&json!(100), &json!(2)), "nothing holds it up");
 	// The runner reads on, and Guild is silent again before the line. So the runner stores nothing after it.
 	setup.line.hold(Stall::Nothing);
 	let begun = tokio::time::Instant::now();
@@ -2448,8 +2452,9 @@ async fn a_crash_leaves_the_sum_of_the_session_and_the_use_of_the_run_together()
 	setup.run()?;
 	setup.reach(&item.id, Status::Completed, 40).await?;
 	// The first request, those that waited, one after the crash and the end of the turn.
-	assert_eq!(setup.used(&item.id).await?, [100 * (REQUESTS as u64 + 3)], "the disk had {run}");
-	assert_eq!(run["session_used"], run["used"]);
+	let (sum, used) = (&run["session_used"], &run["used"]);
+	assert_eq!(setup.used(&item.id).await?, [100 * (REQUESTS as u64 + 3)], "the disk had {sum} and {used}");
+	assert_eq!(sum, used);
 	setup.clean().await
 }
 
