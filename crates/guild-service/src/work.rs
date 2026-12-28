@@ -360,6 +360,7 @@ impl Cx<'_> {
 		}
 		// Every arrival in the queue is a new offer, even to the same agent.
 		item.holds.clear();
+		item.unclaimed_until = None;
 		doc.candidates.clear();
 		doc.wake_ms = None;
 		doc.offered_since_ms = None;
@@ -612,11 +613,17 @@ impl Cx<'_> {
 		// Agents get their whole time, also if only people were asked before them.
 		let was_stopped = doc.item.holds.contains(&Hold::Stopped);
 		let same = was_stopped || to_people == open_to_people(&doc.item, &doc.candidates);
-		let since = doc.offered_since_ms.filter(|_| same);
+		let mut since = doc.offered_since_ms.filter(|_| same);
 		let mut unclaimed_until = since.unwrap_or(now) + unclaimed_after;
-		if (runs_out || unheard) && unclaimed_until <= now {
+		if (runs_out || unheard) && (unclaimed_until <= now || was_stopped) {
 			let outages = crate::outage::read(self).await?;
-			unclaimed_until += (self.away_with(&outages) - doc.outages_before_ms).max(0);
+			// The time moves by the length of every outage and every stop in it.
+			let away = (self.away_with(&outages) - doc.outages_before_ms).max(0);
+			if let Some(since) = &mut since {
+				*since += away;
+				doc.outages_before_ms += away;
+				unclaimed_until += away;
+			}
 			let over = unclaimed_until <= now && outages.steady();
 			if over && runs_out {
 				return self.send_back(doc, Back { declined_reason: None, unclaimed: true }).await;
@@ -638,7 +645,9 @@ impl Cx<'_> {
 		let look_again = now + REPEAT_OFFER_MS.min(unclaimed_after);
 		// Nobody hears again of an offer because someone else can no longer take it. Only agents hear it repeated.
 		let offer = candidates.iter().any(|c| !doc.candidates.contains(c)) || due && agents > 0;
-		let changed = offer || doc.item.holds != holds || doc.candidates != candidates;
+		let shown = if runs_out { crate::meters::moment(unclaimed_until) } else { None };
+		let changed =
+			offer || doc.item.holds != holds || doc.candidates != candidates || doc.item.unclaimed_until != shown;
 		let wake = if holds.contains(&Hold::NotBefore) {
 			Some(not_before)
 		} else if let Some(used_up) = used_up {
@@ -658,6 +667,7 @@ impl Cx<'_> {
 		}
 		doc.wake_ms = wake;
 		doc.item.holds = holds;
+		doc.item.unclaimed_until = shown;
 		if on_the_clock && since.is_none() {
 			doc.outages_before_ms = match round.away_ms {
 				Some(total) => total,
@@ -1026,6 +1036,7 @@ impl Cx<'_> {
 			expected_values: wanted.expected_values,
 			status: if wanted.start { Status::Queued } else { Status::Backlog },
 			holds: vec![],
+			unclaimed_until: None,
 			used_up_limit: None,
 			claimable_by: vec![],
 			waiting_for: None,
@@ -1624,7 +1635,7 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let speaks = doc.speaking_departments().any(|id| departments.contains(id));
 		let seen = all || child_of_held || speaks || doc.concerns(&own);
 		let title = doc.item.title.to_lowercase();
-		let found = words.iter().all(|w| title.contains(w)) || query.q.as_deref() == Some(doc.item.key.as_str());
+		let found = words.iter().all(|w| title.contains(w)) || words == [doc.item.key.to_lowercase()];
 		seen && found
 	};
 	let show = |mut doc: ItemDoc, used_up_limit| {

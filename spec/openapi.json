@@ -4663,7 +4663,7 @@
               "type": "string",
               "maxLength": 200
             },
-            "description": "Matches words in the title, and the exact key."
+            "description": "Matches words in the title, and the whole key. Small letters find both."
           },
           {
             "name": "order",
@@ -17021,6 +17021,17 @@
               "$ref": "#/components/schemas/Hold"
             },
             "description": "Reasons a queued work item is not on offer. Empty means it can be claimed now."
+          },
+          "unclaimed_until": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Until when the work waits for an agent to claim it. After that, the leader of its department or the coordinator\nchooses again who does it, and without either a person decides. It can move later by the length of an outage.\nIt is also there while no agent can take the work because each one is paused or switched off. Absent while no such\ntime runs, for example once the work is claimed, while something else holds it, or if people can take it too."
           },
           "used_up_limit": {
             "anyOf": [

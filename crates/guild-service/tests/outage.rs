@@ -174,6 +174,8 @@ async fn offers_and_asks_wait_longer_by_the_length_of_the_outage() -> Outcome {
 	tokio::time::sleep(Duration::from_secs(74).saturating_sub(offered.elapsed())).await;
 	assert_eq!(status().await?, Status::Queued);
 	assert!(!told().await?, "the outage counted");
+	let moved_to = office.person.get_work_item(&office.workspace.id, item.id.as_str()).await?.unclaimed_until;
+	assert!(moved_to > item.unclaimed_until && item.unclaimed_until.is_some(), "its time did not move");
 	let read = async || office.person.get_ask(&office.workspace.id, &ask.id).await;
 	let moved = read().await?;
 	assert_eq!((&moved.to, moved.revision), (&ask.to, ask.revision));

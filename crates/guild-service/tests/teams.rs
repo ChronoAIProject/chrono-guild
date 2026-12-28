@@ -586,6 +586,9 @@ async fn the_originator_hears_once_that_no_person_took_the_work_of_a_department(
 		guild.edit("work_items", &format!("{id}/{}", item.id), |doc| doc["offered_since_ms"] = 1.into()).await
 	};
 	assert!(stored(&shared).await?["offered_since_ms"].is_null(), "an agent can take it");
+	for item in [&waits, &other, &shared, &direct] {
+		assert_eq!(read(&office, item).await?.unclaimed_until, None, "people can take it");
+	}
 	assert!(stored(&direct).await?["offered_since_ms"].is_null(), "a person who was given the work was told");
 
 	// An agent that comes in place of the people gets its whole time.
@@ -626,6 +629,103 @@ async fn the_originator_hears_once_that_no_person_took_the_work_of_a_department(
 	alice.update_work_item(id, &waits.id, now.revision, &urgent, &random()).await?;
 	assert_eq!((told().await?.len(), entries().await?.len()), (2, 2), "it is told twice");
 	bob.claim_work_item(id, &waits.id, &claim(None), &random()).await?;
+	guild.clean().await
+}
+
+/// The work item says the moment at which Guild gives up waiting for an agent, whatever changes that moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_says_until_when_it_waits_for_an_agent() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2, 1).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let limited = |seconds| Limits { max_unclaimed_seconds: Some(seconds), ..Default::default() };
+	let to = |agent: usize| Some(Assignee::Agent(office.agents[agent].id.clone()));
+	let stored = async |item: &WorkItem| {
+		let docs = guild.all("work_items").await?;
+		Outcome::Ok(docs.into_iter().find(|doc| doc["item"]["id"] == item.id.as_str()).ok_or("it is not stored")?)
+	};
+	// In seconds after the wait began. Both the list and the work item say it.
+	let waits = async |item: &WorkItem| {
+		let now = read(&office, item).await?;
+		let all = alice.list_work_items(id, &WorkItemQuery { q: Some(item.key.clone()), ..Default::default() }).await?;
+		assert_eq!(all.items.iter().map(|item| item.unclaimed_until).collect::<Vec<_>>(), [now.unclaimed_until]);
+		let since = stored(item).await?["offered_since_ms"].as_i64();
+		let until = now.unclaimed_until.map(|until| until.0.as_millisecond());
+		Outcome::Ok(until.map(|until| (until - since.expect("the time runs")) as f64 / 1000.0))
+	};
+
+	// Without a limit of its own it is an hour, and each limit that is lower counts at once.
+	let mixed = founded(&office, &team("Mixed", vec![agent(&office, 0), agent(&office, 1)])).await?;
+	let item = work_for(&office, &mixed).await?;
+	assert!(item.unclaimed_until > Some(item.created_at), "{item:?}");
+	assert_eq!(waits(&item).await?, Some(3600.0));
+	let change = UpdateWorkItem { limits: Some(limited(1800).into()), ..Default::default() };
+	let changed = alice.update_work_item(id, &item.id, item.revision, &change, &random()).await?;
+	assert_eq!(
+		(waits(&item).await?, changed.unclaimed_until),
+		(Some(1800.0), read(&office, &item).await?.unclaimed_until)
+	);
+	let change = UpdateDepartment { limits: Some(limited(900).into()), ..Default::default() };
+	alice.update_department(id, &mixed.id, mixed.revision, &change, &random()).await?;
+	assert_eq!(waits(&item).await?, Some(900.0));
+	for seconds in [600, 7200] {
+		let workspace = alice.get_workspace(id).await?;
+		let limits = UpdateWorkspaceLimits { ceilings: limited(seconds).into(), ..Default::default() };
+		let change = UpdateWorkspace { limits: Some(limits), ..Default::default() };
+		alice.update_workspace(id, workspace.revision, &change, &random()).await?;
+		let lowest = f64::from(seconds.min(900));
+		until("the queue is looked at", 20, async || Ok((waits(&item).await? == Some(lowest)).then_some(()))).await?;
+	}
+
+	// No time runs while something else holds the work, or once somebody has it.
+	let later = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+	let held =
+		create(&office, alice, |task| (task.assignee, task.not_before) = (to(0), Some(Timestamp(later)))).await?;
+	let blocked =
+		create(&office, alice, |task| (task.assignee, task.blocked_by) = (to(0), vec![held.id.clone()])).await?;
+	let backlog = create(&office, alice, |task| (task.assignee, task.start) = (to(0), false)).await?;
+	let loose = create(&office, alice, |_| ()).await?;
+	let mine = create(&office, alice, |task| {
+		task.assignee = Some(Assignee::Member(office.workspace.escalation_contact.clone()));
+	});
+	for item in [&held, &blocked, &backlog, &loose, &mine.await?] {
+		assert_eq!((item.unclaimed_until, waits(item).await?), (None, None), "{item:?}");
+	}
+	let begun = take(&office, 0, &item).await?;
+	assert_eq!((begun.work_item.unclaimed_until, waits(&item).await?), (None, None));
+	// The other agent is only busy with it, so this one can wait for as long as that takes.
+	let next = create(&office, alice, |task| task.assignee = to(0)).await?;
+	assert_eq!((next.holds.clone(), waits(&next).await?), (vec![Hold::Capacity], None));
+	done(&office, 0, &begun).await?;
+	assert_eq!((read(&office, &item).await?.unclaimed_until, waits(&next).await?), (None, Some(7200.0)));
+	// An agent that a person paused can stay away, so the time runs.
+	register(&office, "w0", "alice", |agent| agent.state = Some(AgentState::Paused)).await?;
+	assert_eq!((read(&office, &next).await?.holds, waits(&next).await?), (vec![Hold::Capacity], Some(7200.0)));
+
+	// Work from a version that did not know the field says it again after the next look.
+	let key = format!("{id}/{}", next.id);
+	let forgets = |doc: &mut Value| drop(doc["item"].as_object_mut().unwrap().remove("unclaimed_until"));
+	guild.edit("work_items", &key, forgets).await?;
+	assert_eq!(read(&office, &next).await?.unclaimed_until, None);
+	register(&office, "w0", "alice", |agent| agent.state = Some(AgentState::Active)).await?;
+	assert_eq!(waits(&next).await?, Some(7200.0));
+
+	// Guild acts at this moment. In ten seconds it is over, and nobody changes anything any more.
+	let earlier = |doc: &mut Value| {
+		doc["offered_since_ms"] = (jiff::Timestamp::now().as_millisecond() - 7_190_000).into();
+	};
+	guild.edit("work_items", &key, earlier).await?;
+	let urgent = UpdateWorkItem { priority: Some(Priority::Urgent), ..Default::default() };
+	alice.update_work_item(id, &next.id, read(&office, &next).await?.revision, &urgent, &random()).await?;
+	let over = read(&office, &next).await?.unclaimed_until.ok_or("no time runs")?;
+	let now = until("nobody took it", 40, async || {
+		Ok(Some(read(&office, &next).await?).filter(|item| item.status != Status::Queued))
+	});
+	let now = now.await?;
+	let late = now.updated_at.0.duration_since(over.0).as_millis();
+	assert!((0..15_000).contains(&late), "Guild acted {late} ms after the time that it named");
+	assert!(matches!(now.waiting_for, Some(WaitFor::Decision { .. })), "{now:?}");
+	assert_eq!(now.unclaimed_until, None);
 	guild.clean().await
 }
 

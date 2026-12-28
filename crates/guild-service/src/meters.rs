@@ -217,7 +217,7 @@ pub fn has_period_limit(item: &WorkItem) -> bool {
 	item.limits.max_runs_per_period.is_some() || item.limits.max_spend_micros_per_period.is_some()
 }
 
-fn moment(at_ms: i64) -> Option<Timestamp> {
+pub fn moment(at_ms: i64) -> Option<Timestamp> {
 	jiff::Timestamp::from_millisecond(at_ms).ok().map(Timestamp)
 }
 

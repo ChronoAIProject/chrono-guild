@@ -84,6 +84,7 @@ impl Cx<'_> {
 			return Ok(());
 		}
 		doc.item.holds = vec![Hold::Stopped];
+		doc.item.unclaimed_until = None;
 		doc.candidates.clear();
 		doc.wake_ms = None;
 		self.tx.put(doc).await

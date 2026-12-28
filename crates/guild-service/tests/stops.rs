@@ -427,6 +427,7 @@ async fn work_that_nobody_may_take_is_not_late() -> Outcome {
 	root.stop_workspace(id, &because(WHY)).await?;
 	until("it is on hold", 20, async || Ok((read(&office, &item).await?.holds == [Hold::Stopped]).then_some(())))
 		.await?;
+	assert_eq!(read(&office, &item).await?.unclaimed_until, None);
 	// The offer and the stop began a day ago.
 	guild
 		.edit("work_items", &format!("{id}/{}", item.id), |doc| {
@@ -440,7 +441,10 @@ async fn work_that_nobody_may_take_is_not_late() -> Outcome {
 	root.resume_workspace(id).await?;
 	until("it is on offer", 20, async || Ok(read(&office, &item).await?.holds.is_empty().then_some(()))).await?;
 	a_while().await;
-	assert_eq!(read(&office, &item).await?.status, Status::Queued, "the stop counted as time to take it");
+	let waits = read(&office, &item).await?;
+	assert_eq!(waits.status, Status::Queued, "the stop counted as time to take it");
+	let left = waits.unclaimed_until.ok_or("no time runs")?.0.duration_since(jiff::Timestamp::now()).as_secs();
+	assert!((1..60).contains(&left), "it says that {left} s are left");
 	hold(&office, 0, &item).await?;
 	guild.clean().await
 }

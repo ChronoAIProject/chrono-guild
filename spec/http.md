@@ -136,7 +136,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 `getMyWorkspaces`, `findWorkspaces` and `getMe` have no pages. The first two look at 1,000 of the workspaces that belong to the person's organizations, and `getMe` at 1,000 memberships and 1,000 runtimes of the caller. `partial` is `true` if there can be more.
 
-**Search.** `q` in `listWorkItems` finds the work items whose title has all of its words. It can find more, for example a title with a longer word around one of them. Do not rely on that.
+**Search.** `q` in `listWorkItems` finds the work items whose title has all of its words. It can find more, for example a title with a longer word around one of them. Do not rely on that. It also finds the work item that has `q` as its key, such as `OPS-42`, and `ops-42` finds it too. In the path of a call, write the key as it is.
 
 ## Formats
 

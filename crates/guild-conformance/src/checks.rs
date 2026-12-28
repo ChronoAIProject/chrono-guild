@@ -714,9 +714,12 @@ async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
 	let offers = desk.client.as_runtime(&desk.runtime.id).list_work_items(id, &query).await?.items;
 	ensure!(offers.len() == 1 && offers[0].id == item.id, "`claimable` does not find the offer for the runtime");
 	ensure!(offers[0].claimable_by == [office.agent.id.clone()], "it does not name the agent that can claim");
+	let until = offers[0].unclaimed_until;
+	ensure!(until > Some(item.created_at), "`unclaimed_until` of the offer is {until:?}");
 
 	let briefing = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
 	ensure!(briefing.work_item.goal == item.goal, "the briefing has another goal");
+	ensure!(briefing.work_item.unclaimed_until.is_none(), "`unclaimed_until` stays after the claim");
 	ensure!(briefing.run.lease_expires_at.is_some(), "an agent's run has no lease");
 	let held = Held::from(&briefing);
 	let usage = Usage { input_tokens: 10, output_tokens: 5, spend_micros: 7 };
@@ -744,6 +747,11 @@ async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
 
 	let person = office.person();
 	ensure!(person.get_work_item(id, &item.key).await? == done, "reading by key gives something else");
+	for key in [item.key.clone(), item.key.to_lowercase()] {
+		let query = WorkItemQuery { q: Some(key.clone()), ..Default::default() };
+		let found: Vec<_> = person.list_work_items(id, &query).await?.items.into_iter().map(|item| item.id).collect();
+		ensure!(found == [item.id.clone()], "`q` with {key} finds {found:?}");
+	}
 	ensure!(person.list_artifacts(id, &item.id, &first_page()).await?.items.len() == 1, "the artifact is missing");
 	let run = person.get_run(id, &held.run_id).await?;
 	ensure!(run.state == RunState::Submitted && run.result == done.result, "the run does not hold the result");

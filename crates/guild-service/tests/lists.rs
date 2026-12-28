@@ -88,8 +88,24 @@ async fn a_list_from_the_other_end_has_the_same_in_reverse() -> Outcome {
 		expected.reverse();
 		assert_eq!(work(person, id, newest).await?, expected, "{query:?}");
 	}
-	// Whoever sees only its own work gets that, from either end.
+	// A key is found whole, and also as a person writes it. Another one that begins like it is not.
+	let key = person.get_work_item(id, made[3].as_str()).await?.key;
+	let (small, part) = (key.to_lowercase(), key[..key.len() - 1].to_owned());
+	assert_ne!(small, key);
 	let agent = office.worker(1);
+	for (q, expected) in [
+		(key.clone(), of(&[3])),
+		(small.clone(), of(&[3])),
+		(format!(" {small} "), of(&[3])),
+		(part, vec![]),
+		(format!("{small}0"), vec![]),
+		(format!("{small} {small}"), vec![]),
+	] {
+		let query = WorkItemQuery { q: Some(q.clone()), ..Default::default() };
+		assert_eq!(work(person, id, query.clone()).await?, expected, "{q:?}");
+		assert_eq!(work(&agent, id, query).await?, [], "{q:?} finds the work of another agent");
+	}
+	// Whoever sees only its own work gets that, from either end.
 	for (order, expected) in ORDERS.into_iter().zip([of(&[1, 4, 6]), of(&[6, 4, 1])]) {
 		assert_eq!(work(&agent, id, WorkItemQuery { order, ..Default::default() }).await?, expected);
 	}

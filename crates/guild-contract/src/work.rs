@@ -144,6 +144,12 @@ pub struct WorkItem {
 	pub status: Status,
 	/// Reasons a queued work item is not on offer. Empty means it can be claimed now.
 	pub holds: Vec<Hold>,
+	/// Until when the work waits for an agent to claim it. After that, the leader of its department or the coordinator
+	/// chooses again who does it, and without either a person decides. It can move later by the length of an outage.
+	/// It is also there while no agent can take the work because each one is paused or switched off. Absent while no such
+	/// time runs, for example once the work is claimed, while something else holds it, or if people can take it too.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub unclaimed_until: Option<Timestamp>,
 	/// The limit behind `limit` in `holds`. If several are used up, it is the one that lasts longest. Absent without
 	/// that hold, for a runtime without `workspace_read`, and when there is room again and the offer is about to come.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,7 +373,7 @@ pub struct WorkItemQuery {
 	/// Only work items that the caller can claim now. In a call for an agent, these are the ones for that agent. In
 	/// a call for the runtime itself, they are for any of its agents, and `claimable_by` names which.
 	pub claimable: Option<bool>,
-	/// Matches words in the title, and the exact key.
+	/// Matches words in the title, and the whole key. Small letters find both.
 	#[schemars(length(max = 200))]
 	pub q: Option<String>,
 	/// By the time at which the work items were created. Defaults to `oldest`. During an update of Guild, a replica
