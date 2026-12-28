@@ -48,6 +48,7 @@ pub const DEPARTMENTS_VERSION: i64 = 1;
 pub const PROJECTS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 2;
 pub const ITEMS_VERSION: i64 = 5;
+/// The first version that includes the label marks.
 pub const ITEMS_WITH_LABELS: i64 = 4;
 /// Before work was found by its labels.
 const ITEMS_WITHOUT_LABELS: i64 = 3;
@@ -547,8 +548,11 @@ impl ItemDoc {
 	pub fn queued_for(&self) -> BTreeSet<&str> {
 		let assignee = self.item.assignee.as_ref().map(assignee_id);
 		let department = self.item.department_id.as_ref().map(|id| id.as_str());
+		// Neither roles nor checks exist on earlier items, so their queue entries need no rebuild.
 		let everywhere = self.role().map(|_| self.item.workspace_id.as_str());
-		let queues = assignee.into_iter().chain(department).chain(everywhere);
+		// A change of workers on the original or one of its parts can change the offer.
+		let original = self.item.checks_id.as_ref().map(WorkItemId::as_str);
+		let queues = assignee.into_iter().chain(department).chain(everywhere).chain(original);
 		queues.filter(|_| self.item.status == Status::Queued).collect()
 	}
 

@@ -151,6 +151,8 @@ pub struct Cx<'a> {
 	deleted: bool,
 	/// Queued work items whose holds may have changed.
 	pub(crate) recheck: BTreeSet<String>,
+	/// The workers on each tree that queued checks have in common.
+	pub(crate) checked_trees: BTreeMap<WorkItemId, BTreeSet<String>>,
 	/// How many work items this transaction took away from those who are gone.
 	pub(crate) taken_away: usize,
 	/// How many heard in this transaction that what they wait for is closed.
@@ -241,6 +243,7 @@ impl<'a> Cx<'a> {
 			workspace_changed: false,
 			deleted: false,
 			recheck: BTreeSet::new(),
+			checked_trees: BTreeMap::new(),
 			taken_away: 0,
 			told_waiting: 0,
 			meters: BTreeMap::new(),

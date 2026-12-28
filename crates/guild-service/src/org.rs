@@ -382,6 +382,7 @@ impl Cx<'_> {
 
 	pub async fn take_away(&mut self, mut item: ItemDoc, why: &str) -> Result<(), Fault> {
 		let router = self.router_for(&item.item).await?;
+		self.workers_changed(&item).await?;
 		item.item.assignee = router.as_ref().and_then(|router| router.assignee());
 		if router.is_some() {
 			item.back = Some(Back { declined_reason: None, unclaimed: true });

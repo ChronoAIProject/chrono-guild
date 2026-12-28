@@ -63,8 +63,25 @@ impl Cx<'_> {
 	/// The same for the work item that another one checks. None of them can get that one.
 	pub async fn who_did(&mut self, checked: Option<&WorkItemId>) -> Result<BTreeSet<String>, Fault> {
 		let Some(checked) = checked else { return Ok(BTreeSet::new()) };
-		let checked = self.item(checked).await?;
-		self.busy_on(&checked).await
+		if let Some(known) = self.checked_trees.get(checked) {
+			return Ok(known.clone());
+		}
+		let original = self.item(checked).await?;
+		let busy = self.busy_on(&original).await?;
+		self.checked_trees.insert(checked.clone(), busy.clone());
+		Ok(busy)
+	}
+
+	/// A named worker changed or somebody took a department's offer. Checks of any ancestor may change too.
+	pub async fn workers_changed(&mut self, doc: &ItemDoc) -> Result<(), Fault> {
+		let (mut id, mut parent) = (doc.item.id.clone(), doc.item.parent_id.clone());
+		loop {
+			self.checked_trees.remove(&id);
+			self.recheck_queue_of(id.as_str()).await?;
+			let Some(above) = parent else { return Ok(()) };
+			id = above;
+			parent = self.item(&id).await?.item.parent_id.clone();
+		}
 	}
 
 	/// Refuses to give work to whoever did what it checks.

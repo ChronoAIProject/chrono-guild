@@ -402,6 +402,18 @@ impl Cx<'_> {
 		}
 		self.tx.put(doc).await?;
 		self.recheck.insert(crate::store::Doc::key(doc));
+		// Named workers already count before they claim, and a run keeps them on the list after completion.
+		let changed = match &doc.item.assignee {
+			Some(Assignee::Department { .. }) => cause == Cause::Claim,
+			Some(who) => {
+				from.is_terminal() != to.is_terminal()
+					&& run.as_ref().is_none_or(|r| party_id(&r.holder) != assignee_id(who))
+			}
+			None => false,
+		};
+		if changed {
+			self.workers_changed(doc).await?;
+		}
 		if let Some(id) = doc.item.department_id.as_ref().filter(|_| from == Status::Working || to == Status::Working) {
 			let most = self.department(id).await?.department.max_concurrent_runs as usize;
 			let active = self.active_runs_in(id).await?;
@@ -1144,6 +1156,9 @@ impl Cx<'_> {
 		};
 		mark_labels(&mut self.tx, &mut doc).await?;
 		self.tx.put(&doc).await?;
+		if doc.item.parent_id.is_some() && matches!(doc.item.assignee, Some(Assignee::Agent(_) | Assignee::Member(_))) {
+			self.workers_changed(&doc).await?;
+		}
 		let notice = WorkItemNotice { work_item: Cx::state_of(&doc.item) };
 		let sequence = self.emit_about(&doc, EventBody::WorkItemCreated(notice)).await?;
 		self.record(&doc, sequence, 0, HistoryChange::Created, None).await?;
@@ -1804,6 +1819,9 @@ impl Cx<'_> {
 			Some(Assignee::Department { id, .. }) if doc.item.department_id.as_ref() != Some(id) => Some(id.clone()),
 			_ => None,
 		};
+		if doc.item.assignee != assignee {
+			self.workers_changed(doc).await?;
+		}
 		doc.item.assignee = assignee;
 		let moved = to.is_some();
 		if let Some(id) = &to {

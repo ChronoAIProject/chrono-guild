@@ -294,6 +294,75 @@ async fn two_roles_of_one_department_can_build_and_check() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_queue_of_checks_is_rebuilt_and_runs_in_batches() -> Outcome {
+	use mongodb::bson::{Document, doc};
+	let house = House::open().await?;
+	let House { office, main, guild, .. } = &house;
+	let original = house.create(|task| task.assignee = None).await?;
+	let make = || {
+		house.create(|task| {
+			task.assignee = for_role(main, "Tester");
+			task.checks_id = Some(original.id.clone());
+		})
+	};
+	let checks = few_at_a_time((0..105).map(|_| make())).await?;
+	let items = guild.data().await?.collection::<Document>("work_items");
+	let old = doc! { "_id": format!("{}/{}", office.workspace.id, checks[0].id) };
+	items.update_one(old, doc! { "$set": { "i.v": 4_i64 }, "$unset": { "i.queued_for": "" } }).await?;
+	let queued = doc! { "i.queued_for": original.id.as_str() };
+	until("every check is in the queue again", 30, async || {
+		Ok((items.count_documents(queued.clone()).await? == 105).then_some(()))
+	})
+	.await?;
+	let worker = &office.agents[6].id;
+	house.assign(&office.person, &original, Some(Assignee::Agent(worker.clone()))).await?;
+	let count = async |n: usize| {
+		let mut find = queued.clone();
+		find.insert("i.candidate", office.agents[n].id.as_str());
+		items.count_documents(find).await
+	};
+	until("all batches have settled", 30, async || Ok((count(6).await? == 0).then_some(()))).await?;
+	assert_eq!(count(4).await?, 105);
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_the_original_or_a_part_refreshes_its_checks_before_any_claim() -> Outcome {
+	let house = House::open().await?;
+	let House { office, lowest, .. } = &house;
+	let named = |n: usize| Some(Assignee::Agent(office.agents[n].id.clone()));
+	let original = house.create(|task| task.assignee = named(6)).await?;
+	let check = house
+		.create(|task| {
+			task.assignee = for_role(lowest, "Tester");
+			task.checks_id = Some(original.id.clone());
+		})
+		.await?;
+	let led = async |state| {
+		let last = house.asks(&check).await?.pop().expect("a routing ask");
+		assert_eq!((last.to, last.state), (agent(office, 5), state));
+		Outcome::Ok(())
+	};
+	led(AskState::Open).await?;
+	house.assign(&office.person, &original, named(7)).await?;
+	assert_eq!(house.takers(&check).await?, [6]);
+	led(AskState::Canceled).await?;
+	let held = Held::from(&house.claim(7, &original).await?);
+	let part = CreateWorkItem { parent_id: Some(original.id.clone()), ..office.task(6) };
+	let worker = office.worker(7).during(&held);
+	let part = worker.create_work_item(&office.workspace.id, &part, &random()).await?;
+	assert!(house.takers(&check).await?.is_empty());
+	led(AskState::Open).await?;
+	house.assign(&office.person, &part, named(1)).await?;
+	assert_eq!(house.takers(&check).await?, [6]);
+	led(AskState::Canceled).await?;
+	house.assign(&office.person, &part, named(6)).await?;
+	assert!(house.takers(&check).await?.is_empty());
+	led(AskState::Open).await?;
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn nobody_checks_what_they_worked_on() -> Outcome {
 	let house = House::open().await?;
 	let House { office, main, .. } = &house;
@@ -333,6 +402,7 @@ async fn nobody_checks_what_they_worked_on() -> Outcome {
 	let (open, named) = (checks(for_role(main, "Tester")).await?, checks(is(6)).await?);
 	assert_eq!(house.takers(&open).await?, [4, 6]);
 	house.assign(alice, &later, is(6)).await?;
+	assert_eq!(house.takers(&open).await?, [4]);
 	assert_eq!(code(house.claim(6, &open).await), Some(ErrorCode::NotClaimable));
 	assert_eq!(house.takers(&open).await?, [4]);
 	assert_eq!(code(house.claim(6, &named).await), Some(ErrorCode::NotClaimable));

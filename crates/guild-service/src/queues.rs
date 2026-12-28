@@ -22,7 +22,7 @@ pub struct QueueDoc {
 }
 
 impl Cx<'_> {
-	/// The queue of an agent, a person or a department.
+	/// A worker or department's queue, or the checks of one work item.
 	pub async fn recheck_queue_of(&mut self, whose: &str) -> Result<(), Fault> {
 		self.recheck_queue_after(whose, None).await
 	}
