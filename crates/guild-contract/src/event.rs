@@ -2,7 +2,14 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	ask::*, common::*, ids::*, lifecycle::*, org::Lifecycle, request::Received, runtime::*, trigger::FiringOutcome,
+	ask::*,
+	common::*,
+	ids::*,
+	lifecycle::*,
+	org::Lifecycle,
+	request::Received,
+	runtime::*,
+	trigger::{FiringOutcome, LeftOut},
 	work::*,
 };
 
@@ -271,6 +278,9 @@ pub struct TriggerFired {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub work_item_id: Option<WorkItemId>,
 	pub fired_for: Timestamp,
+	/// Present with `left_out`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reason: Option<LeftOut>,
 }
 
 /// A limit that applies to more than one work item was used up.

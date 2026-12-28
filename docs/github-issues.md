@@ -139,6 +139,7 @@ GitHub shows the answer beside each message.
 | 401 | `signature_invalid` | The secret at GitHub is not that of the trigger |
 | 404 | `not_found` | There is no such trigger, it is switched off, or the workspace is archived |
 | 409 | `invalid_state` | The workspace is stopped |
+| 409 | `limit_reached` | The issue would start at once, and the workspace has [as many queued work items as it may](../spec/coordination.md#limits) |
 | 429 | `rate_limited` | More than 60 messages in a minute that could be work |
 
 After a 404, 409 or 429, send the message again once the reason is gone. Guild keeps nothing of a message that it left out or refused. Its log has the status and GitHub's id of the message, and never what stood in it.

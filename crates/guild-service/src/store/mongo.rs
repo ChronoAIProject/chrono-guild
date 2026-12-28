@@ -240,7 +240,12 @@ impl MongoTx {
 	}
 
 	pub async fn count(&mut self, name: &str, query: &Query) -> Result<u64, Fault> {
-		self.table(name).count_documents(filter(query)).session(&mut self.session).await.map_err(fault)
+		let table = self.table(name);
+		let mut count = table.count_documents(filter(query));
+		if let Some(most) = query.limit {
+			count = count.limit(most as u64);
+		}
+		count.session(&mut self.session).await.map_err(fault)
 	}
 
 	pub async fn keys(&mut self, name: &str, query: &Query) -> Result<Vec<String>, Fault> {

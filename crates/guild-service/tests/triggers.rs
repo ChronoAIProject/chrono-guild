@@ -152,6 +152,7 @@ async fn firings(office: &Office, trigger: &TriggerId) -> Outcome<Vec<(FiringOut
 	let fired = events.into_iter().filter_map(|event| match event.body {
 		EventBody::TriggerFiredEvent(fired) if fired.id == *trigger => {
 			assert_eq!(event.actorid.as_deref(), Some(trigger.as_str()));
+			assert_eq!(fired.reason, (fired.outcome == FiringOutcome::LeftOut).then_some(LeftOut::TooMany));
 			Some((fired.outcome, fired.work_item_id, fired.fired_for.0))
 		}
 		_ => None,
@@ -300,6 +301,42 @@ async fn a_secret_can_be_replaced_while_messages_arrive() -> Outcome {
 	assert_eq!(plain.signing_secret, None);
 	let refused = alice.rotate_trigger_secret(id, &plain.trigger.id, &RotateSecret::default(), &random()).await;
 	assert_eq!(code(refused), Some(ErrorCode::InvalidState));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trigger_creates_nothing_while_the_queue_is_full() -> Outcome {
+	let guild = Guild::with(1, vec![("GUILD_MAX_QUEUED_WORK_ITEMS", "1".into())]).await?;
+	let office = open(&guild, 1).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let made = alice.create_trigger(id, &hook(&office), &random()).await?;
+	let secret = made.signing_secret.ok_or("no secret")?.secret;
+	let hook = &made.trigger.id;
+	let (cron, at) = daily(60);
+	let wanted = schedule(&office, &cron, Missed::Skip, Overlap::Allow);
+	let daily = alice.create_trigger(id, &wanted, &random()).await?.trigger;
+	let sent = async || send(&guild, message(hook, &secret, "msg-1")).await;
+	let take = async |item: &WorkItemId| office.worker(0).claim_work_item(id, item, &claim(None), &random()).await;
+	let first = office.assign(0).await?.id;
+
+	assert_eq!(sent().await?, Err((409, Some(ErrorCode::LimitReached))));
+	let fired = firings(&office, hook).await?;
+	assert_eq!((fired.len(), fired[0].0, &fired[0].1), (1, FiringOutcome::LeftOut, &None));
+	due_since(&guild, &office, &daily.id, at).await?;
+	assert_eq!(after_firings(&office, &daily.id, 1).await?, [(FiringOutcome::LeftOut, None, at)]);
+	let now = alice.get_trigger(id, &daily.id).await?;
+	assert_eq!((now.enabled, now.next_fire_at, now.last_fired_at), (true, daily.next_fire_at, None));
+	assert_eq!(items(&office).await?.len(), 1);
+
+	// With room again, both create work by themselves. The sender can repeat the same message.
+	take(&first).await?;
+	let second = sent().await?.map_err(|e| format!("{e:?}"))?;
+	assert_eq!(second.outcome, FiringOutcome::Created);
+	assert_eq!(sent().await?, Ok(second.clone()), "the message created work once");
+	take(second.work_item_id.as_ref().ok_or("no work")?).await?;
+	due_since(&guild, &office, &daily.id, at).await?;
+	let fired = after_firings(&office, &daily.id, 2).await?;
+	assert_eq!((fired[1].0, items(&office).await?.len()), (FiringOutcome::Created, 3));
 	guild.clean().await
 }
 

@@ -207,6 +207,9 @@ impl Cx<'_> {
 		fired_for: Timestamp,
 	) -> Result<Option<Firing>, Fault> {
 		let Some(member) = self.acts_for(doc).await? else { return Ok(None) };
+		if wanted.start && self.queue_is_full().await? {
+			return self.fired(&doc.trigger.id, FiringOutcome::LeftOut, None, fired_for).await.map(Some);
+		}
 		let originator = member.id.clone();
 		self.actor = Actor::Trigger(doc.trigger.id.clone());
 		if let Some(Assignee::Department(id)) = &wanted.assignee {
@@ -242,6 +245,10 @@ impl Cx<'_> {
 		self.fired(&doc.trigger.id, FiringOutcome::Created, Some(id), fired_for).await.map(Some)
 	}
 
+	async fn queue_is_full(&mut self) -> Result<bool, Fault> {
+		refused(self.room_here::<ItemDoc>(StopReason::QueuedWorkItems).await)
+	}
+
 	async fn fired(
 		&mut self,
 		id: &TriggerId,
@@ -250,9 +257,11 @@ impl Cx<'_> {
 		fired_for: Timestamp,
 	) -> Result<Firing, Fault> {
 		self.actor = Actor::Trigger(id.clone());
-		let body = TriggerFired { id: id.clone(), outcome, work_item_id: work_item_id.clone(), fired_for };
+		// Nobody hears of a message that is left out for another reason.
+		let reason = (outcome == FiringOutcome::LeftOut).then_some(LeftOut::TooMany);
+		let body = TriggerFired { id: id.clone(), outcome, work_item_id: work_item_id.clone(), fired_for, reason };
 		self.emit(id.as_str(), Default::default(), EventBody::TriggerFiredEvent(body)).await?;
-		Ok(Firing { trigger_id: id.clone(), outcome, work_item_id, fired_for, reason: None })
+		Ok(Firing { trigger_id: id.clone(), outcome, work_item_id, fired_for, reason })
 	}
 
 	/// The stop is over. Each schedule whose time came meanwhile is due now, and its `missed` decides.
@@ -495,6 +504,9 @@ impl Cx<'_> {
 		small("input", Some(&input))?;
 		let wanted = work(doc.trigger.template.clone(), Some(input));
 		let Some(firing) = self.fire(&mut doc, wanted, None, self.time()).await? else { return self.disabled() };
+		if firing.outcome == FiringOutcome::LeftOut {
+			return self.no_room();
+		}
 		self.tx.put(&doc).await?;
 		self.tx.put(&FiringDoc { key, firing: firing.clone(), received_ms: self.now_ms() }).await?;
 		Reply::json(200, &firing)
@@ -531,6 +543,7 @@ impl Cx<'_> {
 						fired_for: self.time(),
 						reason: Some(reason),
 					},
+					Granted::Firing(firing) if firing.outcome == FiringOutcome::LeftOut => return self.no_room(),
 					Granted::Firing(firing) => {
 						self.tx.put(&FiringDoc { key, firing: firing.clone(), received_ms: self.now_ms() }).await?;
 						firing
@@ -561,6 +574,9 @@ impl Cx<'_> {
 			(Wish::Work { issue, asked: true, .. }, Some(mut item)) if item.item.status == Status::Backlog => {
 				if self.acts_for(doc).await?.is_none() {
 					return Ok(Granted::Disabled);
+				}
+				if self.queue_is_full().await? {
+					return self.fired(&id, FiringOutcome::LeftOut, None, now).await.map(Granted::Firing);
 				}
 				self.actor = Actor::Trigger(id.clone());
 				// Its author can have changed it since. The person who asks for it now has seen it as it is now.
@@ -624,6 +640,14 @@ impl Cx<'_> {
 			return Err(not_found());
 		}
 		Ok(())
+	}
+
+	/// Too much work is queued. The sender can send the message again, because nothing is dropped after a 200. The
+	/// event about it must be stored.
+	fn no_room(&self) -> Result<Reply, Fault> {
+		let why = "The workspace has as many queued work items as it may. Send this again later.";
+		let refusal = at_limit(why, StopReason::QueuedWorkItems);
+		Reply::json(409, &refusal.problem(&self.call().request_id))
 	}
 
 	/// The trigger has just been disabled, and that must be stored.

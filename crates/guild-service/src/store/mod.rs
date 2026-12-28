@@ -627,6 +627,7 @@ impl Tx {
 	}
 
 	/// How many are stored, without what this transaction wrote.
+	/// Counts no further than the limit of the query.
 	pub async fn count<D: Doc>(&mut self, query: Query) -> Result<u64, Fault> {
 		match &mut self.backend {
 			Backend::Memory(tx) => Ok(tx.find(D::NAME, &query).rows.len() as u64),

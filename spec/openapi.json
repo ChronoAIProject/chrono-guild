@@ -10338,7 +10338,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`invalid_state`"
+            "description": "`invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -12152,6 +12152,11 @@
             "type": "string",
             "const": "projects_per_workspace",
             "description": "The same for projects."
+          },
+          {
+            "type": "string",
+            "const": "queued_work_items",
+            "description": "The workspace has as many queued work items as it may, which are 5,000 unless the deployment sets another\nnumber. It refuses new work without a parent, also from the backlog, until fewer are queued. It stops no work."
           },
           {
             "type": "string",
@@ -20809,7 +20814,7 @@
           {
             "type": "string",
             "const": "left_out",
-            "description": "The message is no work. `reason` says why. Guild keeps nothing of it."
+            "description": "This firing has no work item, and `reason` says why. Guild keeps nothing of a message."
           }
         ],
         "description": "This list can grow in v1."
@@ -20849,10 +20854,10 @@
           {
             "type": "string",
             "const": "too_many",
-            "description": "100 work items of this trigger wait in the backlog."
+            "description": "100 work items of this trigger wait in the backlog. In an event, the workspace has as many queued work items\nas it may. The next firing creates work again if there is room."
           }
         ],
-        "description": "Why a message is no work. The first one that applies. This list can grow in v1."
+        "description": "Why a firing has no work item. The first one that applies. This list can grow in v1."
       },
       "HookPayload": {
         "description": "Becomes the work item's `input`. Any JSON value up to 64 KiB. Workers must treat it as untrusted."
@@ -23661,6 +23666,17 @@
           },
           "fired_for": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LeftOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present with `left_out`."
           }
         },
         "required": [

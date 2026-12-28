@@ -884,7 +884,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.acting_run()
 	.notes("The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person, and its parent must be open. It keeps its id, its assignee, its history and what the agent saved.")
 	.ok(of::<WorkItem>)
-	.errors(&[E::InvalidState, E::PersonRequired]),
+	.errors(&[E::InvalidState, E::PersonRequired, E::LimitReached]),
 	op(
 		"shelveWorkItem",
 		Post,
@@ -1283,7 +1283,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.notes("Signed as described in the signing document. A repeated `webhook-id` returns the first firing. For a trigger with the source `github`, GitHub sends its own body, headers and signature, and the same body again returns the first firing.")
 		.body(of::<HookPayload>)
 		.ok(of::<Firing>)
-		.errors(&[E::NotFound]),
+		.errors(&[E::NotFound, E::LimitReached]),
 	op("listEvents", Get, "/v1/workspaces/{workspace_id}/events", EVENTS, A::Viewer, R::Safe, "Read events in order")
 		.notes("For recovery and history. Live consumers use a stream or push. A history for people reads `order=newest` and continues with `before`. All filters combine.")
 		.query(of::<EventQuery>)

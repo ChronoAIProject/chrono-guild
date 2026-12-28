@@ -7,6 +7,7 @@ use std::sync::Arc;
 use guild_client::{
 	Client, Error, Held,
 	contract::{
+		ask::StopReason,
 		common::*,
 		error::{ErrorCode, Problem},
 		ids::*,
@@ -102,7 +103,11 @@ fn made(answer: Answer) -> (FiringOutcome, WorkItemId) {
 
 impl Repository {
 	async fn new(replicas: usize, source: GithubIssues) -> Outcome<Self> {
-		let guild = Guild::with(replicas, vec![("GUILD_LOG", "info".into())]).await?;
+		Self::with(replicas, source, vec![("GUILD_LOG", "info".into())]).await
+	}
+
+	async fn with(replicas: usize, source: GithubIssues, settings: Vec<(&'static str, String)>) -> Outcome<Self> {
+		let guild = Guild::with(replicas, settings).await?;
 		let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 		let office = Office::open_as(callers, Delivery::Stream, 1, 5).await?;
 		let wanted = trigger(&office, source);
@@ -380,6 +385,31 @@ async fn at_most_a_hundred_strangers_wait() -> Outcome {
 	at.person().start_work_item(at.id(), &listed, &random()).await?;
 	assert_eq!(made(at.send(&next).await?).0, FiringOutcome::Created);
 	items.delete_many(doc! { "_id": { "$regex": "^copy/" } }).await?;
+	at.clean().await
+}
+
+/// The backlog has room for a stranger's issue also then.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_issue_starts_while_the_queue_is_full() -> Outcome {
+	let at = Repository::with(1, source(), vec![("GUILD_MAX_QUEUED_WORK_ITEMS", "1".into())]).await?;
+	let first = at.office.assign(0).await?.id;
+	let (_, listed) = made(at.send(&issue(1, "opened", "NONE", ANN)).await?);
+	let (label, own) = (issue(1, "labeled", "NONE", BEN), issue(2, "opened", "OWNER", ANN));
+	let full = |answer: Answer| {
+		let problem = answer.expect_err("there is no room").1.expect("no problem");
+		assert_eq!((problem.status, problem.limit), (409, Some(StopReason::QueuedWorkItems)));
+	};
+	full(at.send(&label).await?);
+	full(at.send(&own).await?);
+	assert_eq!((at.item(&listed).await?.status, at.work().await?.len()), (Status::Backlog, 1));
+
+	// The same message counts once there is room.
+	let worker = at.office.worker(0);
+	worker.claim_work_item(at.id(), &first, &claim(None), &random()).await?;
+	assert_eq!(made(at.send(&label).await?), (FiringOutcome::Started, listed.clone()));
+	full(at.send(&own).await?);
+	worker.claim_work_item(at.id(), &listed, &claim(None), &random()).await?;
+	assert_eq!(made(at.send(&own).await?).0, FiringOutcome::Created);
 	at.clean().await
 }
 

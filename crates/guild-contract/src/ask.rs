@@ -53,6 +53,9 @@ pub enum StopReason {
 	DepartmentsPerWorkspace,
 	/// The same for projects.
 	ProjectsPerWorkspace,
+	/// The workspace has as many queued work items as it may, which are 5,000 unless the deployment sets another
+	/// number. It refuses new work without a parent, also from the backlog, until fewer are queued. It stops no work.
+	QueuedWorkItems,
 	/// The workspace has 50 open invitation links. It refuses the next one until one is used, revoked or over,
 	/// and stops no work.
 	InvitationsPerWorkspace,

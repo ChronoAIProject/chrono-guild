@@ -1,11 +1,11 @@
-//! How many agents, members, departments and projects a workspace has room for.
+//! How many agents, members, departments, projects and queued work items a workspace has room for.
 
 mod support;
 
 use futures_util::future::join_all;
 use guild_client::{
-	Client, Error,
-	contract::{ask::StopReason, common::*, ids::*, lifecycle::Status, org::*, runtime::*},
+	Client, Error, Held,
+	contract::{ask::StopReason, common::*, ids::*, lifecycle::Status, org::*, runtime::*, work::*},
 };
 use mongodb::bson::{Document, doc};
 use support::*;
@@ -244,5 +244,63 @@ async fn a_workspace_over_the_limit_goes_on_and_adds_nothing() -> Outcome {
 	let worker = place.runtime.as_agent(&office.agents[3].id);
 	let run = worker.claim_work_item(&place.id, &item.id, &claim(None), &random()).await?;
 	assert_eq!(run.work_item.status, Status::Working);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_queue_takes_no_new_work_and_the_rest_goes_on() -> Outcome {
+	let guild = Guild::with(2, vec![("GUILD_MAX_QUEUED_WORK_ITEMS", "3".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 2, 9).await?;
+	let (id, alice, limit) = (&office.workspace.id, &office.person, StopReason::QueuedWorkItems);
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
+	alice.put_connection(id, &office.runtime_id, &scopes).await?;
+	let create = async |wanted: CreateWorkItem| alice.create_work_item(id, &wanted, &random()).await;
+	let start = async |item: &WorkItemId| alice.start_work_item(id, item, &random()).await;
+
+	let key = random();
+	let first = alice.create_work_item(id, &office.task(0), &key).await?.id;
+	let people = [0, 1].map(|n: usize| client(&guild.replicas[n].url, "dev-person-alice"));
+	let (task, keys) = (office.task(0), [(); 8].map(|()| random()));
+	let at_once = keys.iter().zip(people.iter().cycle()).map(|(key, person)| person.create_work_item(id, &task, key));
+	let others = only(join_all(at_once).await, 2, limit);
+	assert_eq!(alice.create_work_item(id, &office.task(0), &key).await?.id, first, "a repeat gets the first answer");
+
+	// What waits in the backlog does not count, and needs room to start.
+	let later = create(CreateWorkItem { start: false, ..office.task(0) }).await?.id;
+	full(start(&later).await, limit);
+
+	// An agent takes one, so there is room for one. The agent goes on when its own new work is refused.
+	let worker = office.worker(0);
+	let run = worker.claim_work_item(id, &first, &claim(None), &random()).await?;
+	let last = create(office.task(0)).await?.id;
+	full(worker.create_work_item(id, &office.task(1), &random()).await, limit);
+
+	// Parts, hand-offs, returns and new attempts always have room.
+	let run = Held::from(&run);
+	let part = CreateWorkItem { parent_id: Some(first.clone()), ..office.task(1) };
+	let part = worker.during(&run).create_work_item(id, &part, &random()).await?.id;
+	let later_part = CreateWorkItem { parent_id: Some(first.clone()), start: false, ..office.task(1) };
+	let later_part = create(later_part).await?.id;
+	assert_eq!(start(&later_part).await?.status, Status::Queued);
+	let hand_off = HandOff { to: Assignee::Agent(office.agents[1].id.clone()), note: "Go on".into(), usage: None };
+	assert_eq!(worker.hand_off_run(&run, &hand_off, &random()).await?.status, Status::Queued);
+	let run = Held::from(&office.worker(1).claim_work_item(id, &part, &claim(None), &random()).await?);
+	let release = Release { reason: String::new(), counts: false, continuation: None, usage: None };
+	assert_eq!(office.worker(1).release_run(&run, &release, &random()).await?.status, Status::Queued);
+	let run = Held::from(&worker.claim_work_item(id, &others[0].id, &claim(None), &random()).await?);
+	let failure = Failure { code: "broken".into(), message: "It does not work".into() };
+	let fail = Fail { failure, retryable: false, usage: None };
+	assert_eq!(worker.fail_run(&run, &fail, &random()).await?.status, Status::Failed);
+	assert_eq!(start(&others[0].id).await?.status, Status::Queued);
+
+	// Six are queued now. Without a tree of three there is still no room. With one more less there is.
+	full(create(office.task(0)).await, limit);
+	let cancel = Close { outcome: CloseAs::Canceled, reason: String::new() };
+	alice.close_work_item(id, &first, &cancel, &random()).await?;
+	full(create(office.task(0)).await, limit);
+	alice.shelve_work_item(id, &last, &random()).await?;
+	assert_eq!(start(&later).await?.status, Status::Queued);
+	full(start(&last).await, limit);
 	guild.clean().await
 }

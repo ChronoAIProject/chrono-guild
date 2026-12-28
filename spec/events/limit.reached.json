@@ -209,6 +209,11 @@
         },
         {
           "type": "string",
+          "const": "queued_work_items",
+          "description": "The workspace has as many queued work items as it may, which are 5,000 unless the deployment sets another\nnumber. It refuses new work without a parent, also from the backlog, until fewer are queued. It stops no work."
+        },
+        {
+          "type": "string",
           "const": "invitations_per_workspace",
           "description": "The workspace has 50 open invitation links. It refuses the next one until one is used, revoked or over,\nand stops no work."
         },

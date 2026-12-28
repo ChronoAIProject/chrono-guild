@@ -51,6 +51,8 @@ pub struct Limits {
 	/// Active ones.
 	pub departments_per_workspace: u32,
 	pub projects_per_workspace: u32,
+	/// Work without a parent is refused when so many work items of a workspace are queued.
+	pub queued_work_items: u32,
 	/// What any workspace may do in 24 hours, whatever its own limits say.
 	pub runs_per_day: u32,
 	/// In whole units of the workspace's `spend_unit`.
@@ -72,6 +74,7 @@ pub const DEFAULTS: Limits = Limits {
 	members_per_workspace: 1_000,
 	departments_per_workspace: 200,
 	projects_per_workspace: 1_000,
+	queued_work_items: 5_000,
 	runs_per_day: 5_000,
 	spend_per_day: 1_000,
 };
@@ -131,9 +134,13 @@ impl Cx<'_> {
 			StopReason::DepartmentsPerWorkspace => {
 				(limits.departments_per_workspace, "active departments", "Archive one")
 			}
+			StopReason::QueuedWorkItems => {
+				(limits.queued_work_items, "queued work items", "Finish, cancel or shelve one")
+			}
 			_ => (limits.projects_per_workspace, "active projects", "Archive one"),
 		};
-		let here = Query::default().is("active", self.workspace_id().as_str());
+		let counts = if limit == StopReason::QueuedWorkItems { "queued" } else { "active" };
+		let here = Query::default().is(counts, self.workspace_id().as_str()).limit(most as usize);
 		if self.tx.count::<D>(here).await? < u64::from(most) {
 			return Ok(());
 		}
@@ -273,6 +280,7 @@ mod tests {
 			("MEMBERS_PER_WORKSPACE", DEFAULTS.members_per_workspace),
 			("DEPARTMENTS_PER_WORKSPACE", DEFAULTS.departments_per_workspace),
 			("PROJECTS_PER_WORKSPACE", DEFAULTS.projects_per_workspace),
+			("QUEUED_WORK_ITEMS", DEFAULTS.queued_work_items),
 			("RUNS_PER_DAY", DEFAULTS.runs_per_day),
 			("SPEND_PER_DAY", DEFAULTS.spend_per_day),
 		] {

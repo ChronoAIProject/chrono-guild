@@ -188,6 +188,7 @@ The next limits are on what people keep and use. A refusal is `409 limit_reached
 | Members of one workspace | `GUILD_MAX_MEMBERS_PER_WORKSPACE` | 1000 |
 | Active departments of one workspace | `GUILD_MAX_DEPARTMENTS_PER_WORKSPACE` | 200 |
 | Active projects of one workspace | `GUILD_MAX_PROJECTS_PER_WORKSPACE` | 1000 |
+| Queued work items of one workspace, before new work without a parent is refused | `GUILD_MAX_QUEUED_WORK_ITEMS` | 5000 |
 | Runs of one workspace in 24 hours | `GUILD_MAX_RUNS_PER_DAY` | 5000 |
 | Reported spend of one workspace in 24 hours, in whole units of its `spend_unit` | `GUILD_MAX_SPEND_PER_DAY` | 1000 |
 

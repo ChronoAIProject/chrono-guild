@@ -101,6 +101,8 @@ pub async fn start_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		doc.item.failure = None;
 		doc.ready_ms = 0;
+	} else if doc.item.status == Status::Backlog && doc.item.parent_id.is_none() {
+		cx.room_here::<ItemDoc>(StopReason::QueuedWorkItems).await?;
 	}
 	cx.go(&mut doc, Cause::Start, None).await?;
 	cx.item_reply(200, &who, &doc.item.id).await

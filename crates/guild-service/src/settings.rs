@@ -123,6 +123,9 @@ struct LimitSettings {
 	/// Active projects of one workspace.
 	#[arg(long, env = "GUILD_MAX_PROJECTS_PER_WORKSPACE")]
 	max_projects_per_workspace: Option<u32>,
+	/// Queued work items of one workspace. At this number, it gets no new work without a parent.
+	#[arg(long, env = "GUILD_MAX_QUEUED_WORK_ITEMS")]
+	max_queued_work_items: Option<u32>,
 	/// Runs that any one workspace may start in 24 hours, whatever its own limits say.
 	#[arg(long, env = "GUILD_MAX_RUNS_PER_DAY", default_value_t = DEFAULTS.runs_per_day)]
 	max_runs_per_day: u32,
@@ -152,6 +155,7 @@ impl LimitSettings {
 			members_per_workspace: self.max_members_per_workspace.unwrap_or(usual.members_per_workspace),
 			departments_per_workspace: self.max_departments_per_workspace.unwrap_or(usual.departments_per_workspace),
 			projects_per_workspace: self.max_projects_per_workspace.unwrap_or(usual.projects_per_workspace),
+			queued_work_items: self.max_queued_work_items.unwrap_or(usual.queued_work_items),
 			runs_per_day: self.max_runs_per_day,
 			spend_per_day: self.max_spend_per_day,
 		}
@@ -619,6 +623,7 @@ impl Shared {
 			members_per_workspace: u32::MAX,
 			departments_per_workspace: u32::MAX,
 			projects_per_workspace: u32::MAX,
+			queued_work_items: u32::MAX,
 			..DEFAULTS
 		};
 		app.limit(self.limits.limits(&endless));

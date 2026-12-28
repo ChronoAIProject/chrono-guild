@@ -1538,6 +1538,9 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		_ => None,
 	};
+	if parent.is_none() && wanted.start {
+		cx.room_here::<ItemDoc>(StopReason::QueuedWorkItems).await?;
+	}
 	let id = cx.create(wanted, originator, parent.as_ref(), first_id, place).await?.item.id.clone();
 	cx.item_reply(201, &who, &id).await
 }

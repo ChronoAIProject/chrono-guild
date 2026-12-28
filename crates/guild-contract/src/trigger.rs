@@ -263,7 +263,7 @@ pub enum FiringOutcome {
 	Withdrawn,
 	/// The issue has a work item already, and nothing changed.
 	AlreadyOpen,
-	/// The message is no work. `reason` says why. Guild keeps nothing of it.
+	/// This firing has no work item, and `reason` says why. Guild keeps nothing of a message.
 	LeftOut,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]
@@ -285,7 +285,7 @@ pub struct Firing {
 	pub reason: Option<LeftOut>,
 }
 
-/// Why a message is no work. The first one that applies.
+/// Why a firing has no work item. The first one that applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LeftOut {
@@ -301,7 +301,8 @@ pub enum LeftOut {
 	Label,
 	/// Its author is none of `authors`, and `others` is `ignore`.
 	Author,
-	/// 100 work items of this trigger wait in the backlog.
+	/// 100 work items of this trigger wait in the backlog. In an event, the workspace has as many queued work items
+	/// as it may. The next firing creates work again if there is room.
 	TooMany,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]

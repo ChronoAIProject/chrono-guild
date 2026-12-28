@@ -238,6 +238,14 @@ A workspace has room for so many agents, members, departments and projects. One 
 - **`recoverWorkspace` always works**, so that a full workspace cannot lock out its organization.
 - **What is there goes on.** A workspace over the limit, for example after the deployment lowered it, keeps everything and can change it. It can add one when it is below the limit.
 
+**Queued work.** At most 5,000 work items of a workspace are `queued`, unless whoever runs Guild sets another number. What is refused at this number is new work without a parent. It gets `409 limit_reached` with `queued_work_items`, and nothing is stored.
+
+- **Two calls can meet it.** These are `createWorkItem` without a `parent_id`, and `startWorkItem` for such work in the backlog. No run ends, so an agent whose new work is refused goes on with what it has.
+- **Everything else has room.** That is a part, a hand-off, work that comes back to the queue, a new attempt, and what follows from an answer. So the queue can always become shorter.
+- **The backlog does not count,** and there is room in it.
+- **A trigger creates nothing then.** The event `trigger.fired` has the outcome `left_out` with the reason `too_many`. The next firing creates work again if there is room. The sender of a message gets the `409`, and can send the same message later.
+- **To make room,** let somebody do the work, or call `closeWorkItem` or `shelveWorkItem`. A workspace that has more, for example from before this limit, keeps everything.
+
 **A limit that is the same everywhere.** These also get `409 limit_reached` with the name in `limit`. Nothing of the refused request is stored, no run ends and no work stops.
 
 | `limit` | There is room for | How to make room |
@@ -322,6 +330,7 @@ A schedule has five cron fields and an IANA time zone. It can fire at most once 
 - `missed` says what happens to times that were missed because Guild or NyxID was down, or because the workspace [was stopped](security.md#stop-a-workspace). `skip` creates nothing for them and records one skipped firing. `fire_once` fires once for the latest.
 - If both the day of the month and the day of the week are named, either is enough. `SUN` to `SAT` and `JAN` to `DEC` work too, and Sunday is 0 or 7.
 - `overlap` says what happens when the previous work item is still open. `skip` records a skipped firing. `allow` creates another.
+- While [too much work is queued](#limits), a firing creates nothing and is recorded as `left_out`.
 
 The person who created the trigger is the originator of everything it creates, also after an admin changes the trigger. Each firing has only the rights that this person has at that moment. If the person leaves the workspace, Guild disables the trigger. If their role falls below `member`, it does so when the trigger would fire next. `switched_off` then has the `reason` `originator_gone`. Once the person is a member again who may give work, they or an admin can enable it. If only the assignee can no longer take the work, Guild still creates it, and the leader of its department or a person decides who gets it. If the reviewer in the template can no longer be chosen, the work item names the escalation contact as its reviewer. If this contact is the assignee, it names the originator.
 
@@ -333,7 +342,7 @@ Creating a trigger, changing it and replacing its secret all need a signed-in pe
 
 A webhook trigger has the address `/v1/hooks/{trigger_id}` and its own secret. The sender signs with the scheme in [Delivery](delivery.md#verify-the-signature). The body becomes the work item's `input`.
 
-Every accepted message creates a work item. If a period limit is used up, the work item is held with `limit`. Nothing is dropped after a `200`. A repeated `webhook-id` within 7 days returns the first firing, whatever its body is.
+Every accepted message creates a work item. If a period limit is used up, the work item is held with `limit`. While [too much work is queued](#limits), the message gets `409 limit_reached`, so send it again later. Nothing is dropped after a `200`. A repeated `webhook-id` within 7 days returns the first firing, whatever its body is.
 
 A disabled trigger answers `not_found`. A trigger takes 60 messages at once and one more each second, and then answers `rate_limited`. Only messages with a valid signature count.
 

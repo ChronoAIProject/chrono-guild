@@ -89,6 +89,17 @@
         },
         "fired_for": {
           "$ref": "#/$defs/Timestamp"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LeftOut"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present with `left_out`."
         }
       },
       "required": [
@@ -134,7 +145,7 @@
         {
           "type": "string",
           "const": "left_out",
-          "description": "The message is no work. `reason` says why. Guild keeps nothing of it."
+          "description": "This firing has no work item, and `reason` says why. Guild keeps nothing of a message."
         }
       ],
       "description": "This list can grow in v1."
@@ -148,6 +159,46 @@
       "type": "string",
       "format": "date-time",
       "description": "RFC 3339. Guild sends UTC that ends in `Z` and accepts any offset."
+    },
+    "LeftOut": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "ping",
+          "description": "GitHub tries the address. It works."
+        },
+        {
+          "type": "string",
+          "const": "repository",
+          "description": "It is about another repository."
+        },
+        {
+          "type": "string",
+          "const": "event",
+          "description": "The trigger does not want this event, or there is nothing to do for it."
+        },
+        {
+          "type": "string",
+          "const": "too_old",
+          "description": "The issue last changed 7 days or more before the message arrived."
+        },
+        {
+          "type": "string",
+          "const": "label",
+          "description": "The issue does not have the label, or it got another one."
+        },
+        {
+          "type": "string",
+          "const": "author",
+          "description": "Its author is none of `authors`, and `others` is `ignore`."
+        },
+        {
+          "type": "string",
+          "const": "too_many",
+          "description": "100 work items of this trigger wait in the backlog. In an event, the workspace has as many queued work items\nas it may. The next firing creates work again if there is room."
+        }
+      ],
+      "description": "Why a firing has no work item. The first one that applies. This list can grow in v1."
     },
     "EventId": {
       "type": "string",
