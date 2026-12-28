@@ -16,6 +16,8 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 
 **When to use these fields.** Ask the operator to check `X-Guild-Version` on `/readyz` directly on every replica. It gives the contract version and build commit. Wait until the last replica runs a build that includes the feature. Several builds can report `1.1.0`. One reply through a shared address cannot tell a caller that the update has finished. If a commit is `unknown`, confirm the deployed build with the operator.
 
+**After going back.** Read the department and the work item again once every replica is up to date. A repeated request returns the saved reply. It can still show a role or `checks_id` that an older replica dropped. Restoring the department’s roles does not restore those fields on a work item.
+
 **What a 1.0.0 client sees**
 
 - A question still has `body.kind` set to `question`, with `body.text` and `body.choices`. Read `to` in the answer to `createAsk` and again in `getAsk` after a move. While a lead has it, `to.type` is `agent` and `to.id` is the lead’s id. Ignore the extra `meant_for` member id. On a pass to a person, the same ask has a new `revision`, `to.type` is `member`, `to.id` is that person’s id, and `escalated_from` names the lead. `pass_reason` says why and `pass_note` can carry a note
