@@ -355,6 +355,9 @@ class Machine:
 			ensure(time.monotonic() - begun < seconds, "%s: not in %s s" % (what, seconds))
 			time.sleep(0.2)
 
+	def keeps_session(self, run):
+		return json.loads((self.folder / "state/runs" / (run + ".json")).read_text())["session"]
+
 	def has_made(self, item):
 		shown = ["git", "-C", self.repository, "show", "guild/%s:made.txt" % item]
 		return subprocess.run(shown, capture_output=True, text=True).stdout.strip() == "hello"
@@ -383,6 +386,9 @@ def runner(settings):
 			steps = {"first": [["write", "begun.txt", "x"], ["sleep", 600]], "again": steps}
 			item = place.give(agent, json.dumps(steps))
 			machine.until("the second work began", 60, lambda: list(machine.folder.glob("state/work/%s*/begun.txt" % item)))
+			# Without a session on its disk, the next runner rightly tells a new agent to begin with `first`.
+			run = place.runs(item)[0]["id"]
+			machine.until("its session was on the disk", 60, lambda: machine.keeps_session(run))
 			machine.process.kill()
 			machine.process.wait()
 			machine.start()

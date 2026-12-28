@@ -345,6 +345,22 @@ impl Setup {
 		Ok(serde_json::from_slice(&fs::read(self.kept_in()?)?)?)
 	}
 
+	/// The program can begin a moment before the runner has stored its session. Whoever kills the runner then gets a
+	/// new agent afterwards, which rightly does what is under `first`.
+	async fn keeps_sessions(&self) -> Outcome {
+		until("every session is on the disk", 20, async || {
+			let files = fs::read_dir(self.folder.join("state/runs"))?.flatten().map(|entry| entry.path());
+			for path in files.filter(|path| path.extension().is_some_and(|extension| extension == "json")) {
+				let run: Value = serde_json::from_slice(&fs::read(path)?)?;
+				if run["session"].is_null() {
+					return Ok(None);
+				}
+			}
+			Ok(Some(()))
+		})
+		.await
+	}
+
 	async fn ends_in_one_run(&self, item: &WorkItemId, summary: &str) -> Outcome {
 		let done = self.reach(item, Status::Completed, 40).await?;
 		assert_eq!(done.result.unwrap().summary, summary);
@@ -1499,7 +1515,7 @@ async fn an_agent_that_is_registered_late_goes_on_with_its_run() -> Outcome {
 	let goal = json!({ "first": [["say", "Begun"], ["sleep", 600]], "again": [["last", "Went on"]] });
 	let item = setup.give(1, goal).await?;
 	setup.begins(&item.id).await?;
-	until("the session is on the disk", 20, async || Ok(setup.kept()?["session"].as_str().map(drop))).await?;
+	setup.keeps_sessions().await?;
 	*busy.trouble() = Trouble { with: "w1", times: 1, ..Default::default() };
 	let direct = setup.line.port.to_string();
 	setup.again(|settings| settings.replace(&direct, &port)).await?;
@@ -1938,9 +1954,8 @@ async fn a_runner_that_dies_goes_on_with_the_same_run() -> Outcome {
 	for item in &items {
 		beats.push(setup.wait_for_file(&item.id, "beat.txt").await?);
 	}
-	tokio::time::sleep(Duration::from_secs(1)).await;
-	let mut runner = setup.runner.take().unwrap();
-	runner.kill().await?;
+	setup.keeps_sessions().await?;
+	setup.runner.take().unwrap().kill().await?;
 	setup.run()?;
 	for (item, beat) in items.iter().zip(&beats) {
 		let done = setup.reach(&item.id, Status::Completed, 40).await?;
@@ -2066,6 +2081,7 @@ async fn what_an_agent_decided_counts_after_a_crash() -> Outcome {
 	for item in items.iter().map(|(item, ..)| item).chain([&refused]) {
 		setup.wait_for_file(&item.id, "ready.txt").await?;
 	}
+	setup.keeps_sessions().await?;
 	setup.runner.take().unwrap().kill().await?;
 	let parts = WorkItemQuery { parent_id: Some(refused.id.clone()), ..Default::default() };
 	let part = setup.office.person.list_work_items(&setup.office.workspace.id, &parts).await?.items.remove(0);
@@ -2086,7 +2102,7 @@ async fn what_an_agent_decided_counts_after_a_crash() -> Outcome {
 	let anew = json!([["write", "ready.txt", "x"], ["wait_for_file", "../../../go"], ["last", "Anew"]]);
 	let item = setup.give(0, anew).await?;
 	setup.wait_for_file(&item.id, "ready.txt").await?;
-	until("the session is on the disk", 20, async || Ok(setup.kept()?["session"].as_str().map(drop))).await?;
+	setup.keeps_sessions().await?;
 	setup.runner.take().unwrap().kill().await?;
 	let (file, mut run) = (setup.kept_in()?, setup.kept()?);
 	run["session"] = "gone".into();
@@ -2112,7 +2128,7 @@ async fn a_runner_that_dies_early_in_a_later_run_still_knows_the_first_session()
 	for agent in [0, 1] {
 		let item = setup.give(agent, goal.clone()).await?;
 		setup.wait_for_file(&item.id, "beat.txt").await?;
-		until("the session is on the disk", 20, async || Ok(setup.kept()?["session"].as_str().map(drop))).await?;
+		setup.keeps_sessions().await?;
 		fs::write(&hold, "")?;
 		let mut runner = setup.runner.take().unwrap();
 		signal(&runner, "TERM").await?;
@@ -2160,7 +2176,7 @@ async fn a_restart_with_a_session_that_is_gone_tells_the_work_again() -> Outcome
 	for agent in [0, 1] {
 		let item = setup.give(agent, goal.clone()).await?;
 		setup.wait_for_file(&item.id, "beat.txt").await?;
-		until("the session is on the disk", 20, async || Ok(setup.kept()?["session"].as_str().map(drop))).await?;
+		setup.keeps_sessions().await?;
 		setup.runner.take().unwrap().kill().await?;
 		let mut run = setup.kept()?;
 		run["session"] = "gone".into();
