@@ -38,8 +38,9 @@ pub struct Run {
 	pub used: Usage,
 }
 
-/// The last sum that a program named for a session. It is here and not in Guild, because the session is here too, and a
-/// run can end without a last word to Guild.
+/// What a session had used when its program ended. It is here and not in Guild, because the session is here too, and a
+/// run can end without a last word to Guild. A run writes it only once its program has ended and all that it said was
+/// read. So there is none of a run that ended in a crash, because its program can have used more.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sum {
 	pub session: String,
@@ -213,6 +214,16 @@ impl Folder {
 	/// None also if it cannot be read, because the program can say it.
 	pub fn sum(&self, item: &WorkItemId, agent: &AgentId) -> Option<Sum> {
 		serde_json::from_slice(&fs::read(self.sum_file(item, agent)).ok()?).ok()
+	}
+
+	/// The run goes on, so its program can use more. The sum of a run before stays until this one ends, and does not
+	/// count after it, because it names that run.
+	pub fn drop_sum(&self, item: &WorkItemId, agent: &AgentId, run: &RunId) -> io::Result<()> {
+		if self.sum(item, agent).is_some_and(|sum| sum.run == *run) {
+			remove(&self.sum_file(item, agent))
+		} else {
+			Ok(())
+		}
 	}
 
 	fn sum_file(&self, item: &WorkItemId, agent: &AgentId) -> PathBuf {

@@ -61,6 +61,8 @@ pub enum Said {
 	Took(usize),
 	/// The end of a turn, with the last thing that the agent said, or with what went wrong.
 	Turn(Result<String, String>),
+	/// Its output has ended, and all of it was read. Only Codex has this, because only it names a sum over the session.
+	All,
 }
 
 /// The folder with what one program is started with. No sandbox lets an agent change it, except for the folder inside

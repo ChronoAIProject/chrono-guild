@@ -114,6 +114,10 @@ pub struct Working<'a> {
 	/// The session of the program that runs now is on the disk. Nothing waits for Guild before that, because
 	/// this process can die meanwhile.
 	settled: bool,
+	/// `session_used` of the run is not older than the start of the program that runs now. After a crash it can be.
+	knows_sum: bool,
+	/// The program has ended, and all that it said was read.
+	heard_all: bool,
 }
 
 /// Works until the run is over. `again` says that an earlier process began it. `claimed` is when the claim was
@@ -193,6 +197,8 @@ pub async fn work(
 		sent: 0,
 		took: 0,
 		settled: false,
+		knows_sum: false,
+		heard_all: false,
 	};
 	working.all(again, &ended, &mut news).await
 }
@@ -213,6 +219,8 @@ impl Working<'_> {
 			&& let Some(earlier) = earlier.filter(|earlier| earlier.program == same_program)
 		{
 			self.run.session_used = self.sum_of(&earlier.session);
+			// An earlier process of this run can have used more and died before it knew its session.
+			self.knows_sum = !again && self.run.session_used.is_some();
 			self.run.session = Some(earlier.session);
 		}
 		if again && self.run.session.is_some() {
@@ -272,7 +280,8 @@ impl Working<'_> {
 		ended: &watch::Sender<bool>,
 		news: &mut mpsc::UnboundedReceiver<News>,
 	) -> Result<End, Failure> {
-		self.settled = false;
+		(self.settled, self.heard_all) = (false, false);
+		self.machine.folder.drop_sum(&self.run.work_item, &self.run.agent, &self.run.held.run_id)?;
 		let instructions = self.voice.instructions(self.agent, false);
 		let tools = self.machine.tools.open(self.desk.clone());
 		let mut program = Program::start(Start {
@@ -323,9 +332,11 @@ impl Working<'_> {
 		if matches!(end, Ok(End::Over)) && self.desk.is_done() && self.is_halted().await {
 			end = Ok(End::Halted);
 		}
-		if matches!(end, Ok(End::Stopping | End::Halted)) {
-			self.hear_out(said).await;
+		let stopped = matches!(end, Ok(End::Stopping | End::Halted));
+		if stopped || self.run.session_used.is_some() {
+			self.hear_out(said, stopped).await;
 		}
+		self.keep_sum();
 		self.used_before = self.run.used;
 		end
 	}
@@ -367,7 +378,6 @@ impl Working<'_> {
 				Some(Said::Session(session)) => {
 					self.run.session = Some(session);
 					self.machine.folder.put_run(&self.run)?;
-					self.keep_sum();
 					let continuation = self.continuation();
 					self.lease.say(|said| said.continuation = continuation);
 					// If this machine dies, the next run can go on with the session.
@@ -375,14 +385,14 @@ impl Working<'_> {
 					self.settled = true;
 					self.messages_taken().await;
 				}
-				Some(Said::SessionUsed(used)) => self.run.session_used = Some(used),
+				Some(Said::SessionUsed(used)) => self.session_used(used),
+				Some(Said::All) => self.heard_all = true,
 				Some(Said::Used(used)) => {
 					self.count(used);
 					// If this process dies, the next one counts from here.
 					if let Err(error) = self.machine.folder.put_run(&self.run) {
 						tracing::warn!(%error, "what the run used could not be stored");
 					}
-					self.keep_sum();
 					let usage = self.run.used;
 					self.lease.say(|said| said.usage = usage);
 				}
@@ -420,18 +430,17 @@ impl Working<'_> {
 		}
 	}
 
-	/// This process stops, and the program is gone. A call to Guild can have held up the last things that it
-	/// said, and with them the end of its work.
-	async fn hear_out(&mut self, mut said: mpsc::Receiver<Said>) {
+	/// The program is gone, and what it used last counts. If this process stops, a call to Guild can also have held up
+	/// the last things that the program said, and with them the end of its work.
+	async fn hear_out(&mut self, mut said: mpsc::Receiver<Said>, stopped: bool) {
 		let all = async {
 			while let Some(said) = said.recv().await {
 				match said {
+					Said::SessionUsed(used) => self.session_used(used),
+					Said::Used(used) => self.count(used),
+					Said::All => self.heard_all = true,
+					_ if !stopped => {}
 					Said::Session(session) => self.run.session = Some(session),
-					Said::SessionUsed(used) => self.run.session_used = Some(used),
-					Said::Used(used) => {
-						self.count(used);
-						self.keep_sum();
-					}
 					Said::Line { kind, text, tool } => self.line(kind, &text, tool),
 					Said::Took(took) => self.took = took,
 					Said::Turn(Ok(last)) if self.took >= self.sent => self.decided = self.decision(&last),
@@ -656,8 +665,17 @@ impl Working<'_> {
 		serde_json::to_string(&continuation).ok()
 	}
 
-	/// For the next run in this session.
+	fn session_used(&mut self, used: Usage) {
+		self.run.session_used = Some(used);
+		self.knows_sum = true;
+	}
+
+	/// For the next run in this session, once the program has ended. If something of it can be missing, there is no
+	/// sum, and the next run asks for the history.
 	fn keep_sum(&self) {
+		if !self.knows_sum || !self.heard_all {
+			return;
+		}
 		let Run { session: Some(session), session_used: Some(used), held, .. } = &self.run else { return };
 		let sum = Sum { session: session.clone(), used: *used, run: held.run_id.clone(), run_used: self.run.used };
 		if let Err(error) = self.machine.folder.put_sum(&self.run.work_item, &self.run.agent, &sum) {
@@ -665,8 +683,8 @@ impl Working<'_> {
 		}
 	}
 
-	/// What the session had used at the end of the agent's last run. None if the disk does not know all that this run
-	/// told Guild, because an older runner had it or the disk was full.
+	/// What the session had used at the end of the agent's last run. None if the end of that run is not on the disk, or
+	/// if Guild knows of more, because an older runner had it since.
 	fn sum_of(&self, session: &str) -> Option<Usage> {
 		let own = Party::Agent(self.run.agent.clone());
 		let last = self.run.briefing.as_ref()?.earlier_runs.iter().rfind(|run| run.holder == own)?;
