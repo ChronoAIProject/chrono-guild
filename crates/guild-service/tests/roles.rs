@@ -263,6 +263,37 @@ async fn work_for_a_role_that_nobody_takes_goes_to_the_leader_and_keeps_the_role
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_roles_of_one_department_can_build_and_check() -> Outcome {
+	let house = House::open().await?;
+	let House { main, office, .. } = &house;
+	let build = house.give(main, "Builder").await?;
+	let check = house
+		.create(|task| {
+			task.assignee = for_role(main, "Tester");
+			task.checks_id = Some(build.id.clone());
+			task.blocked_by = vec![build.id.clone()];
+		})
+		.await?;
+	assert_eq!(check.holds, [Hold::Blocked]);
+	house.submit(3, &house.claim(3, &build).await?).await?;
+	assert_eq!(house.takers(&check).await?, [4, 6]);
+
+	// The department can also get the original after the check is on offer.
+	let original = house.create(|task| task.assignee = None).await?;
+	let later = house
+		.create(|task| {
+			task.assignee = for_role(main, "Tester");
+			task.checks_id = Some(original.id.clone());
+		})
+		.await?;
+	house.assign(&office.person, &original, for_role(main, "Builder")).await?;
+	let run = house.claim(4, &later).await?;
+	assert_eq!(run.work_item.assignee, for_role(main, "Tester"));
+	assert!(house.asks(&later).await?.is_empty());
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn nobody_checks_what_they_worked_on() -> Outcome {
 	let house = House::open().await?;
 	let House { office, main, .. } = &house;

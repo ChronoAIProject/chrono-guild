@@ -549,6 +549,8 @@ impl Cx<'_> {
 		// Its runtime said so after it got the work. A run that had begun went on.
 		if let Some(assignee) = &doc.item.assignee {
 			let why = match assignee {
+				// The department keeps the assignment. Check each candidate in takers.
+				Assignee::Department { .. } => None,
 				Assignee::Agent(id) if !self.agent(id).await?.agent.takes_work => {
 					Some("The agent only gives work now and takes none.")
 				}

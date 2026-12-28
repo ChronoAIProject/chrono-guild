@@ -50,7 +50,13 @@ impl Cx<'_> {
 		let whole = self.whole(doc).await?;
 		let open = Query::default().among(whole.clone()).is("open", 1);
 		let mut busy = self.workers(whole).await?;
-		busy.extend(self.tx.fields_of::<ItemDoc>(open, "assignee").await?.into_values().flatten());
+		let assigned = self.tx.fields_of::<ItemDoc>(open, "assignee").await?;
+		busy.extend(
+			assigned
+				.into_values()
+				.flatten()
+				.filter(|id| id.starts_with(AgentId::PREFIX) || id.starts_with(MemberId::PREFIX)),
+		);
 		Ok(busy)
 	}
 
@@ -63,7 +69,9 @@ impl Cx<'_> {
 
 	/// Refuses to give work to whoever did what it checks.
 	pub async fn did_not_do_it(&mut self, assignee: &Assignee, checked: Option<&WorkItemId>) -> Result<(), Fault> {
-		if self.who_did(checked).await?.contains(assignee_id(assignee)) {
+		if !matches!(assignee, Assignee::Department { .. })
+			&& self.who_did(checked).await?.contains(assignee_id(assignee))
+		{
 			return Err(not_independent("The assignee worked on what this work checks, or has a part of it."));
 		}
 		Ok(())
