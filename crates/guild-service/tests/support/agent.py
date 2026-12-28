@@ -65,13 +65,19 @@ def read_codex():
 			settings["again"] = "threadId" in params
 			if params["config"]["projects"][os.getcwd()]["trust_level"] != "untrusted":
 				sys.exit("it would read settings from its folder")
-			# The test wants a Codex that does not know the setting, or a runner that does not.
-			older_codex, older_runner = (os.path.exists("../../../" + name) for name in ("older_codex", "older_runner"))
-			without_history = params.get("excludeTurns")
-			if older_codex and "excludeTurns" in params:
+			# The test wants a Codex that does not know the setting, a runner that does not, or one without the sum.
+			names = ("older_codex", "older_runner", "unknown_sum")
+			older_codex, *others = (os.path.exists("../../../" + name) for name in names)
+			if method == "thread/start":
+				right = "excludeTurns" not in params
+			elif "excludeTurns" in params:
+				right = params["excludeTurns"] is True
+			else:
+				right = older_codex or any(others)
+			if older_codex and right and "excludeTurns" in params:
 				open("../../../older_codex", "a").write("refused\n")
 				error, session = {"code": -32600, "message": "unknown field `excludeTurns`"}, None
-			elif without_history != (method == "thread/resume" or None) and not (older_codex or older_runner):
+			elif not right:
 				error, session = {"code": -1, "message": "only a session that goes on leaves out its history"}, None
 			elif session == "gone":
 				error, session = {"code": -1, "message": "no such thread"}, None
@@ -85,8 +91,9 @@ def read_codex():
 			error = {"code": -1, "message": "no active turn to steer"}
 		send({"id": message["id"], "error": error} if error else {"id": message["id"], "result": result})
 		# Without the history, Codex can leave this out.
-		if not error and method == "thread/resume" and not os.path.exists("../../../no_sum_at_first"):
-			use(0)
+		if not error and method == "thread/resume":
+			if "excludeTurns" not in params or not os.path.exists("../../../no_sum_at_first"):
+				use(0)
 		if not error and method in ("turn/start", "turn/steer"):
 			for part in params["input"]:
 				heard.put(part["text"])

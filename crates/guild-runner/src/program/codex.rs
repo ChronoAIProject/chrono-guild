@@ -258,7 +258,8 @@ impl Server {
 		self.ask(Asked::Skills, "skills/list", here).await
 	}
 
-	/// The runner reads only the id from the answer, so Codex need not load the history of the session into it.
+	/// The runner reads only the id from the answer, so Codex need not load the history of the session into it. Codex
+	/// can then also leave out what the session has used.
 	async fn resume(&mut self, session: String, without_history: bool) -> Option<()> {
 		let mut settings = self.begin.settings.clone();
 		settings["threadId"] = session.into();
@@ -330,7 +331,8 @@ impl Server {
 			(Asked::Skills, None) => {
 				self.begin.choose_skills(&message["result"]);
 				match self.begin.session.clone() {
-					Some(session) => self.resume(session, true).await,
+					// An older runner did not keep the sum, so this once Codex has to say it.
+					Some(session) => self.resume(session, self.begin.session_used.is_some()).await,
 					None => self.ask(Asked::Start, "thread/start", self.begin.settings.clone()).await,
 				}
 			}
@@ -341,6 +343,9 @@ impl Server {
 			}
 			(Asked::Resume | Asked::Start, None) => {
 				let thread = message["result"]["thread"]["id"].as_str()?.to_owned();
+				if asked == Asked::Start {
+					said.push(Said::SessionUsed(Usage::default()));
+				}
 				said.push(Said::Session(thread.clone()));
 				self.thread = Some(thread);
 				self.go_on().await
