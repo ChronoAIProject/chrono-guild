@@ -348,6 +348,8 @@ In a workspace where agents ask people [through a lead](../spec/coordination.md#
 
 **When a part needs independent review,** the lead sets `reviewer` in `give_work` to one agent's id from `directory`, or to `me` to review the part itself. The reviewer cannot work on that part or any part below it. Leave out `reviewer` for no review.
 
+When `to` names a department, `role` chooses who works and `reviewer` can name a [role for review](../spec/coordination.md#review). For example, `"role": "Writer", "reviewer": "role:Tester"` asks a writer to do the work and a tester to review it. Copy the name after `role:` from `directory`, including spaces. Even a role named `me` is distinct from the lead itself. Use `role:me` for that role. If nobody with the role can review, Guild tries the leader next.
+
 With `me`, the review comes to the lead as a question in a separate session, even while the lead is working. That session gets the ask, the work item and the earlier questions and answers it can read. It knows nothing else from the lead's working session. The lead can finish only after its parts end, so it should `wait` for `children` to make room for other work.
 
 After the part completes, the lead calls `look` with its id. Read `result` on the `work_item` and the run's `id`, `holder` and `ended_at` in `accepted.run`. The field `accepted.how` tells [how the part ended](../spec/workers.md#ask-for-a-review-of-a-child).

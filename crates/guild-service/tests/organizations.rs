@@ -1378,6 +1378,10 @@ async fn a_review_by_role_goes_to_a_person_who_can_answer() -> Outcome {
 	assert_eq!(open.to, next);
 	setup.change("dan", Some("viewer")).await?;
 	setup.has_role("dan", Some(Role::Viewer)).await?;
+	let approve =
+		AnswerAsk { answer: Answer::Review { verdict: Verdict::Approve, feedback: String::new() }, usage: None };
+	let denied = setup.person("dan").answer_ask(id, &open.id, &approve, &random()).await;
+	assert_eq!(code(denied), Some(ErrorCode::Forbidden));
 	assert_eq!(ann.get_ask(id, &open.id).await?.to, next);
 	assert_eq!(finish(start().await?).await?.to, Party::Agent(team.leader.clone()));
 

@@ -395,7 +395,7 @@ fn offered(task: &Task) -> Vec<Value> {
 					"checks": text("Only if this part checks the result of another work item, such as a test or a review. The id of that one. Nobody who worked on it gets this part. Name it in `blocked_by` too"),
 					"to": text(who),
 					"role": text(role),
-					"reviewer": text("One agent id from `directory` (`agt_…`), or `me` to review the part yourself in a separate session. Whoever reviews it cannot work on it or any part below it. If the same worker must make the changes, name one agent in `to`. Leave `reviewer` out for no review"),
+					"reviewer": text("One agent id from `directory` (`agt_…`), or `me` to review the part yourself in a separate session. When `to` is a department, `role` selects the worker and `reviewer` can be `role:Tester` for review by somebody with that role. Copy the name after `role:` from `directory`, including spaces. If nobody with the role can review, the leader is next. Whoever reviews it cannot work on it or any part below it. If the same worker must make the changes, name one agent in `to`. Leave `reviewer` out for no review"),
 				}),
 				&["title", "goal", "to"],
 			),
@@ -1002,17 +1002,30 @@ fn part_refusal(error: Failure, review: &ReviewPolicy) -> Failure {
 }
 
 fn part(parent: &WorkItemId, f: Fields, agent: &AgentId) -> Result<CreateWorkItem, Failure> {
+	let assignee = assignee(f.to, f.role)?;
 	let review = match f.reviewer {
 		None => ReviewPolicy::None,
+		Some(value) if value == "me" => ReviewPolicy::Reviewer { reviewer: Party::Agent(agent.clone()) },
 		Some(value) => {
-			let id = if value == "me" {
-				agent.clone()
+			if let Some(role) = value.as_str().and_then(|s| s.strip_prefix("role:")) {
+				if !matches!(assignee, Assignee::Department { .. }) {
+					return Err("A role in `reviewer` needs a department in `to`.".into());
+				}
+				if let Some(problem) = name_problem(role) {
+					return Err(format!("The role in `reviewer` {problem}. Copy the name from `directory`.").into());
+				}
+				if role.chars().count() > 100 {
+					return Err(
+						"A role in `reviewer` has at most 100 characters. Copy the name from `directory`.".into()
+					);
+				}
+				ReviewPolicy::Leader { role: Some(role.to_owned()) }
 			} else {
-				serde_json::from_value(value).map_err(
-					|_| "`reviewer` must be `me` or one agent id (`agt_…`) from `directory`, which lists the agents.",
-				)?
-			};
-			ReviewPolicy::Reviewer { reviewer: Party::Agent(id) }
+				let id = serde_json::from_value(value).map_err(
+					|_| "`reviewer` must be `me`, an agent id (`agt_…`) from `directory`, or `role:` followed by a role name.",
+				)?;
+				ReviewPolicy::Reviewer { reviewer: Party::Agent(id) }
+			}
 		}
 	};
 	Ok(CreateWorkItem {
@@ -1027,7 +1040,7 @@ fn part(parent: &WorkItemId, f: Fields, agent: &AgentId) -> Result<CreateWorkIte
 		parent_id: Some(parent.clone()),
 		blocked_by: f.blocked_by,
 		participants: vec![],
-		assignee: Some(assignee(f.to, f.role)?),
+		assignee: Some(assignee),
 		originator_subject: None,
 		creator_ref: None,
 		follows_id: None,
@@ -1112,9 +1125,32 @@ pub mod tests {
 			fields["reviewer"] = wrong;
 			assert_eq!(
 				make(&fields).unwrap_err().to_string(),
-				"`reviewer` must be `me` or one agent id (`agt_…`) from `directory`, which lists the agents."
+				"`reviewer` must be `me`, an agent id (`agt_…`) from `directory`, or `role:` followed by a role name."
 			);
 		}
+	}
+
+	#[test]
+	fn the_role_of_the_worker_and_the_role_of_the_reviewer_are_separate() {
+		let parent = work_item();
+		let agent = "agt_01k6z0000000000000000000aa".to_owned().try_into().unwrap();
+		let team = "dep_01k6z0000000000000000000aa";
+		let make = |to: &str, reviewer: &str| {
+			let fields = json!({ "title": "Sign", "goal": "Paint it", "to": to, "reviewer": reviewer });
+			part(&parent.id, serde_json::from_value(fields).unwrap(), &agent)
+		};
+		for name in ["me", " Tester ", "agt_01k6z0000000000000000000aa"] {
+			let wanted = make(team, &format!("role:{name}")).unwrap();
+			assert_eq!(wanted.review, ReviewPolicy::Leader { role: Some(name.into()) });
+			assert!(matches!(wanted.assignee, Some(Assignee::Department { role: None, .. })));
+		}
+		for invalid in ["role:", "role:   ", "role:a\nb"] {
+			assert!(make(team, invalid).is_err());
+		}
+		assert!(make(team, &format!("role:{}", "é".repeat(100))).is_ok());
+		assert!(make(team, &format!("role:{}", "é".repeat(101))).is_err());
+		assert!(make(agent.as_str(), "role:Tester").is_err());
+		assert_eq!(make(team, "me").unwrap().review, ReviewPolicy::Reviewer { reviewer: Party::Agent(agent.clone()) });
 	}
 
 	#[test]

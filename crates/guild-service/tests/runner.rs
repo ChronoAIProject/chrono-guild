@@ -2658,6 +2658,38 @@ fn look_at_part() -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lead_can_name_the_roles_that_do_and_review_a_part() -> Outcome {
+	let setup = Setup::limited(3, WorkspaceLimits::default()).await?;
+	let (id, person) = (&setup.office.workspace.id, &setup.office.person);
+	let is = |n: usize| Party::Agent(setup.office.agents[n].id.clone());
+	let team = json!({
+		"name": "Team", "leader": is(0), "members": [is(1), is(2)], "routing": "open",
+		"roles": [{"name": "Writer", "members": [is(1)]}, {"name": " Tester ", "members": [is(2)]}]
+	});
+	let team = person.create_department(id, &serde_json::from_value(team)?, &random()).await?;
+	let write = json!({
+		"first": [["tool", "finish", { "summary": "Written" }]],
+		"review": [[["tool", "review", { "approve": true }]]]
+	});
+	let part = json!({
+		"title": "Write", "goal": write.to_string(), "to": team.id, "role": "Writer", "reviewer": "role: Tester "
+	});
+	let goal = json!({
+		"first": [["tool", "give_work", part], ["tool", "wait", { "for": "children" }]],
+		"again": look_at_part()
+	});
+	let root = setup.give(0, goal).await?;
+	let done = setup.reach(&root.id, Status::Completed, 60).await?;
+	let work = only_part(&setup, &done).await?;
+	assert_eq!(work.review, ReviewPolicy::Leader { role: Some(" Tester ".into()) });
+	assert_eq!(work.assignee, Some(Assignee::Department { id: team.id, role: Some("Writer".into()) }));
+	let look: Value = serde_json::from_str(&setup.committed(&done, "look.json"))?;
+	assert_eq!(look["accepted"]["run"]["holder"], json!(is(1)));
+	assert_eq!(look["accepted"]["by"], json!(is(2)));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lead_sees_which_run_the_reviewer_approved() -> Outcome {
 	let setup = Setup::limited(3, WorkspaceLimits::default()).await?;
 	let agents = &setup.office.agents;

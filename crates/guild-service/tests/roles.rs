@@ -728,6 +728,40 @@ async fn only_members_have_roles_and_who_leaves_loses_them() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_cannot_review_for_a_role_or_repeat_a_review() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let set = async |role| alice.put_member(id, "bob", &PutMember::new("Bob", role)).await;
+	let reviewer = Party::Member(set(Role::Member).await?.id);
+	let mut members = main.members.clone();
+	members.push(reviewer.clone());
+	let roles = Some(vec![role("Reader", vec![reviewer.clone()])]);
+	house.change(main, UpdateDepartment { members: Some(members), roles, ..Default::default() }).await?;
+	let next = async || {
+		let work = house.handed_in(1, main, "Reader").await?;
+		Outcome::Ok(house.asks(&work).await?.pop().expect("a review"))
+	};
+	let bob = client(&house.guild.url, "dev-person-bob");
+	let answer =
+		AnswerAsk { answer: Answer::Review { verdict: Verdict::Approve, feedback: String::new() }, usage: None };
+	let first = next().await?;
+	let key = random();
+	let approve = async || bob.answer_ask(id, &first.id, &answer, &key).await;
+	approve().await?;
+	let open = next().await?;
+	assert_eq!(open.to, reviewer);
+	set(Role::Viewer).await?;
+	assert_eq!(code(approve().await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(bob.answer_ask(id, &open.id, &answer, &random()).await), Some(ErrorCode::Forbidden));
+	let moved = alice.get_ask(id, &open.id).await?;
+	assert_eq!(moved.to, Party::Member(office.workspace.escalation_contact.clone()));
+	alice.answer_ask(id, &moved.id, &answer, &random()).await?;
+	assert_eq!(next().await?.to, agent(office, 0));
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_review_by_role_counts_a_persons_active_work_and_open_asks() -> Outcome {
 	let house = House::open().await?;
 	let House { office, main, .. } = &house;
