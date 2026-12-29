@@ -1283,10 +1283,7 @@ async fn a_part_gets_the_saved_input_separately_from_the_goal() -> Outcome {
 	let task = CreateWorkItem { goal: lead.to_string(), input: Some(input.clone()), ..setup.office.task(0) };
 	let root = person.create_work_item(id, &task, &random()).await?;
 	let done = setup.reach(&root.id, Status::Completed, 60).await?;
-	let query = WorkItemQuery { parent_id: Some(root.id.clone()), ..Default::default() };
-	let parts = person.list_work_items(id, &query).await?.items;
-	assert_eq!(parts.len(), 1);
-	let part = &parts[0];
+	let part = &only_part(&setup, &root).await?;
 	assert_eq!(part.input, task.input);
 	let source = json!({ "work_item": root.id, "key": root.key, "created_by": root.created_by });
 	assert_eq!(json!(part.extensions), json!({ "guild-runner/input-from": source }));
@@ -1304,6 +1301,56 @@ async fn a_part_gets_the_saved_input_separately_from_the_goal() -> Outcome {
 	let (voice, _) = text.split_once("<others-").unwrap();
 	assert!(voice.contains("`saved_input` holds the saved material"));
 	assert!(voice.contains("Whoever gave you this part wrote `work_item.goal`"));
+	setup.clean().await
+}
+
+fn give_part(to: &AgentId, goal: Value) -> Value {
+	json!({
+		"first": [
+			["tool", "give_work", { "title": "Check", "goal": goal.to_string(), "to": to }],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [["tool", "finish", { "summary": "Done" }]],
+	})
+}
+
+async fn only_part(setup: &Setup, parent: &WorkItem) -> Outcome<WorkItem> {
+	let query = WorkItemQuery { parent_id: Some(parent.id.clone()), ..Default::default() };
+	let mut parts = setup.office.person.list_work_items(&setup.office.workspace.id, &query).await?.items;
+	assert_eq!(parts.len(), 1);
+	Ok(parts.remove(0))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_of_a_part_keeps_the_original_input_and_source() -> Outcome {
+	let setup = Setup::new().await?;
+	let agents = &setup.office.agents;
+	let check = json!([["tool", "finish", { "summary": "Checked" }]]);
+	let goal = give_part(&agents[1].id, give_part(&agents[0].id, check));
+	let input = Some(json!(["blue", null, {}]));
+	let task = CreateWorkItem { goal: goal.to_string(), input, ..setup.office.task(0) };
+	let root = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
+	setup.reach(&root.id, Status::Completed, 60).await?;
+	let part = only_part(&setup, &root).await?;
+	let last = only_part(&setup, &part).await?;
+	let source = json!({ "work_item": root.id, "key": root.key, "created_by": root.created_by });
+	for item in [part, last] {
+		assert_eq!(item.input, task.input);
+		assert_eq!(json!(item.extensions), json!({ "guild-runner/input-from": source }));
+	}
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_gets_the_largest_allowed_input() -> Outcome {
+	let setup = Setup::new().await?;
+	let goal = give_part(&setup.office.agents[1].id, json!([["tool", "finish", { "summary": "Checked" }]]));
+	let input = json!("x".repeat(MAX_JSON_BYTES - 2));
+	assert_eq!(input.to_string().len(), MAX_JSON_BYTES);
+	let task = CreateWorkItem { goal: goal.to_string(), input: Some(input), ..setup.office.task(0) };
+	let root = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
+	setup.reach(&root.id, Status::Completed, 60).await?;
+	assert_eq!(only_part(&setup, &root).await?.input, task.input);
 	setup.clean().await
 }
 

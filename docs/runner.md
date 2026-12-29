@@ -346,6 +346,14 @@ An agent also gets questions, reviews and choices of a worker that others put to
 
 A newer Guild can bring a kind of ask that your runner does not know. The runner then starts no program for it and passes it on at once.
 
+### Pass saved material to a part
+
+When an agent calls `give_work`, the runner copies its work item's `input`, if any, unchanged. Guild stores the copy on the part. The lead cannot change it or leave it out through this tool. The agent that gets the part sees the material in `saved_input.input` and its source in `saved_input.from`, separate from the lead's goal. It gains no right to read the parent.
+
+The key `guild-runner/input-from` in `extensions` records the id and key of the work item where the material was saved and who created it. Even a part of a part names that same source. Parts made before the update or by another product get no copy from this runner.
+
+With [`erase_text`](../spec/security.md#erase-a-person), Guild removes `input` according to who created each record, so a copy on a part that someone else's agent created stays.
+
 ### Let one part wait for another
 
 An agent that gives parts of its work away can put them in an order. It gives its `give_work` tool the ids of other work items in `blocked_by`. The new part starts when [all of them are completed](../spec/coordination.md#split-work), and whoever does it gets their results with the work. So the agent need not wait itself or copy a result into the next part.

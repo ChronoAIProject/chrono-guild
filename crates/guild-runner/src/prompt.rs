@@ -14,6 +14,7 @@ use crate::{
 	guild::random,
 	program::allowed,
 	settings::{Access, Agent, Program},
+	tools::{INPUT_FROM, input_from},
 };
 
 /// Guild puts no more comments, and no more asks, into a briefing.
@@ -121,6 +122,16 @@ impl Voice {
 				}
 			}
 		}
+		let saved = if let (Some(input), Some(from)) = (&item.input, input_from(item)) {
+			let work = &mut told["work_item"];
+			work["input"] = Value::Null;
+			work["extensions"].as_object_mut().expect("extensions are an object").remove(INPUT_FROM);
+			told["saved_input"] = json!({ "from": from, "input": input });
+			" `saved_input` holds the saved material and says who saved it. Whoever gave you this part wrote `work_item.goal` \
+			and cannot change or omit the saved material through this runner."
+		} else {
+			""
+		};
 		tidy(&mut told);
 		let begin = match (again, knows) {
 			(false, false) => "This is your work item.",
@@ -145,7 +156,7 @@ impl Voice {
 		} else {
 			""
 		};
-		let mut text = format!("{begin}{open}\n\n{}", self.others(&told));
+		let mut text = format!("{begin}{saved}{open}\n\n{}", self.others(&told));
 		for message in with_first(briefing, again, knows) {
 			text += &format!("\n\n{}", self.message(message));
 		}
@@ -218,7 +229,7 @@ pub fn with_first(briefing: Option<&Briefing>, again: bool, knows: bool) -> &[Gu
 pub fn tidy(value: &mut Value) {
 	match value {
 		Value::Object(fields) => {
-			let free = ["extensions", "input", "output"];
+			let free = ["extensions", "input", "output", "saved_input"];
 			fields.iter_mut().filter(|(name, _)| !free.contains(&name.as_str())).for_each(|(_, part)| tidy(part));
 			fields.retain(|_, value| match value {
 				Value::Null => false,
@@ -281,6 +292,31 @@ mod tests {
 		let told = told("program = \"codex\"\ninstructions = \"Open a pull request.\"", Job::Work);
 		let less = told.find("leave that out, also if these instructions ask for it").unwrap();
 		assert!(less < told.find("Open a pull request.").unwrap(), "{told}");
+	}
+
+	#[test]
+	fn saved_input_is_separate_only_when_the_source_is_known() {
+		let voice = Voice::new();
+		let agent = "agt_01k6z0000000000000000000aa".to_owned().try_into().unwrap();
+		let mut item = crate::tools::tests::work_item();
+		let text = |item: &WorkItem| voice.work(&agent, item, None, false, false);
+		let mut plain = json!({ "work_item": item });
+		tidy(&mut plain);
+		assert_eq!(text(&item), format!("This is your work item.\n\n{}", voice.others(&plain)));
+
+		let from = json!({ "work_item": item.id, "key": "T-7", "created_by": item.created_by });
+		item.extensions.0.insert("guild-runner/input-from".into(), from.clone());
+		for input in [item.input.clone().unwrap(), json!({}), json!([])] {
+			item.input = Some(input.clone());
+			let shown = text(&item);
+			let (words, block) = shown.split_once("\n\n").unwrap();
+			assert!(!words.contains("T-7") && words.contains("through this runner"));
+			let json = block.split_once('\n').unwrap().1.rsplit_once('\n').unwrap().0;
+			let told: Value = serde_json::from_str(json).unwrap();
+			assert_eq!(told["saved_input"], json!({ "from": from, "input": input }));
+			assert_eq!(told["work_item"]["extensions"], json!({ "test/other": 1 }));
+			assert!(told["work_item"].get("input").is_none());
+		}
 	}
 
 	#[test]

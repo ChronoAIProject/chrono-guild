@@ -345,7 +345,7 @@ fn offered(task: &Task) -> Vec<Value> {
 				"Create a part of this work for somebody else. You hear when it ends. Use `wait` for `children` before you finish, and do not stay to look at it again and again. While your turn goes on, you may get no other work, also if that part needs you.",
 				json!({
 					"title": text("A short name, in one line"),
-					"goal": text("What must be true at the end. The reader knows only this text, your work item's title and the results of what is in `blocked_by`"),
+					"goal": text("What must be true at the end. The reader also gets your work item's `input` as it was saved, so you need not repeat it here"),
 					"acceptance_criteria": { "type": "array", "items": { "type": "string" } },
 					"expected_values": {
 						"type": "array",
@@ -592,15 +592,15 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 	let own = || desk.work_item.as_ref().ok_or("`work_item` is missing");
 	// The program waits for the answer, so not for long.
 	let patience = Duration::from_secs(60);
+	let read = async |item: &WorkItemId| {
+		guild.settle(patience, |c: Client| async move { desk.client(c).get_work_item(id, item.as_str()).await }).await
+	};
 	match name {
 		"finish" => {
 			let (summary, values) = (given(f.summary, "summary")?, values(f.values)?);
 			if misses(&desk.expected, values.as_ref()).is_some() {
 				// The list can have changed since the work began. Guild looks at it again when the result arrives.
-				let item = own()?;
-				let now = guild
-					.settle(patience, |c: Client| async move { desk.client(c).get_work_item(id, item.as_str()).await })
-					.await?;
+				let now = read(own()?).await?;
 				if let Some(why) = misses(&now.expected_values, values.as_ref()) {
 					return Err(why.into());
 				}
@@ -652,8 +652,9 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			Ok(json!({ "ask": ask.id }))
 		}
 		"give_work" => {
+			let parent = read(own()?).await?;
 			let body = &part(
-				own()?,
+				parent,
 				given(f.title, "title")?,
 				given(f.goal, "goal")?,
 				clean(f.acceptance_criteria),
@@ -710,10 +711,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 				comments::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent, f.comments_before).await?;
 				return Ok(told);
 			}
-			let found = guild
-				.settle(patience, |c: Client| async move { desk.client(c).get_work_item(id, at.as_str()).await })
-				.await?;
-			told["work_item"] = json!(found);
+			told["work_item"] = json!(read(at).await?);
 			comments::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent, None).await?;
 			earlier::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent).await?;
 			Ok(told)
@@ -798,8 +796,14 @@ where
 	Ok(page.items)
 }
 
+pub const INPUT_FROM: &str = "guild-runner/input-from";
+
+pub fn input_from(item: &WorkItem) -> Option<&Value> {
+	item.extensions.0.get(INPUT_FROM).filter(|from| from.is_object())
+}
+
 fn part(
-	parent: &WorkItemId,
+	parent: WorkItem,
 	title: String,
 	goal: String,
 	acceptance_criteria: Vec<String>,
@@ -807,6 +811,13 @@ fn part(
 	blocked_by: Vec<WorkItemId>,
 	to: Assignee,
 ) -> CreateWorkItem {
+	let mut extensions = Extensions::default();
+	if parent.input.is_some() {
+		let from = input_from(&parent)
+			.cloned()
+			.unwrap_or_else(|| json!({ "work_item": parent.id, "key": parent.key, "created_by": parent.created_by }));
+		extensions.0.insert(INPUT_FROM.into(), from);
+	}
 	CreateWorkItem {
 		title,
 		goal,
@@ -816,7 +827,7 @@ fn part(
 		labels: vec![],
 		department_id: None,
 		project_id: None,
-		parent_id: Some(parent.clone()),
+		parent_id: Some(parent.id),
 		blocked_by,
 		participants: vec![],
 		assignee: Some(to),
@@ -827,16 +838,51 @@ fn part(
 		due_at: None,
 		not_before: None,
 		resources: vec![],
-		input: None,
+		input: parent.input,
 		limits: Default::default(),
 		start: true,
-		extensions: Default::default(),
+		extensions,
 	}
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
 	use super::*;
+
+	pub fn work_item() -> WorkItem {
+		let id = |kind: &str| format!("{kind}_01k6z0000000000000000000aa");
+		serde_json::from_value(json!({
+			"id": id("wrk"), "root_id": id("wrk"), "key": "T-1", "workspace_id": id("wsp"), "revision": 1,
+			"title": "Paint", "goal": "Choose a colour", "acceptance_criteria": [], "status": "working",
+			"holds": [], "priority": "normal", "labels": [], "depth": 0, "blocked_by": [], "originator": id("mem"),
+			"created_by": { "type": "member", "id": id("mem") }, "review": { "type": "none" }, "resources": [],
+			"limits": {}, "attempts": 1, "revisions_requested": 0, "returns": 0, "handoffs": 0, "usage": {},
+			"created_at": "2026-12-27T12:00:00Z", "updated_at": "2026-12-27T12:00:00Z",
+			"extensions": { "test/other": 1 }, "input": { "colour": "blue", "notes": [null, [], {}] },
+		}))
+		.unwrap()
+	}
+
+	#[test]
+	fn a_part_carries_only_the_input_and_its_source() {
+		let mut parent = work_item();
+		let to = Assignee::Member(parent.originator.clone());
+		let make = |item| part(item, "Sign".into(), "Paint it".into(), vec![], vec![], vec![], to.clone());
+		let source = json!({ "work_item": parent.id, "key": parent.key, "created_by": parent.created_by });
+		let earlier = json!({ "key": "T-0", "extra": [] });
+		let markers = [(None, &source), (Some(json!("wrong")), &source), (Some(earlier.clone()), &earlier)];
+		for (marker, expected) in markers {
+			if let Some(marker) = marker {
+				parent.extensions.0.insert("guild-runner/input-from".into(), marker);
+			}
+			let request = make(parent.clone());
+			assert_eq!(request.input, parent.input);
+			assert_eq!(json!(request.extensions), json!({ "guild-runner/input-from": expected }));
+		}
+		parent.input = None;
+		let request = make(parent);
+		assert!(request.input.is_none() && request.extensions.is_empty());
+	}
 
 	#[test]
 	fn values_are_an_object_or_absent() {
