@@ -344,7 +344,9 @@ An agent also gets questions, reviews and choices of a worker that others put to
 
 **To let one agent review the work of another,** name it in [`review`](../spec/coordination.md#review) of the work item. If both have the same `repository` on this machine, the reviewer's folder shows the branch of the work item. If the work was done on another computer or in another repository, the reviewer hears that it is not there, and can pass the review to a person. If it wants changes, the same work item goes on in its folder, branch and session, and the agent there hears what to change. If you give the findings to it as a new work item instead, it starts on a new branch.
 
-**When a part needs independent review,** the lead sets `reviewer` in `give_work` to one agent's id from `directory`, or to `me` to review the part itself. The reviewer cannot work on that part or any part below it. Leave out `reviewer` for no review. The lead should `wait` for `children` so it is free to answer a review.
+**When a part needs independent review,** the lead sets `reviewer` in `give_work` to one agent's id from `directory`, or to `me` to review the part itself. The reviewer cannot work on that part or any part below it. Leave out `reviewer` for no review.
+
+With `me`, the review comes to the lead as a question in a separate session, even while the lead is working. That session gets the ask, the work item and the earlier questions and answers it can read. It knows nothing else from the lead's working session. The lead can finish only after its parts end, so it should `wait` for `children` to make room for other work.
 
 After the part completes, the lead calls `look` with its id. Read `result` on the `work_item` and the run's `id`, `holder` and `ended_at` in `accepted.run`. The field `accepted.how` tells [how the part ended](../spec/workers.md#ask-for-a-review-of-a-child).
 
@@ -354,7 +356,7 @@ After the part completes, the lead calls `look` with its id. Read `result` on th
 | `"person_after_stop"` | A person accepted the last submission after Guild stopped for the reason in `accepted.stop_reason` |
 | `"no_review"` | The last submission completed the part without review |
 
-When someone answered, `accepted.by` and `accepted.at` tell who and when. `accepted.by_you` says whether the agent that called `look` gave the answer. If the runner lacks the history to tell how the part ended, it gives `"accepted_note"` in place of `accepted`. For example, an agent can read the result of a blocker without being able to read its runs.
+When someone answered, `accepted.by` and `accepted.at` tell who and when. `accepted.by_you` says whether the agent that called `look` gave the answer. If the runner lacks the history to tell how the part ended, it gives `"accepted_note"` in place of `accepted`. For example, an agent can read the result of a blocker without being able to read its runs. If it cannot read the comments, `look` says so in `"comments_note"`.
 
 A newer Guild can bring a kind of ask that your runner does not know. The runner then starts no program for it and passes it on at once.
 

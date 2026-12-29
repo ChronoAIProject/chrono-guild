@@ -27,7 +27,7 @@ const LONGEST: usize = 8_000;
 const LEFT_OUT: &str = "There are too many, so the oldest ones are left out.";
 
 /// Adds the answered questions to what a program is told, the oldest first, and a note if some are missing. `client`
-/// acts as the agent, so Guild gives only what this agent may read. Returns the original asks if none were left out.
+/// acts as the agent, so Guild gives only what this agent may read.
 pub async fn add(
 	told: &mut Value,
 	guild: &Guild,
@@ -35,7 +35,7 @@ pub async fn add(
 	workspace: &WorkspaceId,
 	item: &WorkItemId,
 	agent: &AgentId,
-) -> Result<Option<Vec<Ask>>, Failure> {
+) -> Result<Page<Ask>, Failure> {
 	let patience = Duration::from_secs(60);
 	let list = |c: Client, order, cursor| {
 		let c = client(c);
@@ -43,17 +43,17 @@ pub async fn add(
 		let query = AskQuery { work_item_id, state, order, limit: Some(200), cursor, ..Default::default() };
 		async move { c.list_asks(workspace, &query).await }
 	};
-	let (asks, mut complete) = match guild.settle(patience, |c| list(c, Some(EventOrder::Newest), None)).await {
+	let page = match guild.settle(patience, |c| list(c, Some(EventOrder::Newest), None)).await {
 		// A Guild before 1.0.0 always begins with the oldest.
 		Err(error) if is_refused(&error) => {
 			let mut all = guild.every(patience, |c, cursor| list(c, None, cursor)).await?;
 			all.reverse();
-			(all, true)
+			Page { items: all, next_cursor: None, as_of: None }
 		}
-		page => page.map(|page| (page.items, page.next_cursor.is_none()))?,
+		page => page?,
 	};
 	let (mut found, mut room) = (vec![], MOST);
-	for ask in &asks {
+	for ask in &page.items {
 		let by_you = ask.answered_by == Some(Party::Agent(agent.clone()));
 		let mut one = json!({
 			"from": ask.from, "question": ask.body, "answered_by": ask.answered_by, "by_you": by_you,
@@ -62,36 +62,34 @@ pub async fn add(
 		tidy(&mut one);
 		shorten(&mut one);
 		let Some(left) = room.checked_sub(one.to_string().chars().count()) else {
-			complete = false;
 			break;
 		};
 		room = left;
 		found.push(one);
 	}
-	found.reverse();
-	if !found.is_empty() {
-		told["earlier_questions"] = found.into();
-	}
-	if !complete {
+	if found.len() < page.items.len() || page.next_cursor.is_some() {
 		told["earlier_questions_note"] = LEFT_OUT.into();
 	}
-	Ok(complete.then_some(asks))
+	if !found.is_empty() {
+		found.reverse();
+		told["earlier_questions"] = found.into();
+	}
+	Ok(page)
 }
 
 pub fn accepted(
 	item: &WorkItem,
-	asks: Option<&[Ask]>,
+	asks: &Page<Ask>,
 	runs: Option<&[Run]>,
 	agent: &AgentId,
 ) -> Result<Value, &'static str> {
-	let asks = asks.ok_or("Some earlier questions are missing, so I cannot tell how the result was accepted.")?;
 	let runs = runs.ok_or("You cannot read the runs of this work item, so I cannot tell which run was accepted.")?;
 	let missing = "I cannot find the submitted run for this result.";
 	let submitted = runs.iter().filter(|run| run.state == RunState::Submitted);
 	let latest = || submitted.clone().max_by_key(|run| run.fence).ok_or(missing);
 	let show = |run: &Run| json!({ "id": run.id, "holder": run.holder, "ended_at": run.ended_at });
 	let unclear = "The answers do not show how this result was accepted.";
-	for ask in asks {
+	for ask in &asks.items {
 		let mut found = match (&ask.body, ask.answer.as_ref().ok_or(unclear)?) {
 			(AskBody::Review { run_id, round }, Answer::Review { verdict: Verdict::Approve, .. }) => {
 				let run = submitted.clone().find(|run| run.id == *run_id).ok_or(missing)?;
@@ -121,6 +119,9 @@ pub fn accepted(
 		found["by_you"] = json!(matches!(by, Party::Agent(id) if id == agent));
 		found["at"] = json!(ask.answered_at.ok_or(unclear)?);
 		return Ok(found);
+	}
+	if asks.next_cursor.is_some() {
+		return Err("Some earlier questions are missing, so I cannot tell how the result was accepted.");
 	}
 	if item.review != ReviewPolicy::None {
 		return Err(unclear);
@@ -188,9 +189,20 @@ mod tests {
 			..moved.clone()
 		};
 		let missing = Ask { body: AskBody::Review { run_id: paused.id.clone(), round: 1 }, ..direct.clone() };
+		let decision = Ask {
+			body: AskBody::Decision { reason: StopReason::Revisions, options: vec![Choice::Accept], detail: None },
+			answer: Some(Answer::Decision { choice: Choice::Accept, assignee: None, note: String::new() }),
+			escalated_from: None,
+			pass_reason: None,
+			..moved.clone()
+		};
 		let none = ReviewPolicy::None;
 		let review = ReviewPolicy::Reviewer { reviewer: named.clone() };
 		let automatic = json!({ "how": "no_review", "run": { "id": second.id, "holder": worker, "ended_at": time } });
+		let after_stop = json!({
+			"how": "person_after_stop", "by": person, "by_you": false, "at": time,
+			"stop_reason": "revisions", "run": automatic["run"],
+		});
 		let run = json!({ "id": first.id, "holder": worker, "ended_at": time });
 		let mine = json!({ "how": "review", "by": named, "by_you": true, "at": time, "round": 1, "run": run });
 		let approved = json!({
@@ -198,17 +210,19 @@ mod tests {
 			"instead_of": named, "why_instead": "cannot_judge", "run": run,
 		});
 		let runs = [second, paused, first];
-		for (case, policy, answers, expected) in [
-			("no review", &none, Some(vec![]), Some(automatic)),
-			("own approval", &review, Some(vec![direct]), Some(mine)),
-			("moved", &review, Some(vec![moved]), Some(approved)),
-			("run not submitted", &review, Some(vec![missing]), None),
-			("missing approval", &review, Some(vec![]), None),
-			("unknown answer", &none, Some(vec![unknown]), None),
-			("missing questions", &none, None, None),
+		for (case, policy, items, more, expected) in [
+			("no review", &none, vec![], false, Some(automatic)),
+			("own approval", &review, vec![direct], false, Some(mine)),
+			("moved approval with older pages", &review, vec![moved], true, Some(approved)),
+			("accept with older pages", &review, vec![decision], true, Some(after_stop)),
+			("run not submitted", &review, vec![missing], false, None),
+			("missing approval", &review, vec![], false, None),
+			("unknown answer", &none, vec![unknown], false, None),
+			("missing questions", &none, vec![], true, None),
 		] {
 			item.review = policy.clone();
-			let got = accepted(&item, answers.as_deref(), Some(&runs), &agent);
+			let asks = Page { items, next_cursor: more.then(|| "older".into()), as_of: None };
+			let got = accepted(&item, &asks, Some(&runs), &agent);
 			assert_eq!(got.ok(), expected, "{case}");
 		}
 	}

@@ -355,7 +355,9 @@ fn offered(task: &Task) -> Vec<Value> {
 			),
 			tool(
 				"give_work",
-				"Create a part of this work for somebody else. If your goal calls for independent review, set `reviewer` here. Use `wait` for `children` before you finish so you are free if the part needs you. Do not check again and again. You hear when it ends. Then use `look` to see who accepted the result.",
+				"Create a part of this work for somebody else. If your goal calls for independent review, set `reviewer` here. \
+				Use `wait` for `children` before you finish. While your turn goes on, you may get no other work. Do not check \
+				again and again. You hear when the part ends. Then use `look` to see who accepted the result.",
 				json!({
 					"title": text("A short name, in one line"),
 					"goal": text("What must be true at the end. The reader knows only this text, your work item's title and the results of what is in `blocked_by`. The saved `input` comes along only as described in `pass_material`"),
@@ -386,7 +388,7 @@ fn offered(task: &Task) -> Vec<Value> {
 						"description": "The ids of work items that must be completed before this one starts, such as other parts of this work. Whoever does it then gets their results, so do not repeat them in the goal",
 					},
 					"to": text(who),
-					"reviewer": text("One agent id from `directory` (`agt_…`), or `me` to review the part yourself. Whoever reviews it cannot work on it or any part below it. Leave out for no review"),
+					"reviewer": text("One agent id from `directory` (`agt_…`), or `me` to review the part yourself in a separate session. Whoever reviews it cannot work on it or any part below it. Leave out for no review"),
 				}),
 				&["title", "goal", "to"],
 			),
@@ -784,7 +786,7 @@ async fn call_once(
 					Err(error) if private(&error) => None,
 					Err(error) => return Err(error),
 				};
-				match earlier::accepted(&item, asks.as_deref(), runs.as_deref(), &desk.agent) {
+				match earlier::accepted(&item, &asks, runs.as_deref(), &desk.agent) {
 					Ok(value) => told["accepted"] = value,
 					Err(note) => told["accepted_note"] = note.into(),
 				}
@@ -952,10 +954,11 @@ fn part_refusal(error: Failure, review: &ReviewPolicy) -> Failure {
 		(ErrorCode::NotIndependent, _) => "No part was created because nobody reviews their own work, so give \
 			the part to somebody else or name another reviewer."
 			.into(),
-		(ErrorCode::Forbidden, _) if matches!(review, ReviewPolicy::Reviewer { .. }) => {
-			"No part was created because Guild refused `to` or `reviewer`, so choose another agent for one of them."
-				.into()
-		}
+		(ErrorCode::Forbidden, _) if matches!(review, ReviewPolicy::Reviewer { .. }) => format!(
+			"No part was created. {} This may concern `to` or `reviewer`, so choose another agent for one of them.",
+			problem.detail
+		)
+		.into(),
 		_ => error,
 	}
 }
@@ -967,7 +970,9 @@ fn part(parent: &WorkItemId, f: Fields, agent: &AgentId) -> Result<CreateWorkIte
 			let id = if value == "me" {
 				agent.clone()
 			} else {
-				serde_json::from_value(value).map_err(|_| "`reviewer` must be one agent id (`agt_…`) or `me`.")?
+				serde_json::from_value(value).map_err(
+					|_| "`reviewer` must be `me` or one agent id (`agt_…`) from `directory`, which lists the agents.",
+				)?
 			};
 			ReviewPolicy::Reviewer { reviewer: Party::Agent(id) }
 		}
