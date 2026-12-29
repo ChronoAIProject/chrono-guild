@@ -2516,8 +2516,8 @@ async fn a_lead_sees_which_run_the_reviewer_approved() -> Outcome {
 	let done = setup.reach(&root.id, Status::Completed, 60).await?;
 	assert_eq!(
 		setup.committed(&done, "refused.txt"),
-		"refused: No part was created because nobody reviews their own work, so give the part to somebody else \
-		or name another reviewer."
+		"refused: No part was created. If `to` reviews your work or any work above it, give the part to somebody else. \
+		If `to` is only this part's reviewer, you can also name another reviewer or leave `reviewer` out."
 	);
 	let part = only_part(&setup, &done).await?;
 	let reviewer = Party::Agent(reviewer.clone());
