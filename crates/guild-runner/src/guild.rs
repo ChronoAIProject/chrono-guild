@@ -47,6 +47,10 @@ impl std::fmt::Display for NoAnswer {
 
 impl std::error::Error for NoAnswer {}
 
+pub async fn within<T>(limit: Duration, call: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
+	tokio::time::timeout(limit, call).await.map_err(|error| NoAnswer(error.into()))?
+}
+
 impl Guild {
 	pub fn new(settings: &Settings) -> Result<Self, Failure> {
 		let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;

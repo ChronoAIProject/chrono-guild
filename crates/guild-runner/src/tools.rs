@@ -27,8 +27,8 @@ use tokio::net::TcpListener;
 
 use crate::{
 	comments, earlier,
-	guild::{Guild, NoAnswer, random},
-	secrets,
+	guild::{Guild, NoAnswer, random, within},
+	prompt, secrets,
 	settings::Failure,
 	state::Folder,
 };
@@ -101,8 +101,19 @@ pub struct Desk {
 	folder: Folder,
 	decision: Mutex<Option<Decision>>,
 	done: AtomicBool,
-	/// The keys of calls that nobody knows the outcome of, by what they said.
-	open: Mutex<HashMap<String, String>>,
+	/// Calls that nobody knows the outcome of, by what the agent said.
+	open: Mutex<HashMap<String, Pending>>,
+}
+
+#[derive(Clone)]
+struct Pending {
+	key: String,
+	part: Option<Arc<Part>>,
+}
+
+struct Part {
+	body: CreateWorkItem,
+	material: Option<&'static str>,
 }
 
 impl Desk {
@@ -345,7 +356,7 @@ fn offered(task: &Task) -> Vec<Value> {
 				"Create a part of this work for somebody else. You hear when it ends. Use `wait` for `children` before you finish, and do not stay to look at it again and again. While your turn goes on, you may get no other work, also if that part needs you.",
 				json!({
 					"title": text("A short name, in one line"),
-					"goal": text("What must be true at the end. The reader gets your work item's `input` only when it goes along. Use `pass_material` to decide when it does"),
+					"goal": text("What must be true at the end. The reader knows only this text, your work item's title and the results of what is in `blocked_by`. The saved `input` comes along only as described in `pass_material`"),
 					"pass_material": {
 						"type": "boolean",
 						"description": "The saved `input` of your work item goes along by itself only to one agent with the same owner as you. Set `true` if somebody else needs it and may see it. Set `false` to hold it back. Whoever gets the part hears when you held material back",
@@ -567,10 +578,10 @@ fn party(id: Option<String>) -> Result<Party, Failure> {
 async fn call(guild: &Guild, desk: &Desk, name: &str, arguments: &Value) -> Result<Value, Failure> {
 	let said = format!("{name} {arguments}");
 	let open = || desk.open.lock().expect("nobody panics while it is held");
-	let key = open().get(&said).cloned().unwrap_or_else(random);
-	match call_once(guild, desk, name, arguments, &key).await {
+	let mut pending = open().get(&said).cloned().unwrap_or_else(|| Pending { key: random(), part: None });
+	match call_once(guild, desk, name, arguments, &mut pending).await {
 		Err(error) if error.is::<NoAnswer>() => {
-			open().insert(said, key);
+			open().insert(said, pending);
 			Err(format!(
 				"{error}. It may have worked. Call this again with exactly the same words. It is then done once."
 			)
@@ -583,7 +594,14 @@ async fn call(guild: &Guild, desk: &Desk, name: &str, arguments: &Value) -> Resu
 	}
 }
 
-async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, key: &str) -> Result<Value, Failure> {
+async fn call_once(
+	guild: &Guild,
+	desk: &Desk,
+	name: &str,
+	arguments: &Value,
+	pending: &mut Pending,
+) -> Result<Value, Failure> {
+	let key = pending.key.as_str();
 	let arguments = if arguments.is_null() { json!({}) } else { arguments.clone() };
 	let given_fields: Fields = serde_json::from_value(arguments)?;
 	if !offered(&desk.task).iter().any(|tool| tool["name"] == name) {
@@ -657,28 +675,30 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			Ok(json!({ "ask": ask.id }))
 		}
 		"give_work" => {
-			let pass = f.pass_material;
-			let parent = read(own()?).await?;
-			let mut body = part(&parent.id, f)?;
-			let same_owner = if let (Some(Assignee::Agent(to)), None, Some(_)) = (&body.assignee, pass, &parent.input)
-				&& !held_back(&parent)
-			{
-				let agent = async |who: &AgentId| {
-					let get =
-						|c: Client| async move { desk.client(c).get_agent(id, who, &AgentQuery::default()).await };
-					guild.settle(patience, get).await
+			let prepare = async {
+				let pass = f.pass_material;
+				let parent = read(own()?).await?;
+				let mut body = part(&parent.id, f)?;
+				let same = match (&body.assignee, pass, &parent.input) {
+					(Some(Assignee::Agent(to)), None, Some(_)) if !held_back(&parent) => {
+						same_owner(guild, desk, to, patience).await?
+					}
+					_ => false,
 				};
-				matches!(tokio::join!(agent(&desk.agent), agent(to)), (Ok(a), Ok(b)) if a.owner == b.owner)
-			} else {
-				false
+				let material = decide_material(&parent, pass, same)?.write(&mut body);
+				Ok(Part { body, material })
 			};
-			let material = decide_material(&parent, pass, same_owner)?.write(&mut body);
-			let body = &body;
-			let made = guild
-				.settle(patience, |c: Client| async move { desk.client(c).create_work_item(id, body, key).await })
-				.await?;
+			// The program allows 120 seconds. The reads share 45, leaving 60 for creation and 15 for the reply.
+			let request = match &pending.part {
+				Some(request) => request,
+				None => pending.part.insert(Arc::new(within(Duration::from_secs(45), prepare).await?)),
+			};
+			let create = guild.settle(patience, |c: Client| async move {
+				desk.client(c).create_work_item(id, &request.body, key).await
+			});
+			let made = within(patience, create).await?;
 			let mut answer = json!({ "work_item": made.id, "key": made.key, "status": made.status });
-			if let Some(material) = material {
+			if let Some(material) = request.material {
 				answer["material"] = material.into();
 			}
 			Ok(answer)
@@ -727,7 +747,7 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 				comments::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent, f.comments_before).await?;
 				return Ok(told);
 			}
-			told["work_item"] = json!(read(at).await?);
+			prompt::show_work(&mut told, &read(at).await?);
 			comments::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent, None).await?;
 			earlier::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent).await?;
 			Ok(told)
@@ -810,6 +830,22 @@ where
 	let page = guild.settle(Duration::from_secs(60), |c| read(c, cursor.clone())).await?;
 	*place = page.next_cursor.map(Some);
 	Ok(page.items)
+}
+
+async fn same_owner(guild: &Guild, desk: &Desk, to: &AgentId, patience: Duration) -> Result<bool, Failure> {
+	let owner = async |who: &AgentId| {
+		let get =
+			|c: Client| async move { desk.client(c).get_agent(&desk.workspace, who, &AgentQuery::default()).await };
+		match guild.settle(patience, get).await {
+			Ok(agent) => Ok(Some(agent.owner)),
+			Err(error) => {
+				let status = error.downcast_ref().and_then(guild_client::Error::status);
+				if status.is_some_and(|s| s.is_client_error()) { Ok(None) } else { Err(error) }
+			}
+		}
+	};
+	let (lead, member) = tokio::try_join!(owner(&desk.agent), owner(to))?;
+	Ok(lead.is_some() && lead == member)
 }
 
 pub const INPUT_FROM: &str = "guild-runner/input-from";

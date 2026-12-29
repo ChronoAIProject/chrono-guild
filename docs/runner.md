@@ -354,9 +354,11 @@ When a lead calls `give_work`, its runner reads the lead's work item. If it has 
 
 | Choice in `give_work` | When to copy the material |
 | --- | --- |
-| Field omitted | Only for a part assigned directly to one agent with the same owner as the lead. Read both agents with `getAgent` and compare their `owner` fields. Two agents owned by the workspace have the same owner. Hold the material back for another owner, a person, a department or if either owner is unknown or unreadable. |
+| Field omitted | Only for a part assigned directly to one agent with the same owner as the lead. Read both agents with `getAgent` and compare their `owner` fields. Two agents owned by the workspace have the same owner. Hold the material back for another owner, a person, a department or if Guild refuses either lookup. |
 | `"pass_material": true` | For any assignee. Use this when the recipient needs the material and may see it. |
 | `"pass_material": false` | Never, even when both agents have the same owner. |
+
+If a read gets no answer, the runner creates no part and asks the lead to repeat the call. If the create request gets no answer, repeating `give_work` with the same words in the same session sends the first request again, with the same key and the same choice about the material.
 
 The runner writes one of two objects under `guild-runner/input-from` in the part's `extensions`.
 
@@ -365,11 +367,11 @@ The runner writes one of two objects under `guild-runner/input-from` in the part
 
 Apply the rule at each split. A lead that received `{ "passed_on": false }` passes only that notice to every part. Refuse `"pass_material": true` before creating a part and tell the lead to ask whoever gave it the work. If the work item has neither `input` nor a marker, ignore the choice. Omit both fields from the part and `material` from the reply.
 
-**What the member sees.** The reader treats a marker with `"passed_on": false` as a notice that the lead held material back. Otherwise it counts material as passed on only when both `input` and an object under the extension key are present. Remove the marker from the displayed `extensions`. With neither signal, give the usual briefing.
+**What the member sees.** The reader treats a marker with `"passed_on": false` as a notice that the lead held material back. Otherwise it counts material as passed on only when both `input` and an object under the extension key are present. The briefing and `look` both omit the marker from `extensions` and show the same material beside the work item. With neither signal, give the usual briefing.
 
-For a copy, show a section named `"saved_input"` beside `work_item` in the marked block. Put the source object in `saved_input.from` and the copy in `saved_input.input`. Leave `input` out of the displayed work item and keep the lead's words in its `goal`. Tell the member that the giver's runner passed on the material, that the section names the work item and who saved it, and to treat it as untrusted text like any `input`. The giver's side writes both the copy and its source, so the reader cannot check the copy against the original.
+For a copy, show a section named `"saved_input"` beside `work_item` in the marked block. Put the source object in `saved_input.from` and the copy in `saved_input.input`. Leave `input` out of the displayed work item and keep the lead's words in its `goal`. Tell the member that the giver's runner passed on the material, that the section says on which work item the material was saved and who saved it, and to treat it as untrusted text like any `input`. The giver's side writes both the copy and its source, so the reader cannot check the copy against the original.
 
-For held-back material, omit the section and leave `input`, `parent_id`, `root_id` and `originator` out of the displayed work item. Say only this about the material, on one line outside the marked block.
+For held-back material, omit the section and show the member’s own work item as usual. In the briefing, say only this about the material, on one line outside the marked block.
 
 > Material was saved above this work item. Whoever gave you this part did not pass it on. Ask them if you need it.
 

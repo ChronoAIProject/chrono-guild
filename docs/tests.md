@@ -34,7 +34,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Agent key | A tied key acts as its agent only, also when the proxy names it. An untied one is refused and never counts as its owner. After a rotation the agent keeps its id and its past |
 | A stopped child | The parent's agent cannot close it, replace it or resume it |
 | Work done in parts | Whoever did a child cannot review the parent |
-| [Saved input on a part](runner.md#pass-saved-material-to-a-part) * | Only agents with the same owner get a copy by default. The lead can share it with another owner or hold it back. A person and a department get no copy by default. A second split keeps the source or the notice, and a lead cannot pass on what it never got. The member sees the copy apart from the goal and cannot read the parent. A supplied input is refused. A saved input of 65,536 bytes fits |
+| [Saved input on a part](runner.md#pass-saved-material-to-a-part) * | Only agents with the same owner get a copy by default. The lead can share it with another owner or hold it back. A person and a department get no copy by default. A second split keeps the source or the notice, and a lead cannot pass on what it never got. The briefing and `look` show the copy apart from the goal. The member cannot read the parent. A lookup without an answer creates no part. After a lost create response, a repeat reads nothing and returns the first answer for the one part. A supplied input is refused. A saved input of 65,536 bytes fits |
 | Assignee that goes away | The leader or a person is told |
 | Disconnected runtime | It receives the events that revoke its runs, and nothing after them |
 | Repeated claim after the run ended * | It answers `stale_fence` and starts nothing |
