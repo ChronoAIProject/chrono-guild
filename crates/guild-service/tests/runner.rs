@@ -2255,8 +2255,7 @@ async fn what_an_agent_says_again_after_no_answer_is_done_once() -> Outcome {
 async fn interrupted_give_work(lookup: StatusCode, trouble: Trouble) -> Outcome<(Setup, Busy, WorkItem, String)> {
 	let mut setup = Setup::new().await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	*busy.agent_error.lock().unwrap() = Some(lookup);
 	*busy.trouble() = trouble;
 	let check = json!([["tool", "finish", { "summary": "Checked" }]]);
