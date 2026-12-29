@@ -1768,6 +1768,7 @@ struct Busy {
 	late: Arc<AtomicBool>,
 	/// The last word of each path that the runner reads.
 	reads: Arc<Mutex<Vec<String>>>,
+	agent_error: Arc<Mutex<Option<StatusCode>>>,
 	/// Set for a Guild that is older. How often it was asked to confirm a stream, which it does not know.
 	unknown: Arc<Mutex<Option<usize>>>,
 	/// Whether it cannot check who confirms a stream, and how many more tries to open one it refuses for that.
@@ -1806,6 +1807,11 @@ impl Busy {
 				if parts.method == Method::GET {
 					let last = parts.uri.path().rsplit('/').next().unwrap();
 					seen.reads.lock().unwrap().push(last.to_owned());
+					if parts.uri.path().contains("/agents/")
+						&& let Some(status) = *seen.agent_error.lock().unwrap()
+					{
+						return (status, [("retry-after", "120")]).into_response();
+					}
 				}
 				let mut lost = false;
 				if parts.method != Method::GET && parts.uri.path().rsplit('/').next() == Some(seen.trouble().with) {
@@ -1904,8 +1910,10 @@ impl Busy {
 						return (status, [("retry-after", "1")]).into_response();
 					}
 				}
+				let lost_part = lost && parts.uri.path().ends_with("/work-items");
 				let sent = http.request(parts.method, format!("{guild}{}", parts.uri)).headers(parts.headers);
 				match sent.body(body).send().await {
+					Ok(_) if lost_part => (StatusCode::BAD_GATEWAY, [("retry-after", "120")]).into_response(),
 					Ok(answer) if seen.later.load(Ordering::Relaxed) => from_a_later_version(answer).await,
 					Ok(answer) if !lost => match short {
 						Some(lasts) => hand_on_for(answer, lasts),
@@ -2056,6 +2064,77 @@ async fn what_an_agent_says_again_after_no_answer_is_done_once() -> Outcome {
 	let workspace = &setup.office.workspace.id;
 	let comments = setup.office.person.list_comments(workspace, &item.id, &CommentQuery::default()).await?.items;
 	assert_eq!(comments.iter().map(|comment| &*comment.text).collect::<Vec<_>>(), ["The door is blue"]);
+	setup.clean().await
+}
+
+async fn interrupted_give_work(lookup: StatusCode, trouble: Trouble) -> Outcome<(Setup, Busy, WorkItem, String)> {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	*busy.agent_error.lock().unwrap() = Some(lookup);
+	*busy.trouble() = trouble;
+	let check = json!([["tool", "finish", { "summary": "Checked" }]]);
+	let give =
+		json!(["tool", "give_work", { "title": "Check", "goal": check.to_string(), "to": setup.office.agents[1].id }]);
+	let goal = json!({
+		"first": [
+			give,
+			["write", "first.txt", "$give_work"],
+			["wait_for_file", "../../../go"],
+			give,
+			["write", "second.txt", "$give_work"],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [["tool", "finish", { "summary": "Done" }]],
+	});
+	let task = CreateWorkItem { goal: goal.to_string(), input: Some(json!("blue")), ..setup.office.task(0) };
+	let root = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
+	let first = until("the first give_work ends", 30, async || {
+		Ok(fs::read_to_string(setup.file(&root.id, "first.txt")).ok().filter(|text| !text.is_empty()))
+	})
+	.await?;
+	*busy.agent_error.lock().unwrap() = None;
+	busy.trouble().times = 0;
+	busy.reads.lock().unwrap().clear();
+	Ok((setup, busy, root, first))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeating_give_work_after_a_lost_answer_keeps_the_first_request() -> Outcome {
+	let lost = Trouble { with: "work-items", times: usize::MAX, done: true, keys: vec![] };
+	let (setup, busy, root, first) = interrupted_give_work(StatusCode::FORBIDDEN, lost).await?;
+	assert!(first.starts_with("refused: ") && first.contains("exactly the same words"), "{first}");
+	let part = only_part(&setup, &root).await?;
+	assert_eq!(part.input, None);
+	fs::write(setup.folder.join("go"), "")?;
+	let done = setup.reach(&root.id, Status::Completed, 60).await?;
+	let second = setup.committed(&done, "second.txt");
+	assert!(!second.starts_with("refused: "), "{second}");
+	assert_eq!(
+		serde_json::from_str::<Value>(&second)?,
+		json!({ "work_item": part.id, "key": part.key, "status": "queued", "material": "not_passed_on" })
+	);
+	assert_eq!(only_part(&setup, &root).await?.id, part.id);
+	let reads = busy.reads.lock().unwrap().clone();
+	assert!(!reads.iter().any(|path| path == root.id.as_str() || path.starts_with(AgentId::PREFIX)), "{reads:?}");
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn give_work_creates_no_part_until_the_agent_lookup_answers() -> Outcome {
+	let (setup, _, root, first) = interrupted_give_work(StatusCode::SERVICE_UNAVAILABLE, Trouble::default()).await?;
+	let query = WorkItemQuery { parent_id: Some(root.id.clone()), ..Default::default() };
+	let parts = setup.office.person.list_work_items(&setup.office.workspace.id, &query).await?.items;
+	assert!(parts.is_empty(), "created {} part(s) with input {:?} after no answer", parts.len(), parts[0].input);
+	assert!(first.starts_with("refused: ") && first.contains("exactly the same words"), "{first}");
+	fs::write(setup.folder.join("go"), "")?;
+	let done = setup.reach(&root.id, Status::Completed, 60).await?;
+	let part = only_part(&setup, &root).await?;
+	assert_eq!(part.input, root.input);
+	let second: Value = serde_json::from_str(&setup.committed(&done, "second.txt"))?;
+	assert_eq!(second["work_item"], json!(part.id));
+	assert_eq!(second["material"], "passed_on");
 	setup.clean().await
 }
 
