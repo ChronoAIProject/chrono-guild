@@ -1249,6 +1249,41 @@ impl Reviewed {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_in_the_organization_sees_work_for_a_role_without_an_offer() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let team = Reviewed::new(&setup).await?;
+	let (id, ann, bob) = (&setup.workspace.id, setup.person("ann"), setup.person("bob"));
+	let person = Party::Member(bob.get_me().await?.memberships.remove(0).member_id);
+	let mut old = ann.get_department(id, &team.department).await?;
+	old.members.push(person.clone());
+	let role = DepartmentRole { name: "Writer".into(), description: String::new(), members: vec![person] };
+	let change = UpdateDepartment {
+		members: Some(old.members),
+		roles: Some(vec![role]),
+		routing: Some(Routing::Open),
+		..Default::default()
+	};
+	ann.update_department(id, &team.department, old.revision, &change, &random()).await?;
+	let give = task(Some(Assignee::Department { id: team.department, role: Some("Writer".into()) }));
+	let item = ann.create_work_item(id, &give, &random()).await?;
+	let offered = async || {
+		let query = WorkItemQuery { claimable: Some(true), ..Default::default() };
+		Outcome::Ok(bob.list_work_items(id, &query).await?.items.iter().any(|i| i.id == item.id))
+	};
+	assert!(offered().await?);
+	setup.change("bob", Some("viewer")).await?;
+	setup.has_role("bob", Some(Role::Viewer)).await?;
+	bob.get_work_item(id, item.id.as_str()).await?;
+	assert_eq!(code(bob.claim_work_item(id, &item.id, &claim(None), &random()).await), Some(ErrorCode::Forbidden));
+	assert!(!offered().await?);
+	setup.change("bob", Some("member")).await?;
+	setup.has_role("bob", Some(Role::Member)).await?;
+	assert!(offered().await?);
+	bob.claim_work_item(id, &item.id, &claim(None), &random()).await?;
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_leads_owner_can_leave_while_a_question_waits_for_somebody_else() -> Outcome {
 	let setup = Setup::new(2).await?;
 	let (id, ann, bob) = (&setup.workspace.id, setup.person("ann"), setup.person("bob"));

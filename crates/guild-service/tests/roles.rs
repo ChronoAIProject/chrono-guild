@@ -566,6 +566,38 @@ async fn nobody_checks_what_they_worked_on() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_department_role_does_not_let_a_viewer_take_work_or_repeat_a_claim() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let bob = client(&house.guild.url, "dev-person-bob");
+	let set = async |role| alice.put_member(id, "bob", &PutMember::new("Bob", role)).await;
+	let person = Party::Member(set(Role::Member).await?.id);
+	let mut members = main.members.clone();
+	members.push(person.clone());
+	let roles = Some(vec![role("Writer", vec![person, agent(office, 1)])]);
+	house.change(main, UpdateDepartment { members: Some(members), roles, ..Default::default() }).await?;
+	let first = house.give(main, "Writer").await?;
+	let key = random();
+	let take = async || bob.claim_work_item(id, &first.id, &claim(None), &key).await;
+	let run = Held::from(&take().await?);
+	let next = house.give(main, "Writer").await?;
+	let offered = async || {
+		let query = WorkItemQuery { claimable: Some(true), ..Default::default() };
+		Outcome::Ok(bob.list_work_items(id, &query).await?.items.iter().any(|i| i.id == next.id))
+	};
+	assert!(offered().await?);
+	set(Role::Viewer).await?;
+	assert!(!offered().await?);
+	assert_eq!(code(take().await), Some(ErrorCode::Forbidden));
+	let fresh = bob.claim_work_item(id, &next.id, &claim(None), &random()).await;
+	assert_eq!(code(fresh), Some(ErrorCode::Forbidden));
+	bob.heartbeat_run(&run, &Heartbeat::default()).await?;
+	house.claim(1, &next).await?;
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_members_have_roles_and_who_leaves_loses_them() -> Outcome {
 	let house = House::open().await?;
 	let House { office, below, .. } = &house;

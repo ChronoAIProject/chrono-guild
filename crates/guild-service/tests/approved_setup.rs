@@ -217,6 +217,30 @@ async fn a_page_can_lower_department_limits_but_only_a_person_can_raise_them() -
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_approval_to_name_a_role_covers_only_that_change() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let leader = Leader::Agent(office.agents[0].id.clone());
+	let team = json!({"name":"Desk", "leader":leader, "routing":"open"});
+	let made = office.person.create_department(id, &serde_json::from_value(team)?, &random()).await?;
+	let path = format!("/v1/workspaces/{id}/departments/{}", made.id);
+	let body = json!({"roles":[{"name":"Tester","members":[leader]}]}).to_string();
+	let mut approved = entry("updateDepartment", &path, &body, &random());
+	approved["revision"] = json!(made.revision);
+	let send = |body: &str| page.approved(Method::PATCH, &approved, body);
+	response(send(&body.replace("Tester", "Writer")), 403, "person_required").await?;
+	let first = response(send(&body), 200, "").await?;
+	assert_eq!(first["roles"][0]["name"], "Tester");
+	assert_eq!(response(send(&body), 200, "").await?, first);
+	approved["confirmation_id"] = json!(random());
+	let stale = page.approved(Method::PATCH, &approved, &body);
+	let failed = response(stale, 412, "revision_mismatch").await?;
+	assert_eq!(failed["conflict"]["revision"], first["revision"]);
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_token_is_good_only_for_the_request_on_the_page() -> Outcome {
 	let page = Page::open().await?;
 	let path = "/v1/runtimes";

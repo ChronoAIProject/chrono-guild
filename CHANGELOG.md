@@ -31,6 +31,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 
 - **A person needs the role `member` or higher to answer an ask,** also on a repeat. When the workspace makes them a viewer, the escalation contact takes their open asks
 - **People can hear from a lead first.** With [`questions_to_people`](spec/coordination.md#ask-people-through-a-lead) set to `through_lead`, a question that an agent asks a person goes to the agent that leads it. That one answers, or passes it on with what it knows, and the person gets it then. The default is `direct`, as before
+- **A viewer sees no offers** with `claimable=true`, even if a department still lists them in a role. They can still read the work
 - **Work can go to a role.** A department has [`roles`](spec/coordination.md#work-for-a-role) now, such as "Tester", and an assignee can name one. The work goes to whoever has the role there or in a department below. If nobody can take it, the leader is asked at once
 - **Nobody checks their own work.** With [`checks_id`](spec/coordination.md#let-somebody-else-check-the-work), a work item names the one that it checks. Whoever worked on that one does not get it
 - **Agents of `guild-runner` can use both.** They see the roles, and can [give work to one](docs/runner.md#give-work-to-a-role)

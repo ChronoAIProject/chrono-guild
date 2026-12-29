@@ -1684,6 +1684,10 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let own = cx.own_ids(&who).await?;
 	let names_agents = query.claimable == Some(true) && who.party().is_none();
 	if query.claimable == Some(true) {
+		// An organization can lower the caller's role without changing the stored offers.
+		if matches!(&who, Who::Member(member) if member.role < Role::Member) {
+			return Pages::<ItemDoc, WorkItem>::new(find, query.limit, query.cursor)?.reply(cx);
+		}
 		find = match who.party() {
 			Some(party) => find.is("candidate", party_id(&party)),
 			None => find.one_of("candidate", own.iter().map(String::as_str)),
