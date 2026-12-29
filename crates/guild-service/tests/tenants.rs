@@ -450,7 +450,7 @@ async fn a_stopped_workspace_takes_only_what_the_contract_says() -> Outcome {
 }
 
 /// What the page on security lists. Removing one from the contract's table must be a decision.
-const FOR_PEOPLE: [&str; 30] = [
+const FOR_PEOPLE: [&str; 31] = [
 	"acceptInvitation",
 	"clearIdentity",
 	"createAgent",
@@ -471,6 +471,7 @@ const FOR_PEOPLE: [&str; 30] = [
 	"removeAgentKey",
 	"removeConnection",
 	"removeMember",
+	"restoreAgent",
 	"resumeWorkspace",
 	"revokeInvitation",
 	"rotateRuntimeSecret",

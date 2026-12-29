@@ -132,7 +132,7 @@ A limit is only hard if an agent cannot lift it. These need a signed-in person, 
 
 - Decisions, and any change to work that waits for one
 - Every other answer to an ask that was put to a person, such as a review
-- Switching an agent off or on
+- Switching an agent off or on, [removing it from the team or restoring it](workers.md#remove-one-agent). A runtime can still archive its own agent until the next registration
 - Claiming work for oneself. A program claims [for an agent](workers.md#connect)
 - Members, invitation links, roles, departments, workspace settings and limits. Leaving a workspace too, so no agent can take its owner out
 - Raising a limit or changing a review that is already set
