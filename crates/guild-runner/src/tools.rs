@@ -345,7 +345,11 @@ fn offered(task: &Task) -> Vec<Value> {
 				"Create a part of this work for somebody else. You hear when it ends. Use `wait` for `children` before you finish, and do not stay to look at it again and again. While your turn goes on, you may get no other work, also if that part needs you.",
 				json!({
 					"title": text("A short name, in one line"),
-					"goal": text("What must be true at the end. The reader also gets your work item's `input` as it was saved, so you need not repeat it here"),
+					"goal": text("What must be true at the end. The reader gets your work item's `input` only when it goes along. Use `pass_material` to decide when it does"),
+					"pass_material": {
+						"type": "boolean",
+						"description": "The saved `input` of your work item goes along by itself only to one agent with the same owner as you. Set `true` if somebody else needs it and may see it. Set `false` to hold it back. Whoever gets the part hears when you held material back",
+					},
 					"acceptance_criteria": { "type": "array", "items": { "type": "string" } },
 					"expected_values": {
 						"type": "array",
@@ -459,6 +463,7 @@ struct Fields {
 	expected_values: Vec<ExpectedValue>,
 	#[serde(default)]
 	blocked_by: Vec<WorkItemId>,
+	pass_material: Option<bool>,
 	name: Option<String>,
 	uri: Option<String>,
 	#[serde(default)]
@@ -652,20 +657,31 @@ async fn call_once(guild: &Guild, desk: &Desk, name: &str, arguments: &Value, ke
 			Ok(json!({ "ask": ask.id }))
 		}
 		"give_work" => {
+			let pass = f.pass_material;
 			let parent = read(own()?).await?;
-			let body = &part(
-				parent,
-				given(f.title, "title")?,
-				given(f.goal, "goal")?,
-				clean(f.acceptance_criteria),
-				clean_values(f.expected_values),
-				f.blocked_by,
-				assignee(f.to)?,
-			);
+			let mut body = part(&parent.id, f)?;
+			let same_owner = if let (Some(Assignee::Agent(to)), None, Some(_)) = (&body.assignee, pass, &parent.input)
+				&& !held_back(&parent)
+			{
+				let agent = async |who: &AgentId| {
+					let get =
+						|c: Client| async move { desk.client(c).get_agent(id, who, &AgentQuery::default()).await };
+					guild.settle(patience, get).await
+				};
+				matches!(tokio::join!(agent(&desk.agent), agent(to)), (Ok(a), Ok(b)) if a.owner == b.owner)
+			} else {
+				false
+			};
+			let material = decide_material(&parent, pass, same_owner)?.write(&mut body);
+			let body = &body;
 			let made = guild
 				.settle(patience, |c: Client| async move { desk.client(c).create_work_item(id, body, key).await })
 				.await?;
-			Ok(json!({ "work_item": made.id, "key": made.key, "status": made.status }))
+			let mut answer = json!({ "work_item": made.id, "key": made.key, "status": made.status });
+			if let Some(material) = material {
+				answer["material"] = material.into();
+			}
+			Ok(answer)
 		}
 		"send_message" => {
 			let to = if f.work_item.is_some() { Recipient::Worker } else { Recipient::Requester };
@@ -798,39 +814,70 @@ where
 
 pub const INPUT_FROM: &str = "guild-runner/input-from";
 
-pub fn input_from(item: &WorkItem) -> Option<&Value> {
-	item.extensions.0.get(INPUT_FROM).filter(|from| from.is_object())
+#[derive(Debug, PartialEq)]
+pub enum Material<'a> {
+	Passed { input: &'a Value, from: Value },
+	HeldBack,
+	Nothing,
 }
 
-fn part(
-	parent: WorkItem,
-	title: String,
-	goal: String,
-	acceptance_criteria: Vec<String>,
-	expected_values: Vec<ExpectedValue>,
-	blocked_by: Vec<WorkItemId>,
-	to: Assignee,
-) -> CreateWorkItem {
-	let mut extensions = Extensions::default();
-	if parent.input.is_some() {
-		let from = input_from(&parent)
-			.cloned()
-			.unwrap_or_else(|| json!({ "work_item": parent.id, "key": parent.key, "created_by": parent.created_by }));
-		extensions.0.insert(INPUT_FROM.into(), from);
+fn held_back(item: &WorkItem) -> bool {
+	item.extensions.0.get(INPUT_FROM).is_some_and(|marker| marker["passed_on"] == false)
+}
+
+impl<'a> Material<'a> {
+	pub fn received(item: &'a WorkItem) -> Self {
+		if held_back(item) {
+			return Self::HeldBack;
+		}
+		match (&item.input, item.extensions.0.get(INPUT_FROM)) {
+			(Some(input), Some(from)) if from.is_object() => Self::Passed { input, from: from.clone() },
+			_ => Self::Nothing,
+		}
 	}
-	CreateWorkItem {
-		title,
-		goal,
-		acceptance_criteria,
-		expected_values,
+
+	fn write(self, part: &mut CreateWorkItem) -> Option<&'static str> {
+		let (marker, status) = match self {
+			Self::Passed { input, from } => {
+				part.input = Some(input.clone());
+				(from, "passed_on")
+			}
+			Self::HeldBack => (json!({ "passed_on": false }), "not_passed_on"),
+			Self::Nothing => return None,
+		};
+		part.extensions.0.insert(INPUT_FROM.into(), marker);
+		Some(status)
+	}
+}
+
+fn decide_material(item: &WorkItem, pass: Option<bool>, same_owner: bool) -> Result<Material<'_>, &'static str> {
+	match (Material::received(item), &item.input) {
+		(Material::HeldBack, _) if pass == Some(true) => {
+			Err("You did not get the saved material. Ask whoever gave you this part if you need it.")
+		}
+		(_, Some(_)) if !pass.unwrap_or(same_owner) => Ok(Material::HeldBack),
+		(Material::Nothing, Some(input)) => Ok(Material::Passed {
+			input,
+			from: json!({ "work_item": item.id, "key": item.key, "created_by": item.created_by }),
+		}),
+		(received, _) => Ok(received),
+	}
+}
+
+fn part(parent: &WorkItemId, f: Fields) -> Result<CreateWorkItem, Failure> {
+	Ok(CreateWorkItem {
+		title: given(f.title, "title")?,
+		goal: given(f.goal, "goal")?,
+		acceptance_criteria: clean(f.acceptance_criteria),
+		expected_values: clean_values(f.expected_values),
 		priority: Default::default(),
 		labels: vec![],
 		department_id: None,
 		project_id: None,
-		parent_id: Some(parent.id),
-		blocked_by,
+		parent_id: Some(parent.clone()),
+		blocked_by: f.blocked_by,
 		participants: vec![],
-		assignee: Some(to),
+		assignee: Some(assignee(f.to)?),
 		originator_subject: None,
 		creator_ref: None,
 		follows_id: None,
@@ -838,11 +885,11 @@ fn part(
 		due_at: None,
 		not_before: None,
 		resources: vec![],
-		input: parent.input,
+		input: None,
 		limits: Default::default(),
 		start: true,
-		extensions,
-	}
+		extensions: Default::default(),
+	})
 }
 
 #[cfg(test)]
@@ -864,23 +911,63 @@ pub mod tests {
 	}
 
 	#[test]
+	fn a_lead_can_only_pass_on_material_it_received() {
+		use Material::{HeldBack, Nothing, Passed};
+
+		let plain = work_item();
+		let source = json!({ "work_item": plain.id, "key": plain.key, "created_by": plain.created_by });
+		let earlier =
+			json!({ "work_item": "wrk_01k6z0000000000000000000bb", "key": "T-7", "created_by": plain.created_by });
+		let mut received = plain.clone();
+		received.extensions.0.insert(INPUT_FROM.into(), earlier.clone());
+		let empty = WorkItem { input: None, ..plain.clone() };
+		let mut withheld = empty.clone();
+		withheld.extensions.0.insert(INPUT_FROM.into(), json!({ "passed_on": false }));
+
+		for (to, same_owner, passes) in [
+			("same owner", true, [true, true, false]),
+			("other owner", false, [false, true, false]),
+			("person", false, [false, true, false]),
+			("department", false, [false, true, false]),
+			("unreadable owner", false, [false, true, false]),
+		] {
+			for (pass, send) in [None, Some(true), Some(false)].into_iter().zip(passes) {
+				for (item, from) in [(&plain, &source), (&received, &earlier)] {
+					let passed = Passed { input: item.input.as_ref().unwrap(), from: from.clone() };
+					let expected = if send { passed } else { HeldBack };
+					assert_eq!(decide_material(item, pass, same_owner), Ok(expected), "{to}, {pass:?}");
+				}
+				let next = decide_material(&withheld, pass, same_owner);
+				if pass == Some(true) {
+					assert!(next.is_err(), "{to}");
+				} else {
+					assert_eq!(next, Ok(HeldBack), "{to}, {pass:?}");
+				}
+				assert_eq!(decide_material(&empty, pass, same_owner), Ok(Nothing), "{to}, {pass:?}");
+			}
+		}
+	}
+
+	#[test]
 	fn a_part_carries_only_the_input_and_its_source() {
 		let mut parent = work_item();
-		let to = Assignee::Member(parent.originator.clone());
-		let make = |item| part(item, "Sign".into(), "Paint it".into(), vec![], vec![], vec![], to.clone());
+		let make = |parent: &WorkItem| {
+			let fields = json!({ "title": "Sign", "goal": "Paint it", "to": parent.originator });
+			part(&parent.id, serde_json::from_value(fields).unwrap()).unwrap()
+		};
 		let source = json!({ "work_item": parent.id, "key": parent.key, "created_by": parent.created_by });
 		let earlier = json!({ "key": "T-0", "extra": [] });
-		let markers = [(None, &source), (Some(json!("wrong")), &source), (Some(earlier.clone()), &earlier)];
-		for (marker, expected) in markers {
-			if let Some(marker) = marker {
-				parent.extensions.0.insert("guild-runner/input-from".into(), marker);
-			}
-			let request = make(parent.clone());
+		for (marker, expected) in [(json!("wrong"), source), (earlier.clone(), earlier)] {
+			parent.extensions.0.insert(INPUT_FROM.into(), marker);
+			let mut request = make(&parent);
+			let result = decide_material(&parent, Some(true), false).unwrap().write(&mut request);
+			assert_eq!(result, Some("passed_on"));
 			assert_eq!(request.input, parent.input);
 			assert_eq!(json!(request.extensions), json!({ "guild-runner/input-from": expected }));
 		}
 		parent.input = None;
-		let request = make(parent);
+		let mut request = make(&parent);
+		assert_eq!(decide_material(&parent, Some(true), false).unwrap().write(&mut request), None);
 		assert!(request.input.is_none() && request.extensions.is_empty());
 	}
 

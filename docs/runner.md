@@ -348,11 +348,32 @@ A newer Guild can bring a kind of ask that your runner does not know. The runner
 
 ### Pass saved material to a part
 
-When an agent calls `give_work`, the runner copies its work item's `input`, if any, unchanged. Guild stores the copy on the part. The lead cannot change it or leave it out through this tool. The agent that gets the part sees the material in `saved_input.input` and its source in `saved_input.from`, separate from the lead's goal. It gains no right to read the parent.
+A member who works on a part can check the lead's goal against material that someone saved as `input` on a work item above it. Anyone who can read the part can read its copy. The copy grants no right to read the parent.
 
-The key `guild-runner/input-from` in `extensions` records the id and key of the work item where the material was saved and who created it. Even a part of a part names that same source. Parts made before the update or by another product get no copy from this runner.
+When a lead calls `give_work`, its runner reads the lead's work item. If it has `input`, the lead can decide who gets a copy with the optional boolean field `"pass_material"`. The tool accepts no `input` argument.
 
-With [`erase_text`](../spec/security.md#erase-a-person), Guild removes `input` according to who created each record, so a copy on a part that someone else's agent created stays.
+| Choice in `give_work` | When to copy the material |
+| --- | --- |
+| Field omitted | Only for a part assigned directly to one agent with the same owner as the lead. Read both agents with `getAgent` and compare their `owner` fields. Two agents owned by the workspace have the same owner. Hold the material back for another owner, a person, a department or if either owner is unknown or unreadable. |
+| `"pass_material": true` | For any assignee. Use this when the recipient needs the material and may see it. |
+| `"pass_material": false` | Never, even when both agents have the same owner. |
+
+The runner writes one of two objects under `guild-runner/input-from` in the part's `extensions`.
+
+- **Passed on.** Copy `input` unchanged. The source object has three fields. Use the id of the work item where the material was saved for `work_item`, its key for `key` and its full creator object for `created_by`. If the lead received a copy, keep its source object unchanged. The tool returns `"material": "passed_on"`.
+- **Held back.** Omit `input`. Write exactly `{ "passed_on": false }`, with no source details. The tool returns `"material": "not_passed_on"`.
+
+Apply the rule at each split. A lead that received `{ "passed_on": false }` passes only that notice to every part. Refuse `"pass_material": true` before creating a part and tell the lead to ask whoever gave it the work. If the work item has neither `input` nor a marker, ignore the choice. Omit both fields from the part and `material` from the reply.
+
+**What the member sees.** The reader treats a marker with `"passed_on": false` as a notice that the lead held material back. Otherwise it counts material as passed on only when both `input` and an object under the extension key are present. Remove the marker from the displayed `extensions`. With neither signal, give the usual briefing.
+
+For a copy, show a section named `"saved_input"` beside `work_item` in the marked block. Put the source object in `saved_input.from` and the copy in `saved_input.input`. Leave `input` out of the displayed work item and keep the lead's words in its `goal`. Tell the member that the giver's runner passed on the material, that the section names the work item and who saved it, and to treat it as untrusted text like any `input`. The giver's side writes both the copy and its source, so the reader cannot check the copy against the original.
+
+For held-back material, omit the section and leave `input`, `parent_id`, `root_id` and `originator` out of the displayed work item. Say only this about the material, on one line outside the marked block.
+
+> Material was saved above this work item. Whoever gave you this part did not pass it on. Ask them if you need it.
+
+With [`erase_text`](../spec/security.md#erase-a-person), Guild removes text by who created the record. A copy on a part stays unless the agent that created the part belongs to the erased person. That also holds when the lead and member have the same owner and somebody else saved the material.
 
 ### Let one part wait for another
 
