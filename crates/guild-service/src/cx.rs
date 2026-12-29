@@ -424,12 +424,12 @@ impl<'a> Cx<'a> {
 		self.may_go_on()?;
 		// Check here so that the same role is needed on a repeat. A worker can still reply to the requester.
 		if matches!(&who, Who::Member(member) if member.role < Role::Member) {
-			let planning = match self.call().operation.access {
-				Access::Planner => true,
+			let needs_member = match self.call().operation.access {
+				Access::Planner | Access::Addressee => true,
 				Access::Messenger => self.body::<SendGuidance>()?.to == Recipient::Worker,
 				_ => false,
 			};
-			if planning {
+			if needs_member {
 				return Err(refuse(ErrorCode::Forbidden, "This needs the role `member` or higher."));
 			}
 		}

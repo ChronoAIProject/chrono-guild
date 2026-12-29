@@ -9155,7 +9155,7 @@
           "Asks"
         ],
         "summary": "Answer an ask",
-        "description": "An ask put to a person needs that person signed in, or a token for this one answer, which they confirmed elsewhere. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header. With it, an agent that is paused or switched off can still finish an answer that it has begun. The agent the ask is put to, or the person, signed in.",
+        "description": "An ask put to a person needs that person signed in, or a token for this one answer, which they confirmed elsewhere. Usage and feedback are stored even if they use up a limit. With `If-Match`, an answer counts only for the ask as the agent read it. An ask can move away and come back with the same id, so an agent should send the header. With it, an agent that is paused or switched off can still finish an answer that it has begun. The agent or person the ask is put to. A person needs the role `member` or higher, also on a repeat.",
         "parameters": [
           {
             "name": "workspace_id",

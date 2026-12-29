@@ -176,7 +176,9 @@ fn who(operation: &Operation) -> String {
 		}
 		Access::RuntimeOrOwner => "The runtime's own principal, or the owner of a `private` runtime.",
 		Access::Holder => "The run's holder, with the run's fence.",
-		Access::Addressee => "The agent the ask is put to, or the person, signed in.",
+		Access::Addressee => {
+			"The agent or person the ask is put to. A person needs the role `member` or higher, also on a repeat."
+		}
 		Access::AskedAgent => "The agent the ask is put to.",
 		Access::AgentOwner => "The agent's owner, or a workspace admin.",
 		Access::OrganizationAdmin => "An admin of the organization in NyxID.",

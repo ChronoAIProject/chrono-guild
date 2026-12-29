@@ -626,6 +626,44 @@ async fn a_question_to_a_person_goes_to_the_nearest_lead_that_can_answer() -> Ou
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_cannot_answer_a_question_from_a_lead_or_repeat_an_answer() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2, Limits::default()).await?;
+	let id = &office.workspace.id;
+	let set = async |role| office.person.put_member(id, "bob", &PutMember::new("Bob", role)).await;
+	let person = Party::Member(set(Role::Member).await?.id);
+	let bob = client(&guild.url, "dev-person-bob");
+	let team = led_by(&office, &agent(&office, 0), Routing::Open).await?;
+	through_a_lead(&office).await?;
+	let item = work_for(&office, &team).await?;
+	let worker = hold(&office, 1, &item).await?;
+	let ask = async || question(&office, &worker, &item, &person).await;
+	let pass = PassAsk { reason: PassReason::NeedsPerson, note: None, usage: None };
+	let forward = async |ask: Ask| office.worker(0).pass_ask(id, &ask.id, ask.revision, &pass, &random()).await;
+	let answered = forward(ask().await?).await?;
+	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into() }, usage: None };
+	let key = random();
+	let send = async || bob.answer_ask(id, &answered.id, &answer, &key).await;
+	let first = send().await?;
+	let open = forward(ask().await?).await?;
+	let at_lead = ask().await?;
+	assert_eq!(open.to, person);
+
+	set(Role::Viewer).await?;
+	let repeat = send().await;
+	let fresh = bob.answer_ask(id, &open.id, &answer, &random()).await;
+	assert_eq!(code(repeat), Some(ErrorCode::Forbidden));
+	assert_eq!(code(fresh), Some(ErrorCode::Forbidden));
+	for ask in [office.person.get_ask(id, &open.id).await?, forward(at_lead).await?] {
+		assert_eq!(ask.to, contact(&office));
+		office.person.answer_ask(id, &ask.id, &answer, &random()).await?;
+	}
+	set(Role::Member).await?;
+	assert_eq!(send().await?, first);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_a_lead_does_not_answer_goes_to_the_person_it_is_meant_for() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 3, Limits::default()).await?;

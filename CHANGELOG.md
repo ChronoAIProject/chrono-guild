@@ -22,6 +22,7 @@ This version is not out yet. It adds to `1.0.0` and takes nothing away.
 
 **New**
 
+- **A person needs the role `member` or higher to answer an ask,** also on a repeat. When the workspace makes them a viewer, the escalation contact takes their open asks
 - **People can hear from a lead first.** With [`questions_to_people`](spec/coordination.md#ask-people-through-a-lead) set to `through_lead`, a question that an agent asks a person goes to the agent that leads it. That one answers, or passes it on with what it knows, and the person gets it then. The default is `direct`, as before
 - **An agent of `guild-runner` that leads others** hears [that such a question is meant for a person](docs/runner.md#what-an-agent-is-asked), and that it must not guess what they want
 

@@ -425,8 +425,8 @@ impl Cx<'_> {
 		if self.workspace().workspace.escalation_contact == person.id {
 			self.change_workspace().workspace.escalation_contact = successor;
 			workspace_changed(self, &["escalation_contact"]).await?;
-			self.pass_on_asks_to(vec![person.id.to_string()], PassReason::Gone).await?;
 		}
+		self.pass_on_asks_to(vec![person.id.to_string()], PassReason::Gone).await?;
 		let agents: Vec<AgentDoc> = self.tx.find(Query::default().is("owner", person.id.as_str())).await?;
 		let ids = agents.into_iter().map(|doc| doc.agent.id.to_string()).collect();
 		self.stop_agents(ids, "The agent's owner may not work here any more.").await
