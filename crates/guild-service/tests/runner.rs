@@ -90,9 +90,13 @@ fn git(folder: &Path, words: &[&str]) -> String {
 
 impl Setup {
 	async fn new() -> Outcome<Self> {
+		Self::limited(2, WorkspaceLimits::default()).await
+	}
+
+	async fn limited(agents: usize, limits: WorkspaceLimits) -> Outcome<Self> {
 		let guild = Guild::start(2).await?;
 		let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
-		let office = Office::open_as(callers, Delivery::Stream, 2, 2).await?;
+		let office = Office::limited(callers, Delivery::Stream, agents, 2, limits).await?;
 		Self::with(guild, office, "token_command = [\"echo\", \"dev-service-svc\"]").await
 	}
 
@@ -2473,6 +2477,128 @@ async fn a_message_after_the_last_word_is_still_heard() -> Outcome {
 		let messages = setup.office.person.list_guidance(id, &item.id, &Default::default()).await?.items;
 		assert_eq!(messages[0].state, GuidanceState::Taken, "agent {agent}: {done:?}");
 	}
+	setup.clean().await
+}
+
+fn look_at_part() -> Value {
+	json!([
+		["tool", "look", { "work_item": "$told.related.0.work_item_id" }],
+		["write", "look.json", "$look"],
+		["tool", "finish", { "summary": "Read the result" }],
+	])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lead_sees_which_run_the_reviewer_approved() -> Outcome {
+	let setup = Setup::limited(3, WorkspaceLimits::default()).await?;
+	let agents = &setup.office.agents;
+	let (worker, reviewer) = (&agents[1].id, &agents[2].id);
+	let write = json!({
+		"first": [["tool", "finish", { "summary": "Long version" }]],
+		"again": [["tool", "finish", { "summary": "Short version" }]],
+		"review": [
+			[["tool", "review", { "approve": false, "feedback": "Shorten it" }]],
+			[["tool", "review", { "approve": true }]],
+		],
+	});
+	let give = |who: &AgentId| json!(["tool", "give_work", { "title": "Write", "goal": write.to_string(), "to": worker, "reviewer": who }]);
+	let goal = json!({
+		"first": [
+			give(worker), ["write", "refused.txt", "$give_work"],
+			give(reviewer), ["tool", "wait", { "for": "children" }],
+		],
+		"again": look_at_part(),
+	});
+	let root = setup.give(0, goal).await?;
+	let refused = setup.wait_for_file(&root.id, "refused.txt").await?;
+	assert_eq!(
+		fs::read_to_string(refused)?,
+		"refused: No part was created because nobody reviews their own work, so give the part to somebody else or name another reviewer."
+	);
+	let done = setup.reach(&root.id, Status::Completed, 60).await?;
+	let part = only_part(&setup, &done).await?;
+	let reviewer = Party::Agent(reviewer.clone());
+	assert_eq!(part.review, ReviewPolicy::Reviewer { reviewer: reviewer.clone() });
+	assert_eq!(part.revisions_requested, 1);
+	let runs = setup.runs(&part.id).await?;
+	assert_eq!(runs.len(), 2);
+	let worker = Party::Agent(worker.clone());
+	assert!(runs.iter().all(|run| run.holder == worker && run.state == RunState::Submitted));
+	let look: Value = serde_json::from_str(&setup.committed(&done, "look.json"))?;
+	assert_eq!(look["work_item"]["result"], json!(runs[1].result));
+	assert_eq!(look["work_item"]["result"]["summary"], "Short version");
+	let answers = look["earlier_questions"].as_array().unwrap();
+	assert_eq!(answers.len(), 2);
+	assert_eq!(answers[1]["answer"]["verdict"], "approve");
+	assert_eq!(
+		look["accepted"],
+		json!({
+			"how": "review", "by": reviewer, "by_you": false, "round": 2, "at": answers[1]["answered_at"],
+			"run": { "id": runs[1].id, "holder": worker, "ended_at": runs[1].ended_at },
+		})
+	);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lead_sees_who_accepted_a_part_after_a_stop() -> Outcome {
+	let mut limits = WorkspaceLimits::default();
+	limits.ceilings.max_revisions = Some(1);
+	let setup = Setup::limited(2, limits).await?;
+	let (id, person, agents) = (&setup.office.workspace.id, &setup.office.person, &setup.office.agents);
+	let write = json!({
+		"first": [["tool", "finish", { "summary": "First version" }]],
+		"review": [[["tool", "review", { "approve": false, "feedback": "Shorten it" }]]],
+	});
+	let goal = json!({
+		"first": [
+			["tool", "give_work", { "title": "Write", "goal": write.to_string(), "to": agents[1].id, "reviewer": "me" }],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": look_at_part(),
+	});
+	let root = setup.give(0, goal).await?;
+	setup.reach(&root.id, Status::Waiting, 60).await?;
+	let part = only_part(&setup, &root).await?;
+	assert_eq!(part.review, ReviewPolicy::Reviewer { reviewer: Party::Agent(agents[0].id.clone()) });
+	let stopped = setup.reach(&part.id, Status::Waiting, 60).await?;
+	let Some(WaitFor::Decision { ask_id }) = stopped.waiting_for else { return Err("no decision".into()) };
+	let answer = Answer::Decision { choice: Choice::Accept, assignee: None, note: String::new() };
+	let decision = person.answer_ask(id, &ask_id, &AnswerAsk { answer, usage: None }, &random()).await?;
+	let done = setup.reach(&root.id, Status::Completed, 60).await?;
+	let look: Value = serde_json::from_str(&setup.committed(&done, "look.json"))?;
+	let runs = setup.runs(&part.id).await?;
+	assert_eq!(runs.len(), 1);
+	assert_eq!(look["work_item"]["result"], json!(runs[0].result));
+	assert_eq!(
+		look["accepted"],
+		json!({
+			"how": "person_after_stop", "by": Party::Member(root.originator), "by_you": false,
+			"stop_reason": "revisions", "at": decision.answered_at,
+			"run": { "id": runs[0].id, "holder": runs[0].holder, "ended_at": runs[0].ended_at },
+		})
+	);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn look_shows_a_blocker_even_when_its_runs_are_private() -> Outcome {
+	let setup = Setup::new().await?;
+	let id = &setup.office.workspace.id;
+	let blocker = setup.give(0, json!([["tool", "finish", { "summary": "Ready" }]])).await?;
+	let task = CreateWorkItem {
+		goal: look_at_part().to_string(),
+		blocked_by: vec![blocker.id.clone()],
+		..setup.office.task(1)
+	};
+	let item = setup.office.person.create_work_item(id, &task, &random()).await?;
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
+	let refused = setup.office.worker(1).list_runs(id, &blocker.id, &Default::default()).await.unwrap_err();
+	assert_eq!(refused.status(), Some(StatusCode::NOT_FOUND));
+	let text = setup.committed(&done, "look.json");
+	let look: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}"));
+	assert_eq!(look["work_item"]["result"]["summary"], "Ready");
+	assert!(look["accepted_note"].is_string() && look.get("accepted").is_none(), "{look}");
 	setup.clean().await
 }
 

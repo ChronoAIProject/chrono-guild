@@ -157,8 +157,13 @@ def follow(steps):
 		if isinstance(value, list):
 			return [fill(part) for part in value]
 		if isinstance(value, str) and value.startswith("$"):
-			name, _, field = value[1:].partition(".")
-			return json.loads(results[name])[field] if field else results[name]
+			name, *fields = value[1:].split(".")
+			if not fields:
+				return results[name]
+			part = json.loads(results[name])
+			for field in fields:
+				part = part[int(field)] if isinstance(part, list) else part[field]
+			return part
 		return value
 
 	for step in steps:
