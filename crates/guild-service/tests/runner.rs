@@ -1267,6 +1267,8 @@ async fn a_part_gets_the_saved_input_separately_from_the_goal() -> Outcome {
 		["say", "The sign is red"],
 		["write", "told.json", "$told"],
 		["write", "text.txt", "$text"],
+		["tool", "look", {}],
+		["write", "own.json", "$look"],
 		["tool", "look", { "work_item": "$work.parent_id" }],
 		["write", "look.txt", "$look"],
 		["tool", "finish", { "summary": "Checked" }],
@@ -1294,10 +1296,13 @@ async fn a_part_gets_the_saved_input_separately_from_the_goal() -> Outcome {
 	assert!(setup.committed(part, "look.txt").starts_with("refused: not_found (404)"));
 
 	let told: Value = serde_json::from_str(&setup.committed(part, "told.json"))?;
-	assert_eq!(told["saved_input"], json!({ "from": source, "input": input }));
-	assert_eq!(told["work_item"]["goal"], goal);
-	assert!(told["work_item"].get("input").is_none());
-	assert!(told["work_item"]["extensions"].get("guild-runner/input-from").is_none());
+	let own: Value = serde_json::from_str(&setup.committed(part, "own.json"))?;
+	for shown in [told, own] {
+		assert_eq!(shown["saved_input"], json!({ "from": source, "input": input }));
+		assert_eq!(shown["work_item"]["goal"], goal);
+		assert!(shown["work_item"].get("input").is_none());
+		assert!(shown["work_item"]["extensions"].get("guild-runner/input-from").is_none());
+	}
 	let text = setup.committed(part, "text.txt");
 	assert_eq!(text.matches("blue").count(), 1);
 	assert_eq!(text.matches("The sign is red").count(), 1);
@@ -1337,6 +1342,8 @@ async fn a_part_for_another_owner_does_not_get_saved_input() -> Outcome {
 	let goal = json!([
 		["write", "told.json", "$told"],
 		["write", "text.txt", "$text"],
+		["tool", "look", {}],
+		["write", "own.json", "$look"],
 		["tool", "finish", { "summary": "Checked" }],
 	]);
 	let lead = json!({
@@ -1356,7 +1363,16 @@ async fn a_part_for_another_owner_does_not_get_saved_input() -> Outcome {
 	let parts = person.list_work_items(&id, &query).await?.items;
 	assert_eq!(parts.len(), 2);
 	let part = parts.iter().find(|part| part.title == "Check").unwrap();
-	assert_withheld(&setup, &root, part);
+	assert_withheld(&setup, part);
+	for file in ["told.json", "own.json"] {
+		let shown: Value = serde_json::from_str(&setup.committed(part, file))?;
+		let work = &shown["work_item"];
+		assert_eq!(work["parent_id"], json!(part.parent_id));
+		assert_eq!(work["root_id"], json!(part.root_id));
+		assert_eq!(work["originator"], json!(part.originator));
+		assert!(work["extensions"].get("guild-runner/input-from").is_none());
+		assert!(shown.get("saved_input").is_none());
+	}
 	assert_eq!(setup.committed(&done, "default.txt"), "not_passed_on");
 	let shared = parts.iter().find(|part| part.title == "Share").unwrap();
 	assert_eq!(setup.committed(&done, "shared.txt"), "passed_on");
@@ -1368,7 +1384,7 @@ async fn a_part_for_another_owner_does_not_get_saved_input() -> Outcome {
 	setup.clean().await
 }
 
-fn assert_withheld(setup: &Setup, parent: &WorkItem, part: &WorkItem) {
+fn assert_withheld(setup: &Setup, part: &WorkItem) {
 	assert_eq!(part.input, None);
 	assert_eq!(json!(part.extensions), json!({ "guild-runner/input-from": { "passed_on": false } }));
 	let text = setup.committed(part, "text.txt");
@@ -1376,15 +1392,7 @@ fn assert_withheld(setup: &Setup, parent: &WorkItem, part: &WorkItem) {
 	let line = "Material was saved above this work item. Whoever gave you this part did not pass it on. \
 	Ask them if you need it.";
 	assert_eq!(voice.lines().filter(|word| *word == line).count(), 1);
-	for hidden in [
-		"blue",
-		"white",
-		parent.id.as_str(),
-		&parent.key,
-		parent.originator.as_str(),
-		"saved_input",
-		"guild-runner/input-from",
-	] {
+	for hidden in ["blue", "white", "saved_input", "guild-runner/input-from"] {
 		assert!(!text.contains(hidden), "{hidden} in {text}");
 	}
 }
@@ -1442,14 +1450,13 @@ async fn material_held_back_from_a_part_stays_back_at_the_next_level() -> Outcom
 	let parts = person.list_work_items(id, &query).await?.items;
 	let find = |title: &str| parts.iter().find(|part| part.title == title).unwrap();
 	let agent = find("Agent");
-	assert_withheld(&setup, &root, find("Team"));
-	assert_withheld(&setup, &root, agent);
+	assert_withheld(&setup, find("Team"));
+	assert_withheld(&setup, agent);
 	let refused = setup.committed(agent, "refused.txt");
 	assert!(refused.starts_with("refused: You did not get the saved material. Ask whoever gave you"), "{refused}");
 	let last = only_part(&setup, agent).await?;
 	assert_eq!(last.title, "Last");
-	assert_withheld(&setup, agent, &last);
-	assert!(!setup.committed(&last, "text.txt").contains(root.id.as_str()));
+	assert_withheld(&setup, &last);
 	assert_eq!(setup.committed(agent, "material.txt"), "not_passed_on");
 	setup.clean().await
 }
